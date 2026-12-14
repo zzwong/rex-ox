@@ -23,7 +23,7 @@ vote=$(head -c 7 <&4)
         LIMIT,
         |line| {
             assert_eq!(line, "ready-v1 base target");
-            Ok("commit\n".into())
+            Ok(("commit\n".into(), None))
         },
         None,
         None,

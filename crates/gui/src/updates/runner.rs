@@ -59,8 +59,12 @@ pub(super) struct Invocation<'a> {
     pub locks: &'a [&'a Directory],
 }
 
+// Hold the settings lock through the permission packet, never through
+// extraction, the UI vote or the rest of the installer run.
+pub(super) type Vote = (String, Option<File>);
+
 impl Invocation<'_> {
-    pub fn run(&self, reply: impl FnMut(&str) -> io::Result<String>) -> Result<String, Ended> {
+    pub fn run(&self, reply: impl FnMut(&str) -> io::Result<Vote>) -> Result<String, Ended> {
         self.execute(BUNDLED, LIMIT, reply, None, None)
     }
 
@@ -76,7 +80,7 @@ impl Invocation<'_> {
         &self,
         script: &[u8],
         limit: Duration,
-        mut reply: impl FnMut(&str) -> io::Result<String>,
+        mut reply: impl FnMut(&str) -> io::Result<Vote>,
         mut progress: Option<&mut dyn FnMut(Phase)>,
         allowed: Option<&dyn Fn() -> bool>,
     ) -> Result<String, Ended> {
@@ -145,7 +149,7 @@ impl Invocation<'_> {
                     .ok_or(io::ErrorKind::InvalidData.into())
                     .and_then(&mut reply);
                 match response {
-                    Ok(answer) => {
+                    Ok((answer, _permission)) => {
                         packet = line.map(str::to_owned);
                         if !answer.is_empty() {
                             let _ = channel.send(answer.as_bytes());
@@ -230,8 +234,8 @@ fn archive_size(dir: &tempfile::TempDir) -> Option<u64> {
     })
 }
 
-pub(super) fn no_vote(_: &str) -> io::Result<String> {
-    Ok(String::new())
+pub(super) fn no_vote(_: &str) -> io::Result<Vote> {
+    Ok((String::new(), None))
 }
 
 fn reason(output: &File) -> Option<String> {

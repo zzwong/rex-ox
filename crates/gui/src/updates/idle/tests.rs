@@ -14,11 +14,89 @@ pub(crate) fn arm(version: &str, cx: &mut App) {
     idle.generation += 1;
     idle.job = Some(Job {
         version: version.into(),
-        dismissed_at_request: notice::dismissed(version),
+        consent: Consent::Once { dismissed: notice::dismissed(version) },
         copy: Arc::new(fixture_tarball(true, false)),
         stage: Stage::Ready(saved),
         reason: Blocked::Transfers.reason(),
         _watch: Task::ready(()),
+    });
+}
+
+pub(crate) fn arm_automatic(version: &str, cx: &mut App) {
+    arm(version, cx);
+    cx.global_mut::<Idle>().job.as_mut().unwrap().consent = Consent::Automatic;
+}
+
+#[::core::prelude::v1::test]
+fn automatic_install_final_vote_checks_saved_policy_and_fresh_undismissed_listing() {
+    use crate::{
+        settings::Settings,
+        updates::{latest, listing},
+    };
+    use std::fs;
+    coordinator::tests::offline(|copy, _| {
+        let ticket = Ticket { generation: 1, epoch: 0, consent: Consent::Automatic };
+        let path = Settings::settings_path().unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let dir = crate::last_session::state_dir().unwrap();
+        let version = "9.0.2";
+        let publish = |tag: &str| {
+            let reply = Ok(listing::Release {
+                version: tag.into(),
+                url: format!("https://github.com/zzwong/rex-ox/releases/tag/v{tag}"),
+            });
+            let now = latest::millis(std::time::SystemTime::now());
+            let state = latest::State::default().record(&reply, now, Duration::ZERO);
+            latest::save(&dir, &state).unwrap();
+            state
+        };
+        publish(version);
+        let vote = || ticket.permission(&copy, version);
+        assert!(copy.fresh());
+        for checks in [false, true] {
+            for downloads in [false, true] {
+                for install in [false, true] {
+                    fs::write(
+                        &path,
+                        serde_json::json!({
+                            "check_for_updates_automatically": checks,
+                            "download_updates_automatically": downloads,
+                            "install_updates_automatically": install
+                        })
+                        .to_string(),
+                    )
+                    .unwrap();
+                    assert_eq!(vote().is_ok(), checks && downloads && install);
+                }
+            }
+        }
+        fs::write(&path, "{").unwrap();
+        assert!(vote().is_err());
+        fs::write(&path, r#"{"install_updates_automatically":true}"#).unwrap();
+        let held = vote().unwrap().unwrap();
+        assert!(Settings::update_committed(|s| s.install_updates_automatically = false).is_err());
+        drop(held);
+        Settings::update_committed(|s| s.install_updates_automatically = false).unwrap();
+        assert!(vote().is_err());
+        let once = Ticket { consent: Consent::Once { dismissed: false }, ..ticket };
+        assert!(once.permission(&copy, version).unwrap().is_none());
+        Settings::update_committed(|s| s.install_updates_automatically = true).unwrap();
+        latest::age(&dir, Duration::from_secs(5 * 3600));
+        assert!(vote().is_err());
+        publish("9.0.1");
+        assert!(vote().is_err());
+        let good = publish(version);
+        let failed = good.record(
+            &Err(listing::Error::Unavailable),
+            latest::millis(std::time::SystemTime::now()),
+            Duration::ZERO,
+        );
+        latest::save(&dir, &failed).unwrap();
+        assert!(vote().is_err());
+        publish(version);
+        assert!(vote().is_ok());
+        notice::dismiss(version).unwrap();
+        assert!(vote().is_err());
     });
 }
 
@@ -204,7 +282,7 @@ fn idle_peer_veto_can_wait_again_but_lost_results_and_old_generations_cannot() {
     let RunningCopy::SelectedTarball(tarball) = &mut base else { unreachable!() };
     tarball.data = dir.path().into();
     let peer = Presence::enter(dir.path(), None).unwrap();
-    let ticket = Ticket { generation: 1, epoch: 0, dismissed_at_request: false };
+    let ticket = Ticket { generation: 1, epoch: 0, consent: Consent::Once { dismissed: false } };
     let writer = app.update(|cx| {
         cx.set_global(Presence::enter(dir.path(), None).unwrap());
         arm("9.0.2", cx);

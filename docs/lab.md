@@ -348,6 +348,25 @@ These cases remove the download helper after preparation. The marker
 `workspace-visible WINDOW true|false` records the backend report. An
 initial `false` on X11 does not mean the window has mapped.
 
+To check **Install updates automatically**, include `9.0.3` in the build
+loop above. Repeat these cases on both backends. Each starts a terminal
+client on the lab session, enables automatic installation and checks the
+original selection during the download. The lab disconnects the feed
+before the switch. It checks visibility and focus as above.
+
+- `--relaunch auto-about`: reopen two workspaces and choose **Use previous
+  version** offline. Reopen the previous desktop with the same listing.
+  Check that it skips that release, then offer `9.0.3` and check that it
+  installs automatically.
+- `--relaunch auto-installer`: repeat with the saved installer's offline
+  `--rollback` after quitting the desktop.
+- `--relaunch auto-failed`: require one failed launch, one quiet return
+  and no repeat after the next check.
+- `--relaunch auto-races`: keep a second process open to block staging.
+  Turn automatic installation off during extraction. Turn it back on,
+  then off again after authorization. Require a veto on the first attempt
+  and one selector change without a quit on the second.
+
 To check the restart handoff separately, use the same isolated feed and
 install on managed X11 and native Wayland. Use `gui start --bare` for the
 first desktop. `--bare` is a lab option for `gui start`, not a `rex-gui`

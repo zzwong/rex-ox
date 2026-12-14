@@ -150,7 +150,16 @@ impl Journal {
                 return Err(invalid());
             }
             let store = tarball.data.join(".rex-ox-installer-v1");
-            match record.reconcile(&selection, missing(&store.join(&record.target))) {
+            let reconciled = record.reconcile(&selection, missing(&store.join(&record.target)));
+            // The next proposal replaces transaction.json. Keep a confirmed
+            // rollback even if that proposal is vetoed or itself rolled back.
+            if record.phase == Phase::RolledBack || reconciled == Some(Phase::RolledBack) {
+                let marker = format!("rolled-back-{}.json", record.version);
+                if self.0.read::<String>(&marker)?.is_none() {
+                    self.0.save(&marker, &record.version)?;
+                }
+            }
+            match reconciled {
                 Some(phase) if phase != record.phase => {
                     record.phase = phase;
                     self.0.save(FILE, &record)?;
@@ -166,8 +175,10 @@ impl Journal {
         Ok(selection)
     }
 
-    pub fn rolled_back(&self, version: &str) -> io::Result<bool> {
-        Ok(self.0.read::<Record>(FILE)?.is_some_and(|r| r.phase == Phase::RolledBack && r.version == version))
+    pub fn suppressed(&self, offered: &str) -> io::Result<bool> {
+        version(offered).ok_or(io::ErrorKind::InvalidData)?;
+        Ok(self.0.read::<String>(&format!("rolled-back-{offered}.json"))?.is_some()
+            || self.failed()?.is_some_and(|pair| pair.version == offered))
     }
 
     pub fn installed_pair(&self, tarball: &Tarball) -> io::Result<Option<Selection>> {

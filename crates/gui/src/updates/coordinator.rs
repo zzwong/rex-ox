@@ -1,5 +1,5 @@
 //! The notice and the app writer share preparation. Only the writer can vote
-//! on a stage, and only after an explicit request.
+//! on a stage, after an explicit request or a fresh idle authorization.
 
 use super::{
     cache::{Cache, Candidate},
@@ -140,6 +140,11 @@ fn update(
     mut commit: Option<&mut Commit>,
     mut report: impl FnMut(Phase),
 ) -> Result<String, Ended> {
+    if commit.as_ref().is_some_and(|c| c.automatic())
+        && (pinned.is_none() || journal.suppressed(offered).map_err(storage)?)
+    {
+        return Err(changed_offer());
+    }
     let (cache, candidate) = candidate(tarball, journal, before, offered, pinned, &mut report)?;
     report(Phase::Prepared);
     if let Some(commit) = &mut commit {
@@ -161,12 +166,13 @@ fn update(
             return Err(io::ErrorKind::InvalidData.into());
         }
         let vote = journal.vote(packet, before, &candidate)?;
+        let mut permission = None;
         if let Some(commit) = &mut commit {
             let target = packet.rsplit_once(' ').ok_or(io::ErrorKind::InvalidData)?.1;
-            if let Err(reason) = commit.authorize(tarball, target, offered) {
+            permission = commit.authorize(tarball, target, offered).map_err(|reason| {
                 denied = Some(reason);
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
+                io::ErrorKind::PermissionDenied
+            })?;
             // A listing may have finished while the probes or UI were busy.
             if superseded(offered) {
                 vetoed = true;
@@ -174,7 +180,7 @@ fn update(
             }
         }
         report(Phase::Installing);
-        Ok(vote)
+        Ok((vote, permission))
     });
     if let Some(reason) = denied {
         return Err(reason);

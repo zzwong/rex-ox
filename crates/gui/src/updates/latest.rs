@@ -143,7 +143,9 @@ impl State {
     }
 
     pub(super) fn download_observation(&self, version: &str, now: u64) -> Option<u64> {
-        let (reply, _) = self.shared(now, INTERVAL, None)?;
+        // A damaged deadline or a server backoff can delay the next request,
+        // but cannot extend permission to install a cached release.
+        let (reply, _) = self.shared(now, DOWNLOAD_INTERVAL + JITTER, None)?;
         (reply.ok()?.version == version && !self.automatic_wait(now, true).is_zero()).then_some(self.completion)
     }
 

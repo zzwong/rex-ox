@@ -78,10 +78,14 @@ impl RunningCopy {
     /// What the update notice offers for this copy. `None` checks nothing.
     pub(in crate::updates) fn notice_method(&self) -> Option<NoticeMethod> {
         // A copy in someone else's Flatpak may lag this release, so the notice stays quiet there.
-        if env::var_os("FLATPAK_ID").is_some() || !absent(Path::new("/.flatpak-info")) {
+        if Self::flatpak() {
             return None;
         }
         self.unsandboxed_notice_method()
+    }
+
+    pub(super) fn flatpak() -> bool {
+        env::var_os("FLATPAK_ID").is_some() || !absent(Path::new("/.flatpak-info"))
     }
 
     fn unsandboxed_notice_method(&self) -> Option<NoticeMethod> {

@@ -63,6 +63,26 @@ fn saved_installer_rollback_before_first_inspection() {
 }
 
 #[test]
+fn automatic_install_remembers_both_offline_rollbacks_across_new_proposals() {
+    offline(|base, script| {
+        let suppressed = |version| {
+            let journal = Journal::open(&base.data).unwrap();
+            assert_eq!(journal.inspect(&base).unwrap().version, "9.0.1");
+            journal.suppressed(version).unwrap()
+        };
+        assert!(matches!(install(&base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        terminal(script, &["--rollback"]);
+        assert!(suppressed("9.0.2"));
+        assert!(!suppressed("9.0.3"));
+        assert!(matches!(install(&base, "9.0.3", None, None, |_| {}), Ended::Done { .. }));
+        assert!(matches!(rollback(&base.reread().unwrap()), Ended::Done { .. }));
+        assert!(suppressed("9.0.3"));
+        assert!(suppressed("9.0.2"));
+        assert!(!suppressed("9.0.4"));
+    });
+}
+
+#[test]
 fn neither_terminal_selection_resolves_an_outstanding_proposal() {
     offline(|tarball, script| {
         let installed = mixed_update(&tarball, script);

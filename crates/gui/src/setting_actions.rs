@@ -1557,6 +1557,7 @@ pub const NO_ACTION: &[(&str, &str)] = &[
     ("close_policy", "a script that can close work must not disable its confirmation"),
     ("check_for_updates_automatically", "turns release checks on or off"),
     ("download_updates_automatically", "only local Settings can authorize background downloads"),
+    ("install_updates_automatically", "only local Settings can authorize unattended installation"),
     ("client_label", "the Mac app declares no action for its client label"),
     (
         "remote_control",

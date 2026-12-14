@@ -175,7 +175,8 @@ def sandbox(rex, builds, relaunch=None, display='x11'):
     require(os.uname().machine == 'x86_64', 'the live lab needs an x86-64 server fixture')
     require(not is_installed_rex(rex) and digest(rex) == SERVER_SHA256, 'need a dedicated stable 1.0.1 fixture')
     mounts = ['--ro-bind', rex, '/fixture/rex']
-    for version in (BASE, UPDATE):
+    versions = (BASE, UPDATE, INTERRUPTED) if relaunch in ('auto-about', 'auto-installer') else (BASE, UPDATE)
+    for version in versions:
         for client in sorted(CLIENTS):
             name = Path(client).name
             path = builds / version / name
@@ -239,7 +240,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installer-only', action='store_true')
     parser.add_argument('--relaunch', choices=['about', 'installer', 'failed', 'deadline', 'close', 'concurrent',
-                                               'idle', 'idle-failed', 'idle-races', 'idle-quit'])
+                                               'idle', 'idle-failed', 'idle-races', 'idle-quit',
+                                               'auto-about', 'auto-installer', 'auto-failed', 'auto-races'])
     parser.add_argument('--backend', choices=['x11', 'gnome'], default='x11')
     parser.add_argument('--rex', type=Path)
     parser.add_argument('--builds', type=Path)

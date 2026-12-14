@@ -228,6 +228,42 @@ fn later_keeps_the_notice_hidden_but_allows_new_idle_consent() {
 }
 
 #[::core::prelude::v1::test]
+fn automatic_install_notice_follows_the_wait_and_cancel_skips_only_that_version() {
+    with_app("automatic_install_notice_follows_the_wait_and_cancel_skips_only_that_version", |app, window, rt| {
+        launch(app, rt, &Feed::start(rt), false);
+        app.update(|cx| {
+            let version = "99.0.1";
+            set_policy(true, Some(true), true, cx);
+            idle::tests::arm_automatic(version, cx);
+            let other = workspace::tests::open_test_workspace(rt.handle(), cx);
+            controller(cx).unwrap().update(cx, |notice, cx| {
+                notice.ready = idle::ready(cx);
+                notice.owner = Some(window.into());
+                notice.replace(Some(offer(NoticeMethod::InApp)), cx);
+            });
+            assert!(card(other.into(), cx).is_none());
+            assert!(card(window.into(), cx).unwrap().detail.contains("Later skips this version"));
+            assert!(idle::status(cx).unwrap().1.contains(version));
+            set_policy(true, Some(true), false, cx);
+            assert_eq!(idle::version(cx), None);
+            assert_eq!(card(window.into(), cx).unwrap().detail, "Your sessions keep running.");
+            assert!(ready(cx).is_some());
+            idle::tests::arm(version, cx);
+            set_policy(true, Some(false), false, cx);
+            assert_eq!(idle::version(cx), Some(version), "one-shot consent is independent");
+            set_policy(true, Some(true), true, cx);
+            idle::tests::arm_automatic(version, cx);
+            idle::skip(cx);
+            assert!(dismissed(version));
+            assert!(!dismissed("99.0.2"));
+            controller(cx).unwrap().update(cx, |notice, cx| notice.replace(Some(offer(NoticeMethod::InApp)), cx));
+            assert!(card(window.into(), cx).is_none());
+            assert!(controller(cx).unwrap().read(cx).automatic);
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
 fn later_cancels_only_the_matching_idle_version() {
     with_app("later_cancels_only_the_matching_idle_version", |app, window, rt| {
         launch(app, rt, &Feed::start(rt), false);

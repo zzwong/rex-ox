@@ -450,6 +450,7 @@ impl Settings {
             self.download_updates_automatically.is_some(),
             json!(self.download_updates_automatically),
         );
+        set_or_remove(map, "install_updates_automatically", self.install_updates_automatically, json!(true));
 
         set_or_remove(map, "client_label", !self.client_label.is_empty(), json!(self.client_label));
         set_or_remove(map, "ssh_agent_socket", !self.ssh_agent_socket.is_empty(), json!(self.ssh_agent_socket));
@@ -1010,6 +1011,22 @@ impl Settings {
                 && root.get("check_for_updates_automatically").is_some_and(|v| v.as_bool() != Some(true)))
         {
             root.insert("download_updates_automatically".into(), json!(false));
+        }
+        // Parent edits revoke even a concurrent opt-in. A stale child edit
+        // cannot re-enable installation behind a disabled parent.
+        if self.check_for_updates_automatically != base.check_for_updates_automatically
+            || self.download_updates_automatically != base.download_updates_automatically
+            || (self.install_updates_automatically != base.install_updates_automatically
+                && ["check_for_updates_automatically", "download_updates_automatically"]
+                    .iter()
+                    .any(|key| root.get(*key).is_some_and(|v| v.as_bool() != Some(true))))
+        {
+            set_or_remove(
+                root,
+                "install_updates_automatically",
+                root.contains_key("download_updates_automatically"),
+                json!(false),
+            );
         }
         self.patch_shortcuts(root, base);
         // The edit delta compares parsed values, so it can't see a legacy spelling on disk.

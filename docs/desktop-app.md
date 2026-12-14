@@ -156,8 +156,7 @@ About uses the saved download if it is still available. Otherwise About
 runs a normal update check, which may offer a newer release. If the version
 has changed, About says **The update changed** and shows both version
 numbers. Choose **Show update** to see the new offer. Opening the notice
-does not install anything. Confirm the version in **About Rex Ox** before
-installing it.
+does not give permission to install it.
 
 The notice leaves when About opens. It can return at the next check. It
 stays hidden while an install runs and until you restart into the selected
@@ -175,6 +174,29 @@ If the download fails, you can still [update from About Rex Ox](#update-from-abo
 Turn off downloads to keep daily checks without downloading files.
 Turning off **Check for updates automatically** also turns off downloads.
 Turning checks back on does not turn downloads back on.
+
+For one-line tarball installs, turn on **Install updates automatically**
+under **Settings > General > App Version** to accept future stable updates.
+It is off by default and requires **Download new updates when available**.
+Rex Ox checks the archive against the release's SHA-256 checksum. This
+checks integrity, not publisher identity. Rex Ox waits for ten seconds
+with all windows hidden, then installs both clients and reopens your
+workspaces without asking for focus. The same [restart conditions and
+desktop limits](#update-from-about-rex-ox) apply as for **Relaunch when
+Idle**. Running terminal clients and sessions keep going.
+
+Choose **Later** in the notice or **Cancel** in **About Rex Ox** to skip
+automatic installation of that version. You can still install it manually.
+Rex Ox waits for a current release check. If you roll back an update the
+app installed, even with the saved installer, Rex Ox skips that version.
+A newer release can still install.
+
+Turning off checks, downloads or automatic installation cancels the wait.
+Turning checks or downloads back on leaves automatic installation off.
+If the installer already has permission to switch, turning off the setting
+cancels a pending restart but does not undo the switch. A separate
+**Relaunch when Idle** request keeps its own permission. Rex Ox does not
+start updates after you quit.
 
 **Copy update command** is available only for:
 

@@ -134,7 +134,7 @@ impl SettingsWindow {
     pub fn search_hits(&self) -> Vec<Hit> {
         let mut hits = search::results(&self.search_query, &self.data.shortcuts, self.search_filter);
         if self.download_default.is_none() {
-            hits.retain(|hit| hit.mark != search::DOWNLOADS);
+            hits.retain(|hit| !matches!(hit.mark.as_str(), search::DOWNLOADS | search::INSTALLS));
         }
         hits
     }

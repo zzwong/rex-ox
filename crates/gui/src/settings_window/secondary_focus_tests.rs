@@ -209,6 +209,75 @@ fn download_switch_search_focus_pointer_and_parent_permission() {
 }
 
 #[::core::prelude::v1::test]
+fn automatic_install_search_keyboard_pointer_and_prerequisites() {
+    crate::workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "automatic_install_search_keyboard_pointer_and_prerequisites",
+        |_, app| {
+            let settings = app.update(|_, cx| open_at(Page::Section(Section::General), Settings::default(), cx));
+            app.run_until_parked();
+            let mut view = VisualTestContext::from_window(settings.into(), app);
+            view.update(|w, _| w.activate_window());
+            view.run_until_parked();
+            view.update(|w, cx| w.draw(cx).clear(cx));
+            let id = "general-install-updates";
+            assert!(view.debug_bounds(id).is_none());
+            settings
+                .update(&mut view, |sw, w, cx| {
+                    sw.search_input.update(cx, |input, cx| input.focus(w, cx));
+                    sw.use_test_search_cue_clock();
+                    sw.search_query = "install updates automatically".into();
+                    assert!(sw.search_hits().is_empty());
+                    assert!(search::page_counts(&sw.search_query, &sw.data.shortcuts, false).is_empty());
+                    sw.download_default = Some(false);
+                    let (_, switch) = sw.install_switch(&sw.theme, cx);
+                    let mut node = accesskit::Node::new(switch.a11y_role().unwrap());
+                    switch.write_a11y_info(&mut node);
+                    assert!(node.is_disabled());
+                    assert_eq!(node.description(), Some("Turn on Download new updates when available first."));
+                    sw.download_default = Some(true);
+                    let hit = sw.search_hits().remove(0);
+                    assert_eq!(hit.mark, search::INSTALLS);
+                    sw.choose_search_result(&hit, w, cx);
+                })
+                .unwrap();
+            for _ in 0..4 {
+                view.update(|w, cx| w.draw(cx).clear(cx));
+            }
+            settings
+                .update(&mut view, |sw, w, cx| {
+                    assert!(sw.control_focus(id, cx).is_focused(w));
+                    let (_, switch) = sw.install_switch(&sw.theme, cx);
+                    let mut node = accesskit::Node::new(switch.a11y_role().unwrap());
+                    switch.write_a11y_info(&mut node);
+                    assert_eq!(node.label(), Some(search::INSTALLS));
+                    assert_eq!(node.toggled(), Some(accesskit::Toggled::False));
+                    assert_eq!(node.description(), Some(search::INSTALLS_HELP));
+                })
+                .unwrap();
+            app.update(|_, cx| press_enter(&settings, cx));
+            view.run_until_parked();
+            assert!(Settings::read_committed().unwrap().install_updates_automatically);
+            for (target, expected) in [
+                (id, false),
+                (id, true),
+                ("general-download-updates", false),
+                (id, false),
+                ("general-download-updates", false),
+            ] {
+                view.update(|w, cx| w.draw(cx).clear(cx));
+                let at = view.debug_bounds(target).unwrap().center();
+                view.simulate_mouse_move(at, None, Default::default());
+                view.simulate_mouse_down(at, MouseButton::Left, Default::default());
+                view.simulate_mouse_up(at, MouseButton::Left, Default::default());
+                view.run_until_parked();
+                assert_eq!(Settings::read_committed().unwrap().install_updates_automatically, expected, "{target}");
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn updates_opens_and_reuses_about_from_the_keyboard() {
     crate::workspace::tests::with_test_clipboard_workspace(
         module_path!(),

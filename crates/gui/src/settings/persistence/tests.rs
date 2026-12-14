@@ -434,7 +434,7 @@ fn automatic_update_check_opt_out_persists_without_overwriting_other_edits() {
     assert_eq!(
         raw_settings(&path),
         with_default_opacities(
-            json!({"check_for_updates_automatically": false, "download_updates_automatically": false, "future_flag": true, "opacity": 0.85})
+            json!({"check_for_updates_automatically": false, "download_updates_automatically": false, "install_updates_automatically": false, "future_flag": true, "opacity": 0.85})
         )
     );
 
@@ -444,6 +444,33 @@ fn automatic_update_check_opt_out_persists_without_overwriting_other_edits() {
             .unwrap();
     assert!(reset.check_for_updates_automatically);
     assert_eq!(raw_settings(&path), with_default_opacities(json!({"future_flag": true, "opacity": 0.85})));
+}
+
+#[test]
+fn automatic_install_opt_out_wins_in_either_save_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let base = Settings::default();
+    let opt_in = Settings { install_updates_automatically: true, ..base.clone() };
+    for checks in [true, false] {
+        let off = Settings {
+            check_for_updates_automatically: checks,
+            download_updates_automatically: Some(false),
+            ..base.clone()
+        };
+        for (first, second) in [(&off, &opt_in), (&opt_in, &off)] {
+            fs::write(&path, r#"{"future_flag":true}"#).unwrap();
+            let saved = first.save_changes_to_path(&base, &path).unwrap();
+            assert_eq!(saved.install_updates_automatically, first.install_updates_automatically);
+            let merged = second.save_changes_to_path(&base, &path).unwrap();
+            assert!(!merged.install_updates_automatically);
+            let enabled = Settings { download_updates_automatically: Some(true), ..base.clone() };
+            let saved = enabled.save_changes_to_path(&merged, &path).unwrap();
+            assert_eq!(saved.download_updates_automatically, Some(true));
+            assert!(!saved.install_updates_automatically);
+            assert_eq!(raw_settings(&path)["future_flag"], true);
+        }
+    }
 }
 
 #[test]

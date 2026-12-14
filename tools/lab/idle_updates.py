@@ -1,15 +1,19 @@
 """Observe desktop visibility and focus in the loopback-only update sandbox."""
 
+from contextlib import closing
 import ctypes
 import json
+import os
 from pathlib import Path
+import subprocess
 import time
 
 import lab as kit
-from desktop_updates import BASE, UPDATE, Feed, PORT, gui_start, require, selected
+from desktop_updates import BASE, UPDATE, INTERRUPTED as NEWER, Feed, PORT, gui_start, install, publish, require, selected
 from managed_x11 import private_x11_backend
 from relaunch_updates import click, clients, close_window, command, drive, wait_for, workspaces
 from smoke import BoundsFile
+from tui import Pty
 from xtest import XEvent, XID
 
 OTHER = '''import gi
@@ -135,7 +139,7 @@ def observe(lab, display, window, trace):
     return focus
 
 
-def races(lab, display, gui, tools, workspace, focus, first):
+def races(lab, display, gui, tools, workspace, focus, first, automatic):
     # Pause extraction before ready-v1 and the selector rename after commit-v1.
     for tool in ('tar', 'mv'):
         path = tools / tool
@@ -163,41 +167,85 @@ exec /usr/bin/${0##*/} "$@"
     require(not before.exists() and store.readlink() == first, 'peer allowed a switch')
     lab.stop('peer')
     wait_for(before.exists, 'staging after peer exit', 35)
-    reveal(display, workspace)
-    time.sleep(.5)
+
+    def opt_in(enabled):
+        path = lab.dir / 'config/rex-gui/settings.json'
+        settings = json.loads(path.read_text())
+        settings['install_updates_automatically'] = enabled
+        temporary = path.with_suffix('.new')
+        temporary.write_text(json.dumps(settings))
+        temporary.replace(path)
+
+    if automatic:
+        opt_in(False)
+    else:
+        reveal(display, workspace)
+        time.sleep(.5)
     (lab.home / 'resume').touch()
     wait_for((lab.dir / 'data/.rex-ox-update-v1/transaction.json').exists, 'proposal', 15)
-    time.sleep(3)
-    require(not after.exists() and store.readlink() == first, 'reveal did not veto the switch')
-    minimize(display, workspace)
-    display.activate(focus)
-    wait_for(after.exists, 'new commit after hiding again', 40)
-    reveal(display, workspace)
-    time.sleep(.5)
+    time.sleep(6 if automatic else 3)
+    require(not after.exists() and store.readlink() == first, 'pre-commit veto was ignored')
+    if automatic:
+        opt_in(True)
+    else:
+        minimize(display, workspace)
+        display.activate(focus)
+    wait_for(after.exists, 'new commit after another wait', 40)
+    if automatic:
+        opt_in(False)
+    else:
+        reveal(display, workspace)
+        time.sleep(.5)
     (lab.home / 'commit').touch()
     wait_for(lambda: store.readlink() != first, 'selector rename', 10)
-    time.sleep(5)
+    time.sleep(15 if automatic else 5)
     pid = lab.load()['procs']['gui']['pid']
     require(Path(f'/proc/{pid}/exe').exists() and not list(clients(lab, b'--internal-update-supervisor')),
-            'quit after reveal')
-    print(json.dumps(dict(peer=True, quick_hidden=True, veto=True, deferred=True)), flush=True)
+            'quit after revocation')
+    print(json.dumps(dict(peer=True, quick_hidden=True, veto=True, deferred=True, automatic=automatic)), flush=True)
+
+
+def attached_workspaces(lab):
+    cmd = kit.rex_command(lab, ['client', 'list', '--json'])
+    rows = json.loads(subprocess.check_output(cmd, env=lab.env(), timeout=5))['clients']
+    return sorted(sid for row in rows
+                  if row['info']['name'] == 'rex-gui' and row.get('connection_state', 'connected') == 'connected'
+                  for sid in row.get('session_ids') or [])
 
 
 def drive_idle(lab, display, case, feed, tools, assets, first):
+    if not case.startswith('auto'):
+        return handoff(lab, display, case, feed, tools, assets, first)
+    argv = [str(lab.home / '.local/bin/rex-tui'), '-S', f'unix://{lab.sock}', 'alpha']
+    with closing(Pty(argv, lab.env(TERM='xterm-256color'), 90, 25, None)) as tui:
+        tui.wait(lambda _: b'lab$' in tui.tail, time.monotonic() + 10)
+        handoff(lab, display, case, feed, tools, assets, first)
+        require(tui.poll() is None, 'running terminal client exited')
+        os.write(tui.fd, b'echo still-attached\r')
+        tui.wait(lambda _: b'still-attached' in tui.tail, time.monotonic() + 10)
+        print(json.dumps(dict(tui=True, session='alpha')), flush=True)
+
+
+def handoff(lab, display, case, feed, tools, assets, first):
     gui = lab.home / '.local/bin/rex-gui'
     trace = lab.dir / 'visibility.log'
-    gui_start(lab, str(gui), None, False, '{"check_for_updates_automatically":false}', True, 'off',
+    automatic = case.startswith('auto')
+    multiple = case in ('idle', 'auto-about', 'auto-installer')
+    settings = {'check_for_updates_automatically': automatic, 'install_updates_automatically': automatic}
+    if automatic:
+        feed.expect(UPDATE, assets, listing=True, hold=True)
+    gui_start(lab, str(gui), None, False, json.dumps(settings), True, 'off',
               bounds=True, gui_path=tools, terminal_trace=trace)
     original = lab.load()['procs']['gui']['pid']
     workspace = workspaces(display, original)[0]
     focus = observe(lab, display, workspace, trace)
     bounds = BoundsFile(lab.dir / 'bounds.jsonl')
-    if case == 'idle':
+    if multiple:
         command(display, 'new window')
         wait_for(lambda: len(workspaces(display, original)) == 2, 'second workspace', 15)
         time.sleep(2)
         display.activate(workspace)
-    if case == 'idle-races':
+    if case in ('idle-races', 'auto-races'):
         command(display, 'toggle quick terminal')
         wait_for(lambda: len(workspaces(display, original)) == 2, 'Quick Terminal', 10)
         quick = next(w for w in workspaces(display, original) if w != workspace)
@@ -205,13 +253,25 @@ def drive_idle(lab, display, case, feed, tools, assets, first):
         wait_for(lambda: workspaces(display, original) == [workspace], 'hidden Quick Terminal', 10)
         display.activate(workspace)
         time.sleep(.5)
-    feed.expect(UPDATE, assets, listing=True)
-    command(display, 'relaunch when idle')
+    if automatic:
+        require(feed.held.wait(45), 'missing background download')
+        if multiple:
+            sessions = attached_workspaces(lab)
+            require(len(set(sessions)) == 2, 'expected two different session attachments')
+        require(selected(lab.env(PATH=tools), BASE) == first, 'switch before verification')
+        feed.release.set()
+        bounds.wait_for('update-notice-install', timeout=40)
+        command(display, 'about rex ox')
+    else:
+        feed.expect(UPDATE, assets, listing=True)
+        command(display, 'relaunch when idle')
     about = display.wait_for_window('About Rex Ox', original)
     bounds.wait_for('about-cancel-idle', timeout=30)
     wait_for(lambda: list((lab.dir / 'cache').rglob('receipt.json')), 'saved download', 40)
     feed.finish()
     (tools / 'curl').unlink()
+    if automatic:
+        feed.disconnect()
     time.sleep(1)
     if case == 'idle-quit':
         click(display, about, bounds, 'about-cancel-idle')
@@ -233,10 +293,17 @@ def drive_idle(lab, display, case, feed, tools, assets, first):
         require(selected(lab.env(PATH=tools), BASE) == first, 'explicit quit installed an update')
         print(json.dumps(dict(case=case, inactive=True, cancel=True, quit=True)), flush=True)
         return
-    if case == 'idle-races':
-        races(lab, display, gui, tools, workspace, focus, first)
+    if case in ('idle-races', 'auto-races'):
+        races(lab, display, gui, tools, workspace, focus, first, automatic)
+        if automatic:
+            selected(lab.env(PATH=tools), UPDATE, first)
+            require((lab.home / 'after').read_text().splitlines() == ['switch'], 'repeated switch')
+            reveal(display, workspace)
+            display.run(['sleep:0.5', 'ctrl+shift+q'])
+            wait_for(lambda: not Path(f'/proc/{original}/exe').exists(), 'normal quit', 10)
+            return
     minimize(display, workspace)
-    if case == 'idle':
+    if multiple:
         second = next(w for w in workspaces(display, original) if w != workspace)
         display.activate(second)
         time.sleep(12)
@@ -252,20 +319,72 @@ def drive_idle(lab, display, case, feed, tools, assets, first):
     ids = workspaces(display, pid)
     observed = events()
     print(json.dumps(dict(case=case, windows=len(ids), interruptions=observed)), flush=True)
-    require(len(ids) == (2 if case == 'idle' else 1) and not observed, 'visible restore or focus change')
+    require(len(ids) == (2 if multiple else 1) and not observed, 'visible restore or focus change')
     for wid in ids:
         if hasattr(display, 'message'):
             require(display.property(wid, 'WM_STATE')[:1] == [3], 'not iconic')
         else:
             require(display.result(f'JSON.stringify({meta(wid)}.minimized)'), 'not minimized')
-    if case == 'idle-failed':
+    if automatic and multiple:
+        wait_for(lambda: attached_workspaces(lab) == sessions, 'same session attachments', 15)
+    if case in ('idle-failed', 'auto-failed'):
         require(selected(lab.env(PATH=tools), BASE) == first, 'wrong fallback')
         require((lab.home / 'attempts').read_text().splitlines() == [child.decode()], 'wrong launch count')
     else:
         selected(lab.env(PATH=tools), UPDATE, first)
     if case == 'idle-races':
         require((lab.home / 'after').read_text().splitlines() == ['switch'], 'repeated switch')
+    if case == 'auto-failed':
+        time.sleep(46)
+        require(list(clients(lab, child)) == [pid] and len((lab.home / 'attempts').read_text().splitlines()) == 1,
+                'failed update repeated')
     reveal(display, ids[0])
+    if case == 'auto-about':
+        bounds = BoundsFile(lab.dir / 'bounds.jsonl')
+        command(display, 'about rex ox')
+        about = display.wait_for_window('About Rex Ox', pid)
+        click(display, about, bounds, 'about-previous-version')
+        bounds.wait_for('about-restart', timeout=30)
+        close_window(display, about)
+        reveal(display, ids[0])
+    display.run(['sleep:0.5', 'ctrl+shift+q'])
+    wait_for(lambda: not list(clients(lab, child)), 'normal quit', 10)
+    feed.finish()
+    if automatic and multiple:
+        if case == 'auto-installer':
+            install(lab.env(PATH=tools), '--rollback')
+        require(selected(lab.env(PATH=tools), BASE) == first, 'wrong offline rollback')
+        with Feed(PORT) as next_feed:
+            after_rollback(lab, display, gui, tools, next_feed, first)
+
+
+def after_rollback(lab, display, gui, tools, feed, first):
+    # Keep the old listing and watch for even an attempted second transfer.
+    lab.stop('gui')
+    feed.install_curl(tools)
+    gui_start(lab, str(gui), None, False, None, True, 'off', gui_path=tools)
+    original = lab.load()['procs']['gui']['pid']
+    workspace = workspaces(display, original)[0]
+    minimize(display, workspace)
+    time.sleep(46)
+    require(selected(lab.env(PATH=tools), BASE) == first, 'reinstalled rolled-back release')
+    feed.finish()
+    reveal(display, workspace)
+    display.run(['sleep:0.5', 'ctrl+shift+q'])
+    wait_for(lambda: not Path(f'/proc/{original}/exe').exists(), 'normal quit', 10)
+    lab.stop('gui')
+    # Make the next scheduled check due without waiting four hours.
+    for name in ('last-release-check', 'release-check.json'):
+        (lab.dir / 'state/rex-gui' / name).unlink(missing_ok=True)
+    feed.expect(NEWER, publish(lab.dir, NEWER, os.uname().machine, Path('/fixture') / NEWER), listing=True)
+    gui_start(lab, str(gui), None, False, None, True, 'off', gui_path=tools)
+    original = lab.load()['procs']['gui']['pid']
+    minimize(display, workspaces(display, original)[0])
+    child = b'--internal-update-workspaces-v1'
+    pid = wait_for(lambda: next(clients(lab, child), None), 'newer release', 80)
+    wait_for(lambda: not list(clients(lab, b'--internal-update-supervisor')), 'newer readiness', 30)
+    selected(lab.env(PATH=tools), NEWER, first)
+    reveal(display, workspaces(display, pid)[0])
     display.run(['sleep:0.5', 'ctrl+shift+q'])
     wait_for(lambda: not list(clients(lab, child)), 'normal quit', 10)
     feed.finish()

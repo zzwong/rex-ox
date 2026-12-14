@@ -6,7 +6,7 @@ use gpui_kit::{prelude::*, *};
 use tokio::{runtime::Handle, task::AbortHandle};
 
 use super::{
-    Candidate, background,
+    Candidate, background, idle,
     install::{NoticeMethod, UPDATE_COMMAND, version},
     listing::Release,
     writer,
@@ -30,6 +30,8 @@ struct Notice {
     runtime: Handle,
     enabled: bool,
     downloads: Option<bool>,
+    automatic: bool,
+    target: Option<super::install::Tarball>,
     downloading: Option<String>,
     ready: Option<Candidate>,
     timer: Option<Task<()>>,
@@ -88,7 +90,7 @@ impl Available {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     WhatsNew,
-    /// Opens About Rex Ox. Only its separate Install button can switch releases.
+    /// Opens About Rex Ox without granting installation permission.
     Install,
     Copy,
     Later,
@@ -147,21 +149,23 @@ pub(crate) fn start(settings: &Settings, runtime: &Handle, cx: &mut App) {
                         .and_then(|path| fs::metadata(path).ok())
                         .map(|m| (m.ino(), m.ctime(), m.ctime_nsec()));
                     let policy = (last != Some(stamp)).then(|| {
-                        Settings::read_committed()
-                            .map(|s| (s.check_for_updates_automatically, s.download_updates_automatically))
-                            .unwrap_or((false, Some(false)))
+                        Settings::read_committed().unwrap_or_else(|_| Settings {
+                            check_for_updates_automatically: false,
+                            download_updates_automatically: Some(false),
+                            ..Settings::default()
+                        })
                     });
                     (stamp, policy)
                 })
                 .await;
             last = Some(stamp);
-            if let Some((enabled, downloads)) = policy {
+            if let Some(saved) = policy {
                 cx.update(|cx| {
-                    set_policy(enabled, downloads, cx);
+                    configure(&saved, cx);
                     for window in
                         cx.windows().into_iter().filter_map(|w| w.downcast::<crate::settings_window::SettingsWindow>())
                     {
-                        let _ = window.update(cx, |sw, _, cx| sw.sync_update_policy(enabled, downloads, cx));
+                        let _ = window.update(cx, |sw, _, cx| sw.sync_update_policy(&saved, cx));
                     }
                 });
             }
@@ -171,7 +175,12 @@ pub(crate) fn start(settings: &Settings, runtime: &Handle, cx: &mut App) {
 }
 
 pub(crate) fn configure(settings: &Settings, cx: &mut App) {
-    set_policy(settings.check_for_updates_automatically, settings.download_updates_automatically, cx);
+    set_policy(
+        settings.check_for_updates_automatically,
+        settings.download_updates_automatically,
+        settings.install_updates_automatically,
+        cx,
+    );
 }
 
 fn install(enabled: bool, runtime: &Handle, cx: &mut App) {
@@ -179,6 +188,8 @@ fn install(enabled: bool, runtime: &Handle, cx: &mut App) {
         runtime: runtime.clone(),
         enabled: false,
         downloads: None,
+        automatic: false,
+        target: None,
         downloading: None,
         ready: None,
         timer: None,
@@ -206,15 +217,30 @@ fn install(enabled: bool, runtime: &Handle, cx: &mut App) {
 }
 
 fn set_enabled(enabled: bool, cx: &mut App) {
-    set_policy(enabled, None, cx);
+    set_policy(enabled, None, false, cx);
 }
 
-fn set_policy(enabled: bool, downloads: Option<bool>, cx: &mut App) {
+fn set_policy(enabled: bool, downloads: Option<bool>, automatic: bool, cx: &mut App) {
     let Some(notice) = controller(cx) else { return };
     notice.update(cx, |notice, cx| {
+        let automatic = enabled && downloads != Some(false) && automatic;
+        let changed = notice.automatic != automatic;
+        notice.automatic = automatic;
         if (notice.enabled, notice.downloads) == (enabled, downloads) {
+            // Changing only the install preference doesn't cancel a transfer
+            // or reset the next check. A ready download can start waiting now.
+            if changed {
+                if automatic {
+                    notice.arm(cx);
+                } else {
+                    idle::cancel_automatic(cx);
+                }
+                cx.refresh_windows();
+            }
             return;
         }
+        idle::cancel_automatic(cx);
+        notice.target = None;
         notice.enabled = enabled;
         notice.downloads = downloads;
         notice.check = None;
@@ -243,7 +269,10 @@ pub(crate) fn ready(cx: &App) -> Option<Candidate> {
 
 pub(crate) fn forget_ready(cx: &mut App) {
     if let Some(notice) = controller(cx) {
-        notice.update(cx, |notice, _| notice.ready = None);
+        notice.update(cx, |notice, cx| {
+            notice.ready = None;
+            idle::cancel_automatic(cx);
+        });
     }
 }
 
@@ -252,6 +281,7 @@ pub(crate) fn observed(version: Option<&str>, cx: &mut App) {
     notice.update(cx, |notice, cx| {
         if notice.ready.as_ref().is_some_and(|c| Some(c.version.as_str()) != version) {
             notice.ready = None;
+            idle::cancel_automatic(cx);
         }
         if notice.offer.as_ref().is_some_and(|o| Some(o.release.version.as_str()) != version) {
             notice.replace(None, cx);
@@ -278,8 +308,10 @@ pub(crate) fn card(window: AnyWindowHandle, cx: &App) -> Option<Card> {
     Some(Card {
         message: format!("Rex Ox {} is {status}.", offer.release.version),
         version: offer.release.version.clone(),
-        detail: if super::idle::version(cx) == Some(&offer.release.version) {
-            "Rex Ox will reopen when all windows are hidden. Later cancels this update."
+        detail: if idle::version(cx) == Some(&offer.release.version) {
+            "Rex Ox will reopen when all windows are hidden. Later skips this version."
+        } else if ready && notice.automatic && idle::failure(cx).is_some() {
+            "Automatic installation is paused. See About Rex Ox for details."
         } else if ready {
             "Your sessions keep running."
         } else {
@@ -316,12 +348,7 @@ pub(crate) fn dispatch(window: AnyWindowHandle, action: Action, version: &str, c
                 if super::idle::version(cx) == Some(version) {
                     super::idle::cancel(cx);
                 }
-                if let Err(error) = dismiss(version) {
-                    notice.dismissed_here.insert(version.to_owned());
-                    eprintln!("rex-gui: could not save the dismissed update: {error}");
-                }
-                notice.offer = None;
-                notice.settle_owner(cx);
+                notice.skip(version, cx);
             }
         }
         true
@@ -354,7 +381,33 @@ pub(super) fn settled(installed: &str, cx: &mut App) {
     });
 }
 
+pub(super) fn skip(version: &str, cx: &mut App) {
+    if let Some(notice) = controller(cx) {
+        notice.update(cx, |notice, cx| notice.skip(version, cx));
+    }
+}
+
 impl Notice {
+    fn skip(&mut self, version: &str, cx: &mut Context<Self>) {
+        self.dismissed_here.insert(version.to_owned());
+        if let Err(error) = dismiss(version) {
+            eprintln!("rex-gui: could not save the dismissed update: {error}");
+        }
+        if self.offer.take_if(|offer| offer.release.version == version).is_some() {
+            self.restore_focus(cx);
+            self.settle_owner(cx);
+        }
+    }
+
+    fn arm(&self, cx: &mut App) {
+        if self.automatic
+            && let (Some(copy), Some(candidate)) = (&self.target, &self.ready)
+            && !self.dismissed_here.contains(&candidate.version)
+        {
+            idle::automatic(copy, candidate, cx);
+        }
+    }
+
     /// The card to show. An offer waits while About Rex Ox installs a
     /// release, because a second way in would only compete with it.
     fn shown(&self, cx: &App) -> Option<&Available> {
@@ -436,7 +489,7 @@ impl Notice {
             _delivery: cx.spawn(async move |this, cx| {
                 let (mut result, target) = worker.await.unwrap_or_default();
                 let mut ready = None;
-                if let (Some(copy), Some(offer)) = (target, &result.offer) {
+                if let (Some(copy), Some(offer)) = (target.clone(), &result.offer) {
                     let version = offer.release.version.clone();
                     let _ = this.update(cx, |notice, cx| {
                         notice.downloading = Some(version.clone());
@@ -463,9 +516,15 @@ impl Notice {
                     notice.downloading = None;
                     if result.replace_offer {
                         notice.ready = ready;
+                        notice.target = target;
                         let version = result.offer.as_ref().map(|o| o.release.version.clone());
                         notice.replace(result.offer, cx);
                         cx.defer(move |cx| crate::about::listing_changed(version.as_deref(), cx));
+                        cx.defer(|cx| {
+                            if let Some(controller) = controller(cx) {
+                                controller.update(cx, |notice, cx| notice.arm(cx));
+                            }
+                        });
                         cx.refresh_windows();
                     }
                     notice.schedule(result.next, cx);
@@ -481,7 +540,9 @@ fn dismissal_path(offered: &str) -> Option<PathBuf> {
 }
 
 pub(super) fn dismissed(offered: &str) -> bool {
-    dismissal_path(offered).is_some_and(|path| path.is_file())
+    // Only absence is permission. An unreadable marker must not undo Later.
+    !dismissal_path(offered)
+        .is_some_and(|path| path.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound))
 }
 
 pub(super) fn dismiss(offered: &str) -> io::Result<()> {

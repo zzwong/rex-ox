@@ -821,6 +821,24 @@ fn download_override_distinguishes_absence_from_false_and_requires_literal_true(
 }
 
 #[test]
+fn automatic_install_requires_its_own_literal_opt_in() {
+    let key = "install_updates_automatically";
+    assert!(!Settings::default().install_updates_automatically);
+    assert!(
+        !Settings::parse(r#"{"auto_install_updates":true,"download_updates_automatically":true}"#)
+            .install_updates_automatically
+    );
+    for value in [json!(true), json!(false), json!("true"), json!(1), json!([]), Value::Null] {
+        let parsed = Settings::parse_json(&json!({(key): value}));
+        assert_eq!(parsed.install_updates_automatically, value == json!(true));
+        assert_eq!(
+            Settings::parse_json(&parsed.to_json()).install_updates_automatically,
+            parsed.install_updates_automatically
+        );
+    }
+}
+
+#[test]
 fn settings_ignores_invalid_startup_command_without_dropping_other_settings() {
     assert!(Settings::parse("{}").startup_command.is_empty());
     for value in [json!(" \t"), json!("echo 'invalid"), json!("echo\0"), json!(["echo"]), Value::Null] {
