@@ -24,6 +24,7 @@ from terminal_bench import (HERE, BenchError, Events, Usage, amdgpu_clients, boo
                             guard_socket_paths, gui_environment, hardware_proof, idle_process_stats, launch_gui,
                             layout, main, parse_args, private_lab, run)
 from terminal_link import ControlPing
+from terminal_tabs import Fixture, destination_paint, interval, route, switch_summary, wire_stats
 from terminal_transitions import request_resize
 from terminal_workload import BURST_CASES, DEFAULT_CASES, make_ansi, marker, publish, screen
 
@@ -262,6 +263,87 @@ class DriverTests(ScratchTest):
         off = parse_args(["--rex", sys.executable, "--bin", sys.executable, "--smooth", "off"])
         self.assertEqual((default.smooth, off.smooth), ("on", "off"))
 
+    def test_large_session_is_opt_in_and_uses_one_pane_per_tab(self):
+        command = ["--rex", sys.executable, "--bin", sys.executable]
+        self.assertNotIn("large-session", parse_args(command).only)
+        case = command + ["--only", "large-session"]
+        self.assertEqual(parse_args(case).tabs, [1, 10, 50, 64])
+        self.assertEqual(parse_args(case + ["--tabs", "4,100"]).tabs, [4, 100])
+        self.assertEqual(parse_args(case).busy_tabs, "all")
+        self.assertEqual(parse_args(case + ["--busy-tabs", "last"]).busy_tabs, "last")
+        for extra in (["--tabs", "0"], ["--tabs", "101"], ["--tabs", "8,8"], ["--tabs", "10,"],
+                      ["--panes", "both"], ["--only", "large-session,idle"], ["--link-rtt", "40"]):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args(case + extra)
+        self.assertTrue(parse_args(case + ["--rapid-switches"]).rapid_switches)
+        for extra in (["--tabs", "10"], ["--busy-tabs", "last"], ["--rapid-switches"]):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args(command + extra)
+
+    def test_tab_route_visits_every_tab_then_returns(self):
+        for count in (1, 2, 7, 8, 10, 50, 64, 100):
+            current = 0
+            seen = {0}
+            for target, chord in route(count):
+                if chord[-1].isdigit():
+                    current = int(chord[-1]) - 1
+                else:
+                    current += {"pagedown": 1, "pageup": -1}[chord[-1]]
+                self.assertEqual(current, target)
+                seen.add(target)
+            self.assertEqual(seen, set(range(count)))
+            self.assertEqual(current, 0)
+
+    def test_stale_destination_is_an_error_even_if_new_output_follows(self):
+        log = self.root / "events"
+        log.write_bytes(b"10 marker RXBENCH00000001\n20 marker RXBENCH00000002\n")
+        events = Events(log)
+        self.assertIsNone(destination_paint(events, 3, 1, 2, 21))
+        self.assertEqual(destination_paint(events, 3, 1, 2, 11), 20)
+        with self.assertRaisesRegex(ValueError, "stale destination paint in tab 4"):
+            destination_paint(events, 3, 1, 2, 10)
+
+    def test_tab_switch_summary_separates_distance_and_revisits(self):
+        self.assertEqual(switch_summary([]), {})
+        times = switch_summary([{"visit": visit, "distance": distance, "ms": i}
+                                for i, (visit, distance) in enumerate(
+                                    [("first", 1), ("first", 1), ("first", 7), ("revisit", 1)])])
+        self.assertEqual(times["first_adjacent"], {"count": 2, "p50": 0.5, "p95": 1, "max": 1})
+        self.assertEqual(times["first_distant"]["p50"], 2)
+        self.assertEqual(times["revisit_adjacent"]["p50"], 3)
+
+    def test_tab_interval_uses_deltas_in_both_directions(self):
+        a = {"at_ns": 100, "up": 410, "down": 10, "cpu_s": 1}
+        b = {"at_ns": 2_000_000_100, "up": 415, "down": 20, "cpu_s": 4}
+        self.assertEqual(interval(a, b), {"seconds": 2, "cpu_pct": 150, "bytes": 15})
+
+    def test_count_only_live_streams_from_the_trial_gui(self):
+        log = """00:00:01 conn 1 control down perf welcome r31 client=abc peer=pid:45
+00:00:01 conn 2 data down perf data welcome peer=pid:45
+00:00:01 conn 3 data down perf data welcome peer=pid:45
+00:00:01 conn 4 data down perf data welcome peer=pid:456
+00:00:01 traffic 100 2 4
+00:00:01 conn 3 data closed
+00:00:01 traffic 200 21 42
+"""
+        self.assertEqual(wire_stats(log, 45),
+                         {"at_ns": 200, "api_revision": 31, "streams": 1, "up": 21, "down": 42})
+        closed = "00:00:01 conn 2 data closed\n"
+        self.assertEqual(wire_stats(log + closed, 45)["streams"], 1)
+        with self.assertRaisesRegex(ValueError, "traffic"):
+            wire_stats(log.split("00:00:01 traffic")[0], 45)
+        for extra in (closed + "00:00:01 traffic 300 21 42\n", log):
+            with self.assertRaises(ValueError):
+                wire_stats(log + extra, 45)
+
+    def test_only_the_visible_pane_can_change_owners_before_the_sweep(self):
+        fixture = Fixture(self.root, "s", ["a", "b"], {"a": None, "b": "other"}, [], [], [], 0)
+        with patch("terminal_tabs.owner_map", return_value={"a": "gui", "b": "other"}) as owners:
+            fixture.check_hidden(None)
+            owners.return_value["b"] = "gui"
+            with self.assertRaisesRegex(ValueError, "ownership"):
+                fixture.check_hidden(None)
+
     def test_socket_path_limits_use_bytes_not_characters(self):
         with patch.dict(os.environ, {"TMPDIR": str(self.root / ("λ" * 28))}):
             lab = private_lab()
@@ -492,7 +574,7 @@ PTY_WAIT = 30
 
 
 class WorkloadTests(ScratchTest):
-    def start_worker(self, case, *, samples=0, updates=0):
+    def start_worker(self, case, *, samples=0, updates=0, pane=0):
         folder = self.root / case
         folder.mkdir()
         master, slave = pty.openpty()
@@ -500,7 +582,7 @@ class WorkloadTests(ScratchTest):
         try:
             termios.tcsetwinsize(slave, (12, 50))
             child = subprocess.Popen([sys.executable, "-I", "-B", str(HERE / "terminal_workload.py"), case,
-                                      str(folder), "0", "531", "532", "533", "0.1", "20", str(samples), str(updates)],
+                                      str(folder), str(pane), "531", "532", "533", "0.1", "20", str(samples), str(updates)],
                                      stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
         finally:
             os.close(slave)
@@ -518,6 +600,21 @@ class WorkloadTests(ScratchTest):
 
         expect(marker(531))
         return folder, master, expect
+
+    def test_hidden_tab_output_and_input_receipt(self):
+        folder, master, expect = self.start_worker("large-session", pane=1)
+        (folder / "start-1").touch()
+        expect(b"\x1b[3;1H000000000000")
+        (folder / "stop").touch()
+        expect(marker(532))
+        os.write(master, b"xx")
+        expect(marker(534))
+        (folder / "finish").touch()
+        deadline = time.monotonic() + PTY_WAIT
+        while not (folder / "keys-1").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertGreater(json.loads((folder / "done-1").read_text())["bytes"], 0)
+        self.assertEqual(json.loads((folder / "keys-1").read_text()), {"keys": 2, "grid": [50, 12]})
 
     def expect_pty(self, master, data, value):
         deadline = time.monotonic() + PTY_WAIT

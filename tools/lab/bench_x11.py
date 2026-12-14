@@ -91,6 +91,9 @@ class BenchX11:
     def tap(self, key):
         return self.request("key", key)
 
+    def timed_chord(self, *names):
+        return self.request("chord", names)
+
     def move(self, x, y):
         self.request("move", x, y)
 
@@ -115,6 +118,12 @@ def serve():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from xtest import X11
     display = X11(os.environ["DISPLAY"])
+
+    def chord(names):
+        at = time.monotonic_ns()
+        display.chord(names)
+        return at
+
     def click():
         display.button(1, True)
         at = time.monotonic_ns()
@@ -137,7 +146,7 @@ def serve():
 
     try:
         display.require_xtest()
-        operations = {"focus": display.focus_fullscreen, "key": display.tap, "move": display.move,
+        operations = {"focus": display.focus_fullscreen, "key": display.tap, "chord": chord, "move": display.move,
                       "click": click, "resize-pid": resize, "focus-pid": lambda *args: focus_pid(display, *args),
                       "pixels": lambda *args: first_pixels(display, *args),
                       "window-owners": display.named_window_owners,

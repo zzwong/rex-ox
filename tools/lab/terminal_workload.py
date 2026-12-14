@@ -18,7 +18,7 @@ from kitty_image import apc, pixels
 DEFAULT_CASES = ("seq", "ansi", "redraw", "idle", "key-idle", "key-busy",
                  "scroll-held", "swipe", "swipe-long")
 BURST_CASES = ("unicode-burst", "styled-burst", "kitty-burst", "sync-burst")
-CASES = (*DEFAULT_CASES, "startup", "tab-switch", "session-switch", "resize", "reconnect", *BURST_CASES)
+CASES = (*DEFAULT_CASES, "startup", "tab-switch", "session-switch", "large-session", "resize", "reconnect", *BURST_CASES)
 SCROLL_CASES = ("scroll-held", "swipe", "swipe-long")
 # The scroll cases put the terminal in history without making the benchmark
 # wait as long as seq's full output.
@@ -159,9 +159,45 @@ def stepped_workload(args, grid, payloads):
                                                         "bytes": len(payload) + len(tail)})
 
 
+def tab_worker(args):
+    """Keep the tab marker on row one and the unique reply to each x on row two."""
+    tty.setraw(0)
+    write(CLEAR + marker_line(args.ready))
+    publish(args.folder / f"ready-{args.pane}", True)
+    start, stop, finish = (args.folder / name for name in ("start", "stop", "finish"))
+    own_start = args.folder / f"start-{args.pane}"
+    sent = keys = 0
+    began = None
+    stopped = False
+    while not finish.exists():
+        if not stopped and stop.exists():
+            stopped = True
+            elapsed = time.monotonic() - began if began is not None else 0
+            write(marker_line(args.done))
+            publish(args.folder / f"done-{args.pane}", {"bytes": sent, "seconds": elapsed})
+        if not stopped and args.pane and (start.exists() or own_start.exists()):
+            if began is None:
+                began = time.monotonic()
+            # Fixed-width changes at 10 Hz, independent of terminal resize.
+            payload = b"\x1b[3;1H" + f"{sent:012d}".encode("ascii")
+            write(payload)
+            sent += len(payload)
+        until = time.monotonic() + 0.1
+        while select.select([0], [], [], max(0, until - time.monotonic()))[0]:
+            data = os.read(0, 1024)
+            if not data:
+                raise EOFError("PTY closed")
+            for _ in range(data.count(KEY.encode())):
+                write(b"\x1b[2;1H" + marker(args.first_key + keys))
+                keys += 1
+    publish(args.folder / f"keys-{args.pane}", {"keys": keys, "grid": list(os.get_terminal_size(1))})
+
+
 def run(args):
     folder = args.folder
     wait_for(folder / "prepare")
+    if args.case == "large-session":
+        return tab_worker(args)
     if args.case == "startup":
         # Seed the actual PTY before opening the window. Waiting for a resize
         # or asking the worker to draw after launch would contaminate startup.

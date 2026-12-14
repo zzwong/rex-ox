@@ -3186,7 +3186,7 @@ cases below with `--only`. Use `--api-revision 20` with snapshot.2683 to
 exercise the API floor.
 `--size large` means `2560x1440`; pass `--size WxH` for another size.
 `--panes both` runs one pane and a 4×2 tiled layout. The benchmark uses
-all panes for output workloads. Key probes always go to the first pane.
+all panes for output workloads. The typing cases target the first pane.
 `--quick` reduces the file sizes, timings, and key count; use it to check
 setup, not for the comparison. `--timeout` is the overall wait for a
 finite workload's completion paint (default 120 seconds). `--smooth off`
@@ -3201,7 +3201,7 @@ under shared-writable directories without the sticky bit. The
 `rex-lab` directory itself must be yours and not writable by others.
 The Xvfb display uses its own authorization cookie, and headless GNOME uses
 its own bus and Wayland socket. The driver focuses the workspace window and
-fills the display before confirming a paint in every pane. Settings and
+fills the display before checking the visible panes. Settings and
 reopen state are fresh for each launch. With `--compare`, the two
 binaries launch back-to-back for each case and repetition; the order
 reverses on even repetitions. Each launch gets a new session and pane
@@ -3247,6 +3247,59 @@ device. `scroll-held` reports the same metrics as `idle`. `swipe` and
 `swipe-long` report paint rate and frame gaps over the gesture, and
 `last_event_to_last_paint_ms` from the final motion to the last paint
 (`null` when the last paint occurred before the final motion).
+
+### Large sessions
+
+Use `large-session` to measure how hidden tabs affect the first visible
+terminal. It runs alone with one terminal per tab. The default counts are
+1, 10, 50 and 64. Rex Server 1.0.1 limits a session to 64 windows. You can
+request up to 100 with `--tabs` on a server that supports that many.
+
+```sh
+tools/lab/terminal_bench.py --rex /path/to/rex --bin /path/to/baseline \
+    --compare /path/to/candidate --only large-session --tabs 1,10,50,64 \
+    --repeat 4 --out /path/to/results/x11
+```
+
+Run again with `--backend gnome` and a separate output directory for
+Wayland. Use the same machine, release profile, display size and server
+for both builds. Even repetitions reverse the launch order. Check the
+negotiated `api_revision` and the grids in `receipts` before comparing
+the runs. Motion is off.
+
+The driver seeds each terminal with its own marker before launch.
+`launch_to_content_ms` ends when the stage first paints the marker for
+tab 1. After the window has focus and fills the display, the driver types
+`x`. `launch_to_reply_ms` includes that setup and ends at the first paint
+of the reply. `first_key_ms` starts at virtual key injection. These are
+application paint times. They exclude GPU submission and scanout.
+
+After eight idle seconds the driver times 20 keys, then another 20 with
+each hidden terminal writing 18 bytes about ten times a second. The
+single-tab case skips the second set. Use `--busy-tabs last` to limit
+background output to the last hidden tab. Compare `background_bytes_per_s`
+(aggregate PTY output) with the relay bytes in `intervals.background`,
+which include foreground keys, replies, control traffic and framing.
+
+With at least eight tabs, the driver jumps to tab 8 and back. It then
+visits each tab in order and revisits the first two. The driver pauses
+120 ms before each shortcut, outside the switch timing. Use
+`--rapid-switches` to omit that pause. Each entry in `switches` records
+the distance, first visit or revisit, and time from shortcut
+injection to the destination's final marker. The driver checks hidden
+pane ownership before the sweep. A stale destination marker, missing
+reply or wrong key count fails the trial. A separate key probe after
+each first visit checks where input went.
+
+`checkpoints` records the live data streams, cumulative bytes in both
+directions through the private relay, GUI CPU seconds and resident KiB.
+Compare `startup` (first reply), `settled` (half a second later), `sweep`
+(after all visits) and `final` (another half second later). The sweep
+interval includes the input checks. CPU percentages use one core as 100%.
+The `switch_ms` summaries separate first visits from revisits and
+adjacent switches from jumps. Pool raw samples in each group to compare
+percentiles across trials. See the [large-session baseline](lab-large-sessions.md)
+for a worked comparison on X11 and Wayland.
 
 ### Additional measurements
 

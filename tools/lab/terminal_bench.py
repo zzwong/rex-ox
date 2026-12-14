@@ -5,14 +5,12 @@ import argparse
 import contextlib
 import itertools
 import json
-import math
 import os
 import re
 import secrets
 import shlex
 import shutil
 import signal
-import statistics
 import subprocess
 import sys
 import time
@@ -24,11 +22,14 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 
 import lab as kit  # noqa: E402
+import terminal_tabs  # noqa: E402
 from core import WORKSPACE_TITLES_WITH_LEGACY, Lab, group_running, prepare_private_directory  # noqa: E402
 from fonts import warn_default  # noqa: E402
 from gnome import WAYLAND_DISPLAY, Gnome  # noqa: E402
 from lab import ROLES_IN_STOP_ORDER, api_revision, check, display_env, endpoint, gui_start, server_start  # noqa: E402
 from terminal_link import BenchRelay, ControlPing  # noqa: E402
+from terminal_metrics import (BenchError, TICKS_PER_SECOND, idle_process_sample,  # noqa: E402
+                              read_worker_reports, summary)
 from terminal_profile import profile_process  # noqa: E402
 from terminal_transitions import request_resize, switch_samples  # noqa: E402
 from terminal_workload import (BURST_CASES, CASES, DEFAULT_CASES, HZ, KEY, SCROLL_CASES,  # noqa: E402
@@ -37,13 +38,8 @@ from bench_x11 import BenchX11  # noqa: E402
 from xtest import xauth_record  # noqa: E402
 
 POLL = 0.005
-TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK")
 KEY_CASES = ("key-idle", "key-busy")
 SWITCH_CASES = ("tab-switch", "session-switch")
-
-
-class BenchError(RuntimeError):
-    pass
 
 
 def child_exit(child):
@@ -380,17 +376,6 @@ class Usage:
                 "threads_sampled": len(shared), "threads_at_edges": [len(self.switches), len(end.switches)]}
 
 
-def idle_process_sample(pid):
-    start = time.monotonic_ns()
-    proc = Path(f"/proc/{pid}")
-    stat = (proc / "stat").read_text().rsplit(")", 1)[1].split()
-    rss = next((int(line.split()[1]) for line in (proc / "status").read_text().splitlines()
-                if line.startswith("VmRSS:")), None)
-    if rss is None:
-        raise BenchError("rex-gui VmRSS is unavailable")
-    return (start + time.monotonic_ns()) // 2, int(stat[11]) + int(stat[12]), rss
-
-
 def idle_process_stats(samples):
     raw = [{"at_s": (at - samples[0][0]) / 1e9, "rss_kib": rss} for at, _, rss in samples]
     for row, (start, before, _), (end, after, _) in zip(raw[1:], samples, samples[1:]):
@@ -418,12 +403,6 @@ def idle_exits_per_second(first, last):
     if before and before.keys() == after.keys() and all(after[k] >= v for k, v in before.items()):
         return sum(after[k] - v for k, v in before.items()) / (end - start)
     return None
-
-
-def summary(values):
-    ordered = sorted(values)
-    return {"p50": statistics.median(ordered), "p95": ordered[math.ceil(len(ordered) * 0.95) - 1],
-            "max": ordered[-1]}
 
 
 def process_environment(pid):
@@ -503,12 +482,6 @@ def hardware_proof(proc, before):
         if (delta := ns - before.get((node, client), 0)) > 0:
             return {"driver": "amdgpu", "render_node": node, "vulkan_icd": icd[0][1:], "gfx_delta_ns": delta}
     return None
-
-
-def read_worker_reports(lab, job, kind, panes, child):
-    paths = [job / f"{kind}-{i}" for i in range(panes)]
-    lab.wait(lambda: all(p.is_file() for p in paths), 10, f"{kind} reports from all {panes} panes", child)
-    return [json.loads(p.read_text()) for p in paths]
 
 
 def gesture_point(size):
@@ -685,10 +658,10 @@ def make_profile(job, args, *, sidebar=False):
     (config / "settings.json").write_text(json.dumps(settings) + "\n")
 
 
-def start_workers(lab, args, job, sid, blocks, case, ready_tokens, *, end_tokens=None, first_key=0, seconds=0):
+def start_workers(lab, args, job, sid, blocks, case, ready_tokens, *, end_tokens=None, first_keys=None, seconds=0):
     for i, block in enumerate(blocks):
         worker = [sys.executable, "-I", "-B", str(HERE / "terminal_workload.py"), case, str(job), str(i),
-                  str(ready_tokens[i]), str(end_tokens[i] if end_tokens else 0), str(first_key),
+                  str(ready_tokens[i]), str(end_tokens[i] if end_tokens else 0), str(first_keys[i] if first_keys else 0),
                   str(seconds), str(args.seq_lines), str(args.samples), str(args.burst_updates)]
         lab.rex("send", "-s", sid, "-b", block, "exec " + shlex.join(worker) + "\r")
 
@@ -762,11 +735,59 @@ def startup_samples(lab, args, job, binary, sid, ready_tokens, gui_base):
                                for name in ("launch_to_frame_ms", "launch_to_content_ms")}}
 
 
-def trial(lab, args, job_id, binary, case, panes, tokens, display, *, gui_base=None, relay=None, rtt=None):
+def focus_gui(lab, args, display, child, events):
+    lab.wait(lambda: events.read().frames, 25, "first frame (binary needs --features terminal-bench)", child)
+    if args.backend == "x11":
+        width, height = map(int, args.size.split("x"))
+        focus = lambda: display.focus_pid(child.pid, width, height)
+    else:
+        focus = lambda: display.focus_window(child.pid, title=WORKSPACE_TITLES_WITH_LEGACY, fullscreen=True)
+    # Focus queries on GNOME cross D-Bus; don't flood the shell while it maps the window.
+    def focused():
+        if focus():
+            return True
+        time.sleep(0.1)
+        return False
+
+    lab.wait(focused, 20, "focused full-size workspace window", child)
+
+
+def tab_trial(lab, args, job, binary, sid, blocks, ready, tokens, display, gui_base, relay):
+    count = len(blocks)
+    done = [next(tokens) for _ in blocks]
+    # The first pane receives the launch probe and two sets of keys. Each
+    # remaining pane gets one distinct reply token after its first switch.
+    replies = [next(tokens)]
+    for _ in range(2 * args.key_samples):
+        next(tokens)
+    replies.extend(next(tokens) for _ in blocks[1:])
+    start_workers(lab, args, job, sid, blocks, "large-session", ready, end_tokens=done,
+                  first_keys=replies)
+    (job / "prepare").touch()
+    read_worker_reports(lab, job, "ready", count, None)
+    owners = terminal_tabs.owner_map(lab, sid)
+    log = lab.dir / "logs/relay.log"
+    offset = log.stat().st_size if log.exists() else 0
+    relay.start()
+    child, events, launch = launch_gui(lab, args, job, binary, sid, "large-session", gui_base, via_relay=True)
+    try:
+        focus_gui(lab, args, display, child, events)
+        fixture = terminal_tabs.Fixture(job, sid, blocks, owners, ready, done, replies, offset)
+        stats = terminal_tabs.measure_tabs(lab, args, fixture, child, display, events, launch)
+        if args.gpu:
+            stats["gpu_proof"] = lab.wait(lambda: hardware_proof(Path(f"/proc/{child.pid}"), {}), 3,
+                                          "AMDGPU graphics work", child)
+        return stats
+    finally:
+        lab.reap("gui")
+        relay.stop()
+
+
+def trial(lab, args, job_id, binary, case, panes, tokens, display, *, gui_base=None, relay=None, rtt=None, tabs=None):
     job = lab.dir / f"b{job_id}"
     label = f"bench-{job_id}"
-    sid, windows = create_session(lab, label, panes, 2 if case == "tab-switch" else 1)
-    blocks = windows[0]["block_ids"]
+    sid, windows = create_session(lab, label, panes, tabs or (2 if case == "tab-switch" else 1))
+    blocks = [w["block_ids"][0] for w in windows] if tabs else windows[0]["block_ids"]
     ready_tokens = [next(tokens) for _ in blocks]
     result = {"trial": job.name, "case": case, "panes": panes, "binary": str(binary)}
     if case == "startup":
@@ -777,6 +798,10 @@ def trial(lab, args, job_id, binary, case, panes, tokens, display, *, gui_base=N
 
     make_profile(job, args, sidebar=case == "session-switch")
     other_sid, targets = None, None
+    if tabs:
+        stats = tab_trial(lab, args, job, binary, sid, blocks, ready_tokens, tokens, display, gui_base, relay)
+        lab.rex("kill", sid)
+        return {**result, **stats}
     if case in SWITCH_CASES:
         if case == "tab-switch":
             other_blocks = windows[1]["block_ids"]
@@ -795,26 +820,13 @@ def trial(lab, args, job_id, binary, case, panes, tokens, display, *, gui_base=N
         key_tokens = [next(tokens) for _ in range(args.key_samples)] if case in KEY_CASES else []
         seconds = args.idle_seconds if case in ("idle", "scroll-held") else args.redraw_seconds
         start_workers(lab, args, job, sid, blocks, case, ready_tokens, end_tokens=end_tokens,
-                      first_key=key_tokens[0] if key_tokens else 0, seconds=seconds)
+                      first_keys=[key_tokens[0]] * panes if key_tokens else None, seconds=seconds)
     via_relay = rtt is not None or case == "reconnect"
     if via_relay:
         relay.delay(rtt or 0)
     child, events, _ = launch_gui(lab, args, job, binary, sid, case, gui_base, via_relay=via_relay)
     try:
-        lab.wait(lambda: events.read().frames, 25, "first frame (binary needs --features terminal-bench)", child)
-        if args.backend == "x11":
-            width, height = map(int, args.size.split("x"))
-            focus = lambda: display.focus_pid(child.pid, width, height)
-        else:
-            focus = lambda: display.focus_window(child.pid, title=WORKSPACE_TITLES_WITH_LEGACY, fullscreen=True)
-        # Focus queries on GNOME cross D-Bus; don't flood the shell while it maps the window.
-        def focused():
-            if focus():
-                return True
-            time.sleep(0.1)
-            return False
-
-        lab.wait(focused, 20, "focused full-size workspace window", child)
+        focus_gui(lab, args, display, child, events)
         time.sleep(0.75)  # Allow the fullscreen geometry to reach the PTYs.
         proc = Path(f"/proc/{child.pid}")
         # Switch fixtures are seeded before launch, so the initial paint can
@@ -883,6 +895,14 @@ def cases_arg(value):
     return values
 
 
+def tabs_arg(value):
+    if re.fullmatch(r"[0-9]{1,3}(,[0-9]{1,3})*", value):
+        counts = [int(x) for x in value.split(",")]
+        if len(set(counts)) == len(counts) and all(1 <= n <= 100 for n in counts):
+            return counts
+    raise argparse.ArgumentTypeError("expected distinct tab counts from 1 to 100")
+
+
 def rtts_arg(value):
     if re.fullmatch(r"[0-9]{1,4}(,[0-9]{1,4})*", value):
         values = [int(rtt) for rtt in value.split(",")]
@@ -915,6 +935,9 @@ def parse_args(argv=None):
     parser.add_argument("--panes", choices=("1", "8", "both"), default="1")
     parser.add_argument("--size", type=size_arg, default="standard", help="standard (default), large, or WxH")
     parser.add_argument("--only", type=cases_arg, default=None, help="comma-separated cases: " + ", ".join(CASES))
+    parser.add_argument("--tabs", type=tabs_arg, help="tab counts for --only large-session (default 1,10,50,64)")
+    parser.add_argument("--busy-tabs", choices=("all", "last"), help="hidden output for large-session (default all)")
+    parser.add_argument("--rapid-switches", action="store_true", help="skip the pause before each large-session switch")
     parser.add_argument("--link-rtt", type=rtts_arg, help="run selected key cases through the relay at these RTTs (ms)")
     parser.add_argument("--api-revision", type=api_revision, help="cap the highest Rex API revision the GUI offers")
     parser.add_argument("--smooth", choices=("on", "off"), default="on",
@@ -930,6 +953,13 @@ def parse_args(argv=None):
                      [case for case in DEFAULT_CASES if args.backend == "gnome" or case not in SCROLL_CASES])
     elif args.backend == "x11" and any(case in SCROLL_CASES for case in args.only):
         parser.error("scroll-held, swipe and swipe-long need --backend gnome; Xvfb has no precise scroll device")
+    if "large-session" in args.only:
+        if args.only != ["large-session"] or args.panes != "1" or args.perf:
+            parser.error("large-session runs alone with one pane per tab and without --perf")
+        args.tabs = args.tabs or [1, 10, 50, 64]
+        args.busy_tabs = args.busy_tabs or "all"
+    elif args.tabs or args.busy_tabs or args.rapid_switches:
+        parser.error("--tabs, --busy-tabs and --rapid-switches require --only large-session")
     if args.link_rtt and not set(KEY_CASES).intersection(args.only):
         parser.error("--link-rtt needs key-idle or key-busy")
     if args.perf and not args.out:
@@ -982,16 +1012,18 @@ def run(lab, args, out):
         pane_counts = (1, 8) if args.panes == "both" else (int(args.panes),)
         job_ids = itertools.count(1)
         tokens = iter(range(1, 100_000_000))
-        relay = BenchRelay(lab)
-        for panes, case in itertools.product(pane_counts, args.only):
+        relay = BenchRelay(lab, audit_perf=bool(args.tabs))
+        for panes, case, tabs in itertools.product(pane_counts, args.only, args.tabs or [None]):
             rtts = args.link_rtt if args.link_rtt and case in KEY_CASES else [None]
             for rtt, rep in itertools.product(rtts, range(1, args.repeat + 1)):
                 order = interleaved(binaries, rep)
                 link = "" if rtt is None else f" / {rtt} ms relay RTT"
+                if tabs:
+                    link = f" / {tabs} tabs"
                 for label, binary in order:
                     print(f"{case} / {panes} pane(s){link} / repeat {rep}: {label} {binary}", file=sys.stderr, flush=True)
                     result = trial(lab, args, next(job_ids), binary, case, panes, tokens, display,
-                                   gui_base=gui_base, relay=relay, rtt=rtt)
+                                   gui_base=gui_base, relay=relay, rtt=rtt, tabs=tabs)
                     emit({"kind": "trial", "role": label, "repeat": rep, **result}, out)
     finally:
         if args.backend == "x11":

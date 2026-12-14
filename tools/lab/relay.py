@@ -46,6 +46,7 @@ import asyncio
 import json
 import os
 import re
+import signal
 import struct
 import sys
 import time
@@ -63,6 +64,7 @@ settings = {"stall": 0, "delay_ms": 0, "rate_kib": 0, "only": "all", "hold": Non
 hold_seen = 0
 drop_reply_armed = False
 opened = 0
+traffic = {"up": 0, "down": 0}
 GATE_TIMEOUT = 12
 GATE_SELECTORS = frozenset(("session.attach", "session.view", "session.resize_pane", "block.method/write",
                             "session.move_block", "session.float_block")) | CLOSE_SELECTORS
@@ -400,6 +402,8 @@ async def pump(name: str, reader, writer, kind: str, born: int, upward: bool, he
 
     async def read():
         while chunk := await reader.read(65536):
+            if wire:
+                traffic["up" if upward else "down"] += len(chunk)
             for unit in reader_frames.feed(chunk) if reader_frames else [chunk]:
                 await queue.put((time.monotonic(), unit))
             if (pause := paced(len(chunk), kind)) > 0:
@@ -527,6 +531,8 @@ async def handle(client_r, client_w, server, audit, gates=None, *, wire=None):
     try:
         # A socket read can split the upgrade or include the first frame.
         head = await client_r.readuntil(b"\r\n\r\n")
+        if wire:
+            traffic["up"] += len(head)
         if head.startswith(b"GET /api/data"):
             kind = "data"
         elif head.startswith(b"GET /api/control"):
@@ -568,6 +574,9 @@ async def main(listen, server, control, audit_factory, tcp_port=None, *, perf=Fa
 
     if perf:
         from perf_wire import WireAudit, peer_name
+        # Sample on demand. Logging every chunk would perturb the measured traffic.
+        asyncio.get_running_loop().add_signal_handler(
+            signal.SIGUSR1, lambda: log(f"traffic {time.monotonic_ns()} {traffic['up']} {traffic['down']}"))
     tls = None
     if tls_dir is not None:
         import ssl
