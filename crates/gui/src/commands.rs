@@ -2515,8 +2515,8 @@ mod tests {
         assert_eq!(entry.scope, Scope::LocalOnly);
         assert!(entry.row && !entry.repeats);
         assert_eq!(shortcut_command(id), Some(Command::RelaunchWhenIdle));
-        let settings = crate::settings::Settings::default();
-        assert!(crate::keybind::Keymap::new(&settings.shortcuts).hint(&Command::RelaunchWhenIdle).is_none());
+        let shortcut = crate::settings::default_shortcuts().into_iter().find(|e| e.id == id).unwrap();
+        assert!(shortcut.default_keys.is_empty());
     }
 
     #[::core::prelude::v1::test]
@@ -2527,8 +2527,8 @@ mod tests {
         assert_eq!(entry.scope, Scope::LocalOnly);
         assert!(entry.row && !entry.repeats);
         assert_eq!(shortcut_command(id), Some(Command::InstallAndRelaunch));
-        let settings = crate::settings::Settings::default();
-        assert!(crate::keybind::Keymap::new(&settings.shortcuts).hint(&Command::InstallAndRelaunch).is_none());
+        let shortcut = crate::settings::default_shortcuts().into_iter().find(|e| e.id == id).unwrap();
+        assert!(shortcut.default_keys.is_empty());
     }
 
     #[::core::prelude::v1::test]
