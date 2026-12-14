@@ -801,6 +801,22 @@ suppress_outgoing() (
     # Publish before consuming the selector. While it is still selected the
     # same version cannot be a newer update, even if the switch is interrupted.
     mv -Tn -- "$source" "$dir/rolled-back-$number.json" || exit 1
+    printf '%s\n' "$number"
+)
+
+# A version can be rolled back more than once. Only this exact return to
+# the saved release explains why its own previous link disappeared.
+confirm_rollback() (
+    dir=$data/.rex-ox-update-v1
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] || exit 1
+    literal_link "$store/current" "$previous" || exit 1
+    restored_id=$(base=$previous base_identity) || exit 1
+    file=$dir/rollback-$old.json
+    if exists "$file"; then exit 1; fi
+    umask 077
+    set -C
+    printf '{"base":"%s","identity":"%s","previous":"%s","version":"%s"}\n' \
+        "$previous" "$restored_id" "$consumed" "$outgoing" > "$file"
 )
 
 install_tarball() {
@@ -899,10 +915,15 @@ rollback_tarball() {
     installed_tarball_ok "$previous" || die 'The previous tarball has missing or changed files. Nothing was switched.'
     output=$(versions "$store/$previous/bin") || die 'Could not run the previous tarball. Nothing was switched.'
     if [ -n "$base" ]; then check_roots; fi
-    # Rollback consumes the saved release even if unused directories cannot be removed.
+    # The older release may already be pruned. Read the link itself, not its destination.
+    consumed=$(old=$previous previous_release) || consumed=''
+    if ! literal_link "$store/$previous/.previous" "$consumed" || [ "$consumed" = "$old" ]; then consumed=''; fi
     rm -f -- "$store/$previous/.previous" || die 'Could not clear the saved rollback record. Nothing was switched.'
-    suppress_outgoing || say 'Could not record the version being rolled back.'
+    outgoing=$(suppress_outgoing) || { outgoing=''; say 'Could not record the version being rolled back.'; }
     switch_tarball "$previous"
+    if [ -n "$consumed" ] && [ -n "$outgoing" ]; then
+        confirm_rollback || say 'Could not record the rollback for desktop update recovery.'
+    fi
     prune_releases "$previous"
     say "Rolled back to Rex Ox $(reported_version "$output")."
     printf '%s\n' "$output"
@@ -1067,6 +1088,16 @@ retire_update_record() (
         name=${file##*/source-}
         release_name "${name%.json}" && number=$(rollback_source "$file") &&
             printf '"%s"' "$number" | cmp -s -- - "$file" || continue
+        rm -- "$file"
+    done
+    for file in "$dir"/rollback-release.*.json; do
+        name=${file##*/rollback-}
+        release_name "${name%.json}" && private_record "$file" 600 && jq -es --arg target "${name%.json}" '
+            def release: test("\\Arelease[.][a-zA-Z0-9]{8}\\z");
+            length == 1 and (.[0] | keys == ["base", "identity", "previous", "version"] and
+                (.base | release) and (.previous | release) and ([$target, .base, .previous] | unique | length == 3) and
+                (.identity | test("\\A[a-f0-9]{64}\\z")) and
+                (.version | test("\\A[0-9]+[.][0-9]+[.][0-9]+\\z")))' "$file" >/dev/null 2>&1 || continue
         rm -- "$file"
     done
     file=$dir/failed-launch.json

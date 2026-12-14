@@ -789,6 +789,35 @@ class InstallTests(unittest.TestCase):
         self.run_installer()
         self.assertFalse(marker.exists(), 'repair or upgrade enabled downloads')
 
+    def test_only_a_successful_rollback_records_the_consumed_link(self):
+        newer = 'v9.0.3'
+        for tag in (TAG, NEW_TAG, newer):
+            self.publish(tag)
+        for fail in (True, False):
+            with self.subTest(fail=fail):
+                self.set_roots(self.home / f'bin {fail}', self.home / f'data {fail}')
+                first = self.assert_selected(self.run_installer('--tarball'), TAG)
+                second = self.assert_selected(self.run_installer('--update', tag=NEW_TAG), NEW_TAG, previous=first)
+                third = self.assert_selected(self.run_installer('--update', tag=newer), newer, previous=second)
+                directory = self.data / '.rex-ox-update-v1'
+                confirmation = directory / f'rollback-{third}.json'
+                if fail:
+                    self.run_installer('--rollback', tag=None, late_collision='switch', error='selector rename failure')
+                    self.assertEqual(os.readlink(self.current), third)
+                    self.assertFalse(confirmation.exists())
+                    continue
+                self.assertEqual(self.assert_selected(self.run_installer('--rollback', tag=None), NEW_TAG), second)
+                record = json.loads(confirmation.read_bytes())
+                self.assertRegex(record['identity'], r'^[0-9a-f]{64}$')
+                self.assertEqual(record, dict(base=second, identity=record['identity'], previous=first, version='9.0.3'))
+                self.assertEqual(confirmation.stat().st_mode & 0o777, 0o600)
+                other = directory / 'rollback-release.12345678.json'
+                other.write_text('Lab Alpha')
+                other.chmod(0o600)
+                self.run_installer('--uninstall', tag=None)
+                self.assertFalse(confirmation.exists())
+                self.assertEqual(other.read_text(), 'Lab Alpha')
+
     def test_uninstall_retires_owned_rollback_markers_for_a_clean_reinstall(self):
         self.publish()
         self.publish(NEW_TAG)
@@ -2315,7 +2344,7 @@ def run_coordinator(binary, test, arch):
     fixture = InstallTests()
     try:
         fixture.setUp()
-        for tag in (TAG, NEW_TAG, 'v9.0.3'):
+        for tag in (TAG, NEW_TAG, 'v9.0.3', 'v9.0.4'):
             fixture.publish(tag, arch=arch)
         fixture.run_installer('--tarball', arch=arch)
         saved = fixture.work / 'install.sh'

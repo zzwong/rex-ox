@@ -85,7 +85,38 @@ struct Record {
     phase: Phase,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rollback {
+    base: String,
+    identity: String,
+    previous: String,
+    version: String,
+}
+
 impl Record {
+    // A version-wide suppression marker could be from a different attempt.
+    // Only a post-switch record for this exact target can explain the lost link.
+    fn confirmed_return(&self, selected: &Selection, dir: &Directory) -> io::Result<bool> {
+        let Some(previous) = &self.previous else { return Ok(false) };
+        if self.phase != Phase::Proposed
+            || selected.name != self.base
+            || selected.identity != self.identity
+            || selected.previous.is_some()
+            || !release_name(previous.as_ref())
+            || previous == &self.base
+            || previous == &self.target
+        {
+            return Ok(false);
+        }
+        Ok(dir.read::<Rollback>(&format!("rollback-{}.json", self.target))?.is_some_and(|rollback| {
+            rollback.base == self.base
+                && rollback.identity == self.identity
+                && rollback.previous == *previous
+                && rollback.version == self.version
+        }))
+    }
+
     // Older rollback scripts consume .previous and prune the outgoing
     // release, but leave its version receipt behind. A vetoed proposal
     // names that release as its base, not its target.
@@ -164,7 +195,11 @@ impl Journal {
                 return Err(invalid());
             }
             let store = tarball.data.join(".rex-ox-installer-v1");
-            let reconciled = record.reconcile(&selection, missing(&store.join(&record.target)));
+            let target_gone = missing(&store.join(&record.target));
+            let reconciled = match record.reconcile(&selection, target_gone) {
+                None if target_gone && record.confirmed_return(&selection, &self.0)? => Some(Phase::RolledBack),
+                other => other,
+            };
             // The next proposal replaces transaction.json. Keep a confirmed
             // rollback even if that proposal is vetoed or itself rolled back.
             if record.phase == Phase::RolledBack || reconciled == Some(Phase::RolledBack) {

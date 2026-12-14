@@ -157,6 +157,56 @@ fn rollback_suppression_when_switch_precedes_journal_confirmation() {
 }
 
 #[test]
+fn interrupted_second_upgrade_can_advance_after_confirmed_offline_rollback() {
+    offline(|first, script| {
+        assert!(matches!(install(&first, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        let second = first.reread().unwrap();
+        assert!(second.previous);
+        // Stop after the installer switches, before change() inspects the result.
+        let proposed = {
+            let journal = Journal::open(&second.data).unwrap();
+            let before = journal.inspect(&second).unwrap();
+            update(&second, &journal, &before, "9.0.3", None, None, |_| {}).unwrap();
+            let record = journal.0.read::<serde_json::Value>("transaction.json").unwrap().unwrap();
+            assert_eq!(record["previous"], first.selected.to_str().unwrap());
+            assert_eq!(record["phase"], "Proposed");
+            record
+        };
+        terminal(script, &["--rollback"]);
+        let restored = second.reread().unwrap();
+        assert_eq!(restored.selected, second.selected);
+        assert!(!restored.previous);
+        {
+            let journal = Journal::open(&restored.data).unwrap();
+            assert!(journal.suppressed("9.0.3").unwrap());
+            // A per-version suppression marker alone cannot settle another
+            // proposal, even against the same selected release.
+            for field in ["target", "previous"] {
+                let mut conflict = proposed.clone();
+                conflict[field] = "release.aaaaaaaa".into();
+                journal.0.save("transaction.json", &conflict).unwrap();
+                assert_eq!(journal.inspect(&restored).unwrap_err().kind(), io::ErrorKind::InvalidData);
+                assert_eq!(journal.0.read::<serde_json::Value>("transaction.json").unwrap().unwrap(), conflict);
+            }
+            journal.0.save("transaction.json", &proposed).unwrap();
+            assert_eq!(journal.inspect(&restored).unwrap().version, "9.0.2");
+            assert_eq!(
+                journal.0.read::<serde_json::Value>("transaction.json").unwrap().unwrap()["phase"],
+                "RolledBack"
+            );
+            assert!(!journal.suppressed("9.0.4").unwrap());
+        }
+        assert!(matches!(install(&restored, "9.0.4", None, None, |_| {}), Ended::Done { .. }));
+        let fourth = restored.reread().unwrap();
+        let journal = Journal::open(&fourth.data).unwrap();
+        let pair = journal.inspect(&fourth).unwrap();
+        assert_eq!(pair.version, "9.0.4");
+        assert_eq!(pair.previous.unwrap().version, "9.0.2");
+        assert!(journal.suppressed("9.0.3").unwrap());
+    });
+}
+
+#[test]
 fn neither_terminal_selection_resolves_an_outstanding_proposal() {
     offline(|tarball, script| {
         let installed = mixed_update(&tarball, script);

@@ -774,8 +774,16 @@ It does not need to launch the outgoing clients or trust the last desktop
 proposal. The desktop also records the outgoing version after confirming
 a rollback of a pair that predates these records. If an older saved script
 leaves a version receipt behind, the desktop can use it to block a retry,
-not to authorize a switch. Check both rollback routes offline, then offer
-a newer stable release.
+not to authorize a switch.
+
+When rollback consumes the restored release's own `.previous` link, the
+installer writes `rollback-release.XXXXXXXX.json` after switching back.
+The filename identifies the outgoing release. The record binds its version
+to the restored release name and identity and the link it consumed. If the
+desktop was interrupted before it confirmed the update, it checks that
+record against its proposal and the inspected selection. A version number
+alone cannot explain a missing link. Check both rollback routes offline,
+then offer a newer stable release.
 
 If neither the state nor the settings folder can save **Later**, the
 desktop can save `skipped-VERSION.json` in the same install directory.

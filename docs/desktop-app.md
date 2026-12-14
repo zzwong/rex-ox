@@ -191,9 +191,15 @@ If Rex Ox can't save your choice in the usual folder, it warns you and
 tries to save a backup. If no location is writable, turn off automatic
 installation before you reopen Rex Ox.
 
-Rex Ox waits for a current release check. **Use previous version** and
-the saved installer's offline `--rollback` skip the version you left.
-A newer release can still install.
+Rex Ox waits for a current release check. After **Use previous version**
+or the saved installer's offline `--rollback`, Rex Ox skips automatic
+installation of the version you left if it can confirm the rollback.
+Older installers may not leave enough information. A newer release can
+still install once Rex Ox confirms the selected version.
+
+Rolling back a release candidate such as `vX.Y.Z-rc.N` also skips the
+stable `X.Y.Z` update because both report the same version number. You
+can still install the stable release manually.
 
 Turning off checks, downloads or automatic installation cancels the wait.
 Turning checks or downloads back on leaves automatic installation off.
