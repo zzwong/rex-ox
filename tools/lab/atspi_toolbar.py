@@ -35,24 +35,26 @@ class ToolbarProbe(Smoke):
         self.report = []
 
     def open_gui(self, settings, *, relay):
-        self.cli(["window", "new", "-s", self.SESSION])
-        self.first, self.second = self.wait_tabs(2)
-        for tab, label in [(self.first, FIRST), (self.second, SECOND)]:
-            self.cli(["window", "rename", "-s", self.SESSION, tab, label])
-        self.cli(["window", "focus", "-s", self.SESSION, self.first])
-        self.wait_active(self.first)
-        if self.backend == "x11":
+        if not hasattr(self, "first"):
+            self.cli(["window", "new", "-s", self.SESSION])
+            self.first, self.second = self.wait_tabs(2)
+            for tab, label in [(self.first, FIRST), (self.second, SECOND)]:
+                self.cli(["window", "rename", "-s", self.SESSION, tab, label])
+            self.cli(["window", "focus", "-s", self.SESSION, self.first])
+            self.wait_active(self.first)
+        if self.backend == "x11" and not self.lab.running("dbus"):
             log = self.lab.dir / "logs/dbus-address"
             with log.open("wb") as out:
                 self.lab.spawn("dbus", ["/usr/bin/dbus-daemon", "--session", "--nofork", "--print-address=1",
                                         f"--address=unix:path={self.lab.run}/bus"], self.lab.env(), stdout=out)
             with self.lab.edit_state() as state:
                 state["dbus"] = self.wait_for("private X11 session bus", lambda: log.read_text().strip())
-        env = kit.display_env(self.lab) | {"DBUS_SESSION_BUS_ADDRESS": self.lab.load()["dbus"]}
-        self.bus = PrivateAtspi(self.lab, env)
-        self.bus.start(self.wait_for)
-        self.bus.start_reader()
-        self.atspi = self.bus.atspi
+        if self.bus is None:
+            env = kit.display_env(self.lab) | {"DBUS_SESSION_BUS_ADDRESS": self.lab.load()["dbus"]}
+            self.bus = PrivateAtspi(self.lab, env)
+            self.bus.start(self.wait_for)
+            self.bus.start_reader()
+            self.atspi = self.bus.atspi
         kit.gui_start(self.lab, self.binary, self.SESSION, relay, json.dumps(settings), False, "off",
                       bounds=self.bounds.path, api_revision=self.api_revision, gui_path=self.gui_path,
                       x11_session_bus=self.backend == "x11")
@@ -165,7 +167,15 @@ class ToolbarProbe(Smoke):
             return tab if tab is not None and rect(tab).x < track.x else None
 
         first = self.wait_for("first tab present past the left edge of the strip", clipped)
-        self.grab(FIRST)
+        self.keys("ctrl+shift+p", "text:focus toolbar tabs", "enter")
+        self.wait_for("selected last tab focused", lambda: any(
+            self.state(n, "FOCUSED") and self.state(n, "SELECTED") for n, _ in self.nodes(self.toolbar())
+            if n.get_role() == self.atspi.Role.PAGE_TAB))
+        for _ in range(40):
+            if self.state(self.wait_named(FIRST), "FOCUSED"):
+                break
+            self.keys("left")
+        self.wait_named(FIRST, "FOCUSED")
 
         def visible(flag):
             tab = self.named(FIRST)
@@ -190,6 +200,11 @@ class ToolbarProbe(Smoke):
         self.wait_for("focused selected tab to scroll fully into view", lambda: visible("FOCUSED"))
         self.selected(FIRST)
         self.report.append("PASS focus scrolled the selected tab back into view after wheel scrolling")
+        self.cli(["window", "close", "-s", self.SESSION, self.first])
+        self.wait_tabs(17)
+        self.wait_for("closed tab to leave the toolbar", lambda: self.named(FIRST) is None)
+        self.terminal_tab()
+        self.report.append("PASS closing the focused tab returned keyboard input to the pane")
 
     def run(self):
         if self.backend == "gnome":
@@ -199,7 +214,23 @@ class ToolbarProbe(Smoke):
             self.lab.make()
             run_checked(["gsettings", "set", "org.gnome.desktop.notifications", "show-banners", "false"],
                         self.lab.env(GSETTINGS_BACKEND="keyfile"))
-        self.start({"toolbar_layout": self.args.layout, "show_back_forward_buttons": True}, relay=True)
+        settings = {"toolbar_layout": self.args.layout, "show_back_forward_buttons": True}
+        self.start(settings, relay=True)
+        if self.args.behavior != "always":
+            self.lab.stop("gui")
+            self.open_gui(settings | {"toolbar_behavior": self.args.behavior}, relay=True)
+            self.keys("ctrl+shift+p", "text:focus toolbar tabs", "enter")
+            self.wait_named(FIRST, "FOCUSED", "SELECTED")
+            time.sleep(4)
+            self.wait_named(FIRST, "FOCUSED", "SELECTED")
+            self.keys("right")
+            self.wait_named(SECOND, "FOCUSED")
+            self.selected(FIRST)
+            self.keys("esc")
+            self.wait_for("Escape returned focus to the pane",
+                          lambda: (node := self.named(SECOND)) is None or not self.state(node, "FOCUSED"))
+            self.report.append(f"PASS {self.args.behavior} toolbar stays open for keyboard traversal and Escape")
+            return
         self.wait_for("named toolbar", self.toolbar)
         self.checkpoint("Initial state")
         for name in ("Navigate Back", SESSION, "Show Activity", "Command Palette", "New Tab"):
@@ -233,6 +264,14 @@ class ToolbarProbe(Smoke):
         self.keys("esc")
         self.wait_named(SESSION, "COLLAPSED")
 
+        self.keys("ctrl+shift+p", "text:focus toolbar tabs", "enter")
+        self.wait_named(FIRST, "FOCUSED", "SELECTED")
+        self.keys("esc")
+        self.wait_for("Escape returned focus to the pane",
+                      lambda: not self.state(self.wait_named(FIRST), "FOCUSED"))
+        self.selected(FIRST)
+        self.report.append("PASS Focus Toolbar Tabs enters the selected tab and Escape leaves it selected")
+
         second = self.grab(SECOND)
         self.selected(FIRST)
         assert self.active_tab() == self.first
@@ -240,8 +279,9 @@ class ToolbarProbe(Smoke):
         self.keys("enter")
         self.wait_active(self.second)
         self.selected(SECOND)
-        assert self.wait_named(SECOND, "FOCUSED").path == second.path
-        self.checkpoint("Enter selected the focused tab", "selected")
+        self.wait_for("Enter returned focus to the pane",
+                      lambda: not self.state(self.wait_named(SECOND), "FOCUSED"))
+        self.checkpoint("Enter selected the focused tab and returned to the pane", "selected")
         self.click_a11y(self.wait_named(FIRST))
         self.wait_active(self.first)
         self.selected(FIRST)
@@ -249,6 +289,7 @@ class ToolbarProbe(Smoke):
         self.wait_active(self.second)
         self.selected(SECOND)
 
+        self.grab(SECOND)
         self.keys("tab")
         close = self.wait_named(CLOSE, "FOCUSED")
         self.keys("space")
@@ -308,6 +349,7 @@ def main():
     parser.add_argument("name", help="fresh lab name")
     parser.add_argument("--backend", choices=("x11", "gnome"), required=True)
     parser.add_argument("--layout", choices=("above", "below"), default="above")
+    parser.add_argument("--behavior", choices=("always", "hover", "hidden"), default="always")
     parser.add_argument("--revision", required=True, type=kit.api_revision)
     parser.add_argument("--rex", required=True, type=Path)
     parser.add_argument("--bin", required=True, type=Path)

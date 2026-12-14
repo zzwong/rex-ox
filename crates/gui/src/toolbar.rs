@@ -404,7 +404,7 @@ fn reveal_target(
     revealed_until_future: bool,
     left_long_enough: bool,
 ) -> f32 {
-    if behavior == ToolbarBehavior::AlwaysShow || held {
+    if behavior == ToolbarBehavior::AlwaysShow || held || revealed_until_future {
         return 1.0;
     }
     let over_toolbar = over_folding_toolbar(pointer_y, reveal);
@@ -743,6 +743,32 @@ impl Workspace {
         Some(if reverse { group.flex_row_reverse() } else { group })
     }
 
+    pub(crate) fn focus_toolbar_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.toolbar_layout.has_sidebar() {
+            self.focus_sidebar_filter(window, cx);
+            return;
+        }
+        self.after_palette_closed(window, cx, |ws, window, cx| {
+            let Some(id) = ws.main_tab_id().map(str::to_owned) else { return };
+            ws.toolbar.revealed_until = Some(Instant::now() + TOOLBAR_REVEAL);
+            cx.on_next_frame(window, move |ws, window, cx| {
+                if ws.main_tab_id() == Some(id.as_str())
+                    && ws.stage_input_in(window)
+                    && let Some(focus) = ws.toolbar.tab_focus.get(&id)
+                {
+                    focus.focus(window, cx);
+                    cx.notify();
+                }
+            });
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(TOOLBAR_REVEAL).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+            cx.notify();
+        });
+    }
+
     /// Holds a hidden toolbar up for a moment, as Reveal Pane Header does for
     /// a hidden pane's bar.
     pub fn reveal_toolbar(&mut self, cx: &mut Context<Self>) {
@@ -945,7 +971,9 @@ impl Workspace {
                     continue;
                 }
                 self.toolbar.pills.remove(&id);
-                self.toolbar.tab_focus.remove(&id);
+                if self.toolbar.tab_focus.remove(&id).is_some_and(|focus| focus.contains_focused(window, cx)) {
+                    self.surface.focus.focus(window, cx);
+                }
                 if style != Style::Off {
                     let mut shown = Spring::new(1.0, TOOLBAR_TAB);
                     shown.set(0.0);
@@ -1228,6 +1256,24 @@ impl Workspace {
             .on_key_down(cx.listener(|ws, ev: &KeyDownEvent, window, cx| {
                 if ws.rename.is_some() {
                     return;
+                }
+                if ev.keystroke.modifiers == Modifiers::default()
+                    && matches!(ev.keystroke.key.as_str(), "left" | "right")
+                {
+                    let current = ws.toolbar.drawn.iter().position(|(id, ..)| {
+                        ws.toolbar.tab_focus.get(id).is_some_and(|focus| focus.contains_focused(window, cx))
+                    });
+                    if let Some(current) = current {
+                        let next = if ev.keystroke.key == "left" {
+                            current.saturating_sub(1)
+                        } else {
+                            (current + 1).min(ws.toolbar.drawn.len() - 1)
+                        };
+                        if let Some(focus) = ws.toolbar.tab_focus.get(&ws.toolbar.drawn[next].0) {
+                            focus.focus(window, cx);
+                            cx.notify();
+                        }
+                    }
                 }
                 if ev.keystroke.key == "escape" && ev.keystroke.modifiers == Modifiers::default() {
                     if ws.armed_close.take().is_some() {
@@ -1882,6 +1928,9 @@ impl Workspace {
                     ws.surface.focus.focus(window, cx);
                 }
                 ws.command(Command::GoToTab(go.clone()), cx);
+                if matches!(ev, ClickEvent::Keyboard(_)) {
+                    ws.surface.focus.focus(window, cx);
+                }
             }))
             .child(contents)
             .map(|d| crate::bounds::watching(d, pill_id))
@@ -2927,6 +2976,7 @@ mod tests {
         assert_eq!(hover(Some(40.0), true, true), 1.0);
         assert_eq!(hover(Some(TOOLBAR_STRIP + TOOLBAR_H), true, true), 0.0);
         assert_eq!(reveal_target(ShowOnHover, Some(40.0), 0.8, false, false, true), 0.0);
+        assert_eq!(reveal_target(ShowOnHover, Some(400.0), 0.0, false, true, true), 1.0);
         // Away from both, it lingers before it goes.
         assert_eq!(hover(Some(400.0), false, false), 1.0);
         assert_eq!(hover(Some(400.0), false, true), 0.0);

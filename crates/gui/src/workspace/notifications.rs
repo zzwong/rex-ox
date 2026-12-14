@@ -14,6 +14,7 @@ use super::{NotificationRaise, Workspace, script_questions, workspace_windows};
 #[derive(Clone)]
 pub struct Toast {
     pub text: SharedString,
+    pub(crate) accessible_message: Option<&'static str>,
     pub start: Instant,
     pub danger: bool,
     pub(crate) wrap: bool,
@@ -37,6 +38,7 @@ impl Toast {
     pub(super) fn message(text: impl Into<SharedString>, danger: bool) -> Self {
         Self {
             text: text.into(),
+            accessible_message: None,
             start: Instant::now(),
             danger,
             wrap: false,
@@ -398,6 +400,13 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn copied_report_toast(&mut self, message: &'static str, detail: impl Into<SharedString>) {
+        self.copied_toast(message, detail);
+        if let Some(toast) = &mut self.toast {
+            toast.accessible_message = Some(message);
+        }
+    }
+
     /// A toast that confirms a copy and names what it copied.
     pub fn copied_toast(&mut self, text: impl Into<SharedString>, detail: impl Into<SharedString>) {
         self.toast = Some(Toast { detail: Some(detail.into()), copied: true, ..Toast::message(text, false) });
@@ -418,6 +427,12 @@ mod tests {
         Transport,
         test_support::{bare_host_choice, bare_host_http_choice},
     };
+
+    #[::core::prelude::v1::test]
+    fn arbitrary_notice_has_no_accessible_message_even_if_text_matches() {
+        let toast = Toast::message("Copied version info", false);
+        assert!(toast.accessible_message.is_none());
+    }
 
     fn request(window: WindowHandle<Workspace>, cx: &mut App) {
         window

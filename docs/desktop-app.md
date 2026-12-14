@@ -1982,8 +1982,11 @@ screen reader.
 
 - The workspace toolbar names its buttons and tabs. You can activate
   **New Tab** from the accessibility tree. The tree reports which tab is
-  selected, even if you focus a different tab through the tree. Press
-  Enter to open the focused tab.
+  selected, even if you focus a different tab through the tree. Run
+  **Focus Toolbar Tabs** to enter the selected tab in the Above or Below
+  layout. Press Left or Right to move between tabs, Enter to open a tab,
+  or Escape to return to the pane without switching tabs. In the Left
+  or Right layout, the action focuses **Filter Tabs** instead.
 - Pane headers name the pane and controls such as **Split Right** and
   **Close Pane**. On a single pane, **Close Pane** is present but disabled.
 - The sidebar names sessions, tabs and **Filter Tabs**. A session row
@@ -2002,9 +2005,10 @@ screen reader.
   It appeared in the workspace and **Settings** on GNOME Wayland, but
   not in the X11 check.
 
-Workspace toast notices, such as **Copied version info**, and their
-dismiss buttons have no entry in the accessibility tree. Press
-Ctrl+Alt+Shift+. to run **Dismiss Notice**. Update notices are announced.
+The copy version and debug info confirmations expose their text and a
+**Dismiss Notice** button in the accessibility tree. Other workspace
+notices do not expose their text. Press Ctrl+Alt+Shift+. to run
+**Dismiss Notice**. Update notices are announced.
 
 Rex Ox does not expose terminal text, scrollback, or text selections to
 screen readers. The server owns the terminal, and the desktop app cannot

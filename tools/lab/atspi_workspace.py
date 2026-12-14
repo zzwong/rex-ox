@@ -403,6 +403,30 @@ def probe(s, out, revision, baseline=False):
 
     try:
         assert len(s.tab_ids()) == 1
+        if not baseline:
+            marker = "LAB_TERMINAL_PRIVATE_301"
+            s.keys(f"text:printf '{marker}\\n'", "enter")
+            filter_to("copy version info")
+            s.keys("enter")
+            s.bounds.wait_gone("palette")
+            status = s.wait_for("copy notice", lambda: next(
+                (n for n in walk(app) if n.get_name() == "Copied version info"), None))
+            status_role = status.get_role_name()
+            dismiss = find("Dismiss Notice", "button")
+            check("Action" in dismiss.get_interfaces(), "Dismiss Notice", actions(dismiss))
+            assert not any(marker in (n.get_name() or "") for n in walk(app))
+            time.sleep(1)
+            click(dismiss)
+            s.wait_for("notice dismissed", lambda: find_now("Dismiss Notice", "button") is None)
+            filter_to("copy version info")
+            s.keys("enter")
+            s.bounds.wait_gone("palette")
+            find("Dismiss Notice", "button")
+            s.wait_for("notice expired", lambda: find_now("Dismiss Notice", "button") is None, timeout=8)
+            s.keys("ctrl+shift+p")
+            focus("")
+            s.keys("esc")
+            print(f"PASS copy notice {status_role!r}, dismiss and expiry, and no terminal marker")
         control("Close Pane", "button", True)
         control("Split Right", "button", False)
         capture("pane-header")
@@ -501,6 +525,7 @@ def main():
     p.add_argument("--expect-revision", required=True, type=api_revision)
     p.add_argument("--out", type=Path)
     p.add_argument("--baseline", action="store_true", help="expect no disclosure states or events from a pre-fix GUI")
+    p.add_argument("--orca", action="store_true", help="start Orca on the private bus")
     a = p.parse_args()
     if a.out:
         a.out.mkdir(parents=True, exist_ok=True)
@@ -518,6 +543,26 @@ def main():
             else:
                 Gnome(lab).start("1400x900")
             private_bus(s)
+            if a.orca:
+                env = lab.env(**(display_env(lab) | {"DBUS_SESSION_BUS_ADDRESS": os.environ["DBUS_SESSION_BUS_ADDRESS"],
+                                                     "AT_SPI_BUS_ADDRESS": os.environ["AT_SPI_BUS_ADDRESS"]}))
+                config = lab.dir / "speech-config"
+                (config / "modules").mkdir(parents=True)
+                shutil.copyfile("/etc/speech-dispatcher/modules/espeak-ng.conf", config / "modules/espeak-ng.conf")
+                (config / "speechd.conf").write_text('AudioOutputMethod "alsa"\nAudioALSADevice "null"\n'
+                                                     'AddModule "espeak-ng" "sd_espeak-ng" "espeak-ng.conf"\n'
+                                                     'DefaultModule espeak-ng\n')
+                socket = lab.run / "speech-dispatcher/speechd.sock"
+                socket.parent.mkdir(parents=True, exist_ok=True)
+                lab.spawn("speechd", ["speech-dispatcher", "--run-single", "--socket-path", str(socket),
+                                      "--config-dir", str(config)], env)
+                s.wait_for("private speech socket", socket.is_socket)
+                env.update(SPEECHD_ADDRESS=f"unix_socket:{socket}", LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+                def voices_ready():
+                    result = subprocess.run(["spd-say", "-L"], env=env, capture_output=True, timeout=5)
+                    return result.returncode == 0 and b"English" in result.stdout
+                s.wait_for("private speech voices", voices_ready)
+                lab.spawn("orca", ["/usr/bin/orca", "--debug-file", str(lab.dir / "logs/orca-debug")], env)
             settings = {"pane_headers": "always", "developer_mode": True, "toolbar_layout": "left"}
             if a.backend == "gnome":
                 settings["sidebar_width"] = 320
@@ -538,7 +583,9 @@ def main():
             s.wait_for("attached GUI", lambda: s.attached_session() == s.session_id())
             status = probe(s, a.out, a.expect_revision, a.baseline)
         finally:
-            for role in ("gui", "registry", "accessibility"):
+            if a.orca and a.out and (lab.dir / "logs/orca-debug").exists():
+                shutil.copyfile(lab.dir / "logs/orca-debug", a.out / "orca-debug")
+            for role in ("orca", "speechd", "gui", "registry", "accessibility"):
                 lab.stop(role)
             cleanup = s.finish()
         if not cleanup:
