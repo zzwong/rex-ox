@@ -465,6 +465,46 @@ fn paste_guard_approval_uses_the_original_panes_current_mode() {
 }
 
 #[::core::prelude::v1::test]
+fn pending_session_switch_blocks_primary_and_late_paste_confirmation() {
+    let name = "pending_session_switch_blocks_primary_and_late_paste_confirmation";
+    crate::workspace::tests::with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+        let mut peer = Peer::new();
+        workspace
+            .update(cx, |ws, _, cx| {
+                peer.install(ws);
+                install_test_mirror(ws, A, Pane::for_terminal(Terminal::new(Options::default()).unwrap()).unwrap());
+                ws.paste_into(A, "Alpha\nBeta".into(), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.has_active_prompt());
+        });
+        workspace
+            .update(cx, |ws, _, cx| {
+                ws.switches.begin_session(ws.navigation).unwrap();
+                ws.switches.destination = Some("next-session".into());
+                ws.paste_into(A, "primary".into(), cx);
+            })
+            .unwrap();
+        let at = cx.debug_bounds("confirm-paste").unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| window.has_active_prompt()));
+        peer.expect_quiet();
+        workspace
+            .update(cx, |ws, _, cx| {
+                assert!(ws.escape_session_switch(cx));
+                ws.paste_into(A, "after".into(), cx);
+            })
+            .unwrap();
+        peer.expect_text(A, "after");
+        peer.expect_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn paste_guard_releases_the_slot_if_the_stream_ended_during_confirmation() {
     crate::workspace::tests::with_test_native_input_workspace(
         module_path!(),

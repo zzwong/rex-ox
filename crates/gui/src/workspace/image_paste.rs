@@ -238,7 +238,8 @@ impl PasteTarget {
     }
 
     pub(super) fn is_current(&self, ws: &Workspace) -> bool {
-        ws.incarnation() == self.control
+        !ws.session_input_paused()
+            && ws.incarnation() == self.control
             && ws.accepted_epoch() == self.connection
             && ws.installed_control().is_none_or(|ctl| ctl.connection() == self.connection)
             && self.pane_is_present(ws)
