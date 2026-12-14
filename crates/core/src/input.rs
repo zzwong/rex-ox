@@ -501,6 +501,10 @@ impl PasteReservation {
     /// A program may change modes while the user decides. Keep the same
     /// position, but cancel if the original pane can't supply a current mode.
     pub fn with_current_mode(mut self, pane: &Pane) -> Option<Self> {
+        // A retained screen can still report a mode after its stream stops updating it.
+        if pane.error.is_some() {
+            return None;
+        }
         self.bracketed = pane.current_bracketed_paste()?;
         Some(self)
     }

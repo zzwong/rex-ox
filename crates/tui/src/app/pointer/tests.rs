@@ -196,6 +196,49 @@ async fn paste_guard_rechecks_mode_when_focus_finishes_after_approval() {
 }
 
 #[tokio::test]
+async fn paste_guard_releases_the_slot_if_the_stream_ended_before_the_paste() {
+    let (mut app, _inbox, mut peer, _, _) = fixture().await;
+    data_chunk(&mut app, 1, "left", b"\x1b[?2004l");
+    app.on_data(QueuedData {
+        generation: 1,
+        message: DataMsg::Closed { block: "left".into(), why: "stream ended".into() },
+    });
+    let pane = app.terminals.pane("left").unwrap();
+    assert!(pane.ready());
+    assert_eq!(pane.error.as_deref(), Some("stream ended"));
+    input(&mut app, Event::Paste("Alpha\nBeta".into()));
+    app.render_to(&mut Vec::new()).unwrap();
+    answer_first_frame(&mut peer).await;
+    assert!(matches!(app.display.target(), InputTarget::ConfirmPaste(_)));
+    app.input.write("s", "left", b"later");
+    no_input(&mut peer).await;
+    paste_choice(&mut app, KeyCode::Char('p'));
+    assert!(app.overlay.is_none());
+    expect_write(&mut peer, "left", "later").await;
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn paste_guard_releases_the_slot_if_the_stream_ended_while_waiting_for_focus() {
+    let (mut app, _inbox, mut peer, _, _) = fixture().await;
+    data_chunk(&mut app, 2, "right", b"\x1b[?2004l");
+    app.focus_pointer_pane("right");
+    assert_eq!(peer.next().await["method"], "session.focus_block");
+    input(&mut app, Event::Paste("Alpha\nBeta".into()));
+    app.render_to(&mut Vec::new()).unwrap();
+    answer_first_frame(&mut peer).await;
+    paste_choice(&mut app, KeyCode::Char('p'));
+    // Exercise the final mode check independently of on_data's pointer cleanup.
+    let closed = DataMsg::Closed { block: "right".into(), why: "stream ended".into() };
+    app.terminals.apply_data(QueuedData { generation: 2, message: closed }, |_| {}).unwrap();
+    app.input.write("s", "right", b"later");
+    no_input(&mut peer).await;
+    app.pointer_focus_replied(FocusReply { id: app.pointer.focus_id, connection: 1, result: Ok(None) });
+    expect_write(&mut peer, "right", "later").await;
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
 async fn paste_guard_narrow_choices_are_usable() {
     let (mut app, _inbox, mut peer, _, _) = fixture().await;
     app.on_resize(22, 18);
@@ -222,7 +265,7 @@ async fn paste_guard_resize_requires_the_full_question_to_be_painted() {
     app.render_to(&mut screen).unwrap();
     answer_first_frame(&mut peer).await;
     let screen = String::from_utf8(screen).unwrap();
-    assert!(screen.contains("Enlarge terminal · Esc cancel"));
+    assert!(screen.contains("Enlarge terminal · Esc Cancel"));
     assert!(!screen.contains("p Paste"));
     app.on_resize(81, 20);
     paste_choice(&mut app, KeyCode::Char('p'));

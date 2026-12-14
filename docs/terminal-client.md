@@ -35,8 +35,9 @@ or control characters other than tabs, `rex-tui` asks you to press `p` for
 enlarge the terminal or press Esc to cancel.
 
 **Paste** sends the text to the original pane using its current bracketed
-paste mode. **Cancel** sends nothing. Bracketed pastes and plain single
-lines go through without a prompt. To skip the prompt, set
+paste mode. If the client can't verify that mode, it cancels the paste.
+**Cancel** sends nothing. Bracketed pastes and plain single lines go through
+without a prompt. To skip the prompt, set
 `"confirm_multiline_paste": false` at the top level of
 [`keys.json`](#customize-prefix-keys) and restart `rex-tui`.
 

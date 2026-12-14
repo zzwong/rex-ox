@@ -51,7 +51,7 @@ impl ConfirmPaste {
         let h = rows.len() as u16 + 2;
         f.cursor = None;
         if h > area.h || rows.iter().any(|row| row.width() > usize::from(width)) {
-            let notice = "Enlarge terminal · Esc cancel";
+            let notice = "Enlarge terminal · Esc Cancel";
             let lines = script_questions::wrapped(notice, area.w, usize::from(area.h));
             ui::fill(f, area, Color::Reset);
             for (row, line) in lines.iter().enumerate().take(usize::from(area.h)) {

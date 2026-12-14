@@ -52,7 +52,8 @@ impl Workspace {
             };
             if answer.await == Ok(PASTE) {
                 key.update(&this, cx, |ws, cx| {
-                    if let Some(term) = ws.terminals.get(&target.block)
+                    if ws.term_error(&target.block).is_none()
+                        && let Some(term) = ws.terminals.get(&target.block)
                         && let Some(slot) = reservation.with_current_mode(&term.pane)
                     {
                         ws.send_pane_paste(&target, slot, &text, cx);

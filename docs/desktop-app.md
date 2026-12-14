@@ -715,8 +715,9 @@ menu, **Paste into Pane** in the palette and middle-click to paste the
 primary selection. If the program tracks the mouse, use Shift+middle-click.
 
 **Paste** sends the text to the original pane using its current bracketed
-paste mode. **Cancel** sends nothing. Bracketed pastes and plain single
-lines go through without a prompt. To skip the prompt, turn off
+paste mode. If the client can't verify that mode, it cancels the paste.
+**Cancel** sends nothing. Bracketed pastes and plain single lines go through
+without a prompt. To skip the prompt, turn off
 **Confirm multi-line paste** under **Settings > Terminal > Selection**.
 
 ### Moving and resizing panes
