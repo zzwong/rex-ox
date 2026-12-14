@@ -1,0 +1,37 @@
+pkgname=rex-ox-bin
+pkgver=1.4.0
+pkgrel=1
+pkgdesc='Unofficial desktop and terminal clients for Rex'
+arch=('x86_64')
+url='https://github.com/zzwong/rex-ox'
+license=('MIT')
+depends=('fontconfig' 'glibc' 'hicolor-icon-theme' 'libgcc' 'libglvnd' 'libx11' 'libxcb' 'libxcursor'
+         'libxi' 'libxkbcommon' 'libxkbcommon-x11' 'mesa' 'openssl' 'ttf-dejavu' 'vulkan-icd-loader'
+         'wayland' 'xdg-utils' 'zstd')
+optdepends=('openssh: connect to SSH hosts'
+            'vulkan-driver: provide a Vulkan device for the desktop client')
+makedepends=('desktop-file-utils')
+provides=("rex-ox=$pkgver")
+conflicts=('rex-ox')
+options=('!strip' '!debug')
+_archive="rex-ox-$pkgver-linux-x86_64"
+source=("$url/releases/download/v$pkgver/$_archive.tar.gz")
+sha256sums=('3c0cc6013ddae366a510a1e330acc085e9dfb38c3c635864719982b8c81338c9')
+
+check() {
+    cd "$_archive"
+    desktop-file-validate share/applications/io.github.zzwong.RexOx.desktop
+    for client in rex-gui rex-tui; do
+        "bin/$client" --version | grep -F "$client $pkgver "
+    done
+}
+
+package() {
+    cd "$_archive"
+    install -Dm755 -t "$pkgdir/usr/bin" bin/rex-gui bin/rex-tui
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" share/licenses/rex-ox/LICENSE share/doc/rex-ox/THIRD-PARTY-NOTICES.txt
+    install -Dm644 -t "$pkgdir/usr/share/doc/rex-ox" share/doc/rex-ox/{README.md,CHANGELOG.md}
+    sed -i "s|\.\./\.\./licenses/rex-ox/LICENSE|../../licenses/$pkgname/LICENSE|g" "$pkgdir/usr/share/doc/rex-ox/README.md"
+    install -Dm644 -t "$pkgdir/usr/share/applications" share/applications/io.github.zzwong.RexOx.desktop
+    cp -a share/icons "$pkgdir/usr/share/"
+}

@@ -115,7 +115,9 @@ To remove a one-line tarball install offline, close both clients and run `sh ins
 
 ### Arch Linux
 
-There is no AUR package yet. Install the runtime libraries, then run the one-line installer, which puts both clients in `~/.local/bin`:
+On x86-64, [build a local Arch package](packaging/arch/README.md) to manage both clients with pacman. The recipe pins a verified release. There is no project AUR package.
+
+For a per-user tarball, install the runtime libraries and run the one-line installer, which puts both clients in `~/.local/bin`:
 
 ```sh
 sudo pacman -S --needed curl jq fontconfig libx11 libxcb libxkbcommon libxkbcommon-x11 wayland libglvnd vulkan-icd-loader
