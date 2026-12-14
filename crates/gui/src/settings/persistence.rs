@@ -487,6 +487,7 @@ impl Settings {
             self.shell_icon_theme != def.shell_icon_theme,
             json!(self.shell_icon_theme.key()),
         );
+        set_or_remove(map, "close_policy", self.close_policy != def.close_policy, json!(self.close_policy.key()));
         set_or_remove(
             map,
             "last_tab_closing",

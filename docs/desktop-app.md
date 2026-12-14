@@ -642,17 +642,34 @@ palette's main search is unchanged.
 ### Renaming, closing and undo close
 
 Double-click a tab in the current session to rename it; an empty tab name
-brings back the automatic one. A tab's × asks before it closes the tab and
-the programs in it: click it once to arm it, and again to close. A
+brings back the automatic one. By default, a tab's × asks before it closes
+the tab and the programs in it: click it once to arm it, and again to close.
+With **Always ask** selected, the × opens a confirmation instead. A
 right-click on a session's row in the sidebar, or in the session picker,
 opens its menu: **New Tab**, **Rename Session** and **Close Session**, for
 any session of the host, shown or not. **Undo Close** reopens the last pane,
 tab or session closed from this window, with its terminal contents. Use
 Ctrl+Alt+Shift+T, or Super+Shift+T (the Mac chord) if your desktop passes it
-through. Repeat to reopen an earlier close. Rex holds closed items for about
-a minute. Closing a populated session needs no confirmation. Explicitly
-closing an empty session asks first: Rex cannot restore it or the panes it
-still holds.
+through. Repeat to reopen an earlier close. Explicitly closing an empty
+session asks first: Rex cannot restore it or the panes it still holds.
+
+In **Settings > Interface > Closing tabs**, **Closing work** chooses how
+`rex-gui` protects your work when you close a pane, tab or session.
+
+- **Existing safeguards** keeps the usual prompts and an undo hold of about
+  a minute.
+- **Longer undo** requests a hold of up to ten minutes for closes that skip
+  a prompt on API r33 and newer. Earlier revisions hold them for about a
+  minute. A close that already asked keeps the usual hold.
+- **Always ask** shows the target and asks before closing its programs.
+  Choose **Keep Running** to cancel. If the session changes while the
+  question is open, choose **Close** again and review the new state.
+
+Process information can change between the last check and the close. Rex
+reports the foreground process, but it does not provide a complete list of
+background jobs. There is no option to ask only when work is running.
+The longer hold keeps server resources alive until it expires. Undo history
+is tied to this client and may be lost if it disconnects or the server ends.
 
 In **Settings > Interface > Closing tabs**, use **Closing last tab** to
 choose what happens when you close the last tab, close its only pane, or its

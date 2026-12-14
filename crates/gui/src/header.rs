@@ -1293,9 +1293,20 @@ impl Workspace {
         if blocks.is_empty() {
             blocks.push(pane.to_owned());
         }
-        for block in blocks {
-            self.close_ordered("block.close", serde_json::json!({"session_id": self.shown_id(), "block_id": block}));
-        }
+        let Some(connection) = self.close_connection() else { return };
+        let closes = blocks
+            .into_iter()
+            .map(|block| {
+                crate::closing::UndoableClose::new(
+                    "block.close",
+                    serde_json::json!({"session_id": self.shown_id(), "block_id": block}),
+                    connection,
+                    self.implicit_end.clone(),
+                )
+                .in_layer(layer)
+            })
+            .collect();
+        self.queue_close_batch(closes);
     }
 }
 

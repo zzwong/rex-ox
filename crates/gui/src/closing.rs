@@ -1,7 +1,10 @@
 //! Close a session explicitly, or when this window removes its last tab.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -267,6 +270,31 @@ pub fn close_question(label: &str, tabs: Option<usize>) -> Option<String> {
     needs_session_confirmation(tabs).then(|| format!("Close “{label}” and discard any held panes?"))
 }
 
+fn prompt_label(text: &str) -> String {
+    let cleaned = crate::activity::clean_title_text(text).unwrap_or_else(|| "untitled".to_owned());
+    let mut chars = cleaned.chars();
+    let mut short: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    short
+}
+
+fn inventory_ids(list: &Value) -> Option<Vec<String>> {
+    let blocks = match list.get("blocks")? {
+        Value::Null => return Some(Vec::new()),
+        Value::Array(blocks) => blocks,
+        _ => return None,
+    };
+    let mut ids =
+        blocks.iter().map(|block| block["block_id"].as_str().map(str::to_owned)).collect::<Option<Vec<_>>>()?;
+    ids.sort();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return None;
+    }
+    Some(ids)
+}
+
 fn no_live_blocks(list: &Value) -> bool {
     matches!(list.get("blocks"), Some(Value::Null)) || list["blocks"].as_array().is_some_and(Vec::is_empty)
 }
@@ -315,6 +343,10 @@ pub(crate) struct UndoableClose {
     surface: Option<SurfaceTarget>,
     keep: Option<CloseOthers>,
     hold: UndoHold,
+    confirmed_revision: Option<u64>,
+    confirmed_inventory: Option<Option<Vec<String>>>,
+    required_layer: Option<String>,
+    group: Option<(Arc<AtomicBool>, bool)>,
 }
 
 struct CloseFailure {
@@ -348,7 +380,131 @@ impl UndoableClose {
             surface: None,
             keep: None,
             hold: UndoHold::Standard,
+            confirmed_revision: None,
+            confirmed_inventory: None,
+            required_layer: None,
+            group: None,
         }
+    }
+
+    fn in_group(mut self, gate: Arc<AtomicBool>, first: bool) -> Self {
+        self.group = Some((gate, first));
+        self
+    }
+
+    pub(crate) fn in_layer(mut self, layer: &str) -> Self {
+        self.required_layer = Some(layer.to_owned());
+        self
+    }
+
+    fn layer_target_present(&self, view: &Value) -> bool {
+        let Some(layer) = &self.required_layer else { return true };
+        let block = self.payload["block_id"].as_str();
+        block.is_some()
+            && session::windows(view).flat_map(|tab| tab["layers"].as_array().into_iter().flatten()).any(|entry| {
+                entry["layer_id"].as_str() == Some(layer)
+                    && entry["blocks"]
+                        .as_array()
+                        .is_some_and(|blocks| blocks.iter().any(|item| item["block_id"].as_str() == block))
+            })
+    }
+
+    pub(crate) fn needs_optional_prompt(&self) -> bool {
+        self.keep.is_none() && !self.empty_confirmed
+    }
+
+    pub(crate) fn prompt_address(&self) -> (&str, u64) {
+        (self.payload["session_id"].as_str().unwrap_or_default(), self.connection)
+    }
+
+    pub(crate) fn confirmed_at(mut self, revision: u64, inventory: Option<&Value>) -> Self {
+        self.confirmed_revision = Some(revision);
+        if self.method == "session.destroy" {
+            self.confirmed_inventory = Some(inventory.and_then(inventory_ids));
+        }
+        self
+    }
+
+    fn target_label(&self, ws: &Workspace, view: &Value) -> String {
+        let session = self.payload["session_id"].as_str().unwrap_or_default();
+        let session_name = prompt_label(&ws.session_name(session));
+        match self.method {
+            "session.destroy" => format!("Close session “{session_name}”?"),
+            "session.close_window" => {
+                let id = self.payload["window_id"].as_str();
+                let tab = session::windows(view).enumerate().find(|(_, tab)| tab["window_id"].as_str() == id);
+                let name = tab
+                    .map(|(index, tab)| {
+                        if session == ws.shown_id() {
+                            ws.window_name(tab, index)
+                        } else if !session::has_default_label(tab) {
+                            tab["label"]
+                                .as_str()
+                                .and_then(crate::activity::clean_title_text)
+                                .unwrap_or_else(|| format!("Tab {}", index + 1))
+                        } else {
+                            format!("Tab {}", index + 1)
+                        }
+                    })
+                    .unwrap_or_else(|| "tab".to_owned());
+                format!("Close “{}” in “{session_name}”?", prompt_label(&name))
+            }
+            "block.close" => {
+                let id = self.payload["block_id"].as_str().unwrap_or_default();
+                let name = ws.block_presentation(id).title;
+                format!("Close “{}” in “{session_name}”?", prompt_label(&name))
+            }
+            _ => "Close?".to_owned(),
+        }
+    }
+
+    pub(crate) fn cancelled(&self, ws: &mut Workspace, cx: &mut Context<Workspace>) {
+        if let Some(ticket) = self.presenter {
+            ws.presented_close_settled(ticket, cx);
+        }
+        if self.method == "session.destroy" {
+            ws.ending.remove(self.payload["session_id"].as_str().unwrap_or_default());
+        }
+    }
+
+    fn prompt_summary(&self, view: &Value, inventory: Option<&Value>) -> Option<(u64, String)> {
+        let session = self.payload["session_id"].as_str()?;
+        let snapshot = rex_core::view::SessionView::of(view);
+        if snapshot.session_id() != Some(session) {
+            return None;
+        }
+        let revision = view["revision"].as_u64()?;
+        let detail = match self.method {
+            "session.destroy" => match inventory.and_then(inventory_ids) {
+                Some(ids) => format!("This will close {} items, including any panes and their programs.", ids.len()),
+                None => "Rex could not determine how many items will close.".to_owned(),
+            },
+            "session.close_window" => {
+                let tab = snapshot.window(self.payload["window_id"].as_str()?)?;
+                let count = tab.raw()["layers"].as_array().and_then(|layers| {
+                    layers.iter().try_fold(0, |count, layer| {
+                        let blocks = layer["blocks"].as_array()?;
+                        blocks.iter().all(|block| block["block_id"].as_str().is_some()).then_some(count + blocks.len())
+                    })
+                });
+                match count {
+                    Some(1) => "This will end 1 pane and its programs.".to_owned(),
+                    Some(count) => format!("This will end {count} panes and their programs."),
+                    None => "Rex could not determine how many panes will close.".to_owned(),
+                }
+            }
+            "block.close" => {
+                let id = self.payload["block_id"].as_str()?;
+                let found =
+                    inventory.and_then(inventory_ids).is_some_and(|blocks| blocks.iter().any(|block| block == id));
+                if !found && snapshot.window_of(id).is_none() {
+                    return None;
+                }
+                "This will end 1 pane and its programs.".to_owned()
+            }
+            _ => return None,
+        };
+        Some((revision, format!("{detail} Programs can change before the close.")))
     }
 
     pub(crate) fn with_extended_undo(mut self) -> Self {
@@ -452,9 +608,23 @@ impl UndoableClose {
         session: &str,
         replies: &mpsc::UnboundedSender<Msg>,
     ) -> Result<bool, CloseFailure> {
+        if let Some((gate, first)) = &self.group {
+            if !*first && !gate.load(Ordering::SeqCst) {
+                return Ok(false);
+            }
+            gate.store(false, Ordering::SeqCst);
+        }
         let mut attach = attachments.begin(self.connection).await?;
         self.payload = attach.socket.undoable_with_hold(self.payload, self.hold)?;
         let view = attach.attach_without_ownership(session).await?;
+        if self.confirmed_revision.is_some_and(|revision| view["revision"].as_u64() != Some(revision)) {
+            attach.release_idle(session).await;
+            return Err(anyhow::anyhow!("The session changed. Choose Close again to review it.").into());
+        }
+        if !self.layer_target_present(&view) {
+            attach.release_idle(session).await;
+            return Ok(false);
+        }
         if let Some(keep) = &self.keep {
             // The queue can wait behind another mutation. Check both IDs in Rex's view, not its focus.
             let view = rex_core::view::SessionView::of(&view);
@@ -475,6 +645,16 @@ impl UndoableClose {
                 .map_err(CloseFailure::from_close);
         }
         if self.method == "session.destroy" {
+            if let Some(expected) = &self.confirmed_inventory {
+                let current = attach.socket.call("session.list_blocks", json!({"session_id": session})).await.ok();
+                if expected.is_none() || current.as_ref().and_then(inventory_ids).as_ref() != expected.as_ref() {
+                    attach.release_idle(session).await;
+                    return Err(anyhow::anyhow!(
+                        "The session's panes changed or could not be checked. Choose Close again."
+                    )
+                    .into());
+                }
+            }
             if let Some(tab) = &self.presenter_tab {
                 let view = rex_core::view::SessionView::of(&view);
                 if view.session_id() != Some(session) || view.window(tab).is_none() {
@@ -577,6 +757,9 @@ impl UndoableClose {
         {
             attach.cleanup_after_hold(session, EmptyCleanup::new(revision, replies.clone(), self.implicit_end)).await;
         }
+        if let Some((gate, _)) = &self.group {
+            gate.store(true, Ordering::SeqCst);
+        }
         Ok(true)
     }
 
@@ -586,6 +769,208 @@ impl UndoableClose {
             // A detached pane is still live but no longer appears in the view.
             _ => true,
         }
+    }
+}
+
+struct ClosePrompt {
+    title: SharedString,
+    detail: SharedString,
+    focus: FocusHandle,
+    theme: Theme,
+}
+
+impl EventEmitter<PromptResponse> for ClosePrompt {}
+
+impl Focusable for ClosePrompt {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for ClosePrompt {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::settings_window::kit::{self, ButtonStyle};
+        let button = |id: &'static str, label, style, answer| {
+            kit::dialog_button(
+                id,
+                label,
+                style,
+                true,
+                &self.theme,
+                cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(answer))),
+            )
+            .map_element(|element| crate::bounds::watching(element, id))
+        };
+        div().size_full().occlude().bg(opaque_grey(0.0, 0.6)).flex().items_center().justify_center().px(px(16.0)).child(
+            div()
+                .id("close-policy-dialog")
+                .role(Role::Dialog)
+                .aria_label(self.title.clone())
+                .aria_description(self.detail.clone())
+                .track_focus(&self.focus)
+                .capture_key_down(cx.listener(|prompt, ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        cx.emit(PromptResponse(0));
+                        cx.stop_propagation();
+                    } else {
+                        crate::a11y::dialog_tab(ev, &prompt.focus, window, cx);
+                    }
+                }))
+                .w_full()
+                .max_w(px(440.0))
+                .rounded_lg()
+                .bg(color(self.theme.bg))
+                .text_color(color(self.theme.text))
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
+                .child(div().text_sm().child(self.detail.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(button("keep-running", "Keep Running", ButtonStyle::Neutral, 0))
+                        .child(button("confirm-close-policy", "Close", ButtonStyle::Primary, 1)),
+                ),
+        )
+    }
+}
+
+impl Workspace {
+    pub(crate) fn begin_close_policy_prompt(&mut self, closes: Vec<UndoableClose>, cx: &mut Context<Self>) {
+        let Some(first) = closes.first() else {
+            self.close_policy_pending = false;
+            return;
+        };
+        let (session, connection) = first.prompt_address();
+        let session = session.to_owned();
+        let Some(attachments) = self.attachments.clone().filter(|_| self.current_control(connection)) else {
+            self.close_policy_pending = false;
+            for close in closes {
+                close.cancelled(self, cx);
+            }
+            return;
+        };
+        let worker = self.rt.spawn(async move {
+            let Ok(mut tx) = attachments.begin(connection).await else { return (None, None) };
+            let view = tx.attach_without_ownership(&session).await.ok();
+            let inventory = tx.socket.call("session.list_blocks", json!({"session_id": session})).await.ok();
+            tx.release_idle(&session).await;
+            (view, inventory)
+        });
+        let owner = self.surface.window_handle;
+        cx.spawn(async move |this, cx| {
+            let Ok((view, inventory)) = worker.await else {
+                let _ = this.update(cx, |ws, cx| {
+                    ws.close_policy_pending = false;
+                    for close in closes {
+                        close.cancelled(ws, cx);
+                    }
+                    ws.toast("Could not check the close. Try again.", true);
+                    cx.notify();
+                });
+                return;
+            };
+            let mut closes = closes;
+            let Some((revision, detail)) = view
+                .as_ref()
+                .filter(|v| closes.iter().all(|close| close.layer_target_present(v)))
+                .and_then(|v| closes.first()?.prompt_summary(v, inventory.as_ref()))
+            else {
+                let _ = this.update(cx, |ws, cx| {
+                    ws.close_policy_pending = false;
+                    for close in closes {
+                        close.cancelled(ws, cx);
+                    }
+                    ws.toast("Could not confirm what would close. Try again.", true);
+                    cx.notify();
+                });
+                return;
+            };
+            let detail = if closes.len() > 1 {
+                format!(
+                    "This will end {} panes and their programs. Programs can change before the close.",
+                    closes.len()
+                )
+            } else {
+                detail
+            };
+            let Ok(Some(answer)) = owner.update(cx, |_, window, cx| {
+                this.update(cx, |ws, cx| {
+                    let (_, connection) = closes[0].prompt_address();
+                    if !ws.current_control(connection) || ws.quick_dialog_open(window) {
+                        return None;
+                    }
+                    let title = if closes.len() > 1 {
+                        let session = closes[0].prompt_address().0;
+                        format!("Close floating panes in “{}”?", prompt_label(&ws.session_name(session)))
+                    } else {
+                        closes[0].target_label(ws, view.as_ref().unwrap())
+                    };
+                    let prompt = cx.new(|cx| ClosePrompt {
+                        title: title.clone().into(),
+                        detail: detail.clone().into(),
+                        focus: cx.focus_handle(),
+                        theme: ws.theme.clone(),
+                    });
+                    cx.set_prompt_builder(move |_, _, _, _, handle, window, cx| {
+                        handle.with_view(prompt.clone(), window, cx)
+                    });
+                    window.activate_window();
+                    let answer =
+                        window.prompt(PromptLevel::Warning, &title, Some(&detail), &["Keep Running", "Close"], cx);
+                    cx.reset_prompt_builder();
+                    Some(answer)
+                })
+                .ok()
+                .flatten()
+            }) else {
+                let _ = this.update(cx, |ws, cx| {
+                    ws.close_policy_pending = false;
+                    for close in closes {
+                        close.cancelled(ws, cx);
+                    }
+                });
+                return;
+            };
+            let accepted = answer.await == Ok(1);
+            let _ = this.update(cx, |ws, cx| {
+                ws.close_policy_pending = false;
+                let (_, connection) = closes[0].prompt_address();
+                if accepted && ws.current_control(connection) {
+                    let gate = Arc::new(AtomicBool::new(false));
+                    let first =
+                        closes.remove(0).confirmed_at(revision, inventory.as_ref()).in_group(gate.clone(), true);
+                    let ending = (first.method == "session.destroy").then(|| first.prompt_address().0.to_owned());
+                    let ticket = first.presenter;
+                    if ws.enqueue_close(first) {
+                        if let Some(session) = ending {
+                            ws.ending.insert(session);
+                        }
+                        for close in closes {
+                            ws.enqueue_close(close.in_group(gate.clone(), false));
+                        }
+                    } else {
+                        if let Some(ticket) = ticket {
+                            ws.presented_close_settled(ticket, cx);
+                        }
+                        for close in closes {
+                            close.cancelled(ws, cx);
+                        }
+                        ws.toast("Could not queue the close.", true);
+                    }
+                } else {
+                    for close in closes {
+                        close.cancelled(ws, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -610,8 +995,12 @@ impl Workspace {
             return;
         }
         let Some(connection) = self.close_connection() else { return };
-        if !self.ending.insert(session.to_owned()) {
+        if self.ending.contains(session) {
             return;
+        }
+        let asks = !confirmed && self.settings.close_policy == crate::settings::ClosePolicy::Always;
+        if !asks {
+            self.ending.insert(session.to_owned());
         }
         let payload = json!({"session_id": session});
         if !self.queue_close(UndoableClose::session(payload, connection, confirmed)) {
@@ -620,12 +1009,16 @@ impl Workspace {
     }
 
     pub(crate) fn close_session_from_presenter(&mut self, session: String, tab: String, connection: u64) {
-        if self.ending.insert(session.clone()) {
-            let mut close = UndoableClose::session(json!({"session_id": session}), connection, false);
-            close.presenter_tab = Some(tab);
-            if !self.queue_close(close) {
-                self.ending.remove(&session);
-            }
+        if self.ending.contains(&session) {
+            return;
+        }
+        if self.settings.close_policy != crate::settings::ClosePolicy::Always {
+            self.ending.insert(session.clone());
+        }
+        let mut close = UndoableClose::session(json!({"session_id": session}), connection, false);
+        close.presenter_tab = Some(tab);
+        if !self.queue_close(close) {
+            self.ending.remove(&session);
         }
     }
 

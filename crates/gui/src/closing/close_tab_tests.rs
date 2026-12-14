@@ -790,3 +790,113 @@ async fn a_different_sole_block_in_inventory_does_not_end_the_session() {
 async fn closing_the_last_pane_in_the_only_session_keeps_the_session() {
     last_close(CloseTarget::Pane, BetweenReads::NoOtherSession).await;
 }
+
+#[tokio::test]
+async fn confirmed_session_close_refuses_a_new_detached_pane() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+    let connection = ctl.connection();
+    let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
+    let (replies, mut results) = mpsc::unbounded_channel();
+    let close = UndoableClose::session(json!({"session_id": SESSION}), connection, false)
+        .confirmed_at(3, Some(&json!({"blocks":[{"block_id":PANE}]})));
+    let worker = tokio::spawn(async move { close.run(&replies, &attachments).await });
+    let attach = next_request(&mut peer, Duration::from_secs(2)).await;
+    assert_eq!(attach["method"], "session.attach");
+    peer.send(Message::text(
+        json!({"type":"response", "id":attach["id"], "payload":{
+            "view":{"session_id":SESSION, "revision":3, "active_window_id":TAB, "windows":[tab(TAB,PANE)]}
+        }})
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let inventory = next_request(&mut peer, Duration::from_secs(2)).await;
+    assert_eq!(inventory["method"], "session.list_blocks");
+    peer.send(Message::text(
+        json!({"type":"response", "id":inventory["id"], "payload":{
+            "blocks":[{"block_id":PANE},{"block_id":"new-detached"}]
+        }})
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(2), worker).await.unwrap().unwrap();
+    assert!(matches!(results.try_recv(), Ok(Msg::Status(error)) if error.contains("panes changed")));
+    assert!(timeout(Duration::from_millis(100), peer.next()).await.is_err(), "no destroy can be sent");
+    ctl.close();
+}
+
+#[tokio::test]
+async fn confirmed_close_refuses_a_changed_view() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+    let connection = ctl.connection();
+    let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
+    let (replies, mut results) = mpsc::unbounded_channel();
+    let close = UndoableClose::new(
+        "session.close_window",
+        json!({"session_id":SESSION,"window_id":TAB}),
+        connection,
+        ImplicitEnd::new(LastTabClosing::KeepSession),
+    )
+    .confirmed_at(3, None);
+    let worker = tokio::spawn(async move { close.run(&replies, &attachments).await });
+    let attach = next_request(&mut peer, Duration::from_secs(2)).await;
+    peer.send(Message::text(
+        json!({"type":"response", "id":attach["id"], "payload":{
+            "view":{"session_id":SESSION, "revision":4, "active_window_id":TAB, "windows":[tab(TAB,PANE)]}
+        }})
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(2), worker).await.unwrap().unwrap();
+    assert!(matches!(results.try_recv(), Ok(Msg::Status(error)) if error.contains("session changed")));
+    assert!(timeout(Duration::from_millis(100), peer.next()).await.is_err(), "no close can be sent");
+    ctl.close();
+}
+
+#[tokio::test]
+async fn a_changed_float_group_does_not_submit_later_panes() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+    let connection = ctl.connection();
+    let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
+    let (replies, _results) = mpsc::unbounded_channel();
+    let gate = Arc::new(AtomicBool::new(false));
+    let first = UndoableClose::new(
+        "block.close",
+        json!({"session_id":SESSION,"block_id":PANE}),
+        connection,
+        ImplicitEnd::new(LastTabClosing::KeepSession),
+    )
+    .in_layer("float")
+    .confirmed_at(3, None)
+    .in_group(gate.clone(), true);
+    let next = UndoableClose::new(
+        "block.close",
+        json!({"session_id":SESSION,"block_id":PEER_PANE}),
+        connection,
+        ImplicitEnd::new(LastTabClosing::KeepSession),
+    )
+    .in_layer("float")
+    .in_group(gate, false);
+    let worker = tokio::spawn(async move {
+        first.run(&replies, &attachments).await;
+        next.run(&replies, &attachments).await;
+    });
+    let attach = next_request(&mut peer, Duration::from_secs(2)).await;
+    peer.send(Message::text(
+        json!({"type":"response", "id":attach["id"], "payload":{
+            "view":{"session_id":SESSION, "revision":4, "active_window_id":TAB, "windows":[tab(TAB,PANE)]}
+        }})
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(2), worker).await.unwrap().unwrap();
+    assert!(timeout(Duration::from_millis(100), peer.next()).await.is_err(), "no pane close can be sent");
+    ctl.close();
+}

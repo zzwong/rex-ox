@@ -33,11 +33,11 @@ use crate::{
         TerminalFontWeight,
     },
     settings::{
-        CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX, CharacterSpacingUnit, FONT_SIZE_STEP, FONT_SIZES, FontFace,
-        FontStyle, HIGHLIGHT_OPACITY, HIGHLIGHT_OPACITY_STEP, HighlightAnimation, HighlightColor, INACTIVE_OPACITY_MAX,
-        INACTIVE_OPACITY_STEP, IconStyle, LINE_HEIGHT_PCT, LINE_HEIGHT_STEP, LastTabClosing, OPACITY, PaneProgress,
-        SERVER_DEFAULT_FOLDER_LABEL, ShellIconTheme, SidebarTextSize, TAB_ICON_LIMIT, TabIconColor, TerminalAnchoring,
-        ToolbarBehavior, ToolbarLayout,
+        CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX, CharacterSpacingUnit, ClosePolicy, FONT_SIZE_STEP, FONT_SIZES,
+        FontFace, FontStyle, HIGHLIGHT_OPACITY, HIGHLIGHT_OPACITY_STEP, HighlightAnimation, HighlightColor,
+        INACTIVE_OPACITY_MAX, INACTIVE_OPACITY_STEP, IconStyle, LINE_HEIGHT_PCT, LINE_HEIGHT_STEP, LastTabClosing,
+        OPACITY, PaneProgress, SERVER_DEFAULT_FOLDER_LABEL, ShellIconTheme, SidebarTextSize, TAB_ICON_LIMIT,
+        TabIconColor, TerminalAnchoring, ToolbarBehavior, ToolbarLayout,
     },
     shell_command::parse_startup_command,
     stage::{FONT_FAMILY, FONT_SIZE, Metrics, set_span},
@@ -483,6 +483,23 @@ impl SettingsWindow {
         col = col.child(kit::section_heading("Closing tabs", true, theme)).child(kit::card(
             theme,
             vec![
+                self.row(
+                    "Closing work",
+                    Some("Longer undo keeps unprompted closes for up to ten minutes when the server supports it."),
+                    kit::segmented(
+                        "if-close-policy",
+                        "Closing work",
+                        &ClosePolicy::ALL.iter().map(|&s| (s.label(), s == self.data.close_policy)).collect::<Vec<_>>(),
+                        theme,
+                        Some(&self.primary_focus("Closing work", "if-close-policy", cx)),
+                        cx.listener(|sw, &idx, _, cx| {
+                            sw.data.close_policy = ClosePolicy::ALL[idx];
+                            sw.save_and_notify(cx);
+                        }),
+                    ),
+                    theme,
+                )
+                .into_any_element(),
                 self.row(
                     "Closing last tab",
                     Some(super::search::LAST_TAB_CLOSING_HELP),

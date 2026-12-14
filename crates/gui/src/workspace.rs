@@ -154,6 +154,7 @@ use switching::{DestroyedSuccessor, NotificationRaise, SessionCompletion, Switch
 
 /// Results of work done on the network runtime.
 pub enum Msg {
+    ClosePolicyPrompt(Vec<crate::closing::UndoableClose>),
     ReconcilePresenters(Vec<presenters::Token>),
     SubmitPresenterSplit(shell_creation::PresenterSplit),
     PresenterLayout(presenter_layout::Ready),
@@ -501,6 +502,8 @@ pub struct Workspace {
     /// What this window did lately that can empty the shown session.
     pub ends: crate::closing::Ends,
     pub(crate) implicit_end: crate::closing::ImplicitEnd,
+    pub(crate) close_policy_pending: bool,
+    pub(crate) close_click_confirmed: bool,
     /// Bytes `write` was given, for tests of what reaches a program.
     #[cfg(test)]
     pub(crate) test_writes: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
@@ -1487,6 +1490,8 @@ impl Workspace {
             palette: None,
             palette_snapshot: None,
             palette_flash: None,
+            close_policy_pending: false,
+            close_click_confirmed: false,
             pending_action: None,
             pending_transfer_input: None,
             palette_tab_move_time: None,
@@ -2065,6 +2070,7 @@ impl Workspace {
                     self.ending.remove(&session);
                 }
             }
+            Msg::ClosePolicyPrompt(close) => self.begin_close_policy_prompt(close, cx),
             Msg::PresentedCloseSettled(ticket) => self.presented_close_settled(ticket, cx),
             Msg::PresentedPaneClosed(ticket) => self.presented_pane_closed(ticket),
             Msg::NewTabIn { control_id, connection, navigation, session, result } => {
@@ -2365,7 +2371,10 @@ impl Workspace {
                                 if let Some((session, tab)) = sidebar_close
                                     && session == ws.shown_id()
                                 {
+                                    ws.close_click_confirmed =
+                                        ws.settings.close_policy != crate::settings::ClosePolicy::Always;
                                     ws.command(Command::CloseTab(tab), cx);
+                                    ws.close_click_confirmed = false;
                                 }
                                 ws
                             });
