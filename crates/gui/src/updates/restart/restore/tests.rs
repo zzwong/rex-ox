@@ -43,11 +43,12 @@ with socket.socket(fileno=1) as channel:
     let payload = Protocol::Workspaces.payload(&Snapshot { version: 1, windows: vec![first, second] }).unwrap();
     let (socket, supervisor) = UnixStream::pair().unwrap();
     let restart = Restart::default();
-    restart.0.replace(Some(Gate { socket, request: request.message(&payload).unwrap() }));
+    let reservation = Presence::enter(&request.data, None).unwrap().reserve(&request.data).unwrap();
+    restart.0.replace(Some(Gate { reservation, socket, request: request.message(&payload).unwrap() }));
     restart.finish();
-    let (request, bytes) = Request::read(supervisor).unwrap().unwrap();
+    let handoff = handoff::receive(supervisor).unwrap().unwrap();
     let mut child = None;
-    let outcome = launch(&request, &bytes, None, &mut child);
+    let outcome = launch(&handoff.request, &handoff.snapshot, None, &handoff.reservation.unwrap(), &mut child);
     let status = child.unwrap().wait().unwrap();
     assert!(status.success() && matches!(outcome, Ok(Restarted::Ready)));
 }
@@ -183,6 +184,61 @@ fn restart_remembers_a_map_before_minimization_and_releases_the_watcher_on_timeo
     app.background_executor.advance_clock(READY_LIMIT);
     app.run_until_parked();
     assert!(watcher.upgrade().is_none(), "do not keep polling after the readiness deadline");
+}
+
+fn replacement(data: &Path, cx: &mut App) -> File {
+    let predecessor = Presence::enter(data, None).unwrap();
+    let file = predecessor.reserve(data).unwrap().handoff().unwrap();
+    cx.set_global(Presence::enter(data, Some(&file)).unwrap());
+    let probe = File::open(data.join(".rex-ox-update-v1/presence.lock")).unwrap();
+    assert!(probe.try_lock_shared().is_err());
+    probe
+}
+
+#[::core::prelude::v1::test]
+fn a_replacement_outliving_the_readiness_deadline_admits_another_launch_without_acknowledging() {
+    let mut app = TestAppContext::single();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let _window = app.add_window(|window, cx| test_workspace_root_at(rt.handle(), LOCAL, window, cx));
+    let dir = tempfile::tempdir().unwrap();
+    let probe = app.update(|cx| replacement(dir.path(), cx));
+    app.update(|cx| when_ready(1, cx, || panic!("a missed deadline is not readiness")));
+    app.run_until_parked();
+    assert!(probe.try_lock_shared().is_err());
+    app.background_executor.advance_clock(READY_LIMIT);
+    app.run_until_parked();
+    probe.try_lock_shared().unwrap();
+    drop(probe);
+    let entrant = Presence::enter(dir.path(), None).unwrap();
+    assert_eq!(entrant.blocker(), Some(Blocked::Peer), "the replacement is still running");
+}
+
+#[::core::prelude::v1::test]
+fn startup_retries_downgrade_after_readiness_even_if_entry_stays_busy() {
+    let mut app = TestAppContext::single();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let window = app.add_window(|window, cx| test_workspace_root_at(rt.handle(), LOCAL, window, cx));
+    app.simulate_window_visibility_change(window.into(), WindowVisibility::Hidden);
+    let dir = tempfile::tempdir().unwrap();
+    let probe = app.update(|cx| replacement(dir.path(), cx));
+    let mutex = File::open(dir.path().join(".rex-ox-update-v1/entry.lock")).unwrap();
+    mutex.try_lock().unwrap();
+    let ready = Rc::new(std::cell::Cell::new(false));
+    let signal = ready.clone();
+    app.update(|cx| when_ready(1, cx, move || signal.set(true)));
+    app.run_until_parked();
+    app.background_executor.advance_clock(Duration::from_millis(50));
+    app.run_until_parked();
+    assert!(ready.get());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(probe.try_lock_shared().is_err());
+    drop(mutex);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while probe.try_lock_shared().is_err() {
+        assert!(Instant::now() < deadline, "the watcher has ended but the reservation is still exclusive");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(probe.try_lock().is_err(), "readiness must keep the replacement registered");
 }
 
 #[::core::prelude::v1::test]

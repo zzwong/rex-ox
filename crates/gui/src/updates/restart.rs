@@ -27,9 +27,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     install::{Tarball, installer_command},
+    presence::{Presence, Reservation},
     runner::Ended,
 };
 
+mod handoff;
 mod restore;
 pub(crate) use restore::{CAPABILITY, CHILD as RESTORE_CHILD, Protocol, Target, child_targets};
 
@@ -43,6 +45,7 @@ const TITLE: &str = "Rex Ox update";
 pub(crate) struct Restart(Rc<RefCell<Option<Gate>>>);
 
 struct Gate {
+    reservation: Reservation,
     socket: UnixStream,
     request: Vec<u8>,
 }
@@ -101,8 +104,10 @@ impl Restart {
     }
 
     pub(crate) fn finish(self) {
-        if let Some(mut gate) = self.0.take() {
-            let _ = gate.socket.write_all(&gate.request);
+        if let Some(mut gate) = self.0.take()
+            && let Ok(file) = gate.reservation.handoff()
+        {
+            let _ = handoff::send(&mut gate.socket, &gate.request, &file);
         }
     }
 }
@@ -112,6 +117,8 @@ impl Restart {
 pub(crate) enum Blocked {
     /// This process can't start the copy that replaces it.
     Unmanaged,
+    Peer,
+    Ownership,
     OtherWindows,
     Empty,
     Quick,
@@ -129,6 +136,8 @@ impl Blocked {
     pub(crate) fn reason(self) -> &'static str {
         match self {
             Self::Unmanaged => "Rex Ox cannot repeat this launch. Close it and reopen it the same way.",
+            Self::Peer => "Close the other Rex Ox process using this install, then restart.",
+            Self::Ownership => "Rex Ox cannot check who is using this install. Close and reopen Rex Ox yourself.",
             Self::OtherWindows => "Close Settings, diagnostics and other extra windows before restarting.",
             Self::Empty => "Open a workspace before restarting.",
             Self::Quick => "Hide Quick Terminal before restarting.",
@@ -147,6 +156,8 @@ impl Blocked {
     pub(crate) fn brief(self) -> &'static str {
         match self {
             Self::Unmanaged => "This launch cannot be repeated",
+            Self::Peer => "Close the other Rex Ox process",
+            Self::Ownership => "Close and reopen Rex Ox",
             Self::OtherWindows => "Close extra windows first",
             Self::Empty => "Open a workspace first",
             Self::Quick => "Hide Quick Terminal first",
@@ -166,7 +177,12 @@ pub(crate) fn blocked(cx: &mut App) -> Option<Blocked> {
     restore::capture(cx, None).and_then(|snapshot| snapshot.encode()).err()
 }
 
-pub(crate) fn start(tarball: &Tarball, protocol: Protocol, cx: &mut App) -> Result<(), &'static str> {
+pub(crate) fn start(
+    tarball: &Tarball,
+    protocol: Protocol,
+    reservation: Reservation,
+    cx: &mut App,
+) -> Result<(), &'static str> {
     const FAILED: &str = "Couldn't restart Rex Ox. Close and reopen it to use the installed version.";
     let settings = crate::settings::Settings::settings_path()
         .and_then(|path| crate::settings::Settings::load_from_path_checked(&path).ok())
@@ -176,6 +192,9 @@ pub(crate) fn start(tarball: &Tarball, protocol: Protocol, cx: &mut App) -> Resu
     let restart = cx.global::<RestartContext>().gate.clone();
     if restart.0.borrow().is_some() {
         return Err(FAILED);
+    }
+    if !reservation.covers(&tarball.data) {
+        return Err(Blocked::Ownership.reason());
     }
     let request = Request {
         bin: tarball.bin.clone(),
@@ -201,7 +220,7 @@ pub(crate) fn start(tarball: &Tarball, protocol: Protocol, cx: &mut App) -> Resu
         .process_group(0)
         .spawn()
         .map_err(|_| FAILED)?;
-    restart.0.replace(Some(Gate { socket, request }));
+    restart.0.replace(Some(Gate { reservation, socket, request }));
     let workspace = crate::workspace::workspace_windows(cx)[0];
     // If Quit is refused, a later unrelated quit must not consume this handoff.
     let quitting = workspace.update(cx, |ws, window, cx| {
@@ -249,7 +268,9 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
     } else {
         None
     };
-    let Some((request, snapshot)) = Request::read(io::stdin())? else { return Ok(()) };
+    let socket = UnixStream::from(fcntl_dupfd_cloexec(stdio::stdin(), 3)?);
+    let Some(handoff::Handoff { request, snapshot, reservation }) = handoff::receive(socket)? else { return Ok(()) };
+    let reservation = reservation.ok_or_else(|| anyhow::anyhow!("missing restart reservation"))?;
     let mut update = None;
     let result = (|| {
         // A live activation listener must not turn this restart into a handoff.
@@ -260,8 +281,9 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
                 return Ok(None);
             }
         }
-        launch(&request, &snapshot, startup, &mut update).map(Some)
+        launch(&request, &snapshot, startup, &reservation, &mut update).map(Some)
     })();
+    drop(reservation);
     let Some(mut failure) = Failure::of(&result) else { return Ok(()) };
     // A broken readiness channel doesn't prove that the child stopped.
     if update.as_mut().is_some_and(|child| !matches!(child.try_wait(), Ok(Some(_)))) {
@@ -317,6 +339,7 @@ fn launch(
     request: &Request,
     snapshot: &[u8],
     startup: Option<OwnedFd>,
+    reservation: &File,
     update: &mut Option<Child>,
 ) -> anyhow::Result<Restarted> {
     let tarball = Tarball::at(&request.data).filter(|tarball| request.matches(tarball));
@@ -332,7 +355,7 @@ fn launch(
                 .spawn()?,
         );
         socket.set_write_timeout(Some(READY_LIMIT))?;
-        socket.write_all(&request.message(snapshot)?)?;
+        handoff::send(&mut socket, &request.message(snapshot)?, reservation)?;
         socket.shutdown(std::net::Shutdown::Write)?;
         return observe(child, socket, READY_LIMIT);
     }

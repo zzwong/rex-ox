@@ -77,20 +77,35 @@ pub(super) fn acquire_in(install_key: &str, parent: &Path, uid: u32) -> io::Resu
     if meta.uid() != uid || meta.mode() & 0o7777 != 0o700 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    let lock = lock_file(&dir, install_key, uid, OFlags::RDWR | OFlags::CREATE)?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    Ok(lock)
+}
+
+// Keep the inode in place. Unlinking it would let a second process lock
+// a different inode while a peer still holds this one open.
+fn lock_file(dir: &File, key: &str, uid: u32, access: OFlags) -> io::Result<File> {
     let lock = File::from(openat(
         dir,
-        format!("{install_key}.lock"),
-        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        format!("{key}.lock"),
+        access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::RUSR | Mode::WUSR,
     )?);
     let meta = lock.metadata()?;
     if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    // Keep the inode in place. Unlinking it would let a second process lock
-    // a different inode while a peer still holds this one open.
-    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
     Ok(lock)
+}
+
+impl Directory {
+    pub(super) fn lock_file(&self, key: &str) -> io::Result<File> {
+        lock_file(&self.0, key, getuid().as_raw(), OFlags::RDWR | OFlags::CREATE)
+    }
+
+    pub(super) fn existing_lock(&self, key: &str) -> io::Result<File> {
+        lock_file(&self.0, key, getuid().as_raw(), OFlags::RDONLY)
+    }
 }
 
 #[cfg(test)]

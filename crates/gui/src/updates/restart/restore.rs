@@ -132,21 +132,28 @@ pub(super) fn capture(cx: &mut App, current: Option<&Settings>) -> Result<Snapsh
     Ok(Snapshot { version: 1, windows })
 }
 
-pub(crate) fn child_targets() -> anyhow::Result<Vec<Target>> {
+pub(crate) fn child_targets() -> anyhow::Result<(Vec<Target>, Option<File>)> {
     // Only this explicit launch has a duplex readiness socket. Cold launches never look for a file.
-    let mut socket = UnixStream::from(fcntl_dupfd_cloexec(stdio::stdout(), 3)?);
+    let socket = UnixStream::from(fcntl_dupfd_cloexec(stdio::stdout(), 3)?);
     socket.set_read_timeout(Some(READY_LIMIT))?;
-    let (request, bytes) = Request::read(&mut socket)?.ok_or_else(|| anyhow::anyhow!("missing restart request"))?;
+    let handoff::Handoff { request, snapshot, reservation } =
+        handoff::receive(socket)?.ok_or_else(|| anyhow::anyhow!("missing restart request"))?;
     let copy = crate::updates::RunningCopy::detect();
     anyhow::ensure!(
         copy.tarball().is_some_and(|t| request.matches(t) && t.release == t.selected),
         "restart selection changed"
     );
-    Ok(Snapshot::decode(&bytes)?.windows)
+    Ok((Snapshot::decode(&snapshot)?.windows, reservation))
 }
 
 pub(crate) fn when_ready(expected: usize, cx: &mut App, ready: impl FnOnce() + 'static) {
-    watch_windows(expected, cx, window_state::mapped, ready);
+    // The watcher owns the reservation, not the acknowledgement. Dropping
+    // its callback on timeout, disconnect or window loss also ends exclusivity.
+    let reservation = cx.try_global::<Presence>().and_then(Presence::startup_reservation);
+    watch_windows(expected, cx, window_state::mapped, move || {
+        drop(reservation);
+        ready();
+    });
 }
 
 // A covered window can stop receiving frame callbacks altogether. Revisit all
