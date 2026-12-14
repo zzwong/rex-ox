@@ -1,4 +1,4 @@
-//! The automatic daily check. It shares the profile's saved check with every
+//! The automatic release check. It shares the profile's saved check with every
 //! other Rex Ox process and keeps it separate from install state.
 
 use std::{
@@ -14,7 +14,7 @@ use crate::{
     last_session,
     settings::Settings,
     updates::{
-        guard,
+        background, guard,
         install::RunningCopy,
         latest::{self, Baseline, INTERVAL, State},
         listing,
@@ -44,6 +44,7 @@ struct Ticket {
     reservation: tempfile::NamedTempFile,
     state: State,
     method: NoticeMethod,
+    downloads: bool,
 }
 
 /// Why no request runs now.
@@ -121,10 +122,10 @@ async fn run_with(
     if matches!(reply, Err(listing::Error::OptOut)) {
         return Outcome::default();
     }
-    let Ticket { lock, dir, reservation, state, method } = ticket;
+    let Ticket { lock, dir, reservation, state, method, downloads } = ticket;
     // A completed check consumes its interval even for 403, 429 or an offline error.
     let state = state.record(&reply, clock(), latest::jitter());
-    let next = state.wait(clock());
+    let next = state.automatic_wait(clock(), downloads);
     match tokio::task::spawn_blocking(move || save(lock, dir, reservation, state)).await {
         Ok(Ok(())) => (),
         Ok(Err(error)) => eprintln!("rex-gui: could not save the release check: {error}"),
@@ -161,7 +162,8 @@ fn prepare(
     })?;
     let now = clock();
     let state = latest::load(&dir, now).map_err(|_| Skip::wait(INTERVAL))?;
-    let wait = state.wait(now);
+    let downloads = background::target().is_some();
+    let wait = state.automatic_wait(now, downloads);
     if !wait.is_zero() {
         let Some((Ok(release), _)) = state.shared(now, INTERVAL, baseline) else {
             return Err(Skip::wait(wait));
@@ -180,7 +182,7 @@ fn prepare(
     }
     // Without a writable file there is nowhere to record this check, so it must not ask.
     let reservation = latest::reserve(&dir).map_err(|_| Skip::wait(INTERVAL))?;
-    Ok(Ticket { lock, dir, reservation, state, method })
+    Ok(Ticket { lock, dir, reservation, state, method, downloads })
 }
 
 #[cfg(test)]

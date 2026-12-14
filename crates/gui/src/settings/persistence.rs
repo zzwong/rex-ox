@@ -444,6 +444,12 @@ impl Settings {
             self.check_for_updates_automatically != def.check_for_updates_automatically,
             json!(self.check_for_updates_automatically),
         );
+        set_or_remove(
+            map,
+            "download_updates_automatically",
+            self.download_updates_automatically.is_some(),
+            json!(self.download_updates_automatically),
+        );
 
         set_or_remove(map, "client_label", !self.client_label.is_empty(), json!(self.client_label));
         set_or_remove(map, "ssh_agent_socket", !self.ssh_agent_socket.is_empty(), json!(self.ssh_agent_socket));
@@ -996,6 +1002,14 @@ impl Settings {
                 Some(v) => root.insert(key.clone(), v.clone()),
                 None => root.remove(key),
             };
+        }
+        // A stale window turning checks off must also revoke a concurrent opt-in.
+        if (base.check_for_updates_automatically != self.check_for_updates_automatically
+            && (!self.check_for_updates_automatically || self.download_updates_automatically == Some(false)))
+            || (self.download_updates_automatically != base.download_updates_automatically
+                && root.get("check_for_updates_automatically").is_some_and(|v| v.as_bool() != Some(true)))
+        {
+            root.insert("download_updates_automatically".into(), json!(false));
         }
         self.patch_shortcuts(root, base);
         // The edit delta compares parsed values, so it can't see a legacy spelling on disk.

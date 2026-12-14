@@ -1,5 +1,6 @@
 //! Update notices, About Rex Ox's check and install, and client restart.
 
+mod background;
 mod cache;
 mod check;
 pub(crate) mod coordinator;

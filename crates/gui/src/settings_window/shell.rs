@@ -336,7 +336,8 @@ impl SettingsWindow {
     ) -> impl IntoElement {
         let icons = self.icons(theme);
         let searching = self.searching();
-        let counts = searching.then(|| search::page_counts(&self.search_query, &self.data.shortcuts));
+        let counts = searching
+            .then(|| search::page_counts(&self.search_query, &self.data.shortcuts, self.download_default.is_some()));
         let selected_page = self.nav.current().parent_section();
         let selected = if searching {
             self.search_filter.map_or(PageOption::All, PageOption::Section)

@@ -32,6 +32,10 @@ download() {
     origin=$repo/releases/download/$tag/$1
     asset_url=$origin
     for _ in 1 2 3 4; do
+        if [ -n "$background" ]; then
+            # A Settings process can revoke permission between assets or redirects.
+            printf 'request-v1\n' >&4 && [ "$(head -c 1 <&4)" = y ] || die 'Background download cancelled.'
+        fi
         reply=$(request "$2" "$scratch/$1" "$asset_url") || {
             # curl exits 23 when it cannot write the file, usually because the disk is full.
             [ "$?" != 23 ] || die "Could not save $1 in $temp_base. Check that it has free space."
@@ -728,6 +732,18 @@ finish_adoption() {
     printf '%s\n' "$1"
 }
 
+# A missing marker means checks only. Never let a preference write turn a
+# successful installation into a failure or replace an unrelated file.
+mark_fresh_install() (
+    dir=$data/.rex-ox-update-v1
+    mkdir -m700 -- "$dir" || exit 1
+    ids=$(stat -c '%d:%i' -- "$bin" "$data" "$store" "$store/bin-root") || exit 1
+    identity=$(printf '%s\n' "$bin" "$data" "$ids" | sha256sum) || exit 1
+    umask 077
+    set -C
+    printf '{"schema":1,"identity":"%s"}\n' "${identity%% *}" > "$dir/fresh.json"
+)
+
 install_tarball() {
     expected_selection=$owned/$old/$legacy_version/$legacy_view/$legacy_object
     if [ "$mode" != apply ]; then lock_tarball_roots create; fi
@@ -764,7 +780,7 @@ install_tarball() {
     fi
     if [ -z "$owned" ]; then
         if [ -z "$adoption_stage" ]; then mkdir -m700 -- "$destination"; fi
-        printf '%s\n' "$bin" > "$destination/bin-root"
+        (umask 077; printf '%s\n' "$bin" > "$destination/bin-root")
     fi
     if [ -n "$adoption_stage" ]; then
         staged=$destination/$selected
@@ -803,6 +819,9 @@ install_tarball() {
     switch_tarball "$selected"
     staged=''
     prune_releases "$selected" "$previous"
+    if [ -z "$owned$legacy_version$rc" ] && ! exists "$data/.rex-ox-update-v1"; then
+        mark_fresh_install || say 'Could not save the background download default.'
+    fi
     say "Installed Rex Ox $version in $bin."
     printf '%s\n' "$output"
 }
@@ -963,6 +982,12 @@ retire_update_record() (
     [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] || exit 0
     exec 6< "$dir"
     flock -n 6 || exit 0
+    file=$dir/fresh.json
+    if private_record "$file" 600 && jq -es '
+        length == 1 and (.[0] | keys == ["identity", "schema"] and .schema == 1 and
+            (.identity | test("\\A[a-f0-9]{64}\\z")))' "$file" >/dev/null 2>&1; then
+        rm -- "$file"
+    fi
     file=$dir/transaction.json
     if private_record "$file" 600 && jq -es '
         def release: test("\\Arelease[.][a-zA-Z0-9]{8}\\z");
@@ -1553,7 +1578,7 @@ main() {
     tag='' kind='' mode=install prepared='' staged='' scratch='' switch_dir='' record=''
     bin_locked='' data_locked='' prepare_stage='' adoption_stage='' link_tmp='' unrecorded_trash=''
     legacy_name=.rex-ox-releases-v1 marker_name=.rex-ox-install-v1.json
-    base='' saved='' receipt=''
+    base='' saved='' receipt='' background=''
     case ${1:-} in
         --prepare-tarball|--apply-tarball)
             if [ "${2:-}" != --version ] || [ "${4:-}" != --base ] || ! release_name "${5:-}"; then
@@ -1563,6 +1588,10 @@ main() {
             mode=${mode%-tarball}
             valid_version "${tag#v}" && [ "$tag" != "${tag#v}" ] || die 'Choose an exact stable tag (vX.Y.Z).'
             shift 5
+            if [ "$mode" = prepare ] && [ "${1:-}" = --background ]; then
+                background=yes
+                shift
+            fi
             if [ "$mode" = apply ]; then
                 if [ "${1:-}" != --receipt ] || ! hex_id "${2:-}" 64; then die 'Expected --receipt SHA256.'; fi
                 receipt=$2

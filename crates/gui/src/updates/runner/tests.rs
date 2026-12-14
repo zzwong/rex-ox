@@ -26,6 +26,7 @@ vote=$(head -c 7 <&4)
             Ok("commit\n".into())
         },
         None,
+        None,
     );
     assert_eq!(answer.unwrap(), "ready-v1 base target");
 }
@@ -36,10 +37,10 @@ fn a_refusal_carries_the_installer_reason_as_plain_text() {
     let run = Invocation { tarball: copy.tarball().unwrap(), flags: &[], directory: None, locks: &[] };
     let body = b"printf 'install: SHA-256 check failed.\\033[31m Nothing was installed.\\n' >&2\nexit 1";
     assert_eq!(
-        run.execute(body, LIMIT, no_vote, None),
+        run.execute(body, LIMIT, no_vote, None, None),
         Err(Ended::Refused(Some("SHA-256 check failed.[31m Nothing was installed.".into())))
     );
-    assert_eq!(run.execute(b"kill -KILL $$", LIMIT, no_vote, None), Err(Ended::Unknown));
+    assert_eq!(run.execute(b"kill -KILL $$", LIMIT, no_vote, None, None), Err(Ended::Unknown));
 }
 
 #[test]
@@ -53,7 +54,7 @@ printf archive > "$TMPDIR/incoming/lab.tar.gz"
 sleep 0.6
 "#;
     let mut progress = Vec::new();
-    run.execute(script, LIMIT, no_vote, Some(&mut |p| progress.push(p))).unwrap();
+    run.execute(script, LIMIT, no_vote, Some(&mut |p| progress.push(p)), None).unwrap();
     assert_eq!(progress, [Phase::Received(7)]);
 }
 
@@ -71,7 +72,7 @@ fn late_success_keeps_the_lock_until_the_child_exits() {
         locks: &[&journal.0],
     };
     assert_eq!(
-        run.execute(b"sleep 0.4; echo changed >\"$1\"", Duration::from_millis(50), no_vote, None),
+        run.execute(b"sleep 0.4; echo changed >\"$1\"", Duration::from_millis(50), no_vote, None, None),
         Err(Ended::Unknown)
     );
     drop(journal);

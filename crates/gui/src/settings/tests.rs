@@ -806,6 +806,21 @@ fn automatic_update_checks_default_on_and_disable_for_any_explicit_value_except_
 }
 
 #[test]
+fn download_override_distinguishes_absence_from_false_and_requires_literal_true() {
+    let key = "download_updates_automatically";
+    let old =
+        Settings::parse(r#"{"auto_download_updates":true,"auto_install_updates":true,"update_channel":"stable"}"#);
+    assert_eq!(old.download_updates_automatically, None);
+    assert!(old.to_json().get(key).is_none());
+    for value in [json!(true), json!(false), json!("true"), json!(1), json!([]), Value::Null] {
+        let parsed = Settings::parse_json(&json!({(key): value}));
+        let expected = value == json!(true);
+        assert_eq!(parsed.download_updates_automatically, Some(expected));
+        assert_eq!(parsed.to_json()[key], expected);
+    }
+}
+
+#[test]
 fn settings_ignores_invalid_startup_command_without_dropping_other_settings() {
     assert!(Settings::parse("{}").startup_command.is_empty());
     for value in [json!(" \t"), json!("echo 'invalid"), json!("echo\0"), json!(["echo"]), Value::Null] {

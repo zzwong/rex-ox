@@ -11,6 +11,7 @@ development before that launch.
 - **Settings > Interface > Closing tabs** offers **Always ask** before closing work and **Longer undo** for unprompted closes on servers that support it.
 - In `rex-gui`, right-click a pane and choose **Copy Block ID** to copy its ID even when another pane has focus.
 - In a left or right sidebar, **Activity** opens below the session tree. Scroll the lists separately, expand **Activity** to fill the sidebar, or choose a program with Up, Down and Enter.
+- **Download new updates when available** in **Settings > General > App Version** prepares stable updates in the background. It defaults to on only for fresh one-line tarball installs. Choose **Install update** in **About Rex Ox** to switch versions.
 - When opening another session takes more than a moment, `rex-gui` shows its name and a **Cancel** button. Press Escape or choose **Cancel** to keep the current session.
 - The sidebar and **Change Session…** show the focused pane’s local folder and Git branch when available.
 - `rex-gui` and `rex-tui` ask before pasting line breaks or control characters other than tabs when the program hasn't turned on bracketed paste.
@@ -32,7 +33,7 @@ development before that launch.
 - **Restart Rex Ox** tries to reopen each workspace on its original host and session when both versions support workspace restore, even with **Reopen the last session on launch** off.
 - **About Rex Ox** asks you to close other desktop processes using the same one-line install before you restart. You can leave `rex-tui` running.
 - The tarball installer starts fewer shell processes when it checks directory permissions.
-- Rex Ox copies using the same profile can share update checks. A saved request postpones the next automatic check by at least a day. A GitHub rate limit can extend that wait. **Check for updates** in **About Rex Ox** honors saved retry deadlines when Rex Ox can lock and read the profile. In that case, it can also reuse a successful answer less than five minutes old unless a later saved request failed. Reusing an answer does not restart the five-minute offer.
+- Rex Ox copies using the same profile can share update checks. A saved request postpones the next automatic check by at least four hours with background downloads on, or a day with them off. A GitHub rate limit can extend that wait. **Check for updates** in **About Rex Ox** honors saved retry deadlines when Rex Ox can lock and read the profile. In that case, it can also reuse a successful answer less than five minutes old unless a later saved request failed. Reusing an answer does not restart the five-minute offer.
 - Terminal programs redraw sooner after you resize a window in Rex Ox. During a drag, Rex Ox groups further size changes until you pause.
 - `rex-gui` opens the first window faster on Linux by looking for Vulkan adapters while it loads fonts. On X11, it also skips building graphics pipelines for an unused opaque background.
 - `rex-gui` wakes less often while a terminal is idle. It watches the attention state file instead of checking it every second, and it stops cursor-blink timers while you type, while the cursor is hidden and while the window is in the background.

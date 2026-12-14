@@ -1,5 +1,5 @@
-//! Blocking half of the app writer. Only an explicit request can get here
-//! from inspection to preparation, and only this job can vote on its stage.
+//! The notice and the app writer share preparation. Only the writer can vote
+//! on a stage, and only after an explicit request.
 
 use super::{
     cache::{Cache, Candidate},
@@ -45,24 +45,28 @@ fn storage(_: io::Error) -> Ended {
     Ended::Refused(Some("Couldn't use the private update cache. Check free space and permissions.".into()))
 }
 
-fn prepare(
+pub(super) fn prepare(
     tarball: &Tarball,
     journal: &Journal,
     cache: &Cache,
     before: &Selection,
     offered: &str,
     report: &mut dyn FnMut(Phase),
+    allowed: Option<&dyn Fn() -> bool>,
 ) -> Result<Candidate, Ended> {
     let incoming = cache.incoming().map_err(storage)?;
     let tag = format!("v{offered}");
-    let run = Invocation {
-        tarball,
-        flags: &["--prepare-tarball", "--version", &tag, "--base", &before.name],
-        directory: Some(&incoming.0),
-        locks: &[&journal.0, &cache.0],
-    };
-    let packet = run.download(report)?;
-    let candidate = Candidate::from_packet(&packet, offered, before).map_err(storage)?;
+    let mut flags = vec!["--prepare-tarball", "--version", &tag, "--base", &before.name];
+    if allowed.is_some() {
+        flags.push("--background");
+    }
+    let run = Invocation { tarball, flags: &flags, directory: Some(&incoming.0), locks: &[&journal.0, &cache.0] };
+    let packet = run.download(report, allowed)?;
+    if allowed.is_some_and(|check| !check()) {
+        return Err(changed_offer());
+    }
+    let mut candidate = Candidate::from_packet(&packet, offered, before).map_err(storage)?;
+    candidate.background = allowed.is_some();
     cache.publish(&candidate).map_err(storage)?;
     Ok(candidate)
 }
@@ -95,7 +99,7 @@ fn update(
         _ if pinned.is_some() => {
             return Err(Ended::Refused(Some("The saved download changed. Check for updates again.".into())));
         }
-        _ => prepare(tarball, journal, &cache, before, offered, &mut report)?,
+        _ => prepare(tarball, journal, &cache, before, offered, &mut report, None)?,
     };
     report(Phase::Prepared);
     let assets = cache.assets().map_err(storage)?;

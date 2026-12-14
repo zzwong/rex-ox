@@ -469,6 +469,13 @@ verification fails or Cosign does not support the required options.
 
 #### Update or roll back a one-line install
 
+Fresh stable one-line tarball installs default to downloading updates in
+the background. An upgrade, repair or rollback keeps the existing default.
+The installer records the default in `.rex-ox-update-v1/fresh.json` beside
+the store. It belongs to that store and its original roots. Uninstall
+removes the record but keeps your settings. You still choose when to
+install the update. See [Update notices](desktop-app.md#update-notices).
+
 On a tarball install, **About Rex Ox** can run the update for you; see
 [Update from About Rex Ox](desktop-app.md#update-from-about-rex-ox).
 From a terminal, close both clients. Download the installer and run it
@@ -697,6 +704,9 @@ usual installer dependencies.
    exit before publishing the directory. Keep the receipt separately. It
    binds the three file digests to the tag, architecture, roots, store and
    selected release. SHA-256 checks integrity, not publisher identity.
+   With `--background` after `BASE`, prepare sends `request-v1` before
+   each request, including redirects. Reply with the single byte `y` only
+   while downloads are still allowed. Preparation never switches versions.
 2. Pass `--apply-tarball --version vX.Y.Z --base BASE --receipt RECEIPT`
    with the prepared directory. Apply takes the install locks and copies
    the exact files into private scratch. It checks the receipt and repeats

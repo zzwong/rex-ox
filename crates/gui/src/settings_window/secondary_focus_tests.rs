@@ -137,6 +137,78 @@ fn general_tab_cycle_reaches_changelog_updates_and_label_save() {
 }
 
 #[::core::prelude::v1::test]
+fn download_switch_search_focus_pointer_and_parent_permission() {
+    crate::workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "download_switch_search_focus_pointer_and_parent_permission",
+        |_, app| {
+            let settings = app.update(|_, cx| open_at(Page::Section(Section::General), Settings::default(), cx));
+            app.run_until_parked();
+            let mut view = VisualTestContext::from_window(settings.into(), app);
+            view.update(|w, _| w.activate_window());
+            view.run_until_parked();
+            view.update(|w, cx| w.draw(cx).clear(cx));
+            settings
+                .update(&mut view, |sw, w, cx| {
+                    sw.search_input.update(cx, |input, cx| input.focus(w, cx));
+                    sw.use_test_search_cue_clock();
+                    sw.search_query = "download new updates".into();
+                    assert!(sw.search_hits().is_empty());
+                    sw.download_default = Some(true);
+                    let hit = sw.search_hits().remove(0);
+                    assert_eq!(hit.mark, search::DOWNLOADS);
+                    sw.choose_search_result(&hit, w, cx);
+                })
+                .unwrap();
+            for _ in 0..4 {
+                view.update(|w, cx| w.draw(cx).clear(cx));
+            }
+            let id = "general-download-updates";
+            settings
+                .update(&mut view, |sw, w, cx| {
+                    assert!(sw.control_focus(id, cx).is_focused(w));
+                    let (_, switch) = sw.download_switch(true, &sw.theme, cx);
+                    let mut node = accesskit::Node::new(switch.a11y_role().unwrap());
+                    switch.write_a11y_info(&mut node);
+                    assert_eq!(node.label(), Some(search::DOWNLOADS));
+                    assert_eq!(node.description(), Some(search::DOWNLOADS_HELP));
+                    assert_eq!(node.toggled(), Some(accesskit::Toggled::True));
+                })
+                .unwrap();
+            app.update(|_, cx| press_enter(&settings, cx));
+            view.run_until_parked();
+            assert_eq!(Settings::read_committed().unwrap().download_updates_automatically, Some(false));
+            let click = |view: &mut VisualTestContext| {
+                view.update(|w, cx| w.draw(cx).clear(cx));
+                let at = view.debug_bounds(id).unwrap().center();
+                view.simulate_mouse_move(at, None, Default::default());
+                view.simulate_mouse_down(at, MouseButton::Left, Default::default());
+                view.simulate_mouse_up(at, MouseButton::Left, Default::default());
+                view.run_until_parked();
+            };
+            click(&mut view);
+            assert_eq!(Settings::read_committed().unwrap().download_updates_automatically, Some(true));
+            settings
+                .update(&mut view, |sw, w, cx| sw.control_focus("general-automatic-updates", cx).focus(w, cx))
+                .unwrap();
+            app.update(|_, cx| press_enter(&settings, cx));
+            view.run_until_parked();
+            settings
+                .update(&mut view, |sw, _, cx| {
+                    let (_, switch) = sw.download_switch(true, &sw.theme, cx);
+                    let mut node = accesskit::Node::new(switch.a11y_role().unwrap());
+                    switch.write_a11y_info(&mut node);
+                    assert!(node.is_disabled());
+                    assert_eq!(node.description(), Some("Turn on Check for updates automatically first."));
+                })
+                .unwrap();
+            click(&mut view);
+            assert_eq!(Settings::read_committed().unwrap().download_updates_automatically, Some(false));
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn updates_opens_and_reuses_about_from_the_keyboard() {
     crate::workspace::tests::with_test_clipboard_workspace(
         module_path!(),

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::listing::{self, Release};
 
 pub(super) const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const DOWNLOAD_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
 /// A manual check this soon after a successful request reuses its answer.
 pub(super) const REUSE: Duration = Duration::from_secs(5 * 60);
 /// Spreads requests after a rate limit, so copies that hit it together don't
@@ -37,6 +38,9 @@ pub(super) struct State {
     checked: u64,
     /// The earliest time for the next automatic request.
     next: u64,
+    // Relative to checked so clock repairs and policy changes keep the same jitter.
+    #[serde(default)]
+    download_delay: Option<u64>,
     /// The service asked every check, manual ones included, to wait until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retry: Option<u64>,
@@ -129,6 +133,20 @@ impl State {
         until(now, self.next)
     }
 
+    pub(super) fn automatic_wait(&self, now: u64, downloads: bool) -> Duration {
+        if !downloads || self.checked == 0 {
+            return self.wait(now);
+        }
+        let earliest = after(self.checked, DOWNLOAD_INTERVAL).max(self.retry.unwrap_or_default());
+        let deadline = self.download_delay.map_or(earliest, |delay| self.checked.saturating_add(delay));
+        until(now, deadline.max(earliest).min(after(self.checked, MAX_RETRY + JITTER)))
+    }
+
+    pub(super) fn download_observation(&self, version: &str, now: u64) -> Option<u64> {
+        let (reply, _) = self.shared(now, INTERVAL, None)?;
+        (reply.ok()?.version == version && !self.automatic_wait(now, true).is_zero()).then_some(self.completion)
+    }
+
     /// How long the service asked every check to wait.
     pub(super) fn retry(&self, now: u64) -> Option<Duration> {
         self.retry.filter(|retry| *retry > now).map(|retry| until(now, retry))
@@ -139,11 +157,13 @@ impl State {
     /// at least the interval, longer if the service asks, plus `jitter`.
     pub(super) fn record(&self, reply: &listing::Reply, now: u64, jitter: Duration) -> Self {
         let completion = self.completion.wrapping_add(1);
+        let download_delay = |wait: Duration| Some(after(0, wait.max(DOWNLOAD_INTERVAL) + jitter));
         match reply {
             Ok(release) => Self {
                 completion,
                 checked: now,
                 next: after(now, INTERVAL),
+                download_delay: download_delay(Duration::ZERO),
                 retry: None,
                 latest: Some(Latest { version: release.version.clone(), url: release.url.clone(), observed: now }),
                 failed: false,
@@ -154,6 +174,7 @@ impl State {
                     completion,
                     checked: now,
                     next: after(now, asked.unwrap_or_default().max(INTERVAL) + jitter),
+                    download_delay: download_delay(asked.unwrap_or_default()),
                     retry: asked.map(|wait| after(now, wait)).filter(|retry| *retry > now),
                     latest: self.latest.clone(),
                     failed: true,
@@ -163,6 +184,7 @@ impl State {
                 completion,
                 checked: now,
                 next: after(now, INTERVAL),
+                download_delay: download_delay(Duration::ZERO),
                 retry: self.retry.filter(|retry| *retry > now),
                 latest: self.latest.clone(),
                 failed: true,

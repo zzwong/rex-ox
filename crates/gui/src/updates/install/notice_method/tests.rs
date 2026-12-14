@@ -20,6 +20,34 @@ fn system(defaults: Option<(PathBuf, PathBuf)>, os_release: &str) -> System {
 }
 
 #[test]
+fn fresh_download_default_rejects_replaced_records_and_unsafe_markers() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    install(&temp.path().join("bin"), &data, "release.11111111");
+    let copy = Tarball::at(&data).unwrap();
+    assert!(!copy.fresh());
+    let dir = crate::updates::guard::Directory::open(&data, false).unwrap().child(".rex-ox-update-v1", true).unwrap();
+    let save =
+        || dir.save("fresh.json", &serde_json::json!({"schema":1,"identity":copy.store_identity().unwrap()})).unwrap();
+    save();
+    assert!(copy.fresh());
+    let marker = dir.path().join("fresh.json");
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!copy.fresh());
+    save();
+    let record = data.join(STORE).join("bin-root");
+    let old = data.join("old");
+    fs::rename(&record, &old).unwrap();
+    fs::copy(&old, &record).unwrap();
+    assert!(!copy.fresh());
+    save();
+    fs::rename(data.join(STORE), data.join("previous")).unwrap();
+    fs::create_dir(data.join(STORE)).unwrap();
+    fs::rename(data.join("previous/bin-root"), &record).unwrap();
+    assert!(!copy.fresh());
+}
+
+#[test]
 fn a_tarball_is_identified_by_its_own_records_and_the_running_file() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path().canonicalize().unwrap();

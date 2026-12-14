@@ -42,6 +42,19 @@ pub(super) fn installer_command(tarball: &Tarball, flag: &str) -> String {
 }
 
 impl RunningCopy {
+    pub(super) fn download_target(self) -> Option<Tarball> {
+        if self.notice_method() == Some(NoticeMethod::InApp)
+            && let Self::SelectedTarball(tarball) = self
+        {
+            return Some(tarball);
+        }
+        None
+    }
+
+    pub(crate) fn download_default() -> Option<bool> {
+        Self::detect().download_target().map(|tarball| tarball.fresh())
+    }
+
     pub(crate) fn tarball(&self) -> Option<&Tarball> {
         match self {
             Self::SelectedTarball(tarball) | Self::EarlierTarball(tarball) => Some(tarball),

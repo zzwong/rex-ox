@@ -243,7 +243,8 @@ fi
 ## Test a desktop update offline
 
 `tools/lab/desktop_updates.py` installs two local client builds in a private
-profile. It clicks **Install update…** in the notice and chooses
+profile. It turns off background downloads to exercise the manual path.
+It clicks **Install update…** in the notice and chooses
 **Install update** in **About Rex Ox**. It pauses the archive transfer to
 check that both clients still report the original version. After the switch
 it opens the new workspace, interrupts the next installer download and

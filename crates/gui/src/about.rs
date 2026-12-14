@@ -119,6 +119,29 @@ fn outcome_of(finished: &updates::writer::Finished) -> (String, Option<String>, 
     (finished.message.clone(), finished.command.clone(), finished.failed)
 }
 
+pub(crate) fn downloads_disabled(cx: &mut App) {
+    for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<AboutWindow>()) {
+        let _ = handle.update(cx, |about, _, cx| {
+            if matches!(&about.outcome, Some(updates::Outcome::Saved(candidate)) if candidate.background) {
+                about.outcome = None;
+                about.offer_generation += 1;
+                cx.notify();
+            }
+        });
+    }
+}
+
+pub(crate) fn listing_changed(version: Option<&str>, cx: &mut App) {
+    for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<AboutWindow>()) {
+        let _ = handle.update(cx, |about, _, cx| {
+            if about.outcome.as_ref().and_then(|o| o.offered(Instant::now())).is_some_and(|v| Some(v) != version) {
+                about.set_outcome(updates::Outcome::Expired, cx);
+            }
+            about.accept_prepared(cx);
+        });
+    }
+}
+
 enum InstallGuidance {
     Reading,
     Ready(Arc<RunningCopy>),
@@ -138,16 +161,17 @@ impl AboutWindow {
             writer.result_for_new_window().map(|finished| (finished.serial, outcome_of(finished))).unwrap_or_default()
         });
         let running = writer.read(cx).running().map(|job| job.copy().clone());
+        let preparing = updates::notice::downloading(cx).is_some();
         let (install, task) = match running {
             Some(copy) => (InstallGuidance::Ready(copy), Task::ready(())),
             None => (
                 InstallGuidance::Reading,
-                cx.spawn_in(window, async |this, cx| {
+                cx.spawn_in(window, async move |this, cx| {
                     let (copy, inspection) = cx
                         .background_executor()
-                        .spawn(async {
+                        .spawn(async move {
                             let copy = RunningCopy::detect();
-                            let inspection = copy.tarball().map(updates::coordinator::inspect);
+                            let inspection = copy.tarball().filter(|_| !preparing).map(updates::coordinator::inspect);
                             (copy, inspection)
                         })
                         .await;
@@ -219,6 +243,7 @@ impl AboutWindow {
 
     fn set_install(&mut self, install: InstallGuidance, window: &mut Window, cx: &mut Context<Self>) {
         self.install = install;
+        self.accept_prepared(cx);
         self.start_requested_check(window, cx);
         cx.notify();
     }
@@ -227,6 +252,7 @@ impl AboutWindow {
     /// already holds an offer or the copy can't install one.
     pub(crate) fn check_when_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.check_requested = true;
+        self.accept_prepared(cx);
         self.start_requested_check(window, cx);
     }
 
@@ -239,9 +265,22 @@ impl AboutWindow {
         }
     }
 
-    /// An install or a version change is running.
+    fn accept_prepared(&mut self, cx: &mut Context<Self>) {
+        if matches!(&self.install, InstallGuidance::Ready(copy) if copy.can_install())
+            && self.check.is_none()
+            && !self.busy(cx)
+            && !self.refresh_required
+            && let Some(candidate) = updates::notice::ready(cx)
+        {
+            self.mutation_message.clear();
+            self.refused_command = None;
+            self.failed = false;
+            self.set_outcome(updates::Outcome::Saved(candidate), cx);
+        }
+    }
+
     fn busy(&self, cx: &App) -> bool {
-        self.writer.read(cx).running().is_some()
+        self.writer.read(cx).running().is_some() || updates::notice::downloading(cx).is_some()
     }
 
     fn writer_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -276,7 +315,13 @@ impl AboutWindow {
             let outcome = cx.background_executor().spawn(async move { check() }).await;
             let _ = this.update_in(cx, |about, _, cx| {
                 about.check = None;
+                match &outcome {
+                    updates::Outcome::Available { version, .. } => updates::notice::observed(Some(version), cx),
+                    updates::Outcome::Current => updates::notice::observed(None, cx),
+                    _ => (),
+                }
                 about.set_outcome(outcome, cx);
+                about.accept_prepared(cx);
             });
         });
         // The button is disabled while the check runs, so focus moves to the window.
@@ -329,6 +374,10 @@ impl AboutWindow {
             _ => None,
         };
         let started = self.writer.update(cx, |writer, cx| writer.install(copy, version, pinned, cx));
+        if started.is_ok() {
+            // A failed recheck can discard the pinned set. A retry must not reuse that hint.
+            updates::notice::forget_ready(cx);
+        }
         self.failed = started.is_err();
         self.mutation_message = started.err().unwrap_or_default().into();
         self.refused_command = None;
@@ -531,6 +580,9 @@ impl AboutWindow {
                 if job.installing() { (IconName::Download, Tone::Accent) } else { (IconName::RotateCcw, Tone::Quiet) };
             return Status::line(icon, tone, job.message());
         }
+        if let Some(version) = updates::notice::downloading(cx) {
+            return Status::line(IconName::Download, Tone::Accent, format!("Downloading version {version}…"));
+        }
         let line = self.update_line(copy, cx);
         if !line.is_empty() {
             let (icon, tone) = if self.failed || self.refresh_required {
@@ -571,7 +623,7 @@ impl AboutWindow {
     fn controls(&self, cx: &mut App) -> Controls {
         let InstallGuidance::Ready(copy) = &self.install else { return Controls::default() };
         let job = self.writer.read(cx).running();
-        let busy = job.is_some() || self.restart_probe.is_some();
+        let busy = self.busy(cx) || self.restart_probe.is_some();
         // While a job runs, the installed version is in flux.
         let restart = copy.needs_restart() && !self.refresh_required && !busy;
         Controls {
@@ -2034,6 +2086,31 @@ mod tests {
         let handle = about_with(&mut app, updates::fixture_tarball(true, false));
         handle.update(&mut app, |about, _, cx| assert_eq!(about.guidance(cx), "")).unwrap();
         assert!(!drawn(&mut app, handle, "about-update-command"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn ready_notice_replaces_an_open_about_offer_without_a_request_or_expiry() {
+        updates::CHECK_FIXTURE.set(Some(counted));
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_tarball(true, false));
+        handle
+            .update(&mut app, |about, window, cx| {
+                about.set_outcome(updates::Outcome::fixture_offer("1.3.0", Duration::from_secs(3)), cx);
+                updates::notice::fixture_ready(rt.handle(), cx);
+                about.check_when_ready(window, cx);
+                assert!(matches!(&about.outcome, Some(updates::Outcome::Saved(c)) if c.version == "1.3.1"));
+            })
+            .unwrap();
+        app.background_executor.advance_clock(Duration::from_secs(6));
+        app.run_until_parked();
+        assert!(drawn(&mut app, handle, "about-install-update"));
+        assert_eq!(CHECKS.get(), 0);
+        app.update(|cx| {
+            updates::notice::observed(Some("1.3.2"), cx);
+            listing_changed(Some("1.3.2"), cx);
+        });
+        assert!(!drawn(&mut app, handle, "about-install-update"));
     }
 
     #[::core::prelude::v1::test]

@@ -164,6 +164,10 @@ impl Journal {
         Ok(selection)
     }
 
+    pub fn rolled_back(&self, version: &str) -> io::Result<bool> {
+        Ok(self.0.read::<Record>(FILE)?.is_some_and(|r| r.phase == Phase::RolledBack && r.version == version))
+    }
+
     pub fn vote(&self, packet: &str, before: &Selection, candidate: &Candidate) -> io::Result<String> {
         let target = packet
             .strip_prefix(&format!("ready-v1 {} ", before.name))

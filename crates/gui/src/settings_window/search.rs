@@ -48,8 +48,9 @@ const fn titled(
     Row { page, crumb, title, mark, detail, keywords: &[] }
 }
 
-pub(super) const AUTOMATIC_UPDATES_HELP: &str =
-    "Checks GitHub once a day for a newer Rex Ox release. It never installs an update.";
+const AUTOMATIC_UPDATES_HELP: &str = "Checks GitHub for a newer stable release. It never installs an update.";
+pub(super) const DOWNLOADS: &str = "Download new updates when available";
+pub(super) const DOWNLOADS_HELP: &str = "Checks about every four hours and downloads updates in the background.";
 pub(super) const LAST_TAB_CLOSING_HELP: &str = "Choose what happens when you close the last tab or its program exits.";
 pub(super) const TAB_ICON_COLOR_HELP: &str = "Show program logos in color. When color is off, use monochrome icons.";
 
@@ -97,6 +98,7 @@ pub const ROWS: &[Row] = &[
     row(GENERAL, Some("App Version"), "Updates", "About Rex Ox, how to update or check for a newer Linux release"),
     row(GENERAL, Some("App Version"), "Check for updates automatically", AUTOMATIC_UPDATES_HELP)
         .with_keywords(&["automatic updates"]),
+    row(GENERAL, Some("App Version"), DOWNLOADS, DOWNLOADS_HELP).with_keywords(&["automatic downloads"]),
     row(GENERAL, Some("Client Info"), "Label", "Shared label for all rex-gui windows in connected client lists"),
     row(GENERAL, Some("Client Info"), "Remote Control", "Let Rex and other clients perform actions in this app"),
     row(GENERAL, Some("Launch"), "Reopen the last session on launch", "Start on the host and session last on screen"),
@@ -728,9 +730,12 @@ pub fn results(query: &str, entries: &[ShortcutEntry], filter: Option<Section>) 
 
 /// How many rows each page would find, for the sidebar to dim the pages a
 /// query leaves empty.
-pub fn page_counts(query: &str, entries: &[ShortcutEntry]) -> BTreeMap<Section, usize> {
+pub fn page_counts(query: &str, entries: &[ShortcutEntry], downloads: bool) -> BTreeMap<Section, usize> {
     let mut counts = BTreeMap::new();
     for hit in results(query, entries, None) {
+        if !downloads && hit.mark == DOWNLOADS {
+            continue;
+        }
         *counts.entry(hit.section).or_insert(0) += 1;
     }
     counts
@@ -1025,7 +1030,7 @@ mod tests {
         assert!(!only_terminal.is_empty());
         assert!(only_terminal.iter().all(|h| h.section == Section::Terminal));
         assert!(only_terminal.len() < all.len());
-        let counts = page_counts("font", &entries);
+        let counts = page_counts("font", &entries, true);
         assert_eq!(counts.get(&Section::Terminal), Some(&only_terminal.len()));
         assert_eq!(counts.get(&Section::Interface), None);
     }
@@ -1117,7 +1122,7 @@ mod tests {
     fn an_empty_query_finds_nothing() {
         let entries = default_shortcuts();
         assert!(results("   ", &entries, None).is_empty());
-        assert!(page_counts("", &entries).is_empty());
+        assert!(page_counts("", &entries, true).is_empty());
     }
 
     /// Rows whose label the page builds when it draws: a status's name and the
