@@ -1624,16 +1624,24 @@ impl Workspace {
                     let deadline = Instant::now() + DRAIN_BUDGET;
                     let mut next = Some(first);
                     let mut spent = false;
+                    let mut repaint = false;
                     let mut touched = HashSet::new();
                     while let Some(m) = next.take() {
-                        touched.extend(ws.on_data(m, |m| join_chunks(m, &mut rx, &mut held)));
+                        if let Some(block) = ws.on_data(m, |m| join_chunks(m, &mut rx, &mut held)) {
+                            repaint = true;
+                            if !ws.parked_surfaces.is_empty() {
+                                touched.insert(block);
+                            }
+                        }
                         spent = Instant::now() >= deadline;
                         if spent {
                             break;
                         }
                         next = held.take().or_else(|| rx.try_recv().ok());
                     }
-                    ws.finish_data_batch(&touched, cx);
+                    if repaint {
+                        ws.finish_data_batch(&touched, cx);
+                    }
                     Some(spent)
                 });
                 match fed {

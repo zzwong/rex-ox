@@ -72,13 +72,14 @@ impl Workspace {
         }
     }
 
-    /// Reject retired output before joining chunks or touching presentation.
+    /// Return the block to repaint. Even when no paint is needed, installed
+    /// followers still feed the mirror and reconcile input and scroll state.
     pub(super) fn on_data(&mut self, data: StreamData, join: impl FnOnce(StreamData) -> StreamData) -> Option<String> {
         if !self.terminals.sent_by_installed(&data) {
             return None;
         }
         let msg = join(data).message;
-        let touched = (!self.parked_surfaces.is_empty()).then(|| block_of(&msg).to_owned());
+        let touched = (!matches!(msg, DataMsg::Chunk { .. })).then(|| block_of(&msg).to_owned());
         if matches!(msg, DataMsg::Open { .. } | DataMsg::Closed { .. }) {
             let block = block_of(&msg);
             self.for_each_surface(|ws| {
@@ -126,6 +127,9 @@ impl Workspace {
                         }
                     }
                 });
+                // A hidden tab still exposes its live title in the tab bar.
+                // Check the parsed value across feeds, including split OSCs.
+                let hidden_title = self.hidden_terminal_title(&block);
                 self.terminals.feed_chunk(&block, &bytes);
                 // One mirror feeds all stages. Each can hold a different gesture over it.
                 self.for_each_surface(|ws| ws.check_mouse_report_mode(&block));
@@ -142,6 +146,12 @@ impl Workspace {
                         }
                     });
                 }
+                if let Some(before) = hidden_title
+                    && self.terminals.get(&block).is_some_and(|term| term.pane.ready() && term.pane.title() == before)
+                {
+                    return None;
+                }
+                return Some(block);
             }
             DataMsg::Closed { block, why } => {
                 if why == rex_core::data::BLOCK_CLOSED
@@ -165,6 +175,19 @@ impl Workspace {
             }
         }
         touched
+    }
+
+    /// Only a ready, hidden mirror can skip a repaint. Its title can be
+    /// absent, so clearing an existing title must differ from no change.
+    fn hidden_terminal_title(&self, block: &str) -> Option<Option<String>> {
+        if !self.parked_surfaces.is_empty()
+            || self.surface.placement.bounds_of(block).is_some()
+            || self.stage_tab()?.block(block).is_some()
+        {
+            return None;
+        }
+        let pane = &self.terminals.get(block)?.pane;
+        pane.ready().then(|| pane.title())
     }
 
     /// Starts following a terminal block's output, in any tab of the shown

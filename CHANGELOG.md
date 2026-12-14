@@ -16,6 +16,7 @@ development before that launch.
 
 ### Changed
 
+- When all tabs and panes share one window, ordinary output in hidden tabs no longer redraws the selected tab. Terminal title changes still update the tab bar.
 - The sidebar spends less time preparing tab icons and status marks when several sessions are open.
 - The tab bar redraws faster in sessions with many tabs.
 - The **Command Palette** shows command icons and shortcut labels in a wider card. The palette, session switcher, tab menu and activity panel open and close sooner and follow your animation preference.
