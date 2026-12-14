@@ -29,7 +29,7 @@ class ProbeLaunchTests(unittest.TestCase):
         self.lab = Lab("atspi")
         self.lab.make()
         self.args = SimpleNamespace(bin=Path(sys.executable), rex=Path(sys.executable),
-                                    backend="gnome", revision=24, no_opt_in=False, baseline=False)
+                                    backend="gnome", revision=24, no_opt_in=False, baseline=False, orca=False)
         self.manifest = Path(root) / "lvp_icd.json"
         self.manifest.touch()
         self.enterContext(patch("lab.lab_vulkan_driver", side_effect=lambda: lab_vulkan_driver(Path(root))))
@@ -67,6 +67,7 @@ class ProbeLaunchTests(unittest.TestCase):
             with probe.display_connection:
                 probe.setup()
         self.assert_child_driver(spawn, "REX_TERMINAL_A11Y_VIEWPORT_LAB")
+        probe.bus.start_orca.assert_not_called()
 
 
 class QualificationTests(unittest.TestCase):
