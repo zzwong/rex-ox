@@ -198,7 +198,8 @@ installer's records, not from its own environment.
    retry time, About says when to check again. If Rex Ox cannot save the
    deadline, other copies and later launches cannot rely on it.
 2. Choose **Install update**. Rex Ox downloads the version you chose, even
-   if another release comes out. About shows progress as Rex Ox downloads,
+   if another release comes out. Rex Ox never switches to a different
+   offer. If a newer check changes the offer, check again. About shows progress as Rex Ox downloads,
    checks and installs that version. The bundled installer needs Python 3.
    It checks the archive against the release's SHA-256 checksum and
    manifest. This checks integrity, not who published the release. It
@@ -245,13 +246,14 @@ permission to switch can finish after Rex Ox quits.
 
 If a download finished before an interruption, reopen **About Rex Ox**.
 When it offers the saved version, you can choose **Install update**
-without a network connection. Rex Ox keeps at most one ready download
-in your private cache for up to seven days. Clearing the cache does not
-remove the previous installed version.
+without a network connection. Rex Ox can reuse one saved download per
+install for up to seven days. It checks the age when it looks up the
+download. Clearing the cache does not remove the previous installed
+version.
 
 If the install ends while About is closed, a notification in the workspace
-says that the version is installed or was already installed, that the
-update didn't start or didn't finish, or that Rex Ox couldn't tell whether
+says that the version is installed, that the update didn't start or
+didn't finish, or that Rex Ox couldn't tell whether
 it finished. Open **About Rex Ox** to see which version is installed.
 
 If the installer refuses the update, About shows the reason when available.
@@ -259,8 +261,10 @@ You can check again. About also shows the update command and
 offers **Copy update command**. The command runs the installer from the
 project site in a terminal, which also covers a later release that the
 built-in installer refuses. That command checks for the latest version.
-If About cannot confirm the installed version, wait for the installer to
-finish and reopen the window. Rex Ox checks the selected clients and the
+If About cannot confirm the installed version and an installer is
+running, wait for it to finish, then reopen **About Rex Ox**. If the
+warning remains, run `rex-gui --version` and `rex-tui --version` from the
+install's own paths before making another change. Rex Ox checks the selected clients and the
 rollback record before offering another change. It never repeats a switch
 because it missed the result.
 

@@ -210,7 +210,7 @@ impl AboutWindow {
                 self.failed = true;
                 self.refused_command = None;
                 self.mutation_message =
-                    "Couldn't confirm the installed version. Reopen About Rex Ox after the installer finishes.".into();
+                    "Rex Ox couldn't confirm the installed version. If an installer is running, wait for it to finish, then reopen About Rex Ox. If the warning remains, check both clients with --version before making another change.".into();
             }
         }
     }
@@ -1686,7 +1686,7 @@ mod tests {
         handle
             .update(&mut app, |about, _, cx| about.inspected(Err(std::io::ErrorKind::WouldBlock.into()), false, cx))
             .unwrap();
-        assert!(shown(&mut app, handle).0.contains("Couldn't confirm the installed version"));
+        assert!(shown(&mut app, handle).0.contains("couldn't confirm the installed version"));
         assert!(!drawn(&mut app, handle, "about-previous-version"));
         assert!(!drawn(&mut app, handle, "about-restart"));
         app.update_window(handle.into(), |_, window, _| window.remove_window()).unwrap();
