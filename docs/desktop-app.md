@@ -1401,13 +1401,14 @@ names such as `http://lab-alpha:7297`.
 On first attachment to a marked address or a bare host’s plain HTTP
 fallback, `rex-gui` schedules a notice. You can keep working without
 confirming it. If you close the window or switch hosts before delivery,
-another attached window for that address can show the notice. If none
-remains, the app can try again on a later attachment.
+another window waiting for the same address in the same app process can
+show the notice. If none remains, the app tries to remove its record so it
+can retry later. If removal fails, only the running process knows to retry.
 
-A successful settings save remembers the canonical address across launches.
-For example, `ws://lab-alpha` and `http://lab-alpha:80` share a notice. If
-the app cannot save the address, the notice can appear again in another
-process or on the next launch.
+After delivery, the app remembers the canonical address across launches if
+it saved the record. For example, `ws://lab-alpha` and `http://lab-alpha:80`
+share a notice. If the app cannot check or save the record, you may see the
+notice again.
 
 An `ssh://` host needs no network listener for Rex: the system `ssh`
 forwards a private local socket to the server's socket on the host. It uses
