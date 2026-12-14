@@ -692,7 +692,7 @@ mod tests {
                 });
                 assert_eq!(Settings::load().plain_http_notices, [server::canonical_address(HOST)]);
                 app.update(|cx| {
-                    // Deliver the failure after the settings write but before the first draw.
+                    // Deliver the failure after the settings write while the standalone warning is active.
                     let warning = window
                         .update(cx, |ws, _, cx| {
                             let warning = ws.toast.as_ref().unwrap().text.clone();
