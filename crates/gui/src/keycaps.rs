@@ -6,9 +6,16 @@ use gpui_kit::{prelude::*, *};
 use crate::header::ui_run;
 
 pub(crate) const HEIGHT: f32 = 17.0;
-const TEXT: f32 = 11.0;
 const GAP: f32 = 2.0;
 const STEP_GAP: f32 = 9.0;
+
+fn text_size(key: &str) -> f32 {
+    // At the normal label size a comma can rasterize as a single dot.
+    match key {
+        "," | "." | ";" | "'" | "`" | "-" | "=" | "/" | "\\" => 14.0,
+        _ => 11.0,
+    }
+}
 
 fn keycap_parts(hint: &str) -> impl Iterator<Item = &str> {
     // A trailing `+` is the key itself, including on an unmodified tab hint.
@@ -20,8 +27,8 @@ fn keycap_parts(hint: &str) -> impl Iterator<Item = &str> {
     mods.split('+').chain([key]).filter(|part| !part.is_empty())
 }
 
-fn parts(hint: &str) -> impl Iterator<Item = (f32, &str)> {
-    hint.split_whitespace().enumerate().flat_map(|(step, chord)| {
+fn parts<'a>(steps: impl IntoIterator<Item = &'a str>) -> impl Iterator<Item = (f32, &'a str)> {
+    steps.into_iter().enumerate().flat_map(|(step, chord)| {
         keycap_parts(chord).enumerate().map(move |(i, key)| {
             let gap = if i != 0 {
                 GAP
@@ -44,7 +51,9 @@ fn enter(key: &str) -> bool {
 }
 
 pub(crate) fn width(hint: &str, mut measure: impl FnMut(&str, f32) -> f32) -> f32 {
-    parts(hint).map(|(gap, key)| gap + if enter(key) { HEIGHT } else { cap_width(measure(key, TEXT)) }).sum()
+    parts([hint])
+        .map(|(gap, key)| gap + if enter(key) { HEIGHT } else { cap_width(measure(key, text_size(key))) })
+        .sum()
 }
 
 pub(crate) struct Keycaps {
@@ -61,12 +70,16 @@ struct Cap {
 
 impl Keycaps {
     pub(crate) fn new(hint: &str, ink: Hsla, window: &mut Window) -> Self {
+        Self::shape([hint], ink, window)
+    }
+
+    fn shape<'a>(steps: impl IntoIterator<Item = &'a str>, ink: Hsla, window: &mut Window) -> Self {
         let mut x = 0.0;
         let mut caps = Vec::new();
-        for (gap, key) in parts(hint) {
+        for (gap, key) in parts(steps) {
             let label = (!enter(key)).then(|| {
                 let run = ui_run(key, ink, FontWeight::NORMAL);
-                window.text_system().shape_line(key.to_owned().into(), px(TEXT), &[run], None)
+                window.text_system().shape_line(key.to_owned().into(), px(text_size(key)), &[run], None)
             });
             let width = label.as_ref().map_or(HEIGHT, |l| cap_width(l.width.as_f32()));
             x += gap;
@@ -112,23 +125,76 @@ impl Keycaps {
 
 #[derive(IntoElement)]
 struct Shortcut {
-    hint: SharedString,
-    ink: Hsla,
+    steps: Vec<String>,
 }
 
 impl RenderOnce for Shortcut {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let caps = Keycaps::new(&self.hint, self.ink, window);
+        let caps = Keycaps::shape(self.steps.iter().map(String::as_str), window.text_style().color, window);
         let width = caps.width;
-        canvas(|_, _, _| (), move |bounds, _, window, cx| caps.paint(bounds.origin, window, cx))
-            .w(width)
-            .h(px(HEIGHT))
-            .flex_shrink_0()
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                // GPUI applies hover colors at paint time, after we measure the row.
+                let ink = window.text_style().color;
+                if ink == caps.ink {
+                    caps.paint(bounds.origin, window, cx);
+                } else {
+                    Keycaps::shape(self.steps.iter().map(String::as_str), ink, window).paint(bounds.origin, window, cx);
+                }
+            },
+        )
+        .w(width)
+        .h(px(HEIGHT))
+        .flex_shrink_0()
     }
 }
 
 pub(crate) fn keycaps(hint: &str, ink: Hsla) -> Div {
-    div().flex().flex_shrink_0().child(Shortcut { hint: hint.to_owned().into(), ink })
+    sequence(vec![hint.to_owned()], ink)
+}
+
+fn sequence(steps: Vec<String>, ink: Hsla) -> Div {
+    div().flex().flex_shrink_0().text_color(ink).child(Shortcut { steps })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Hint<'a> {
+    Chord(&'a str),
+    Sequence(&'a [String]),
+    Alternatives(&'a [&'a str]),
+    Range(&'a str, &'a str),
+}
+
+impl Hint<'_> {
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::Chord(chord) => chord.to_owned(),
+            Self::Sequence(steps) => steps.join(" "),
+            Self::Alternatives(keys) => keys.join(" or "),
+            Self::Range(first, last) => format!("{first}–{last}"),
+        }
+    }
+
+    pub(crate) fn draw(self, ink: Hsla) -> Div {
+        match self {
+            Self::Chord(chord) => keycaps(chord, ink),
+            Self::Sequence(steps) => sequence(steps.to_vec(), ink),
+            Self::Alternatives(keys) => separated(keys.iter().copied(), "·", ink),
+            Self::Range(first, last) => separated([first, last], "–", ink),
+        }
+    }
+}
+
+fn separated<'a>(chords: impl IntoIterator<Item = &'a str>, separator: &'static str, ink: Hsla) -> Div {
+    let mut row = div().flex().items_center().gap(px(3.0)).text_size(px(11.0)).text_color(ink.opacity(0.8));
+    for (index, chord) in chords.into_iter().enumerate() {
+        if index != 0 {
+            row = row.child(separator);
+        }
+        row = row.child(keycaps(chord, ink));
+    }
+    row
 }
 
 /// Copy mode and the palette footer spell a single chord with spaces.
@@ -136,7 +202,7 @@ pub(crate) fn spaced(hint: &str, ink: Hsla) -> Div {
     keycaps(&spaced_chord(hint), ink)
 }
 
-fn spaced_chord(hint: &str) -> String {
+pub(crate) fn spaced_chord(hint: &str) -> String {
     hint.replace(' ', "+")
 }
 
@@ -154,13 +220,13 @@ mod tests {
     fn copy_keys_and_footer_modifiers_belong_to_one_chord() {
         for hint in ["Ctrl D", "Shift /", "Ctrl ↩", "Ctrl +"] {
             let (modifier, key) = hint.split_once(' ').unwrap();
-            assert_eq!(parts(&spaced_chord(hint)).collect::<Vec<_>>(), [(0.0, modifier), (GAP, key)]);
+            assert_eq!(parts([spaced_chord(hint).as_str()]).collect::<Vec<_>>(), [(0.0, modifier), (GAP, key)]);
         }
     }
 
     #[test]
     fn only_steps_have_a_wide_gap_even_when_plus_is_a_step() {
-        let keys = parts("Ctrl+B + Shift++").collect::<Vec<_>>();
+        let keys = parts(["Ctrl+B", "+", "Shift++"]).collect::<Vec<_>>();
         assert_eq!(keys, [(0.0, "Ctrl"), (GAP, "B"), (STEP_GAP, "+"), (STEP_GAP, "Shift"), (GAP, "+")]);
         assert!(keys[2].0 > keys[1].0);
     }

@@ -472,6 +472,11 @@ hasn't opened. Cancelling stops the local switch. It can't undo a focus
 change the server has already applied. Once the new session opens, you
 can switch back even if a pane is still loading.
 
+Keys pressed together appear in separate keycaps. A wider gap separates
+steps in a sequence. A dot separates alternative shortcuts, and a dash
+marks a range of keys. In **Settings > Shortcuts**, type Ctrl+K to see
+what that shortcut runs in your workspace.
+
 Most workspace shortcuts use Ctrl and Shift, so plain Ctrl keys reach the
 terminal except for Ctrl+PageUp/Down and the text size keys. Keys reach Rex as
 the physical keys they are, on any keyboard layout, so a program sees the

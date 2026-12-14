@@ -232,7 +232,9 @@ impl<A: Clone> ContextMenu<A> {
             closing: false,
         }
     }
+}
 
+impl ContextMenu {
     /// The card's size, from its rows and an estimate of their text.
     pub fn size(&self) -> Size<Pixels> {
         let mut widest: f32 = 0.0;
@@ -241,7 +243,13 @@ impl<A: Clone> ContextMenu<A> {
                 let icon = if i.icon.is_some() { ICON + ICON_GAP } else { 0.0 };
                 let label = icon + i.label.chars().count() as f32 * LABEL_CHAR;
                 let hint = i.hint.as_deref().map_or(0.0, |h| {
-                    HINT_GAP + crate::keycaps::width(h, |key, _| key.chars().count() as f32 * HINT_CHAR)
+                    let text = |label: &str| label.chars().count() as f32 * HINT_CHAR;
+                    HINT_GAP
+                        + if is_transfer(i.action.as_ref()) {
+                            text(h)
+                        } else {
+                            crate::keycaps::width(h, |key, _| text(key))
+                        }
                 });
                 let chevron = if i.chevron { HINT_GAP + ICON } else { 0.0 };
                 let check = if i.checkbox {
@@ -289,7 +297,9 @@ impl<A: Clone> ContextMenu<A> {
         self.reveal_selected = false;
         self.scroll_view_height = Some(height);
     }
+}
 
+impl<A: Clone> ContextMenu<A> {
     /// Top of row `index` inside the card.
     fn y_of(&self, index: usize) -> f32 {
         PAD_Y + self.entries[..index].iter().map(Entry::height).sum::<f32>()
@@ -618,7 +628,10 @@ impl Workspace {
                             if is_transfer(item.action.as_ref()) {
                                 div().flex_shrink_0().text_size(px(11.5)).text_color(muted).child(h.to_owned())
                             } else {
-                                crate::keycaps::keycaps(h, muted)
+                                crate::keycaps::keycaps(
+                                    h,
+                                    if hot || item.danger || theme.high_contrast { ink } else { muted },
+                                )
                             }
                             .into_any_element()
                         })

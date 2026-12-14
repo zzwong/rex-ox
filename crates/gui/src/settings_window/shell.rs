@@ -689,12 +689,22 @@ impl SettingsWindow {
             let selected = idx == self.search_selected;
             let chosen = hit.clone();
             let breadcrumb = hit.breadcrumb();
+            let (description, detail) = if hit.bindings.is_empty() {
+                (
+                    breadcrumb.clone(),
+                    div().truncate().text_size(px(11.0)).text_color(color(theme.muted)).child(hit.detail),
+                )
+            } else {
+                let bindings: Vec<_> = hit.bindings.iter().map(String::as_str).collect();
+                let keys = crate::keycaps::Hint::Alternatives(&bindings);
+                (format!("{breadcrumb}. {}", keys.label()), keys.draw(color(theme.muted)))
+            };
             rows.push(
                 div()
                     .id(SharedString::from(format!("settings-search-result-{idx}")))
                     .role(Role::ListBoxOption)
                     .aria_label(hit.title.clone())
-                    .aria_description(breadcrumb.clone())
+                    .aria_description(description)
                     .aria_selected(selected)
                     .px(px(12.0))
                     .py(px(8.0))
@@ -726,13 +736,7 @@ impl SettingsWindow {
                                     .text_color(color(theme.text))
                                     .child(hit.title.clone()),
                             )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(11.0))
-                                    .text_color(color(theme.muted))
-                                    .child(hit.detail.clone()),
-                            ),
+                            .child(detail),
                     )
                     .child(crate::icons::compact(IconName::ChevronRight).text_color(color(theme.muted)))
                     .into_any_element(),

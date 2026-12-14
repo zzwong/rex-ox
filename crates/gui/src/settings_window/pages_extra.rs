@@ -47,10 +47,10 @@ fn host_caption<T: ParentElement>(element: T, _idx: usize, _fallback: bool, text
     element.child(text)
 }
 
-fn shortcut_heading(chord: &Chord, theme: &Theme) -> Stateful<Div> {
+fn shortcut_heading(index: usize, chord: &Chord, theme: &Theme) -> Stateful<Div> {
     let label = chord.to_string();
     crate::keycaps::keycaps(&label, color(theme.muted))
-        .id(SharedString::from(format!("shortcut-heading:{label}")))
+        .id(("shortcut-heading", index))
         .role(accesskit::Role::Label)
         .aria_value(label)
         .mt(px(16.0))
@@ -354,7 +354,7 @@ impl SettingsWindow {
     pub fn render_shortcuts_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let query = self.shortcut_filter.trim().to_ascii_lowercase();
         let mut col = div().flex().flex_col().child(kit::footnote(
-            "Shortcuts you record here take priority over shortcuts in your configuration file. Search for a key combination to see what it runs in your workspace.",
+            "Shortcuts you record here take priority over shortcuts in your configuration file. Type Ctrl+K in the search field to see what it runs in your workspace.",
             theme,
         ));
 
@@ -442,14 +442,13 @@ impl SettingsWindow {
                 .map(|row| {
                     let mark = super::search::copy_mode_mark(row.title, row.argument.as_deref());
                     self.search_summary(&mark, &row.keys.join(", "));
-                    let keys = div()
+                    let chords: Vec<_> = row.keys.iter().map(|key| crate::keycaps::spaced_chord(key)).collect();
+                    let labels: Vec<_> = chords.iter().map(String::as_str).collect();
+                    let keys = crate::keycaps::Hint::Alternatives(&labels)
+                        .draw(color(theme.text))
                         .id("copy-keys")
                         .role(accesskit::Role::Label)
-                        .aria_value(row.keys.join(", "))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .children(row.keys.iter().map(|key| crate::keycaps::spaced(key, color(theme.text))));
+                        .aria_value(row.keys.join(", "));
                     self.row_with_search_mark(&mark, row.title, row.argument.as_deref(), keys, theme).into_any_element()
                 })
                 .collect();
@@ -494,9 +493,9 @@ impl SettingsWindow {
                 "Listed in priority order. Which shortcut runs depends on the key you press and your keyboard layout.",
                 theme,
             ));
-            for (other, winner) in result.alternatives {
+            for (index, (other, winner)) in result.alternatives.into_iter().enumerate() {
                 if let Some(row) = shortcut_lookup_summary(winner, theme) {
-                    col = col.child(shortcut_heading(&other, theme)).child(kit::card(theme, vec![row]));
+                    col = col.child(shortcut_heading(index + 1, &other, theme)).child(kit::card(theme, vec![row]));
                 }
             }
         }
@@ -513,7 +512,7 @@ impl SettingsWindow {
                 "No local shortcut uses these keys."
             };
             if result.inactive.is_empty() {
-                col = col.child(shortcut_heading(chord, theme));
+                col = col.child(shortcut_heading(0, chord, theme));
             }
             col = col.child(kit::footnote(note, theme));
             "Not active in this workspace"
@@ -532,7 +531,7 @@ impl SettingsWindow {
         };
         rows.extend(result.inactive.into_iter().map(|entry| editable(entry, inactive, cx)));
         if !rows.is_empty() {
-            col = col.child(shortcut_heading(chord, theme)).child(kit::card(theme, rows));
+            col = col.child(shortcut_heading(0, chord, theme)).child(kit::card(theme, rows));
         }
         col
     }
@@ -760,7 +759,10 @@ impl SettingsWindow {
         }
         // Duplicate spellings in saved settings do not share an element ID.
         let mut occurrences = HashMap::new();
-        for keys in entry.effective_keys() {
+        for (index, keys) in entry.effective_keys().into_iter().enumerate() {
+            if index != 0 {
+                right = right.child(div().text_color(color(theme.muted)).child("·"));
+            }
             let ordinal = occurrences.entry(keys).and_modify(|n| *n += 1).or_insert(0);
             let id = entry.id.clone();
             let key = keys.to_owned();

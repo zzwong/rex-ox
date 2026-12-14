@@ -130,6 +130,66 @@ fn command_keycaps_keep_the_shortcut_in_the_accessible_description() {
     }
 }
 
+fn palette_nodes(cx: &mut VisualTestContext) -> Vec<serde_json::Value> {
+    cx.simulate_accessibility_activation();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        tree["nodes"].as_object().unwrap().values().map(|node| node["aria"].clone()).collect()
+    })
+}
+
+#[::core::prelude::v1::test]
+fn close_other_tabs_cancel_exports_both_back_shortcuts() {
+    use crate::workspace::tests::{install_test_terminal_peer, show_test_snapshot, with_test_native_input_workspace};
+    with_test_native_input_workspace(
+        module_path!(),
+        "close_other_tabs_cancel_exports_both_back_shortcuts",
+        |workspace, cx| {
+            let _peer = workspace
+                .update(cx, |ws, window, cx| {
+                    let peer = install_test_terminal_peer(ws);
+                    show_test_snapshot(
+                        ws,
+                        json!({
+                            "session_id": "fixture", "active_window_id": "first",
+                            "windows": [{"window_id": "first"}, {"window_id": "second"}]
+                        }),
+                    );
+                    ws.open_palette(Mode::Commands, window, cx);
+                    ws.push_page(Mode::Confirm(Command::CloseOtherTabs), window, cx);
+                    let palette = ws.palette.as_mut().unwrap();
+                    palette.selected =
+                        palette.shown.iter().position(|(i, _)| palette.items[*i].title == "Cancel").unwrap();
+                    peer
+                })
+                .unwrap();
+            let nodes = palette_nodes(cx);
+            for value in ["Back Esc", "Back ↩"] {
+                assert_eq!(nodes.iter().filter(|node| node["value"] == value).count(), 1, "{value}");
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn change_keybinding_exposes_the_selected_chord() {
+    crate::workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "change_keybinding_exposes_the_selected_chord",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.open_palette(Mode::Commands, window, cx);
+                    ws.push_page(Mode::Keybinding { id: "session.new", title: "New Session".into() }, window, cx);
+                })
+                .unwrap();
+            let nodes = palette_nodes(cx);
+            assert!(nodes.iter().any(|node| node["label"] == "Ctrl+Shift+N" && node["selected"] == true));
+        },
+    );
+}
+
 #[::core::prelude::v1::test]
 fn float_tab_reason_has_a_line_below_its_title() {
     let item = Item::new("Float Tab", Action::Run(Command::FloatTab(None)));

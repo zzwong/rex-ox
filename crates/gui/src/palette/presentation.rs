@@ -285,6 +285,7 @@ impl Workspace {
         *animating |= !p.slide.settled() || flash.is_some_and(|f| f < 0.2);
 
         let commands = p.mode == Mode::Commands;
+        let keybindings = matches!(p.mode, Mode::Keybinding { .. });
         let sessions = p.mode == Mode::Sessions;
         let session_labels = sessions.then(|| PickerLabels::new(&p.sessions.entries));
         if let Some(labels) = &session_labels {
@@ -441,7 +442,7 @@ impl Workspace {
                                 workspace.update(cx, |ws, cx| ws.accept_rendered_palette_row(&rendered, window, cx));
                         })
                         .into_any_element()
-                } else if commands || question_picks {
+                } else if commands || keybindings || question_picks {
                     result_option(row, item.title.clone().into(), item.keys.as_deref(), lit, unavailable, !submitting)
                         .into_any_element()
                 } else if submitting {
@@ -529,6 +530,7 @@ impl Workspace {
         let list = div()
             .id("palette-list")
             .when(commands, |d| d.role(AccessibleRole::ListBox).aria_label("Command results"))
+            .when(keybindings, |d| d.role(AccessibleRole::ListBox).aria_label("Choose a Key to Remove It"))
             .when(sessions, |d| d.role(AccessibleRole::List).aria_label("Session results"))
             .when(question_picks, |d| d.role(AccessibleRole::ListBox))
             .when(transfer_browser, |d| d.role(AccessibleRole::ListBox).aria_label("Transfer results"))
@@ -800,9 +802,10 @@ fn footer(hints: &[(SharedString, &'static str)], dimmed: bool, theme: &Theme) -
         .justify_end()
         .gap(px(14.0))
         .text_size(px(11.0))
-        .children(hints.iter().map(|(label, key)| {
+        // Cancel can offer Back on both Escape and Enter.
+        .children(hints.iter().enumerate().map(|(index, (label, key))| {
             div()
-                .id(label.clone())
+                .id(("palette-footer-hint", index))
                 .role(AccessibleRole::Label)
                 .aria_value(format!("{label} {key}"))
                 .flex()
@@ -899,9 +902,13 @@ fn row(
             color(c)
         }
     };
-    let title = highlighted(&item.title, m, theme, accented);
-    let title: AnyElement = match reason_line.or(item.sub.as_deref()) {
-        None => title.into_any_element(),
+    let title = if matches!(item.action, Action::ClearShortcut(..)) {
+        crate::keycaps::keycaps(&item.title, soft(theme.text, 1.0)).into_any_element()
+    } else {
+        highlighted(&item.title, m, theme, accented).into_any_element()
+    };
+    let title = match reason_line.or(item.sub.as_deref()) {
+        None => title,
         Some(sub) => div()
             .flex()
             .flex_col()
@@ -947,10 +954,9 @@ fn row(
         }))
         .children(place.and_then(|p| crate::anything::trail(p, lit, theme, look)))
         .children(
-            item.keys
-                .as_deref()
-                .filter(|_| unavailable.is_none())
-                .map(|k| crate::keycaps::keycaps(k, soft(theme.muted, 1.0))),
+            item.keys.as_deref().filter(|_| unavailable.is_none()).map(|k| {
+                crate::keycaps::keycaps(k, soft(if theme.high_contrast { theme.text } else { theme.muted }, 1.0))
+            }),
         )
         .when(item.current, |d| d.child(compact(IconName::Check).text_color(soft(theme.text, 1.0))))
         .when(item.action.opens_step(), |d| d.child(compact(IconName::ChevronRight).text_color(soft(theme.muted, 0.9))))

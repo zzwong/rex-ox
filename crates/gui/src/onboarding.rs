@@ -1357,10 +1357,10 @@ impl Workspace {
             ("Split pane", Command::SplitRight),
         ];
         let mut listed: Vec<AnyElement> = Vec::new();
-        for (label, command) in rows {
+        for (index, (label, command)) in rows.into_iter().enumerate() {
             let keys = match self.keys.hint(&command) {
                 Some(hint) => crate::keycaps::keycaps(&hint, color(theme.muted))
-                    .id(label)
+                    .id(("onboarding-shortcut", index))
                     .role(accesskit::Role::Label)
                     .aria_value(hint)
                     .into_any_element(),

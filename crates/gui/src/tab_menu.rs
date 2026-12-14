@@ -1115,6 +1115,22 @@ fn menu_card(
     let rows = list.into_iter().enumerate().map(|(n, entry)| {
         let Some((item, enabled)) = entry else { return popover::separator(theme).into_any_element() };
         let danger = asking == Some(item);
+        let hover_bg = if danger { color(theme.danger) } else { color(theme.accent) };
+        let hover_ink = if danger { Theme::on_color(theme.danger) } else { on_accent };
+        let ink = if !enabled {
+            color(theme.faint)
+        } else if danger {
+            color(theme.danger)
+        } else {
+            color(theme.text)
+        };
+        let key_ink = if enabled && selected == Some(item) {
+            hover_ink
+        } else if !enabled || danger || theme.high_contrast {
+            ink
+        } else {
+            color(theme.muted)
+        };
         let RowText { label, icon, hint, reason } = text(item);
         let row =
             div()
@@ -1130,13 +1146,8 @@ fn menu_card(
                 .justify_between()
                 .gap(px(ROW_GAP))
                 .rounded(px(6.0))
-                .text_color(if !enabled {
-                    color(theme.faint)
-                } else if danger {
-                    color(theme.danger)
-                } else {
-                    color(theme.text)
-                })
+                .group("tab-menu-row")
+                .text_color(ink)
                 .when(danger, |d| d.bg(alpha(theme.danger, 0.14)))
                 .child(
                     div()
@@ -1150,7 +1161,11 @@ fn menu_card(
                 .children(reason.map(|why| {
                     div().flex_shrink_0().text_size(px(HINT_SIZE)).text_color(color(theme.muted)).child(why)
                 }))
-                .children(hint.map(|h| crate::keycaps::keycaps(&h, color(theme.muted))));
+                .children(hint.map(|h| {
+                    crate::keycaps::keycaps(&h, key_ink).when(enabled && selected.is_none(), |d| {
+                        d.group_hover("tab-menu-row", move |s| s.text_color(hover_ink))
+                    })
+                }));
         let row = match item {
             Item::Float => crate::bounds::watching(row, "tab-menu-float"),
             Item::ShowInOwnWindow => crate::bounds::watching(row, "tab-menu-show-window"),
@@ -1160,8 +1175,6 @@ fn menu_card(
         if !enabled {
             return crate::a11y::Control::new(row, false).into_any_element();
         }
-        let hover_bg = if danger { color(theme.danger) } else { color(theme.accent) };
-        let hover_ink = if danger { Theme::on_color(theme.danger) } else { on_accent };
         row.cursor_pointer()
             .when(selected == Some(item), |d| d.bg(hover_bg).text_color(hover_ink))
             .when(selected.is_none(), |d| d.hover(move |s| s.bg(hover_bg).text_color(hover_ink)))

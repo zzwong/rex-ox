@@ -511,6 +511,8 @@ pub struct Hit {
     pub crumb: Option<&'static str>,
     pub title: String,
     pub detail: String,
+    /// Keep the boundaries between alternatives: copy mode also uses spaces within a chord.
+    pub bindings: Vec<String>,
     keywords: &'static [&'static str],
     /// The label of the row on `page` that choosing this result marks.
     pub mark: String,
@@ -536,6 +538,7 @@ pub fn all_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
         crumb: r.crumb,
         title: r.title.to_owned(),
         detail: r.detail.to_owned(),
+        bindings: Vec::new(),
         keywords: r.keywords,
         mark: r.mark.to_owned(),
     }));
@@ -548,6 +551,7 @@ pub fn all_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
             crumb: Some(kind.label()),
             title: format!("{} alerts", kind.label()),
             detail: format!("How a program that {} is shown, and what it plays", kind_description(kind)),
+            bindings: Vec::new(),
             keywords: &[],
             mark: "Enable status".to_owned(),
         });
@@ -558,6 +562,7 @@ pub fn all_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
                 crumb: None,
                 title: title.to_owned(),
                 detail: detail.to_owned(),
+                bindings: Vec::new(),
                 keywords: &[],
                 mark: title.to_owned(),
             });
@@ -582,18 +587,19 @@ fn shortcut_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
                 }
                 _ => entry.label().to_owned(),
             };
-            let keys = entry.effective_keys();
-            let detail = if keys.is_empty() {
+            let bindings: Vec<_> = entry
+                .effective_keys()
+                .into_iter()
+                .map(|k| crate::keybind::Chord::parse(k).map_or_else(|| k.to_owned(), |c| c.to_string()))
+                .collect();
+            let detail = if bindings.is_empty() {
                 if crate::commands::shortcut_argument(&entry.id).is_some() {
                     "Bound by an argument, from your configuration file".to_owned()
                 } else {
                     "No key recorded".to_owned()
                 }
             } else {
-                keys.iter()
-                    .map(|k| crate::keybind::Chord::parse(k).map_or_else(|| (*k).to_owned(), |c| c.to_string()))
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                bindings.join(" ")
             };
             Hit {
                 section: Section::Shortcuts,
@@ -601,6 +607,7 @@ fn shortcut_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
                 crumb: Some(entry.group),
                 title,
                 detail,
+                bindings,
                 keywords: &[],
                 mark: shortcut_mark(entry),
             }
@@ -626,6 +633,7 @@ fn copy_mode_hits() -> Vec<Hit> {
             crumb: Some("copy mode"),
             title: row.argument.clone().unwrap_or_else(|| row.title.to_owned()),
             detail: row.keys.join(" "),
+            bindings: row.keys.iter().map(|key| crate::keycaps::spaced_chord(key)).collect(),
             keywords: &[],
             mark: copy_mode_mark(row.title, row.argument.as_deref()),
         })

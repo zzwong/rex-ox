@@ -497,7 +497,7 @@ impl PickerRow<'_> {
             Entry::Session { offline, label: name, current, label_matches, is_current_host, id, .. } => {
                 let ink = if lit { on_accent } else { color(theme.text) };
                 let hit = if lit { on_accent } else { accent_c };
-                let hint_ink = if lit { hint_on_accent(0.8) } else { color(theme.muted) };
+                let hint_ink = if lit || theme.high_contrast { ink } else { color(theme.muted) };
                 // The session menu acts through this window's connection,
                 // so only this host's live sessions offer it.
                 let menu = (*is_current_host && !*offline && surface == Some(PickerSurface::Popover)).then(|| {
@@ -592,7 +592,7 @@ impl PickerRow<'_> {
             }
             Entry::NewSession { host_name, is_current_host, query, .. } => {
                 let ink = if lit { on_accent } else { color(theme.text) };
-                let hint = if lit { hint_on_accent(0.75) } else { color(theme.faint) };
+                let hint = if lit || theme.high_contrast { ink } else { color(theme.faint) };
                 let text = match (is_current_host, query.as_deref()) {
                     (true, Some(name)) => format!("New Session “{name}”"),
                     (true, None) => "New Session".into(),
