@@ -77,6 +77,9 @@ pub(super) struct SwitchState {
     // A sequence also fences creations that switch to the new session.
     session_seq: u64,
     pub(super) attempt: Option<u64>,
+    // Creations also use the attachment lane. Only a known destination
+    // in another session makes the shown pane ambiguous for typing.
+    pub(super) destination: Option<String>,
     pub(super) navigation: u64,
     /// The next target while a switch is in flight. Background requests fill
     /// an empty slot; an explicit selection clears it first.
@@ -101,6 +104,26 @@ pub(super) enum ReconnectInput {
 }
 
 impl Workspace {
+    /// While a live session choice is pending, the old pane is still on
+    /// screen. Sending there or buffering for the new session would guess
+    /// where the user meant to type. Reconnect has its own input lifetime.
+    pub(super) fn reject_pending_session_input(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.is_switching() || self.switch_input_waiting() {
+            return false;
+        }
+        let destination = match &self.switches.next {
+            Some((id, _)) => Some(id.as_str()),
+            None if self.switches.navigation == self.navigation => self.switches.destination.as_deref(),
+            None => None,
+        };
+        if destination.is_none_or(|id| id == self.shown_id()) {
+            return false;
+        }
+        self.toast_wrapped("Input wasn’t sent. Wait for the session to open and try again.", true);
+        cx.notify();
+        true
+    }
+
     pub(super) fn switch_input_waiting(&self) -> bool {
         self.switches.reconnect_input.is_some() || (self.is_switching() && !self.current_control(self.accepted_epoch()))
     }
@@ -152,6 +175,7 @@ impl SwitchState {
         if self.session_pending() {
             return None;
         }
+        self.destination = None;
         self.session_seq += 1;
         self.navigation = navigation;
         self.attempt = Some(self.session_seq);

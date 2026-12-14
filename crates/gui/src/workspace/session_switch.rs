@@ -201,7 +201,11 @@ impl Workspace {
             }
         }
         self.displayed.begin_same_id_attach(&id, self.accepted_epoch());
+        let destination = id.clone();
         self.spawn_session_switch_to(target, |_| async move { Ok(id) });
+        if self.is_switching() {
+            self.switches.destination = Some(destination);
+        }
     }
 
     /// Starts a sequenced session switch or creation when none is in flight.

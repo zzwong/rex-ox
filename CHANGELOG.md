@@ -29,6 +29,7 @@ development before that launch.
 
 ### Fixed
 
+- While a session switch waits for a reply on a live connection, `rex-gui` warns you if you type or paste into the old terminal. It discards that input. Wait for the session to open before trying again.
 - **What's new** in **About Rex Ox** and **Settings** opens the changelog at the running version.
 - Ctrl+Home and Ctrl+End select the first and last results in the **Command Palette** while the search field has focus. Home and End still move the caret.
 - `rex-tui` escapes `&`, `<`, and `>` in the summary and body of terminal notifications (OSC 9 and OSC 777) before calling `notify-send`. On direct D-Bus delivery, `rex-gui` escapes both fields when the notification daemon advertises `body-markup` or its capabilities are unknown. `rex-tui` drops further notifications from the same pane for two seconds after accepting one.

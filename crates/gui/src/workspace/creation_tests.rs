@@ -9,6 +9,48 @@ use tokio_tungstenite::tungstenite::Message;
 const SHORT: Duration = Duration::from_secs(4);
 
 #[::core::prelude::v1::test]
+fn a_live_session_switch_neither_sends_nor_holds_input_for_an_uncertain_destination() {
+    let name = "a_live_session_switch_neither_sends_nor_holds_input_for_an_uncertain_destination";
+    workspace_case(name, |ws, _, cx, rt, _, mut peer, _, _| {
+        let source = ws.shown_id().to_owned();
+        ws.switch_to("destination".into());
+        let attach = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+        assert_eq!(attach["method"], "session.attach");
+        assert_eq!(attach["payload"]["session_id"], "destination");
+
+        ws.send_key(rex_core::keys::RexKey::typed('x'), cx);
+        assert!(ws.toast.take().unwrap().text.starts_with("Input wasn’t sent"));
+        ws.switch_to("another".into());
+        ws.queue_pane_paste(None, image_paste::PasteContent::Text("fixture".into()), cx);
+        assert!(ws.toast.take().unwrap().text.starts_with("Input wasn’t sent"));
+        assert!(ws.switches.reconnect_input.is_none());
+        assert!(rt.block_on(timeout_request(&mut peer)).is_none());
+
+        // Explicitly returning to the shown session restores input even
+        // while its superseded attachment is waiting for a reply.
+        ws.switch_to(source.clone());
+        ws.send_key(rex_core::keys::RexKey::typed('y'), cx);
+        let key = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+        assert_eq!(key["method"], "client.key");
+        assert_eq!(key["payload"]["session_id"], source);
+        assert_eq!(key["payload"]["key"]["text"], "y");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn background_creation_keeps_the_shown_terminal_writable() {
+    workspace_case("background_creation_keeps_the_shown_terminal_writable", |ws, _, cx, rt, _, mut peer, _, _| {
+        ws.spawn_session_switch(None, |_| std::future::pending());
+        assert!(ws.is_switching());
+        ws.send_key(rex_core::keys::RexKey::typed('x'), cx);
+        let key = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+        assert_eq!(key["method"], "client.key");
+        assert_eq!(key["payload"]["session_id"], ws.shown_id());
+        assert_eq!(key["payload"]["key"]["text"], "x");
+    });
+}
+
+#[::core::prelude::v1::test]
 fn switch_input_survives_a_lost_attach_reply_without_resending_unanswered_input() {
     let name = "switch_input_survives_a_lost_attach_reply_without_resending_unanswered_input";
     workspace_case(name, |ws, window, cx, rt, listener, mut peer, mut events, mut rx| {
