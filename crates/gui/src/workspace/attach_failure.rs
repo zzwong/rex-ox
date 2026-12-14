@@ -908,6 +908,7 @@ impl Workspace {
     }
 
     pub(super) fn start_attach(&mut self, retry: RetryTarget) {
+        self.restored_ssh = None;
         self.switches.deferred_reopen = None;
         self.switches.clear_startup_exact();
         if matches!(retry, RetryTarget::Original(Opening::Exact(_) | Opening::Restart(_))) {
@@ -929,10 +930,12 @@ impl Workspace {
         // A user-initiated Retry is a new foreground request, even if the
         // first attempt came from a minimized replacement or fallback.
         let mut retry = retry;
-        let quiet_window = match &mut retry {
+        let prompts = match &mut retry {
             RetryTarget::Original(Opening::Restart(target)) if target.quiet => {
                 target.quiet = false;
-                Some(self.surface.window_handle.window_id())
+                let (route, prompts) = crate::askpass::RestoredConnection::new(self.surface.window_handle.window_id());
+                self.restored_ssh = Some(route);
+                Some(prompts)
             }
             _ => None,
         };
@@ -944,8 +947,8 @@ impl Workspace {
             let mut attach_outcome = None;
             let shell = StartupShell { argv: argv.as_deref(), folder: folder.as_deref() };
             let attempt = attempt_with_shell(&server, label, progress, role, shell, &mut attach_outcome);
-            let result = match quiet_window {
-                Some(window) => crate::askpass::quiet_attach(window, attempt).await,
+            let result = match prompts {
+                Some(prompts) => prompts.scope(attempt).await,
                 None => attempt.await,
             };
             let msg = match result {

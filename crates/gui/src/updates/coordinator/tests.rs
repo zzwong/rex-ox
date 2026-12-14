@@ -183,6 +183,27 @@ fn inspection_still_reports_a_busy_installer() {
 }
 
 #[test]
+fn idle_rearm_accepts_the_same_background_receipt_after_later() {
+    offline(|tarball, _| {
+        let offered = "9.0.2";
+        let shown = {
+            let journal = Journal::open(&tarball.data).unwrap();
+            let before = journal.inspect(&tarball).unwrap();
+            let cache = Cache::open(&tarball).unwrap();
+            prepare(&tarball, &journal, &cache, &before, offered, &mut |_| {}, Some(&|| true)).unwrap()
+        };
+        assert!(shown.background);
+        let first = pin(&tarball, offered, Some(&shown)).unwrap();
+        assert!(!first.background);
+        crate::updates::notice::dismiss(offered).unwrap();
+        assert_eq!(pin(&tarball, offered, Some(&shown)).unwrap(), first);
+        let mut changed = shown;
+        changed.receipt = "0".repeat(64);
+        assert!(matches!(pin(&tarball, offered, Some(&changed)), Err(Ended::Refused(_))));
+    });
+}
+
+#[test]
 fn veto_at_click_retires_the_saved_offer() {
     offline(|tarball, _| {
         let saved = {

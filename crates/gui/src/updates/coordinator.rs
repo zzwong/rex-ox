@@ -122,7 +122,7 @@ fn candidate(
         return Err(changed_offer());
     }
     let candidate = match saved {
-        Some(c) if c.version == offered && pinned.is_none_or(|expected| *expected == c) => c,
+        Some(c) if c.version == offered && pinned.is_none_or(|expected| expected.same_download(&c)) => c,
         _ if pinned.is_some() => {
             return Err(Ended::Refused(Some("The saved download changed. Check for updates again.".into())));
         }

@@ -250,7 +250,8 @@ fails, check again before scheduling another update.
 Quiet relaunch requires support in both versions. Rex Ox requests minimized
 windows on Openbox under X11 and GNOME under Wayland, including when it
 reopens the previous version. If SSH asks a question, reopen the workspace
-to answer it. The desktop decides whether to honor the minimize request.
+to answer it. If authentication times out, choose **Retry** to connect again.
+The desktop decides whether to honor the minimize request.
 A covered window can still count as visible. Some desktops never
 report hidden windows. On other desktops, or to skip the wait, choose
 **Install Update and Relaunch**.

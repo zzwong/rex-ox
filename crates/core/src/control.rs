@@ -715,11 +715,14 @@ enum Outgoing {
 struct AttachedEndpoint {
     address: Box<str>,
     bare_choice: Option<BareChoice>,
+    // Terminal stream resume can race the control supervisor to start the
+    // next forward. Both must carry the original connection's routing.
+    prompts: Option<crate::ssh::ConnectionPrompts>,
 }
 
 impl AttachedEndpoint {
     fn dial(&self) -> Endpoint<'_> {
-        Endpoint { address: &self.address, bare_choice: self.bare_choice }
+        Endpoint { address: &self.address, bare_choice: self.bare_choice, prompts: self.prompts.as_ref() }
     }
 }
 
@@ -842,7 +845,11 @@ impl Control {
         let label = label.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let (ws, welcome, peer, bare_choice) =
             handshake_at(Endpoint::new(server), name, label.as_deref(), None, role, offered_max).await?;
-        let endpoint = Arc::new(AttachedEndpoint { address: server.into(), bare_choice });
+        let endpoint = Arc::new(AttachedEndpoint {
+            address: server.into(),
+            bare_choice,
+            prompts: crate::ssh::ConnectionPrompts::current(),
+        });
         let (info_tx, info) = watch::channel(welcome.info);
         let (peer_tx, peer) = watch::channel((1, peer));
         let client_id = welcome.client_id;
@@ -895,7 +902,11 @@ impl Control {
     /// Use the attachment's bare-host choice, not a later probe's result.
     /// Other transports can supply their own endpoint, such as an SSH forward.
     pub(crate) fn data_endpoint<'a>(&'a self, default: &'a str) -> Endpoint<'a> {
-        if self.endpoint.bare_choice.is_some() { self.endpoint.dial() } else { Endpoint::new(default) }
+        if self.endpoint.bare_choice.is_some() || default == self.endpoint.address.as_ref() {
+            self.endpoint.dial()
+        } else {
+            Endpoint::new(default)
+        }
     }
 
     /// The address selected for this attachment, independent of later probes.
@@ -2439,6 +2450,21 @@ pub(crate) mod tests {
         assert_eq!(backoff(0), Duration::from_millis(250));
         assert_eq!(backoff(2), Duration::from_secs(1));
         assert_eq!(backoff(9), Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn restored_data_resume_inherits_only_its_own_connection_prompt_route() {
+        let (address, peer) = serve_one(|mut peer| async move {
+            let _ = peer.next().await;
+        })
+        .await;
+        let (route, _active) = crate::ssh::ConnectionPrompts::new("fixture".into());
+        let (control, _events) = route.scope(Control::connect(&address)).await.unwrap();
+        // A data resume can start the forward before control's reconnect backoff expires.
+        assert!(control.data_endpoint(&address).prompts.is_some());
+        assert!(control.data_endpoint("unix:///lab/other.sock").prompts.is_none());
+        control.close();
+        peer.await.unwrap();
     }
 
     pub(crate) type PeerWs = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;

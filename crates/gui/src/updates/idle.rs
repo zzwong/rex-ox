@@ -158,6 +158,13 @@ pub(crate) fn failure(cx: &App) -> Option<&'static str> {
     cx.try_global::<Idle>()?.failure
 }
 
+pub(crate) fn clear_failure(cx: &mut App) {
+    if failure(cx).is_some() {
+        cx.global_mut::<Idle>().failure = None;
+        cx.refresh_windows();
+    }
+}
+
 pub(crate) fn status(cx: &App) -> Option<(u64, String)> {
     let job = job(cx)?;
     let version = &job.version;

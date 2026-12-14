@@ -504,13 +504,14 @@ pub async fn open_ws_limited(server: &str, path: &str, subprotocol: &str, max_me
 pub(crate) struct Endpoint<'a> {
     pub address: &'a str,
     pub bare_choice: Option<BareChoice>,
+    pub prompts: Option<&'a crate::ssh::ConnectionPrompts>,
 }
 
 pub(crate) use bare_host::Choice as BareChoice;
 
 impl<'a> Endpoint<'a> {
     pub fn new(address: &'a str) -> Self {
-        Self { address, bare_choice: None }
+        Self { address, bare_choice: None, prompts: None }
     }
 
     pub async fn open(self, path: &str, subprotocol: &str) -> Result<(Ws, WsPeer)> {
@@ -546,7 +547,7 @@ async fn open_ws_configured(
     // Logging in over SSH and setting up its forward come first.
     let limit =
         if matches!(target, Target::Ssh(_)) { CONNECT_TIMEOUT + crate::ssh::SETUP_TIMEOUT } else { CONNECT_TIMEOUT };
-    tokio::time::timeout(limit, connect(&target, server, &options)).await.map_err(|_| {
+    tokio::time::timeout(limit, connect(&target, endpoint, &options)).await.map_err(|_| {
         anyhow!(ConnectTimeout { message: format!("{}: no answer within {}s", target.label(), limit.as_secs()) })
     })?
 }
@@ -558,12 +559,16 @@ struct WireOptions<'a> {
     terminal_read_ahead: bool,
 }
 
-async fn connect(target: &Target, server: &str, options: &WireOptions<'_>) -> Result<(Ws, WsPeer)> {
+async fn connect(target: &Target, endpoint: Endpoint<'_>, options: &WireOptions<'_>) -> Result<(Ws, WsPeer)> {
     let path = options.path;
     let mut peer = WsPeer::default();
     let (io, url): (Box<dyn Io>, String) = match target {
         Target::Ssh(t) => {
-            let local = crate::ssh::local_socket(server, t).await?;
+            let setup = crate::ssh::local_socket(endpoint.address.trim(), t);
+            let local = match endpoint.prompts {
+                Some(route) => route.clone().scope(setup).await?,
+                None => setup.await?,
+            };
             let s = UnixStream::connect(&local).await.with_context(|| format!("connect {}", local.display()))?;
             // Peer credentials on this stream identify the forwarder, not Rex.
             peer.ssh_forward = Some(local);

@@ -146,6 +146,7 @@ pub(crate) fn downloads_disabled(cx: &mut App) {
 }
 
 pub(crate) fn listing_changed(version: Option<&str>, cx: &mut App) {
+    updates::idle::clear_failure(cx);
     for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<AboutWindow>()) {
         let _ = handle.update(cx, |about, _, cx| {
             if about.outcome.as_ref().and_then(|o| o.offered(Instant::now())).is_some_and(|v| Some(v) != version) {
@@ -260,13 +261,16 @@ impl AboutWindow {
                         self.offer_generation += 1;
                     }
                     let hint = updates::notice::ready(cx);
-                    if hint.is_some() && hint != snapshot.ready {
+                    let matches = |candidate: &updates::Candidate| {
+                        snapshot.ready.as_ref().is_some_and(|saved| saved.same_download(candidate))
+                    };
+                    if hint.as_ref().is_some_and(|candidate| !matches(candidate)) {
                         updates::notice::forget_ready(cx);
                         cx.refresh_windows();
                     }
                     // Direct openings use whatever is prepared. A notice is only
                     // a shortcut for the exact download the user clicked.
-                    if self.notice_check.as_ref().is_none_or(|request| request.download == snapshot.ready)
+                    if self.notice_check.as_ref().is_none_or(|request| request.download.as_ref().is_some_and(matches))
                         && let Some(candidate) = snapshot.ready
                     {
                         self.set_outcome(updates::Outcome::Saved(candidate), cx);
@@ -353,7 +357,7 @@ impl AboutWindow {
             && !self.busy(cx)
             && !self.refresh_required
             && let Some(candidate) = updates::notice::ready(cx)
-            && !matches!(&self.outcome, Some(updates::Outcome::Saved(saved)) if *saved == candidate)
+            && !matches!(&self.outcome, Some(updates::Outcome::Saved(saved)) if saved.same_download(&candidate))
         {
             self.mutation_message.clear();
             self.refused_command = None;
@@ -1283,6 +1287,7 @@ impl AboutWindow {
         }
         let waiting = idle.is_some();
         if !waiting
+            && updates::idle::failure(cx).is_none()
             && (c.check && c.offered && !c.review || c.restart && !self.confirm_restart)
             && copy.can_relaunch()
             && let Some(version) = self.idle_version(copy, cx)
@@ -2518,6 +2523,33 @@ mod tests {
         let handle = about_with(&mut app, updates::fixture_tarball(true, false));
         handle.update(&mut app, |about, _, cx| assert_eq!(about.guidance(cx), "")).unwrap();
         assert!(!drawn(&mut app, handle, "about-update-command"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn idle_listing_refresh_replaces_the_failure_before_enabling_the_new_offer() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_tarball(true, false));
+        handle
+            .update(&mut app, |about, window, cx| {
+                about.set_outcome(updates::Outcome::fixture_offer("1.3.0", Duration::from_secs(60)), cx);
+                // The test desktop can't perform a quiet relaunch.
+                about.accept_idle(about.offer_generation, "1.3.0", window, cx);
+                assert!(updates::idle::failure(cx).is_some());
+            })
+            .unwrap();
+        assert!(!drawn(&mut app, handle, "about-idle"));
+        app.update(|cx| {
+            updates::notice::fixture_ready(rt.handle(), cx);
+            listing_changed(Some("1.3.1"), cx);
+        });
+        assert!(drawn(&mut app, handle, "about-idle"));
+        handle
+            .update(&mut app, |about, _, cx| {
+                assert_eq!(about.status(cx).title, "Version 1.3.1 is downloaded");
+                assert!(updates::idle::failure(cx).is_none());
+            })
+            .unwrap();
     }
 
     #[::core::prelude::v1::test]
