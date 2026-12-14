@@ -36,34 +36,38 @@ pub fn pieces(text: &str, bracketed: bool, budget: usize) -> Vec<String> {
     } else {
         text.replace("\r\n", "\r").replace('\n', "\r")
     };
-    let marker = |m| bracketed.then_some(m).into_iter();
-    split(marker(START).chain(chars(&body)).chain(marker(END)), budget)
+    split(&body, bracketed, budget)
 }
 
 /// `text` split into pieces whose JSON string encoding fits in `budget`
 /// bytes, each ending on a character boundary.
 pub fn split_text(text: &str, budget: usize) -> Vec<String> {
-    split(chars(text), budget)
+    split(text, false, budget)
 }
 
-fn chars(s: &str) -> impl Iterator<Item = &str> {
-    s.char_indices().map(|(i, c)| &s[i..i + c.len_utf8()])
-}
-
-/// Joins `atoms` into pieces of at most `budget` encoded bytes, never
-/// splitting an atom.
-fn split<'a>(atoms: impl Iterator<Item = &'a str>, budget: usize) -> Vec<String> {
+fn split(text: &str, bracketed: bool, budget: usize) -> Vec<String> {
     let mut out = Vec::new();
-    let (mut piece, mut used) = (String::new(), 0);
-    for atom in atoms {
-        let len = encoded_len(atom);
-        // A budget too small for one atom still makes progress.
-        if used + len > budget && !piece.is_empty() {
+    let mut piece = if bracketed { START.to_owned() } else { String::new() };
+    let mut used = encoded_len(&piece);
+    let mut start = 0;
+    // Count against the wire limit, but copy the original UTF-8 one slice
+    // at a time. A single character or bracket marker must never be split.
+    for (i, ch) in text.char_indices() {
+        let len = if ch.is_ascii() { encoded_byte_len(ch as u8) } else { ch.len_utf8() };
+        if used + len > budget && used != 0 {
+            piece.push_str(&text[start..i]);
             out.push(std::mem::take(&mut piece));
+            start = i;
             used = 0;
         }
-        piece.push_str(atom);
         used += len;
+    }
+    piece.push_str(&text[start..]);
+    if bracketed {
+        if used + encoded_len(END) > budget {
+            out.push(std::mem::take(&mut piece));
+        }
+        piece.push_str(END);
     }
     if !piece.is_empty() {
         out.push(piece);
@@ -71,16 +75,18 @@ fn split<'a>(atoms: impl Iterator<Item = &'a str>, budget: usize) -> Vec<String>
     out
 }
 
+fn encoded_byte_len(b: u8) -> usize {
+    match b {
+        b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+        0..=0x1f => 6,
+        _ => 1,
+    }
+}
+
 /// Bytes `s` takes inside a JSON string as `serde_json` writes it, which
 /// escapes a control byte as six bytes and leaves other UTF-8 as it is.
 pub fn encoded_len(s: &str) -> usize {
-    s.bytes()
-        .map(|b| match b {
-            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
-            0..=0x1f => 6,
-            _ => 1,
-        })
-        .sum()
+    s.bytes().map(encoded_byte_len).sum()
 }
 
 #[cfg(test)]
@@ -121,6 +127,35 @@ mod tests {
             assert!(json_len(p) > budget - 6, "{}", json_len(p));
         }
         assert_eq!(got.concat(), text);
+    }
+
+    #[test]
+    fn greedy_splits_count_json_escapes_and_keep_markers_whole() {
+        let text = "a\x01é\"😀\\\t日\n";
+        for budget in 0..=64 {
+            for bracketed in [false, true] {
+                let mut expected = Vec::new();
+                let mut piece = String::new();
+                let mut buf = [0; 4];
+                let mut append = |atom: &str| {
+                    if !piece.is_empty() && json_len(&piece) + json_len(atom) > budget {
+                        expected.push(std::mem::take(&mut piece));
+                    }
+                    piece.push_str(atom);
+                };
+                if bracketed {
+                    append(START);
+                }
+                for ch in text.chars() {
+                    append(ch.encode_utf8(&mut buf));
+                }
+                if bracketed {
+                    append(END);
+                }
+                expected.push(piece);
+                assert_eq!(split(text, bracketed, budget), expected, "budget {budget}, bracketed {bracketed}");
+            }
+        }
     }
 
     #[test]
