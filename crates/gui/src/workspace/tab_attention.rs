@@ -164,7 +164,7 @@ impl Workspace {
         let Some(crate::sidebar::SessionTabsState::Loaded { tabs, .. }) = self.sidebar_state.tabs_of(session) else {
             return Vec::new();
         };
-        tabs.iter().map(|t| self.cached_tab_status(session, &t.id)).collect()
+        tabs.iter().map(|t| self.cached_tab_status(session, t)).collect()
     }
 
     /// What a session other than the one on screen raises, which its row in
@@ -358,7 +358,9 @@ impl Workspace {
                 .find(|w| w["window_id"].as_str() == Some(window_id))
                 .is_some_and(|w| self.tab_status(w).mark == Some(TabStatusMark::Done));
         }
-        self.cached_tab_status(session, window_id).mark == Some(TabStatusMark::Done)
+        self.sidebar_state
+            .cached_tab(session, window_id)
+            .is_some_and(|tab| self.cached_tab_status(session, tab).mark == Some(TabStatusMark::Done))
     }
 
     /// Marks a tab's done or unread mark as read, as showing the tab does:
@@ -504,9 +506,9 @@ impl Workspace {
         )
     }
 
-    pub(crate) fn cached_tab_status(&self, session: &str, window_id: &str) -> crate::activity::TabStatus {
+    pub(crate) fn cached_tab_status(&self, session: &str, tab: &crate::sidebar::CachedTab) -> TabStatus {
+        let window_id = &tab.id;
         let flags = self.attention.tab(session, window_id);
-        let Some(tab) = self.sidebar_state.cached_tab(session, window_id) else { return flags.into() };
         let seen = |block: &str| self.attention.seen(session, block);
         let pending = self.session_outcomes.get(session).and_then(|pending| {
             pending.best(|p| {

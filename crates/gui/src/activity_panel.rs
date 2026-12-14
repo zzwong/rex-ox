@@ -409,8 +409,8 @@ impl Workspace {
             return Some(TabView {
                 window: t.id.clone(),
                 name: t.name_after_handoff(i, &self.activity, self.settings.prefer_generated),
-                icons: self.tab_icons(t.focused_block_id.as_deref(), t.blocks.iter().map(String::as_str), icon_limit),
-                mark: self.cached_tab_status(session, &t.id).mark,
+                icons: self.cached_tab_icons(t, icon_limit),
+                mark: self.cached_tab_status(session, t).mark,
                 front: false,
                 front_block: t.focused_block_id.clone(),
                 has_focused_pane: focused.is_some(),

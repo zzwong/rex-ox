@@ -14,6 +14,7 @@ development before that launch.
 
 ### Changed
 
+- The sidebar spends less time preparing tab icons and status marks when several sessions are open.
 - The tab bar redraws faster in sessions with many tabs.
 - The **Command Palette** shows command icons and shortcut labels in a wider card. The palette, session switcher, tab menu and activity panel open and close sooner and follow your animation preference.
 - Both clients split large pastes into server requests faster.

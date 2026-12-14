@@ -597,7 +597,42 @@ impl Workspace {
         Some((tab, &snapshot.activity))
     }
 
-    pub(crate) fn host_tab_status(&self, host: &SidebarHost, session: &str, window: &str, index: usize) -> TabStatus {
+    pub(crate) fn sidebar_cached_tab_state(
+        &self,
+        host: &SidebarHost,
+        session: &str,
+        row: &SidebarTabInput,
+        show_status: bool,
+    ) -> (TabStatus, bool) {
+        let tabs = if host.is_current {
+            match self.sidebar_state.tabs_of(session) {
+                Some(SessionTabsState::Loaded { tabs, .. }) => Some(tabs.as_slice()),
+                _ => None,
+            }
+        } else {
+            self.host_sidebar.cache.get(&host.canonical).and_then(|snapshot| snapshot.loaded_tabs(session))
+        };
+        // A filter or a pending reorder changes the row number, but the
+        // input still carries its position in the source snapshot.
+        let tab = tabs.and_then(|tabs| {
+            tabs.get(row.index)
+                .filter(|t| t.id == row.window_id)
+                .or_else(|| tabs.iter().find(|t| t.id == row.window_id))
+        });
+        let focused = tab.is_some_and(|t| t.focused_block_id.as_ref().is_some_and(|id| t.blocks.contains(id)));
+        let status = if !show_status {
+            TabStatus::default()
+        } else if !host.is_current {
+            self.host_tab_status(host, session, &row.window_id, row.index)
+        } else if let Some(tab) = tab {
+            self.cached_tab_status(session, tab)
+        } else {
+            self.attention.tab(session, &row.window_id).into()
+        };
+        (status, focused)
+    }
+
+    fn host_tab_status(&self, host: &SidebarHost, session: &str, window: &str, index: usize) -> TabStatus {
         let Some(snapshot) = self.host_sidebar.cache.get(&host.canonical) else {
             return self.attention.tab_on(&host.canonical, session, window).into();
         };
@@ -839,7 +874,7 @@ fn build_observed_inputs(snapshot: &HostSnapshot, limit: u8, prefer_generated: b
                             index,
                             name: observed_tab_name(t, index, &snapshot.activity, prefer_generated),
                             is_active: active_window_id.as_ref() == Some(&t.id),
-                            icons: observed_icons(t, &snapshot.activity, limit),
+                            icons: cached_icons(t, &snapshot.activity, limit),
                         })
                         .collect(),
                 ),
@@ -860,18 +895,12 @@ fn build_observed_inputs(snapshot: &HostSnapshot, limit: u8, prefer_generated: b
         .collect()
 }
 
-fn observed_icons(tab: &CachedTab, activity: &crate::activity::Activity, limit: u8) -> Vec<Option<TabMark>> {
+fn cached_icons(tab: &CachedTab, activity: &crate::activity::Activity, limit: u8) -> Vec<Option<TabMark>> {
     let focused = tab.focused_block_id.as_ref();
     let blocks = focused.into_iter().chain(tab.blocks.iter().filter(|b| Some(*b) != focused));
-    let programs = blocks.map(|b| {
-        let p = rex_core::block_view::presentation(
-            tab.flavors.get(b).map(String::as_str),
-            tab.labels.get(b).map(String::as_str),
-        );
-        match p.view {
-            rex_core::block_view::View::Terminal => activity.tab_mark(b),
-            view => Some(TabMark::Block(view)),
-        }
+    let programs = blocks.map(|b| match rex_core::block_view::View::for_kind(tab.flavors.get(b).map(String::as_str)) {
+        rex_core::block_view::View::Terminal => activity.tab_mark(b),
+        view => Some(TabMark::Block(view)),
     });
     crate::toolbar::select_tab_icons(programs, limit)
 }
@@ -1140,6 +1169,16 @@ impl Workspace {
         self.sidebar_filter.read(cx).focus_handle(cx).is_focused(window)
     }
 
+    pub(crate) fn cached_tab_icons(&self, tab: &CachedTab, limit: u8) -> Vec<Option<TabMark>> {
+        // A stale focus can refer to a pane that has moved to another tab.
+        if let Some(id) = tab.focused_block_id.as_ref()
+            && !tab.blocks.contains(id)
+        {
+            return self.tab_icons(Some(id), tab.blocks.iter().map(String::as_str), limit);
+        }
+        cached_icons(tab, &self.activity, limit)
+    }
+
     pub fn sidebar_session_inputs(&self) -> Vec<crate::sidebar::SidebarSessionInput> {
         use crate::sidebar::{SessionTabsState, SidebarSessionInput, SidebarSessionTabs, SidebarTabInput};
 
@@ -1160,12 +1199,12 @@ impl Workspace {
             .into_iter()
             .map(|(s, leaving)| {
                 let current = s.id == self.shown_id() && !leaving;
-                let name = if leaving {
-                    s.label.clone()
-                } else if current {
+                let name = if current {
                     self.session_label()
+                } else if !leaving && s.label.is_empty() {
+                    "untitled".to_owned()
                 } else {
-                    self.session_name(&s.id)
+                    s.label
                 };
                 let mut status = if current {
                     let tabs = session::windows(self.snapshot().raw())
@@ -1192,11 +1231,7 @@ impl Workspace {
                                     index: i,
                                     name: t.name_after_handoff(i, &self.activity, self.settings.prefer_generated),
                                     is_active: active_window_id.as_deref() == Some(t.id.as_str()),
-                                    icons: self.tab_icons(
-                                        t.focused_block_id.as_deref(),
-                                        t.blocks.iter().map(String::as_str),
-                                        icon_limit,
-                                    ),
+                                    icons: self.cached_tab_icons(t, icon_limit),
                                 })
                                 .collect(),
                         ),

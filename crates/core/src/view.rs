@@ -53,6 +53,11 @@ impl<'v> SessionView<'v> {
         self.windows().flat_map(Window::blocks)
     }
 
+    /// A position from this snapshot's window list, before display filtering or reordering.
+    pub fn window_at(self, index: usize) -> Option<Window<'v>> {
+        self.0["windows"].as_array()?.get(index).map(Window)
+    }
+
     pub fn window(self, id: &str) -> Option<Window<'v>> {
         self.windows().find(|w| w.id() == Some(id))
     }
