@@ -1343,7 +1343,7 @@ class PaneWindowLab(KeysLab):
         self.wait(lambda: any(wid == self.presenter and "Lab Named Pane" in title
                   for wid, _, title, _ in self.windows()), "pane rename reflected in the native title")
         self.delivery("pointer-rename")
-        for index, action in ((2, "clear"), (3, "reset")):
+        for index, action in ((3, "clear"), (4, "reset")):
             self.pane_menu_click(3)
             self.pane_menu_click(index, opened=True)
             self.delivery("pointer-" + action)
