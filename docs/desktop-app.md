@@ -202,16 +202,19 @@ installer's records, not from its own environment.
    as it does in a terminal and switches only as its last step. It checks
    the release's signature when `cosign` is installed. When it wasn't
    checked, the card's last line says "Signature not checked".
-3. Choose **Restart Rex Ox**, then **Restart now**, or choose **Later** to
-   keep working. Your sessions and a running `rex-tui` stay open. Each
-   workspace window reopens on the same host and session, even with
-   **Reopen the last session on launch** off. A hidden Quick Terminal
-   stays hidden. Opening Rex Ox later still uses your launch preference.
+3. Choose **Restart Rex Ox**, then **Restart now**. Choose **Cancel** to
+   return to **About Rex Ox**, or **Later** before confirming to keep
+   working. Your sessions and a running `rex-tui` stay open.
+
+When both versions support workspace restore, **Restart Rex Ox** tries to
+reopen each workspace on its original host and session, even with
+**Reopen the last session on launch** off. A hidden Quick Terminal stays
+hidden. Opening Rex Ox later still uses your launch preference.
 
 If a session is gone or its server is offline, that window shows
 [recovery options](#startup-recovery). **Retry** asks for the same session.
-**Change Host** lets you choose where to connect. Rex Ox does not start a
-replacement session or run your startup command again.
+If the saved host changed or is paused, choose **Change Host**. Rex Ox
+does not start a replacement session or run your startup command again.
 
 If **Restart Rex Ox** is unavailable, the line under it says why. Wait for
 transfers and host or session changes to finish. Stop local port forwards,
@@ -248,10 +251,11 @@ project site in a terminal, which also covers a later release that the
 built-in installer refuses. If About cannot tell whether the install
 finished, it asks you to reopen the window, which reads the install again.
 
-If the updated `rex-gui` exits before its windows open, **Rex Ox update**
-can offer **Use previous version** and **Copy rollback command**. The
-command needs a network connection. If Rex Ox cannot confirm the new
-windows opened, check for a running copy before opening another one.
+If the updated client exits before it confirms startup and a previous
+version is available, **Rex Ox update** can offer **Use previous version**
+and **Copy rollback command**. Only the copied command needs a network
+connection. If Rex Ox cannot confirm startup, check for a running copy
+before opening another one.
 
 ## Startup recovery
 

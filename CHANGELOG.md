@@ -22,7 +22,7 @@ development before that launch.
 - The tab bar redraws faster in sessions with many tabs.
 - The **Command Palette** shows command icons and shortcut labels in a wider card. The palette, session switcher, tab menu and activity panel open and close sooner and follow your animation preference.
 - Both clients split large pastes into server requests faster.
-- **Restart Rex Ox** reopens each workspace window on its original host and session after an update, even when **Reopen the last session on launch** is off.
+- When both versions support workspace restore, **Restart Rex Ox** tries to reopen each workspace on its original host and session, even with **Reopen the last session on launch** off.
 - The tarball installer starts fewer shell processes when it checks directory permissions.
 - Rex Ox copies using the same profile can share update checks. A saved request postpones the next automatic check by at least a day. A GitHub rate limit can extend that wait. **Check for updates** in **About Rex Ox** honors saved retry deadlines when Rex Ox can lock and read the profile. In that case, it can also reuse a successful answer less than five minutes old unless a later saved request failed. Reusing an answer does not restart the five-minute offer.
 - Terminal programs redraw sooner after you resize a window in Rex Ox. During a drag, Rex Ox groups further size changes until you pause.

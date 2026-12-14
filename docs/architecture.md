@@ -137,8 +137,9 @@ client's size applies to the PTY.
 
 ### Desktop update restart
 
-**Restart Rex Ox** reopens the workspace windows of this process. It
-leaves sessions, tabs and running programs on the server. The
+When both versions support workspace restore, **Restart Rex Ox** tries to
+reopen the workspace windows of this process. It leaves sessions, tabs and
+running programs on the server. The
 [restart supervisor](../crates/gui/src/updates/restart.rs) reserves
 startup, waits for normal quit and checks the selected install again
 before launching its public entry point. The selected GUI advertises
@@ -152,12 +153,16 @@ fingerprint of the pinned local or configured host identity, the directly
 attached session ID and window geometry. The sender checks the current
 control generation and saved hosts. The receiver resolves the fingerprint
 against its own settings and publishes each window before attempting an
-exact attach. A changed host or missing session leaves that window in
-startup recovery. There is no first-session or creation fallback.
+exact attach. The window keeps the original host identity through a failed
+attempt and **Retry**. A shared host change can cancel a pending attempt
+but cannot redirect it. A changed host or missing session leaves that
+window in startup recovery. There is no first-session or creation fallback.
 
 Readiness covers all expected workspace handles. Visible windows must
-paint. A hidden window can answer on the UI event loop without another
-frame. Readiness does not depend on a server login.
+paint. Hidden windows can respond on the UI event loop without another
+frame. On X11, an initial hidden state does not prove that a window has
+mapped. A map or paint still counts after minimization. Readiness does not
+depend on monitor geometry or a server login.
 
 ## Terminal client (`rex-tui`)
 

@@ -770,9 +770,9 @@ impl AboutWindow {
                 .flex_col()
                 .gap(px(8.0))
                 .child(div().text_size(px(12.0)).child(if count > 1 {
-                    div()
-                        .debug_selector(|| "about-restart-workspaces".into())
-                        .child(format!("Reopen all {count} workspaces? Your running rex-tui stays open."))
+                    div().debug_selector(|| "about-restart-workspaces".into()).child(format!(
+                        "Restart Rex Ox and reopen all {count} workspaces? Your running rex-tui stays open."
+                    ))
                 } else {
                     div().child("Restart now? Your running rex-tui stays open.")
                 }))

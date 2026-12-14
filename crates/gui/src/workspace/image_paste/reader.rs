@@ -136,7 +136,11 @@ pub(super) fn capture(
         selection => selection,
     };
     let (send, destination) = oneshot::channel::<(PasteTarget, ClipboardText)>();
+    let upload = (allow_image
+        && matches!(selection, Selection::Pending(_) | Selection::Image(..) | Selection::CapturedImage(..)))
+    .then(|| Workspace::hold_terminal_upload(cx));
     cx.spawn(async move |this, cx| {
+        let _upload = upload;
         let selection = match selection {
             Selection::Pending(pending) => pending.resolve(rt.clone()).await,
             selection => selection,
@@ -281,7 +285,9 @@ impl Workspace {
     ) {
         let rt = self.rt.clone();
         let key = self.surface.key;
+        let upload = Self::hold_terminal_upload(cx);
         cx.spawn(async move |this, cx| {
+            let _upload = upload;
             let selection = pending.resolve(rt).await;
             let _ = key.update(&this, cx, |ws, cx| {
                 if !target.is_current(ws) {
@@ -303,9 +309,11 @@ impl Workspace {
     ) -> Result<(), &'static str> {
         let name = image_name(format).ok_or(UNSUPPORTED_FORMAT)?;
         let claim = self.image_paste.start()?;
+        let upload = Self::hold_terminal_upload(cx);
         let rt = self.rt.clone();
         let key = self.surface.key;
         cx.spawn(async move |this, cx| {
+            let _upload = upload;
             let result = source.read(rt).await;
             let _ = key.update(&this, cx, |ws, cx| {
                 if !target.is_current(ws) {

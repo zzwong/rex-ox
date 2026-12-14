@@ -554,10 +554,12 @@ impl Workspace {
             name,
             bytes,
         );
+        let upload = Self::hold_terminal_upload(cx);
         let task = self.rt.spawn(async move {
             send.await.err().map(|err| failure_message(&err, ctl.is_up(), ctl.connection() == connection))
         });
         cx.spawn(async move |this, cx| {
+            let _upload = upload;
             let failure = task.await.unwrap_or(Some("Couldn't paste image: the upload stopped."));
             drop(claim);
             let _ = this.update(cx, |ws, cx| {

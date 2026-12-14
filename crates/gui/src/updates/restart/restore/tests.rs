@@ -9,6 +9,50 @@ fn sample() -> Target {
 }
 
 #[::core::prelude::v1::test]
+fn restart_supervisor_delivers_both_destinations_before_acknowledgement() {
+    let first = sample();
+    let second = Target::new(
+        &HostIdentity::Saved {
+            endpoint: "https://example.invalid".into(),
+            id: "beta".into(),
+            home: None,
+            generation: None,
+        },
+        "lab-beta",
+        first.geometry,
+    );
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, socket, sys
+assert sys.argv[1:] == ['--internal-update-workspaces-v1']
+with socket.socket(fileno=1) as channel:
+    with channel.makefile('rb') as reader:
+        header = json.loads(reader.readline())
+        assert header['restore'] and header['selected'] == 'release.a1B2c3D4'
+        snapshot = json.load(reader)
+        assert snapshot['version'] == 1
+        assert [(w['session'], w['host']) for w in snapshot['windows']] == [
+            ('lab-alpha', {:?}), ('lab-beta', {:?})]
+    channel.sendall(b'rex-update-ui-ready-v1\n')
+"#,
+        first.host, second.host
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = super::super::tests::install(dir.path(), &script);
+    request.restore = true;
+    let payload = Protocol::Workspaces.payload(&Snapshot { version: 1, windows: vec![first, second] }).unwrap();
+    let (socket, supervisor) = UnixStream::pair().unwrap();
+    let restart = Restart::default();
+    restart.0.replace(Some(Gate { socket, request: request.message(&payload).unwrap() }));
+    restart.finish();
+    let (request, bytes) = Request::read(supervisor).unwrap().unwrap();
+    let mut child = None;
+    let outcome = launch(&request, &bytes, None, &mut child);
+    let status = child.unwrap().wait().unwrap();
+    assert!(status.success() && matches!(outcome, Ok(Restarted::Ready)));
+}
+
+#[::core::prelude::v1::test]
 fn restart_snapshot_limits_and_version_are_checked_on_both_sides() {
     let mut snapshot = Snapshot { version: 1, windows: vec![sample(); WINDOW_LIMIT] };
     snapshot.windows[0].session = "lab-beta".into();
@@ -94,6 +138,51 @@ fn restart_negotiates_only_the_exact_gui_capability() {
     assert_eq!(Snapshot::decode(&new.payload(&snapshot).unwrap()).unwrap().count(), 2);
     assert_eq!(Protocol::parse("rex-tui 9.0.2 workspace-restore-v1"), None);
     assert_eq!(Protocol::parse("rex-gui 9.0.2\nworkspace-restore-v1"), None);
+}
+
+#[::core::prelude::v1::test]
+fn restart_remembers_a_map_before_minimization_and_releases_the_watcher_on_timeout() {
+    let mut app = TestAppContext::single();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let first = app.add_window(|window, cx| test_workspace_root_at(rt.handle(), LOCAL, window, cx));
+    let second = app.add_window(|window, cx| test_workspace_root_at(rt.handle(), LOCAL, window, cx));
+    for handle in [first, second] {
+        app.simulate_window_visibility_change(handle.into(), WindowVisibility::Hidden);
+    }
+    let ready = Rc::new(std::cell::Cell::new(false));
+    let signal = ready.clone();
+    app.update(|cx| watch_windows(2, cx, |_, _| false, move || signal.set(true)));
+    let tick = |app: &mut TestAppContext| {
+        app.run_until_parked();
+        app.background_executor.advance_clock(Duration::from_millis(50));
+        app.run_until_parked();
+    };
+    tick(&mut app);
+    assert!(!ready.get(), "initial X11 Hidden does not prove a map");
+    for handle in [first, second] {
+        app.simulate_window_visibility_change(handle.into(), WindowVisibility::Visible);
+        app.simulate_window_visibility_change(handle.into(), WindowVisibility::Hidden);
+        tick(&mut app);
+        assert_eq!(ready.get(), handle == second);
+    }
+    let held = Rc::new(());
+    let watcher = Rc::downgrade(&held);
+    app.update(|cx| {
+        watch_windows(
+            2,
+            cx,
+            |_, _| false,
+            move || {
+                drop(held);
+                panic!("no map");
+            },
+        )
+    });
+    tick(&mut app);
+    assert!(watcher.upgrade().is_some());
+    app.background_executor.advance_clock(READY_LIMIT);
+    app.run_until_parked();
+    assert!(watcher.upgrade().is_none(), "do not keep polling after the readiness deadline");
 }
 
 #[::core::prelude::v1::test]

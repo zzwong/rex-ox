@@ -3,7 +3,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use super::*;
 
 /// A one-line tarball install whose selected `rex-gui` is `script`.
-fn install(dir: &Path, script: &str) -> Request {
+pub(super) fn install(dir: &Path, script: &str) -> Request {
     let bin = dir.join("bin");
     let data = dir.join("data");
     let store = data.join(".rex-ox-installer-v1");

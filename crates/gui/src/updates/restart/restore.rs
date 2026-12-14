@@ -145,38 +145,71 @@ pub(crate) fn child_targets() -> anyhow::Result<Vec<Target>> {
     Ok(Snapshot::decode(&bytes)?.windows)
 }
 
+pub(crate) fn when_ready(expected: usize, cx: &mut App, ready: impl FnOnce() + 'static) {
+    watch_windows(expected, cx, window_state::mapped, ready);
+}
+
 // A covered window can stop receiving frame callbacks altogether. Revisit all
 // handles on the UI executor, including those which painted before a sibling.
-pub(crate) fn when_ready(expected: usize, cx: &mut App, ready: impl FnOnce() + 'static) {
+fn watch_windows(
+    expected: usize,
+    cx: &mut App,
+    mapped: impl Fn(&Window, &App) -> bool + 'static,
+    ready: impl FnOnce() + 'static,
+) {
+    use std::cell::Cell;
+    let deadline = cx.background_executor().now() + READY_LIMIT;
     let handles = workspace::workspace_windows(cx);
     if expected == 0 || handles.len() != expected {
         return;
     }
     let mut pending = Vec::new();
     for handle in handles {
-        let painted = Rc::new(std::cell::Cell::new(false));
+        let painted = Rc::new(Cell::new(false));
         let flag = painted.clone();
-        if handle
-            .update(cx, |_, window, _| {
-                window.on_next_frame(move |window, _| {
-                    window.on_next_frame(move |_, _| flag.set(true));
-                    window.refresh();
-                });
+        let seen = Rc::new(Cell::new(false));
+        let visibility = seen.clone();
+        let Ok(subscription) = handle.update(cx, |_, window, _| {
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |_, _| flag.set(true));
                 window.refresh();
+            });
+            window.refresh();
+            // Map and unmap can both arrive between two polls.
+            visibility.set(window.is_visible());
+            window.observe_window_visibility(move |state, _, _| {
+                if state.is_visible() {
+                    visibility.set(true);
+                }
             })
-            .is_err()
-        {
+        }) else {
             return;
-        }
-        pending.push((handle, painted));
+        };
+        pending.push((handle, painted, seen, subscription));
     }
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_millis(40)).await;
+            // The supervisor may have stopped waiting before this process opened a window.
+            let out = stdio::stdout();
+            if cx.background_executor().now() >= deadline
+                || !matches!(poll(&mut [PollFd::new(&out, PollFlags::empty())], Some(&Timespec::default())), Ok(0))
+            {
+                return;
+            }
             let mut done = true;
-            for (handle, painted) in &pending {
+            for (handle, painted, seen, _) in &pending {
                 let Ok(responsive) = handle.update(cx, |_, window, cx| {
-                    if window.is_visible() { painted.get() } else { window_state::mapped(window, cx) }
+                    if painted.get() {
+                        return true;
+                    }
+                    if window.is_visible() {
+                        return false;
+                    }
+                    if !seen.get() {
+                        seen.set(mapped(window, cx));
+                    }
+                    seen.get()
                 }) else {
                     return;
                 };

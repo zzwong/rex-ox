@@ -506,6 +506,76 @@ async fn assert_no_session_request(peer: &mut super::super::tests::TestPeer) {
 }
 
 #[::core::prelude::v1::test]
+fn restart_host_refresh_cannot_fall_back_during_attach_failure_or_retry() {
+    use crate::{
+        settings::{HostIcon, RemoteHost},
+        updates::restart::Target,
+        workspace::window_state::Record,
+    };
+    for phase in ["opening", "failed", "retry"] {
+        let mut app = gpui_kit::TestAppContext::single();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let remote = "/lab/absent.sock";
+        let handle = app.add_window(|window, cx| test_workspace_root_at(rt.handle(), remote, window, cx));
+        let changed = handle
+            .update(&mut app, |ws, window, cx| {
+                ws.local_server = format!("http://{}", listener.local_addr().unwrap());
+                ws.settings.remote_hosts.push(RemoteHost {
+                    id: "alpha".into(),
+                    name: "Lab Alpha".into(),
+                    address: remote.into(),
+                    icon: HostIcon::Server,
+                    paused: false,
+                    home_key: Some("lab".into()),
+                    allow_script_questions: false,
+                    script_questions_identity: Some("first".into()),
+                });
+                let host = ws.settings.remote_control_source(&ws.local_server, remote).unwrap();
+                ws.remote_control.pin_host(Some(host.clone()));
+                ws.start_opening(Opening::Restart(Target::new(&host, "s1", Record::capture(window, cx))));
+                let pending = ws.pending_attach.as_mut().unwrap();
+                assert!(pending.active_id().is_some());
+                if phase != "opening" {
+                    pending.suspend();
+                    let retry = pending.target().unwrap();
+                    ws.on_initial_failure(StartupFailure::exact(HostSwitchError::AttachFailed, retry));
+                    if phase == "retry" {
+                        ws.startup_failure_action(Action::Retry, window, cx);
+                        assert!(ws.pending_attach.as_ref().unwrap().active_id().is_some());
+                    }
+                }
+                let mut next = ws.settings.clone();
+                match phase {
+                    "opening" => next.remote_hosts.clear(),
+                    "failed" => next.remote_hosts[0].script_questions_identity = Some("second".into()),
+                    _ => next.remote_hosts[0].paused = true,
+                }
+                next
+            })
+            .unwrap();
+        app.update(|cx| crate::settings_window::publish_host_settings(changed, None, cx));
+        // An empty inventory makes any default fallback request a new shell.
+        rt.block_on(async {
+            if let Ok(mut peer) =
+                tokio::time::timeout(Duration::from_millis(250), accept_test_peer(&listener, false)).await
+            {
+                bootstrap_reply(&mut peer, json!([])).await;
+                assert_no_session_request(&mut peer).await;
+            }
+        });
+        handle
+            .update(&mut app, |ws, window, cx| {
+                assert!(ws.switches.host.is_none());
+                assert_eq!(ws.startup_failure().unwrap().actions, [Action::ChangeHost], "{phase}");
+                ws.startup_failure_action(Action::Retry, window, cx);
+                assert!(ws.pending_attach.as_ref().and_then(PendingAttach::active_id).is_none());
+            })
+            .unwrap();
+    }
+}
+
+#[::core::prelude::v1::test]
 fn restart_missing_session_offers_exact_retry_only_in_the_affected_window() {
     use crate::workspace::window_state::Record;
     use gpui_kit::{TestAppContext, VisualTestContext};

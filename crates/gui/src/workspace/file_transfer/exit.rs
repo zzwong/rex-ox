@@ -4,7 +4,7 @@ use futures::{
     FutureExt,
     future::{BoxFuture, Shared, join_all},
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 use tokio::{task::AbortHandle, time};
 
 const EXIT_CLOSE_LIMIT: Duration = Duration::from_secs(2);
@@ -39,6 +39,7 @@ type WindowCleanup = Shared<BoxFuture<'static, ()>>;
 #[derive(Default)]
 struct TransferExits {
     closing: HashMap<WindowId, WindowCleanup>,
+    terminal_uploads: Rc<()>,
     quitting: bool,
 }
 
@@ -72,8 +73,18 @@ impl Workspace {
         cx.default_global::<TransferExits>().quitting = true;
     }
 
+    // Terminal uploads can overlap and outlive the root that submitted them. Keep a
+    // claim in each UI task until it has handled the result, including early returns.
+    pub(in crate::workspace) fn hold_terminal_upload(cx: &mut App) -> Rc<()> {
+        cx.default_global::<TransferExits>().terminal_uploads.clone()
+    }
+
     pub(crate) fn restart_blocked_by_transfer(&self, cx: &App) -> bool {
-        cx.try_global::<TransferExits>().is_some_and(|exits| exits.quitting || !exits.closing.is_empty())
+        cx.try_global::<TransferExits>().is_some_and(|exits| {
+            exits.quitting || !exits.closing.is_empty() || Rc::strong_count(&exits.terminal_uploads) > 1
+        })
+            || matches!(self.file_transfer.waiting, Some((_, Wait::Work)))
+            || self.released_drop.is_some()
             || self.tab_move_pending()
             // A download can still be publishing after it stops offering a quit confirmation.
             || self.file_transfer.running().is_some()

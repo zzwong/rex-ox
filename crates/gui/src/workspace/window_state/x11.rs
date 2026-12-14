@@ -225,6 +225,16 @@ pub(super) enum Placement {
     Mapped(Size<Pixels>),
 }
 
+pub(super) fn mapped(xid: u32) -> bool {
+    let Ok((connection, _)) = x11rb::connect(None) else { return false };
+    // An unmapped ancestor can hide an already mapped client window.
+    connection
+        .get_window_attributes(xid)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .is_some_and(|attrs| attrs.map_state != MapState::UNMAPPED)
+}
+
 pub(super) fn mapped_monitor(xid: u32, scale: f32) -> Option<Placement> {
     let (connection, _) = x11rb::connect(None).ok()?;
     let geometry = connection.get_geometry(xid).ok()?;

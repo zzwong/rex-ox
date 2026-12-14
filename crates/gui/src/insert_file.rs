@@ -147,8 +147,10 @@ impl Workspace {
         self.inspecting_drops.retain(|drop| drop.strong_count() > 0);
         self.inspecting_drops.push(Rc::downgrade(&target));
         let window = self.surface.window_handle.downcast::<Self>().expect("workspace window");
+        let upload = Self::hold_terminal_upload(cx);
         let selection = self.rt.spawn_blocking(move || inspect_drop(paths));
         cx.spawn(async move |_, cx| {
+            let _upload = upload;
             let selection = selection.await;
             let Ok(Some(send)) = window.update(cx, |ws, window, cx| {
                 if target.origin != cx.entity_id() || !target.is_current_drop(ws) {
@@ -255,6 +257,7 @@ impl Workspace {
             }) else {
                 return;
             };
+            let _upload = cx.update(Self::hold_terminal_upload);
             let files = rt.spawn_blocking(move || upload::outgoing(&paths)).await;
             let Ok(Some(send)) = window.update(cx, |ws, _, cx| {
                 if !ws.check_file_choice(&choice, cx) {

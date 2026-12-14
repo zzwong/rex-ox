@@ -128,7 +128,7 @@ pub(crate) enum Blocked {
 impl Blocked {
     pub(crate) fn reason(self) -> &'static str {
         match self {
-            Self::Unmanaged => "Close Rex Ox and open it the way you started it to use the installed version.",
+            Self::Unmanaged => "Rex Ox cannot repeat this launch. Close it and reopen it the same way.",
             Self::OtherWindows => "Close Settings, diagnostics and other extra windows before restarting.",
             Self::Empty => "Open a workspace before restarting.",
             Self::Quick => "Hide Quick Terminal before restarting.",
@@ -146,7 +146,7 @@ impl Blocked {
     /// The reason in a few words, to fit under the button it disables.
     pub(crate) fn brief(self) -> &'static str {
         match self {
-            Self::Unmanaged => "Reopen Rex Ox to use it",
+            Self::Unmanaged => "This launch cannot be repeated",
             Self::OtherWindows => "Close extra windows first",
             Self::Empty => "Open a workspace first",
             Self::Quick => "Hide Quick Terminal first",

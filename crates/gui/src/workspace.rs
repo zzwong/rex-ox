@@ -1094,17 +1094,11 @@ impl Workspace {
 
     fn start_opening(&mut self, opening: Opening) {
         use attach_failure::{PendingAttach, RetryTarget};
-        let opening = match opening {
-            Opening::Restart(target) => {
-                // Settings can change between resolving the slot and publishing this window.
-                if !target.matches(self.remote_control.host()) || self.settings.is_host_paused(self.endpoint()) {
-                    self.control_state.startup_failed(attach_failure::StartupFailure::changed_host());
-                    return;
-                }
-                Opening::Exact(ExactOpening { id: target.session, label: String::new(), place: ExactPlace::Session })
-            }
-            other => other,
-        };
+        if matches!(opening, Opening::Restart(_)) {
+            // Keep the pinned identity until finish_attached, including across a failed attempt.
+            self.start_attach(RetryTarget::Original(opening));
+            return;
+        }
         if matches!(opening, Opening::QuickTerminal) {
             self.role = WorkspaceRole::Quick;
         }

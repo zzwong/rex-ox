@@ -335,9 +335,7 @@ pub(super) fn install(cx: &mut App) {
 
 // X11 starts out Hidden before MapNotify. Wayland only reports Hidden after suspension.
 pub(crate) fn mapped(window: &Window, cx: &App) -> bool {
-    cx.compositor_name() != "X11"
-        || x11::window_id(window)
-            .is_some_and(|id| matches!(x11::mapped_monitor(id, window.scale_factor()), Some(x11::Placement::Mapped(_))))
+    cx.compositor_name() != "X11" || x11::window_id(window).is_some_and(x11::mapped)
 }
 
 pub(crate) fn activation_order(id: WindowId, cx: &App) -> Option<usize> {

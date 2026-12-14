@@ -222,6 +222,40 @@ impl Peer {
 }
 
 #[::core::prelude::v1::test]
+fn restart_waits_for_image_upload_and_leaves_the_pane_usable() {
+    use crate::updates::restart::{Blocked, Restart, blocked};
+    crate::workspace::tests::with_test_clipboard_workspace_at(
+        module_path!(),
+        "restart_waits_for_image_upload_and_leaves_the_pane_usable",
+        "/lab/server.sock",
+        |workspace, app| {
+            let mut peer = Peer::new();
+            app.update(|cx| {
+                Restart::default().install(true, cx);
+                cx.write_to_clipboard(mixed_clipboard("not sent"));
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        peer.install(ws);
+                        ws.command_on(B, Command::Paste, window, cx);
+                    })
+                    .unwrap();
+            });
+            let upload = peer.upload_begin(B);
+            assert_eq!(app.update(blocked), Some(Blocked::Transfers));
+            app.update(|cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string("still connected".into()));
+                workspace.update(cx, |ws, window, cx| ws.command_in(Command::Paste, window, cx)).unwrap();
+            });
+            peer.expect_text(A, "still connected");
+            peer.reply(&upload, json!({"error": {"code": "too_large", "message": "fixture refusal"}}));
+            peer.expect_quiet();
+            app.run_until_parked();
+            assert_eq!(app.update(blocked), None);
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_named_pane_owns_the_image_paste_but_text_still_reaches_the_focused_pane() {
     with_test_workspace_using(
         module_path!(),
