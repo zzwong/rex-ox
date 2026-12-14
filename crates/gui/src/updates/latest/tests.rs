@@ -89,20 +89,21 @@ fn jitter_stays_within_its_bounds() {
 #[test]
 fn only_an_answer_no_failure_contradicts_stands_in_for_a_request() {
     let state = State::default().record(&found("1.4.1"), NOW, Duration::ZERO);
-    let (shared, age) = state.fresh(NOW + ms(MINUTE), REUSE).unwrap();
-    assert_eq!((shared, age), (release("1.4.1"), MINUTE));
-    assert!(state.fresh(NOW + ms(REUSE), REUSE).is_none(), "a manual check after five minutes asks again");
-    assert!(state.fresh(NOW + ms(INTERVAL), INTERVAL).is_none());
+    let shared = state.shared(NOW + ms(MINUTE), REUSE, None).unwrap();
+    assert_eq!(shared, (found("1.4.1"), MINUTE));
+    assert!(state.shared(NOW + ms(REUSE), REUSE, None).is_none(), "a manual check after five minutes asks again");
+    assert!(state.shared(NOW + ms(INTERVAL), INTERVAL, None).is_none());
     // A later failure makes the saved release stale for every use.
     let failed = state.record(&Err(listing::Error::Unavailable), NOW + ms(MINUTE), Duration::ZERO);
-    assert!(failed.fresh(NOW + ms(MINUTE), INTERVAL).is_none());
+    assert!(failed.shared(NOW + ms(MINUTE), INTERVAL, None).is_none());
     assert_eq!(failed.latest, state.latest, "the release is kept for a later success to replace");
 }
 
 #[test]
 fn each_copy_compares_the_shared_release_with_its_own_version() {
     let state = State::default().record(&found("1.4.1"), NOW, Duration::ZERO);
-    let (shared, _) = state.fresh(NOW, INTERVAL).unwrap();
+    let (reply, _) = state.shared(NOW, INTERVAL, None).unwrap();
+    let shared = reply.unwrap();
     assert!(listing::newer(&shared, RUNNING));
     assert!(!listing::newer(&shared, "1.4.1"));
     assert!(!listing::newer(&shared, "1.5.0"));
@@ -173,11 +174,16 @@ fn a_backward_clock_change_keeps_one_interval_from_now() {
     assert_eq!(state.wait(NOW), INTERVAL);
     assert_eq!(saved(dir.path()), state);
     // Even when the clock catches up, the repaired record cannot prove freshness.
-    assert!(state.fresh(NOW, INTERVAL).is_none());
-    assert!(state.fresh(ahead, INTERVAL).is_none());
-    assert_eq!(state.completed_since(0, REUSE - MINUTE), Some(found("1.4.1")));
-    assert!(state.completed_since(0, REUSE).is_none());
-    assert!(state.completed_since(state.completion, MINUTE).is_none());
+    let baseline = |completion, wait| Some(Baseline { completion, started: Instant::now() - wait });
+    for within in [REUSE, INTERVAL] {
+        assert!(state.shared(NOW, within, None).is_none());
+        assert!(state.shared(ahead, within, None).is_none());
+        assert!(state.shared(NOW, within, baseline(0, REUSE)).is_none());
+        assert!(state.shared(NOW, within, baseline(state.completion, MINUTE)).is_none());
+        let (reply, age) = state.shared(NOW, within, baseline(0, REUSE - MINUTE)).unwrap();
+        assert_eq!(reply, found("1.4.1"));
+        assert!(age >= REUSE - MINUTE);
+    }
 
     // A forward correction makes the check due once, not once per missed day.
     let jumped = NOW + ms(INTERVAL * 30);

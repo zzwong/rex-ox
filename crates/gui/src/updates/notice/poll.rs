@@ -157,7 +157,8 @@ fn prepare(
     let wait = state.wait(now);
     if !wait.is_zero() {
         // Only an answer no later failure contradicts stands in for a request.
-        let shared = state.fresh(now, INTERVAL).and_then(|(release, _)| {
+        let shared = state.shared(now, INTERVAL, None).and_then(|(reply, _)| {
+            let release = reply.ok()?;
             if !listing::newer(&release, running) {
                 return Some((release, None));
             }

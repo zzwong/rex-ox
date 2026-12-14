@@ -8,7 +8,7 @@ use std::{
     hash::BuildHasher,
     io::{self, Read, Write},
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use rustix::fs::{Mode, OFlags, open};
@@ -134,18 +134,6 @@ impl State {
         self.retry.filter(|retry| *retry > now).map(|retry| until(now, retry))
     }
 
-    /// A changed counter proves the reply arrived after the baseline. The
-    /// monotonic wait bounds its age even if the wall clock moved backwards.
-    pub(super) fn completed_since(&self, completion: u64, elapsed: Duration) -> Option<listing::Reply> {
-        if self.completion == completion || elapsed >= REUSE {
-            return None;
-        }
-        if self.failed {
-            return Some(Err(listing::Error::Unavailable));
-        }
-        self.latest.as_ref().map(|latest| Ok(latest.release()))
-    }
-
     /// The state after a request finished at `now` with `reply`. Any finished
     /// request consumes the interval, even an offline one. A rate limit waits
     /// at least the interval, longer if the service asks, plus `jitter`.
@@ -182,21 +170,46 @@ impl State {
         }
     }
 
-    /// The latest release if a successful request found it within `within`
-    /// and no request failed since. Nothing older may stand in for a check.
-    pub(super) fn fresh(&self, now: u64, within: Duration) -> Option<(Release, Duration)> {
-        let latest = self.latest.as_ref().filter(|latest| !self.failed && latest.observed <= self.checked.min(now))?;
-        let age = until(latest.observed, now);
-        (age < within).then(|| (latest.release(), age))
+    /// A recent success can answer another check. Only a waiter shares a failure
+    /// or an observation ahead of the corrected clock.
+    pub(super) fn shared(
+        &self,
+        now: u64,
+        within: Duration,
+        baseline: Option<Baseline>,
+    ) -> Option<(listing::Reply, Duration)> {
+        let waited = baseline.filter(|start| start.completion != self.completion).map(|start| start.started.elapsed());
+        if self.failed {
+            let age = waited.filter(|elapsed| *elapsed < REUSE)?;
+            return Some((Err(listing::Error::Unavailable), age));
+        }
+        let latest = self.latest.as_ref()?;
+        if latest.observed > self.checked.min(now) && waited.is_none_or(|elapsed| elapsed >= REUSE) {
+            return None;
+        }
+        // The counter dates publication, not observation. A delayed save must
+        // not extend the offer, nor may a backward step erase the wait.
+        let age = until(latest.observed, now).max(waited.unwrap_or_default());
+        (age < within).then(|| (Ok(latest.release()), age))
     }
 }
 
-/// Atomic replacement lets a waiter take a baseline before trying the lock.
-/// Only the locked read may authorize a request or repair the record.
-pub(super) fn completion(dir: &Path) -> io::Result<u64> {
-    match read(&dir.join(FILE))? {
-        Some(bytes) => Ok(serde_json::from_slice::<State>(&bytes)?.completion),
-        None => Ok(0),
+#[derive(Clone, Copy)]
+pub(super) struct Baseline {
+    completion: u64,
+    started: Instant,
+}
+
+impl Baseline {
+    /// Atomic replacement lets a waiter take a baseline before trying the lock.
+    /// Only the locked read may authorize a request or repair the record.
+    pub(super) fn read(dir: &Path) -> Option<Self> {
+        let started = Instant::now();
+        let completion = match read(&dir.join(FILE)).ok()? {
+            Some(bytes) => serde_json::from_slice::<State>(&bytes).ok()?.completion,
+            None => 0,
+        };
+        Some(Self { completion, started })
     }
 }
 

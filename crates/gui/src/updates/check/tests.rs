@@ -186,6 +186,48 @@ fn a_readable_deadline_survives_a_failed_repair_write() {
     assert!(result.message().ends_with("Try again in 48 hours."));
 }
 
+fn published_while_waiting(minutes_old: u64) -> (Outcome, usize) {
+    let dir = last_session::state_dir().unwrap();
+    let owner = std::cell::Cell::new(Some(lock().unwrap()));
+    let observed = NOW - minutes_old * 60_000;
+    let pending = latest::State::default().record(&Ok(release("1.4.1")), observed, Duration::ZERO);
+    let contend = || {
+        if let Some(_owner) = owner.take() {
+            let busy = lock().unwrap_err();
+            assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+            latest::save(&dir, &pending).unwrap();
+            return Err(busy);
+        }
+        lock()
+    };
+    let asked = AtomicUsize::new(0);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let result = rt.block_on(manual_with_clock(RUNNING, contend, ask(&asked, Ok(release(RUNNING))), || NOW));
+    (result, asked.load(Ordering::SeqCst))
+}
+
+#[test]
+fn delayed_publication_does_not_revive_an_expired_answer() {
+    if !private_profile("delayed_publication_does_not_revive_an_expired_answer") {
+        return;
+    }
+    let (result, requests) = published_while_waiting(6);
+    assert_eq!(requests, 1);
+    assert!(result.current());
+}
+
+#[test]
+fn delayed_publication_leaves_only_the_unused_offer_lifetime() {
+    if !private_profile("delayed_publication_leaves_only_the_unused_offer_lifetime") {
+        return;
+    }
+    let (result, requests) = published_while_waiting(4);
+    assert_eq!(requests, 0);
+    assert_eq!(result.offered(Instant::now()), Some("1.4.1"));
+    let remaining = left(&result);
+    assert!((Duration::from_secs(50)..=Duration::from_secs(60)).contains(&remaining), "{remaining:?}");
+}
+
 #[test]
 fn a_waiter_shares_a_success_when_the_clock_steps_back_after_save() {
     if !private_profile("a_waiter_shares_a_success_when_the_clock_steps_back_after_save") {
