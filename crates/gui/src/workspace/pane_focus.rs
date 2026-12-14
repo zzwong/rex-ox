@@ -18,6 +18,7 @@ use super::{
 pub(super) struct LocalPaneFocus {
     pub(super) block: Option<String>,
     pub(super) revision: watch::Receiver<Option<FocusView>>,
+    pub(super) tab_choice: Option<(u64, String, String)>,
     main: Option<MainFocus>,
 }
 
@@ -546,6 +547,26 @@ impl Workspace {
             .filter(|block| self.snapshot().block(block).is_some())
             .map(str::to_owned);
         let mut completed = self.expect_pane_focus(block, None);
+        let relative = matches!(method, "session.focus_next_window" | "session.focus_previous_window");
+        if (method == "session.focus_window" || relative)
+            && let Some(source) = self.main_tab_id()
+        {
+            // Relative requests resolve on the server, possibly after a reorder.
+            let target = if relative {
+                (self.snapshot().windows().nth(1).is_some()).then_some(if method == "session.focus_next_window" {
+                    "next tab"
+                } else {
+                    "previous tab"
+                })
+            } else {
+                payload["window_id"].as_str().filter(|tab| *tab != source || self.snapshot().windows().nth(1).is_some())
+            };
+            if let Some(target) = target {
+                let choice = (navigation, source.to_owned(), target.to_owned());
+                self.retire_session_composition();
+                self.local_pane_focus.as_mut().unwrap().tab_choice = Some(choice);
+            }
+        }
         let ignore_missing = matches!(errors, FocusErrors::IgnoreMissing);
         if let FocusErrors::AnythingTab(tab) = errors {
             completed.tab_pick = Some((connection, navigation, self.shown_id().to_owned(), tab));
@@ -854,7 +875,8 @@ impl Workspace {
         let mut completed = self.focus_completion();
         completed.read = main.as_ref().map(|_| (self.incarnation(), self.accepted_epoch(), self.shown_id().to_owned()));
         completed.may_focus = may_focus;
-        self.local_pane_focus = Some(LocalPaneFocus { block, revision: completed.reply.subscribe(), main });
+        self.local_pane_focus =
+            Some(LocalPaneFocus { block, tab_choice: None, revision: completed.reply.subscribe(), main });
         completed
     }
 

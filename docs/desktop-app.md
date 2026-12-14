@@ -588,6 +588,14 @@ hasn't opened. Cancelling stops the local switch. It can't undo a focus
 change the server has already applied. Once the new session opens, you
 can switch back even if a pane is still loading.
 
+When you choose another tab in the same window, Rex Ox pauses terminal
+input until Rex confirms the switch. After a quarter of a second the
+notice shows the tab label or number, or the direction for **Show Next Tab**
+and **Show Previous Tab**. If the switch is still last in the local queue and
+the original tab is active, choose **Cancel** or press Escape. Once the
+client sends the request, choose another tab to change direction.
+Rex Ox discards input you tried to send during the pause.
+
 Keys pressed together appear in separate keycaps. A wider gap separates
 steps in a sequence. A dot separates alternative shortcuts, and a dash
 marks a range of keys. In **Settings > Shortcuts**, type Ctrl+K in

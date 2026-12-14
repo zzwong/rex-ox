@@ -74,7 +74,7 @@ impl TabTarget {
 /// A queued selection can change without starting another attachment.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SessionChoice {
-    attempt: u64,
+    attempt: Option<u64>,
     navigation: u64,
 }
 
@@ -138,7 +138,33 @@ impl Workspace {
     }
 
     pub(super) fn session_input_paused(&self) -> bool {
-        self.pending_session_destination().is_some()
+        self.pending_session_destination().is_some() || self.pending_tab_choice().is_some()
+    }
+
+    fn pending_tab_choice(&self) -> Option<(SessionChoice, &str)> {
+        let focus = self.local_pane_focus.as_ref()?;
+        let (navigation, _, tab) = focus.tab_choice.as_ref()?;
+        (*navigation == self.navigation
+            && !self.was_destroyed()
+            && !self.is_switching()
+            && self.current_control(self.accepted_epoch())
+            && focus.unseen_at(self.view_floor()))
+        .then_some((SessionChoice { attempt: None, navigation: *navigation }, tab))
+    }
+
+    pub(crate) fn can_cancel_choice(&self, choice: SessionChoice) -> bool {
+        if choice.attempt.is_some() {
+            return self.cancellable_session().is_some_and(|(current, _)| current == choice);
+        }
+        self.queued_tab_choice(choice, false)
+    }
+
+    fn queued_tab_choice(&self, choice: SessionChoice, cancel: bool) -> bool {
+        let Some(focus) = &self.local_pane_focus else { return false };
+        let Some((_, source, _)) = &focus.tab_choice else { return false };
+        self.pending_tab_choice().is_some_and(|(current, _)| current == choice)
+            && self.main_tab_id() == Some(source)
+            && self.ordered_tx.as_ref().is_some_and(|tx| tx.queued_tab(&focus.revision, cancel))
     }
 
     fn cancellable_session(&self) -> Option<(SessionChoice, &str)> {
@@ -153,36 +179,78 @@ impl Workspace {
             return None;
         }
         let id = self.pending_session_destination()?;
-        Some((SessionChoice { attempt: self.switches.attempt?, navigation: self.navigation }, id))
+        Some((SessionChoice { attempt: Some(self.switches.attempt?), navigation: self.navigation }, id))
     }
 
     pub(crate) fn session_switch_progress(&mut self, cx: &mut Context<Self>) -> Option<(SessionChoice, String)> {
-        let Some((choice, id)) = self.cancellable_session() else {
+        let Some((choice, id)) = self.cancellable_session().or_else(|| self.pending_tab_choice()) else {
             self.switches.progress = None;
             return None;
         };
         if let Some(progress) = &self.switches.progress
             && progress.choice == choice
         {
-            return progress.visible.then(|| (choice, self.session_name(id)));
+            return progress.visible.then(|| {
+                let label = if choice.attempt.is_some() {
+                    self.session_name(id)
+                } else if matches!(id, "next tab" | "previous tab") {
+                    id.to_owned()
+                } else {
+                    // Never announce a terminal-derived title.
+                    self.snapshot()
+                        .windows()
+                        .enumerate()
+                        .find(|(_, tab)| tab.id() == Some(id))
+                        .map(|(i, tab)| {
+                            let raw = tab.raw();
+                            if !session::has_default_label(raw)
+                                && let Some(label) = raw["label"].as_str().and_then(crate::activity::clean_title_text)
+                            {
+                                return label;
+                            }
+                            format!("Tab {}", i + 1)
+                        })
+                        .unwrap_or_else(|| "tab".into())
+                };
+                (choice, label)
+            });
         }
-        // A single delayed wake also works when animations are off.
+        // The worker can take a queued tab or finish after the view arrives without another paint.
         let delay = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(250)).await;
-            let _ = this.update(cx, |ws, cx| {
-                if let Some(progress) = &mut ws.switches.progress
-                    && progress.choice == choice
-                {
-                    progress.visible = true;
-                    cx.notify();
+            loop {
+                let more = this.update(cx, |ws, cx| {
+                    if let Some(progress) = &mut ws.switches.progress
+                        && progress.choice == choice
+                    {
+                        progress.visible = true;
+                        cx.notify();
+                        return choice.attempt.is_none()
+                            && ws.pending_tab_choice().is_some_and(|(current, _)| current == choice);
+                    }
+                    false
+                });
+                if !matches!(more, Ok(true)) {
+                    break;
                 }
-            });
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
         });
         self.switches.progress = Some(SwitchProgress { choice, visible: false, _delay: delay });
         None
     }
 
     pub(crate) fn cancel_session_choice(&mut self, choice: SessionChoice, cx: &mut Context<Self>) -> bool {
+        if choice.attempt.is_none() {
+            if !self.queued_tab_choice(choice, true) {
+                return false;
+            }
+            self.retire_session_composition();
+            self.local_pane_focus = None;
+            self.reset_navigation();
+            cx.notify();
+            return true;
+        }
         if self.cancellable_session().map(|(current, _)| current) != Some(choice) {
             return false;
         }
@@ -196,7 +264,7 @@ impl Workspace {
     }
 
     pub(super) fn escape_session_switch(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((choice, _)) = self.cancellable_session() else { return false };
+        let Some((choice, _)) = self.cancellable_session().or_else(|| self.pending_tab_choice()) else { return false };
         self.cancel_session_choice(choice, cx)
     }
 
@@ -208,7 +276,12 @@ impl Workspace {
             return false;
         }
         self.clear_key_repeat();
-        self.toast_wrapped("Input wasn’t sent while switching sessions.", true);
+        let message = if self.pending_tab_choice().is_some() {
+            "Input wasn’t sent while switching tabs."
+        } else {
+            "Input wasn’t sent while switching sessions."
+        };
+        self.toast_wrapped(message, true);
         cx.notify();
         true
     }

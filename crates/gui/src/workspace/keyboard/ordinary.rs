@@ -268,7 +268,11 @@ impl Workspace {
         if !self.accepts_text_input(window, cx) {
             return;
         }
-        if self.has_presenter_windows() {
+        if self.session_input_paused() {
+            let mut by = TypedBy::new(None, false);
+            by.composition = Some(None);
+            self.surface.typed_by = Some(by);
+        } else if self.has_presenter_windows() {
             let mut by = self
                 .surface
                 .typed_by
