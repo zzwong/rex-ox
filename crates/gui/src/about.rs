@@ -860,13 +860,25 @@ impl AboutWindow {
             .join(" ")
     }
 
+    // The buttons act on the current offer, even when inspection also
+    // reports a previous launch failure. Keep that history in the detail.
+    fn result_status(&self, icon: IconName, tone: Tone, message: String) -> Status {
+        if matches!(&self.install, InstallGuidance::Ready(copy) if copy.can_install())
+            && !self.refresh_required
+            && let Some((title, _)) = self.outcome.as_ref().and_then(|offer| offer.headline(Instant::now()))
+        {
+            return Status { icon, tone, line: format!("{title}. {message}"), title, detail: message };
+        }
+        Status::line(icon, tone, message)
+    }
+
     /// What the update card's main row says, and how its icon marks it.
     fn status(&self, cx: &App) -> Status {
         if let Some((_, line)) = updates::idle::status(cx) {
             return Status::line(IconName::Clock, Tone::Accent, line);
         }
         if let Some(reason) = updates::idle::failure(cx) {
-            return Status::line(IconName::CircleAlert, Tone::Bad, reason.into());
+            return self.result_status(IconName::CircleAlert, Tone::Bad, reason.into());
         }
         let InstallGuidance::Ready(copy) = &self.install else {
             return Status::advice(IconName::Clock, self.guidance(cx));
@@ -888,7 +900,7 @@ impl AboutWindow {
             } else {
                 (IconName::Check, Tone::Good)
             };
-            return Status::line(icon, tone, line);
+            return self.result_status(icon, tone, line);
         }
         if self.check.is_some() {
             let mut status = Status::line(IconName::Hourglass, Tone::Quiet, "Checking for updates…".into());
@@ -2664,6 +2676,39 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn recovery_names_the_new_download_above_both_install_actions() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut app = TestAppContext::single();
+        let copy = updates::fixture_tarball(true, false);
+        let handle = about_with(&mut app, copy.clone());
+        handle
+            .update(&mut app, |about, window, cx| {
+                updates::notice::fixture_ready(rt.handle(), cx);
+                let mut newer = updates::notice::ready(cx).unwrap();
+                newer.version = "9.0.3".into();
+                newer.background = true;
+                let snapshot = updates::coordinator::Snapshot {
+                    version: "9.0.1".into(),
+                    recovered: Some("9.0.2".into()),
+                    ready: Some(newer),
+                };
+                about.inspected(Ok(snapshot), true, cx);
+                about.set_install(InstallGuidance::Ready(Arc::new(copy)), window, cx);
+            })
+            .unwrap();
+        assert!(drawn(&mut app, handle, "about-install-update"));
+        assert!(drawn(&mut app, handle, "about-idle"));
+        handle
+            .update(&mut app, |about, _, cx| {
+                let status = about.status(cx);
+                assert_eq!(status.title, "Version 9.0.3 is downloaded");
+                assert_eq!(status.detail, "Version 9.0.2 didn't open. Rex Ox restored version 9.0.1.");
+                assert_eq!(status.line, format!("{}. {}", status.title, status.detail));
+            })
+            .unwrap();
     }
 
     #[::core::prelude::v1::test]
