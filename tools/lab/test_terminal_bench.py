@@ -62,6 +62,31 @@ class DriverTests(ScratchTest):
         self.assertEqual(stats["phase_ms_per_frame"]["refresh"]["p50"], 1.25)
         self.assertEqual(events.frame_stats(101, 199)["frames"], 0)
 
+    def test_key_timing_tracks_the_reply_window_and_the_actual_pty_read(self):
+        path = self.root / "events"
+        path.write_text("1000000 workspace-key 1\n1000000 key x\n2000000 workspace-frame 7\n2000000 frame\n"
+                        "3000000 workspace-frame 1\n3000000 frame\n"
+                        "9000000 workspace-frame 1\n9000000 frame\n9000000 marker RXBENCH00000042\n")
+        events = Events(path).read()
+        self.assertEqual(events.key_sample(42, 0, 5_000_000), {
+            "inject_to_handler_ms": 1, "inject_to_paint_ms": 9, "handler_to_paint_ms": 8,
+            "handler_to_pty_ms": 4, "pty_to_paint_ms": 4, "inject_to_frame_ms": 3, "frame_to_paint_ms": 6})
+        for received in (0, 10_000_000):
+            with self.assertRaises(BenchError):
+                events.key_sample(42, 0, received)
+        events.workspace_keys = [(1_000_000, 7)]
+        with self.assertRaisesRegex(BenchError, "different windows"):
+            events.key_sample(42, 0, 5_000_000)
+        events.workspace_keys = [(1_000_000, 1)]
+        events.keys.append(1_500_000)
+        with self.assertRaises(BenchError):
+            events.key_sample(42, 0, 5_000_000)
+
+    def test_first_frame_can_also_be_the_confirmed_paint(self):
+        path = self.root / "events"
+        path.write_text("10 key x\n20 frame\n20 marker RXBENCH00000042\n")
+        self.assertEqual(Events(path).read().key_sample(42, 5, 15)["frame_to_paint_ms"], 0)
+
     def test_host_idle_counts_exclude_poll_and_reject_hotplug(self):
         from terminal_bench import cpu_idle_sample, idle_exits_per_second
         for state, name in enumerate(("POLL", "C1")):
@@ -670,6 +695,21 @@ class WorkloadTests(ScratchTest):
         output = expect(marker(532))
         self.assertIn(b"18\r\n19\r\n20\r\n", output)
         self.assertEqual(output.count(marker(532)), 1)
+
+    def test_key_worker_reports_receipt_times_without_input_text(self):
+        for case in ("key-idle", "key-busy"):
+            with self.subTest(case=case):
+                folder, master, expect = self.start_worker(case)
+                (folder / "start").touch()
+                start = time.monotonic_ns()
+                os.write(master, b"xx")
+                expect(marker(534))
+                end = time.monotonic_ns()
+                deadline = time.monotonic() + PTY_WAIT
+                while not (folder / "received-534").exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                first, second = [json.loads((folder / f"received-{i}").read_text()) for i in (533, 534)]
+                self.assertTrue(start <= first <= second <= end)
 
     def test_raw_key_produces_next_marker_during_redraw(self):
         folder, master, expect = self.start_worker("key-busy")

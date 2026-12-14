@@ -329,6 +329,29 @@ class Events:
         self.read()
         return all(marker(token) in self.markers for token in tokens)
 
+    def key_sample(self, token, injected, received):
+        painted = self.markers[marker(token)]
+        handlers = [ts for ts in self.keys if injected <= ts <= painted]
+        if len(handlers) != 1 or not handlers[0] <= received <= painted:
+            raise BenchError("expected one key handler followed by PTY receipt and the matching paint")
+        handled = handlers[0]
+        # A frame is a chance to show local feedback. Only the marker proves
+        # the server reply was painted. Older single-window traces omit IDs.
+        window = self.workspace_frames.get(painted)
+        if self.workspace_keys and (handled, window) not in self.workspace_keys:
+            raise BenchError("key handler and reply paint belong to different windows")
+        first = next((ts for ts in self.frames if handled <= ts <= painted
+                      and self.workspace_frames.get(ts) == window), None)
+        if first is None:
+            raise BenchError("missing workspace frame for the key probe")
+        return {"inject_to_handler_ms": (handled - injected) / 1e6,
+                "inject_to_paint_ms": (painted - injected) / 1e6,
+                "handler_to_paint_ms": (painted - handled) / 1e6,
+                "handler_to_pty_ms": (received - handled) / 1e6,
+                "pty_to_paint_ms": (painted - received) / 1e6,
+                "inject_to_frame_ms": (first - injected) / 1e6,
+                "frame_to_paint_ms": (painted - first) / 1e6}
+
     def painted_after(self, tokens, start):
         self.read()
         paints = [min((ts for ts in self.marker_history.get(marker(token), ()) if ts >= start), default=None)
@@ -541,13 +564,9 @@ def measure(lab, job, case, panes, end_tokens, key_tokens, events, child, displa
             rtt = {"relay_rtt_ms": ping.sample()} if ping is not None else {}
             injected = display.tap(KEY)
             lab.wait(lambda: events.seen([token]), 5, f"key {i + 1} paint marker {marker(token).decode()}", child)
-            painted = events.markers[marker(token)]
-            handled = next((ts for ts in events.keys if injected <= ts <= painted), None)
-            if handled is None:
-                raise BenchError(f"painted the probe but no matching 'key {KEY}' handler event was logged")
-            latency.append({"inject_to_handler_ms": (handled - injected) / 1e6,
-                            "inject_to_paint_ms": (painted - injected) / 1e6,
-                            "handler_to_paint_ms": (painted - handled) / 1e6, **rtt})
+            receipt = job / f"received-{token}"
+            lab.wait(receipt.is_file, 5, f"key {i + 1} PTY receipt", child)
+            latency.append({**events.key_sample(token, injected, json.loads(receipt.read_text())), **rtt})
             if i + 1 < len(key_tokens):
                 sleep_until(time.monotonic_ns() + 100_000_000 + (i % 5) * 13_000_000)
         end = time.monotonic_ns()

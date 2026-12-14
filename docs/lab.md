@@ -2247,6 +2247,8 @@ TMPDIR=/var/tmp /usr/bin/python3 -I -B tools/lab/atspi_terminal.py privacy-24-x1
 
 Use a fresh name for each run. Repeat on `--backend gnome` and with
 snapshot.2683 at `--revision 20` and `25` and snapshot.2742 at `27`.
+Use `--revision 31` for stable Rex Server 1.0.1 and `--revision 41` for
+snapshot.3133.
 `--revision` sets the client's cap and checks the live negotiated revision.
 The driver starts both private buses, enables accessibility before launch,
 checks the exact GUI PID on the registry, and checks the app with direct
@@ -3356,8 +3358,9 @@ Each delayed trial reports `target_rtt_ms`, `relay_one_way_ms`, raw and
 summarized `relay_rtt_ms`, and the same `key_latency_ms` as the direct case.
 The probe samples the control link without CLI launch, PTY work, or paint;
 it is not a breakdown of the key's own path. Compare the distributions
-side by side, not by subtracting percentiles. This does not measure
-no-echo input or simulate local echo.
+side by side, without subtracting percentiles. The standard benchmark
+does not simulate local echo. The [remote typing study](lab-remote-typing.md)
+compares both displays and explains the limits of local feedback.
 
 Use `--only seq,ansi` (or any comma-separated case list) for a subset.
 Idle, key-idle and scroll-held use natural motion, since motion off
@@ -3399,12 +3402,20 @@ raw logs in a new directory. Each trial reports:
   `idle` adds `idle_samples`, `idle_cpu_pct`, and `gui_rss_kib` from Linux
   `/proc`. RSS includes shared resident pages, excludes GPU memory and other
   processes, and is not peak memory or a leak measurement.
-- **Key latency:** samples and p50, p95, and max for injection to the GUI
-  key handler, injection to the first paint of the PTY's response, and
-  handler to paint. Injection is timestamped at XTEST submission or at the
-  GNOME virtual keyboard, not before launching `gdbus`. The paint sample
-  includes the round trip through Rex and the PTY, not time to screen
-  presentation.
+- **Key latency** includes raw samples, p50, p95 and maximum times.
+  `inject_to_handler_ms` starts at XTEST submission or the GNOME virtual
+  keyboard and ends at the GUI key handler. `handler_to_pty_ms` ends when
+  the synthetic program reads the key. `pty_to_paint_ms` runs from that
+  read to the first stage paint of its unique reply marker. The worker
+  publishes the read time after writing the marker. All three processes
+  use the same monotonic clock. The driver rejects ambiguous handlers
+  and out-of-order receipt times.
+- `inject_to_paint_ms` covers the full action and `handler_to_paint_ms`
+  excludes injection. `inject_to_frame_ms` ends at the first stage paint
+  in the reply window after the handler. `frame_to_paint_ms` measures
+  how much earlier that frame appeared in the trace than the reply. A
+  frame can contain unchanged terminal content. These timings exclude
+  display presentation. Neither workload predicts text.
 
 The new timed cases include raw `samples` and p50, p95, and max in the
 trial record. By default there are three cold/warm pairs, ten switch,
