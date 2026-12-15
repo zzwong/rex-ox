@@ -37,7 +37,7 @@ use super::{
     sidebar_swipe::{Outcome, Target as SwipeTarget},
 };
 
-/// gpui-pre-linux uses SCROLL_LINES for X11 buttons 4–7 and Wayland AxisDiscrete/AxisValue120.
+/// gpui_platform_linux uses SCROLL_LINES for X11 buttons 4–7 and Wayland AxisDiscrete/AxisValue120.
 const GPUI_LINES_PER_DETENT: f64 = 3.0;
 
 pub struct HeldReports {

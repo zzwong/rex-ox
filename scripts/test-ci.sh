@@ -275,7 +275,7 @@ nextest_call="nextest run --config .github/ci-test.toml --locked --workspace -j 
 cargo_calls="$nextest_call
 test --config .github/ci-test.toml --locked --workspace --test startup
 test --config .github/ci-test.toml --locked --doc --workspace
-test --config .github/ci-test.toml --locked -p gpui-pre-linux --lib pane_clipboard"
+test --config .github/ci-test.toml --locked -p gpui_platform_linux --lib pane_clipboard"
 check_test_commands() {
     expected_status=$1 expected_calls=$2
     shift 2

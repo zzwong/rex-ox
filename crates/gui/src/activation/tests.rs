@@ -47,7 +47,7 @@ fn display_and_profile_key_uses_effective_values_and_os_bytes() {
         assert_ne!(key(&env, &[(i, raw(0xff))]), key(&env, &[(i, raw(0xfe))]));
     }
     for env in
-        [vec![], vec![("DISPLAY", ":91"), ("WAYLAND_SOCKET", "3")], vec![("DISPLAY", ":91"), ("ZED_HEADLESS", "1")]]
+        [vec![], vec![("DISPLAY", ":91"), ("WAYLAND_SOCKET", "3")], vec![("DISPLAY", ":91"), ("GPUI_HEADLESS", "1")]]
     {
         assert!(key(&env, &[]).is_none());
     }

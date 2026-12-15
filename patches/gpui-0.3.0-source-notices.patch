@@ -1,0 +1,281 @@
+diff --git a/vendor/gpui/Cargo.toml b/vendor/gpui/Cargo.toml
+--- a/vendor/gpui/Cargo.toml
++++ b/vendor/gpui/Cargo.toml
+@@ -8,6 +8,8 @@
+ # If you are reading this file be aware that the original Cargo.toml
+ # will likely look very different (and much more reasonable).
+ # See Cargo.toml.orig for the original contents.
++
++# Modified by the rex-ox project; see patches/README.md.
+ 
+ [package]
+ edition = "2024"
+@@ -101,10 +103,6 @@
+ path = "examples/anchor.rs"
+ 
+ [[example]]
+-name = "animation"
+-path = "examples/animation.rs"
+-
+-[[example]]
+ name = "data_table"
+ path = "examples/data_table.rs"
+ 
+@@ -117,10 +115,6 @@
+ path = "examples/focus_visible.rs"
+ 
+ [[example]]
+-name = "gif_viewer"
+-path = "examples/gif_viewer.rs"
+-
+-[[example]]
+ name = "gradient"
+ path = "examples/gradient.rs"
+ 
+@@ -133,18 +127,6 @@
+ path = "examples/hello_world.rs"
+ 
+ [[example]]
+-name = "image"
+-path = "examples/image/image.rs"
+-
+-[[example]]
+-name = "image_gallery"
+-path = "examples/image_gallery.rs"
+-
+-[[example]]
+-name = "image_loading"
+-path = "examples/image_loading.rs"
+-
+-[[example]]
+ name = "input"
+ path = "examples/input.rs"
+ 
+@@ -177,10 +159,6 @@
+ path = "examples/on_window_close_quit.rs"
+ 
+ [[example]]
+-name = "opacity"
+-path = "examples/opacity.rs"
+-
+-[[example]]
+ name = "ownership_post"
+ path = "examples/ownership_post.rs"
+ 
+@@ -211,14 +189,6 @@
+ [[example]]
+ name = "shadow"
+ path = "examples/shadow.rs"
+-
+-[[example]]
+-name = "svg"
+-path = "examples/svg/svg.rs"
+-
+-[[example]]
+-name = "svg_animation"
+-path = "examples/svg_animation.rs"
+ 
+ [[example]]
+ name = "system_notifications"
+@@ -285,7 +255,7 @@
+ path = "tests/eq_hash.rs"
+ 
+ [dependencies.accesskit]
+-version = "0.24.0"
++version = "=0.25.2"
+ features = ["enumn"]
+ 
+ [dependencies.anyhow]
+diff --git a/vendor/gpui/Cargo.toml.orig b/vendor/gpui/Cargo.toml.orig
+--- a/vendor/gpui/Cargo.toml.orig
++++ b/vendor/gpui/Cargo.toml.orig
+@@ -1,3 +1,5 @@
++# Modified by the rex-ox project; see patches/README.md.
++
+ [package]
+ name = "gpui"
+ version = "0.3.0"
+@@ -58,7 +60,7 @@
+ path = "src/gpui.rs"
+ 
+ [dependencies]
+-accesskit.workspace = true
++accesskit = { version = "=0.25.2", features = ["enumn"] }
+ anyhow.workspace = true
+ async-task.workspace = true
+ backtrace.workspace = true
+@@ -224,10 +226,6 @@
+ path = "examples/move_entity_between_windows.rs"
+ 
+ [[example]]
+-name = "image"
+-path = "examples/image/image.rs"
+-
+-[[example]]
+ name = "input"
+ path = "examples/input.rs"
+ 
+@@ -240,10 +238,6 @@
+ path = "examples/window_movable.rs"
+ 
+ [[example]]
+-name = "opacity"
+-path = "examples/opacity.rs"
+-
+-[[example]]
+ name = "pattern"
+ path = "examples/pattern.rs"
+ 
+@@ -261,10 +255,6 @@
+ path = "examples/shadow.rs"
+ 
+ [[example]]
+-name = "svg"
+-path = "examples/svg/svg.rs"
+-
+-[[example]]
+ name = "tab_stop"
+ path = "examples/tab_stop.rs"
+ 
+diff --git a/vendor/gpui/LICENSE-MIT-Microsoft-terminal b/vendor/gpui/LICENSE-MIT-Microsoft-terminal
+new file mode 100644
+--- /dev/null
++++ b/vendor/gpui/LICENSE-MIT-Microsoft-terminal
+@@ -0,0 +1,21 @@
++Copyright (c) Microsoft Corporation. All rights reserved.
++
++MIT License
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/vendor/gpui/LICENSE-MIT-Taffy b/vendor/gpui/LICENSE-MIT-Taffy
+new file mode 100644
+--- /dev/null
++++ b/vendor/gpui/LICENSE-MIT-Taffy
+@@ -0,0 +1,25 @@
++# License
++
++The copyright of all contributions to this open source software library remains with the original authors, who by contributing grant others a license to freely use, share and modify their work under the MIT license below.
++
++This library was forked from the [`stretch`](https://github.com/vislyhq/stretch) crate under the MIT License, which was copyright 2018 Visly Inc.
++
++## MIT License
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/vendor/gpui/examples/README.md b/vendor/gpui/examples/README.md
+--- a/vendor/gpui/examples/README.md
++++ b/vendor/gpui/examples/README.md
+@@ -1,3 +1,5 @@
++<!-- Modified by the rex-ox project; see patches/README.md. -->
++
+ # GPUI Examples
+ 
+ Examples can be run from the GPUI repository root:
+@@ -99,7 +101,6 @@
+ ## Layout and styling
+ 
+ - `grid_layout` demonstrates CSS-grid-style layout.
+-- `opacity` demonstrates opacity styling.
+ - `pattern` shows patterned backgrounds.
+ - `shadow` demonstrates box shadows.
+ - `text` shows styled text rendering.
+@@ -122,14 +123,8 @@
+ 
+ ## Images, drawing, and animation
+ 
+-- `animation` demonstrates GPUI animations and animated SVG transforms.
+-- `gif_viewer` shows GIF rendering.
+ - `gradient` demonstrates linear gradients and color spaces.
+-- `image` shows local and remote image loading, image sizing, and asset setup.
+-- `image_gallery` demonstrates image caching and loading remote images.
+-- `image_loading` shows image loading states and asset loading.
+ - `painting` demonstrates custom drawing with paths and canvas.
+-- `svg` shows SVG rendering.
+ 
+ ## Windows and application behavior
+ 
+diff --git a/vendor/gpui/src/gpui.rs b/vendor/gpui/src/gpui.rs
+--- a/vendor/gpui/src/gpui.rs
++++ b/vendor/gpui/src/gpui.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ #![doc = include_str!("../README.md")]
+ #![warn(missing_docs)]
+ #![allow(clippy::type_complexity)] // Not useful, GPUI makes heavy use of callbacks
+diff --git a/vendor/gpui/src/pointer_scroll.rs b/vendor/gpui/src/pointer_scroll.rs
+--- a/vendor/gpui/src/pointer_scroll.rs
++++ b/vendor/gpui/src/pointer_scroll.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ use std::{cell::Cell, thread::LocalKey};
+ 
+ use crate::{PlatformInput, ScrollEvent, ScrollSource};
+diff --git a/vendor/gpui/src/window/a11y.rs b/vendor/gpui/src/window/a11y.rs
+--- a/vendor/gpui/src/window/a11y.rs
++++ b/vendor/gpui/src/window/a11y.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ //! Accessibility support, provided by [AccessKit][accesskit].
+ //!
+ //! For a guide to making your app accessible, see the
+@@ -580,7 +582,7 @@
+         let nodes = std::mem::take(&mut self.all_nodes);
+         let update = TreeUpdate {
+             nodes,
+-            tree: Some(accesskit::Tree::new(ROOT_NODE_ID)),
++            tree: Some(accesskit::TreeInfo::new(ROOT_NODE_ID)),
+             tree_id: accesskit::TreeId::ROOT,
+             focus,
+         };
+diff --git a/vendor/gpui/src/window.rs b/vendor/gpui/src/window.rs
+--- a/vendor/gpui/src/window.rs
++++ b/vendor/gpui/src/window.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ #[cfg(feature = "profiler")]
+ use crate::DebugFrameOverlayMode;
+ #[cfg(any(feature = "inspector", debug_assertions))]
+@@ -2053,7 +2055,7 @@
+             }
+             let initial_tree = accesskit::TreeUpdate {
+                 nodes: vec![(ROOT_NODE_ID, initial_root_node)],
+-                tree: Some(accesskit::Tree::new(ROOT_NODE_ID)),
++                tree: Some(accesskit::TreeInfo::new(ROOT_NODE_ID)),
+                 tree_id: accesskit::TreeId::ROOT,
+                 focus: ROOT_NODE_ID,
+             };

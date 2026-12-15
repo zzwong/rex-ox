@@ -7,20 +7,15 @@ quickly bulk output reaches the terminal.
 
 ## Glyph tile reuse
 
-During a terminal stage paint, the renderer can reuse a tile it has already
-resolved against the persistent atlas. The glyph ID and subpixel variant
-select a slot, but a hit requires equality of the **full** `RenderGlyphParams`.
-Keys that collide in a slot use an overflow map with the same equality rule.
-Only the tile is reused: GPUI still resolves raster bounds, positions and
-clips each glyph, applies its color and opacity, and inserts sprites in draw
-order.
+Each GPUI window caches raster bounds and atlas tiles across paints. A
+hit requires equality of the full `RenderGlyphParams`, including the font,
+glyph, scale and subpixel variant. The window still positions, clips and
+colors each sprite in draw order. At 16,384 entries, the next miss clears
+the cache before insertion.
 
-A unique epoch identifies both the atlas and the lifetime of its tiles.
-Removing a glyph or resetting the atlas (including device recovery) advances
-the epoch under the atlas lock before invalidating any tiles. A lookup that
-sees a different epoch discards the paint-local entries and resolves against
-the current atlas. Dropping the outermost paint guard clears the paint-local
-entries, not tiles in the persistent atlas.
+A scale change clears the window cache. Removing a glyph or resetting the
+atlas marks its tiles invalid. The window consumes that flag before drawing
+again. Reading atlas statistics leaves the flag intact.
 
 ## Reproducing the comparison
 
@@ -46,7 +41,7 @@ For [atlas diagnostics](lab.md#atlas-diagnostics), rebuild both clients with
 `--features terminal-bench-atlas` and run `--only redraw` with `--out` set to
 a new results directory. Compare persistent terminal glyph hits and misses
 with actual queue uploads during the workload, excluding startup. These
-counters do not include hits in the paint-local cache. Time in an
+counters do not include hits in the window cache. Time in an
 atlas lookup alone does not tell you whether a tile was already resident.
 Keep counters and profilers out of the timing runs.
 

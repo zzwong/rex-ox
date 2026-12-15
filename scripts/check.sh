@@ -73,7 +73,7 @@ run_step() {
             cargo test "${test_args[@]}" --doc "${packages[@]}"
             if [[ $scope == full ]]; then
                 # The vendored reader properties need no display.
-                cargo test "${test_args[@]}" -p gpui-pre-linux --lib pane_clipboard
+                cargo test "${test_args[@]}" -p gpui_platform_linux --lib pane_clipboard
             fi
             ;;
         test-build) nextest --no-run ;;

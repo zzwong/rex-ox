@@ -33,6 +33,7 @@ development before that launch.
 
 ### Changed
 
+- To force headless mode in `rex-gui`, set `GPUI_HEADLESS` instead of `ZED_HEADLESS`.
 - The Nix recipe packages Rex Ox 1.4.0.
 - The sidebar redraws faster after you scroll down a long list of tabs.
 - Tabs and **Activity** show a pause symbol for programs waiting for input and an exclamation mark for failures. Finished and unread tabs keep their dot.

@@ -301,7 +301,7 @@ cmd_vt_env() {
 
 # Cargo decides whether a path crate is fresh by comparing its sources'
 # mtimes with the build's, and a checkout gives every file the current time,
-# so the cached build of vendor/gpui-pre-linux and of the registry crates
+# so the cached build of vendor/gpui_platform_linux and of the registry crates
 # above it would be redone on every run. Backdating the sources is safe only
 # for a crate whose tree is the one the cached target/ was built from, which
 # prune-target records; any other crate keeps its new mtimes and rebuilds.

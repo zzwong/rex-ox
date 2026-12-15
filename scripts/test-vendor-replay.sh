@@ -3,7 +3,7 @@
 set -eu
 
 if [ "$#" -ne 6 ]; then
-    echo "Usage: $0 GPUI_PRE_LINUX_CRATE GPUI_PRE_WGPU_CRATE ACCESSKIT_ATSPI_COMMON_CRATE GPUI_PRE_CRATE GHOSTTY_VT_SYS_CRATE GHOSTTY_VT_CRATE" >&2
+    echo "Usage: $0 GPUI_PLATFORM_LINUX_CRATE GPUI_RENDERER_WGPU_CRATE ACCESSKIT_ATSPI_COMMON_CRATE GPUI_CRATE GHOSTTY_VT_SYS_CRATE GHOSTTY_VT_CRATE" >&2
     exit 2
 fi
 
@@ -40,9 +40,9 @@ expect() {
 }
 
 check 0 'clean replay' "$@"
-expect 'vendor/gpui-pre matches the replay'
-expect 'vendor/gpui-pre-linux matches the replay'
-expect 'vendor/gpui-pre-wgpu matches the replay'
+expect 'vendor/gpui matches the replay'
+expect 'vendor/gpui_platform_linux matches the replay'
+expect 'vendor/gpui_renderer_wgpu matches the replay'
 expect 'vendor/accesskit_atspi_common matches the replay'
 expect 'vendor/ghostty-vt-sys matches the replay'
 expect 'vendor/ghostty-vt matches the replay'
@@ -102,7 +102,7 @@ expect_resource_error 'unexpected ghostty-vt/resources/shell-hooks/extra.sh'
 rm -r "$checkout/shell-hooks"
 
 # A checkout mismatch must stop before the general diff prints example content.
-sample=$scratch/vendor/gpui-pre/examples/text_wrapper.rs
+sample=$scratch/vendor/gpui/examples/text_wrapper.rs
 marker=synthetic-wrapping-example-drift
 printf '%s\n' "$marker" >"$sample"
 check 1 'text-wrapping example content drift' "$@"
@@ -121,10 +121,10 @@ if grep -Fq -- "$marker" "$log"; then
     exit 1
 fi
 rm -- "$sample"
-cp "$here/vendor/gpui-pre/examples/text_wrapper.rs" "$sample"
+cp "$here/vendor/gpui/examples/text_wrapper.rs" "$sample"
 echo "ok   $label"
 
-for tree in gpui-pre gpui-pre-linux gpui-pre-wgpu accesskit_atspi_common ghostty-vt-sys ghostty-vt; do
+for tree in gpui gpui_platform_linux gpui_renderer_wgpu accesskit_atspi_common ghostty-vt-sys ghostty-vt; do
     printf '# one-line drift\n' >>"$scratch/vendor/$tree/Cargo.toml"
     check 1 "$tree drift" "$@"
     expect "vendor/$tree differs from the replay"

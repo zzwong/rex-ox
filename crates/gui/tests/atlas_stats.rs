@@ -10,9 +10,7 @@ use gpui_kit::{
     AtlasKey, DevicePixels, FontId, FontRun, GlyphId, ImageId, PlatformAtlas, PlatformTextSystem, RenderGlyphParams,
     RenderImageParams, block_on, font, point, px, size,
 };
-use gpui_wgpu::{
-    AtlasFrameStats, AtlasLookupCounts, CosmicTextSystem, WgpuAtlas, atlas_workload, glyph_atlas_paint_scope, wgpu,
-};
+use gpui_wgpu::{AtlasFrameStats, AtlasLookupCounts, CosmicTextSystem, WgpuAtlas, atlas_workload, wgpu};
 
 /// One loader instance, adapter and device for every test in this binary.
 ///
@@ -114,7 +112,7 @@ fn frame_stats_distinguish_lookups_from_queue_writes() -> anyhow::Result<()> {
 }
 
 #[test]
-fn scoped_glyphs_reuse_tiles_only_for_the_same_params_and_epoch() -> anyhow::Result<()> {
+fn glyph_reuse_and_stats_preserve_window_invalidation() -> anyhow::Result<()> {
     let atlas = test_atlas();
     atlas.enable_frame_stats();
     let normal = AtlasKey::Glyph(glyph_params(1));
@@ -129,33 +127,28 @@ fn scoped_glyphs_reuse_tiles_only_for_the_same_params_and_epoch() -> anyhow::Res
             .unwrap())
     };
 
-    let after_clear = {
-        let _scope = glyph_atlas_paint_scope();
-        let first = lookup(&normal)?;
-        {
-            let _nested = glyph_atlas_paint_scope();
-            assert_eq!(lookup(&normal)?, first);
-        }
-        let shifted = lookup(&variant)?;
-        assert_ne!(shifted, first);
-        assert_eq!(lookup(&normal)?, first);
-        assert_eq!(lookup(&variant)?, shifted);
-        assert_eq!(builds.get(), 2);
+    let first = lookup(&normal)?;
+    let shifted = lookup(&variant)?;
+    assert_ne!(shifted, first);
+    assert_eq!(lookup(&normal)?, first);
+    assert_eq!(lookup(&variant)?, shifted);
+    assert_eq!(builds.get(), 2);
+    assert!(!atlas.take_glyphs_invalidated());
 
-        atlas.remove(&normal);
-        lookup(&normal)?;
-        assert_eq!(builds.get(), 3);
-        std::thread::scope(|s| s.spawn(|| atlas.clear()).join().unwrap());
-        let reloaded = lookup(&normal)?;
-        assert_eq!(builds.get(), 4);
-        reloaded
-    };
-    let _new_scope = glyph_atlas_paint_scope();
-    assert_eq!(lookup(&normal)?, after_clear);
-    assert_eq!(lookup(&normal)?, after_clear);
+    atlas.remove(&normal);
+    assert_eq!(atlas.take_frame_stats().unwrap().other_glyphs, AtlasLookupCounts { hits: 2, misses: 2 });
+    // A diagnostic read must leave invalidation for the window's glyph cache.
+    assert!(atlas.take_glyphs_invalidated());
+    assert!(!atlas.take_glyphs_invalidated());
+    lookup(&normal)?;
+    assert_eq!(builds.get(), 3);
+    std::thread::scope(|s| s.spawn(|| atlas.clear()).join().unwrap());
+    assert!(atlas.take_glyphs_invalidated());
+    assert!(!atlas.take_glyphs_invalidated());
+    let reloaded = lookup(&normal)?;
+    assert_eq!(lookup(&normal)?, reloaded);
     assert_eq!(builds.get(), 4);
-    // The first lookup of the next scope went to the atlas; the second did not.
-    assert_eq!(atlas.take_frame_stats().unwrap().other_glyphs, AtlasLookupCounts { hits: 1, misses: 4 });
+    assert_eq!(atlas.take_frame_stats().unwrap().other_glyphs, AtlasLookupCounts { hits: 1, misses: 2 });
     Ok(())
 }
 
@@ -192,7 +185,6 @@ fn color_glyphs_upload_once_per_scale() -> anyhow::Result<()> {
                 Ok(Some((size, Cow::Owned(bgra))))
             })?
             .unwrap();
-        let _scope = glyph_atlas_paint_scope();
         for _ in 0..2 {
             assert_eq!(atlas.get_or_insert_with(key.clone(), &mut || panic!("warm color tile"))?, Some(tile));
         }
@@ -206,7 +198,7 @@ fn color_glyphs_upload_once_per_scale() -> anyhow::Result<()> {
 }
 
 #[test]
-fn a_paint_can_switch_atlases_and_reuse_glyphs_with_colliding_indices() -> anyhow::Result<()> {
+fn atlases_isolate_glyphs_with_colliding_indices() -> anyhow::Result<()> {
     let a = test_atlas();
     let b = test_atlas();
     let lookup = |atlas: &WgpuAtlas, glyph, width| {
@@ -214,7 +206,6 @@ fn a_paint_can_switch_atlases_and_reuse_glyphs_with_colliding_indices() -> anyho
             Ok(Some((size(DevicePixels(width), DevicePixels(1)), Cow::Owned(vec![0; width as usize]))))
         })
     };
-    let _scope = glyph_atlas_paint_scope();
     let first = lookup(&a, 1, 1)?.unwrap();
     let other = lookup(&b, 1, 2)?.unwrap();
     assert_ne!(first, other);
@@ -224,6 +215,6 @@ fn a_paint_can_switch_atlases_and_reuse_glyphs_with_colliding_indices() -> anyho
     assert_ne!(collision, first);
     assert_eq!(lookup(&a, 1, 1)?, Some(first));
     assert_eq!(lookup(&a, 257, 3)?, Some(collision));
-    assert_eq!(a.take_frame_stats().unwrap().other_glyphs, AtlasLookupCounts { hits: 1, misses: 1 });
+    assert_eq!(a.take_frame_stats().unwrap().other_glyphs, AtlasLookupCounts { hits: 3, misses: 1 });
     Ok(())
 }

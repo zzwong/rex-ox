@@ -123,7 +123,7 @@ impl Keycaps {
     }
 }
 
-#[derive(IntoElement)]
+#[derive(gpui_kit::IntoElement)]
 struct Shortcut {
     steps: Vec<String>,
 }

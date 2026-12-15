@@ -16,8 +16,8 @@ REX_PROP_SEED=3 cargo test --locked -p rex-core --lib property_snapshot_mirror_m
 REX_PROP_SEED=3 cargo test --locked -p rex-tui property_host_input_partitions
 REX_PROP_SEED=3 cargo test --locked -p rex-gui --bin rex-gui property_workspace_paste_routing
 REX_PROP_SEED=3 cargo test --locked -p rex-gui --bin rex-gui property_tiled_drops
-REX_PROP_SEED=3 cargo test --locked -p gpui-pre-linux --lib property_clipboard_wayland
-REX_PROP_SEED=3 cargo test --locked -p gpui-pre-linux --lib linux::x11::pane_clipboard::properties::property_clipboard_x11 -- --exact
+REX_PROP_SEED=3 cargo test --locked -p gpui_platform_linux --lib property_clipboard_wayland
+REX_PROP_SEED=3 cargo test --locked -p gpui_platform_linux --lib linux::x11::pane_clipboard::properties::property_clipboard_x11 -- --exact
 ```
 
 The default sweep uses seeds 0–63 for the scanner and scripted clipboard

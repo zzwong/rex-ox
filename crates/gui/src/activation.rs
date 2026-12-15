@@ -244,7 +244,7 @@ impl Scope {
 }
 
 fn scope_key(runtime: &Path, get: impl Fn(&str) -> Option<OsString>, roots: [Option<OsString>; 5]) -> Option<String> {
-    if get("ZED_HEADLESS").is_some() || get("WAYLAND_SOCKET").is_some() {
+    if get("GPUI_HEADLESS").is_some() || get("WAYLAND_SOCKET").is_some() {
         return None;
     }
     let (backend, display) = if let Some(name) = get("WAYLAND_DISPLAY").filter(|s| !s.is_empty()) {

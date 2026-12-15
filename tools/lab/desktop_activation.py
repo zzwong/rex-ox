@@ -60,7 +60,7 @@ class Trial:
         self.wayland = args.backend == 'gnome'
         self.env = lab.env(**display_env(lab), **api_revision_env(args.api_revision),
                            REX_GUI_MOTION='off', VK_ICD_FILENAMES=LAVAPIPE)
-        for key in ('ZED_HEADLESS', 'REX_ASKPASS_SOCKET', 'VK_DRIVER_FILES', 'VK_ADD_DRIVER_FILES', 'LD_PRELOAD'):
+        for key in ('GPUI_HEADLESS', 'REX_ASKPASS_SOCKET', 'VK_DRIVER_FILES', 'VK_ADD_DRIVER_FILES', 'LD_PRELOAD'):
             self.env.pop(key, None)
         self.no_gpu = dict(self.env, **no_drivers(lab.dir))
         self.bin = str(args.bin)
