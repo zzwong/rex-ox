@@ -370,13 +370,13 @@ impl Workspace {
     }
 
     pub(crate) fn prune_toast(&mut self, now: Instant, lifetime: Duration) {
-        self.question_notices.toast.take_if(|toast| now.duration_since(toast.start) > lifetime);
+        self.question_notices.toast.take_if(|toast| now.duration_since(toast.start) >= lifetime);
         self.toast.take_if(|toast| match toast.host_switch_seq {
             Some(seq) => self.switches.host.as_ref().is_none_or(|switch| switch.seq != seq),
-            None => now.duration_since(toast.start) > lifetime,
+            None => now.duration_since(toast.start) >= lifetime,
         });
         let Some(warning) = &self.plain_http_warning else { return };
-        if now.duration_since(warning.start) > lifetime {
+        if now.duration_since(warning.start) >= lifetime {
             if let Some(toast) = self.toast.as_mut().filter(|t| t.detail.as_ref() == Some(&warning.text)) {
                 toast.detail = None;
             }
@@ -389,6 +389,36 @@ impl Workspace {
         } else {
             self.toast = Some(warning.clone());
         }
+    }
+
+    /// Static feedback needs a single redraw at the next expiry, even in an idle window.
+    pub(crate) fn schedule_feedback_expiry(&mut self, chip: Duration, toast: Duration, cx: &mut Context<Self>) {
+        let due = if self.motion == crate::motion::Style::Off {
+            [
+                self.chip.as_ref().map(|c| c.start + chip),
+                self.question_notices.toast.as_ref().map(|t| t.start + toast),
+                self.toast.as_ref().filter(|t| t.host_switch_seq.is_none()).map(|t| t.start + toast),
+                self.plain_http_warning.as_ref().map(|t| t.start + toast),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+        } else {
+            None
+        };
+        if self.feedback_expiry.as_ref().map(|(at, _)| *at) == due {
+            return;
+        }
+        self.feedback_expiry = due.map(|at| {
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(at.saturating_duration_since(Instant::now())).await;
+                let _ = this.update(cx, |ws, cx| {
+                    ws.feedback_expiry = None;
+                    cx.notify();
+                });
+            });
+            (at, task)
+        });
     }
 
     pub fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
@@ -434,6 +464,40 @@ mod tests {
     fn arbitrary_notice_has_no_accessible_message_even_if_text_matches() {
         let toast = Toast::message("Copied version info", false);
         assert!(toast.accessible_message.is_none());
+    }
+
+    #[test]
+    fn static_feedback_wakes_for_the_earliest_expiry_and_cancels_on_dismissal() {
+        crate::workspace::tests::with_test_workspace(
+            module_path!(),
+            "static_feedback_wakes_for_the_earliest_expiry_and_cancels_on_dismissal",
+            |window, cx| {
+                window
+                    .update(cx, |ws, _, cx| {
+                        let chip = Duration::from_millis(1100);
+                        let toast = Duration::from_millis(3600);
+                        let due = |ws: &Workspace| ws.feedback_expiry.as_ref().map(|(at, _)| *at);
+                        ws.copied_report_toast("Copied version info", "Lab Alpha");
+                        let start = ws.toast.as_ref().unwrap().start;
+                        ws.chip = Some(crate::workspace::Chip {
+                            at: Default::default(),
+                            start,
+                            icon: crate::icons::IconName::Check,
+                            text: "Copied".into(),
+                        });
+                        ws.schedule_feedback_expiry(chip, toast, cx);
+                        assert_eq!(due(ws), Some(start + chip));
+                        ws.chip = None;
+                        ws.prune_toast(start + chip, toast);
+                        ws.schedule_feedback_expiry(chip, toast, cx);
+                        assert_eq!(due(ws), Some(start + toast));
+                        ws.dismiss_toast(cx);
+                        ws.schedule_feedback_expiry(chip, toast, cx);
+                        assert_eq!(due(ws), None);
+                    })
+                    .unwrap();
+            },
+        );
     }
 
     fn request(window: WindowHandle<Workspace>, cx: &mut App) {

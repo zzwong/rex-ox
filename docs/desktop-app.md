@@ -1156,15 +1156,17 @@ The desktop's **Reduced Motion** preference takes priority over both
 when it supplies the preference, or GNOME's **Reduced Motion** switch
 otherwise. GNOME's `org.gnome.desktop.interface enable-animations` key
 also turns motion off when it is false. Changes apply without a restart.
+With motion off, notices and copy confirmations appear and disappear in
+place. Copying text skips the sweep across the selection.
 See [Accessibility](#reduce-motion-and-change-contrast) for
 **High Contrast**.
 
 ### Copy, clipboard and OSC 52
 
 **Copy on selection** sends selected text to the clipboard when you release
-the pointer. **Play animation on copy** controls whether that release shows a
-sweep and a Copied confirmation. Explicit copy still shows its confirmation
-when the sweep is off. Turning off **Rounded corners** squares terminal
+the pointer. **Play animation on copy** shows a confirmation on release
+and adds a sweep across the selection when motion is on. Explicit copies
+always show a confirmation. Turning off **Rounded corners** squares terminal
 selections off, and turning off **Show recently used paths** keeps recent
 places out of **Insert Path…** and **Go to Directory…**. **Blink speed**'s
 Custom choice adds a **Blink interval** in milliseconds.
@@ -2413,9 +2415,9 @@ under **Settings > Interface > Animation style**, or start with
 `REX_GUI_MOTION=off rex-gui`. See [Motion](#motion) for how Rex Ox combines
 these settings and GNOME's separate animations setting.
 
-Also turn off **Play animation on copy**. Find it under
-**Settings > Terminal > Selection**. This stops the sweep. After an
-explicit copy, the confirmation still rises and fades.
+With motion off, copy confirmations stay still even if **Play animation
+on copy** is on under **Settings > Terminal > Selection**. Notices stay
+fully visible until you dismiss them or they expire.
 
 **Known limit:** Outside GNOME, Rex Ox needs the desktop portal to report
 **Reduced Motion**.

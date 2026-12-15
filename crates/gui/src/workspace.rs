@@ -575,6 +575,7 @@ pub struct Workspace {
     _sidebar_filter_sub: Subscription,
     pub shine: Option<Shine>,
     pub chip: Option<Chip>,
+    feedback_expiry: Option<(Instant, gpui_kit::Task<()>)>,
     pub toast: Option<Toast>,
     plain_http_warning: Option<Toast>,
     pane_sizing: session::PaneSizing,
@@ -1102,6 +1103,9 @@ impl Workspace {
             return false;
         }
         self.motion = next;
+        if next == Style::Off {
+            self.shine = None;
+        }
         true
     }
 
@@ -1515,6 +1519,7 @@ impl Workspace {
             _sidebar_filter_sub,
             shine: None,
             chip: None,
+            feedback_expiry: None,
             toast: None,
             plain_http_warning: None,
             pane_sizing: Default::default(),
