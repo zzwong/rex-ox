@@ -693,12 +693,15 @@ impl Workspace {
         let (session, block) = (line.session.clone(), line.block.clone());
         let (top, title_h, detail_h) = (scale.len(TOP), scale.title_h(), scale.detail_h());
         let row_id = SharedString::from(format!("activity-row:{session}:{block}:{}", line.id));
+        let closing = self.activity_panel.as_ref().is_some_and(|p| p.reveal.closing);
+        // Focus returns to the pane before the highlight finishes fading.
+        let selected = lit && !closing;
         let row = div()
             .id(row_id.clone())
             .role(Role::ListBoxOption)
             .aria_label(line.option_label())
-            .aria_selected(lit)
-            .when(lit, |d| d.aria_active_descendant())
+            .aria_selected(selected)
+            .when(selected, |d| d.aria_active_descendant())
             .h(scale.row(line, grouping))
             .px(px(ROW_PAD_X))
             .flex()
@@ -839,7 +842,6 @@ impl Workspace {
         let row = crate::bounds::watching(row, row_id);
         // A report can arrive before its session's tabs. Keep the result
         // readable until we have a destination for Enter or Click.
-        let closing = self.activity_panel.as_ref().is_some_and(|p| p.reveal.closing);
         let Some(tab) = tab.filter(|_| !closing) else {
             return crate::a11y::Control::new(row, false).into_any_element();
         };

@@ -62,7 +62,8 @@ class ToolbarProbe(Smoke):
             self.atspi = self.bus.atspi
             if self.args.orca:
                 self.speech = self.bus.start_orca(self.wait_for)
-        kit.gui_start(self.lab, self.binary, self.SESSION, relay, json.dumps(settings), False, "off",
+        motion = "natural" if self.args.activity else "off"
+        kit.gui_start(self.lab, self.binary, self.SESSION, relay, json.dumps(settings), False, motion,
                       bounds=self.bounds.path, api_revision=self.api_revision, gui_path=self.gui_path,
                       x11_session_bus=self.backend == "x11")
         self.pid = self.lab.load()["procs"]["gui"]["pid"]
@@ -284,12 +285,15 @@ class ToolbarProbe(Smoke):
         self.report.append("PASS Escape returned keyboard input to the original pane")
         open_activity()
         check("reopening Activity shows all results", first)
+        offset = self.speech.stat().st_size if self.speech else None
         if sidebar:
             self.keys("down")
             check("Down selects the second tab in the sidebar", second)
         else:
             self.keys("text:second")
             check("the filter highlights the second tab", second, (second,), "second")
+        expect_speech(offset, SECOND)
+        offset = self.speech.stat().st_size if self.speech else None
         self.keys("enter")
         self.wait_active(self.second)
         if sidebar:
@@ -299,6 +303,9 @@ class ToolbarProbe(Smoke):
         pane_input(self.second, "afterenter")
         self.report.append("PASS Enter switched to the second tab and returned input to its pane")
         if self.speech:
+            if any(second in line for line in speech_since(self.speech, offset)):
+                raise Failed("Orca returned to the Activity option after Enter")
+            self.report.append("PASS Orca left the Activity option after Enter")
             assert not any("activitycanary" in line for line in speech_since(self.speech))
             self.report.append("PASS the terminal marker stayed out of speech")
 
