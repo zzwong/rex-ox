@@ -72,7 +72,7 @@ impl Offer {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HostChange {
     Switch { server: String, host_name: String, target: session::HostTarget, sidebar_close: Option<(String, String)> },
-    ObservedPlace { canonical: String, host_name: String, session: String, tab: Option<String> },
+    ObservedPlace { canonical: String, host_name: String, session: String, tab: Option<String>, cycle: bool },
     Reopen(Opening),
     CloseWindow,
     Quit,

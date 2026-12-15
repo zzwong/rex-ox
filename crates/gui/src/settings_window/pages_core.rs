@@ -666,6 +666,23 @@ impl SettingsWindow {
             theme,
             vec![
                 self.row(
+                    "Cycle sessions across visible hosts",
+                    Some("Next Session and Previous Session follow the order in the open sidebar."),
+                    self.toggle_switch(
+                        "if-cycle-visible-sessions",
+                        "Cycle sessions across visible hosts",
+                        self.data.cycle_visible_sessions,
+                        theme,
+                        cx,
+                        cx.listener(|sw, _, _, cx| {
+                            sw.data.cycle_visible_sessions = !sw.data.cycle_visible_sessions;
+                            sw.save_and_notify(cx);
+                        }),
+                    ),
+                    theme,
+                )
+                .into_any_element(),
+                self.row(
                     "Vim motions in list search fields",
                     Some(VIM_LIST_MOTIONS_HELP),
                     self.toggle_switch(

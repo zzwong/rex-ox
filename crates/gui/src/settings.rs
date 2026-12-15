@@ -1537,6 +1537,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "toolbar_behavior",
     "toolbar_layout",
     "trackpad_gestures",
+    "cycle_visible_sessions",
     "vim_list_motions",
     "working_rule",
 ];
@@ -1687,6 +1688,7 @@ pub struct Settings {
     pub trackpad_gestures: bool,
     /// Ctrl+J and Ctrl+K move the highlight in the palette's lists, Change
     /// Session and Activity, rather than reaching the search field.
+    pub cycle_visible_sessions: bool,
     pub vim_list_motions: bool,
     /// A launch that names no server and no session opens the host and
     /// session last on screen.
@@ -1843,6 +1845,7 @@ impl Default for Settings {
             preserve_sidebar_width: true,
             show_back_forward_buttons: false,
             trackpad_gestures: true,
+            cycle_visible_sessions: false,
             vim_list_motions: false,
             reopen_last_session: true,
 
@@ -2016,6 +2019,7 @@ impl Settings {
         s.preserve_sidebar_width = v["preserve_sidebar_width"].as_bool().unwrap_or(s.preserve_sidebar_width);
         s.show_back_forward_buttons = v["show_back_forward_buttons"].as_bool().unwrap_or(s.show_back_forward_buttons);
         s.trackpad_gestures = v["trackpad_gestures"].as_bool().unwrap_or(s.trackpad_gestures);
+        s.cycle_visible_sessions = v["cycle_visible_sessions"].as_bool().unwrap_or(s.cycle_visible_sessions);
         s.vim_list_motions = v["vim_list_motions"].as_bool().unwrap_or(s.vim_list_motions);
         s.reopen_last_session = v["reopen_last_session"].as_bool().unwrap_or(s.reopen_last_session);
 

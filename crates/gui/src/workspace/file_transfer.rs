@@ -830,14 +830,23 @@ impl Workspace {
                     self.stop_transfer(false, cx);
                     self.switch_host_with_close(server, host_name, target, sidebar_close, window, cx);
                 }
-                HostChange::ObservedPlace { canonical, session, tab, .. } => {
+                HostChange::ObservedPlace { canonical, session, tab, cycle, .. } => {
                     let Some(host) = self.observed_place_host(&canonical, &session, tab.as_deref()).cloned() else {
                         self.toast("That result is no longer available. Search again.", false);
                         cx.notify();
                         return;
                     };
+                    if cycle && !self.cycle_target_available(&canonical, &session) {
+                        self.toast("That session is no longer available.", false);
+                        cx.notify();
+                        return;
+                    }
                     self.stop_transfer(false, cx);
-                    self.choose_sidebar_host_target(&host, session, tab, window, cx);
+                    if cycle {
+                        self.cycle_to_host(&host, session, window, cx);
+                    } else {
+                        self.choose_sidebar_host_target(&host, session, tab, window, cx);
+                    }
                 }
                 HostChange::Reopen(opening) => {
                     self.stop_transfer(false, cx);

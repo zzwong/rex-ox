@@ -522,6 +522,19 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        // Do not start another host’s sequence or queue typing while a
+        // keyboard session choice is waiting for a new attachment.
+        if self.switches.cycling_host() && !self.overlay_has_keys(window, cx) {
+            let key = &ev.keystroke;
+            if !ev.is_held && key.key == "escape" && !key.modifiers.modified() {
+                self.escape_session_switch(cx);
+            } else if !is_modifier(&key.key) {
+                self.reject_pending_session_input(cx);
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if !self.main_stage_requires_address() {
             return self.on_key_down_ordinary(ev, window, cx);
         }

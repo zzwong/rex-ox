@@ -768,6 +768,17 @@ session. The bottom-left filter button and **Focus Tab Filter** open the tab
 filter; Esc or clearing the field dismisses it. Drag the sidebar's inner
 edge to set its width. Both side layouts use the same saved width.
 
+**Next Session** and **Previous Session** stay on the current host by
+default. To follow the session labels in the open sidebar, turn on **Cycle
+sessions across visible hosts** in **Settings > Interface > Keyboard and
+trackpad**. Both commands wrap around. They skip hidden rows, paused hosts
+and hosts without a live session list. Press Escape while connecting to
+keep the current session. Rex Ox discards typing during the switch.
+
+With the sidebar hidden or filled by **Activity**, both commands stay on the
+current host. Numbered tab shortcuts, tab moves and commands requested by
+the server always stay on the current host.
+
 Hover over a sidebar tab to see its panes in a status popover. The popover
 lists reported tasks under each program and updates as their status changes.
 Each program row shows the most urgent state in its pane. Panes without
@@ -914,7 +925,7 @@ there.
 On API r22 and newer, **Move Tab to Previous Session** and **Move Tab to
 Next Session** move the tab in front, including its running programs, to
 the session above or below the shown one in the sidebar. The last session
-wraps to the first, as with **Previous Session** and **Next Session**.
+wraps to the first on the same host.
 Sessions that are closing are skipped. Once Rex confirms the move, the
 window shows the tab in its new session, so holding a bound key keeps
 moving it. A key that repeats while a move is in flight is ignored. A

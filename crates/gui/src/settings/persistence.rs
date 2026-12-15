@@ -529,6 +529,12 @@ impl Settings {
         );
         set_or_remove(
             map,
+            "cycle_visible_sessions",
+            self.cycle_visible_sessions != def.cycle_visible_sessions,
+            json!(self.cycle_visible_sessions),
+        );
+        set_or_remove(
+            map,
             "vim_list_motions",
             self.vim_list_motions != def.vim_list_motions,
             json!(self.vim_list_motions),

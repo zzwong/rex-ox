@@ -73,6 +73,73 @@ fn with_fold_workspace(
 }
 
 #[test]
+fn cycle_wraps_once_by_host_and_session_even_when_names_and_ids_repeat() {
+    with_fold_workspace("cycle_wraps_once_by_host_and_session_even_when_names_and_ids_repeat", |ws, _, _| {
+        use super::cycle_target;
+
+        ws.sessions.entries[0].label = "compile".into();
+        let mut rows: Vec<_> = ws.visible_sidebar_sessions().collect();
+        let ids: Vec<_> = rows.iter().map(|(h, id)| (h.is_local, id.as_str())).collect();
+        assert_eq!(ids, [(true, "same"), (true, "spare"), (false, "same"), (false, "logs")]);
+        assert!(cycle_target(&[], "same", true).is_none());
+        assert!(cycle_target(&rows[..1], "same", false).is_none());
+        for (i, forward) in [(0, true), (3, false)] {
+            let (host, id) = cycle_target(&rows, "hidden", forward).unwrap();
+            assert_eq!((&host.canonical, &id), (&rows[i].0.canonical, &rows[i].1));
+        }
+        for forward in [true, false] {
+            let mut shown = "same".to_owned();
+            let mut visited = Vec::new();
+            for _ in 0..rows.len() {
+                let (host, id) = cycle_target(&rows, &shown, forward).unwrap();
+                visited.push((host.is_local, id.clone()));
+                for (row_host, _) in &mut rows {
+                    row_host.is_current = row_host.canonical == host.canonical;
+                }
+                shown = id;
+            }
+            let expected = if forward {
+                [(true, "spare"), (false, "same"), (false, "logs"), (true, "same")]
+            } else {
+                [(false, "logs"), (false, "same"), (true, "spare"), (true, "same")]
+            };
+            assert_eq!(visited, expected.map(|(local, id)| (local, id.to_owned())));
+        }
+    });
+}
+
+#[test]
+fn cycle_skips_cached_offline_paused_hidden_and_leaving_rows_without_dialing() {
+    with_fold_workspace("cycle_skips_cached_offline_paused_hidden_and_leaving_rows_without_dialing", |ws, _, _| {
+        ws.sidebar_open = true;
+        ws.sidebar_window_visible = true;
+        assert!(!ws.cycles_visible_sessions());
+        ws.settings.cycle_visible_sessions = true;
+        assert!(ws.cycles_visible_sessions());
+        let host = ws.host_sidebar.listed[1].canonical.clone();
+        let local = ws.host_sidebar.listed[0].canonical.clone();
+        ws.leaving.push((0, SessionEntry { id: "closing".into(), label: "closing".into() }));
+        assert_eq!(ws.visible_sidebar_sessions().count(), 4);
+        assert_eq!(ws.cycle_rows().len(), 2);
+        ws.sidebar_state.collapse("spare");
+        assert_eq!(ws.cycle_rows().len(), 2, "the session label remains visible");
+        ws.sidebar_state.toggle_host_collapsed(&host);
+        assert_eq!(ws.visible_sidebar_sessions().count(), 2);
+        ws.sidebar_state.toggle_host_collapsed(&host);
+        ws.sidebar_state.set_host_filter(crate::sidebar::HostFilter::Only(Default::default()));
+        assert_eq!(ws.visible_sidebar_sessions().count(), 2);
+        ws.sidebar_state.set_host_filter(crate::sidebar::HostFilter::All);
+        ws.settings.remote_hosts[0].paused = true;
+        ws.sidebar_state.toggle_host_collapsed(&local);
+        assert!(ws.cycle_rows().is_empty());
+        assert!(!ws.sidebar_host_watched(&host));
+        assert!(ws.switches.host.is_none());
+        ws.sidebar_open = false;
+        assert!(!ws.cycles_visible_sessions());
+    });
+}
+
+#[test]
 fn observer_receipt_records_only_the_selected_subscription_and_revokes_it_when_hidden() {
     use crate::{
         sidebar::HostFilter,

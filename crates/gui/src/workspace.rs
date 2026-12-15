@@ -2302,7 +2302,15 @@ impl Workspace {
                 let same_host_identity = remote_control::read_settings().is_some_and(|settings| {
                     settings.remote_control_source(&self.local_server, &attached.server) == remote_control_host
                 });
+                let stale_cycle = self.switches.cycle_host == Some(seq)
+                    && (!rex_core::server::same_server(&pending.address, &attached.server)
+                        || !matches!(&pending.target, session::HostTarget::ExactSession { id, .. } if *id == attached.session_id)
+                        || !self.cycle_target_available(
+                            &rex_core::server::canonical_address(&attached.server),
+                            &attached.session_id,
+                        ));
                 if !self.is_configured_target(&attached.server)
+                    || stale_cycle
                     || !same_host_identity
                     || paused
                     || (notification_raise.is_some() && self.file_transfer.needs_host_change_confirmation())
@@ -2317,6 +2325,8 @@ impl Workspace {
                                 format!("Host “{host_name}” is paused")
                             } else if !same_host_identity {
                                 format!("Host “{host_name}” changed while connecting")
+                            } else if stale_cycle {
+                                format!("That session on {host_name} is no longer available.")
                             } else {
                                 format!("Host “{host_name}” was removed")
                             },
