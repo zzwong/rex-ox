@@ -477,6 +477,83 @@ fn pane_window_direction_starts_at_server_focus_only_inside_its_layer() {
 }
 
 #[::core::prelude::v1::test]
+fn presenter_keys_and_paste_wait_for_its_own_paint_after_peer_focus_moves() {
+    let name = "presenter_keys_and_paste_wait_for_its_own_paint_after_peer_focus_moves";
+    with_test_clipboard_workspace(module_path!(), name, |owner, app| {
+        let (rt, mut peer, presenter) = app.update(|cx| {
+            let (rt, peer, presenter) = setup_commands(owner, cx, "pane.paste", false);
+            owner
+                .update(cx, |ws, _, _| {
+                    install_text(ws, ALT);
+                    ws.terminals.set_size_presenters(Default::default());
+                })
+                .unwrap();
+            presenter.update(cx, |_, window, _| window.activate_window()).unwrap();
+            (rt, peer, presenter)
+        });
+        app.run_until_parked();
+        let type_and_paste = |cx: &mut App, text: &str| {
+            presenter
+                .update(cx, |this, window, cx| {
+                    this.focus.focus(window, cx);
+                    assert!(window.is_window_active());
+                    this.key_down(
+                        &KeyDownEvent {
+                            keystroke: Keystroke::parse("f5").unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                })
+                .unwrap();
+            cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+            press(presenter, cx, &binding_press());
+        };
+        app.update(|cx| {
+            cx.update_window(presenter.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            assert_eq!(presenter.read(cx).unwrap().input_target(cx).unwrap().block, TARGET);
+            owner
+                .update(cx, |ws, _, _| {
+                    let mut view = commands_view(false);
+                    view["revision"] = json!(2);
+                    view["windows"][1]["focused_block_id"] = json!(ALT);
+                    show_test_snapshot(ws, view);
+                    ws.presenters_view_installed();
+                    ws.terminals.set_size_presenters(Default::default());
+                })
+                .unwrap();
+            cx.update_window(owner.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            assert!(presenter.read(cx).unwrap().input_target(cx).is_none());
+            type_and_paste(cx, "before");
+        });
+        app.run_until_parked();
+        rt.block_on(no_input(&mut peer));
+        app.update(|cx| {
+            cx.update_window(presenter.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            assert_eq!(presenter.read(cx).unwrap().input_target(cx).unwrap().block, ALT);
+            type_and_paste(cx, "after");
+        });
+        app.run_until_parked();
+        rt.block_on(async {
+            let key = next_routing_request(&mut peer).await;
+            assert_eq!(key["method"], "client.key");
+            assert_eq!(key["payload"]["block_id"], ALT);
+            assert_eq!(key["payload"]["key"]["key"], "f5");
+            answer_request(&mut peer, &key, json!({"handled":false})).await;
+            let paste = next_routing_request(&mut peer).await;
+            assert_eq!(paste["method"], "block.method");
+            assert_eq!(paste["payload"]["method"], "write");
+            assert_eq!(paste["payload"]["block_id"], ALT);
+            assert_eq!(paste["payload"]["args"]["data"], "after");
+            answer_request(&mut peer, &paste, json!({})).await;
+            no_input(&mut peer).await;
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
 fn paste_names_the_presenters_block() {
     paste_names_block("paste_names_the_presenters_block", false);
 }

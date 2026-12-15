@@ -971,6 +971,26 @@ impl Workspace {
         }
     }
 
+    // Without a local pane choice, a tab window follows Rex focus. Only
+    // its own frame can confirm that the user has seen the new destination.
+    fn presenter_awaits_focus_paint(&self, token: Token) -> bool {
+        let Some(Scope::Tab(tab)) = self.presenters.scope(token) else { return false };
+        let Some(surface) = self.surface_for(SurfaceKey::Presenter(token)) else { return false };
+        surface.presenter_pane_focus.is_none()
+            && surface.stage_window.is_some()
+            && self.snapshot().window(tab).and_then(|window| window.focused_block_id())
+                != surface.presenter_painted_focus.as_deref()
+    }
+
+    fn reject_unpainted_presenter_input(&mut self, token: Token, cx: &mut Context<Self>) -> bool {
+        if !self.presenter_awaits_focus_paint(token) {
+            return false;
+        }
+        self.pane_window_notice(token, "Input wasn’t sent while refreshing the pane.", false);
+        cx.notify();
+        true
+    }
+
     pub(super) fn presenter_input_block(&self, token: Token) -> Option<&str> {
         if self.presented_tab_close_pending(token)
             || self.presenter_windows.pending_focus.get(&token).is_some_and(|focus| focus.waits_for_view(self))
@@ -1838,7 +1858,19 @@ impl PresenterWindow {
 
     pub(super) fn input_target(&self, cx: &App) -> Option<SurfaceTarget> {
         let owner = self.owner.upgrade()?;
-        owner.read(cx).presenter_command_target(self.token)
+        let ws = owner.read(cx);
+        if ws.presenter_awaits_focus_paint(self.token) {
+            return None;
+        }
+        ws.presenter_command_target(self.token)
+    }
+
+    fn capture_input_target(&self, cx: &mut Context<Self>) -> Option<SurfaceTarget> {
+        let target = self.input_target(cx);
+        if target.is_none() {
+            let _ = self.owner.update(cx, |ws, cx| ws.reject_unpainted_presenter_input(self.token, cx));
+        }
+        target
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1868,7 +1900,7 @@ impl PresenterWindow {
         if !self.focus.is_focused(window) {
             return;
         }
-        let target = self.input_target(cx);
+        let target = self.capture_input_target(cx);
         if composing && self.composition.is_none() {
             self.composition = Some(target.clone());
         } else if !composing {
@@ -2068,7 +2100,7 @@ impl EntityInputHandler for PresenterWindow {
         } else if let Some((target, by)) = typed {
             (target, Some(by))
         } else {
-            (self.input_target(cx), None)
+            (self.capture_input_target(cx), None)
         };
         let physical = by.as_ref().and_then(|by| by.physical_key(text, terminal_keys::down_code()));
         let (keys, prefix) = TypedBy::commit(by, text);
@@ -2093,7 +2125,7 @@ impl EntityInputHandler for PresenterWindow {
         let has_mark = self.marked.is_some();
         self.empty_preedit.mark(has_mark, text.is_empty());
         if self.composition.is_none() && (!text.is_empty() || self.empty_preedit == EmptyPreedit::ComposingKey) {
-            self.composition = Some(self.input_target(cx));
+            self.composition = Some(self.capture_input_target(cx));
         }
         self.typed = None;
         self.marked = (!text.is_empty()).then(|| text.into());
