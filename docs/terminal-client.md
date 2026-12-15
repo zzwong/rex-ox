@@ -725,8 +725,9 @@ untested.
 On Omarchy with Hyprland 0.56.2, fcitx5 with Mozc composed in `rex-tui`
 inside foot. The preedit appeared at the caret, the candidate list opened
 below it, and 日本語 was committed once. The layout, input method and SSH
-checks cover fcitx5 Pinyin in Kitty, Alacritty, WezTerm and xterm. Other
-input method frameworks are untested.
+checks cover fcitx5 Pinyin in Kitty, Alacritty, WezTerm and xterm.
+The [Ghostty checks](#ghostty-with-loopback-ssh-and-pinyin) cover IBus
+with libpinyin on Wayland, directly and through two tmux servers.
 
 On a physical desktop running Fedora 44 with GNOME 50.6 on Wayland, in
 Ghostty 1.4.0 against Rex Server 1.0.1 at r30, keys were injected through

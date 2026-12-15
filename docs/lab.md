@@ -1249,10 +1249,10 @@ colors. Ghostty 1.4.0-1.fc44 confirmed the valid colors with
 `ghostty +show-config`. Screenshots, OSC 10 and 11 replies and the relay
 log showed how the changes reached the windows and terminal.
 
-- With **Color scheme** set to **Auto**, the GNOME settings portal
-  switched between **Paper** for light mode and **Following Ghostty**
-  for dark mode. Changing the palette left **Paper** active in light
-  mode. Returning to dark mode revealed the latest colors.
+- With **Color scheme** set to **Auto**, the client followed the light
+  and dark preferences from the GNOME settings portal. Changing the
+  palette left **Paper** active in light mode. Returning to dark mode
+  revealed the latest colors from **Following Ghostty**.
 - An invalid background kept the previous colors and sent no new theme
   request. Restoring valid colors updated both windows and the pane.
 - A **Paper** preview in **Change Theme** stayed visible across a palette
