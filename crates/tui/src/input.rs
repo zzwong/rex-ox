@@ -437,8 +437,16 @@ pub struct Parser {
     negotiation_until: Option<Instant>,
     // The original key boundary, if a slow continuation could still be a frame.
     paused_at: Option<usize>,
+    // Escape may have fired or the workspace changed before the rest
+    // of an opening marker arrives. Only its exact suffix still counts.
+    opening: Option<Opening>,
     /// Replies to a query may still be arriving.
     pub expecting: bool,
+}
+
+struct Opening {
+    matched: usize,
+    target: InputTarget,
 }
 
 struct Paste {
@@ -463,29 +471,59 @@ enum Step {
 
 impl Parser {
     fn set_workspace(&mut self, workspace: u64) {
-        if workspace != self.workspace {
-            // Preserve only a rejected paste's framing so its tail cannot
-            // become commands on the new workspace.
-            if self.paste.as_ref().is_none_or(|p| p.bytes.is_some()) {
-                *self = Self { workspace, negotiation_until: self.negotiation_until, ..Self::default() };
-            }
-            self.workspace = workspace;
+        if workspace == self.workspace {
+            return;
         }
+        if let Some(paste) = &mut self.paste {
+            // Keep a split end marker and discard everything through it,
+            // even if both workspaces have the same connection number.
+            paste.bytes = None;
+            self.workspace = workspace;
+            return;
+        }
+        let matched = self.opening.as_ref().map_or(0, |prefix| prefix.matched) + self.buf.len();
+        let partial = self.opening.is_some()
+            || (self.discarding.is_none() && !self.buf.is_empty() && PASTE_START.starts_with(&self.buf));
+        let opening = partial.then_some(Opening { matched, target: InputTarget::Discard });
+        *self = Self {
+            workspace,
+            negotiation_until: self.negotiation_until,
+            read_at: self.read_at,
+            opening,
+            ..Self::default()
+        };
+    }
+
+    fn opening_has_digit(&self) -> bool {
+        self.opening.as_ref().is_some_and(|prefix| prefix.matched + self.buf.len() >= 3)
+    }
+
+    fn utf8_prefix(bytes: &[u8]) -> bool {
+        matches!(bytes, [0x80..=0xff, ..] | [0x1b, 0x80..=0xff, ..])
     }
 
     fn escape_timeout(&self) -> Option<Duration> {
-        if self.paste.is_some() {
+        if self.paste.is_some() || self.opening_has_digit() {
             return None;
         }
         match (self.discarding, self.buf.as_slice()) {
             (None, []) => None,
+            (None, _) if self.opening.is_some() => Some(FRAME_IDLE),
             (None, [0x1b]) => Some(LONE_ESC_TIMEOUT),
+            // An unfinished UTF-8 scalar needs at most three more bytes.
+            // Invalid continuations leave the next key for plain_key.
+            (None, bytes) if Self::utf8_prefix(bytes) => None,
             _ => Some(ESC_TIMEOUT),
         }
     }
 
+    fn paste_prefix(&self) -> bool {
+        self.discarding.is_none() && self.buf.len() >= 3 && PASTE_START.starts_with(&self.buf)
+    }
+
     fn frame_grace(&self, at: Instant) -> bool {
         self.paused_at.is_some()
+            || self.buf == b"\x1b["
             || (self.negotiation_until.is_some_and(|until| at <= until)
                 && self.discarding.is_none()
                 && frame(&self.buf) == Frame::Pending)
@@ -493,6 +531,11 @@ impl Parser {
 
     fn idle_deadline(&self) -> Option<Instant> {
         let at = self.read_at?;
+        // Once the first digit arrives, keep at most five bytes until a
+        // read confirms or rules out paste, even after an earlier pause.
+        if self.paste_prefix() {
+            return None;
+        }
         let short = self.escape_timeout()?;
         let deadline = at + if self.frame_grace(at) { FRAME_IDLE } else { short };
         // A partial string from a live query is discarded when that query's
@@ -524,7 +567,7 @@ impl Parser {
             let gap = at.duration_since(previous);
             let key_pause = self.escape_timeout().is_some_and(|timeout| gap >= timeout);
             if key_pause || self.paused_at.is_some() {
-                let next = if gap < FRAME_IDLE && self.frame_grace(previous) {
+                let next = if self.paste_prefix() || (gap < FRAME_IDLE && self.frame_grace(previous)) {
                     let limit = bytes.len().min(MAX_CONTROL_BYTES - self.buf.len());
                     frame(&[&self.buf, &bytes[..limit]].concat())
                 } else {
@@ -542,6 +585,9 @@ impl Parser {
                         }
                     }
                 }
+            }
+            if gap >= FRAME_IDLE && !self.opening_has_digit() {
+                self.opening = None;
             }
         }
         self.read_at = Some(at);
@@ -590,7 +636,13 @@ impl Parser {
 
     fn finish_prefix(&mut self, len: usize, out: &mut Vec<Received>) {
         match &self.buf[self.start..self.start + len] {
-            [0x1b] => self.emit(out, 1, key(KeyCode::Esc, KeyModifiers::NONE)),
+            [0x1b] => {
+                let target = self.consume(1);
+                out.push(Received { input: key(KeyCode::Esc, KeyModifiers::NONE), workspace: self.workspace, target });
+                if self.start == self.buf.len() {
+                    self.opening = Some(Opening { matched: 1, target });
+                }
+            }
             [0x1b, b'['] => self.emit(out, 2, key(KeyCode::Char('['), KeyModifiers::ALT)),
             [0x1b, c @ (b']' | b'P' | b'_' | b'^' | b'X'), ..] if !self.waiting_reply => {
                 self.emit(out, 2, key(KeyCode::Char(*c as char), KeyModifiers::ALT));
@@ -644,6 +696,18 @@ impl Parser {
                 continue;
             }
             let bytes = &self.buf[self.start..];
+            if let Some(prefix) = self.opening.take() {
+                let suffix = &PASTE_START[prefix.matched..];
+                if bytes.starts_with(suffix) {
+                    let target = prefix.target.shared(self.consume(suffix.len()));
+                    self.paste = Some(Paste { bytes: (target != InputTarget::Discard).then(Vec::new), target });
+                    continue;
+                }
+                if !at_end && suffix.starts_with(bytes) {
+                    self.opening = Some(prefix);
+                    return;
+                }
+            }
             match step(&bytes[..bytes.len().min(MAX_CONTROL_BYTES)]) {
                 Step::Done(used, ev) => {
                     let intercepted = bytes[0] == 0x1b && intercept(&bytes[..used]);
@@ -663,6 +727,9 @@ impl Parser {
                     self.waiting_reply = true;
                     return;
                 }
+                // Resolving an ambiguous Alt key can expose the start of a
+                // character from the same read. Only the key timed out.
+                Step::Incomplete if at_end && Self::utf8_prefix(bytes) => return,
                 Step::Incomplete if at_end => self.finish_prefix(bytes.len(), out),
                 Step::Incomplete => return,
             }
@@ -854,6 +921,12 @@ fn csi(b: &[u8]) -> Step {
 }
 
 fn csi_event(params: &str, f: u8) -> Option<Input> {
+    // The host queries colors and capabilities, never cursor position.
+    // Accept only the legacy Shift/Alt/Ctrl combinations that overlap a
+    // row-one position report. A query interceptor gets first refusal.
+    if f == b'R' && !matches!(params.as_bytes(), [b'1', b';', b'2'..=b'8']) {
+        return None;
+    }
     if let Some(p) = params.strip_prefix('<') {
         return mouse(p, f == b'M').map(Input::Event);
     }
@@ -894,8 +967,6 @@ fn csi_event(params: &str, f: u8) -> Option<Input> {
         b'I' => Some(Input::Event(Event::FocusGained)),
         b'O' => Some(Input::Event(Event::FocusLost)),
         b'Z' => Some(key(KeyCode::BackTab, mods | KeyModifiers::SHIFT)),
-        // `CSI row ; col R` is a cursor position report, not F3.
-        b'R' => None,
         _ => {
             let code = letter_key(f)?;
             Some(functional_key(code, mods, kind))
@@ -1065,6 +1136,10 @@ fn mouse(params: &str, press: bool) -> Option<Event> {
 }
 
 #[cfg(test)]
+#[path = "input/delayed_tests.rs"]
+mod delayed_tests;
+
+#[cfg(test)]
 #[path = "input/handoff_tests.rs"]
 mod handoff_tests;
 
@@ -1124,6 +1199,39 @@ mod tests {
                 plain(KeyCode::BackTab, KeyModifiers::SHIFT),
             ]
         );
+    }
+
+    #[test]
+    fn only_legacy_modified_f3_overlaps_a_cursor_position_report() {
+        let f3 = |mods| functional_key(KeyCode::F(3), mods, KeyEventKind::Press);
+        assert_eq!(
+            parse(&[b"\x1bOR\x1b[1;2R\x1b[1;", b"5R\x1b[13;5~"]),
+            [f3(KeyModifiers::NONE), f3(KeyModifiers::SHIFT), f3(KeyModifiers::CONTROL), f3(KeyModifiers::CONTROL)]
+        );
+        assert!(parse(&[b"\x1b[24;80R\x1b[2;5R\x1b[?1;5R\x1b[1;1R\x1b[1;9R\x1b[1;5;1R\x1b[1;5:2R\x1b[R"]).is_empty());
+        for modifier in 2..=8 {
+            let legacy = format!("\x1b[1;{modifier}R");
+            let kitty = format!("\x1b[13;{modifier}~");
+            assert_eq!(parse_expecting(&[legacy.as_bytes()], true), parse(&[kitty.as_bytes()]));
+        }
+    }
+
+    #[test]
+    fn a_pending_cursor_query_can_intercept_the_ambiguous_reply_once() {
+        let mut pending = true;
+        let mut parser = Parser::default();
+        let mut out = Vec::new();
+        for bytes in [b"\x1b[1;".as_slice(), b"5R\x1b[1;5R"] {
+            parser.push_with(
+                bytes,
+                InputTarget::default(),
+                |frame| frame == b"\x1b[1;5R" && std::mem::take(&mut pending),
+                &mut out,
+            );
+        }
+        assert!(!pending);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].input, functional_key(KeyCode::F(3), KeyModifiers::CONTROL, KeyEventKind::Press));
     }
 
     #[test]
@@ -1280,16 +1388,42 @@ mod tests {
     }
 
     #[test]
-    fn an_unfinished_paste_cannot_swallow_the_first_key_on_the_next_host() {
+    fn a_workspace_change_discards_paste_until_the_full_end_marker() {
+        let target = InputTarget::Pane(Some(1));
+        let frame = b"\x1b[200~old\rnew\x1b[201~";
+        for cut in 1..frame.len() {
+            let mut parser = Parser::default();
+            let mut out = Vec::new();
+            parser.push(&frame[..cut], target, &mut out);
+            parser.set_workspace(1);
+            parser.push(&frame[cut..], target, &mut out);
+            parser.push(b"n", target, &mut out);
+            assert_eq!(
+                out,
+                [Received { input: key(KeyCode::Char('n'), KeyModifiers::NONE), workspace: 1, target }],
+                "cut {cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_end_marker_does_not_release_input_or_retain_the_payload() {
         let mut parser = Parser::default();
         let mut out = Vec::new();
-        parser.push(b"\x1b[200~old", InputTarget::Pane(Some(1)), &mut out);
-        assert!(out.is_empty());
+        let target = InputTarget::Pane(Some(1));
+        parser.push(b"\x1b[200~old", target, &mut out);
         parser.set_workspace(1);
-        parser.push(b"n", InputTarget::Pane(Some(1)), &mut out);
-        let [key] = out.as_slice() else { panic!("the first key was lost") };
-        assert_eq!(key.workspace, 1);
-        assert!(matches!(key.input, Input::Key(k, _) if k.code == KeyCode::Char('n')));
+        for _ in 0..=MAX_PASTE_BYTES / READ_BYTES {
+            parser.push(&[b'x'; READ_BYTES], target, &mut out);
+            assert!(parser.buf.is_empty());
+            assert!(parser.paste.as_ref().unwrap().bytes.is_none());
+        }
+        parser.push(b"\x1d%\r\x1b[201", target, &mut out);
+        parser.flush(&mut out);
+        parser.set_workspace(2);
+        parser.push(b"~", target, &mut out);
+        assert!(out.is_empty());
+        assert!(parser.paste.is_none());
     }
 
     #[tokio::test]

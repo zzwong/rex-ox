@@ -65,6 +65,19 @@ async fn expect_key(peer: &mut Peer, block: Option<&str>, name: &str, action: &s
 }
 
 #[tokio::test]
+async fn legacy_function_keys_keep_their_modifiers_through_client_key() {
+    let (mut app, mut peer, _, _, _) = connect(false).await;
+    for (prefix, mods) in [("\x1bO", ""), ("\x1b[1;5", "ctrl"), ("\x1b[1;2", "shift")] {
+        for (letter, name) in [('Q', "f2"), ('R', "f3"), ('S', "f4")] {
+            type_bytes(&mut app, format!("{prefix}{letter}").as_bytes());
+            let req = expect_key(&mut peer, None, name, "press", mods, "").await;
+            peer.answer(&req, json!({})).await;
+        }
+    }
+    no_request(&mut peer).await;
+}
+
+#[tokio::test]
 async fn kitty_repeats_and_release_keep_the_press_pane_and_identity() {
     let (mut app, mut peer, _, _, _) = connect(true).await;
     type_bytes(&mut app, b"\x1b[49:33;2;33u");

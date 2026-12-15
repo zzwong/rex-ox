@@ -132,6 +132,39 @@ fn paste_choice(app: &mut App, code: KeyCode) {
 }
 
 #[tokio::test]
+async fn delayed_paste_uses_the_panes_mode_and_sends_only_the_approved_text() {
+    for choice in [None, Some(KeyCode::Esc), Some(KeyCode::Char('p'))] {
+        let (mut app, _inbox, mut peer, _, _) = fixture().await;
+        if choice.is_some() {
+            data_chunk(&mut app, 1, "left", b"\x1b[?2004l");
+        }
+        let mut input = crate::input::StartupInput::default();
+        let at = std::time::Instant::now();
+        input.push(b"\x1b[20", at, |_| false);
+        input.push(b"0~Alpha\rBeta\x1b[201", at + Duration::from_millis(75), |_| false);
+        input.push(b"~", at + Duration::from_millis(150), |_| false);
+        let (_, events) = input.into_reader(app.display.workspace(), app.display.target());
+        for event in events {
+            app.on_input(event);
+        }
+        if let Some(choice) = choice {
+            app.render_to(&mut Vec::new()).unwrap();
+            answer_first_frame(&mut peer).await;
+            assert!(matches!(app.display.target(), InputTarget::ConfirmPaste(_)));
+            no_input(&mut peer).await;
+            paste_choice(&mut app, choice);
+            if choice != KeyCode::Esc {
+                expect_write(&mut peer, "left", "Alpha\rBeta").await;
+            }
+        } else {
+            expect_write(&mut peer, "left", "\x1b[200~Alpha\rBeta\x1b[201~").await;
+        }
+        assert!(app.overlay.is_none());
+        no_input(&mut peer).await;
+    }
+}
+
+#[tokio::test]
 async fn paste_guard_approval_requires_the_painted_question() {
     let (mut app, _inbox, mut peer, _, _) = fixture().await;
     let text = "Lab Alpha\nLab Beta\nLab Gamma";

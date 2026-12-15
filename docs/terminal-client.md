@@ -27,7 +27,9 @@ returned ownership and sizing to the remaining client.
 Tab and pane focus are shared. A paste following a click waits for confirmation
 of the clicked pane instead of going to the previously focused pane. Host
 bracketed pastes are limited to 1 MiB; larger pastes are refused in full, not
-truncated, and input resumes after the closing marker.
+truncated, and input resumes after the closing marker. Switching sessions
+or hosts during a paste discards the entire paste. If the host never sends
+the closing marker, input stays blocked until you restart the client.
 
 Your host terminal must mark the input as a paste. When bracketed paste is
 off in the pane, a line break can run a command. Before pasting line breaks
@@ -41,6 +43,15 @@ paste mode. If the client can't verify that mode, it cancels the paste.
 without a prompt. To skip the prompt, set
 `"confirm_multiline_paste": false` at the top level of
 [`keys.json`](#customize-prefix-keys) and restart `rex-tui`.
+
+In a legacy terminal, a paste marker starts with the same bytes as Escape
+or Alt+[. After startup, a pause of 10 ms after the first byte can send
+Escape to the pane before the paste prompt appears. **Cancel** cannot
+recall that key. A pause of 150 ms or more before the first digit of
+the marker can make the remaining bytes look like typing. Once the
+client recognizes the numeric prefix, it waits for another byte to
+distinguish the paste from ordinary keys. This can delay a literal
+`2` typed immediately after Alt+[.
 
 Deliberate closes enter this client's **Undo close** history. Press Ctrl+],
 then uppercase `U` to restore the latest item. When the GUI restores a pane,
@@ -636,6 +647,12 @@ reports the character, the client maps it to the key that types it on a US
 keyboard. The text still types, and bindings such as Ctrl+N still match by
 character. The client also accepts xterm's `modifyOtherKeys` reports,
 including modified Enter and Tab, when the terminal uses that encoding.
+
+Legacy terminals encode F3 with Shift, Alt or Ctrl as `CSI 1;2R` through
+`CSI 1;8R`. A cursor position report for row 1, columns 2 through 8, has
+the same bytes. The client never asks the host for its cursor position,
+so it treats those sequences as keys. An unsolicited report for one of
+those positions can therefore trigger a modified F3.
 
 When the host reports press, repeat, and release events, repeats and releases
 follow their press to the same pane, even after focus moves. Keys consumed by
