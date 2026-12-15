@@ -2322,6 +2322,62 @@ fn a_remote_text_paste_cannot_pass_enter_held_by_a_pane_paste() {
 }
 
 #[::core::prelude::v1::test]
+fn a_rejected_focus_check_leaves_the_next_paste_to_recover() {
+    let test = "a_rejected_focus_check_leaves_the_next_paste_to_recover";
+    with_test_clipboard_workspace(module_path!(), test, |workspace, app| {
+        let mut peer = Peer::new();
+        let mut view = app.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("waiting".into()));
+            workspace
+                .update(cx, |ws, _, cx| {
+                    start_three_panes(ws, &peer);
+                    let focus = ws.expect_pane_focus(Some(B.into()), None);
+                    focus.finish_revision(Err(&control::Unanswered { waited: WAIT }.into()));
+                    show_focus(ws, C, 3, cx);
+                    ws.snapshot().raw().clone()
+                })
+                .unwrap()
+        });
+        view["revision"] = json!(2);
+        view["windows"][0]["focused_block_id"] = json!(B);
+        let mut wrong_session = view.clone();
+        wrong_session["session_id"] = json!("other-session");
+        wrong_session["revision"] = json!(4);
+        for reply in [
+            json!({"payload": view}),
+            json!({"payload": wrong_session}),
+            json!({"payload": {"revision": 4}}),
+            json!({"error": {"code": "fixture_refusal", "message": "fixture"}}),
+        ] {
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.command_in(Command::Paste, window, cx);
+                        ws.call_ordered("fixture.after-paste", json!({}));
+                    })
+                    .unwrap();
+            });
+            let read = peer.request("session.view");
+            peer.reply(&read, reply);
+            drive(app, &peer);
+            let barrier = peer.request("fixture.after-paste");
+            peer.reply(&barrier, json!({"payload": {}}));
+            app.update(|cx| assert_eq!(workspace.read(cx).unwrap().view_floor(), 3));
+        }
+        app.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("fresh".into()));
+            workspace.update(cx, |ws, window, cx| ws.command_in(Command::Paste, window, cx)).unwrap();
+        });
+        let read = peer.request("session.view");
+        view["revision"] = json!(4);
+        peer.reply(&read, json!({"payload": {"view": view}}));
+        drive(app, &peer);
+        peer.expect_text(B, "fresh");
+        peer.expect_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_fresh_paste_after_unanswered_focus_checks_the_current_view() {
     with_test_clipboard_workspace(
         module_path!(),

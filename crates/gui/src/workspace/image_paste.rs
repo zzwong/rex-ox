@@ -196,6 +196,33 @@ pub struct PanePaste {
     started: PasteStarted,
 }
 
+impl PasteDestination {
+    fn resolve(self, ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<String> {
+        match self {
+            Self::Pane(block) => Some(block),
+            // A peer can move focus between the worker waking and this UI turn.
+            Self::FocusedAt(revision) if ws.view_floor() == revision => ws.focused_block(),
+            Self::FocusedAt(_) => None,
+            Self::Refreshed(focus, view) => {
+                // A rejected read leaves the unanswered choice for the next paste to check.
+                let raw = view.get("view").unwrap_or(&view);
+                if !raw["revision"].is_u64()
+                    || !matches!(raw.get("windows"), Some(Value::Array(_) | Value::Null))
+                    || !ws.apply_view(view)
+                {
+                    return None;
+                }
+                ws.badge_front_changed(cx);
+                let block = ws.focused_block()?;
+                if ws.local_pane_focus.as_ref().is_some_and(|pending| pending.revision.same_channel(&focus)) {
+                    ws.local_pane_focus = None;
+                }
+                Some(block)
+            }
+        }
+    }
+}
+
 impl PanePaste {
     pub(super) fn apply(self, ws: &mut Workspace, cx: &mut Context<Workspace>) {
         if self.control_id == ws.incarnation()
@@ -204,26 +231,14 @@ impl PanePaste {
             && !self.started.is_closed()
             && ws.has_surface(self.key)
         {
-            let block = match self.destination {
-                PasteDestination::Pane(block) => Some(block),
-                // A peer can move focus between the worker waking and this UI turn.
-                PasteDestination::FocusedAt(revision) if ws.view_floor() == revision => None,
-                PasteDestination::FocusedAt(_) => {
-                    ws.connection_receipt.input.note_failure(self.connection, InputFailure::WaitingDiscarded);
-                    ws.toast(UNCONFIRMED_FOCUS, true);
-                    cx.notify();
-                    return;
-                }
-                PasteDestination::Refreshed(focus, view) => {
-                    ws.on_front_view(view, cx);
-                    if ws.local_pane_focus.as_ref().is_some_and(|pending| pending.revision.same_channel(&focus)) {
-                        ws.local_pane_focus = None;
-                    }
-                    None
-                }
+            let Some(block) = self.destination.resolve(ws, cx) else {
+                ws.connection_receipt.input.note_failure(self.connection, InputFailure::WaitingDiscarded);
+                ws.toast(UNCONFIRMED_FOCUS, true);
+                cx.notify();
+                return;
             };
             ws.with_surface(self.key, |ws| {
-                ws.start_pane_paste(block, self.content, Some(self.started), &self.skip_text_in, cx);
+                ws.start_pane_paste(Some(block), self.content, Some(self.started), &self.skip_text_in, cx);
             });
         }
     }
