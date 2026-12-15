@@ -855,6 +855,37 @@ Ctrl+] then D detached with exit status zero. These runs checked bytes
 and grid dimensions. They did not check physical input, glyph placement,
 SSH or an input method.
 
+#### Ghostty with loopback SSH and Pinyin
+
+Ghostty 1.4.0-1.fc44 delivered the same input to `tui-demo` on four
+Xvfb paths. Each used a fresh Rex Server 1.0.1 at r31. OpenSSH 10.2p1
+used a private loopback server. Both tmux 3.8 servers used empty configs.
+A PTY recorder queried the active Kitty flags while `rex-tui` was attached.
+
+| Host path | `TERM` | Kitty flags | Pane grid before and after resize |
+| --- | --- | --- | --- |
+| Ghostty | `xterm-ghostty` | `31` | 103×35 to 79×23 |
+| Ghostty → SSH | `xterm-ghostty` | `31` | 103×35 to 79×23 |
+| Ghostty → tmux → tmux | `tmux-256color` | No reply | 103×33 to 79×21 |
+| Ghostty → SSH → tmux → tmux | `tmux-256color` | No reply | 103×33 to 79×21 |
+
+XTEST repeated the [layout and paste sequence](#ghostty-with-nested-tmux-on-x11)
+with window decorations off. Each pane received exactly `atlas界🙂é€@é`.
+A click sent one press and release at column 24, row 10. OSC 10 and 11
+returned `#ffffff` and `#282c34`. The recorder sent SIGTSTP, waited for
+`rex-tui` to stop and sent SIGCONT. The pane received `resume` once.
+Ctrl+] then D detached with status zero.
+
+On headless GNOME 50.6 Wayland, the same Ghostty and tmux versions used
+Rex Server 1.0.1 at r31. Direct Ghostty reported `xterm-ghostty` and
+Kitty flags `31`. Through two tmux servers, `tmux-256color` gave no
+Kitty reply. On both paths, IBus 1.5.34 with libpinyin 1.16.5 showed
+candidates below the preedit for `nihao`. The pane received no bytes
+until Space committed `你好` once. Both clients detached with status zero.
+
+These runs did not check a separate SSH machine, physical typing, wide
+glyph placement or live desktop theme notifications.
+
 #### xterm with nested tmux and loopback SSH
 
 On Xvfb, xterm 411 delivered the same input to `tui-demo` on four
