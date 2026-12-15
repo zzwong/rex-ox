@@ -19,7 +19,7 @@ use rex_core::{
 use serde_json::Value;
 
 use super::connection_receipt::AttemptKind;
-use super::displayed::Displayed;
+use super::displayed::{Displayed, REFRESH_NOTICE_DELAY};
 use super::{Command, ExactOpening, ExactSwitch, RestoreFallback, Workspace};
 
 pub(super) struct SwitchReply<'a> {
@@ -351,23 +351,34 @@ impl Workspace {
         self.cancel_session_choice(choice, cx)
     }
 
-    pub(crate) fn refresh_notice(&mut self, cx: &mut Context<Self>) -> Option<&'static str> {
-        if !self.current_control(self.accepted_epoch())
-            || !self.announced_after(self.shown_id(), self.view_floor())
-            || self.main_stage_requires_address()
+    pub(crate) fn refresh_stalled(&self) -> bool {
+        self.displayed.refresh_stalled()
+    }
+
+    pub(crate) fn retry_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.current_control(self.accepted_epoch())
+            && self.announced_after(self.shown_id(), self.view_floor())
+            && self.displayed.retry_stalled_refresh()
         {
+            self.refresh_announced_view();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn refresh_notice(&mut self, cx: &mut Context<Self>) -> Option<&'static str> {
+        if !self.current_control(self.accepted_epoch()) || !self.announced_after(self.shown_id(), self.view_floor()) {
             self.switches.refreshing = None;
             return None;
         }
         if self.displayed.refresh_stalled() {
-            return Some("Couldn’t refresh the session. Reopen it to try again.");
+            return Some("Couldn’t refresh the session.");
         }
         if let Some((visible, _)) = self.switches.refreshing {
             return visible.then_some("Refreshing the session…");
         }
         // A routine update should finish before the notice appears.
         let delay = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(250)).await;
+            cx.background_executor().timer(REFRESH_NOTICE_DELAY).await;
             let _ = this.update(cx, |ws, cx| {
                 if let Some((visible, _)) = &mut ws.switches.refreshing {
                     *visible = true;
@@ -383,7 +394,7 @@ impl Workspace {
     /// screen. Sending there or buffering for the new session would guess
     /// where the user meant to type. Reconnect has its own input lifetime.
     pub(super) fn reject_pending_session_input(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.displayed.awaiting_view_paint() && !self.main_stage_requires_address() {
+        if self.displayed.awaiting_view_paint() {
             self.clear_key_repeat();
             self.toast_wrapped("Input wasn’t sent while refreshing the session.", true);
             cx.notify();

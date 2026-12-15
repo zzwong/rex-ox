@@ -2010,6 +2010,9 @@ impl Workspace {
                     attach_outcome,
                     &[lease_phase, AttachmentPhase::view(installed)],
                 );
+                if attached && !installed && self.announced_after(self.shown_id(), self.view_floor()) {
+                    self.refresh_announced_view();
+                }
                 self.recover_switch_input(attached, cx);
                 if check_defaults {
                     self.send_theme();
@@ -3029,16 +3032,13 @@ impl Workspace {
             && self.resume_card.is_none()
     }
 
-    pub(crate) fn note_view_painted(&mut self) {
-        if self.surface.key.allows_stage_input() {
-            self.displayed.painted();
-        }
+    pub(crate) fn note_view_painted(&mut self, focus: Option<String>) {
+        self.displayed.painted(focus);
     }
 
     fn refresh_announced_view(&mut self) {
         let Some(ctl) = self.installed_control().cloned() else { return };
         let Some(read) = self.displayed.begin_refresh() else { return };
-        self.retain_addressed_main_keys();
         if let Some(input) = &self.input {
             input.invalidate_unaddressed_keys();
         }
@@ -3082,6 +3082,13 @@ impl Workspace {
             if self.role == WorkspaceRole::Quick {
                 self.resolve_quick_tab(arriving);
             }
+        }
+        if self.displayed.awaiting_view_paint()
+            && self.stage_focus_in(arriving) != self.stage_focused_block()
+            && matches!(self.key_repeat, Some((_, KeyRepeat::Terminal { .. } | KeyRepeat::Forward { .. })))
+        {
+            // A held key cannot start repeating into the new pane.
+            self.clear_key_repeat();
         }
         let rev = arriving.revision();
         self.reconcile_ordinary_pane_focus(rev);

@@ -877,6 +877,7 @@ impl Workspace {
             self.animate_stage_window(window);
         }
         if interactive {
+            self.note_view_painted(focused);
             self.trim_after_initial_paint(window, drawn, !moving);
         }
         #[cfg(feature = "terminal-bench")]

@@ -207,7 +207,10 @@ struct InputOrder {
 impl InputOrder {
     fn enqueue(&mut self, connection: u64, key: &mut QueuedKey) {
         if key.payload["block_id"].is_null() {
-            key.focus_epoch.get_or_insert(self.focus_epoch);
+            let epoch = key.focus_epoch.get_or_insert(self.focus_epoch);
+            if let KeyPair::Press(press) = &key.pair {
+                let _ = press.0.focus_epoch.set(*epoch);
+            }
         }
         if let Some(position) = &mut key.physical
             && position.before.is_none()
@@ -253,6 +256,7 @@ enum KeyPair {
 }
 
 struct PressState {
+    focus_epoch: OnceLock<u64>,
     reached_terminal: OnceLock<bool>,
     block: Option<String>,
 }
@@ -288,8 +292,7 @@ pub struct PhysicalKey {
 }
 
 /// Repeats and a one-shot release on the press's lane and connection.
-/// They use the same addressing as the press: by focus unless the press
-/// explicitly named a pane.
+/// A release that outlives server focus must name the original pane.
 pub struct KeyHold {
     input: TerminalInput,
     lane: LaneId,
@@ -362,7 +365,11 @@ impl KeyHold {
         if let Some(block) = &self.press.block {
             payload["block_id"] = json!(block);
         }
-        QueuedKey::new(payload, pair, Some(self.code), ready)
+        let mut key = QueuedKey::new(payload, pair, Some(self.code), ready);
+        if matches!(key.pair, KeyPair::Release(_)) {
+            key.focus_epoch = self.press.focus_epoch.get().copied();
+        }
+        key
     }
 
     fn submit(&self, key: QueuedKey) -> bool {
@@ -961,7 +968,7 @@ impl TerminalInput {
     ) -> Option<KeyHold> {
         let press = physical.filter(|physical| physical.pair_release).map(|p| {
             let block = payload["block_id"].as_str().map(str::to_owned);
-            (p.code, Arc::new(PressState { reached_terminal: OnceLock::new(), block }))
+            (p.code, Arc::new(PressState { focus_epoch: OnceLock::new(), reached_terminal: OnceLock::new(), block }))
         });
         let pair = press.as_ref().map_or(KeyPair::None, |(_, press)| KeyPair::Press(PendingPress(press.clone())));
         let mut key = QueuedKey::new(payload, pair, physical.map(|p| p.code), ready.clone());
@@ -1196,8 +1203,17 @@ impl Shared {
                     // Ordered keys also pass here when the worker releases them. A key
                     // can still be waiting on a physical release at that point.
                     let stale = key.focus_epoch.is_some_and(|epoch| epoch != order.focus_epoch);
-                    let ready =
-                        if stale { Some(false) } else { key.ready.as_ref().map_or(Some(true), |r| r.get().copied()) };
+                    // A confirmed key-down still needs its key-up, even if focus
+                    // changed while the press was in flight. Never guess a pane.
+                    let release_block = match (&key.pair, &id.target) {
+                        (KeyPair::Release(_), LaneTarget::Block(block)) if stale => Some(block),
+                        _ => None,
+                    };
+                    let ready = if stale && release_block.is_none() {
+                        Some(false)
+                    } else {
+                        key.ready.as_ref().map_or(Some(true), |r| r.get().copied())
+                    };
                     match ready {
                         None => return,
                         Some(false) => {
@@ -1215,7 +1231,10 @@ impl Shared {
                     if matches!(&key.pair, KeyPair::Release(press) if press.reached_terminal.get().is_none()) {
                         return;
                     }
-                    let Some(Item::Key(key)) = lane.queue.pop_front() else { unreachable!() };
+                    let Some(Item::Key(mut key)) = lane.queue.pop_front() else { unreachable!() };
+                    if let Some(block) = release_block {
+                        key.payload["block_id"] = json!(block);
+                    }
                     lane.queued -= KEY_SIZE;
                     order.finish_key(connection, &key);
                     let kind = key.kind();

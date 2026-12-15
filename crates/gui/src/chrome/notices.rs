@@ -231,6 +231,16 @@ impl Workspace {
         } else {
             (None, self.refresh_notice(cx)?.to_owned())
         };
+        let retry = (choice.is_none() && self.refresh_stalled()).then(|| {
+            kit::dialog_button(
+                "retry-session-refresh",
+                "Retry",
+                ButtonStyle::Neutral,
+                true,
+                theme,
+                cx.listener(|ws, _, _, cx| ws.retry_refresh(cx)),
+            )
+        });
         let cancel = choice.filter(|&choice| self.can_cancel_choice(choice)).map(|choice| {
             kit::dialog_button(
                 "cancel-session-switch",
@@ -276,6 +286,7 @@ impl Workspace {
                         .child(div().text_size(px(11.5)).text_color(color(theme.muted)).child("Terminal input paused")),
                 )
                 .children(cancel)
+                .children(retry)
                 .into_any_element(),
         )
     }
