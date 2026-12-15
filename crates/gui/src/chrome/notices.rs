@@ -237,7 +237,7 @@ impl Workspace {
                 ButtonStyle::Neutral,
                 true,
                 theme,
-                cx.listener(|ws, _, _, cx| ws.retry_refresh(cx)),
+                cx.listener(|ws, _, window, cx| ws.retry_refresh(window, cx)),
             )
         });
         let cancel = choice.filter(|&choice| self.can_cancel_choice(choice)).map(|choice| {
