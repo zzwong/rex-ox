@@ -1,0 +1,192 @@
+--- a/crates/gui/src/workspace/terminal_streams.rs
++++ b/crates/gui/src/workspace/terminal_streams.rs
+@@ -232,7 +232,52 @@
+         self.reconcile_size_presenters();
+     }
+
++    pub(super) fn trial_streams(&mut self) -> bool {
++        static POLICY: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++        let limit =
++            *POLICY.get_or_init(|| std::env::var("LAB_STREAM_TABS").ok().and_then(|n| n.parse().ok()).unwrap_or(0));
++        if limit == 0 {
++            return false;
++        }
++        let view = self.displayed.snapshot();
++        let Some(main) = self.surface.selected_tab_in(view) else { return false };
++        let tabs: Vec<_> = view.windows().filter_map(|w| w.id()).collect();
++        let Some(i) = tabs.iter().position(|t| *t == main) else { return false };
++        self.stream_history.retain(|id| id != main && tabs.contains(&id.as_str()));
++        self.stream_history.insert(0, main.to_owned());
++        self.stream_history.truncate(limit);
++        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
++        let mut wanted: Vec<String> =
++            self.presenters.presented_blocks(&identity, view, Some(main)).into_keys().map(str::to_owned).collect();
++        let mut plan = vec![main];
++        for tab in [tabs.get(i + 1), i.checked_sub(1).and_then(|j| tabs.get(j))]
++            .into_iter()
++            .flatten()
++            .copied()
++            .chain(self.stream_history.iter().map(String::as_str))
++        {
++            if plan.len() < limit && !plan.contains(&tab) {
++                plan.push(tab);
++            }
++        }
++        for id in plan {
++            if let Some(w) = view.window(id) {
++                for b in w.blocks().filter_map(|b| b.id()) {
++                    if !wanted.iter().any(|s| s == b) {
++                        wanted.push(b.to_owned());
++                    }
++                }
++            }
++        }
++        self.terminals.retain_in_view(&wanted.iter().map(String::as_str).collect());
++        for b in wanted {
++            self.ensure_stream(&b);
++        }
++        true
++    }
++
+     pub(super) fn reconcile_size_presenters(&mut self) {
++        self.trial_streams();
+         debug_assert_eq!(self.surface.key, SurfaceKey::Main);
+         let view = self.displayed.snapshot();
+         let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
+--- a/crates/gui/src/workspace.rs
++++ b/crates/gui/src/workspace.rs
+@@ -513,6 +513,7 @@
+     /// Bytes `write` was given, for tests of what reaches a program.
+     #[cfg(test)]
+     pub(crate) test_writes: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
++    stream_history: Vec<String>,
+     pub(crate) terminals: TerminalStreams,
+     theme_delivery: ThemeDelivery,
+     pub(crate) msg_tx: mpsc::UnboundedSender<Msg>,
+@@ -1463,6 +1464,7 @@
+             implicit_end: crate::closing::ImplicitEnd::new(settings.last_tab_closing),
+             #[cfg(test)]
+             test_writes: Default::default(),
++            stream_history: Vec::new(),
+             terminals,
+             theme_delivery: ThemeDelivery::default(),
+             msg_tx,
+@@ -3085,8 +3087,10 @@
+         self.terminals.retain_in_view(&alive);
+         self.theme_delivery.retain(&alive);
+         self.terminals.retain_size_candidates(&alive);
+-        for block in &terminals {
+-            self.ensure_stream(block);
++        if !self.trial_streams() {
++            for block in &terminals {
++                self.ensure_stream(block);
++            }
+         }
+         self.observe_pane_sizes();
+         self.refresh_parked_frames();
+--- a/tools/lab/relay.py
++++ b/tools/lab/relay.py
+@@ -190,7 +190,7 @@
+
+
+ def log(msg: str):
+-    print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
++    print(f"{time.monotonic_ns()} {msg}", flush=True)
+
+
+ async def watch(control, ready=None, gates=None):
+--- a/tools/lab/terminal_bench.py
++++ b/tools/lab/terminal_bench.py
+@@ -700,6 +700,7 @@
+     if case in SWITCH_CASES:
+         env["REX_GUI_BOUNDS"] = str(lab.dir / "logs" / f"{name}.bounds")
+     if case == "large-session":
++        env["LAB_STREAM_TABS"] = args.limit
+         startup_cache(env, (lab.dir if args.tab_cache == "shared" else job) / "cache")
+     if case == "startup":
+         startup_cache(env, job / "cache")
+@@ -794,6 +795,7 @@
+     try:
+         focus_gui(lab, args, display, child, events)
+         fixture = terminal_tabs.Fixture(job, sid, blocks, owners, ready, done, replies, offset)
++        fixture.relay = relay
+         stats = terminal_tabs.measure_tabs(lab, args, fixture, child, display, events, launch)
+         if args.gpu:
+             stats["gpu_proof"] = lab.wait(lambda: hardware_proof(Path(f"/proc/{child.pid}"), {}), 3,
+@@ -1045,6 +1047,7 @@
+                     link = f" / {tabs} tabs"
+                 for label, binary in order:
+                     print(f"{case} / {panes} pane(s){link} / repeat {rep}: {label} {binary}", file=sys.stderr, flush=True)
++                    args.limit = "0" if label == "baseline" else "4"
+                     result = trial(lab, args, next(job_ids), binary, case, panes, tokens, display,
+                                    gui_base=gui_base, relay=relay, rtt=rtt, tabs=tabs)
+                     emit({"kind": "trial", "role": label, "repeat": rep, **result}, out)
+--- a/tools/lab/terminal_tabs.py
++++ b/tools/lab/terminal_tabs.py
+@@ -174,7 +174,7 @@
+         start = display.timed_chord(*chord)
+         end = lab.wait(lambda: destination_paint(events, tab, ready[tab], done[tab], start),
+                        min(10, args.timeout), f"final output in tab {tab + 1}", child)
+-        samples.append({"tab": tab + 1, "visit": "revisit" if tab in seen else "first",
++        samples.append({"start": start, "tab": tab + 1, "visit": "revisit" if tab in seen else "first",
+                         "distance": abs(current - tab), "ms": (end - start) / 1e6})
+         if tab not in seen:
+             key(tab)
+@@ -183,6 +183,32 @@
+     checkpoint("sweep")
+     time.sleep(0.5)
+     checkpoint("final")
++    from perf_wire import marker_tag
++    log = lab.dir / "logs/relay.log"
++    def arrivals(offset):
++        with log.open() as f:
++            f.seek(offset)
++            data = f.read()
++        result = {}
++        for ts, tag in re.findall(r"^(\d+) conn \d+ data down perf data marker=(\w+)", data, re.M):
++            result.setdefault(tag, []).append(int(ts))
++        return result
++    first = arrivals(fixture.offset)
++    first_ms = (first[marker_tag(marker(ready[0]))][0] - launch) / 1e6
++    for row in samples:
++        begin = row.pop("start")
++        arrivals_ns = first[marker_tag(marker(done[row["tab"] - 1]))]
++        row["wire_ms"] = (max(t for t in arrivals_ns if t <= begin + row["ms"] * 1e6) - begin) / 1e6
++    fixture.relay.stop()
++    (job / "cut").touch()
++    lab.wait(lambda: (job / "sent").exists(), 5, "offline marker", child)
++    offset = log.stat().st_size
++    restart = time.monotonic_ns()
++    fixture.relay.start()
++    paint_ms = (paint(99999999, restart, "reconnect paint") - restart) / 1e6
++    time.sleep(1)
++    wire_ms = (arrivals(offset)[marker_tag(marker(99999999))][0] - restart) / 1e6
++    recovery = sample(lab, child, offset)
+     (job / "finish").touch()
+     receipts = read_worker_reports(lab, job, "keys", count, child)
+     if keys != [r["keys"] for r in receipts] or len(seen) != count:
+@@ -190,7 +216,8 @@
+     changes = {"idle": interval(checkpoints["settled"], checkpoints["idle"]),
+                "background": interval(checkpoints["before_load"], checkpoints["after_load"]),
+                "sweep": interval(checkpoints["after_load"], checkpoints["sweep"])}
+-    return {"tabs": count, "tab_cache": args.tab_cache, "intervals": changes,
++    return {"first_wire": first_ms, "reconnect": paint_ms, "reconnect_wire": wire_ms,
++            "recovery": recovery, "tabs": count, "tab_cache": args.tab_cache, "intervals": changes,
+             "idle_samples_ms": idle, "busy_samples_ms": busy,
+             "launch_to_content_ms": (initial - launch) / 1e6,
+             "launch_to_reply_ms": (reply - launch) / 1e6, "first_key_ms": (reply - injected) / 1e6,
+--- a/tools/lab/terminal_workload.py
++++ b/tools/lab/terminal_workload.py
+@@ -169,7 +169,12 @@
+     sent = keys = 0
+     began = None
+     stopped = False
++    recovered = False
+     while not finish.exists():
++        if not args.pane and not recovered and (args.folder / "cut").exists():
++            write(marker_line(99999999))
++            publish(args.folder / "sent", True)
++            recovered = True
+         if not stopped and stop.exists():
+             stopped = True
+             elapsed = time.monotonic() - began if began is not None else 0
