@@ -21,6 +21,7 @@ releases, see [stable recipe pins][pins].
 - Screen readers can follow the selected program in **Activity** above or below the panes while you type in the filter.
 - The pane menu exposes its highlighted item to screen readers.
 - **About Rex Ox** can check for updates and offer **Use previous version** after a reboot changes the filesystem device number for a verified tarball pair.
+- Switching hosts in `rex-gui` releases the previous workspace’s message queue and host notifications.
 - On one-line tarball installs, background downloads and **Install update** in **About Rex Ox** work when your home directory is a symlink.
 - In `rex-tui`, **Name session** and **Name window** reject a rename if you switched sessions or reconnected while editing the name.
 - On X11, `rex-gui` can show a program’s reply sooner as you type. Enter also clears the selection even if the program prints nothing.

@@ -325,6 +325,41 @@ fn vanished_exact_tab_does_not_install_the_active_substitute() {
 }
 
 #[::core::prelude::v1::test]
+fn replacing_the_root_retires_the_old_inbox_before_the_next_host_change() {
+    with_test_clipboard_workspace(
+        module_path!(),
+        "replacing_the_root_retires_the_old_inbox_before_the_next_host_change",
+        |handle, app| {
+            let host = "https://next.invalid";
+            app.run_until_parked();
+            let old = app.update(|cx| {
+                handle
+                    .update(cx, |ws, window, cx| {
+                        let tx = ws.msg_tx.clone();
+                        window.replace_root(cx, |window, cx| super::test_workspace_root_at(&ws.rt, host, window, cx));
+                        tx
+                    })
+                    .unwrap()
+            });
+            app.run_until_parked();
+            assert!(old.is_closed());
+            assert_eq!(old.strong_count(), 1);
+
+            assert!(crate::host_link::disconnect(host));
+            app.run_until_parked();
+            app.update(|cx| {
+                handle
+                    .update(cx, |ws, _, _| {
+                        assert_eq!(ws.endpoint(), host);
+                        assert!(matches!(ws.status(), Link::Disconnected { .. }));
+                    })
+                    .unwrap();
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn host_switch_ignores_late_completion_with_colliding_ids() {
     with_test_clipboard_workspace(
         module_path!(),
@@ -343,7 +378,7 @@ fn host_switch_ignores_late_completion_with_colliding_ids() {
                 handle
                     .update(cx, |ws, _, cx| {
                         let rx = fixture(ws, &rt, &a);
-                        Workspace::pump_msgs(handle.into(), rx, cx);
+                        ws._message_pump = Workspace::pump_msgs(handle.into(), rx, cx);
                         ws.on_view(source("left", 1));
                         ws.local_server = host.into();
                         ws.start_receipt(ws.receipt_destination(handle.window_id(), cx.entity_id()), cx).unwrap();
