@@ -100,6 +100,7 @@ pub struct Find {
     pub total: usize,
     pub selected: Option<usize>,
     anchors: [Option<MatchAnchor>; 2],
+    active_slot: usize,
     pending_steps: isize,
     pub hits: Vec<Hit>,
     pub opened: Instant,
@@ -225,7 +226,11 @@ impl Find {
         self.total = s.total_matches().unwrap_or(0);
         let Ok(screen) = t.active_screen() else { return };
         let slot = usize::from(screen == Screen::Alternate);
-        self.update_selection(pane, slot, output);
+        if self.active_slot != slot {
+            self.active_slot = slot;
+            self.pending_steps = 0;
+        }
+        self.update_selection(pane, output);
         let Some(s) = self.search.as_mut() else { return };
         let Some(t) = pane.terminal() else { return };
         if pane.viewport_revision() != viewport {
@@ -238,10 +243,10 @@ impl Find {
         }
     }
 
-    fn update_selection(&mut self, pane: &mut Pane, slot: usize, output: u64) {
+    fn update_selection(&mut self, pane: &mut Pane, output: u64) {
         let Some(s) = self.search.as_mut() else { return };
         let Some(t) = pane.terminal() else { return };
-        let anchor = &mut self.anchors[slot];
+        let anchor = &mut self.anchors[self.active_slot];
         let resize = pane.resize_serial();
         let steps = self.pending_steps;
         self.selected = None;
@@ -303,7 +308,7 @@ impl Find {
 
     pub fn can_step(&self) -> bool {
         self.has_search()
-            && (self.total > 0 || (self.busy && self.anchors.iter().any(Option::is_some)))
+            && (self.total > 0 || (self.busy && self.anchors[self.active_slot].is_some()))
             && !self.waiting_for_copy_match()
     }
 
@@ -340,8 +345,12 @@ impl Find {
         self.settled_count().map(|count| (count, self.feedback.live == Some(count)))
     }
 
+    fn waiting_to_accept(&self) -> bool {
+        self.waiting_for_copy_match() || self.pending_steps != 0
+    }
+
     fn ready_to_accept(&self) -> bool {
-        self.accept_when_ready && !self.waiting_for_copy_match()
+        self.accept_when_ready && !self.waiting_to_accept()
     }
 }
 
@@ -429,6 +438,7 @@ impl Workspace {
             total: 0,
             selected: None,
             anchors: [None, None],
+            active_slot: 0,
             pending_steps: 0,
             hits: Vec::new(),
             opened: now,
@@ -670,7 +680,7 @@ impl Workspace {
             // A search from copy mode is done when its match is: enter takes
             // it there and gives the keys back, rather than stepping on.
             "enter" if self.surface.find.as_ref().is_some_and(|f| f.from_copy) => {
-                if let Some(f) = self.surface.find.as_mut().filter(|f| f.waiting_for_copy_match()) {
+                if let Some(f) = self.surface.find.as_mut().filter(|f| f.waiting_to_accept()) {
                     f.accept_when_ready = true;
                 } else {
                     self.close_find(window, cx);
@@ -717,8 +727,14 @@ mod tests {
                     let check = |ws: &super::Workspace, position, cells: Vec<(u16, u16, u16)>| {
                         let f = ws.surface.find.as_ref().unwrap();
                         assert_eq!(f.settled_count(), Some(MatchCount { position, total: 3 }));
-                        let hits =
-                            f.hits.iter().filter(|h| h.selected).map(|h| (h.row, h.from, h.to)).collect::<Vec<_>>();
+                        let t = ws.terminals.get("b1").unwrap().pane.terminal().unwrap();
+                        let top = t.scrollbar().unwrap().offset as u16;
+                        let hits = f
+                            .hits
+                            .iter()
+                            .filter(|h| h.selected)
+                            .map(|h| (top + h.row, h.from, h.to))
+                            .collect::<Vec<_>>();
                         assert_eq!(hits, cells);
                     };
                     ws.find_step(FindDirection::for_enter(false), cx);
@@ -1024,6 +1040,43 @@ mod tests {
                     .unwrap();
             },
         );
+    }
+
+    #[test]
+    fn copy_find_accepts_the_queued_step_after_reflow() {
+        let name = "copy_find_accepts_the_queued_step_after_reflow";
+        with_test_workspace(module_path!(), name, |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.on_view(focused_pane_view("com.superlogical.terminal.shell"));
+                    let text = b"start\r\nfail one\r\nfail two\x1b[H";
+                    replace_test_terminal_stream(ws, "b1", test_terminal_snapshot(40, 6, text));
+                    ws.command_on("b1", crate::workspace::Command::CopyMode, window, cx);
+                    ws.surface.last_find = "fail".into();
+                    ws.open_copy_find(false, window, cx);
+                    assert_eq!(ws.surface.find.as_ref().unwrap().selected, Some(1));
+                    feed_test_terminal(ws, "b1", &resize(20));
+                    for key in ["down", "enter"] {
+                        ws.find_key(
+                            &KeyDownEvent {
+                                keystroke: Keystroke::parse(key).unwrap(),
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    ws.find_layout(window, cx);
+                })
+                .unwrap();
+            workspace
+                .update(cx, |ws, _, _| {
+                    assert!(ws.surface.find.is_none());
+                    assert_eq!(ws.surface.copy.as_ref().unwrap().at(), Pos::new(0, 2));
+                })
+                .unwrap();
+        });
     }
 
     #[test]
