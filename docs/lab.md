@@ -3421,6 +3421,47 @@ device. `scroll-held` reports the same metrics as `idle`. `swipe` and
 `last_event_to_last_paint_ms` from the final motion to the last paint
 (`null` when the last paint occurred before the final motion).
 
+### Compare completed trials offline
+
+Keep the raw files private. Run the summary on the JSON Lines files from
+`--compare`. It reads each file separately and prints selected measurements.
+It omits paths, host details, raw output and GPU device identifiers.
+
+```sh
+tools/lab/terminal_summary.py /path/to/benchmark-results/gnome/results.jsonl
+```
+
+Check the header for the display, renderer, workload and API cap. Only
+`large-session` records the negotiated revision. The summary labels quick
+checks separately. Check that both builds used the same server, driver,
+fonts and build options. Use unprofiled runs for timings.
+
+The summary matches baseline (B) and candidate (C) by repeat within each
+case, pane count, tab count and link delay. BC means the baseline ran first.
+Each pair contributes one difference between run medians. For example,
+suppose three idle typing pairs gave these later-key results in ms.
+
+```text
+Repeat and order: 1=BC 2=CB 3=BC
+Run medians B/C (C-B): 5.00/4.00 (-1.00) 5.00/32.00 (+27.00) 5.00/5.00 (+0.00)
+Pairs=3 lower=1 equal=1 higher=1 median difference=+0.00
+```
+
+The median difference is zero. The candidate took 27 ms longer in the
+one pair where it ran first. Repeat both orders before drawing a conclusion.
+The sample count `n`, median and nearest-rank p95 pool observations within
+each build. The range covers run medians. Repeated keys in one trial share
+a window. Read the first and later keys separately, including counts above
+20 ms. The timing ends at application paint and excludes physical
+presentation. Stage medians need not sum to the full operation's median.
+
+Missing or duplicate roles, incompatible grids or settings, missing GPU
+proof and malformed records produce diagnostics and a nonzero exit status.
+Complete pairs remain visible. Startup and switch trials can lack grid
+records. Treat `grids=unrecorded` as an unchecked condition. Older reports
+also omit planned repeat counts. A file that ends after a complete pair
+can then hide an unstarted repeat.
+
 ### Large sessions
 
 Use `large-session` to measure how hidden tabs affect the first visible

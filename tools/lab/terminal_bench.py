@@ -1024,15 +1024,16 @@ def run(lab, args, out):
         warn_default(lab.env())
         if "ansi" in args.only:
             make_ansi(lab.dir / "ansi.txt", args.ansi_rows)
+        pane_counts = (1, 8) if args.panes == "both" else (int(args.panes),)
         emit({"kind": "run", "rex": str(args.rex), "backend": args.backend, "size": args.size,
               "vulkan": "system-selection" if args.gpu else "lavapipe", "quick": args.quick,
               "seq_lines": args.seq_lines, "ansi_rows": args.ansi_rows, "redraw_hz": HZ,
               "redraw_seconds": args.redraw_seconds, "idle_seconds": args.idle_seconds,
               "key_samples": args.key_samples, "smooth_scrolling": args.smooth == "on",
+              "repeat": args.repeat, "pane_counts": pane_counts, "tabs": args.tabs,
               "cases": args.only, "link_rtts_ms": args.link_rtt, "api_revision_cap": args.api_revision,
               "startup_pairs": args.startup_pairs, "action_samples": args.samples, "burst_updates": args.burst_updates}, out)
         binaries = [("baseline", args.bin)] + ([("candidate", args.compare)] if args.compare else [])
-        pane_counts = (1, 8) if args.panes == "both" else (int(args.panes),)
         job_ids = itertools.count(1)
         tokens = iter(range(1, 100_000_000))
         relay = BenchRelay(lab, audit_perf=bool(args.tabs))

@@ -1,0 +1,117 @@
+"""Synthetic terminal benchmark reports. No server or display."""
+
+import contextlib
+import io
+import json
+import unittest
+
+from terminal_summary import summarize
+
+
+def run(**changes):
+    return {"kind": "run", "backend": "gnome", "size": "1400x900", "vulkan": "system-selection",
+            "quick": False, "smooth_scrolling": True, "seq_lines": 2000000, "ansi_rows": 120000,
+            "redraw_hz": 60, "redraw_seconds": 8, "idle_seconds": 8, "key_samples": 3, "startup_pairs": 1,
+            "action_samples": 10, "burst_updates": 60, "cases": ["key-idle"], "link_rtts_ms": None,
+            "api_revision_cap": None, "repeat": 1, "pane_counts": [1], "rex": "/private/rex", **changes}
+
+
+def proof():
+    return {"driver": "amdgpu", "render_node": "/dev/dri/renderD128",
+            "vulkan_icd": "libvulkan_radeon.so", "gfx_delta_ns": 123}
+
+
+def trial(role, repeat, later=5, **changes):
+    def key(ms):
+        return {"inject_to_paint_ms": ms, "inject_to_handler_ms": 1, "handler_to_pty_ms": 1,
+                "pty_to_paint_ms": ms - 2, "inject_to_frame_ms": 3, "frame_to_paint_ms": ms - 3,
+                "relay_rtt_ms": 0.7}
+
+    return {"kind": "trial", "case": "key-idle", "role": role, "repeat": repeat,
+            "panes": 1, "pane_grids": [{"cols": 170, "rows": 40}], "gpu_proof": proof(),
+            "binary": "/private/gui", "output": "private data", "host": "private.example.invalid",
+            "key_samples": [key(23), key(later), key(later)], **changes}
+
+
+class SummaryTests(unittest.TestCase):
+    def render(self, *rows, valid=True):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            ok = summarize(s if isinstance(s, str) else json.dumps(s) for s in rows)
+        text = output.getvalue()
+        self.assertEqual(ok, valid, text)
+        for secret in ("private", "/dev/dri", "libvulkan"):
+            self.assertNotIn(secret, text)
+        return text
+
+    def test_alternating_order_counts_pairs_not_keystrokes(self):
+        text = self.render(run(repeat=3), trial("baseline", 1), trial("candidate", 1, 4),
+                           trial("candidate", 2, 32), trial("baseline", 2),
+                           trial("baseline", 3), trial("candidate", 3))
+        self.assertIn("1=BC 2=CB 3=BC", text)
+        self.assertIn("first inject_to_paint_ms\n    baseline  n=3 p50=23.00", text)
+        later = text.split("later inject_to_paint_ms")[1].split("later inject_to_handler_ms")[0]
+        self.assertIn("candidate n=6 p50=5.00 p95=32.00 max=32.00 run range=4.00..32.00", later)
+        self.assertIn("5.00/4.00 (-1.00) 5.00/32.00 (+27.00) 5.00/5.00 (+0.00)", later)
+        self.assertIn("Pairs=3 lower=1 equal=1 higher=1 median difference=+0.00", later)
+        self.assertIn("CB pairs=1 median difference=+27.00", later)
+        self.assertIn("Keys above 20 ms per run B/C: 0/0 0/2 0/0", later)
+        self.assertIn("later pty_to_paint_ms", text)
+
+    def test_excludes_mismatched_grids_and_missing_gpu_evidence(self):
+        text = self.render(run(repeat=3), trial("baseline", 1), trial("candidate", 1, pane_grids=[dict(cols=1, rows=1)]),
+                           trial("candidate", 2, gpu_proof=None), trial("baseline", 2),
+                           trial("baseline", 3), trial("candidate", 3, gpu_proof=proof() | {"gfx_delta_ns": 0}),
+                           valid=False)
+        self.assertIn("different grids", text)
+        self.assertEqual(text.count("missing or invalid GPU proof"), 2)
+        self.assertNotIn("Pairs=", text)
+
+    def test_truncated_file_preserves_complete_pairs_and_detects_missing_tail(self):
+        text = self.render(run(repeat=3), trial("baseline", 1), trial("candidate", 1), trial("candidate", 2),
+                           '{"private":', valid=False)
+        self.assertIn("Line 5 excluded", text)
+        self.assertIn("Repeat 2 excluded, missing baseline", text)
+        self.assertIn("Missing complete repeats, observed 2 of 3", text)
+        self.assertIn("Pairs=1", text)
+
+    def test_duplicate_and_unknown_metadata(self):
+        self.assertIn("duplicate baseline", self.render(run(), trial("baseline", 1), trial("baseline", 1),
+                                                       trial("candidate", 1), valid=False))
+        self.assertIn("invalid run metadata", self.render(run(backend="private"), valid=False))
+        self.assertIn("invalid measurement", self.render(run(), trial("baseline", 1),
+                                                        trial("candidate", 1, float("nan")), valid=False))
+
+    def test_quick_software_zero_delay_relay_is_distinct_from_direct(self):
+        rows = [trial(role, 1, gpu_proof=None, target_rtt_ms=0, relay_one_way_ms=0) for role in ("baseline", "candidate")]
+        text = self.render(run(quick=True, vulkan="lavapipe", link_rtts_ms=[0], api_revision_cap=25), *rows)
+        for field in ("Quick check", "lavapipe", "API cap=r25", "relay RTT=0 ms", "relay_rtt_ms"):
+            self.assertIn(field, text)
+        self.assertNotIn("direct", text)
+        self.assertIn("excluded", self.render(run(), *rows, valid=False))
+
+    def test_startup_separates_cache_and_checks_each_launch(self):
+        rows = []
+        for role in ("baseline", "candidate"):
+            launches = [{"pair": 1, "cache": cache, "launch_to_frame_ms": frame, "launch_to_content_ms": frame + 5,
+                         "gpu_proof": proof()} for cache, frame in (("cold", 100), ("warm", 70))]
+            rows.append({"kind": "trial", "role": role, "case": "startup", "panes": 1, "repeat": 1, "samples": launches})
+        header = run(cases=["startup"])
+        del header["repeat"]
+        text = self.render(header, *rows)
+        self.assertIn("Expected repeat count unrecorded", text)
+        self.assertIn("grids=unrecorded", text)
+        self.assertIn("cold launch_to_content_ms\n    baseline  n=1 p50=105.00", text)
+        self.assertIn("warm launch_to_frame_ms\n    baseline  n=1 p50=70.00", text)
+        self.assertIn("warm frame_to_content_ms\n    baseline  n=1 p50=5.00", text)
+        del rows[1]["samples"][1]["gpu_proof"]
+        self.assertIn("GPU proof", self.render(header, *rows, valid=False))
+
+    def test_last_pane_defines_output_completion(self):
+        rows = [trial(role, 1, panes=2, pane_grids=[dict(cols=85, rows=40)] * 2, case="seq",
+                      seconds=1, fps=20, gui_cpu_pct=10, pane_complete_ms=[200, 1000],
+                      phase_ms_per_frame={k: {"p50": 0.1} for k in ("feed", "refresh", "paint")})
+                for role in ("baseline", "candidate")]
+        text = self.render(run(cases=["seq"], pane_counts=[2]), *rows)
+        self.assertIn("release_to_last_paint_ms\n    baseline  n=1 p50=1000.00", text)
+        self.assertIn("paint_ms_per_frame_p50", text)
