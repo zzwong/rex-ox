@@ -442,6 +442,62 @@ fn check_first_inventory_reveal(name: &str, fresh_selection: bool) {
 }
 
 #[test]
+fn tab_numbers_only_announce_the_current_sessions_unfiltered_positions() {
+    use crate::workspace::tests::{show_test_snapshot, with_test_native_input_workspace};
+    use gpui_kit::{px, size};
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "tab_numbers_only_announce_the_current_sessions_unfiltered_positions",
+        |workspace, cx| {
+            cx.simulate_resize(size(px(920.), px(740.)));
+            cx.simulate_accessibility_activation();
+            workspace
+                .update(cx, |ws, _, cx| {
+                    seed_fold_workspace(ws, "unix:///builder.sock");
+                    ws.motion = crate::motion::Style::Off;
+                    ws.sidebar_open = true;
+                    ws.settings.show_tab_numbers = true;
+                    show_test_snapshot(
+                        ws,
+                        json!({"session_id":"same", "active_window_id":"w", "windows":[
+                            {"window_id":"first","label":"skip"}, {"window_id":"w","label":"terminal"}
+                        ]}),
+                    );
+                    ws.sidebar_state.apply_view_result(
+                        ws.sidebar_state.epoch(),
+                        "spare",
+                        false,
+                        Ok(&json!({
+                            "revision":1,"windows":[{"window_id":"w","label":"terminal"}]
+                        })),
+                    );
+                    ws.sidebar_state.set_filter_query("terminal".into());
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let names = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .map(|node| &node["aria"])
+                    .filter(|node| node["label"] == "terminal")
+                    .collect::<Vec<_>>();
+                assert_eq!(names.len(), 4, "{names:?}");
+                let numbered = names.iter().filter(|node| !node["position_in_set"].is_null()).collect::<Vec<_>>();
+                assert_eq!(numbered.len(), 1, "{names:?}");
+                assert_eq!(numbered[0]["position_in_set"], 2);
+                assert_eq!(numbered[0]["size_of_set"], 2);
+            });
+        },
+    );
+}
+
+#[test]
 fn anything_finds_a_tab_already_observed_by_the_sidebar() {
     with_fold_workspace("anything_finds_a_tab_already_observed_by_the_sidebar", |ws, _, _| {
         let items = crate::anything::items(ws, false);
@@ -997,4 +1053,57 @@ fn cached_tab_icons_resolve_a_focused_pane_that_moved() {
         assert_eq!(ws.cached_tab_icons(tab, 1), [Some(TabMark::Block(View::Unsupported))]);
         assert_eq!(ws.cached_tab_icons(tab, 2), [Some(TabMark::Block(View::Unsupported)), None]);
     });
+}
+
+#[test]
+fn favorite_options_distinguish_hosts_and_announce_only_the_selected_pin_state() {
+    use crate::{palette::Mode, workspace::tests::with_test_native_input_workspace};
+    use gpui_kit::VisualTestContext;
+    with_test_native_input_workspace(
+        module_path!(),
+        "favorite_options_distinguish_hosts_and_announce_only_the_selected_pin_state",
+        |workspace, cx| {
+            cx.simulate_accessibility_activation();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    seed_fold_workspace(ws, "unix:///builder.sock");
+                    let mut snapshot = ws.host_sidebar.cache.get("/builder.sock").unwrap().clone();
+                    snapshot.tabs.remove("logs");
+                    ws.host_sidebar.cache.seed("/builder.sock", snapshot);
+                    ws.motion = crate::motion::Style::Off;
+                    ws.on_view(json!({"windows":[{"window_id":"w","label":"terminal"}]}));
+                    ws.open_palette(Mode::Anything, window, cx);
+                    let p = ws.palette.as_mut().unwrap();
+                    p.input.update(cx, |i, cx| i.set_value("terminal", window, cx));
+                    p.refilter(cx);
+                })
+                .unwrap();
+            let labels = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                    tree["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .filter_map(|node| node["aria"]["label"].as_str().map(str::to_owned))
+                        .collect::<Vec<_>>()
+                })
+            };
+            let first = labels(cx);
+            assert!(first.iter().any(|s| s.starts_with("terminal · Tab 1 · ")), "{first:?}");
+            assert!(
+                first.iter().any(|s| s.starts_with("terminal · builder · ") && s.ends_with(" · Tab 1 · compile")),
+                "{first:?}"
+            );
+            assert!(first.iter().any(|s| s == "Result 1 of 2. Tab not pinned. Press Ctrl+Enter to pin."), "{first:?}");
+            for state in ["Pinned tab. Press Ctrl+Enter to unpin.", "Tab not pinned. Press Ctrl+Enter to pin."] {
+                workspace.update(cx, |ws, _, cx| ws.toggle_favorite(cx)).unwrap();
+                let after = labels(cx);
+                assert!(after.contains(&format!("Result 1 of 2. {state}")), "{after:?}");
+            }
+        },
+    );
 }

@@ -309,6 +309,7 @@ impl Workspace {
         };
         let transfer_summary = transfer_detail.as_ref().map(|(lines, note)| transfer_summary(lines, note));
         let mut transfer_announcement = None;
+        let mut pin_announcement = None;
         let question_picks = p.prompt.as_ref().is_some_and(|a| a.prompt.kind != prompt::Kind::Input);
         let glyphs = p.glyphs();
         let new_session_keys = sessions.then(|| self.keys.hint(&Command::NewSession)).flatten();
@@ -442,6 +443,28 @@ impl Workspace {
                                 workspace.update(cx, |ws, cx| ws.accept_rendered_palette_row(&rendered, window, cx));
                         })
                         .into_any_element()
+                } else if let Some(place) = item.place.as_deref()
+                    && let Some(pin) = &place.pin
+                {
+                    if lit {
+                        // Keep terminal titles and host details out of the live region.
+                        pin_announcement =
+                            Some(format!("Result {} of {}. {}", n + 1, p.shown.len(), pin.description()));
+                    }
+                    let name = if place.detail.is_empty() {
+                        item.title.clone()
+                    } else {
+                        format!("{} · {}", item.title, place.detail)
+                    };
+                    result_option(
+                        row,
+                        name.into(),
+                        Some(pin.description()),
+                        lit,
+                        None,
+                        !submitting && unavailable.is_none(),
+                    )
+                    .into_any_element()
                 } else if commands || keybindings || question_picks {
                     result_option(row, item.title.clone().into(), item.keys.as_deref(), lit, unavailable, !submitting)
                         .into_any_element()
@@ -607,7 +630,7 @@ impl Workspace {
             .when(empty && message.is_none(), |d| {
                 let row = empty_row(empty_text, theme);
                 if transfer_browser || transfer_choices {
-                    d.child(transfer_status(row, "transfer-empty", empty_text))
+                    d.child(palette_status(row, "transfer-empty", empty_text))
                 } else {
                     d.child(row)
                 }
@@ -678,9 +701,10 @@ impl Workspace {
                                     let footer = footer(&foot.hints, foot.dimmed, theme);
                                     // Keep keyboard focus in the field, but announce the painted row
                                     // whose action the key hints describe.
-                                    match transfer_announcement {
-                                        Some(text) => d.child(transfer_status(footer, "transfer-highlight", text)),
-                                        None => d.child(footer),
+                                    match (transfer_announcement, pin_announcement) {
+                                        (Some(text), _) => d.child(palette_status(footer, "transfer-highlight", text)),
+                                        (_, Some(text)) => d.child(palette_status(footer, "pin-highlight", text)),
+                                        _ => d.child(footer),
                                     }
                                 }),
                         )
@@ -860,7 +884,7 @@ fn transfer_review_label(text: String) -> Stateful<Div> {
     div().id("transfer-review-details").role(AccessibleRole::Label).aria_value(text)
 }
 
-fn transfer_status(row: Div, id: &'static str, text: impl Into<SharedString>) -> Stateful<Div> {
+fn palette_status(row: Div, id: &'static str, text: impl Into<SharedString>) -> Stateful<Div> {
     row.id(id).role(AccessibleRole::Status).aria_label(text).a11y_synthetic_children(|tree| {
         tree.parent_node().set_live(accesskit::Live::Polite);
     })

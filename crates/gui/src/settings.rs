@@ -1437,6 +1437,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "blink_speed",
     "blocked_rule",
     "bold_bright",
+    "bold_weight",
     "character_spacing_pct",
     "character_spacing_px",
     "character_spacing_unit",
@@ -1518,6 +1519,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "show_key_hints",
     "show_system_notifications",
     "show_tab_icons",
+    "show_tab_numbers",
     "sidebar_swipe",
     "sidebar_text_size",
     "smooth_scrolling",
@@ -1670,6 +1672,7 @@ pub struct Settings {
     pub animation_style: AnimationStyle,
     pub icon_style: IconStyle,
     pub tabs_fill_space: bool,
+    pub show_tab_numbers: bool,
     pub show_tab_icons: u8,
     pub tab_icon_color: TabIconColor,
     pub shell_icon_theme: ShellIconTheme,
@@ -1705,6 +1708,8 @@ pub struct Settings {
     pub font_face: Option<FontFace>,
     /// The OpenType weight class, 100 to 900.
     pub font_weight: u16,
+    /// A program’s bold attribute can select a weight independently of the base face.
+    pub bold_weight: Option<u16>,
     pub line_height_pct: i16,
     pub character_spacing_pct: i16,
     pub character_spacing_px: i16,
@@ -1834,6 +1839,7 @@ impl Default for Settings {
             animation_style: AnimationStyle::default(),
             icon_style: IconStyle::default(),
             tabs_fill_space: false,
+            show_tab_numbers: false,
             show_tab_icons: 3,
             tab_icon_color: TabIconColor::default(),
             shell_icon_theme: ShellIconTheme::default(),
@@ -1854,6 +1860,7 @@ impl Default for Settings {
             font_style: FontStyle::default(),
             font_face: None,
             font_weight: TerminalFontWeight::Regular.number(),
+            bold_weight: None,
             line_height_pct: 0,
             character_spacing_pct: 0,
             character_spacing_px: 0,
@@ -2007,6 +2014,7 @@ impl Settings {
         s.animation_style = v["animation_style"].as_str().and_then(AnimationStyle::parse).unwrap_or_default();
         s.icon_style = v["icon_style"].as_str().and_then(IconStyle::parse).unwrap_or_default();
         s.tabs_fill_space = v["tabs_fill_space"].as_bool().unwrap_or(s.tabs_fill_space);
+        s.show_tab_numbers = v["show_tab_numbers"].as_bool().unwrap_or(s.show_tab_numbers);
         s.show_tab_icons =
             v["show_tab_icons"].as_u64().map_or(s.show_tab_icons, |n| n.min(u64::from(TAB_ICON_LIMIT)) as u8);
         s.tab_icon_color = v["tab_icon_color"].as_str().and_then(TabIconColor::parse).unwrap_or_default();
@@ -2062,6 +2070,8 @@ impl Settings {
             || v["font_weight"].as_str().and_then(TerminalFontWeight::parse_any).map_or(400, |w| w.number()),
             |n| n.clamp(u64::from(*FONT_WEIGHTS.start()), u64::from(*FONT_WEIGHTS.end())) as u16,
         );
+        s.bold_weight =
+            v["bold_weight"].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| FONT_WEIGHTS.contains(n));
         s.ligatures = v["ligatures"].as_bool().unwrap_or(s.ligatures);
         s.render_bold_italic = v["render_bold_italic"].as_str().and_then(RenderBoldItalic::parse).unwrap_or_default();
         s.improve_text_contrast = v["improve_text_contrast"].as_bool().unwrap_or(s.improve_text_contrast);

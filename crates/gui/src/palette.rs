@@ -104,6 +104,7 @@ pub enum Action {
     Pane(String),
     /// A tab or pane of any session: the session, then which.
     Go(String, crate::anything::Aim),
+    UnavailableFavorite(Box<crate::anything::favorites::Favorite>),
     /// A session or tab from a sidebar snapshot, keyed by its host rather than its display name.
     GoObserved {
         host: String,
@@ -225,7 +226,7 @@ pub struct Item {
     pub place: Option<Box<crate::anything::Place>>,
     /// The command list's group it is listed in.
     pub group: Group,
-    /// The section heading for a row in a setting's step.
+    /// The section heading in a setting's step or Go to Anything.
     pub heading: Option<&'static str>,
 }
 
@@ -569,6 +570,7 @@ struct CommandAvailability {
 impl CommandAvailability {
     fn why(self, action: &Action) -> Option<&'static str> {
         match action {
+            Action::UnavailableFavorite(_) => Some("Unavailable"),
             Action::Run(Command::UndoClose) => (!self.connected).then_some(UNDO_CLOSE_DISCONNECTED),
             Action::Run(Command::MoveTabToNewWindow) => self.tab_move.map(TabMoveUnavailable::message),
             Action::Run(Command::MoveTabToSession(forward)) => {
@@ -1136,6 +1138,9 @@ impl Workspace {
         {
             return;
         }
+        if matches!(action, Action::UnavailableFavorite(_)) {
+            return;
+        }
         if matches!(action, Action::Transfer(_))
             && !self.palette.as_ref().is_some_and(|p| Some(p.input.entity_id()) == transfer_input)
         {
@@ -1289,6 +1294,7 @@ impl Workspace {
             | Action::FollowedTheme
             | Action::OpenStep(_)
             | Action::Back
+            | Action::UnavailableFavorite(_)
             | Action::Dir(Step::Open(_) | Step::Pick { .. } | Step::Go(_) | Step::Insert(_))
             | Action::Answer(_)
             | Action::Tick(_)
@@ -1377,14 +1383,10 @@ impl Workspace {
         let hosts_changed = p.settings.remote_hosts != self.settings.remote_hosts;
         let recent_changed = p.settings.recent_paths != self.settings.recent_paths;
         p.settings = self.settings.clone();
-        // Font style lists the terminal font's faces, so a change of family
-        // relists it rather than refiltering the old family's rows.
-        let font_style = p.mode == Mode::Setting(crate::setting_actions::FONT_STYLE_ACTION);
-        if font_style {
-            self.refresh_font_style_step(cx);
-            return;
-        }
         match p.mode {
+            Mode::Setting(crate::setting_actions::FONT_STYLE_ACTION | crate::setting_actions::BOLD_WEIGHT_ACTION) => {
+                self.refresh_font_step(cx)
+            }
             Mode::Commands => refresh_status_tails(&mut p.items, &self.settings),
             Mode::AddHost if hosts_changed => {
                 if let crate::tailnet::TailnetList::Ready(peers) = &p.tailnet {
@@ -1409,18 +1411,15 @@ impl Workspace {
         }
     }
 
-    /// Relists the Font Style step from the terminal font's cached faces, for
-    /// a family change and for faces that arrive after the step opened with
-    /// the four styles.
-    pub(crate) fn refresh_font_style_step(&mut self, cx: &App) {
+    /// Font Style and Bold Weight can both open before the background
+    /// font lookup finishes. Keep the selection by action as rows arrive.
+    pub(crate) fn refresh_font_step(&mut self, cx: &App) {
+        use crate::setting_actions::{BOLD_WEIGHT_ACTION, FONT_STYLE_ACTION};
         let Some(p) = self.palette.as_mut() else { return };
-        if p.mode != Mode::Setting(crate::setting_actions::FONT_STYLE_ACTION) {
-            return;
-        }
+        let Mode::Setting(name @ (FONT_STYLE_ACTION | BOLD_WEIGHT_ACTION)) = p.mode else { return };
         p.settings = self.settings.clone();
-        if let Some(decl) = crate::setting_actions::find(crate::setting_actions::FONT_STYLE_ACTION) {
-            let items = decl.values(&p.settings);
-            p.replace_items(items, cx);
+        if let Some(decl) = crate::setting_actions::find(name) {
+            p.replace_items(decl.values(&p.settings), cx);
         }
     }
 
@@ -1765,6 +1764,14 @@ impl Workspace {
                 } else {
                     self.palette_accept(window, cx);
                 }
+            }
+            return;
+        }
+        if secondary && self.palette.as_ref().is_some_and(|p| p.mode == Mode::Anything && p.quick_switch.is_none()) {
+            if !held {
+                self.refresh_anything_items(cx);
+                self.toggle_favorite(cx);
+                self.refresh_anything_items(cx);
             }
             return;
         }

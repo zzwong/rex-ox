@@ -41,6 +41,7 @@ pub const STARTUP_COMMAND_ACTION: &str = "client.setting.terminal.shell.command"
 pub(crate) const NEW_SESSION_DEFAULT_FOLDER_ACTION: &str = "client.setting.terminal.new_sessions.default_folder";
 /// Font style, which also takes a face the terminal font installs.
 pub const FONT_STYLE_ACTION: &str = "client.setting.terminal.typography.style";
+pub(crate) const BOLD_WEIGHT_ACTION: &str = "client.setting.terminal.advanced_fonts.bold_weight";
 /// Links That Open Apps, which only the window's own controls may change.
 pub const CUSTOM_SCHEMES_ACTION: &str = "client.setting.terminal.links.custom_schemes";
 pub const FALLBACK_FONTS: &str = "client.setting.terminal.advanced_fonts.fallback_fonts";
@@ -187,6 +188,10 @@ pub struct Preset {
     /// The action the row runs, when it isn't this setting's own value: the
     /// blink Off preset turns blinking off rather than setting an interval.
     sets: Option<(&'static str, &'static str)>,
+}
+
+fn weight_presets() -> Vec<(String, String)> {
+    FONT_WEIGHTS.step_by(100).map(|n| (n.to_string(), n.to_string())).collect()
 }
 
 macro_rules! toggle {
@@ -593,6 +598,11 @@ pub static DECLS: &[Decl] = &[
         "Settings",
         "always show on hover hidden auto-hide autohide toolbar tab bar title row reveal minimal setting preference",
     ),
+    switch(
+        toggle!("client.setting.interface.tabs.numbers", "Tab Numbers", show_tab_numbers),
+        "Show Tab Numbers",
+        "Hide Tab Numbers",
+    ).with_search_metadata("Settings", "tab position index shortcut go to tab toolbar sidebar"),
     toggle!("client.setting.interface.tab_behavior.fill", "Tabs Fill Available Space", tabs_fill_space)
         .with_search_metadata(
             "Settings",
@@ -1123,6 +1133,37 @@ pub static DECLS: &[Decl] = &[
         "font style face variant italic regular light medium semibold book setting preference",
     ),
     Decl {
+        name: BOLD_WEIGHT_ACTION,
+        title: "Bold Weight",
+        keywords: None,
+        category: None,
+        row: None,
+        shown: None,
+        listed: true,
+        field: "bold_weight",
+        kind: Kind::Choice(Choice {
+            values: || std::iter::once(("auto".into(), "Automatic".into())).chain(weight_presets()).collect(),
+            grouped: false,
+            fixed: true,
+            faces: false,
+            key_list: None,
+            mac_values: &[],
+            get: |s| s.bold_weight.map_or_else(|| "auto".to_owned(), |n| n.to_string()),
+            set: |s, key| {
+                s.bold_weight = match key {
+                    "auto" => None,
+                    _ => match key.parse::<u16>().ok().filter(|n| FONT_WEIGHTS.contains(n)) {
+                        Some(weight) => Some(weight),
+                        None => return false,
+                    },
+                };
+                true
+            },
+            step: None,
+            nearest: None,
+        }),
+    }.with_search_metadata("Settings", "terminal bold italic font weight automatic"),
+    Decl {
         name: "client.setting.terminal.typography.weight",
         title: "Terminal Font Weight",
         keywords: None,
@@ -1134,12 +1175,7 @@ pub static DECLS: &[Decl] = &[
         // A choice rather than a typed number, so a key binding can name one
         // of the nine weights.
         kind: Kind::Choice(Choice {
-            values: || {
-                (*FONT_WEIGHTS.start()..=*FONT_WEIGHTS.end())
-                    .step_by(100)
-                    .map(|n| (n.to_string(), n.to_string()))
-                    .collect()
-            },
+            values: weight_presets,
             grouped: false,
             fixed: true,
             faces: false,

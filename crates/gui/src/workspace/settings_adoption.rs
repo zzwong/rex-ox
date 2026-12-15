@@ -381,24 +381,36 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Reads the terminal font's faces off the UI thread, because layout only
-    /// ever reads the cache, and asks every window to measure again when they
-    /// arrive: until then a saved face draws its Font style instead.
+    /// A variable family has no static face list. Its axis still matters
+    /// to the palette, even if the user never opens Settings.
     pub(super) fn read_terminal_faces(family: &str, cx: &mut Context<Self>) {
-        if crate::settings_window::model::faces_known(family) {
+        use crate::settings_window::model;
+        if model::faces_known(family) && model::cached_weight_axis(family).is_some() {
             return;
         }
-        let read = family.to_owned();
+        let family = family.to_owned();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().spawn(async move { crate::settings_window::model::fetch_faces(&read) }).await;
-            let _ = this.update(cx, |ws, cx| {
-                // A Font Style step opened before the faces were read lists
-                // the four styles until they arrive.
-                ws.refresh_font_style_step(cx);
-                // Deferred: this window is the one being updated.
-                cx.defer(|cx: &mut App| {
+            let read = family.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    if !model::faces_known(&read) {
+                        model::fetch_faces(&read);
+                    }
+                    if model::cached_weight_axis(&read).is_none() {
+                        model::remember_weight_axis(&read, model::variable_weight_axis(&read));
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |_, cx| {
+                // Deferred because the initiating window is being updated.
+                cx.defer(move |cx: &mut App| {
                     for window in workspace_windows(cx) {
-                        let _ = window.update(cx, |_, _, cx| cx.notify());
+                        let _ = window.update(cx, |ws, _, cx| {
+                            if terminal_family(&ws.settings).eq_ignore_ascii_case(&family) {
+                                ws.refresh_font_step(cx);
+                                cx.notify();
+                            }
+                        });
                     }
                 });
             });

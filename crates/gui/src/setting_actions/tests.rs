@@ -366,7 +366,9 @@ const MAC: &[(&str, &str)] = &[
 /// Settings only this client has, or that the Mac app gives no action,
 /// under names of its own in the Mac's scheme.
 const OWN: &[&str] = &[
+    "client.setting.interface.tabs.numbers",
     "client.setting.terminal.typography.weight",
+    "client.setting.terminal.advanced_fonts.bold_weight",
     "client.setting.terminal.advanced_fonts.character_spacing_px",
     "client.setting.notifications.activity.animate_blocked",
     "client.setting.interface.window.back_forward_buttons",
@@ -1010,6 +1012,46 @@ fn values_are_checked_before_they_are_set() {
     // The default size is kept as no size at all, as Settings keeps it.
     size.apply(&mut s, Some(&json!(crate::stage::FONT_SIZE))).unwrap();
     assert_eq!(s.font_size, None);
+}
+
+#[::core::prelude::v1::test]
+fn bold_weight_picker_offers_installed_and_saved_weights_as_valid_actions() {
+    let d = find("client.setting.terminal.advanced_fonts.bold_weight").unwrap();
+    let family = "Lab Static Bold Weight";
+    model::remember_weight_axis(family, None);
+    model::remember_faces(
+        family,
+        Some(vec![
+            model::FontFaceInfo { style: "Book".into(), weight: 350, italic: false },
+            model::FontFaceInfo { style: "Bold".into(), weight: 700, italic: false },
+        ]),
+    );
+    for saved in [None, Some(350), Some(650)] {
+        let s = Settings { font_family: Some(family.to_owned()), bold_weight: saved, ..Settings::default() };
+        let rows = d.values(&s);
+        assert!(rows.iter().any(|r| r.title == "350"));
+        let checked: Vec<_> = rows.iter().filter(|r| r.current).map(|r| r.title.clone()).collect();
+        assert_eq!(checked, [model::bold_weight_label(saved)]);
+        for row in rows {
+            let Action::Run(Command::Setting(_, Some(value))) = row.action else { panic!() };
+            let mut next = s.clone();
+            d.apply(&mut next, Some(&value)).unwrap();
+            assert_eq!(model::bold_weight_label(next.bold_weight), row.title);
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn bold_weight_action_leaves_the_base_and_color_alone() {
+    let d = find("client.setting.terminal.advanced_fonts.bold_weight").unwrap();
+    let mut s = Settings::default();
+    assert_eq!(d.state(&s), "Automatic");
+    for (value, expected) in [(json!(650), 650), (json!("semibold"), 600)] {
+        d.apply(&mut s, Some(&value)).unwrap();
+        assert_eq!(s, Settings { bold_weight: Some(expected), ..Settings::default() });
+    }
+    d.apply(&mut s, Some(&json!("auto"))).unwrap();
+    assert_eq!(s, Settings::default());
 }
 
 /// A weight saved or sent by name keeps working after weight became a

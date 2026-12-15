@@ -1716,3 +1716,101 @@ fn dismissing_a_palette_only_keeps_painted_rows_for_visible_motion() {
         },
     );
 }
+
+#[::core::prelude::v1::test]
+fn pinned_tabs_keep_search_order_and_cannot_activate_a_reused_name() {
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "pinned_tabs_keep_search_order_and_cannot_activate_a_reused_name",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    crate::workspace::tests::show_test_session(ws, "s");
+                    let view = |last| {
+                        json!({"session_id":"s","windows":[
+                            {"window_id":"a","label":"Build A"},
+                            {"window_id":"b","label":"Build B"},
+                            {"window_id":last,"label":"Build C"}
+                        ]})
+                    };
+                    ws.on_view(view("c"));
+                    ws.open_palette(Mode::Anything, window, cx);
+                    let target = Action::Go("s".into(), crate::anything::Aim::Tab("c".into()));
+                    let p = ws.palette.as_mut().unwrap();
+                    assert_eq!(p.lines.len(), 3);
+                    assert!(p.select_action(&target));
+                    ws.palette_enter(true, window, cx);
+                    assert_eq!(ws.favorite_tabs.len(), 1);
+                    let p = ws.palette.as_mut().unwrap();
+                    assert_eq!(p.item_at(0).unwrap().action, target);
+                    assert_eq!(p.item_at(0).unwrap().heading, Some("Pinned"));
+                    assert_eq!(p.item_at(1).unwrap().title, "Build A");
+                    assert_eq!(p.item_at(2).unwrap().title, "Build B");
+                    p.input.update(cx, |i, cx| i.set_value("build", window, cx));
+                    p.refilter(cx);
+                    assert_eq!(p.lines.len(), 3);
+                    assert_eq!(p.item_at(2).unwrap().action, target);
+                    ws.palette = None;
+                    ws.favorite_tabs.clear();
+                    ws.on_view(view("replacement"));
+                    ws.open_palette(Mode::Anything, window, cx);
+                    let p = ws.palette.as_ref().unwrap();
+                    assert!(matches!(p.chosen(), Some(Action::UnavailableFavorite(_))));
+                    let row = RenderedRow::new(p, p.input.read(cx).value(), 0, p.item_at(0).unwrap());
+                    assert_eq!(shortcut_id(&row.action), None);
+                    ws.palette_enter(false, window, cx);
+                    assert!(ws.pending_action.is_none());
+                    ws.accept_rendered_palette_row(&row, window, cx);
+                    assert!(ws.pending_action.is_none());
+                    ws.palette_enter(true, window, cx);
+                    assert!(ws.favorite_tabs.is_empty());
+                    assert!(crate::anything::favorites::load().is_empty());
+                    assert_eq!(ws.palette.as_ref().unwrap().lines.len(), 3);
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn bold_weight_refreshes_on_axis_arrival_and_family_changes_without_settings_open() {
+    use crate::{setting_actions::BOLD_WEIGHT_ACTION, settings_window::model};
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "bold_weight_refreshes_on_axis_arrival_and_family_changes_without_settings_open",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let variable = "Lab Narrow Axis";
+                    ws.settings.font_family = Some(variable.to_owned());
+                    ws.settings.bold_weight = Some(350);
+                    model::remember_faces(variable, None);
+                    ws.open_palette(Mode::Setting(BOLD_WEIGHT_ACTION), window, cx);
+                    let titles = |p: &Palette| p.items.iter().map(|i| i.title.clone()).collect::<Vec<_>>();
+                    let p = ws.palette.as_mut().unwrap();
+                    assert_eq!(titles(p), ["Automatic", "350"]);
+                    let current = Action::Run(Command::Setting(BOLD_WEIGHT_ACTION, Some(json!(350))));
+                    assert!(p.select_action(&current));
+                    model::remember_weight_axis(variable, Some((350, 625)));
+                    ws.refresh_font_step(cx);
+                    let p = ws.palette.as_mut().unwrap();
+                    assert_eq!(titles(p), ["Automatic", "350", "400", "500", "600", "625"]);
+                    assert_eq!(p.chosen(), Some(current));
+                    assert!(p.chosen_item().unwrap().current);
+                    assert!(p.select_action(&Action::Run(Command::Setting(BOLD_WEIGHT_ACTION, Some(json!(625))))));
+                    let family = "Lab Static Palette";
+                    ws.settings.font_family = Some(family.into());
+                    model::remember_weight_axis(family, None);
+                    model::remember_faces(
+                        family,
+                        Some(vec![model::FontFaceInfo { style: "Bold".into(), weight: 700, italic: false }]),
+                    );
+                    ws.refresh_status_palette(window, cx);
+                    let p = ws.palette.as_ref().unwrap();
+                    assert_eq!(titles(p), ["Automatic", "350", "700"]);
+                    assert_eq!(p.chosen(), None);
+                })
+                .unwrap();
+        },
+    );
+}

@@ -210,6 +210,7 @@ pub(super) fn test_metrics(cell_w: f32, line_h: f32) -> Metrics {
         base: crate::typeset::Base { weight: 400, bold: false, italic: false },
         ligatures: false,
         bold_italic: crate::settings::RenderBoldItalic::Both,
+        bold_weight: None,
         pad_x: 10.0,
         pad_y: 8.0,
         selection_radius: 3.0,

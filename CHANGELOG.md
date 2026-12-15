@@ -12,6 +12,9 @@ development before that launch.
 - **Settings > Shortcuts** shows the active host, shortcut sources, sequences and mode bindings.
 - In `rex-gui`, Ctrl+Click a location such as `src/worker.rs:42:7` to copy it or reveal the file in the pane’s host browser.
 - Screen readers can announce session switch and file transfer results in `rex-gui` without reading private error details. **Dismiss Notice** can also close a finished file transfer card.
+- In **Go to Anything…**, press Ctrl+Enter on a tab to pin or unpin it. Pinned tabs appear first when the search field is empty.
+- In **Settings > Terminal > Advanced font settings**, choose **Bold weight** to adjust bold and bold italic text independently of the regular face. **Automatic** keeps the existing appearance.
+- In **Settings > Interface > Customize tabs**, turn on **Show tab numbers** to see each tab’s position in the current session, even while filtering the sidebar.
 
 ## [1.5.0] - 2026-12-15
 

@@ -560,6 +560,12 @@ active tab's panes appear as cards. The app supports Wayland and X11.
 | Ctrl+Shift+F | **Find** in the focused pane and its scrollback; Enter for the next (newer) match, Shift+Enter for the previous (older) match |
 | Ctrl+=, Ctrl+-, Ctrl+0 | Bigger, smaller, or default text, as in other terminals |
 
+Turn on **Settings > Interface > Customize tabs > Show tab numbers** to see
+the current session’s tab positions in the toolbar or sidebar. They start at
+1 and follow **Go to Tab** after you reorder tabs. Filtering the sidebar
+keeps the same numbers. Other sessions have no numbers until you switch to
+them. Positions beyond 9 have no default shortcut.
+
 Hold Ctrl+Shift alone in the active workspace to show the keys that currently
 select its tabs.
 
@@ -834,6 +840,16 @@ session on screen come first among equal matches. With nothing typed the
 list opens on the last few places visited, then the programs that are
 blocked, failed, working or done, then everything in the sidebar's order. A
 session whose tabs haven't been read yet is one row until they arrive.
+
+To keep a tab near the top, select its row and press Ctrl+Enter for
+**Pin Tab**. With the search field empty, **Pinned** appears first. Typing
+uses the usual search order. Press Ctrl+Enter again for **Unpin Tab**.
+
+A pin follows the same tab when you rename it or move it to another session
+on the same host. The client stores the host fingerprint and session and tab
+IDs locally. It reads titles from the picker. If it can't identify a single
+tab, you see a short reference and **Unavailable**. You can still unpin it
+without connecting.
 
 **Go to Anything…** also lists sessions and tabs the sidebar has already
 seen on other hosts. Results from other hosts show the host name, so
@@ -2228,13 +2244,22 @@ untouched. Back up the file, then reduce it to valid JSON within the limit
 and restart `rex-gui`. A save or migration that would exceed the limit is
 refused, and the current file stays in place.
 
-Terminal text has four more settings under **Settings > Terminal**. For
+Under **Settings > Terminal**, you can adjust how the terminal draws text. For
 variable-weight fonts, **Weight** (`font_weight`, Thin to Black, Regular by
 default) adjusts the `wght` axis within its supported range. For static font
 families, the **Weight** stepper is disabled and **Font style** selects from
 the family's installed faces; when no named face is selected, the saved
-`font_weight` matches the nearest installed face. Bold text goes one step
-heavier, as CSS's `bolder` does. Under **Advanced font settings**,
+`font_weight` matches the nearest installed face.
+
+In **Advanced font settings**, **Bold weight** defaults to **Automatic**.
+This uses the CSS `bolder` step. Choose a weight to change bold and bold
+italic text without changing the base face, cell width or ANSI colors.
+The menu lists installed weights for a static font and steps within a
+variable font's weight range. If a saved weight (`bold_weight`, 100 to 900)
+is unavailable, the renderer uses the closest weight for that style.
+Choose **Automatic** to clear the override.
+
+Under **Advanced font settings**,
 **Ligatures** (`ligatures`, on by default) joins characters like `->` and
 `!=` into the font's single symbols. Every glyph still starts on its own
 cell, so the columns after a ligature don't move. A ligature never crosses a

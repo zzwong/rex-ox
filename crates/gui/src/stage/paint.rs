@@ -1222,7 +1222,8 @@ fn drop_shadow(s: crate::pane_decor::Shadow) -> BoxShadow {
 
 fn text_run(span: &Span, m: &Metrics, c: Hsla) -> TextRun {
     let mut font = m.font.clone();
-    (font.weight, font.style) = crate::typeset::face(m.base, span.look.bold, span.look.italic, m.bold_italic);
+    (font.weight, font.style) =
+        crate::typeset::face(m.base, span.look.bold, span.look.italic, m.bold_italic, m.bold_weight);
     TextRun {
         len: span.text.len(),
         font,

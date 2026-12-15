@@ -143,6 +143,7 @@ impl Decl {
                 .and_then(|number| u16::try_from(number).ok())
                 .filter(|number| crate::settings::FONT_WEIGHTS.contains(number))
                 .map(|number| number.to_string()),
+            Value::String(text) if self.field == "bold_weight" && text == "auto" => Some(text.clone()),
             Value::String(text) => TerminalFontWeight::parse_any(text).map(|weight| weight.number().to_string()),
             _ => None,
         }
@@ -254,7 +255,7 @@ impl Decl {
         let value = match &self.kind {
             Kind::Toggle { .. } => json!({"type": "boolean"}),
             Kind::Choice(c) if c.faces => json!({"type": "string", "minLength": 1}),
-            Kind::Choice(c) if c.fixed && self.field == "font_weight" => {
+            Kind::Choice(c) if c.fixed && matches!(self.field, "font_weight" | "bold_weight") => {
                 let mut names: Vec<String> = (c.values)().into_iter().map(|(key, _)| key).collect();
                 names.extend(weight_argument_names());
                 names.sort_unstable();
@@ -329,7 +330,9 @@ impl Decl {
             Kind::Toggle { .. } => value.is_boolean(),
             Kind::Status { .. } => value.is_boolean(),
             Kind::Choice(c) if c.faces => value.as_str().is_some_and(|v| !v.trim().is_empty()),
-            Kind::Choice(c) if c.fixed && self.field == "font_weight" => self.weight_key(value).is_some(),
+            Kind::Choice(c) if c.fixed && matches!(self.field, "font_weight" | "bold_weight") => {
+                self.weight_key(value).is_some()
+            }
             Kind::Choice(c) if c.fixed => {
                 value.as_str().is_some_and(|k| {
                     c.mac_values.iter().any(|(mac, _)| *mac == k) || (c.values)().iter().any(|(key, _)| key == k)

@@ -85,11 +85,23 @@ fn named_face(settings: &settings::Settings) -> Option<Base> {
 /// text is set in, from Font style, Font weight and the font's own faces;
 /// `bold` and `italic` are a cell's own attributes, drawn only where `render`
 /// allows.
-pub fn face(base: Base, bold: bool, italic: bool, render: RenderBoldItalic) -> (FontWeight, FontStyle) {
-    let bold = base.bold || (bold && render.bold());
+pub fn face(
+    base: Base,
+    bold: bool,
+    italic: bool,
+    render: RenderBoldItalic,
+    bold_weight: Option<u16>,
+) -> (FontWeight, FontStyle) {
     let italic = base.italic || (italic && render.italic());
     let w = f32::from(base.weight);
-    (FontWeight(if bold { bolder(w) } else { w }), if italic { FontStyle::Italic } else { FontStyle::Normal })
+    // Keep the requested weight for the shaper. Each fallback can have a
+    // different set of static faces or a different variable axis range.
+    let weight = if bold && render.bold() {
+        bold_weight.map_or_else(|| bolder(w), f32::from)
+    } else {
+        f32::from(base.drawn().0)
+    };
+    (FontWeight(weight), if italic { FontStyle::Italic } else { FontStyle::Normal })
 }
 
 /// Columns of `row` where its text is shaped apart when ligatures are on:
@@ -237,7 +249,7 @@ mod tests {
     #[test]
     fn bold_steps_up_from_the_chosen_weight() {
         let regular = Base { weight: 400, bold: false, italic: false };
-        let w = |weight, bold| face(Base { weight, ..regular }, bold, false, RenderBoldItalic::Both).0.0;
+        let w = |weight, bold| face(Base { weight, ..regular }, bold, false, RenderBoldItalic::Both, None).0.0;
         assert_eq!(w(400, false), 400.0);
         assert_eq!(w(400, true), 700.0);
         assert_eq!(w(300, true), 400.0);
@@ -247,17 +259,33 @@ mod tests {
     }
 
     #[test]
+    fn bold_weight_overrides_only_rendered_bold_cells() {
+        let base = Base { weight: 400, bold: false, italic: false };
+        for italic in [false, true] {
+            let style = if italic { FontStyle::Italic } else { FontStyle::Normal };
+            assert_eq!(face(base, true, italic, RenderBoldItalic::Both, Some(550)), (FontWeight(550.), style));
+            assert_eq!(face(base, false, italic, RenderBoldItalic::Both, Some(550)), (FontWeight(400.), style));
+            assert_eq!(face(base, true, italic, RenderBoldItalic::ItalicOnly, Some(550)), (FontWeight(400.), style));
+        }
+        let heavy = Base { bold: true, ..base };
+        assert_eq!(
+            face(heavy, true, true, RenderBoldItalic::Neither, Some(550)),
+            (FontWeight(700.), FontStyle::Normal)
+        );
+    }
+
+    #[test]
     fn render_bold_and_italic_drops_the_attributes_it_leaves_out() {
         let regular = (FontWeight(400.0), FontStyle::Normal);
         let both = (FontWeight(700.0), FontStyle::Italic);
         let base = Base { weight: 400, bold: false, italic: false };
-        let cell = |render| face(base, true, true, render);
+        let cell = |render| face(base, true, true, render, None);
         assert_eq!(cell(RenderBoldItalic::Both), both);
         assert_eq!(cell(RenderBoldItalic::BoldOnly), (FontWeight(700.0), FontStyle::Normal));
         assert_eq!(cell(RenderBoldItalic::ItalicOnly), (FontWeight(400.0), FontStyle::Italic));
         assert_eq!(cell(RenderBoldItalic::Neither), regular);
         // The chosen Font style is the font's own face, not a program's attribute.
-        let chosen = face(Base { bold: true, italic: true, ..base }, false, false, RenderBoldItalic::Neither);
+        let chosen = face(Base { bold: true, italic: true, ..base }, false, false, RenderBoldItalic::Neither, None);
         assert_eq!(chosen, both);
     }
 

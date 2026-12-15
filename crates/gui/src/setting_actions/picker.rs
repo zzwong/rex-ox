@@ -196,6 +196,26 @@ impl Decl {
                 {
                     return self.choice_rows(values, &current, None);
                 }
+                if self.name == super::BOLD_WEIGHT_ACTION {
+                    use crate::settings_window::model;
+                    let family = s.font_family.as_deref().unwrap_or(crate::stage::FONT_FAMILY);
+                    let weights = match (model::cached_weight_axis(family), model::cached_faces(family)) {
+                        (Some(axis), Some(faces)) => model::bold_weights(axis, faces.as_deref(), s.bold_weight),
+                        // Until the family is known, only offer reset and the saved request.
+                        _ => std::iter::once(None).chain(s.bold_weight.map(Some)).collect(),
+                    };
+                    return weights
+                        .into_iter()
+                        .map(|weight| {
+                            // Numeric arguments cover every face. String keys name only presets.
+                            let value = weight.map_or_else(|| json!("auto"), |n| json!(n));
+                            Item {
+                                current: weight == s.bold_weight,
+                                ..Item::new(&model::bold_weight_label(weight), Action::Run(self.command(value)))
+                            }
+                        })
+                        .collect();
+                }
                 let current = (c.get)(s);
                 // The font list already reads fontconfig once for mono and
                 // once for all families; don't read mono a second time to

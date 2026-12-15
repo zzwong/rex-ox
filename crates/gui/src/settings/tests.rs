@@ -258,6 +258,17 @@ fn sidebar_width_defaults_clamps_and_round_trips() {
 }
 
 #[test]
+fn tab_numbers_require_an_explicit_opt_in() {
+    for profile in ["{}", r#"{"show_tab_numbers":1}"#, r#"{"show_tab_numbers":false}"#] {
+        let s = Settings::parse(profile);
+        assert!(!s.show_tab_numbers);
+        assert!(s.to_json().get("show_tab_numbers").is_none());
+    }
+    let s = Settings { show_tab_numbers: true, ..Settings::default() };
+    assert_eq!(Settings::parse(&s.to_json().to_string()), s);
+}
+
+#[test]
 fn tab_icon_count_caps_only_sidebar_layouts() {
     use ToolbarLayout::{Above, Below, Left, Right};
     for (layout, expected) in [
@@ -751,6 +762,18 @@ fn a_chosen_face_round_trips_beside_the_font_style() {
     assert_eq!(Settings::parse(r#"{"font_face": {"style": "Light"}}"#).font_face, None);
     assert_eq!(Settings::parse(r#"{"font_face": {"family": "Face Fixture Mono"}}"#).font_face, None);
     assert_eq!(Settings::parse(r#"{"font_face": "Light"}"#).font_face, None);
+}
+
+#[test]
+fn bold_weight_is_sparse_and_only_accepts_a_valid_weight() {
+    for profile in ["{}", r#"{"bold_weight":-1}"#, r#"{"bold_weight":901}"#, r#"{"bold_weight":"heavy"}"#] {
+        assert_eq!(Settings::parse(profile).bold_weight, None);
+    }
+    assert!(Settings::default().to_json().get("bold_weight").is_none());
+    for weight in [100, 350, 650, 900] {
+        let settings = Settings { bold_weight: Some(weight), ..Settings::default() };
+        assert_eq!(Settings::parse(&settings.to_json().to_string()), settings);
+    }
 }
 
 #[test]

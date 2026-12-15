@@ -220,6 +220,7 @@ pub struct Metrics {
     pub base: crate::typeset::Base,
     pub ligatures: bool,
     pub bold_italic: crate::settings::RenderBoldItalic,
+    pub bold_weight: Option<u16>,
     /// Space between a pane's edges and its grid, beside it and above and
     /// below it, as the padding settings have it.
     pub pad_x: f32,
@@ -233,7 +234,7 @@ impl Metrics {
         let drawn = usable_family(&ts.all_font_names(), family);
         let base = crate::typeset::base(settings);
         let mut font = Font { features: crate::typeset::features(settings.ligatures), ..font(drawn) };
-        (font.weight, font.style) = crate::typeset::face(base, false, false, settings.render_bold_italic);
+        (font.weight, font.style) = crate::typeset::face(base, false, false, settings.render_bold_italic, None);
         font.fallbacks = Some(FontFallbacks::from_fonts(fallbacks_for(&settings.font_fallbacks)));
         let size = px(size);
         let id = ts.resolve_font(&font);
@@ -257,6 +258,7 @@ impl Metrics {
             base,
             ligatures: settings.ligatures,
             bold_italic: settings.render_bold_italic,
+            bold_weight: settings.bold_weight,
             pad_x: 0.0,
             pad_y: 0.0,
             selection_radius: 0.0,
@@ -274,6 +276,7 @@ impl Metrics {
             || self.base != crate::typeset::base(settings)
             || self.ligatures != settings.ligatures
             || self.bold_italic != settings.render_bold_italic
+            || self.bold_weight != settings.bold_weight
     }
 
     /// Columns and rows that fit in a pane's bounds below any `top_inset`.

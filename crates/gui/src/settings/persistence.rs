@@ -481,6 +481,12 @@ impl Settings {
         );
         set_or_remove(map, "icon_style", self.icon_style != def.icon_style, json!(self.icon_style.key()));
         set_or_remove(map, "tabs_fill_space", self.tabs_fill_space != def.tabs_fill_space, json!(self.tabs_fill_space));
+        set_or_remove(
+            map,
+            "show_tab_numbers",
+            self.show_tab_numbers != def.show_tab_numbers,
+            json!(self.show_tab_numbers),
+        );
         set_or_remove(map, "show_tab_icons", self.show_tab_icons != def.show_tab_icons, json!(self.show_tab_icons));
         set_or_remove(
             map,
@@ -578,6 +584,7 @@ impl Settings {
             self.character_spacing_unit != def.character_spacing_unit,
             json!(self.character_spacing_unit.key()),
         );
+        set_or_remove(map, "bold_weight", self.bold_weight.is_some(), json!(self.bold_weight));
         set_or_remove(map, "font_weight", self.font_weight != def.font_weight, json!(self.font_weight));
         set_or_remove(map, "ligatures", self.ligatures != def.ligatures, json!(self.ligatures));
         set_or_remove(

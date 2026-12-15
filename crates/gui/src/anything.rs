@@ -18,6 +18,8 @@ use crate::{
     workspace::{Command, Workspace},
 };
 
+pub(crate) mod favorites;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Session,
@@ -46,6 +48,7 @@ impl Aim {
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
+    pub(crate) pin: Option<favorites::Pin>,
     pub kind: Kind,
     /// Canonical address for an observed host; the live workspace owns all other rows.
     pub host: Option<String>,
@@ -88,6 +91,9 @@ struct Tile {
 
 impl Place {
     pub fn action(&self) -> Action {
+        if let Some(favorites::Pin::Missing(target)) = &self.pin {
+            return Action::UnavailableFavorite(target.clone());
+        }
         if let Some(host) = &self.host {
             return Action::GoObserved { host: host.clone(), session: self.session.clone(), tab: self.tab.clone() };
         }
@@ -264,7 +270,11 @@ struct Tab<'a> {
 /// Go to Anything's rows: the current host first, then other observed hosts
 /// in the sidebar's order.
 pub fn items(ws: &Workspace, include_current_session: bool) -> Vec<Item> {
-    places(ws, include_current_session).into_iter().map(item).collect()
+    let mut places = places(ws, include_current_session);
+    if !include_current_session {
+        favorites::decorate(ws, &mut places);
+    }
+    places.into_iter().map(item).collect()
 }
 
 fn item(p: Place) -> Item {
@@ -273,6 +283,10 @@ fn item(p: Place) -> Item {
         Kind::Tab | Kind::Pane => IconName::AppWindow,
     });
     let mut row = Item::new(&p.title, p.action());
+    if p.pin.as_ref().is_some_and(favorites::Pin::pinned) {
+        row.heading = Some("Pinned");
+        row.tail = Some("Pinned".into());
+    }
     if p.host.is_some() {
         row.sub = Some(p.detail.clone());
     } else {
@@ -333,6 +347,7 @@ fn observed_place(host: &str, name: &str, session: &str, title: &str, detail: St
         None => format!("{name} · {detail}"),
     };
     Place {
+        pin: None,
         kind: Kind::Session,
         host: Some(host.to_owned()),
         session: session.to_owned(),
@@ -439,6 +454,7 @@ fn session_detail(tabs: usize) -> String {
 fn session_place(ws: &Workspace, id: &str, title: String, detail: String) -> Place {
     let records: Vec<Record> = ws.session_activity(id).into_iter().collect();
     Place {
+        pin: None,
         kind: Kind::Session,
         host: None,
         session: id.to_owned(),
@@ -508,6 +524,7 @@ fn push_tab(ws: &Workspace, out: &mut Vec<Place>, tab: Tab, recent: &[(&str, &st
         names.extend(state_words(&tab.records));
     }
     out.push(Place {
+        pin: None,
         kind: Kind::Tab,
         host: None,
         session: tab.session.to_owned(),
@@ -537,6 +554,7 @@ fn push_tab(ws: &Workspace, out: &mut Vec<Place>, tab: Tab, recent: &[(&str, &st
         let mut names = p.names;
         names.extend(state_words(&records));
         out.push(Place {
+            pin: None,
             kind: Kind::Pane,
             host: None,
             session: tab.session.to_owned(),
@@ -729,6 +747,7 @@ mod tests {
 
     fn place(kind: Kind, session: &str, title: &str) -> Place {
         Place {
+            pin: None,
             kind,
             host: None,
             session: session.to_owned(),

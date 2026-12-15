@@ -3495,6 +3495,51 @@ injection and handler entry. They precede the key's PTY reply.
 writing its marker. It is part of `pty_to_paint_ms`. Compare controls by
 condition, separately from the ordinary one-pane runs.
 
+### Finger lift and scrollback
+
+**Smooth Scrolling** stops at finger lift. Keep that behavior. A bounded
+coast moved a fast flick another 47.5 logical pixels. It also kept moving
+after the return stroke of a reversal. A finger event alone cannot rule
+out momentum supplied by the compositor.
+
+The comparison used one private GNOME Wayland display, the same virtual
+pointer and a primary screen with 20,000 numbered lines on Rex Server
+1.0.1. Both paths ran in one instrumented debug build with motion enabled.
+The prototype took the final vertical delta at lift, ignored magnitudes
+below 5 logical pixels, capped it at 24 and multiplied by 0.78 every 16 ms
+for up to nine steps or 190 ms. Only precise scrollback could coast.
+
+The table gives medians and ranges for three runs per path. A slow drag
+that delivered only 12 of 18 deltas was repeated. Distance is net travel
+in logical pixels from the viewport offset and fractional row. Gap is the
+largest interval between terminal paints during the trial. Stop is time
+from the final lift to the last paint, zero if it preceded lift. Paint
+times measure client work and exclude display presentation.
+
+| Gesture | Path | Distance (px) | Gap (ms) | Stop (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Slow drag | Direct | 36.1 | 18.1 (17.6–18.7) | 0 |
+| Slow drag | Coast | 36.1 | 17.8 (17.5–19) | 0 |
+| Flick | Direct | 270 | 17.2 (17–18.2) | 0 |
+| Flick | Coast | 317.5 | 32.5 (17.2–33.6) | 164 (160–164.3) |
+| Reversal | Direct | 126 | 84.1 (83.5–100.2) | 0 (0–5.5) |
+| Reversal | Coast | 121.5 (121.5–125.8) | 32.6 (18.3–33.5) | 160.9 (158.9–164.6) |
+| Flick then key | Direct | 270 | 75.4 (53.2–80.8) | 82.5 (65.2–85.9) |
+| Flick then key | Coast | 297.9 | 18.8 (17.7–34.6) | 61 (60.2–63.2) |
+
+The slow drag used `swipe:-2x18@16`. The flick used `swipe:-15x18@8`.
+The reversal added `swipe:12x12@8` and the key trial added `x`. The
+driver delivered the key 58–83 ms after lift and the first reverse delta
+65–91 ms after lift. The paint gaps include these pauses.
+No coast step followed the new key or crossed into the reverse stroke.
+No paint or coast step occurred 300–600 ms after the last lift. The
+program received only the six typed characters.
+
+These virtual events cannot establish how a physical touchpad feels.
+Check a physical device, compositor momentum, reduced motion, focus
+changes, pane and tab switches and scrollback limits before reconsidering
+a coast.
+
 ### Large sessions
 
 Use `large-session` to measure how hidden tabs affect the first visible

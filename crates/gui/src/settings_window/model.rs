@@ -1205,6 +1205,33 @@ pub fn weight_stepper(axis: Option<(u16, u16)>, weight: u16) -> (u16, u16, bool)
     (min, max, axis.is_some() || weight != crate::settings::TerminalFontWeight::Regular.number())
 }
 
+/// Keep the saved request even if a replacement font no longer has that
+/// weight. The text system matches each run against its own family.
+pub(crate) fn bold_weights(
+    axis: Option<(u16, u16)>,
+    faces: Option<&[FontFaceInfo]>,
+    saved: Option<u16>,
+) -> Vec<Option<u16>> {
+    let range = crate::settings::FONT_WEIGHTS;
+    let mut weights: Vec<_> = match (axis, faces) {
+        (None, Some(faces)) => faces.iter().map(|face| face.weight).collect(),
+        _ => {
+            let (lo, hi) = axis.unwrap_or((*range.start(), *range.end()));
+            let lo = lo.clamp(*range.start(), *range.end());
+            let hi = hi.clamp(*range.start(), *range.end());
+            range.clone().step_by(100).filter(|n| (lo..=hi).contains(n)).chain([lo, hi]).collect()
+        }
+    };
+    weights.extend(saved);
+    weights.sort_unstable();
+    weights.dedup();
+    std::iter::once(None).chain(weights.into_iter().map(Some)).collect()
+}
+
+pub(crate) fn bold_weight_label(weight: Option<u16>) -> String {
+    weight.map_or_else(|| "Automatic".to_owned(), |n| n.to_string())
+}
+
 /// A family's `wght` axis, once read.
 type WeightAxis = Option<(u16, u16)>;
 
@@ -1801,6 +1828,15 @@ mod tests {
         assert_eq!(face_index(0x0002_0001), 1);
         assert_eq!(face_index(0x0002_0003), 3);
         assert_eq!(face_index(7), 7);
+    }
+
+    #[test]
+    fn bold_weights_offer_static_faces_or_the_variable_range_and_keep_a_missing_weight() {
+        let face = |weight, italic| FontFaceInfo { weight, italic, style: "Lab".into() };
+        let faces = [face(700, false), face(350, false), face(700, true)];
+        assert_eq!(bold_weights(None, Some(&faces), Some(600)), [None, Some(350), Some(600), Some(700)]);
+        assert_eq!(bold_weights(Some((350, 550)), None, None), [None, Some(350), Some(400), Some(500), Some(550)]);
+        assert_eq!(bold_weights(None, None, None).len(), 10);
     }
 
     #[test]

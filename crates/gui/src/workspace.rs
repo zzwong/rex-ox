@@ -582,6 +582,7 @@ pub struct Workspace {
     /// turns into a window move there too.
     pub sidebar_top_press: Option<Point<Pixels>>,
     pub palette: Option<crate::palette::Palette>,
+    pub(crate) favorite_tabs: Vec<crate::anything::favorites::Favorite>,
     /// The card as it looked when the palette closed, kept for its fade.
     pub palette_snapshot: Option<crate::palette::ClosedPalette>,
     pub palette_flash: Option<Instant>,
@@ -1518,6 +1519,7 @@ impl Workspace {
             title_press: false,
             sidebar_top_press: None,
             palette: None,
+            favorite_tabs: Vec::new(),
             palette_snapshot: None,
             palette_flash: None,
             close_policy_pending: false,
