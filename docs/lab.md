@@ -3495,6 +3495,19 @@ injection and handler entry. They precede the key's PTY reply.
 writing its marker. It is part of `pty_to_paint_ms`. Compare controls by
 condition, separately from the ordinary one-pane runs.
 
+To check pointer hiding on Wayland, keep the pointer over the focused
+window. Compare the first reply after motion with the next reply. Check
+the PTY receipt and the matching marker in the same pane. A stage paint
+before the handler can still occur on both builds.
+
+In a separate private run, trace the GUI with `WAYLAND_DEBUG=client`.
+After a typing key, look for one `wl_pointer.set_cursor` request with a
+null surface. Typing again while the pointer is hidden should leave it
+hidden. Move the pointer to restore its shape. Then send a key and motion
+together. If the client receives motion before the 16 ms timer fires,
+there should be no delayed hide. Repeat after moving focus away. Keep
+protocol logs private and exclude traced runs from the timing comparison.
+
 ### Finger lift and scrollback
 
 **Smooth Scrolling** stops at finger lift. Keep that behavior. A bounded
