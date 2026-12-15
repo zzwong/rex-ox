@@ -104,8 +104,7 @@ impl Workspace {
             toast_presentation(now.duration_since(toast.start), toast.host_switch_seq.is_some());
         *animating |= toast_animating;
         let tone = if toast.danger { theme.danger } else { theme.accent };
-        let accessible_message =
-            toast.accessible_message.filter(|(seq, _)| self.switch_result_delay(*seq, now).is_zero());
+        let accessible_message = toast.accessible_message;
         let question_grant = toast.question_grant.clone();
         let go = match (&toast.session, &toast.block) {
             (Some(s), Some(b)) => Some(Go::Program { session: s.clone(), block: b.clone() }),
@@ -155,10 +154,8 @@ impl Workspace {
                                 .gap(px(1.0))
                                 .child(
                                     div()
-                                        .id(("toast-status", accessible_message.map_or(0, |(seq, _)| seq as usize)))
-                                        .when_some(accessible_message, |d, (_, message)| {
-                                            crate::a11y::notice_status(d, message)
-                                        })
+                                        .id("toast-status")
+                                        .when_some(accessible_message, crate::a11y::notice_status)
                                         .when(!toast.wrap, |d| d.truncate())
                                         .child(toast.text.clone()),
                                 )

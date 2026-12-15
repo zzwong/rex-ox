@@ -106,7 +106,8 @@ fn a_refused_switch_discards_an_unfinished_composition() {
         ws.on_msg(rt.block_on(message(&mut rx)), cx);
         let toast = ws.toast.as_ref().unwrap();
         assert!(toast.text.contains(private));
-        assert_eq!(toast.accessible_message.unwrap().1, "Session switch failed");
+        assert!(toast.accessible_message.is_none());
+        assert_eq!(ws.switch_result_notice(true, cx).unwrap().1, "Session switch failed");
         assert!(!ws.is_switching());
         assert!(ws.surface.marked_text.is_none());
         ws.replace_text_in_range(None, "é", window, cx);

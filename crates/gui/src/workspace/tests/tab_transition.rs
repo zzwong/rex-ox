@@ -481,16 +481,19 @@ fn picker_switch_resets_tab_motion_only_after_attach() {
                 );
             }
             deliver(handle, app, msg);
-            let result = handle.update(app, |ws, _, cx| ws.switch_result_notice(true, cx)).unwrap();
+            let result = handle
+                .update(app, |ws, _, cx| {
+                    let result = ws.switch_result_notice(true, cx);
+                    ws.switch_result_notice(false, cx);
+                    result
+                })
+                .unwrap();
             if target == "destination" {
                 assert_eq!(result, Some((3, "Session switched")));
             } else {
                 let ws = handle.read(app).unwrap();
-                assert_eq!(result, None);
-                assert_eq!(
-                    ws.toast.as_ref().unwrap().accessible_message,
-                    Some((i as u64 + 1, "Session switch failed"))
-                );
+                assert_eq!(result, Some((i as u64 + 1, "Session switch failed")));
+                assert!(ws.toast.as_ref().unwrap().accessible_message.is_none());
                 assert!(!ws.is_switching());
                 assert!(!ws.was_destroyed());
                 assert_next_source_frame(handle, app, old_motion, old_targets);
@@ -614,6 +617,9 @@ fn slow_session_choice_rejects_a_stale_cancel_and_escape_retires_the_queue() {
                     ws.switches.defer_tab(switching::TabTarget::Last);
                 })
                 .unwrap();
+        });
+        app.advance_clock(Duration::from_millis(160));
+        app.update(|app| {
             dispatch_key(handle, app, Keystroke::parse("escape").unwrap());
             handle
                 .update(app, |ws, _, cx| {
