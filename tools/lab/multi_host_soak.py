@@ -195,7 +195,7 @@ class Soak(Outage):
 
     def close_tab(self, target):
         a = self.a
-        self.p.smoke.hover(self.p.wait_bound(self.p.tab_row(a, target)))
+        self.p.smoke.hover(self.p.wait_tab(a, target))
         self.p.smoke.click_close(row_id(a.lab, False, "close", f"{target.identity.session}:{target.window}"))
 
     def exercise_local(self, recovering, facts):

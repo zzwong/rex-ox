@@ -124,6 +124,24 @@ printf '\\nSOAK-%s\\n' "$1"
     return payload
 
 
+def session_rows(state, header, session):
+    # Current rows omit the session ID. Only consider rows under this header.
+    if header not in state:
+        return {}
+    prefix = header.removesuffix(f"s:{session}")
+    top = state[header].y
+    end = min((r.y for key, r in state.items() if key.startswith(prefix + "s:") and r.y > top),
+              default=float("inf"))
+    return {key: r for key, r in state.items()
+            if key.startswith((prefix + "w:", prefix + "cached:")) and top < r.y < end}
+
+
+def tab_rect(state, header, session, tab):
+    rows = session_rows(state, header, session)
+    prefix = header.removesuffix(f"s:{session}")
+    return rows.get(f"{prefix}w:{tab}") or rows.get(f"{prefix}cached:{len(session.encode())}:{session}:{tab}")
+
+
 class Soak(Smoke):
     SESSION = "anchor"
 
@@ -164,29 +182,11 @@ class Soak(Smoke):
             raise Failed(f"tab {tab} no longer belongs to session {session}")
 
         header, _ = self.bounds.find(suffix=f"s:{session}")
-        prefix = header.removesuffix(f"s:{session}")
-        cached = f"{prefix}cached:{len(session.encode())}:{session}:{tab}"
-        current = f"{prefix}w:{tab}"
-
-        def rows(state):
-            # Current rows omit the session ID. Use the section between
-            # this header and the next one, including any sibling tabs.
-            if header not in state:
-                return {}
-            top = state[header].y
-            end = min((r.y for key, r in state.items() if key.startswith(prefix + "s:") and r.y > top),
-                      default=float("inf"))
-            return {key: r for key, r in state.items()
-                    if key.startswith((prefix + "w:", prefix + "cached:")) and top < r.y < end}
-
-        if not rows(self.bounds.read()):
+        if not session_rows(self.bounds.read(), header, session):
             self.click(header)
 
-        def target(state):
-            visible = rows(state)
-            return visible.get(current) or visible.get(cached)
-
-        self.click_rect(self.bounds.wait(f"tab {tab} under session {session}", target))
+        self.click_rect(self.bounds.wait(f"tab {tab} under session {session}",
+                                         lambda state: tab_rect(state, header, session, tab)))
         self.ready(session, pane)
 
     def palette_action(self, query):

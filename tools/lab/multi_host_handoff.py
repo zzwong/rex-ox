@@ -367,16 +367,15 @@ class Handoff:
         self.p.fixtures[other] = Fixture(directory, receipt["nonce"])
 
         self.p.select(self.b, self.b1)
-        tab = self.p.tab_row(self.b, other)
-        if tab not in self.smoke.bounds.read():
+        if self.p.tab_row(self.b, other) is None:
             self.p.click(row_id(self.b.lab, True, "s", session))
-            self.p.wait_bound(tab)
+            self.p.wait_tab(self.b, other)
         self.set_clipboard(HELD_PASTE)
         before = self.p.receipts()
         offset = self.p.audit.stat().st_size
         kit.arm_drop_reply(self.b.lab, ATTACH)
         self.wait(lambda: "drop-reply armed" in self.trace(offset))
-        self.p.click(tab)
+        self.smoke.click_rect(self.p.wait_tab(self.b, other))
         lost = self.cut_relay(offset, ATTACH)
         require(not requests(lost, {"client.key", "block.method/write"}), "input-receipt")
         self.staged_input("reconnect")

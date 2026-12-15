@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 import lab
 import multi_host as pair
 from core import Lab
+from smoke import Rect
 
 
 class MultiHostCliTests(unittest.TestCase):
@@ -63,6 +64,27 @@ class MultiHostTests(unittest.TestCase):
         self.assertEqual(len(receipts), 2)
         self.assertNotEqual(pair.row_id(self.a, False, "w", a.window), pair.row_id(self.b, True, "w", b.window))
         self.assertTrue(pair.row_id(self.b, True, "w", b.window).endswith(":w:window:shared"))
+
+    def test_tab_wait_tracks_the_session_on_the_saved_host(self):
+        host = Namespace(lab=self.b)
+        check = pair.Baseline(Namespace(backend="x11", api_revision=None), pair.Watchdog(), None,
+                              Namespace(lab=self.a, rex="rex"), host, "gui")
+        target = pair.Target(pair.Identity("remote", "instance", "lab:é"), "window:1", "block:1")
+        header = pair.row_id(self.b, True, "s", "lab:é")
+        current = pair.row_id(self.b, True, "w", target.window)
+        cached = pair.row_id(self.b, True, "cached", "6:lab:é:window:1")
+        other = {
+            pair.row_id(self.a, False, "s", "lab:é"): Rect(0, 10, 100, 30),
+            pair.row_id(self.a, False, "cached", "6:lab:é:window:1"): Rect(0, 40, 100, 30),
+            header: Rect(0, 70, 100, 30),
+            pair.row_id(self.b, True, "s", "old"): Rect(0, 130, 100, 30),
+            current: Rect(0, 160, 100, 30),
+        }
+        expected = Rect(0, 100, 100, 30)
+        frames = [other, {**other, cached: expected}, {header: other[header], current: expected}]
+        with patch.object(check.smoke.bounds, "read", side_effect=frames):
+            self.assertEqual(check.wait_tab(host, target), expected)
+            self.assertEqual(check.tab_row(host, target), expected)
 
     def test_output_cannot_overlap_either_lab_even_through_an_alias(self):
         alias = self.root / "shortcut"
