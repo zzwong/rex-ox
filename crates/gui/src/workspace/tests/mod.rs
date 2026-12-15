@@ -2059,8 +2059,22 @@ fn workspace_restores_its_animation_style_when_desktop_motion_returns() {
             let transitions =
                 [(Style::Natural, Style::Snappy), (Style::Off, Style::Off), (Style::Natural, Style::Snappy)];
             for (system, expected) in transitions {
-                app.update(|cx| cx.set_global(SystemMotion(system)));
-                app.read(|cx| assert_eq!(workspace.read(cx).unwrap().motion, expected, "system motion: {system:?}"));
+                app.update(|cx| {
+                    if system == Style::Off {
+                        workspace
+                            .update(cx, |ws, _, _| {
+                                ws.shine =
+                                    Some(Shine { block: "pane".into(), rows: vec![(1, 0, 3)], start: Instant::now() });
+                            })
+                            .unwrap();
+                    }
+                    cx.set_global(SystemMotion(system));
+                });
+                app.read(|cx| {
+                    let ws = workspace.read(cx).unwrap();
+                    assert_eq!(ws.motion, expected, "system motion: {system:?}");
+                    assert!(ws.shine.is_none(), "a cancelled copy sweep must not resume");
+                });
             }
         },
     );

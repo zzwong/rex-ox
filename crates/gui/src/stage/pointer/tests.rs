@@ -1664,6 +1664,8 @@ mod report_dispatch {
 
     #[test]
     fn selection_release_and_explicit_copy_have_separate_feedback() {
+        use crate::motion::Style;
+
         crate::workspace::tests::with_test_workspace_using(
             module_path!(),
             "selection_release_and_explicit_copy_have_separate_feedback",
@@ -1675,11 +1677,20 @@ mod report_dispatch {
                 let (start, end) = (at(grid, 0.5), at(grid, 4.5));
                 let modifiers = Modifiers::default();
                 let clipboard = |cx: &App| cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
-                for (auto_copy, animation) in [(true, true), (true, false), (false, true), (false, false)] {
+                for (auto_copy, animation, style) in [
+                    (true, true, Style::Natural),
+                    (true, false, Style::Natural),
+                    (false, true, Style::Snappy),
+                    (false, false, Style::Snappy),
+                    (true, true, Style::Off),
+                    (false, true, Style::Off),
+                ] {
+                    let sweep = animation && style != Style::Off;
                     workspace
                         .update(cx, |ws, _, _| {
                             ws.settings.copy_on_select = auto_copy;
                             ws.settings.copy_animation = animation;
+                            ws.motion = style;
                             ws.chip = None;
                             ws.shine = None;
                         })
@@ -1694,7 +1705,7 @@ mod report_dispatch {
                     assert_eq!(ws.chip.as_ref().map(|chip| chip.at), (auto_copy && animation).then_some(end));
                     assert_eq!(
                         ws.shine.as_ref().map(|shine| (shine.block.as_str(), shine.rows.as_slice())),
-                        (auto_copy && animation).then_some(("b1", [(1, 0, 4)].as_slice()))
+                        (auto_copy && sweep).then_some(("b1", [(1, 0, 4)].as_slice()))
                     );
 
                     workspace
@@ -1703,7 +1714,7 @@ mod report_dispatch {
                             ws.shine = None;
                             ws.command(crate::workspace::Command::Copy, cx);
                             assert!(ws.chip.is_some());
-                            assert_eq!(ws.shine.is_some(), animation);
+                            assert_eq!(ws.shine.is_some(), sweep);
                         })
                         .unwrap();
                     assert_eq!(clipboard(cx), selected);

@@ -4,7 +4,7 @@ use gpui_kit::{prelude::*, *};
 
 use crate::{
     icons::{IconName, compact, sized},
-    motion::ease_out_cubic,
+    motion::{Style as Motion, ease_out_cubic},
     settings::NotificationPosition,
     settings_window::kit::{self, ButtonStyle},
     theme::{Theme, alpha, color},
@@ -14,59 +14,57 @@ use crate::{
 
 const CHIP: Duration = Duration::from_millis(1100);
 const TOAST: Duration = Duration::from_millis(3600);
+const CHIP_TEXT_SIZE: f32 = 12.0;
+const CHIP_PADDING: f32 = 10.0;
+const CHIP_GAP: f32 = 6.0;
 
 impl Workspace {
     pub(super) fn chip_overlay(
         &mut self,
         theme: &Theme,
-        frame_origin: Point<Pixels>,
+        window: &mut Window,
         now: Instant,
         animating: &mut bool,
     ) -> Option<AnyElement> {
         let chip = self.chip.as_ref()?;
         let t = now.duration_since(chip.start);
-        if t > CHIP {
+        if t >= CHIP {
             self.chip = None;
             return None;
         }
-        *animating = true;
-        let p = t.as_secs_f32() / CHIP.as_secs_f32();
-        let rise = ease_out_cubic((p * 2.5).min(1.0)) * 22.0;
-        let fade = 1.0 - ease_out_cubic(((p - 0.55) / 0.45).max(0.0));
-        let pop = ease_out_cubic((p * 6.0).min(1.0));
+        *animating |= self.motion != Motion::Off;
+        let presentation = chip_presentation(t, self.motion);
+        let text_width = crate::toolbar::text_width(window, &chip.text, CHIP_TEXT_SIZE, FontWeight::SEMIBOLD);
+        let bounds = presentation.bounds(chip.at, super::frame::content_frame(window), text_width);
+        let fade = presentation.fade;
         let mut ink = theme.on_accent();
         ink.a *= fade;
         Some(
             div()
                 .absolute()
-                .left(chip.at.x - frame_origin.x - px(60.0))
-                .top(chip.at.y - frame_origin.y - px(34.0 + rise))
-                .w(px(120.0))
+                .left(bounds.origin.x)
+                .top(bounds.origin.y)
+                .w(bounds.size.width)
+                .h(bounds.size.height)
                 .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(10.0))
-                        .h(px(24.0 * (0.85 + 0.15 * pop)))
-                        .rounded_full()
-                        .bg(alpha(theme.accent, 0.95 * fade))
-                        .text_color(ink)
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .whitespace_nowrap()
-                        .shadow(vec![BoxShadow {
-                            color: alpha(theme.accent, 0.35 * fade),
-                            offset: point(px(0.0), px(4.0)),
-                            blur_radius: px(14.0),
-                            spread_radius: px(0.0),
-                            inset: false,
-                        }])
-                        .child(compact(chip.icon))
-                        .child(chip.text.clone()),
-                )
+                .items_center()
+                .gap(px(CHIP_GAP))
+                .px(px(CHIP_PADDING))
+                .rounded_full()
+                .bg(alpha(theme.accent, 0.95 * fade))
+                .text_color(ink)
+                .text_size(px(CHIP_TEXT_SIZE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .shadow(vec![BoxShadow {
+                    color: alpha(theme.accent, 0.35 * fade),
+                    offset: point(px(0.0), px(4.0)),
+                    blur_radius: px(14.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
+                .child(compact(chip.icon))
+                .child(div().min_w_0().truncate().child(chip.text.clone()))
                 .into_any_element(),
         )
     }
@@ -88,6 +86,7 @@ impl Workspace {
         let remote = self.remote_control_notices(theme, max_w);
         let update = self.update_notice(theme, max_w, cx);
         self.prune_toast(now, TOAST);
+        self.schedule_feedback_expiry(CHIP, TOAST, cx);
         let Some(toast) = self.question_notices.toast.as_ref().or(self.toast.as_ref()) else {
             // A transfer's card on its own sits where a settled toast does.
             let (v_anchor, h_align) = toast_anchor(self.settings.notification_position, bars, 1.0);
@@ -101,7 +100,7 @@ impl Workspace {
             });
         };
         let (shown, toast_animating) =
-            toast_presentation(now.duration_since(toast.start), toast.host_switch_seq.is_some());
+            toast_presentation(now.duration_since(toast.start), toast.host_switch_seq.is_some(), self.motion);
         *animating |= toast_animating;
         let tone = if toast.danger { theme.danger } else { theme.accent };
         let accessible_message = toast.accessible_message;
@@ -375,7 +374,44 @@ impl Workspace {
     }
 }
 
-fn toast_presentation(age: Duration, pending_switch: bool) -> (f32, bool) {
+#[derive(Debug, PartialEq)]
+struct ChipPresentation {
+    rise: f32,
+    fade: f32,
+    height: f32,
+}
+
+impl ChipPresentation {
+    /// Pointer positions include the frame inset. The overlay's coordinates start inside it.
+    fn bounds(&self, at: Point<Pixels>, frame: Bounds<Pixels>, text_width: f32) -> Bounds<Pixels> {
+        let at = at - frame.origin;
+        let margin = px(6.0);
+        let width = px(text_width.ceil() + crate::icons::COMPACT + CHIP_GAP + 2.0 * CHIP_PADDING)
+            .min((frame.size.width - margin * 2.0).max(px(0.0)));
+        let height = px(self.height);
+        let left = (at.x - width / 2.0).clamp(margin, (frame.size.width - width - margin).max(margin));
+        let top = (at.y - px(34.0 + self.rise)).clamp(margin, (frame.size.height - height - margin).max(margin));
+        Bounds { origin: point(left, top), size: size(width, height) }
+    }
+}
+
+fn chip_presentation(age: Duration, motion: Motion) -> ChipPresentation {
+    const RISE: f32 = 22.0;
+    const HEIGHT: f32 = 24.0;
+    if motion == Motion::Off {
+        return ChipPresentation { rise: RISE, fade: 1.0, height: HEIGHT };
+    }
+    let p = age.as_secs_f32() / CHIP.as_secs_f32();
+    let rise = ease_out_cubic(p * 2.5) * RISE;
+    let fade = 1.0 - ease_out_cubic((p - 0.55) / 0.45);
+    let pop = ease_out_cubic(p * 6.0);
+    ChipPresentation { rise, fade, height: HEIGHT * (0.85 + 0.15 * pop) }
+}
+
+fn toast_presentation(age: Duration, pending_switch: bool, motion: Motion) -> (f32, bool) {
+    if motion == Motion::Off {
+        return (1.0, false);
+    }
     const ENTRANCE: Duration = Duration::from_millis(280);
     let t = age.as_secs_f32();
     let enter = ease_out_cubic((t / ENTRANCE.as_secs_f32()).min(1.0));
@@ -391,15 +427,52 @@ mod presentation_tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn pending_switch_toast_animates_only_until_fully_shown() {
-        assert_eq!(toast_presentation(Duration::ZERO, true), (0.0, true));
-        let (opacity, animating) = toast_presentation(Duration::from_millis(100), true);
-        assert!(opacity > 0.0 && opacity < 1.0 && animating);
-        for age in [Duration::from_millis(280), TOAST - Duration::from_millis(1), TOAST * 5] {
-            assert_eq!(toast_presentation(age, true), (1.0, false));
+    fn reduced_motion_keeps_notices_and_chips_fully_shown_until_expiry() {
+        for age in [Duration::ZERO, Duration::from_millis(100), TOAST - Duration::from_millis(1)] {
+            for pending in [false, true] {
+                assert_eq!(toast_presentation(age, pending, Motion::Off), (1.0, false));
+            }
         }
-        let (opacity, animating) = toast_presentation(TOAST - Duration::from_millis(100), false);
-        assert!(opacity > 0.0 && opacity < 1.0 && animating);
+        let settled = ChipPresentation { rise: 22.0, fade: 1.0, height: 24.0 };
+        for age in [Duration::ZERO, CHIP / 2, CHIP - Duration::from_millis(1)] {
+            assert_eq!(chip_presentation(age, Motion::Off), settled);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn copy_confirmation_fits_at_the_first_row_and_both_sides_of_the_frame() {
+        let frame = Bounds { origin: point(px(20.0), px(20.0)), size: size(px(480.0), px(320.0)) };
+        let chip = chip_presentation(Duration::ZERO, Motion::Off);
+        for x in [1.0, 479.0] {
+            let at = frame.origin + point(px(x), px(12.0));
+            let b = chip.bounds(at, frame, 140.0);
+            assert_eq!(b.top(), px(6.0));
+            assert!(b.left() >= px(6.0) && b.right() <= frame.size.width - px(6.0));
+            assert!(b.size.width > px(140.0));
+        }
+        let long = chip.bounds(frame.center(), frame, 700.0);
+        assert_eq!(long.left(), px(6.0));
+        assert_eq!(long.right(), frame.size.width - px(6.0));
+        assert_eq!(long.top(), px(104.0));
+    }
+
+    #[::core::prelude::v1::test]
+    fn enabled_styles_animate_chips_and_toasts_and_keep_pending_switches_visible() {
+        for style in [Motion::Snappy, Motion::Natural] {
+            let first = chip_presentation(Duration::ZERO, style);
+            let settled = chip_presentation(CHIP / 2, style);
+            assert!(first.rise < settled.rise && first.height < settled.height);
+            assert!(chip_presentation(CHIP - Duration::from_millis(100), style).fade < settled.fade);
+
+            assert_eq!(toast_presentation(Duration::ZERO, true, style), (0.0, true));
+            let (opacity, animating) = toast_presentation(Duration::from_millis(100), true, style);
+            assert!(opacity > 0.0 && opacity < 1.0 && animating);
+            for age in [Duration::from_millis(280), TOAST - Duration::from_millis(1), TOAST * 5] {
+                assert_eq!(toast_presentation(age, true, style), (1.0, false));
+            }
+            let (opacity, animating) = toast_presentation(TOAST - Duration::from_millis(100), false, style);
+            assert!(opacity > 0.0 && opacity < 1.0 && animating);
+        }
     }
 }
 

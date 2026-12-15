@@ -3,7 +3,7 @@ use std::time::Instant;
 use gpui_kit::{ClipboardItem, Context, Pixels, Point, SharedString};
 
 use super::{Workspace, clipboard::write_explicit_clipboard};
-use crate::icons::IconName;
+use crate::{icons::IconName, motion::Style};
 
 /// A one-shot light sweeping across a selection that was just copied.
 pub struct Shine {
@@ -49,9 +49,11 @@ impl Workspace {
     pub(super) fn copied(&mut self, block: &str, text: String, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let chars = text.chars().count();
         write_selection(text, cx);
-        if let Some(t) = self.terminals.get(block).filter(|_| self.settings.copy_animation) {
-            self.shine = Some(Shine { block: block.to_owned(), rows: shine_rows(&t.frame), start: Instant::now() });
-        }
+        self.shine = self
+            .terminals
+            .get(block)
+            .filter(|_| self.settings.copy_animation && self.motion != Style::Off)
+            .map(|t| Shine { block: block.to_owned(), rows: shine_rows(&t.frame), start: Instant::now() });
         let at = at.or_else(|| self.surface.placement.bounds_of(block).map(|b| b.center()));
         if let Some(at) = at {
             let text = if chars == 1 { "Copied 1 character".into() } else { format!("Copied {chars} characters") };
