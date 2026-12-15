@@ -17,15 +17,19 @@ use tokio::{
 
 use crate::closing::EmptyCleanup;
 
+mod undo;
+pub(crate) use undo::{UndoBlock, UndoConsent};
+
 // preview.25 restores at 59.5 s and refuses at 60.5 s. Count from the
-// reply (or timeout), with a margin before freeing the session.
-const HOLD_FOR: Duration = Duration::from_secs(61);
+// reply, with a margin before freeing the session.
+const EXPIRY_MARGIN: Duration = Duration::from_secs(1);
+const HOLD_FOR: Duration = Duration::from_secs(60).saturating_add(EXPIRY_MARGIN);
 
 pub(crate) fn close_lease(payload: &Value) -> Duration {
     // Use the argument selected for this connection. Older servers always
     // get a boolean, even when the client requested a longer hold.
     match payload["undoable_for_secs"].as_u64() {
-        Some(seconds) => Duration::from_secs(seconds) + Duration::from_secs(1),
+        Some(seconds) => Duration::from_secs(seconds) + EXPIRY_MARGIN,
         None => HOLD_FOR,
     }
 }
@@ -36,6 +40,9 @@ pub(crate) struct Attachments(Arc<Gate>);
 struct Gate {
     control: Control,
     leases: Mutex<Leases>,
+    // Restart checks run on the UI thread and can't wait for an attachment RPC.
+    // Undo belongs to the client even when session.destroy removed its lease.
+    undo: std::sync::Mutex<undo::History>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +80,7 @@ struct Leases {
     // An expired entry can also represent an attachment awaiting immediate
     // release (for example, after a refused close with no earlier history).
     deadlines: HashMap<String, Instant>,
+    unconfirmed: HashMap<String, usize>,
     empty_after_exit: HashMap<String, EmptyCleanup>,
     forward_holds: HashMap<String, Vec<Weak<String>>>,
 }
@@ -84,6 +92,7 @@ impl Leases {
         self.forward_holds.clear();
         if !resumed {
             self.deadlines.clear();
+            self.unconfirmed.clear();
             self.empty_after_exit.clear();
             self.shown_lease = ShownLease::NeedsAttach;
         }
@@ -118,7 +127,7 @@ impl Leases {
             }
             self.forward_holds.remove(session);
         }
-        if self.deadlines.get(session).is_none_or(|deadline| *deadline > now) {
+        if self.has_hold(session, now) || !self.deadlines.contains_key(session) {
             return false;
         }
         self.deadlines.remove(session);
@@ -139,7 +148,7 @@ impl Leases {
     }
 
     fn has_hold(&self, session: &str, now: Instant) -> bool {
-        self.deadlines.get(session).is_some_and(|deadline| *deadline > now)
+        self.unconfirmed.contains_key(session) || self.deadlines.get(session).is_some_and(|deadline| *deadline > now)
     }
 }
 
@@ -161,6 +170,14 @@ impl Socket {
         payload: Value,
     ) -> impl Future<Output = anyhow::Result<Value>> + Send + use<> {
         self.control.request_on_connection(self.connection, method, payload)
+    }
+
+    pub(crate) fn request_close(
+        &self,
+        method: &str,
+        payload: Value,
+    ) -> impl Future<Output = (anyhow::Result<Value>, Option<control::LateClose>)> + Send + use<> {
+        self.control.request_undoable_close(self.connection, method, payload)
     }
 
     pub(crate) fn undoable_with_hold(
@@ -255,12 +272,13 @@ impl Attachments {
         let leases = Leases {
             connection,
             shown,
+            unconfirmed: HashMap::new(),
             shown_lease: ShownLease::Confirmed,
             deadlines: HashMap::new(),
             empty_after_exit: HashMap::new(),
             forward_holds: HashMap::new(),
         };
-        Self(Arc::new(Gate { control, leases: Mutex::new(leases) }))
+        Self(Arc::new(Gate { control, leases: Mutex::new(leases), undo: Default::default() }))
     }
 
     fn current(&self, connection: u64) -> bool {
@@ -290,9 +308,17 @@ impl Attachments {
         ShownCheck { connection, session, view }
     }
 
-    pub(crate) async fn reconnect(&self, connection: u64, client_since: u64) -> anyhow::Result<Transaction<'_>> {
+    pub(crate) async fn reconnect(
+        &self,
+        connection: u64,
+        client_since: u64,
+    ) -> anyhow::Result<(Transaction<'_>, bool)> {
         let mut leases = self.0.leases.lock().await;
         anyhow::ensure!(self.current(connection), "The Rex connection changed");
+        // A claimed resume cannot preserve leases or undo history if the
+        // control identified a different client in the handshake chain.
+        let client_since =
+            if self.0.control.retains_server_client(leases.connection) { client_since } else { connection };
         let resumed = leases.reconnect(connection, client_since);
         if resumed {
             // A confirmed resume inherits the attachments, but no task from
@@ -300,8 +326,10 @@ impl Attachments {
             for (session, deadline) in &leases.deadlines {
                 self.schedule(connection, session, *deadline);
             }
+        } else {
+            *self.0.undo.lock().unwrap() = Default::default();
         }
-        Ok(self.transaction(leases))
+        Ok((self.transaction(leases), resumed))
     }
 
     fn schedule(&self, connection: u64, session: &str, deadline: Instant) {
@@ -467,7 +495,7 @@ impl Transaction<'_> {
             if view.is_ok() {
                 self.leases.deadlines.entry(session.to_owned()).or_insert_with(Instant::now);
             } else if view.as_ref().is_err_and(|e| control::rpc_error_code(e).is_none()) {
-                self.keep(session, HOLD_FOR);
+                self.keep_until(session, Instant::now() + HOLD_FOR);
             }
         }
         view
@@ -475,7 +503,7 @@ impl Transaction<'_> {
 
     pub(crate) async fn close(&mut self, method: &str, session: &str, payload: Value) -> anyhow::Result<Value> {
         let lease = close_lease(&payload);
-        let result = self.socket.call(method, payload).await;
+        let result = self.socket.request_close(method, payload).await;
         self.finish_close(method, session, lease, result).await
     }
 
@@ -484,24 +512,17 @@ impl Transaction<'_> {
         method: &str,
         session: &str,
         lease: Duration,
-        result: anyhow::Result<Value>,
+        (result, late): (anyhow::Result<Value>, Option<control::LateClose>),
     ) -> anyhow::Result<Value> {
         match &result {
-            Err(e) if control::rpc_error_code(e).is_some() => self.release_idle(session).await,
-            Ok(_) if method == "session.destroy" => {
-                // Destroy removed the direct attachment. An older pane or
-                // tab hold may still be usable after Undo restores the session.
-                if !self.has_hold(session) {
-                    self.leases.deadlines.remove(session);
-                }
-            }
-            _ => self.keep(session, lease),
+            Ok(_) => self.record_close(method, session, lease),
+            Err(e) if control::is_outcome_unknown(e) => self.await_close(method, session, lease, late),
+            Err(_) => self.release_idle(session).await,
         }
         result
     }
 
-    fn keep(&mut self, session: &str, lease: Duration) {
-        let deadline = Instant::now() + lease;
+    fn keep_until(&mut self, session: &str, deadline: Instant) {
         if self.leases.extend_hold(session, deadline) {
             self.gate.schedule(self.socket.connection, session, deadline);
         }
@@ -512,10 +533,9 @@ impl Transaction<'_> {
     }
 
     pub(crate) async fn clear_history(&mut self) {
-        let now = Instant::now();
+        self.clear_confirmed_history();
         let sessions: Vec<_> = self.leases.deadlines.keys().cloned().collect();
         for session in sessions {
-            self.leases.deadlines.insert(session.clone(), now);
             self.release_idle(&session).await;
         }
     }
@@ -561,6 +581,7 @@ mod tests {
         Leases {
             connection: 1,
             shown: "a".into(),
+            unconfirmed: HashMap::new(),
             shown_lease: ShownLease::Confirmed,
             deadlines: HashMap::new(),
             empty_after_exit: HashMap::new(),

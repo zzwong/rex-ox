@@ -339,6 +339,29 @@ before asking for the same session. If Rex Ox cannot confirm the original
 host identity or the host is paused, the window offers only **Change Host**. Rex Ox does not start a replacement
 session or run your startup command again.
 
+**Relaunch when Idle** and **Install updates automatically** wait for the
+**Undo Close** period to end. This usually takes a minute, or up to ten
+minutes with **Longer undo**. The ten-second wait starts on its own once
+all restart conditions are met. If a close times out, Rex Ox waits for the
+server's reply before it starts counting the undo period. **About Rex Ox**
+shows that the automatic update is waiting for the server to confirm the
+close. If the connection stays open but the server never answers, there
+is no automatic restart.
+
+If the connection drops and the close reply is lost, Rex Ox can't tell
+when **Undo Close** ends. There's no time limit on this wait. Rex Ox keeps
+any direct attachment to that session and won't restart automatically
+unless the server gives it a new client. Reconnecting as the same client
+doesn't clear the wait.
+
+To restart yourself, even if a close reply is missing, choose **Install
+Update and Relaunch** in the **Command Palette**. Then choose **Install
+and relaunch** if the update is downloaded, or **Restart now** if it's
+already installed. Restarting clears **Undo Close** history in
+all workspaces. Choose **Cancel** to keep it. A new close can stop the
+restart even after you confirm. A check can expire after five minutes.
+If it does, check again and confirm the version you want.
+
 If **Restart Rex Ox** is unavailable, the line under it says why. Wait for
 transfers and pane or tab moves to finish. This includes **Float Tab**
 and a transfer's first cleanup attempt. Let host or session changes finish. Stop local port
@@ -848,6 +871,8 @@ background jobs. **Ask if busy** can miss those jobs and shell built-ins.
 Use **Always ask** if you want to review those closes too.
 The longer hold keeps server resources alive until it expires. Undo history
 is tied to this client and may be lost if it disconnects or the server ends.
+**Rex API** in **Rex Ox Diagnostics** refuses undoable closes. Use **Close
+Pane**, **Close Tab** or **Close Session** in the workspace instead.
 
 In **Settings > Interface > Closing tabs**, use **Closing last tab** to
 choose what happens when you close the last tab, close its only pane, or its

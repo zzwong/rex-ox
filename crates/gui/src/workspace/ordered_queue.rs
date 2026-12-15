@@ -178,6 +178,7 @@ struct Queue {
     jobs: VecDeque<Queued>,
     focus_route: FocusRoute,
     pane_drop_active: bool,
+    close_active: bool,
     pane_write_bytes: usize,
     pane_write_overflow: bool,
     serial: u64,
@@ -351,6 +352,11 @@ impl OrderedTx {
         queue.pane_drop_active || queue.jobs.iter().any(|queued| matches!(queued.job, Ordered::PaneDrop(_)))
     }
 
+    pub(super) fn close_pending(&self) -> bool {
+        let queue = self.queue.lock().unwrap();
+        queue.close_active || queue.jobs.iter().any(|queued| matches!(queued.job, Ordered::Close(..)))
+    }
+
     pub(super) fn serial(&self) -> u64 {
         self.queue.lock().unwrap().serial
     }
@@ -392,6 +398,10 @@ impl OrderedRx {
                             }
                             submit_drag(update)
                         }),
+                        Ordered::Close(..) => {
+                            queue.close_active = true;
+                            None
+                        }
                         Ordered::PaneDrop(_) => {
                             queue.pane_drop_active = true;
                             None
@@ -755,6 +765,7 @@ pub(super) async fn run_ordered(
             }
             Ordered::Close(close, focus) => {
                 let unknown = close.run(&replies, &attachments).await;
+                rx.queue.lock().unwrap().close_active = false;
                 if let Some(focus) = focus {
                     focus.observe(&worker, &replies, unknown).await;
                 }

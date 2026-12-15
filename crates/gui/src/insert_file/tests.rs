@@ -256,7 +256,7 @@ fn restart_waits_for_insert_and_drop_uploads_started_after_the_preview() {
         let presence = crate::updates::presence::Presence::enter(&tarball.data, None).unwrap();
         let reservation = presence.reserve(&tarball.data).unwrap();
         assert_eq!(
-            app.update(|cx| restart::start(&tarball, Protocol::Workspaces, reservation, cx)),
+            app.update(|cx| restart::start(&tarball, Protocol::Workspaces, reservation, Default::default(), cx)),
             Err(Blocked::Transfers.reason())
         );
         assert_eq!(presence.blocker(), None);

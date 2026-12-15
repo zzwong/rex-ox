@@ -16,7 +16,7 @@ development before that launch.
 - One-line tarball installs have **Install updates automatically** in **Settings > General > App Version**, off by default. Turn it on to install verified updates and reopen workspaces after all windows stay hidden for ten seconds.
 - Use `rex-gui --hold -e COMMAND` or `xdg-terminal-exec --hold COMMAND` to keep the output available for copying after the command exits.
 - Use `rex-gui --app-id=ID` to match a new terminal window by its Wayland app ID or X11 window class. `xdg-terminal-exec` accepts the same option.
-- Choose **Relaunch when Idle** to accept one tarball update. Rex Ox installs it and restarts after all its windows stay hidden for ten seconds. You can cancel in **About Rex Ox**.
+- Choose **Relaunch when Idle** to accept one tarball update. Like **Install updates automatically**, it waits for the **Undo Close** period to end and all windows to stay hidden for ten seconds. You can cancel in **About Rex Ox**.
 - On a one-line tarball install, choose **Install Update and Relaunch** in the **Command Palette**. If the new desktop app fails before its windows are ready, Rex Ox can restore both previous clients offline and then tries to reopen your workspaces once.
 - **Settings > Interface > Closing tabs** offers **Always ask** before closing work and **Longer undo** for unprompted closes on servers that support it.
 - In `rex-gui`, right-click a pane and choose **Copy Block ID** to copy its ID even when another pane has focus.
@@ -44,7 +44,7 @@ development before that launch.
 - The **Command Palette** shows command icons and shortcut labels in a wider card. The palette, session switcher, tab menu and activity panel open and close sooner and follow your animation preference.
 - `rex-gui` loads a saved theme faster when you have many theme files.
 - Both clients split large pastes into server requests faster.
-- **Restart Rex Ox** tries to reopen each workspace on its original host and session when both versions support workspace restore, even with **Reopen the last session on launch** off.
+- **Restart Rex Ox** warns that restarting clears **Undo Close** history. It tries to reopen each workspace on its original host and session when both versions support workspace restore, even with **Reopen the last session on launch** off.
 - **About Rex Ox** asks you to close other desktop processes using the same one-line install before you restart. You can leave `rex-tui` running.
 - The tarball installer starts fewer shell processes when it checks directory permissions.
 - Rex Ox copies using the same profile can share update checks. A saved request postpones the next automatic check by at least four hours with background downloads on, or a day with them off. A GitHub rate limit can extend that wait. **Check for updates** in **About Rex Ox** honors saved retry deadlines when Rex Ox can lock and read the profile. In that case, it can also reuse a successful answer less than five minutes old unless a later saved request failed. Reusing an answer does not restart the five-minute offer.

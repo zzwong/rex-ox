@@ -468,6 +468,24 @@ impl DiagnosticsWindow {
                 return;
             }
         };
+        // Diagnostics shares the workspace client, but not its close queue or undo holds.
+        if matches!(method.to_ascii_lowercase().as_str(), "block.close" | "session.close_window" | "session.destroy")
+            && payload.as_object().is_some_and(|args| {
+                args.iter().any(|(key, value)| {
+                    key.eq_ignore_ascii_case("undoable") && value == true
+                        || key.eq_ignore_ascii_case("undoable_for_secs") && value.as_u64().is_some_and(|s| s > 0)
+                })
+            })
+        {
+            self.selection.log.error(
+                &method,
+                at,
+                started.elapsed(),
+                "For an undoable close, use Close Pane, Close Tab or Close Session in the workspace.",
+            );
+            cx.notify();
+            return;
+        }
         if rex_core::program_resume::is_details_request(&method, &payload) {
             self.selection.log.error(&method, at, started.elapsed(), model::PRIVATE_DETAILS_REFUSAL);
             cx.notify();
@@ -1914,6 +1932,33 @@ mod tests {
             diag.update(cx, |diag, _, _| {
                 assert_eq!(diag.selection.log.calls.len(), 1);
                 assert_eq!(diag.selection.log.calls[0].outcome, Outcome::Error);
+            })
+            .unwrap();
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn api_send_refuses_undoable_closes_on_the_workspace_client() {
+        use crate::workspace::tests::{install_test_terminal_peer, with_test_workspace};
+
+        with_test_workspace(module_path!(), "api_send_refuses_undoable_closes_on_the_workspace_client", |ws, cx| {
+            let _peer = ws.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+            ws.update(cx, |ws, window, cx| ws.command_in(crate::workspace::Command::Diagnostics, window, cx)).unwrap();
+            let diag = cx.windows().iter().find_map(|w| w.downcast::<DiagnosticsWindow>()).unwrap();
+            diag.update(cx, |diag, window, cx| {
+                let ticket = diag.selection.ticket().unwrap();
+                for method in ["block.close", "session.close_window", "session.destroy"] {
+                    diag.api.method_input.update(cx, |input, cx| input.set_value(method, window, cx));
+                    for payload in [r#"{"undoable_for_secs":600}"#, r#"{"undoable":true}"#] {
+                        diag.api.payload_input.update(cx, |input, cx| input.set_value(payload, window, cx));
+                        diag.send(ticket, window, cx);
+                        assert!(diag.selection.pending_call().is_none());
+                        assert!(diag.selection.log.calls[0].text.contains("Close Pane"));
+                    }
+                }
+                diag.api.payload_input.update(cx, |input, cx| input.set_value(r#"{"undoable":false}"#, window, cx));
+                diag.send(ticket, window, cx);
+                assert!(diag.selection.pending_call().is_some());
             })
             .unwrap();
         });

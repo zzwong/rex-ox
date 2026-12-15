@@ -2924,7 +2924,7 @@ impl Workspace {
             {
                 return;
             }
-            let Ok(mut attach) = attachments.reconnect(connection, client_since).await else { return };
+            let Ok((mut attach, resumed)) = attachments.reconnect(connection, client_since).await else { return };
             // Other sessions can be read only once this has answered.
             let list_at = Instant::now();
             let sessions = session::attach_all_on_connection(&ctl, connection).await;
@@ -2937,7 +2937,7 @@ impl Workspace {
             if !restore_cancelled {
                 let mut attach_outcome = None;
                 let view = attach
-                    .recover_shown(restoring, client_since < connection, &mut attach_outcome)
+                    .recover_shown(restoring, resumed, &mut attach_outcome)
                     .await
                     .map_err(|e| format!("reattaching: {e:#}"));
                 let (shown, lease) = attach.recovered_attachment();

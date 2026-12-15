@@ -17,8 +17,50 @@ pub(crate) fn arm(version: &str, cx: &mut App) {
         consent: Consent::Once { dismissed: notice::dismissed(version) },
         copy: Arc::new(fixture_tarball(true, false)),
         stage: Stage::Ready(saved),
-        reason: Blocked::Transfers.reason(),
+        reason: WaitReason::Restart(Blocked::Transfers),
         _watch: Task::ready(()),
+    });
+}
+
+pub(in crate::updates) fn pending_close(cx: &mut App) {
+    assert!(sample(Some(Blocked::UnconfirmedClose), cx).is_none());
+}
+
+#[::core::prelude::v1::test]
+fn pending_close_about_explains_the_wait_and_manual_route() {
+    TestAppContext::single().update(|cx| {
+        arm_automatic("9.0.2", cx);
+        pending_close(cx);
+        assert_eq!(status(cx).unwrap().1, "Version 9.0.2 is downloaded. The automatic update is waiting for the server to confirm a close. Choose Install Update and Relaunch in the Command Palette to continue.");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn installed_close_wait_names_the_palette_command_and_restart_confirmation() {
+    use crate::updates::transaction::Release;
+    TestAppContext::single().update(|cx| {
+        arm_automatic("9.0.2", cx);
+        cx.global_mut::<Idle>().job.as_mut().unwrap().stage = Stage::Installed(Selection {
+            current: Release { name: "release.22222222".into(), version: "9.0.2".into(), identity: "a".repeat(64) },
+            previous: None,
+        });
+        for (block, explanation) in [
+            (Blocked::LostClose, "A close reply was lost. To protect Undo Close, Rex Ox won't restart automatically."),
+            (Blocked::UnconfirmedClose, "The automatic update is waiting for the server to confirm a close."),
+        ] {
+            assert!(sample(Some(block), cx).is_none());
+            assert_eq!(status(cx).unwrap().1, format!("Version 9.0.2 is installed. {explanation} Choose Install Update and Relaunch in the Command Palette, then choose Restart now."));
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn lost_close_status_does_not_promise_a_timed_install() {
+    TestAppContext::single().update(|cx| {
+        arm_automatic("9.0.2", cx);
+        assert!(sample(Some(Blocked::LostClose), cx).is_none());
+        let (_, line) = status(cx).unwrap();
+        assert_eq!(line, "Version 9.0.2 is downloaded. A close reply was lost. To protect Undo Close, Rex Ox won't restart automatically. Choose Install Update and Relaunch in the Command Palette to continue.");
     });
 }
 
@@ -344,7 +386,8 @@ fn idle_peer_veto_can_wait_again_but_lost_results_and_old_generations_cannot() {
         arm("9.0.2", cx);
         writer::writer(cx)
     });
-    let (mut commit, result) = writer.update(&mut app, |_, cx| restart::Commit::new(Some(ticket), cx));
+    let (mut commit, result) =
+        writer.update(&mut app, |_, cx| restart::Commit::new(writer::Relaunch::Idle(ticket), cx));
     let veto = commit.reserve(tarball).unwrap_err();
     drop(peer);
     let result = futures::executor::block_on(result).unwrap();

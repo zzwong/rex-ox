@@ -9,6 +9,7 @@ use gpui_kit::{prelude::*, *};
 
 use crate::{
     ABOUT_REX_OX, DESKTOP_APP_ID, DESKTOP_APP_NAME, RESTART_REX_OX,
+    attachments::UndoConsent,
     chrome::{client_frame_insets, frame_corner_radii, frame_resize_clearance, window_frame},
     diagnostics::Report,
     icons::{APP_LOGO, IconName, icon, sized},
@@ -619,6 +620,7 @@ impl AboutWindow {
                 timer.await;
                 let _ = this.update(cx, |about, cx| {
                     about.notice_check = None;
+                    about.offer_generation += 1;
                     about.confirm_install = false;
                     about.outcome = Some(updates::Outcome::Expired);
                     cx.notify();
@@ -641,7 +643,8 @@ impl AboutWindow {
         {
             return;
         }
-        if relaunch && (self.restart_peer.is_some() || updates::restart::blocked(cx).is_some()) {
+        let consent = UndoConsent::through_now();
+        if relaunch && (self.restart_peer.is_some() || updates::restart::blocked_with(consent, cx).is_some()) {
             return;
         }
         let InstallGuidance::Ready(copy) = &self.install else { return };
@@ -662,7 +665,7 @@ impl AboutWindow {
         };
         updates::idle::cancel(cx);
         let started = self.writer.update(cx, |writer, cx| {
-            writer.install(copy, version, pinned, relaunch.then_some(updates::writer::Relaunch::Now), cx)
+            writer.install(copy, version, pinned, relaunch.then_some(updates::writer::Relaunch::Now(consent)), cx)
         });
         if started.is_ok() {
             // A failed recheck can discard the pinned set. A retry must not reuse that hint.
@@ -735,6 +738,10 @@ impl AboutWindow {
             return;
         }
         let Some(tarball) = copy.tarball().cloned() else { return };
+        let consent = UndoConsent::through_now();
+        if updates::restart::blocked_with(consent, cx).is_some() {
+            return;
+        }
         self.confirm_restart = false;
         let combined = std::mem::take(&mut self.relaunch_requested);
         self.focus.focus(window, cx);
@@ -756,7 +763,7 @@ impl AboutWindow {
                     Ok(reservation) => {
                         let result = plan
                             .ok_or("Could not check the installed version. Close and reopen Rex Ox.")
-                            .and_then(|plan| updates::restart::start(&tarball, plan, reservation, cx));
+                            .and_then(|plan| updates::restart::start(&tarball, plan, reservation, consent, cx));
                         if let Err(message) = result {
                             about.mutation_message = message.into();
                             about.failed = true;
@@ -975,7 +982,7 @@ impl AboutWindow {
             installing: job.is_some_and(|job| job.installing()),
             restart,
             blocked: (restart || self.confirm_install)
-                .then(|| updates::restart::blocked(cx).or(self.restart_peer))
+                .then(|| updates::restart::blocked_with(UndoConsent::through_now(), cx).or(self.restart_peer))
                 .flatten(),
             previous: copy.can_roll_back() && !self.refresh_required,
             check: copy.can_install() && !busy && !self.refresh_required && !self.confirm_install,
@@ -1000,7 +1007,10 @@ impl AboutWindow {
                     if this
                         .update(cx, |about, cx| {
                             about.restart_peer = peer;
-                            let next = (updates::restart::blocked(cx).or(peer), cx.windows().len());
+                            let next = (
+                                updates::restart::blocked_with(UndoConsent::through_now(), cx).or(peer),
+                                cx.windows().len(),
+                            );
                             if next != previous {
                                 previous = next;
                                 cx.notify();
@@ -1274,6 +1284,8 @@ impl AboutWindow {
                 } else {
                     div().child("Restart now? Your running rex-tui stays open.")
                 }))
+                .child(div().debug_selector(|| "about-undo-warning".into()).text_size(px(12.0))
+                    .child("Restarting clears Undo Close history in all workspaces."))
                 .child(
                     div()
                         .flex()
@@ -3163,6 +3175,90 @@ mod tests {
         app.update(|cx| updates::idle::tests::arm("9.0.2", cx));
         click(&mut app, about, "about-restart-later");
         app.update(|cx| assert_eq!(updates::idle::version(cx), None));
+    }
+
+    #[::core::prelude::v1::test]
+    fn explicit_undo_warning_allows_only_the_history_already_confirmed() {
+        use crate::{attachments::Attachments, updates::restart};
+        use serde_json::json;
+
+        for install in [false, true] {
+            let mut app = TestAppContext::single();
+            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            let (rt, _peer) = attached_workspace(&mut app, &rt);
+            app.update(|cx| restart::Restart::default().install(true, cx));
+            let ws = app.update(|cx| crate::workspace::workspace_windows(cx)[0]);
+            let (gate, epoch) = ws
+                .update(&mut app, |ws, _, _| {
+                    let ctl = ws.installed_control().unwrap().clone();
+                    let epoch = ctl.connection();
+                    let gate = Attachments::new(ctl, epoch, "fixture".into());
+                    ws.attachments = Some(gate.clone());
+                    (gate, epoch)
+                })
+                .unwrap();
+            let close = |seconds| {
+                rt.block_on(async {
+                    gate.begin(epoch)
+                        .await
+                        .unwrap()
+                        .finish_close("block.close", "fixture", Duration::from_secs(seconds), (Ok(json!({})), None))
+                        .await
+                        .unwrap();
+                })
+            };
+            close(601);
+            let about = about_with(&mut app, updates::fixture_tarball(install, false));
+            if install {
+                about
+                    .update(&mut app, |about, window, cx| {
+                        about.set_outcome(updates::Outcome::fixture_offer("9.0.2", Duration::from_secs(300)), cx);
+                        about.request_relaunch(window, cx);
+                    })
+                    .unwrap();
+            } else {
+                click(&mut app, about, "about-restart");
+            }
+            assert!(drawn(&mut app, about, "about-undo-warning"));
+            assert!(!drawn(&mut app, about, "about-restart-blocked"));
+            let consent = UndoConsent::through_now();
+            let check = || app.update(|cx| restart::blocked_with(consent, cx));
+            assert_eq!(app.update(restart::blocked), Some(Blocked::UndoClose));
+            assert_eq!(check(), None);
+            let forward = app.update(|cx| ws.update(cx, |ws, _, _| ws.forward_gate.clone()).unwrap());
+            assert_eq!(check(), Some(Blocked::Forwards));
+            drop(forward);
+            close(61);
+            assert_eq!(check(), Some(Blocked::UndoClose), "a shorter hold cannot inherit consent");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn undo_offer_expiry_requires_another_confirmation_for_the_new_version() {
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_tarball(true, false));
+        let old = handle
+            .update(&mut app, |about, window, cx| {
+                about.set_outcome(updates::Outcome::fixture_offer("9.0.2", Duration::from_secs(300)), cx);
+                about.request_relaunch(window, cx);
+                assert!(about.confirm_install);
+                about.offer_generation
+            })
+            .unwrap();
+        app.background_executor.advance_clock(Duration::from_secs(301));
+        handle
+            .update(&mut app, |about, window, cx| {
+                assert!(!about.confirm_install);
+                assert!(about.status(cx).line.contains("confirm the version"));
+                about.set_outcome(updates::Outcome::fixture_offer("9.0.3", Duration::from_secs(300)), cx);
+                assert!(!about.confirm_install);
+                about.request_relaunch(window, cx);
+                about.start_install(old, true, cx);
+                assert!(about.writer.read(cx).requests.is_empty());
+                assert!(about.confirm_install);
+                assert!(about.status(cx).line.contains("9.0.3"));
+            })
+            .unwrap();
     }
 
     #[::core::prelude::v1::test]

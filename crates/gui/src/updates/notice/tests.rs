@@ -228,6 +228,24 @@ fn later_keeps_the_notice_hidden_but_allows_new_idle_consent() {
 }
 
 #[::core::prelude::v1::test]
+fn pending_close_pauses_the_automatic_install_notice() {
+    with_app("pending_close_pauses_the_automatic_install_notice", |app, window, rt| {
+        launch(app, rt, &Feed::start(rt), false);
+        app.update(|cx| {
+            set_policy(true, Some(true), true, cx);
+            idle::tests::arm_automatic("99.0.1", cx);
+            controller(cx).unwrap().update(cx, |notice, cx| {
+                notice.ready = idle::ready(cx);
+                notice.replace(Some(offer(NoticeMethod::InApp)), cx);
+            });
+            idle::tests::pending_close(cx);
+            let shown = card(window.into(), cx).unwrap();
+            assert_eq!(shown.detail, "Automatic installation is paused. See About Rex Ox for details.");
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
 fn automatic_install_notice_follows_the_wait_and_cancel_skips_only_that_version() {
     with_app("automatic_install_notice_follows_the_wait_and_cancel_skips_only_that_version", |app, window, rt| {
         launch(app, rt, &Feed::start(rt), false);

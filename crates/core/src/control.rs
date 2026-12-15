@@ -676,6 +676,8 @@ impl PendingReply {
 
 struct ConnectionPeer {
     client_id: String,
+    server_client_since: u64,
+    // Recovery requests additionally require the token and stable peer PID.
     client_since: u64,
     ssh_attachment: Option<SshAttachment>,
     local_pid: Option<u32>,
@@ -687,6 +689,20 @@ pub struct SshAttachment {
     pub socket: PathBuf,
     /// Orders successful handshakes across controls, whose local epochs can overlap.
     pub generation: u64,
+}
+
+/// Only the original response proves when an undoable close finished. An
+/// unrelated read can overtake it, even on the same control connection.
+pub struct LateClose {
+    _waiter: Waiter,
+    reply: oneshot::Receiver<Result<Reply>>,
+}
+
+impl LateClose {
+    /// A disconnect leaves the outcome unknown, not refused.
+    pub async fn accepted(self) -> Option<bool> {
+        self.reply.await.ok().map(|result| result.is_ok())
+    }
 }
 
 struct Waiter {
@@ -964,6 +980,14 @@ impl Control {
         *epoch == connection && peer.client_id.is_empty()
     }
 
+    /// Attachments and Undo Close belong to the client Rex resumed. The
+    /// local socket may belong to a replaceable relay, so this does not
+    /// prove process identity or authorize recovery reads.
+    pub fn retains_server_client(&self, original: u64) -> bool {
+        let (epoch, peer) = &*self.peer.borrow();
+        (peer.server_client_since..=*epoch).contains(&original)
+    }
+
     /// An address can now point to another server. Only a continuous resume
     /// lets a recovery read send an ID from an older socket.
     pub fn same_client_on_connection(&self, original: u64, current: u64) -> bool {
@@ -1182,6 +1206,33 @@ impl Control {
         payload: Value,
     ) -> impl Future<Output = Result<Value>> + Send + use<> {
         self.request_on_connection_with_dispatch(connection, method, payload, None)
+    }
+
+    /// Report the ordinary deadline to the caller, but let it keep observing
+    /// the same close for undo expiry without blocking other workspace work.
+    pub fn request_undoable_close(
+        &self,
+        connection: u64,
+        method: &str,
+        payload: Value,
+    ) -> impl Future<Output = (Result<Value>, Option<LateClose>)> + Send + use<> {
+        let (tx, mut rx) = oneshot::channel();
+        let waiter = self
+            .start(method, payload, Some(PendingAnswer::Generic(tx)), Some(connection), None)
+            .map(|id| Waiter { id, pending: self.pending.clone() });
+        let method = method.to_owned();
+        let within = self.deadline(&method);
+        async move {
+            let waiter = match waiter {
+                Ok(waiter) => waiter,
+                Err(error) => return (Err(error), None),
+            };
+            match tokio::time::timeout(within, &mut rx).await {
+                Ok(Ok(reply)) => (reply.map(|(value, _)| value), None),
+                Ok(Err(_)) => (Err(ReplyLost { method }.into()), None),
+                Err(_) => (Err(Unanswered { waited: within }.into()), Some(LateClose { _waiter: waiter, reply: rx })),
+            }
+        }
     }
 
     /// Notify the caller only after the request has been written to the socket.
@@ -1515,6 +1566,7 @@ async fn handshake_at(
         .map(|socket| SshAttachment { socket, generation: NEXT_ATTACHMENT.fetch_add(1, Ordering::Relaxed) });
     let peer = ConnectionPeer {
         client_id: welcome.client_id.clone(),
+        server_client_since: 1,
         client_since: 1,
         ssh_attachment,
         local_pid: peer.local_pid,
@@ -1819,20 +1871,18 @@ impl Supervisor {
             match result {
                 Ok((ws, welcome, mut peer, _)) => {
                     let connection = self.connections.fetch_add(1, Ordering::AcqRel) + 1;
-                    peer.client_since = {
+                    {
                         let (_, previous) = &*self.peer.borrow();
+                        let resumed =
+                            welcome.resumed && !peer.client_id.is_empty() && previous.client_id == peer.client_id;
+                        peer.server_client_since = if resumed { previous.server_client_since } else { connection };
                         let changed_pid = previous.local_pid.zip(peer.local_pid).is_some_and(|(a, b)| a != b);
-                        if welcome.resumed
-                            && self.token.is_some()
-                            && !peer.client_id.is_empty()
-                            && previous.client_id == peer.client_id
-                            && !changed_pid
-                        {
+                        peer.client_since = if resumed && self.token.is_some() && !changed_pid {
                             previous.client_since
                         } else {
                             connection
-                        }
-                    };
+                        };
+                    }
                     // Each welcome's token replaces the last, which stops working.
                     self.token = welcome.token;
                     self.info.send_replace(welcome.info);
@@ -1872,6 +1922,7 @@ pub(crate) mod tests {
     pub(crate) fn install_test_ssh_attachment(ctl: &mut Control, socket: PathBuf) {
         let peer = ConnectionPeer {
             client_id: ctl.client_id.clone(),
+            server_client_since: ctl.connection(),
             client_since: ctl.connection(),
             ssh_attachment: Some(SshAttachment { socket, generation: 1 }),
             local_pid: None,
@@ -2892,6 +2943,9 @@ pub(crate) mod tests {
                 assert!(matches!(events.recv().await, Some(Event::Lost(_))));
                 assert!(matches!(events.recv().await, Some(Event::Back { connection, resumed: r })
                     if connection == generation && r == resumed));
+                assert!(ctl.retains_server_client(since));
+                assert!(!ctl.retains_server_client(since - 1));
+                assert!(!ctl.retains_server_client(generation + 1));
                 assert!(!ctl.same_client_on_connection(generation - 1, generation - 1));
                 assert!(ctl.same_client_on_connection(since, generation));
                 assert!(!ctl.same_client_on_connection(since - 1, generation));

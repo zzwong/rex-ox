@@ -25,6 +25,7 @@ impl Workspace {
     pub(crate) fn restart_host(
         &self,
         window: &gpui_kit::Window,
+        consent: crate::attachments::UndoConsent,
         cx: &gpui_kit::App,
     ) -> Result<&crate::settings::remote_control::HostIdentity, crate::updates::restart::Blocked> {
         use crate::updates::restart::Blocked;
@@ -62,6 +63,17 @@ impl Workspace {
             || self.input.as_ref().is_some_and(|input| input.has_pending_input())
         {
             return Err(Blocked::Input);
+        }
+        // The worker records the hold before clearing the pending close.
+        if self.ordered_tx.as_ref().is_some_and(|q| q.close_pending()) {
+            return Err(Blocked::UndoClose);
+        }
+        if let Some(block) = self.attachments.as_ref().and_then(|a| a.undo_block(consent)) {
+            return Err(match block {
+                crate::attachments::UndoBlock::Unconfirmed => Blocked::UnconfirmedClose,
+                crate::attachments::UndoBlock::Lost => Blocked::LostClose,
+                crate::attachments::UndoBlock::Held => Blocked::UndoClose,
+            });
         }
         if self.switches.host.is_some()
             || self.switches.deferred_reopen.is_some()
