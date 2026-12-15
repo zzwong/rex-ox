@@ -537,13 +537,13 @@ pub(super) fn badge_origin(
     pane: Bounds<Pixels>,
     side: Size<Pixels>,
     top_inset: f32,
-    find_open: bool,
+    find_height: Option<Pixels>,
     cursor: Option<Bounds<Pixels>>,
 ) -> Point<Pixels> {
     match badge_corner(pane, side, cursor) {
         BadgeCorner::BottomRight => bottom_right_origin(pane, side),
         BadgeCorner::TopRight => {
-            let below = if find_open { crate::chrome::FIND_INSET + crate::chrome::FIND_BAR_H + 8.0 } else { 0.0 };
+            let below = find_height.map_or(0.0, |height| crate::chrome::FIND_INSET + height.as_f32() + 8.0);
             point(pane.right() - px(INSET) - side.width, pane.origin.y + px(top_inset + INSET + below))
         }
     }

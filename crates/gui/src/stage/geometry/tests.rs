@@ -555,21 +555,27 @@ fn the_copy_badge_moves_off_the_cursor() {
     let top = point(px(40.0 + 800.0 - 10.0 - 80.0), px(20.0 + 24.0 + 10.0));
 
     assert_eq!(badge_corner(pane, side, None), BadgeCorner::BottomRight);
-    assert_eq!(badge_origin(pane, side, 24.0, false, None), bottom);
+    assert_eq!(badge_origin(pane, side, 24.0, None, None), bottom);
     // A cursor anywhere else in the pane leaves the badge where it is.
-    assert_eq!(badge_origin(pane, side, 24.0, false, Some(cell(44.0, 24.0))), bottom);
-    assert_eq!(badge_origin(pane, side, 24.0, false, Some(cell(400.0, 500.0))), bottom);
+    assert_eq!(badge_origin(pane, side, 24.0, None, Some(cell(44.0, 24.0))), bottom);
+    assert_eq!(badge_origin(pane, side, 24.0, None, Some(cell(400.0, 500.0))), bottom);
     // Under the badge, it goes to the top right, below the pane's header.
     let under = cell(40.0 + 800.0 - 10.0 - 8.0, 20.0 + 600.0 - 10.0 - 18.0);
     assert_eq!(badge_corner(pane, side, Some(under)), BadgeCorner::TopRight);
-    assert_eq!(badge_origin(pane, side, 24.0, false, Some(under)), top);
+    assert_eq!(badge_origin(pane, side, 24.0, None, Some(under)), top);
     // A cell touching the badge's edge counts as under it.
     let touching = Bounds { origin: point(bottom.x, bottom.y - px(9.0)), size: size(px(8.0), px(18.0)) };
     assert_eq!(badge_corner(pane, side, Some(touching)), BadgeCorner::TopRight);
     // With the find bar up at the top right, the badge starts below it.
-    let bar = crate::chrome::FIND_INSET + crate::chrome::FIND_BAR_H + 8.0;
-    assert_eq!(badge_origin(pane, side, 24.0, true, Some(under)), point(top.x, top.y + px(bar)));
-    assert_eq!(badge_origin(pane, side, 24.0, true, None), bottom, "a corner of its own needs no room made");
+    for height in [crate::chrome::FIND_BAR_H, 80.0] {
+        let bar = crate::chrome::FIND_INSET + height + 8.0;
+        assert_eq!(badge_origin(pane, side, 24.0, Some(px(height)), Some(under)), point(top.x, top.y + px(bar)));
+        assert_eq!(
+            badge_origin(pane, side, 24.0, Some(px(height)), None),
+            bottom,
+            "a corner of its own needs no room made"
+        );
+    }
 }
 
 #[::core::prelude::v1::test]

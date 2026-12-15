@@ -14,6 +14,12 @@ use crate::{
 
 pub const FIND_BAR_H: f32 = 38.0;
 pub const FIND_INSET: f32 = 12.0;
+const BUTTON: f32 = 22.0;
+const GAP: f32 = 6.0;
+const BUTTONS_W: f32 = 3.0 * BUTTON + 2.0 * GAP;
+const PADDING: f32 = 8.0;
+const COUNT_SIZE: f32 = 12.0;
+const COUNT_H: f32 = 20.0;
 const FIND_ARROWS: [(&str, IconName, &str, FindDirection); 2] = [
     ("find-up", IconName::ChevronUp, "Find Previous", FindDirection::Previous),
     ("find-down", IconName::ChevronDown, "Find Next", FindDirection::Next),
@@ -22,6 +28,7 @@ const FIND_ARROWS: [(&str, IconName, &str, FindDirection); 2] = [
 impl Workspace {
     /// The find bar, anchored inside the pane it searches while avoiding its
     /// corners when the selected match sits under one.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn find_overlay(
         &mut self,
         theme: &Theme,
@@ -29,6 +36,7 @@ impl Workspace {
         now: Instant,
         animating: &mut bool,
         viewport: Size<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let f = self.active_find()?;
@@ -50,7 +58,7 @@ impl Workspace {
         let mut pane = self.painted_bounds(&f.block).unwrap_or(self.surface.stage_area);
         let top_inset = self.pane_inset(&f.block, pane);
         pane.origin -= frame_origin;
-        let bar_w = find_bar_width(pane, viewport);
+        let bar = find_bar_layout(pane, viewport, f.total, window);
         let avoid = f.hits.iter().find(|h| h.selected).and_then(|h| {
             let m = self.surface.metrics.as_ref()?;
             let o = crate::stage::text_origin(m, pane, top_inset, self.settings.terminal_anchoring);
@@ -63,7 +71,7 @@ impl Workspace {
         let pos = find_bar_origin(
             pane,
             top_inset,
-            size(px(bar_w), px(FIND_BAR_H)),
+            bar.size,
             avoid,
             viewport,
             if self.surface.key == SurfaceKey::Main {
@@ -94,7 +102,9 @@ impl Workspace {
         let counter = div()
             .id("find-count")
             .flex_shrink_0()
-            .text_size(px(12.0))
+            .text_size(px(COUNT_SIZE))
+            .line_height(px(COUNT_H))
+            .h(px(COUNT_H))
             .text_color(color(if none { theme.danger } else { theme.muted }))
             .whitespace_nowrap()
             .child(count)
@@ -104,6 +114,31 @@ impl Workspace {
             .when(live, |counter| {
                 counter.a11y_synthetic_children(|builder| builder.parent_node().set_live(accesskit::Live::Polite))
             });
+        let buttons = div().flex().flex_shrink_0().gap(px(GAP)).children(arrows).child(plain_tip(
+            done,
+            "find-close",
+            "Done",
+            false,
+            theme,
+        ));
+        let controls = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .when(bar.stacked, |row| row.w_full().justify_between())
+            .when(bar.separate_count, |row| row.flex_col())
+            .when(!bar.separate_count, |row| row.gap(px(GAP)))
+            .child(if enabled && self.is_layer_stage() {
+                crate::bounds::watching(counter, "pane-window-find-match").into_any_element()
+            } else {
+                counter.into_any_element()
+            })
+            .child(buttons);
+        let query = Input::new(&f.input)
+            .appearance(false)
+            .bordered(false)
+            .h(px(30.0))
+            .when(bar.stacked, |field| field.px(px(0.0)));
         Some(
             div()
                 .absolute()
@@ -115,30 +150,20 @@ impl Workspace {
                         .id(("find", input))
                         .occlude()
                         .overflow_hidden()
-                        .w(px(bar_w))
-                        .h(px(FIND_BAR_H))
-                        .px(px(8.0))
+                        .w(bar.size.width)
+                        .h(bar.size.height)
+                        .px(px(PADDING))
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .when(bar.stacked, |frame| frame.flex_col().justify_center())
+                        .when(!bar.stacked, |frame| frame.gap(px(GAP)))
                         .rounded(radius)
                         .bg(color(theme.raised))
                         .border_1()
                         .border_color(if none { alpha(theme.danger, 0.6) } else { alpha(theme.faint, 0.22) })
                         .when(key == SurfaceKey::Main, |frame| frame.capture_key_down(cx.listener(Self::find_key)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&f.input).appearance(false).bordered(false).h(px(30.0))),
-                        )
-                        .child(if enabled && self.is_layer_stage() {
-                            crate::bounds::watching(counter, "pane-window-find-match").into_any_element()
-                        } else {
-                            counter.into_any_element()
-                        })
-                        .children(arrows)
-                        .child(plain_tip(done, "find-close", "Done", false, theme))
+                        .child(div().min_w_0().map(|d| if bar.stacked { d.w_full() } else { d.flex_1() }).child(query))
+                        .child(controls)
                         .map(|frame| {
                             crate::text_field_chrome::field_frame(frame, f.input.clone(), radius, theme, surface, true)
                                 .with_overlay_shadow()
@@ -154,7 +179,7 @@ fn find_button(id: &'static str, glyph: IconName, label: &'static str, enabled: 
         .id(id)
         .role(Role::Button)
         .aria_label(label)
-        .size(px(22.0))
+        .size(px(BUTTON))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -222,18 +247,43 @@ fn find_status(MatchCount { position, total }: MatchCount) -> String {
     }
 }
 
-fn find_bar_width(pane: Bounds<Pixels>, viewport: Size<Pixels>) -> f32 {
-    let vp_room = (viewport.width.as_f32() - 2.0 * FIND_INSET).max(0.0);
-    if pane.size.width.as_f32() > 0.0 {
-        let pane_room = (pane.size.width.as_f32() - 2.0 * FIND_INSET).max(0.0);
-        340.0_f32.min(pane_room).min(vp_room)
-    } else {
-        340.0_f32.min(vp_room)
-    }
+pub(crate) struct FindBarLayout {
+    pub(crate) size: Size<Pixels>,
+    stacked: bool,
+    separate_count: bool,
+}
+
+pub(crate) fn find_bar_layout(
+    pane: Bounds<Pixels>,
+    viewport: Size<Pixels>,
+    total: usize,
+    window: &mut Window,
+) -> FindBarLayout {
+    // Allow for the last match before stepping through the results, so the
+    // buttons stay in place when the current position gains a digit.
+    let widest = format!("{total}/{total}");
+    let count = crate::toolbar::text_width(window, &widest, COUNT_SIZE, FontWeight::NORMAL);
+    layout_for_width(pane.size.width.as_f32(), viewport.width.as_f32(), count.ceil())
+}
+
+fn layout_for_width(pane: f32, viewport: f32, count: f32) -> FindBarLayout {
+    const FRAME: f32 = 2.0 * (PADDING + 1.0);
+    const MIN_QUERY: f32 = 90.0;
+    // Reserve two digits on both sides of the slash even before a search.
+    let count = count.max(40.0);
+    let minimum = FRAME + BUTTONS_W.max(count);
+    let available = (viewport - 2.0 * FIND_INSET).max(minimum).min(viewport);
+    let preferred = if pane > 0.0 { pane - 2.0 * FIND_INSET } else { 340.0 };
+    let width = preferred.max(minimum).min(340.0).min(available);
+    let controls = FRAME + count + GAP + BUTTONS_W;
+    let stacked = width < controls + GAP + MIN_QUERY;
+    let separate_count = width < controls;
+    let height = FIND_BAR_H + if stacked { BUTTON } else { 0.0 } + if separate_count { COUNT_H } else { 0.0 };
+    FindBarLayout { size: size(px(width), px(height)), stacked, separate_count }
 }
 
 /// Places the find bar in one of `pane`'s corners (preferring top-right) while
-/// avoiding `avoid` and keeping the bar within `pane` and the window viewport.
+/// avoiding `avoid`. If the pane cannot hold the controls, use the viewport.
 fn find_bar_origin(
     pane: Bounds<Pixels>,
     top_inset: f32,
@@ -242,10 +292,11 @@ fn find_bar_origin(
     viewport: Size<Pixels>,
     layout: crate::settings::ToolbarLayout,
 ) -> Point<Pixels> {
-    let mut min_x = FIND_INSET;
-    let mut max_x = (viewport.width.as_f32() - FIND_INSET - bar.width.as_f32()).max(min_x);
+    let room = (viewport.width - bar.width).as_f32().max(0.0);
+    let mut min_x = FIND_INSET.min(room / 2.0);
+    let mut max_x = room - min_x;
     if pane.size.width > px(0.0) && bar.width <= pane.size.width {
-        let pane_min_x = FIND_INSET.max(pane.origin.x.as_f32());
+        let pane_min_x = min_x.max(pane.origin.x.as_f32());
         let pane_max_x = max_x.min(pane.right().as_f32() - bar.width.as_f32());
         if pane_min_x <= pane_max_x {
             min_x = pane_min_x;
@@ -257,8 +308,9 @@ fn find_bar_origin(
     let clamp = |p: Point<Pixels>| point(px(p.x.as_f32().clamp(min_x, max_x)), px(p.y.as_f32().clamp(min_y, max_y)));
     let top_y = pane.origin.y + px(top_inset + FIND_INSET);
     let bottom_y = pane.bottom() - bar.height - px(FIND_INSET);
-    let left_x = pane.origin.x + px(FIND_INSET);
-    let right_x = pane.right() - bar.width - px(FIND_INSET);
+    let inset = px(FIND_INSET).min((pane.size.width - bar.width) / 2.0);
+    let left_x = pane.origin.x + inset;
+    let right_x = pane.right() - bar.width - inset;
     let candidates = [
         clamp(point(right_x, top_y)),
         clamp(point(right_x, bottom_y)),

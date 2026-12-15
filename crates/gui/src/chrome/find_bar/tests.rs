@@ -1,7 +1,8 @@
 use gpui_kit::{Bounds, point, px, size};
 
 use super::{
-    FIND_ARROWS, FIND_BAR_H, FIND_INSET, FindDirection, IconName, TITLE_H, find_bar_origin, find_bar_width, find_count,
+    FIND_ARROWS, FIND_BAR_H, FIND_INSET, FindDirection, IconName, TITLE_H, find_bar_origin, find_count,
+    layout_for_width,
 };
 
 #[::core::prelude::v1::test]
@@ -79,12 +80,49 @@ fn find_bar_anchors_inside_the_searched_split() {
 fn find_bar_never_spills_from_narrow_rightmost_split() {
     let right = Bounds { origin: point(px(650.0), px(52.0)), size: size(px(150.0), px(700.0)) };
     let vp = size(px(808.0), px(800.0));
-    let bar_w = find_bar_width(right, vp);
-    let bar = size(px(bar_w), px(FIND_BAR_H));
+    let bar = layout_for_width(right.size.width.as_f32(), vp.width.as_f32(), 40.0).size;
     let pos = find_bar_origin(right, 0.0, bar, None, vp, crate::settings::ToolbarLayout::Above);
-    assert!(bar_w <= 150.0);
+    assert!(bar.width <= right.size.width);
     assert!(pos.x >= right.origin.x);
     assert!(pos.x + bar.width <= right.right());
+}
+
+#[::core::prelude::v1::test]
+fn find_bar_gives_the_query_and_controls_room_across_split_widths() {
+    for (width, count, expected_width, expected_height, stacked, separate_count) in [
+        (100.0, 36.0, 96.0, 80.0, true, true),
+        (175.0, 36.0, 151.0, 60.0, true, false),
+        (175.0, 62.0, 151.0, 80.0, true, true),
+        (300.0, 62.0, 276.0, 38.0, false, false),
+        (500.0, 62.0, 340.0, 38.0, false, false),
+    ] {
+        let bar = layout_for_width(width, 760.0, count);
+        assert_eq!(bar.size, size(px(expected_width), px(expected_height)));
+        assert_eq!((bar.stacked, bar.separate_count), (stacked, separate_count));
+    }
+}
+
+#[::core::prelude::v1::test]
+fn find_bar_reduces_its_margins_before_clipping_the_buttons() {
+    for viewport in [100.0, 760.0] {
+        let vp = size(px(viewport), px(520.0));
+        let pane = Bounds { origin: point(px(viewport - 80.0), px(52.0)), size: size(px(80.0), px(460.0)) };
+        let bar = layout_for_width(80.0, viewport, 36.0).size;
+        let pos = find_bar_origin(pane, 0.0, bar, None, vp, crate::settings::ToolbarLayout::Above);
+        assert!(bar.width >= px(96.0));
+        assert!(pos.x >= px(0.0) && pos.x + bar.width <= vp.width);
+    }
+}
+
+#[::core::prelude::v1::test]
+fn find_bar_moves_off_a_hit_under_its_bottom_row() {
+    let pane = Bounds { origin: point(px(652.0), px(52.0)), size: size(px(100.0), px(460.0)) };
+    let vp = size(px(760.0), px(520.0));
+    let bar = layout_for_width(100.0, 760.0, 36.0).size;
+    let hit = Bounds { origin: point(px(660.0), px(126.0)), size: size(px(48.0), px(18.0)) };
+    let pos = find_bar_origin(pane, 0.0, bar, Some(hit), vp, crate::settings::ToolbarLayout::Above);
+    assert!(pos.x >= pane.origin.x && pos.x + bar.width <= pane.right());
+    assert_eq!(pos.y + bar.height, pane.bottom() - px(FIND_INSET));
 }
 
 #[::core::prelude::v1::test]

@@ -515,7 +515,7 @@ impl Workspace {
         let overlays = self
             .pane_rename_overlay(overlay_theme, origin, viewport, cx)
             .into_iter()
-            .chain(self.find_overlay(overlay_theme, origin, now, &mut animating, viewport, cx))
+            .chain(self.find_overlay(overlay_theme, origin, now, &mut animating, viewport, window, cx))
             .chain(reselect)
             .chain(notice)
             .chain(menu)
