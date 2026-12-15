@@ -823,7 +823,7 @@ async fn a_release_queued_before_a_refresh_still_ends_the_original_press() {
         })),
     };
     app.display.begin_refresh();
-    app.display.refreshed_view_drawn(false, true);
+    app.display.refreshed_view_drawn(Some("right"), true);
     app.on_input(release);
     expect_write(&mut peer, "left", "\x1b[<0;3;1m").await;
     no_input(&mut peer).await;

@@ -42,12 +42,6 @@ impl Clipboard {
         self.closed_block = None;
     }
 
-    // Closing a pane revokes clipboard access immediately. It remains the
-    // last visible input destination until the replacement frame is drawn.
-    pub(super) fn last_visible_block(&self) -> Option<&str> {
-        self.painted_block.as_deref().or(self.closed_block.as_deref())
-    }
-
     pub(super) fn close_block(&mut self, block: &str) {
         if self.painted_block.as_deref() == Some(block) {
             self.closed_block = self.painted_block.take();

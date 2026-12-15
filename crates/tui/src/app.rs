@@ -2801,7 +2801,7 @@ impl App {
         };
         // A read can beat the corresponding session_view_changed event.
         if !self.display.awaiting_view_paint()
-            && let Some(painted) = self.clipboard.last_visible_block()
+            && let Some(painted) = self.display.painted_focus()
             && Some(painted) != session::focused_block(update.raw_view()).as_deref()
         {
             self.display.begin_refresh();
@@ -3095,13 +3095,13 @@ impl App {
         self.navigation.painted(self.attachment.raw_view(), self.attachment.session());
         let displayed = if self.attachment.is_closed() { connection } else { self.current_input_view() };
         self.display.frame_drawn(displayed, self.attachment.revision());
+        let focused = focused.filter(|block| self.placement.panes().any(|(id, _)| id == block));
         if displayed.is_some() {
-            let same_pane = self.clipboard.painted_block.is_some() && self.clipboard.painted_block == focused;
-            self.display.refreshed_view_drawn(same_pane, !self.attachment.shown_has_newer_announcement());
+            self.display.refreshed_view_drawn(focused.as_deref(), !self.attachment.shown_has_newer_announcement());
         }
         self.finish_painted_split();
         self.finish_painted_shell_create();
-        self.clipboard.painted_block = focused.filter(|block| self.placement.panes().any(|(id, _)| id == block));
+        self.clipboard.painted_block = focused;
         self.cancel_ineligible_clipboard();
         if self.display.displayed().is_some()
             && self.overlay.is_none()

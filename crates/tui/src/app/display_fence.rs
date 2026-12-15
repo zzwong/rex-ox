@@ -17,6 +17,7 @@ pub(super) struct DisplayFence {
     layout_epoch: u64,
     displayed_connection: Option<u64>,
     painted_revision: u64,
+    painted_focus: Option<String>,
     refresh_started: Option<Instant>,
     refresh_notice: bool,
     first_reader_generation: u64,
@@ -32,6 +33,7 @@ impl DisplayFence {
             layout_epoch: 0,
             displayed_connection: None,
             painted_revision: 0,
+            painted_focus: None,
             refresh_started: None,
             refresh_notice: false,
             first_reader_generation: self.reader_generation + 1,
@@ -44,6 +46,7 @@ impl DisplayFence {
         self.refresh_started = None;
         self.refresh_notice = false;
         self.displayed_connection = None;
+        self.painted_focus = None;
         self.clear_pane_target();
         self.workspace += 1;
         self.reader_generation += 1;
@@ -54,6 +57,7 @@ impl DisplayFence {
         self.refresh_started = None;
         self.refresh_notice = false;
         self.displayed_connection = None;
+        self.painted_focus = None;
         self.clear_pane_target();
     }
 
@@ -73,7 +77,15 @@ impl DisplayFence {
         self.slow_refresh() && !std::mem::replace(&mut self.refresh_notice, true)
     }
 
-    pub(super) fn refreshed_view_drawn(&mut self, same_pane: bool, current: bool) {
+    pub(super) fn painted_focus(&self) -> Option<&str> {
+        self.painted_focus.as_deref()
+    }
+
+    pub(super) fn refreshed_view_drawn(&mut self, focused: Option<&str>, current: bool) {
+        let same_pane = focused.is_some() && self.painted_focus() == focused;
+        if !same_pane {
+            self.painted_focus = focused.map(str::to_owned);
+        }
         if self.awaiting_view_paint() && (!same_pane || (current && self.slow_refresh())) {
             // Retire queued, partially parsed and unread terminal input without
             // retiring the attachment that owns open prompts and clipboard work.

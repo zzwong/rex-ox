@@ -501,3 +501,17 @@ async fn closing_the_painted_pane_cannot_redirect_input_before_the_next_frame() 
     answer_program_status(&mut peer, "s", &["b"]).await;
     assert_no_pane_input(&mut peer).await;
 }
+
+#[tokio::test]
+async fn an_empty_frame_retires_the_closed_focus_only_once() {
+    let (mut fixture, _peer) = Fixture::connect().await;
+    let app = &mut fixture.app;
+    app.forget_pane("a");
+    let empty = |revision| json!({"session_id":"s","revision":revision,"windows":[]});
+    app.on_view(1, empty(2));
+    app.render_to(&mut Vec::new()).unwrap();
+    let generation = app.display.reader_generation();
+    app.on_view(1, empty(3));
+    app.render_to(&mut Vec::new()).unwrap();
+    assert_eq!(app.display.reader_generation(), generation);
+}
