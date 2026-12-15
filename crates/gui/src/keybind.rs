@@ -683,6 +683,25 @@ impl Keymap {
         keys
     }
 
+    /// During a Settings refresh the old server bindings still get first
+    /// choice. Only a miss reaches the newly recorded local shortcuts.
+    pub(crate) fn inspection(
+        &self,
+        server: &crate::server_keymap::ServerKeymap,
+        actions: &crate::actions::ClientActions,
+    ) -> Self {
+        if self.is_resolved() {
+            return self.clone();
+        }
+        let mut active = Self::from_server(server, actions);
+        let mut fallback: Vec<_> = self.by_chord.iter().collect();
+        fallback.sort_by_key(|(_, binding)| binding.order);
+        for (key, binding) in fallback {
+            active.insert(key.clone(), binding.command.clone(), binding.lookup.clone());
+        }
+        active
+    }
+
     fn insert(&mut self, chord: Chord, cmd: Option<Command>, lookup: BindingLookup) {
         let order = self.by_chord.len();
         if let Entry::Vacant(entry) = self.by_chord.entry(chord) {

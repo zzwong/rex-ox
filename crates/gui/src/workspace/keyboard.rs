@@ -277,9 +277,12 @@ impl Workspace {
         self.refresh_mode_step(cx);
     }
 
-    pub(crate) fn current_shortcut_map(&self) -> Option<((u64, u64), &Keymap)> {
-        let stamp = self.keymap_stamp?;
-        (self.keys.is_resolved() && self.current_control(stamp.0)).then_some((stamp, &self.keys))
+    // A failed or delayed refresh leaves server_key dispatching the
+    // installed map first, even after Settings changed the local fallback.
+    pub(crate) fn shortcut_inspection_stamp(&self) -> Option<(u64, u64, bool)> {
+        let (connection, installed) = self.keymap_stamp?;
+        let current = self.keys.is_resolved() && self.current_control(connection) && self.keymap_request == installed;
+        Some((installed, self.keymap_request, current))
     }
 
     pub(super) fn on_keymap_changed(&mut self, ev: &Value) {

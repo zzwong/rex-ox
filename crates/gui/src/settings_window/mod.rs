@@ -231,7 +231,8 @@ pub struct SettingsWindow {
 
     effective_shortcuts: Option<Keymap>,
     shortcut_source: Option<ShortcutSource>,
-    shortcut_map_stamp: Option<(u64, u64)>,
+    shortcut_map_stamp: Option<(u64, u64, bool)>,
+    shortcut_modes: Option<shortcut_inspection::ActiveModes>,
     shortcut_host: Option<String>,
     host_bindings: Vec<shortcut_inspection::Row>,
     pub shortcut_filter: String,
@@ -668,6 +669,7 @@ impl SettingsWindow {
             effective_shortcuts: None,
             shortcut_source: None,
             shortcut_map_stamp: None,
+            shortcut_modes: None,
             shortcut_host: None,
             host_bindings: Vec::new(),
             shortcut_filter: String::new(),
@@ -1224,6 +1226,7 @@ impl SettingsWindow {
         let id = workspace.entity_id();
         if !self.shortcut_source_is(id) {
             self.shortcut_map_stamp = None;
+            self.shortcut_modes = None;
             self.effective_shortcuts = None;
             self.host_bindings.clear();
             self.recording_shortcut = None;
@@ -1248,19 +1251,28 @@ impl SettingsWindow {
     }
 
     fn update_shortcut_map(&mut self, workspace: Option<&Workspace>) -> bool {
-        let map = workspace.and_then(Workspace::current_shortcut_map);
-        let stamp = map.map(|(stamp, _)| stamp);
-        let host = workspace.map(Workspace::startup_host_name);
-        if stamp == self.shortcut_map_stamp && self.shortcut_host == host {
+        let stamp = workspace.and_then(Workspace::shortcut_inspection_stamp);
+        let host = workspace.map(Workspace::shortcut_host_name);
+        let modes = workspace.map(|ws| ws.key_state.modes.as_slice()).unwrap_or_default();
+        if stamp == self.shortcut_map_stamp
+            && self.shortcut_host == host
+            && self.shortcut_modes.as_ref().map(|m| m.modes()).unwrap_or_default() == modes
+        {
             return false;
         }
         self.shortcut_host = host;
         self.shortcut_map_stamp = stamp;
-        self.effective_shortcuts = map.map(|(_, keys)| keys.clone());
-        self.host_bindings = workspace
-            .filter(|_| map.is_some())
-            .and_then(|ws| ws.server_keymap.as_ref().map(|map| shortcut_inspection::rows(map, &ws.actions)))
-            .unwrap_or_default();
+        if let Some(ws) = workspace
+            && let Some(map) = &ws.server_keymap
+        {
+            self.effective_shortcuts = Some(ws.keys.inspection(map, &ws.actions));
+            self.host_bindings = shortcut_inspection::rows(map, &ws.actions);
+            self.shortcut_modes = shortcut_inspection::ActiveModes::new(map, &ws.actions, modes);
+        } else {
+            self.effective_shortcuts = None;
+            self.host_bindings.clear();
+            self.shortcut_modes = None;
+        }
         true
     }
 

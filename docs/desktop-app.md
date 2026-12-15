@@ -1367,9 +1367,13 @@ The newest active mode has first choice. An exclusive mode can take a key
 without running an action. Bindings by key position and by name may compete
 on your keyboard layout.
 
-The page follows the workspace that opened it. It shows only local shortcuts
-until that workspace has a current keymap. Switching hosts drops unfinished
-sequences and the old host's modes. Rex Ox uses each host's own keymap.
+The page follows the workspace that opened it. Filter by a key to see how
+the active modes handle it. A mode can also ignore a key or send it to the
+terminal. Before the first host keymap arrives, the page shows local
+shortcuts. During a refresh, the last host keymap still gets first choice.
+Switching hosts drops unfinished sequences and the old host's modes.
+
+Rex Ox uses each host's own keymap.
 Importing bindings from **This Computer** could replace a shortcut or start
 a sequence that has another meaning on the active host.
 

@@ -73,6 +73,18 @@ fn with_fold_workspace(
 }
 
 #[test]
+fn shortcut_heading_accepts_only_the_sidebar_number_after_the_safe_name() {
+    with_fold_workspace("shortcut_heading_accepts_only_the_sidebar_number_after_the_safe_name", |ws, _, _| {
+        let safe = ws.startup_host_name();
+        let index = ws.host_sidebar.listed.iter().position(|h| h.is_current).unwrap();
+        ws.host_sidebar.listed[index].name = format!("{safe} (2)");
+        assert_eq!(ws.shortcut_host_name(), format!("{safe} (2)"));
+        ws.host_sidebar.listed[index].name = format!("{safe} (unix:///lab/server.sock)");
+        assert_eq!(ws.shortcut_host_name(), safe);
+    });
+}
+
+#[test]
 fn cycle_wraps_once_by_host_and_session_even_when_names_and_ids_repeat() {
     with_fold_workspace("cycle_wraps_once_by_host_and_session_even_when_names_and_ids_repeat", |ws, _, _| {
         use super::cycle_target;

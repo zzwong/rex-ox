@@ -400,9 +400,18 @@ impl SettingsWindow {
             "Recorded shortcuts take priority over the host’s configuration. Type a key such as Ctrl+K to check its action or the next keys in a sequence.",
             theme,
         ));
+        if matches!(self.shortcut_map_stamp, Some((_, _, false))) {
+            col = col
+                .child(kit::footnote("The last host keymap still handles shortcuts until a refresh succeeds.", theme));
+        }
+        if let Some(modes) = &self.shortcut_modes {
+            col = col.child(kit::footnote(&modes.label(), theme));
+        }
         let chord = crate::keybind::parse_filter_chord(&self.shortcut_filter);
-        let host_rows = self
-            .host_bindings
+        let active = self.shortcut_modes.as_ref().and_then(|modes| modes.lookup(chord.as_ref()?));
+        let host_rows = active
+            .as_ref()
+            .unwrap_or(&self.host_bindings)
             .iter()
             .filter(|row| row.matches(&query, chord.as_ref()))
             .map(|row| {
@@ -421,6 +430,9 @@ impl SettingsWindow {
             col = col
                 .child(kit::section_heading("Host bindings and overrides", true, theme))
                 .child(kit::card(theme, host_rows));
+        }
+        if active.is_some() {
+            return col.into_any_element();
         }
         if let Some(chord) = chord {
             return col.child(self.shortcut_lookup(&chord, theme, cx)).into_any_element();
