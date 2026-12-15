@@ -242,6 +242,21 @@ impl Workspace {
         self.surface.cursor_blink_timer = None;
     }
 
+    /// A lit cursor keeps its wake. That paint or an earlier reply will
+    /// schedule the next flip from the new start.
+    fn restart_input_blink(&mut self, block: &str, now: Instant) -> bool {
+        if let Some((due, true, _)) = &self.surface.cursor_blink_timer
+            && *due > now
+            && self.surface.cursor_at.as_ref().is_some_and(|(pane, ..)| pane == block)
+        {
+            self.surface.cursor_blink_at = now;
+            return false;
+        }
+        let redraw = self.surface.cursor_blink_timer.is_some();
+        self.reset_cursor_blink_at(now);
+        redraw
+    }
+
     pub(crate) fn clear_scroll_overlays(&mut self, block: &str) -> bool {
         let shine = self.surface.key.allows_stage_input() && self.shine.as_ref().is_some_and(|s| s.block == block);
         let flash = self.surface.opened_link.as_ref().is_some_and(|h| h.block == block);
@@ -254,14 +269,16 @@ impl Workspace {
         shine || flash
     }
 
-    pub(crate) fn reset_pane_scroll(&mut self, block: &str) {
+    pub(crate) fn reset_pane_scroll(&mut self, block: &str) -> bool {
         self.surface.scroll_rows.remove(block);
-        self.clear_scroll_overlays(block);
+        let mut changed = self.clear_scroll_overlays(block);
         if self.surface.key.allows_stage_input()
             && let Some(mut t) = self.terminals.present(block)
         {
+            changed |= t.fraction_bits() != 0;
             t.clear_fraction();
         }
+        changed
     }
 
     pub(crate) fn reset_scrolling(&mut self) {
@@ -297,11 +314,18 @@ impl Workspace {
             self.cancel_copy_find(block, cx);
             cx.notify();
         }
-        self.reset_cursor_blink_at(Instant::now());
-        self.reset_pane_scroll(block);
+        let mut redraw = self.restart_input_blink(block, Instant::now());
+        redraw |= self.reset_pane_scroll(block);
         if let Some(mut t) = self.terminals.present(block) {
+            let viewport = t.pane.viewport_revision();
             t.scroll_edge(false);
+            redraw |= viewport != t.pane.viewport_revision()
+                || t.pane.terminal().is_some_and(|tty| !matches!(tty.selection(), Ok(None)));
             t.clear_selection();
+        }
+        // Local changes must appear even when the program never echoes.
+        if redraw {
+            self.redraw_entered_stage(cx);
         }
     }
 

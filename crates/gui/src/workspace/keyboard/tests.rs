@@ -601,3 +601,109 @@ fn losing_the_connection_discards_unfinished_sequences_and_hints() {
         },
     );
 }
+
+#[::core::prelude::v1::test]
+fn text_commit_redraws_local_feedback_without_a_reply() {
+    use std::{cell::Cell, rc::Rc};
+
+    use crate::workspace::tests::{
+        bootstrap_test_terminal_peer, replace_test_terminal_stream, test_terminal_snapshot, with_test_workspace,
+    };
+
+    let name = "text_commit_redraws_local_feedback_without_a_reply";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        let _peer = workspace
+            .update(cx, |ws, window, cx| {
+                let peer = bootstrap_test_terminal_peer(ws);
+                ws.surface.focus.focus(window, cx);
+                let output = b"one\r\ntwo\r\nthree\r\nfour\r\nlive\x1b[?25l";
+                replace_test_terminal_stream(ws, "b1", test_terminal_snapshot(20, 3, output));
+                peer
+            })
+            .unwrap();
+        let notified = Rc::new(Cell::new(false));
+        let observed = notified.clone();
+        let entity = workspace.entity(cx).unwrap();
+        let _observer = cx.observe(&entity, move |_, _| observed.set(true));
+        let commit = |cx: &mut App, text: &str| {
+            notified.set(false);
+            workspace.update(cx, |ws, window, cx| ws.replace_text_in_range(None, text, window, cx)).unwrap();
+            notified.get()
+        };
+
+        assert!(!commit(cx, "x"), "nothing local changed");
+        workspace.update(cx, |ws, _, _| assert!(ws.terminals.present("b1").unwrap().select_all())).unwrap();
+        assert!(commit(cx, "x"), "clear the selection");
+        assert!(workspace.read(cx).unwrap().terminals.get("b1").unwrap().pane.selection_text().is_none());
+
+        workspace.update(cx, |ws, _, _| assert!(ws.terminals.present("b1").unwrap().select_all())).unwrap();
+        notified.set(false);
+        workspace.update(cx, |ws, _, cx| ws.send_key(rex_core::keys::RexKey::named("enter"), cx)).unwrap();
+        assert!(notified.get(), "Enter must repaint the selection before the next commit");
+        assert!(!commit(cx, "x"));
+
+        workspace.update(cx, |ws, _, _| ws.terminals.present("b1").unwrap().scroll_edge(true)).unwrap();
+        assert!(workspace.read(cx).unwrap().terminals.get("b1").unwrap().pane.scrolled().is_some());
+        assert!(commit(cx, "x"), "return to live output");
+        assert!(workspace.read(cx).unwrap().terminals.get("b1").unwrap().pane.scrolled().is_none());
+
+        workspace
+            .update(cx, |ws, _, _| {
+                ws.surface.cursor_at = Some(("b1".into(), (0, 0), Bounds::default()));
+                let next = Instant::now() + Duration::from_secs(1);
+                ws.surface.cursor_blink_timer = Some((next, false, Task::ready(())));
+            })
+            .unwrap();
+        assert!(commit(cx, "x"), "show the cursor during its dark phase");
+        assert!(workspace.read(cx).unwrap().surface.cursor_blink_timer.is_none());
+
+        workspace.update(cx, |ws, window, cx| ws.replace_and_mark_text_in_range(None, "´", None, window, cx)).unwrap();
+        assert!(commit(cx, "é"), "remove the preedit");
+        assert!(workspace.read(cx).unwrap().surface.marked_text.is_none());
+        assert!(commit(cx, "x"), "finish the visible commit");
+        assert!(!commit(cx, "x"));
+
+        workspace.update(cx, |ws, window, cx| ws.replace_and_mark_text_in_range(None, "", None, window, cx)).unwrap();
+        assert!(commit(cx, "x"), "an invisible mark can suppress the tab hints");
+
+        workspace.update(cx, |ws, _, _| ws.switch_to("destination".into())).unwrap();
+        assert!(workspace.read(cx).unwrap().session_input_paused());
+        assert!(commit(cx, "x"), "show the paused-input notice");
+        assert!(workspace.read(cx).unwrap().toast.as_ref().unwrap().text.starts_with("Input wasn’t sent"));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn printable_keys_clear_the_prefix_chip_without_a_reply() {
+    use std::{cell::Cell, rc::Rc};
+
+    use crate::workspace::tests::{install_test_terminal_peer, with_test_workspace};
+    with_test_workspace(module_path!(), "printable_keys_clear_the_prefix_chip_without_a_reply", |workspace, cx| {
+        let _peer = workspace
+            .update(cx, |ws, window, cx| {
+                let peer = install_test_terminal_peer(ws);
+                ws.surface.focus.focus(window, cx);
+                ws.take_keymap(&json!({"bindings": [
+                    {"keys": ["ctrl+b", "c"], "action": crate::actions::KEY_FORWARD},
+                ]}));
+                peer
+            })
+            .unwrap();
+        let notified = Rc::new(Cell::new(false));
+        let observed = notified.clone();
+        let entity = workspace.entity(cx).unwrap();
+        let _observer = cx.observe(&entity, move |_, _| observed.set(true));
+        send_key(workspace, "x->x", cx);
+        assert!(!notified.get(), "a plain key has no prefix chip to remove");
+        for key in ["x->x", "c->c"] {
+            send_key(workspace, "ctrl-b", cx);
+            assert_eq!(workspace.read(cx).unwrap().key_state.pending.len(), 1);
+            notified.set(false);
+            send_key(workspace, key, cx);
+            assert!(workspace.read(cx).unwrap().key_state.pending.is_empty());
+            assert!(notified.get(), "{key} removes the prefix chip");
+            let by = workspace.read(cx).unwrap().surface.typed_by.as_ref().unwrap();
+            assert_eq!(by.forward.is_some(), key == "c->c");
+        }
+    });
+}

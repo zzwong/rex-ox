@@ -248,6 +248,10 @@ impl Workspace {
         } else {
             return ServerKey::Unbound;
         };
+        // The mode chip also disappears when the last press goes to the terminal.
+        if !typed.is_empty() && self.key_state.pending.is_empty() {
+            cx.notify();
+        }
         match outcome {
             Outcome::Pass => ServerKey::Unbound,
             Outcome::Blocked => ServerKey::Terminal,

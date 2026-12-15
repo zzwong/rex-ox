@@ -244,12 +244,14 @@ fn blink_deadlines_follow_the_painted_cursor() {
                         ws,
                         serde_json::json!({"active_window_id":"w", "windows":[{
                             "window_id":"w", "focused_block_id":"b1", "layers":[{"layer_id":"base", "kind":"tiled",
-                                "layout":{"block_id":"b1", "flavor":"com.superlogical.terminal.shell"}}]
+                                "layout":{"block_id":"b1"},
+                                "blocks":[{"block_id":"b1", "flavor":"com.superlogical.terminal.shell"}]}]
                         }]}),
                     );
                     replace_test_terminal_stream(ws, "b1", test_terminal_snapshot(20, 3, b"prompt"));
                     ws.motion = crate::motion::Style::Snappy;
                     ws.settings.cursor_trail = false;
+                    ws.reset_cursor_blink_at(Instant::now());
                 })
                 .unwrap();
             let armed = draw(cx);
@@ -257,6 +259,22 @@ fn blink_deadlines_follow_the_painted_cursor() {
             assert!(ws.surface.painted_grids.contains_key("b1"));
             assert!(ws.terminals.get("b1").unwrap().frame.cursor.is_some());
             assert!(armed, "visible cursor");
+            workspace
+                .update(cx, |ws, window, cx| {
+                    use gpui_kit::EntityInputHandler;
+
+                    let (at, visible, _) = *ws.surface.cursor_blink_timer.as_ref().unwrap();
+                    assert!(visible);
+                    let generation = ws.surface.cursor_blink_gen;
+                    let before = ws.surface.cursor_blink_at;
+                    assert!(ws.is_terminal_block("b1"));
+                    ws.send_key(rex_core::keys::RexKey::named("enter"), cx);
+                    ws.replace_text_in_range(None, "x", window, cx);
+                    assert!(ws.surface.cursor_blink_at > before);
+                    assert!(ws.take_cursor_blink(generation, at), "the original wake survives silent keys");
+                })
+                .unwrap();
+            assert!(draw(cx), "a silent program keeps blinking");
             let old_generation = workspace.read(cx).unwrap().surface.cursor_blink_gen;
             workspace
                 .update(cx, |ws, _, _| {

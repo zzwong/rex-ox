@@ -196,7 +196,7 @@ impl Workspace {
         now: Instant,
         moving: &mut bool,
         hint_pointer: Option<Point<Pixels>>,
-        blink_due: &mut Option<Instant>,
+        blink_due: &mut Option<(Instant, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -351,7 +351,7 @@ impl Workspace {
                                 style,
                             );
                             cursor_visible = visible;
-                            *blink_due = delay.map(|delay| now + delay);
+                            *blink_due = delay.map(|delay| (now + delay, visible));
                         }
                     }
                     paint_term(

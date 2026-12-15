@@ -22,6 +22,7 @@ releases, see [stable recipe pins][pins].
 - **About Rex Ox** can check for updates and offer **Use previous version** after a reboot changes the filesystem device number for a verified tarball pair.
 - On one-line tarball installs, background downloads and **Install update** in **About Rex Ox** work when your home directory is a symlink.
 - In `rex-tui`, **Name session** and **Name window** reject a rename if you switched sessions or reconnected while editing the name.
+- On X11, `rex-gui` can show a program’s reply sooner as you type. Enter also clears the selection even if the program prints nothing.
 - **Find…** keeps the query, match count and buttons visible in narrow split panes.
 - When you resize a terminal, **Find…** keeps the same match selected if it survives the resize.
 - In `rex-tui`, delayed paste markers keep multiline text behind the paste prompt, and split UTF-8 characters reach the pane intact.
