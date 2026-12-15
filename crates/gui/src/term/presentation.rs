@@ -205,7 +205,7 @@ impl PresentedTerm<'_> {
     }
 
     pub(crate) fn step_find(&mut self, find: &mut Find, direction: FindDirection) {
-        find.step(&mut self.0.pane, direction);
+        find.step(direction);
         find.refresh(&mut self.0.pane);
     }
 
