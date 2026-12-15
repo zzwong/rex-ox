@@ -436,7 +436,7 @@ impl Render for Workspace {
             root.children(self.folding_toolbar(&interface, now, &mut animating, reveal, viewport, window, cx))
         });
         let root = root.children(overlays).children(self.onboarding_overlay(&interface, frame_origin, cx));
-        let root = root.children(self.chip_overlay(&interface, frame_origin, now, &mut animating));
+        let root = root.children(self.chip_overlay(&interface, window, now, &mut animating));
         let root = root.children(self.switcher_overlay(&interface, now, &mut animating, hang, viewport, cx));
         self.sync_switcher_shortcuts(window, cx);
         let (right, left) = if layout.has_sidebar() {

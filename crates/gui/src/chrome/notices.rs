@@ -14,12 +14,15 @@ use crate::{
 
 const CHIP: Duration = Duration::from_millis(1100);
 const TOAST: Duration = Duration::from_millis(3600);
+const CHIP_TEXT_SIZE: f32 = 12.0;
+const CHIP_PADDING: f32 = 10.0;
+const CHIP_GAP: f32 = 6.0;
 
 impl Workspace {
     pub(super) fn chip_overlay(
         &mut self,
         theme: &Theme,
-        frame_origin: Point<Pixels>,
+        window: &mut Window,
         now: Instant,
         animating: &mut bool,
     ) -> Option<AnyElement> {
@@ -30,40 +33,38 @@ impl Workspace {
             return None;
         }
         *animating |= self.motion != Motion::Off;
-        let ChipPresentation { rise, fade, height } = chip_presentation(t, self.motion);
+        let presentation = chip_presentation(t, self.motion);
+        let text_width = crate::toolbar::text_width(window, &chip.text, CHIP_TEXT_SIZE, FontWeight::SEMIBOLD);
+        let bounds = presentation.bounds(chip.at, super::frame::content_frame(window), text_width);
+        let fade = presentation.fade;
         let mut ink = theme.on_accent();
         ink.a *= fade;
         Some(
             div()
                 .absolute()
-                .left(chip.at.x - frame_origin.x - px(60.0))
-                .top(chip.at.y - frame_origin.y - px(34.0 + rise))
-                .w(px(120.0))
+                .left(bounds.origin.x)
+                .top(bounds.origin.y)
+                .w(bounds.size.width)
+                .h(bounds.size.height)
                 .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(10.0))
-                        .h(px(height))
-                        .rounded_full()
-                        .bg(alpha(theme.accent, 0.95 * fade))
-                        .text_color(ink)
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .whitespace_nowrap()
-                        .shadow(vec![BoxShadow {
-                            color: alpha(theme.accent, 0.35 * fade),
-                            offset: point(px(0.0), px(4.0)),
-                            blur_radius: px(14.0),
-                            spread_radius: px(0.0),
-                            inset: false,
-                        }])
-                        .child(compact(chip.icon))
-                        .child(chip.text.clone()),
-                )
+                .items_center()
+                .gap(px(CHIP_GAP))
+                .px(px(CHIP_PADDING))
+                .rounded_full()
+                .bg(alpha(theme.accent, 0.95 * fade))
+                .text_color(ink)
+                .text_size(px(CHIP_TEXT_SIZE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .shadow(vec![BoxShadow {
+                    color: alpha(theme.accent, 0.35 * fade),
+                    offset: point(px(0.0), px(4.0)),
+                    blur_radius: px(14.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
+                .child(compact(chip.icon))
+                .child(div().min_w_0().truncate().child(chip.text.clone()))
                 .into_any_element(),
         )
     }
@@ -380,6 +381,20 @@ struct ChipPresentation {
     height: f32,
 }
 
+impl ChipPresentation {
+    /// Pointer positions include the frame inset. The overlay's coordinates start inside it.
+    fn bounds(&self, at: Point<Pixels>, frame: Bounds<Pixels>, text_width: f32) -> Bounds<Pixels> {
+        let at = at - frame.origin;
+        let margin = px(6.0);
+        let width = px(text_width.ceil() + crate::icons::COMPACT + CHIP_GAP + 2.0 * CHIP_PADDING)
+            .min((frame.size.width - margin * 2.0).max(px(0.0)));
+        let height = px(self.height);
+        let left = (at.x - width / 2.0).clamp(margin, (frame.size.width - width - margin).max(margin));
+        let top = (at.y - px(34.0 + self.rise)).clamp(margin, (frame.size.height - height - margin).max(margin));
+        Bounds { origin: point(left, top), size: size(width, height) }
+    }
+}
+
 fn chip_presentation(age: Duration, motion: Motion) -> ChipPresentation {
     const RISE: f32 = 22.0;
     const HEIGHT: f32 = 24.0;
@@ -422,6 +437,23 @@ mod presentation_tests {
         for age in [Duration::ZERO, CHIP / 2, CHIP - Duration::from_millis(1)] {
             assert_eq!(chip_presentation(age, Motion::Off), settled);
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn copy_confirmation_fits_at_the_first_row_and_both_sides_of_the_frame() {
+        let frame = Bounds { origin: point(px(20.0), px(20.0)), size: size(px(480.0), px(320.0)) };
+        let chip = chip_presentation(Duration::ZERO, Motion::Off);
+        for x in [1.0, 479.0] {
+            let at = frame.origin + point(px(x), px(12.0));
+            let b = chip.bounds(at, frame, 140.0);
+            assert_eq!(b.top(), px(6.0));
+            assert!(b.left() >= px(6.0) && b.right() <= frame.size.width - px(6.0));
+            assert!(b.size.width > px(140.0));
+        }
+        let long = chip.bounds(frame.center(), frame, 700.0);
+        assert_eq!(long.left(), px(6.0));
+        assert_eq!(long.right(), frame.size.width - px(6.0));
+        assert_eq!(long.top(), px(104.0));
     }
 
     #[::core::prelude::v1::test]
