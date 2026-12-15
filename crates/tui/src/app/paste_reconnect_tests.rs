@@ -203,11 +203,31 @@ async fn queued_paste_still_edits_an_open_prompt_after_reconnect() {
         let held = fixture.paste().await;
         assert_eq!(held.target.connection(), Some(1));
         let mut peer = fixture.recover_with_focus_on_b(first).await;
-        fixture.app.show_overlay(Overlay::Prompt { kind: PromptKind::SessionLabel, text: "lab ".into() });
+        fixture
+            .app
+            .show_overlay(Overlay::Prompt { kind: PromptKind::rename(&fixture.app, 2, None), text: "lab ".into() });
         fixture.app.render_to(&mut Vec::new()).unwrap();
         assert!(fixture.app.on_input(held).is_none());
         assert!(matches!(&fixture.app.overlay, Some(Overlay::Prompt { text, .. }) if text == "lab queued text"));
         assert_no_pane_input(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn rename_draft_cannot_follow_a_reconnected_session() {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        for shortcut in ['$', ','] {
+            let (mut fixture, first) = Fixture::connect().await;
+            tests::prefix(&mut fixture.app);
+            tests::key(&mut fixture.app, KeyCode::Char(shortcut), KeyModifiers::NONE);
+            assert!(matches!(fixture.app.overlay, Some(Overlay::Prompt { .. })));
+            let mut peer = fixture.recover_with_focus_on_b(first).await;
+            tests::key(&mut fixture.app, KeyCode::Enter, KeyModifiers::NONE);
+            assert!(fixture.app.overlay.is_none());
+            tests::no_request(&mut peer).await;
+        }
     })
     .await
     .unwrap();

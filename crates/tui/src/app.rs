@@ -252,8 +252,7 @@ struct ResumeView {
 }
 
 enum PromptKind {
-    WindowLabel(String),
-    SessionLabel,
+    Rename { connection: u64, workspace: u64, session: String, window: Option<String> },
     NewSession { picker: u64, connection: u64 },
 }
 
@@ -282,10 +281,19 @@ enum KeyPress {
 }
 
 impl PromptKind {
+    fn rename(app: &App, connection: u64, window: Option<String>) -> Self {
+        Self::Rename {
+            connection,
+            workspace: app.display.workspace(),
+            session: app.attachment.session().to_owned(),
+            window,
+        }
+    }
+
     fn title(&self) -> &'static str {
         match self {
-            PromptKind::WindowLabel(_) => "name window",
-            PromptKind::SessionLabel => "name session",
+            Self::Rename { window: Some(_), .. } => "name window",
+            Self::Rename { window: None, .. } => "name session",
             PromptKind::NewSession { .. } => "new session",
         }
     }
@@ -1417,13 +1425,27 @@ impl App {
     }
 
     fn submit_prompt(&mut self, kind: PromptKind, text: String, received: InputTarget) {
-        let s = self.attachment.session().to_owned();
         match kind {
-            // An empty label restores the one Rex made up, which is a fine way to clear a name.
-            PromptKind::WindowLabel(window) => {
-                self.call("session.set_window_label", json!({"session_id": s, "window_id": window, "label": text}));
+            PromptKind::Rename { connection, workspace, session, window } => {
+                // A switch away and back can show the same session ID in a new workspace.
+                if self.display.workspace() != workspace || self.attachment.session() != session {
+                    self.status = Some("Session changed. Start the rename again.".into());
+                    return;
+                }
+                if !self.painted_connection(connection, received.connection()) {
+                    return;
+                }
+                // An empty label restores the name Rex generated.
+                if let Some(window) = window {
+                    self.call_on(
+                        connection,
+                        "session.set_window_label",
+                        json!({"session_id": session, "window_id": window, "label": text}),
+                    );
+                } else {
+                    self.call_on(connection, "session.set_label", json!({"session_id": session, "label": text}));
+                }
             }
-            PromptKind::SessionLabel => self.call("session.set_label", json!({"session_id": s, "label": text})),
             PromptKind::NewSession { picker, connection } => {
                 let failed = "Could not create the session. Check the session list and try again.";
                 let expected = InputTarget::NewSessionPrompt { picker, connection };
@@ -1635,7 +1657,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn painted_picker(&mut self, connection: u64, received: Option<u64>) -> bool {
+    fn painted_connection(&mut self, connection: u64, received: Option<u64>) -> bool {
         if received == Some(connection) && self.display.target().connection() == received && self.accepts(connection) {
             return true;
         }
@@ -1823,16 +1845,20 @@ impl App {
                 }
                 return None;
             }
-            Command::NameWindow => {
-                let win = self.active_window()?;
-                let text = if ui::has_default_label(win) { String::new() } else { win["label"].as_str()?.to_owned() };
-                let kind = PromptKind::WindowLabel(win["window_id"].as_str()?.to_owned());
-                self.show_overlay(Overlay::Prompt { kind, text });
-                return None;
-            }
-            Command::NameSession => {
-                let text = self.attachment.raw_view()["label"].as_str().unwrap_or_default().to_owned();
-                self.show_overlay(Overlay::Prompt { kind: PromptKind::SessionLabel, text });
+            Command::NameWindow | Command::NameSession => {
+                let connection = self.attachment.generation();
+                if !self.painted_connection(connection, context.connection) {
+                    return None;
+                }
+                let (window, text) = if matches!(command, Command::NameWindow) {
+                    let win = self.active_window()?;
+                    let text = if ui::has_default_label(win) { "" } else { win["label"].as_str()? };
+                    (Some(win["window_id"].as_str()?.to_owned()), text)
+                } else {
+                    (None, self.attachment.raw_view()["label"].as_str().unwrap_or_default())
+                };
+                let kind = PromptKind::rename(self, connection, window);
+                self.show_overlay(Overlay::Prompt { kind, text: text.to_owned() });
                 return None;
             }
             Command::ProgramResume => {
@@ -2023,7 +2049,7 @@ impl App {
                     return;
                 }
                 KeyCode::Char('n') if confirm => {
-                    if self.painted_picker(connection, received) {
+                    if self.painted_connection(connection, received) {
                         self.show_overlay(Overlay::Prompt {
                             kind: PromptKind::NewSession { picker: picker.id, connection },
                             text: String::new(),
@@ -2057,7 +2083,7 @@ impl App {
     }
 
     fn switch_from_target(&mut self, id: String, choice: Option<OpenTarget>, connection: u64, received: Option<u64>) {
-        if !self.painted_picker(connection, received)
+        if !self.painted_connection(connection, received)
             || (!self.navigation.pending() && self.attach_attempts.target() == Some(id.as_str()))
         {
             return;
@@ -5666,6 +5692,41 @@ mod tests {
 
     async fn answer_open(peer: &mut Peer, request: &Value, id: &str, revision: u64) {
         peer.answer(request, json!({"view":{"session_id":id, "revision":revision, "windows":[]}})).await;
+    }
+
+    #[tokio::test]
+    async fn rename_draft_cannot_follow_a_delayed_session_switch() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+            app.switch_from_picker("other".into(), 1, Some(1));
+            let attach = expect_session_request(&mut peer, "session.attach", "other").await;
+            prefix(&mut app);
+            key(&mut app, KeyCode::Char('$'), KeyModifiers::NONE);
+            key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+            assert!(matches!(&app.overlay, Some(Overlay::Prompt { text, .. }) if text == "mainx"));
+            answer_open(&mut peer, &attach, "other", 5).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            let detach = expect_session_request(&mut peer, "session.detach", "s").await;
+            peer.answer(&detach, json!({})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.attachment.session(), "other");
+            app.render_to(&mut Vec::new()).unwrap();
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert!(app.overlay.is_none());
+            no_request(&mut peer).await;
+
+            prefix(&mut app);
+            key(&mut app, KeyCode::Char('$'), KeyModifiers::NONE);
+            key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            let rename = peer.next().await;
+            assert_eq!(rename["method"], "session.set_label");
+            assert_eq!(rename["payload"], json!({"session_id":"other", "label":"y"}));
+            peer.answer(&rename, json!({})).await;
+            no_request(&mut peer).await;
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

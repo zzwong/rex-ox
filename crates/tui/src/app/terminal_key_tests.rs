@@ -95,7 +95,7 @@ async fn consumed_kitty_keys_stay_local_and_legacy_keys_keep_their_route() {
     type_bytes(&mut app, b"\x1b[93;5u\x1b[93;5:2u\x1b[93;1:3u\x1b[63u\x1b[63;1:3u");
     assert!(matches!(app.overlay, Some(Overlay::Commands { .. })));
     assert!(app.prefix.is_none());
-    app.overlay = Some(Overlay::Prompt { kind: PromptKind::SessionLabel, text: String::new() });
+    app.overlay = Some(Overlay::Prompt { kind: PromptKind::rename(&app, 1, None), text: String::new() });
     type_bytes(&mut app, b"\x1b[120u\x1b[120;1:2u\x1b[120;1:3u");
     assert!(matches!(&app.overlay, Some(Overlay::Prompt { text, .. }) if text == "xx"));
     type_bytes(&mut app, b"\x1b[27u\x1b[27;1:2u\x1b[27;1:3u");
@@ -114,7 +114,7 @@ async fn name_prompt_inserts_composed_text_before_submitting() {
     let (mut app, mut peer, _, _, _) = connect(true).await;
     type_bytes(&mut app, b"\x1d,");
     type_bytes(&mut app, b"A\x1b[0;;101:769uZ");
-    let Some(Overlay::Prompt { kind: PromptKind::WindowLabel(_), text }) = &app.overlay else {
+    let Some(Overlay::Prompt { kind: PromptKind::Rename { window: Some(_), .. }, text }) = &app.overlay else {
         panic!("expected window name prompt");
     };
     assert_eq!(text, "Ae\u{301}Z");
@@ -131,7 +131,9 @@ async fn name_prompt_inserts_composed_text_before_submitting() {
 #[tokio::test]
 async fn session_name_prompts_filter_controls_and_keep_edits_local() {
     let (mut app, mut peer, _, _, _) = connect(true).await;
-    for kind in [PromptKind::SessionLabel, PromptKind::NewSession { picker: app.picker_request, connection: 1 }] {
+    for kind in
+        [PromptKind::rename(&app, 1, None), PromptKind::NewSession { picker: app.picker_request, connection: 1 }]
+    {
         app.overlay = Some(Overlay::Prompt { kind, text: "old".into() });
         app.render_to(&mut Vec::new()).unwrap();
         type_bytes(&mut app, b"\x1b[117;5;120:121u"); // Ctrl+U, not the associated text.
