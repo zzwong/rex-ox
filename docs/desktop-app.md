@@ -1832,6 +1832,16 @@ rows cannot be opened until its boundaries are visible. An OSC 8 link can
 still open when its label is partly offscreen because it carries its own
 target.
 
+Click a source location such as `src/worker.rs:42:7` with the same gesture.
+Choose **Copy Location** to copy the path, line and column or **Reveal File**
+to filter **Download from Pane…** on the pane's host. A download still needs
+your confirmation. Escape cancels. This never runs the file.
+
+Use a slash in the path or quote a name with spaces, as in
+`"two words.c":5`. A line number is required. The column is optional.
+Relative paths need a working directory from the pane. If the server can't
+report one, you can still copy the location.
+
 Web, mail and file links open with the desktop's handler. Clicking an HTTP
 or HTTPS loopback link, such as `http://localhost:5173`, in a terminal on a
 remote host first forwards the port from that host. This works over network

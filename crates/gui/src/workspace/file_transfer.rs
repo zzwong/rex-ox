@@ -29,6 +29,7 @@ use tokio::sync::watch;
 use super::{Opening, Workspace, create_notice::block_create_unconfirmed};
 use crate::{
     dirs::{self, Purpose},
+    links::Location,
     palette::Mode,
 };
 
@@ -483,6 +484,7 @@ impl Job {
 #[derive(Clone)]
 pub(crate) struct BrowseTransfer {
     pub(crate) binding: Binding,
+    pub(crate) location: Option<Location>,
     dropped: Option<Arc<[PathBuf]>>,
 }
 
@@ -628,7 +630,17 @@ impl Workspace {
     /// was aimed at. Nothing is offered until the server has said, on this
     /// connection, that it can do it.
     pub(crate) fn start_transfer(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
-        self.begin_transfer(direction, self.target_block(), None, window, cx);
+        self.begin_transfer(direction, self.target_block(), None, None, window, cx);
+    }
+
+    pub(super) fn reveal_source(
+        &mut self,
+        block: String,
+        location: Location,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_transfer(Direction::Download, Some(block), None, Some(location), window, cx);
     }
 
     pub(super) fn drop_to_pane_folder(
@@ -644,7 +656,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.begin_transfer(Direction::Upload, Some(block), Some(paths.into()), window, cx);
+        self.begin_transfer(Direction::Upload, Some(block), Some(paths.into()), None, window, cx);
     }
 
     fn begin_transfer(
@@ -652,6 +664,7 @@ impl Workspace {
         direction: Direction,
         block: Option<String>,
         dropped: Option<Arc<[PathBuf]>>,
+        location: Option<Location>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -718,7 +731,7 @@ impl Workspace {
                 if ws.current_transfer_control(&binding, cx).is_none() {
                     return;
                 }
-                let browse = BrowseTransfer { binding, dropped };
+                let browse = BrowseTransfer { binding, dropped, location };
                 match (direction, dir) {
                     (Direction::Upload, Some(dir)) => ws.upload_into(browse, dir, window, cx),
                     // The pane hasn't said where it is: ask, on its server.
@@ -757,7 +770,7 @@ impl Workspace {
     /// The pane reported a directory, or the user chose one on its server.
     pub(crate) fn upload_into(
         &mut self,
-        BrowseTransfer { binding, dropped }: BrowseTransfer,
+        BrowseTransfer { binding, dropped, .. }: BrowseTransfer,
         dir: String,
         window: &mut Window,
         cx: &mut Context<Self>,

@@ -6,6 +6,9 @@
 //! program in a terminal can print one, so it opens only as Settings >
 //! Terminal > Links that open apps allows: after asking, always, or never.
 
+mod location;
+pub(crate) use location::Location;
+
 use std::{
     future::{Future, ready},
     hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState},
@@ -100,6 +103,7 @@ struct Found {
     cells: Range<usize>,
     url: String,
     complete: bool,
+    location: bool,
 }
 
 /// The link covering cell `at` of a line. An OSC 8 hyperlink wins over any
@@ -112,7 +116,7 @@ fn link_at(glyphs: &[Glyph], at: usize, cut_edges: impl FnOnce() -> (bool, bool)
         let same = |g: &Glyph| g.uri.as_ref() == Some(uri);
         let first = glyphs[..i].iter().rposition(|g| !same(g)).map_or(0, |p| p + 1);
         let last = glyphs[i..].iter().position(|g| !same(g)).map_or(glyphs.len(), |p| i + p) - 1;
-        return Some(Found { cells: cells(first, last), url: uri.clone(), complete: true });
+        return Some(Found { cells: cells(first, last), url: uri.clone(), complete: true, location: false });
     }
     let mut text = String::new();
     let mut starts = Vec::with_capacity(glyphs.len());
@@ -124,15 +128,26 @@ fn link_at(glyphs: &[Glyph], at: usize, cut_edges: impl FnOnce() -> (bool, bool)
             text.push_str(&g.text);
         }
     }
-    let r = url_at(&text, starts[i])?;
+    let url = url_at(&text, starts[i]);
+    let location = url.is_none();
+    let r = url.or_else(|| location::at(&text, starts[i]))?;
     let first = starts.partition_point(|&s| s < r.start);
     let last = starts.partition_point(|&s| s < r.end) - 1;
     let (cut_start, cut_end) = cut_edges();
+    if location {
+        // Never treat an OSC 8 boundary or a viewport edge as a word break.
+        if (cut_start && r.start == 0)
+            || (cut_end && r.end == text.len())
+            || glyphs[first.saturating_sub(1)..(last + 2).min(glyphs.len())].iter().any(|g| g.uri.is_some())
+        {
+            return None;
+        }
+    }
     // Punctuation stripped by the URL scanner can still be part of a URL
     // that continues offscreen. Only a visible delimiter proves it ends here.
     let has_delimiter = |s: &str| s.chars().any(|c| !url_char(c));
     let complete = (!cut_start || has_delimiter(&text[..r.start])) && (!cut_end || has_delimiter(&text[r.end..]));
-    Some(Found { cells: cells(first, last), url: text[r].to_owned(), complete })
+    Some(Found { cells: cells(first, last), url: text[r].to_owned(), complete, location })
 }
 
 /// The byte range of the URL in `text` that covers byte `at`.
@@ -573,8 +588,8 @@ fn under_rows(t: &Terminal, x: u16, y: u16, policy: CustomSchemes, view: ViewRow
             row_ref(bottom).and_then(|r| r.is_wrapped().ok()).unwrap_or(true),
         )
     };
-    let found =
-        link_at(&glyphs, at, cut_edges).filter(|f| classify_terminal(&f.url).is_some_and(|t| shown(&t, policy)))?;
+    let found = link_at(&glyphs, at, cut_edges)
+        .filter(|f| f.location || classify_terminal(&f.url).is_some_and(|t| shown(&t, policy)))?;
     let cols = usize::from(cols);
     let mut out = Vec::new();
     let (mut start, end) = (found.cells.start, found.cells.end);
@@ -908,6 +923,23 @@ mod tests {
         let mut t = Terminal::new(Options { cols, rows: 4, max_scrollback: 10 }).unwrap();
         t.vt_write(bytes);
         t
+    }
+
+    #[test]
+    fn plain_source_locations_wrap_and_never_replace_an_osc8_target() {
+        let t = terminal(10, "go src/工作.rs:4:8.".as_bytes());
+        let policy = CustomSchemes::NeverOpen;
+        for (x, y) in [(3, 0), (8, 0), (2, 1), (8, 1)] {
+            let (rows, text) = under(&t, x, y, policy).unwrap();
+            assert_eq!(text, "src/工作.rs:4:8");
+            assert_eq!(rows, vec![(0, 3, 9), (1, 0, 8)]);
+        }
+        let t = terminal(40, b"\x1b]8;;https://example.invalid/\x07src/a.c:3\x1b]8;;\x07");
+        assert_eq!(under(&t, 1, 0, policy).unwrap().1, "https://example.invalid/");
+        let t = terminal(40, b"\x1b]8;;src/a.c:3\x07src/a.c:3\x1b]8;;\x07");
+        assert_eq!(under(&t, 1, 0, policy), None);
+        let t = terminal(40, b"\x1b]8;;https://example.invalid/\x07label\x1b]8;;\x07src/a.c:3");
+        assert_eq!(under(&t, 6, 0, policy), None);
     }
 
     #[test]

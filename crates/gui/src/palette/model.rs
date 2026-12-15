@@ -786,7 +786,21 @@ impl Palette {
                     self.browse_hint = Browse::listing_hint(listing);
                     let filter = dirs::split(&query).1;
                     Some(match purpose {
-                        Purpose::Download => dirs::pick_rows(listing, filter, &b.picked),
+                        Purpose::Download => {
+                            let (items, mut shown) = dirs::pick_rows(listing, filter, &b.picked);
+                            // A missing source file must not select a fuzzy match or a folder.
+                            if b.bound
+                                .as_ref()
+                                .and_then(|bound| bound.location.as_ref())
+                                .is_some_and(|location| location.path == query)
+                            {
+                                shown.retain(|(i, _)| match &items[*i].action {
+                                    Action::Dir(Step::Pick { dir, .. }) => !dir && items[*i].title == filter,
+                                    _ => true,
+                                });
+                            }
+                            (items, shown)
+                        }
                         _ => {
                             let recent = if self.settings.recent_paths && filter.is_empty() && !purpose.transfers() {
                                 RecentPaths::for_host(cx, b.host.as_deref())
