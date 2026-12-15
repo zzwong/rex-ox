@@ -967,3 +967,56 @@ fn cached_tab_icons_resolve_a_focused_pane_that_moved() {
         assert_eq!(ws.cached_tab_icons(tab, 2), [Some(TabMark::Block(View::Unsupported)), None]);
     });
 }
+
+#[test]
+fn favorite_options_distinguish_hosts_and_announce_only_the_selected_pin_state() {
+    use crate::{palette::Mode, workspace::tests::with_test_native_input_workspace};
+    use gpui_kit::VisualTestContext;
+    with_test_native_input_workspace(
+        module_path!(),
+        "favorite_options_distinguish_hosts_and_announce_only_the_selected_pin_state",
+        |workspace, cx| {
+            cx.simulate_accessibility_activation();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    seed_fold_workspace(ws, "unix:///builder.sock");
+                    let mut snapshot = ws.host_sidebar.cache.get("/builder.sock").unwrap().clone();
+                    snapshot.tabs.remove("logs");
+                    ws.host_sidebar.cache.seed("/builder.sock", snapshot);
+                    ws.motion = crate::motion::Style::Off;
+                    ws.on_view(json!({"windows":[{"window_id":"w","label":"terminal"}]}));
+                    ws.open_palette(Mode::Anything, window, cx);
+                    let p = ws.palette.as_mut().unwrap();
+                    p.input.update(cx, |i, cx| i.set_value("terminal", window, cx));
+                    p.refilter(cx);
+                })
+                .unwrap();
+            let labels = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                    tree["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .filter_map(|node| node["aria"]["label"].as_str().map(str::to_owned))
+                        .collect::<Vec<_>>()
+                })
+            };
+            let first = labels(cx);
+            assert!(first.iter().any(|s| s.starts_with("terminal · Tab 1 · ")), "{first:?}");
+            assert!(
+                first.iter().any(|s| s.starts_with("terminal · builder · ") && s.ends_with(" · Tab 1 · compile")),
+                "{first:?}"
+            );
+            assert!(first.iter().any(|s| s == "Result 1 of 2. Tab not pinned. Press Ctrl+Enter to pin."), "{first:?}");
+            for state in ["Pinned tab. Press Ctrl+Enter to unpin.", "Tab not pinned. Press Ctrl+Enter to pin."] {
+                workspace.update(cx, |ws, _, cx| ws.toggle_favorite(cx)).unwrap();
+                let after = labels(cx);
+                assert!(after.contains(&format!("Result 1 of 2. {state}")), "{after:?}");
+            }
+        },
+    );
+}

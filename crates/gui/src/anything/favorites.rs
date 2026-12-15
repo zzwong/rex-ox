@@ -41,7 +41,7 @@ impl Pin {
 
     pub(crate) fn description(&self) -> &'static str {
         match self {
-            Self::Available => "Press Ctrl+Enter to pin this tab.",
+            Self::Available => "Tab not pinned. Press Ctrl+Enter to pin.",
             Self::Pinned(_) => "Pinned tab. Press Ctrl+Enter to unpin.",
             Self::Missing(_) => "Pinned tab unavailable. Press Ctrl+Enter to unpin.",
         }
