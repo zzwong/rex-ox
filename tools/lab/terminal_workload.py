@@ -207,7 +207,7 @@ def run(args):
     cols, rows = os.get_terminal_size(1)
     if cols < 16 or rows < 2:
         raise RuntimeError(f"terminal too small for bench markers: {cols}x{rows}")
-    if args.case in ("key-idle", "key-busy") and args.pane == 0:
+    if args.key_controls or (args.case in ("key-idle", "key-busy") and args.pane == 0):
         tty.setraw(0)
     bursts = burst_payloads(args.case, cols, rows, args.burst_updates) if args.case in BURST_CASES else None
     first_row = 2 if args.case == "key-busy" else 1
@@ -237,7 +237,8 @@ def run(args):
                 if byte == ord(KEY):
                     write(marker_line(key_token))
                     # Keep report I/O out of the path to the PTY reply.
-                    publish(folder / f"received-{key_token}", received)
+                    receipt = [received, time.monotonic_ns()] if args.key_controls else received
+                    publish(folder / f"received-{key_token}", receipt)
                     key_token += 1
 
     if args.case == "seq":
@@ -259,7 +260,7 @@ def run(args):
             # The shell's cursor is on the last row, which scrolling into
             # history hides. Keep it blinking at the top of the live screen.
             write(b"\x1b[1;1H")
-    elif args.case == "key-idle" and args.pane == 0:
+    elif args.case == "key-idle" and (args.key_controls or args.pane == 0):
         while True:
             on_keys(None)
     elif args.case in ("resize", "reconnect", *BURST_CASES):
@@ -283,6 +284,7 @@ def main():
     parser.add_argument("seq_lines", type=int)
     parser.add_argument("samples", type=int, nargs="?", default=0)
     parser.add_argument("burst_updates", type=int, nargs="?", default=0)
+    parser.add_argument("--key-controls", action="store_true")
     run(parser.parse_args())
     # Keep the pane alive while the GUI paints or attaches to the seeded content.
     while True:

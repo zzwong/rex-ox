@@ -3421,6 +3421,80 @@ device. `scroll-held` reports the same metrics as `idle`. `swipe` and
 `last_event_to_last_paint_ms` from the final motion to the last paint
 (`null` when the last paint occurred before the final motion).
 
+### Compare completed trials offline
+
+Keep the raw files private. Run the summary on the JSON Lines files from
+`--compare`. It reads each file separately and prints selected measurements.
+It omits paths, host details, raw output and GPU device identifiers.
+
+```sh
+tools/lab/terminal_summary.py /path/to/benchmark-results/gnome/results.jsonl
+```
+
+Check the header for the display, renderer, workload and API cap. Only
+`large-session` records the negotiated revision. The summary labels quick
+checks separately. Check that both builds used the same server, driver,
+fonts and build options. Use unprofiled runs for timings.
+
+The summary matches baseline (B) and candidate (C) by repeat within each
+case, pane count, tab count and link delay. BC means the baseline ran first.
+Each pair contributes one difference between run medians. For example,
+suppose three idle typing pairs gave these later-key results in ms.
+
+```text
+Repeat and order: 1=BC 2=CB 3=BC
+Run medians B/C (C-B): 5.00/4.00 (-1.00) 5.00/32.00 (+27.00) 5.00/5.00 (+0.00)
+Pairs=3 lower=1 equal=1 higher=1 median difference=+0.00
+```
+
+The median difference is zero. The candidate took 27 ms longer in the
+one pair where it ran first. Repeat both orders before drawing a conclusion.
+The sample count `n`, median and nearest-rank p95 pool observations within
+each build. The range covers run medians. Repeated keys in one trial share
+a window. Read the first and later keys separately, including counts above
+20 ms. The timing ends at application paint and excludes physical
+presentation. Stage medians need not sum to the full operation's median.
+
+Missing or duplicate roles, incompatible grids or settings, missing GPU
+proof and malformed records produce diagnostics and a nonzero exit status.
+Complete pairs remain visible. Startup and switch trials can lack grid
+records. Treat `grids=unrecorded` as an unchecked condition. Older reports
+also omit planned repeat counts. A file that ends after a complete pair
+can then hide an unstarted repeat.
+
+### Compare the first key with later keys
+
+Use the ordinary one-pane `key-idle` and `key-busy` trials first. The offline
+summary separates the first key in each new window from later keys. Use
+`--key-controls` to test when that first-key behavior returns.
+
+```sh
+tools/lab/terminal_bench.py --rex /path/to/rex --bin /path/to/baseline \
+    --compare /path/to/candidate --backend gnome --gpu --only key-idle \
+    --key-controls shell --repeat 4 --out /path/to/results/shell
+```
+
+Repeat with `--key-controls mutter` and a separate output directory.
+Both runs use headless Wayland. The default lab input path (`shell`) submits
+the symbol through GNOME Shell's virtual keyboard. The second path needs
+PyGObject. It sends the Linux keycode through Mutter's RemoteDesktop
+interface on the private lab bus. Its injection time includes the D-Bus
+request. Neither path measures a physical keyboard.
+
+The driver opens two panes and injects seven keys. It checks the matching
+reply in the left pane for a fresh window, a second press, a press after
+three idle seconds, a press after pointer motion and another press. It
+uses **Focus Pane Right** (Ctrl+Shift+Right) and checks two more replies
+in the right pane. Each pane has its own markers. Except for the idle
+pause, the driver waits 250 ms before each probe. The ordinary benchmark
+keeps its shorter intervals between later keys.
+
+`pre_handler_frames` counts stage paints in the reply window between
+injection and handler entry. They precede the key's PTY reply.
+`read_to_write_ms` measures the worker's time from reading the key through
+writing its marker. It is part of `pty_to_paint_ms`. Compare controls by
+condition, separately from the ordinary one-pane runs.
+
 ### Large sessions
 
 Use `large-session` to measure how hidden tabs affect the first visible
@@ -3513,6 +3587,15 @@ Startup uses a new XDG profile and Mesa cache for every cold/warm pair,
 with the same already seeded PTYs for both. `cache_before` and `cache_after`
 show disk state, not whether the driver hit its cache. The OS page cache,
 Rex, and the display are not reset. `--perf` is not available for startup.
+
+For each launch, `frames_through_content` counts stage paints through the
+last pane's first marker. When the client provides phase timings,
+`through_content_ms` sums the terminal feed, refresh and paint intervals
+through that frame. The summary computes `frame_to_content_ms` within each
+launch. That interval also includes waits for the workspace and display.
+The phase totals exclude renderer setup, font discovery and other work
+outside the terminal hooks.
+
 Burst time starts at release of the prepared workload and ends when the
 last pane paints its marker. The driver reports bytes and stage paints per
 burst. The marker shows progress, not that every intermediate update was
