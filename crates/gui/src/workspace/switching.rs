@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{Context, Modifiers, Task, Window};
+use gpui_kit::{Context, Modifiers, Task};
 use rex_core::{
     control,
     input::{InputFailure, PhysicalKey},
@@ -359,8 +359,7 @@ impl Workspace {
         self.displayed.refresh_stalled()
     }
 
-    pub(crate) fn retry_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.surface.focus.focus(window, cx);
+    pub(crate) fn retry_refresh(&mut self, cx: &mut Context<Self>) {
         if self.current_control(self.accepted_epoch())
             && self.announced_after(self.shown_id(), self.view_floor())
             && self.displayed.retry_stalled_refresh()
