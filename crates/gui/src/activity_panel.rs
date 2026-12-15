@@ -113,6 +113,15 @@ impl Line {
         self.tab.as_ref().is_some_and(|t| t.front && t.front_block.as_deref().is_none_or(|b| b == self.block))
     }
 
+    fn title(&self) -> &str {
+        self.tab.as_ref().map_or_else(|| self.record.name(), |tab| tab.name.as_str())
+    }
+
+    // The detail and message can contain arbitrary text from a program.
+    fn option_label(&self) -> String {
+        format!("{} · {}", self.title(), self.record.state.heading())
+    }
+
     /// What the program says it's doing, when it says anything.
     fn message(&self) -> Option<String> {
         self.record.msg.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned)
@@ -660,7 +669,7 @@ impl Workspace {
         let mark = tab.and_then(|t| t.mark);
         // Activity keeps an icon column even when the tab strip hides its icons.
         let icons = tab.map(|t| t.icons.as_slice()).filter(|icons| !icons.is_empty()).unwrap_or(&[None]);
-        let title = tab.map(|t| t.name.clone()).unwrap_or_else(|| r.name().to_owned());
+        let title = line.title().to_owned();
         let focus = crate::toolbar::IconFocus {
             tab_active: line.session == self.shown_id()
                 && tab.is_some_and(|t| self.stage_tab().and_then(|w| w.id()) == Some(t.window.as_str())),
@@ -695,12 +704,10 @@ impl Workspace {
         let row_id = SharedString::from(format!("activity-row:{session}:{block}:{}", line.id));
         let row = div()
             .id(row_id.clone())
-            .when(keep_open, |d| {
-                d.role(Role::ListBoxOption)
-                    .aria_label(format!("{} · {}", title, r.state.heading()))
-                    .aria_selected(lit)
-                    .when(lit, |d| d.aria_active_descendant())
-            })
+            .role(Role::ListBoxOption)
+            .aria_label(line.option_label())
+            .aria_selected(lit)
+            .when(lit, |d| d.aria_active_descendant())
             .h(scale.row(line, grouping))
             .px(px(ROW_PAD_X))
             .flex()
@@ -947,6 +954,9 @@ impl Workspace {
         let height = shown_h + 6.0 + FIELD_H + 2.0 * PAD;
         let (w, h) = popover::revealed(WIDTH, height, open);
         let filter = p.filter.clone();
+        let empty = if filter.read(cx).value().trim().is_empty() { EMPTY } else { "No matching activity" };
+        let closing = p.reveal.closing;
+        let mut status = None;
         // The highlight and the clickable rows end before the track.
         let row_left = px(PAD);
         let row_right = row_left + crate::scrollbars::TRACK_WIDTH;
@@ -963,6 +973,9 @@ impl Workspace {
                 let i = n;
                 n += 1;
                 let lit = i == selected;
+                if lit {
+                    status = Some(format!("{}, {} of {count}", line.option_label(), i + 1));
+                }
                 let row = self.activity_row(
                     line,
                     RowStyle { lit, fill: None, hover: None },
@@ -1004,7 +1017,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .text_color(color(theme.faint))
-                    .child(EMPTY)
+                    .child(empty)
                     .into_any_element(),
             );
         }
@@ -1034,6 +1047,8 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id("activity-list")
+                                        .role(Role::ListBox)
+                                        .aria_label("Activity")
                                         .relative()
                                         .h_full()
                                         .overflow_y_scroll()
@@ -1045,6 +1060,20 @@ impl Workspace {
                                 )
                                 .child(crate::scrollbars::vertical(&scroll, theme)),
                         )
+                        // Only the sidebar list owns focus. Announce the popover highlight
+                        // separately so the filter keeps its text input and caret.
+                        .when(!closing, |card| {
+                            card.child(
+                                div()
+                                    .id("activity-status")
+                                    .absolute()
+                                    .role(Role::Status)
+                                    .aria_label(status.unwrap_or_else(|| empty.to_owned()))
+                                    .a11y_synthetic_children(|tree| {
+                                        tree.parent_node().set_live(accesskit::Live::Polite)
+                                    }),
+                            )
+                        })
                         .child(
                             div().mx(px(PAD)).mt(px(6.0)).flex().items_center().gap(px(6.0)).child(
                                 popover::field_box(theme)
@@ -1054,6 +1083,7 @@ impl Workspace {
                                     .child(
                                         div().flex_1().min_w_0().child(
                                             Input::new(&filter)
+                                                .aria_label("Filter Activity")
                                                 .appearance(false)
                                                 .bordered(false)
                                                 .h(px(28.0))
@@ -1258,6 +1288,72 @@ mod tests {
                 })
                 .map(|q| q.bounds.map(|p| px(p.0 / scale)))
         })
+    }
+
+    #[::core::prelude::v1::test]
+    fn activity_popover_exposes_the_highlight_while_the_filter_keeps_focus() {
+        let name = "activity_popover_exposes_the_highlight_while_the_filter_keeps_focus";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            cx.simulate_accessibility_activation();
+            let check = |cx: &mut VisualTestContext, selected: &[bool], status: &str| {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                    let nodes = tree["nodes"].as_object().unwrap();
+                    assert_eq!(nodes[tree["gpui_focus"].as_str().unwrap()]["aria"]["label"], "Filter Activity");
+                    let mut aria = nodes.values().map(|node| &node["aria"]);
+                    assert!(aria.clone().all(|node| !node.to_string().contains("private-message")));
+                    assert!(aria.any(|node| node["role"] == "Status" && node["label"] == status));
+                    let list = nodes
+                        .values()
+                        .find(|node| node["aria"]["role"] == "ListBox" && node["aria"]["label"] == "Activity")
+                        .unwrap();
+                    let options = list["children"].as_array().map_or(&[][..], Vec::as_slice);
+                    assert_eq!(options.len(), selected.len());
+                    for (id, selected) in options.iter().zip(selected) {
+                        let row = &nodes[id.as_str().unwrap()]["aria"];
+                        assert_eq!(row["role"], "ListBoxOption");
+                        assert_eq!(row["label"], "Build · Working");
+                        assert_eq!(row["selected"], *selected);
+                    }
+                });
+            };
+            for layout in [ToolbarLayout::Above, ToolbarLayout::Below] {
+                let filter = workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.motion = crate::motion::Style::Off;
+                        ws.settings.toolbar_layout = layout;
+                        show_test_session(ws, "lab-alpha");
+                        let mut view = focused_pane_view("com.superlogical.terminal.shell");
+                        view["windows"][0]["label"] = json!("Build");
+                        show_test_snapshot(ws, view);
+                        ws.activity.load(
+                            "lab-alpha",
+                            "b1",
+                            &json!({"records": [
+                                {"id":"compile", "state":"working", "msg":"private-message"},
+                                {"id":"lint", "state":"working"},
+                            ]}),
+                        );
+                        ws.open_activity(window, cx);
+                        ws.activity_panel.as_ref().unwrap().filter.clone()
+                    })
+                    .unwrap();
+                check(cx, &[true, false], "Build · Working, 1 of 2");
+                cx.simulate_keystrokes("down");
+                check(cx, &[false, true], "Build · Working, 2 of 2");
+                cx.simulate_keystrokes("up");
+                check(cx, &[true, false], "Build · Working, 1 of 2");
+                cx.update(|window, cx| filter.update(cx, |i, cx| i.set_value("lint", window, cx)));
+                check(cx, &[true], "Build · Working, 1 of 1");
+                cx.update(|window, cx| filter.update(cx, |i, cx| i.set_value("missing", window, cx)));
+                cx.simulate_keystrokes("down enter");
+                check(cx, &[], "No matching activity");
+                cx.simulate_keystrokes("escape");
+                assert!(workspace.update(cx, |ws, window, _| ws.surface.focus.is_focused(window)).unwrap());
+            }
+        });
     }
 
     #[::core::prelude::v1::test]
