@@ -100,7 +100,7 @@ def tick_count(pid):
     return int(fields[11]) + int(fields[12])
 
 
-def probe(s, out, revision, baseline=False, speech=None):
+def probe(s, out, revision, baseline=False, speech=None, *, pane_menu=False):
     # libatspi must not initialize until both bus addresses have been checked.
     import gi
     gi.require_version("Atspi", "2.0")
@@ -125,7 +125,7 @@ def probe(s, out, revision, baseline=False, speech=None):
     revisions = s.wait_for("GUI welcomes", lambda: re.findall(r"conn \d+ control down welcome r(\d+)", audit.read_text()))
     assert set(revisions) == {str(revision)}, revisions
     print(f"PASS negotiated r{revision}")
-    enabled_events, expanded_events, selected_events = [], [], []
+    enabled_events, expanded_events, selected_events, focused_events = [], [], [], []
     bus_name = identity(app)[0]
     announcements = []
 
@@ -143,6 +143,9 @@ def probe(s, out, revision, baseline=False, speech=None):
             expanded_events.append((source_id, event.detail1))
         elif event.type == "object:state-changed:selected":
             selected_events.append((source_id, event.detail1))
+        elif event.type == "object:state-changed:focused":
+            if event.detail1:
+                focused_events.append(source_id)
         elif event.detail1 == 0:
             with suppress(GLib.Error):  # A replaced row can become defunct before delivery.
                 enabled_events.append(source.get_name())
@@ -150,6 +153,8 @@ def probe(s, out, revision, baseline=False, speech=None):
     context = GLib.MainContext.default()
     listener = Atspi.EventListener.new(changed)
     subscriptions = ("object:announcement", "object:state-changed:enabled", "object:state-changed:expanded", "object:state-changed:selected")
+    if pane_menu:
+        subscriptions += ("object:state-changed:focused",)
     for event_type in subscriptions:
         assert listener.register(event_type), event_type
 
@@ -204,6 +209,81 @@ def probe(s, out, revision, baseline=False, speech=None):
     def filter_to(text):
         s.keys("ctrl+shift+p", f"text:{text}")
         focus(text)
+
+    def pane_menu_navigation():
+        block, = s.pane_ids()
+        grid = s.bounds.wait_for(f"pane-grid:{block}")
+        frame = s.wait_for("initial pane focus", lambda: next(
+            (n for n in walk(app) if n.get_role_name() == "frame" and "focused" in states(n)), None))
+
+        def expect_focus(label, name=None, *, changed=True):
+            menu = find("Pane", "menu")
+            rows = {n.get_name(): n for n in children(menu) if n.get_role_name() == "menu item"}
+            target = menu if name is None else rows[name]
+
+            def ready():
+                drain_events()
+                focused = [identity(n) for n in (menu, *rows.values()) if "focused" in states(n)]
+                return (focused == [identity(target)] and "focused" not in states(frame)
+                        and (not changed or identity(target) in focused_events))
+
+            s.wait_for(f"{label} to focus {name or 'the pane menu'}", ready)
+            assert not any(identity(node) in focused_events for node in rows.values() if not ENABLED <= states(node))
+            focused_events.clear()
+            print(f"PASS {label} focused {name or 'the pane menu'}")
+            return rows
+
+        def hover(node):
+            rect = Atspi.Component.get_extents(node, Atspi.CoordType.WINDOW)
+            x, y = s.place
+            s.keys(f"move:{x + rect.x + rect.width // 2},{y + rect.y + rect.height // 2}")
+
+        def closed():
+            s.bounds.wait_gone("context-menu")
+            s.wait_for("pane focus restored", lambda: "focused" in states(frame) and find_now("Pane", "menu") is None)
+
+        s.hover(grid)
+        s.keys("rclick")
+        rows = expect_focus("Right-click")
+        for name in ("Copy", "Float Pane", "Zoom Pane"):
+            assert not DISABLED & states(rows[name]) and not actions(rows[name]), name
+        assert ENABLED <= states(rows["Paste"]) and actions(rows["Paste"]) == ["click"]
+        s.keys("down")
+        expect_focus("Down", "Paste")
+        capture("pane-menu-paste")
+        hover(rows["Select All"])
+        expect_focus("Pointer", "Select All")
+        hover(rows["Copy"])
+        s.keys("click")
+        expect_focus("Disabled Copy", "Select All", changed=False)
+        hover(rows["Split Up"])
+        expect_focus("Pointer", "Split Up")
+        s.keys("down")
+        expect_focus("Down past disabled pane actions", "Rename Pane…")
+        s.keys("up")
+        expect_focus("Up past disabled pane actions", "Split Up")
+        last = next(name for name in reversed(rows) if ENABLED <= states(rows[name]))
+        for key, name in (("home", "Paste"), ("up", last), ("down", "Paste"), ("end", last)):
+            s.keys(key)
+            expect_focus(key, name)
+        s.keys("esc")
+        closed()
+        s.keys("text:echo menu-focus", "enter")
+        s.wait_for("typing in the original pane after Escape", lambda: "menu-focus" in s.cli(
+            ["capture", "-s", s.SESSION, "-b", block, "--trim"]).splitlines())
+        print("PASS Escape returned keyboard input to the pane")
+        s.keys("ctrl+l", "Menu")
+        expect_focus("Menu key", "Paste")
+        s.keys("down", "down")
+        expect_focus("Down past a separator", "Split Right")
+        capture("pane-menu-split")
+        s.keys("enter")
+        closed()
+        panes = s.wait_panes(2)
+        new_block, = set(panes) - {block}
+        s.bounds.wait_for(f"pane-grid:{new_block}")
+        assert block in panes and s.pane_ids() == panes, panes
+        print("PASS Enter on Split Right added one pane")
 
     def session_rows(tabs):
         for tab, label in zip(tabs, TAB_MARKERS, strict=True):
@@ -408,6 +488,9 @@ def probe(s, out, revision, baseline=False, speech=None):
 
     try:
         assert len(s.tab_ids()) == 1
+        if pane_menu:
+            pane_menu_navigation()
+            return False
         if not baseline:
             marker = "lab-terminal-private"
 
@@ -547,6 +630,7 @@ def main():
     p.add_argument("--api-revision", type=api_revision)
     p.add_argument("--expect-revision", required=True, type=api_revision)
     p.add_argument("--out", type=Path)
+    p.add_argument("--pane-menu", action="store_true", help="check the pane menu with the pointer and Menu key")
     p.add_argument("--baseline", action="store_true", help="expect no disclosure states or events from a pre-fix GUI")
     p.add_argument("--orca", action="store_true", help="start Orca on the private bus")
     a = p.parse_args()
@@ -588,7 +672,7 @@ def main():
             else:
                 s.place = s.display.window_place(window)
             s.wait_for("attached GUI", lambda: s.attached_session() == s.session_id())
-            status = probe(s, a.out, a.expect_revision, a.baseline, speech if a.orca else None)
+            status = probe(s, a.out, a.expect_revision, a.baseline, speech if a.orca else None, pane_menu=a.pane_menu)
         finally:
             if a.orca and a.out and (lab.dir / "logs/orca-debug").exists():
                 shutil.copyfile(lab.dir / "logs/orca-debug", a.out / "orca-debug")
