@@ -386,8 +386,12 @@ impl Workspace {
                     paint_preedit(text, at, content_mask, m, theme, window, cx);
                 }
                 if let Some(copy) = self.surface.copy.as_ref().filter(|c| c.block == block) {
-                    let find_open = self.surface.find.as_ref().is_some_and(|f| f.block == block);
-                    paint_copy_cursor(copy, t, origin, r, top_inset, find_open, m, theme, window, cx);
+                    let find_height = self.surface.find.as_ref().filter(|f| f.block == block).map(|f| {
+                        crate::chrome::find_bar_layout(r, crate::chrome::frame_viewport(window), f.total, window)
+                            .size
+                            .height
+                    });
+                    paint_copy_cursor(copy, t, origin, r, top_inset, find_height, m, theme, window, cx);
                 }
             }
             _ => {
@@ -1843,7 +1847,7 @@ fn paint_copy_cursor(
     origin: Point<Pixels>,
     r: Bounds<Pixels>,
     top_inset: f32,
-    find_open: bool,
+    find_height: Option<Pixels>,
     m: &Metrics,
     theme: &crate::theme::Theme,
     window: &mut Window,
@@ -1862,7 +1866,7 @@ fn paint_copy_cursor(
     }
     let text = copy.badge();
     let side = pill_size(&text, m, window);
-    let at = badge_origin(r, side, top_inset, find_open, cursor);
+    let at = badge_origin(r, side, top_inset, find_height, cursor);
     pill(&text, at, side, theme.accent, theme.chrome, m, window, cx);
 }
 

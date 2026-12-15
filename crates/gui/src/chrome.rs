@@ -17,7 +17,9 @@ mod title_strip;
 pub use badges::{activity_badge, pie_svg, progress_pie};
 pub(crate) use badges::{tab_shortcut_badge, tab_title_width};
 use connection_stage::HostAway;
-pub use find_bar::{FIND_BAR_H, FIND_INSET};
+#[cfg(test)]
+pub use find_bar::FIND_BAR_H;
+pub(crate) use find_bar::{FIND_INSET, find_bar_layout};
 #[cfg(test)]
 pub(crate) use frame::inset_frame;
 pub(crate) use frame::window_frame_on_resize;
@@ -503,7 +505,7 @@ impl Render for Workspace {
         let root =
             root.when(presented.is_none(), |d| {
                 d.children(self.pane_rename_overlay(&interface, frame_origin, viewport, cx))
-                    .children(self.find_overlay(&interface, frame_origin, now, &mut animating, viewport, cx))
+                    .children(self.find_overlay(&interface, frame_origin, now, &mut animating, viewport, window, cx))
             });
         let root =
             root.children(self.toast_overlay(&interface, (top_bar, bottom_bar), now, &mut animating, viewport, cx));
