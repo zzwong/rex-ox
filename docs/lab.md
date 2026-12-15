@@ -3239,9 +3239,14 @@ One GUI process runs for 30 minutes, finishing the cycle in progress at
 that point. Each cycle creates a tab, draws styled text and Kitty images,
 deletes the image, downloads and checks a fixture file, closes and undoes
 a split, switches tabs and sessions, then closes the extra tab and
-session. The driver stops and restarts only its own server, with session
-restore on. It waits for the original pane and fresh relay connections
-before sampling. It takes the lab down even if a step fails.
+session. Before each session switch, the driver checks that the tab still
+belongs to the target session and selects its current or cached sidebar
+row. After each switch, it checks for a connected GUI client on that
+session and the expected pane on screen.
+
+The driver stops and restarts only its own server, with session restore
+on. It waits for the original pane and fresh relay connections before
+sampling. It takes the lab down even if a step fails.
 
 `checkpoints.jsonl` has the baseline, one sample after each cycle settles,
 and a final idle sample. Each records FDs and thread names from `/proc`,
