@@ -691,15 +691,6 @@ impl Workspace {
         );
         let msg = line.message();
         let (session, block) = (line.session.clone(), line.block.clone());
-        let menu_session = session.clone();
-        let menu_block = block.clone();
-        let menu_window = line.tab.as_ref().map(|t| t.window.clone());
-        let card = line.tab.as_ref().map(|_| crate::tab_card::ActivityRow {
-            title: title.clone().into(),
-            block: block.clone().into(),
-            record: r.clone(),
-        });
-        let card_key = SharedString::from(format!("activity-card:{session}:{block}:{}", line.id));
         let (top, title_h, detail_h) = (scale.len(TOP), scale.title_h(), scale.detail_h());
         let row_id = SharedString::from(format!("activity-row:{session}:{block}:{}", line.id));
         let row = div()
@@ -844,21 +835,34 @@ impl Workspace {
                         cx.stop_propagation();
                     }),
                 )
-            })
+            });
+        let row = crate::bounds::watching(row, row_id);
+        // A report can arrive before its session's tabs. Keep the result
+        // readable until we have a destination for Enter or Click.
+        let closing = self.activity_panel.as_ref().is_some_and(|p| p.reveal.closing);
+        let Some(tab) = tab.filter(|_| !closing) else {
+            return crate::a11y::Control::new(row, false).into_any_element();
+        };
+        let menu_session = session.clone();
+        let menu_block = block.clone();
+        let menu_window = tab.window.clone();
+        let card =
+            crate::tab_card::ActivityRow { title: tab.name.clone().into(), block: block.clone().into(), record: r };
+        let card_key = SharedString::from(format!("activity-card:{session}:{block}:{}", line.id));
+        let row = row
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    let Some(w) = &menu_window else { return };
                     // A view can change between painting a row and hitting it.
                     if ws.terminal_presence(&menu_session, &menu_block) != Some(true)
-                        || ws.window_of_block(&menu_session, &menu_block).as_ref() != Some(w)
+                        || ws.window_of_block(&menu_session, &menu_block).as_ref() != Some(&menu_window)
                     {
                         return;
                     }
                     ws.dismiss_card();
                     ws.settle_open(window, cx);
-                    ws.open_activity_tab_menu(&menu_session, w, ev.position, window, cx);
+                    ws.open_activity_tab_menu(&menu_session, &menu_window, ev.position, window, cx);
                 }),
             )
             .on_click(cx.listener(move |ws, _, window, cx| {
@@ -873,11 +877,7 @@ impl Workspace {
                 }
                 ws.go_to_program(&session, &block, cx);
             }));
-        let row = crate::bounds::watching(row, row_id);
-        match card {
-            Some(card) => tooltip::anchor_activity(row, card_key, card, side, theme).into_any_element(),
-            None => row.into_any_element(),
-        }
+        tooltip::anchor_activity(row, card_key, card, side, theme).into_any_element()
     }
 
     /// The popover hanging from the toolbar as `hang` says. It opens from
@@ -1343,6 +1343,37 @@ mod tests {
                 cx.simulate_keystrokes("escape");
                 assert!(workspace.update(cx, |ws, window, _| ws.surface.focus.is_focused(window)).unwrap());
             }
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn activity_without_a_loaded_tab_does_not_offer_click() {
+        let name = "activity_without_a_loaded_tab_does_not_offer_click";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            cx.simulate_accessibility_activation();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.motion = crate::motion::Style::Off;
+                    ws.settings.toolbar_layout = ToolbarLayout::Above;
+                    show_test_session(ws, "lab-alpha");
+                    ws.activity.load("lab-beta", "remote", &json!({"records":[{"app":"Build","state":"working"}]}));
+                    ws.open_activity(window, cx);
+                })
+                .unwrap();
+            cx.simulate_keystrokes("enter");
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let row = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .map(|node| &node["aria"])
+                    .find(|node| node["role"] == "ListBoxOption" && node["label"] == "Build · Working")
+                    .unwrap();
+                assert_eq!(row["selected"], true);
+                assert!(row["on_action"].is_null());
+            });
         });
     }
 
