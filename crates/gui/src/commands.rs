@@ -21,6 +21,8 @@ pub(crate) const NAVIGATE_FORWARD: &str = "Navigate Forward";
 pub(crate) const TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
 pub(crate) const VISIBILITY_ACTION: &str = "client.visibility.toggle";
 pub(crate) const QUICK_TERMINAL_ACTION: &str = "client.quick_terminal.toggle";
+pub(crate) const INSTALL_AND_RELAUNCH: &str = "client.update.install";
+pub(crate) const RELAUNCH_WHEN_IDLE: &str = "client.update.accept_when_idle";
 pub(crate) const SHOW_TAB_WINDOW: &str = "Show Tab in Its Own Window";
 pub(crate) const RESTORE_TAB_WINDOW: &str = "Restore to This Window";
 pub(crate) const SHOW_TAB_WINDOW_ACTION: &str = "client.tab.show_in_own_window";
@@ -509,12 +511,12 @@ fn registry() -> Vec<Entry> {
         row(ABOUT_REX_OX, Command::About).app().named("client.about").shortcut("client.about"),
         row("Install Update and Relaunch", Command::InstallAndRelaunch)
             .local_only()
-            .named("client.update.install")
-            .shortcut("client.update.install"),
+            .named(INSTALL_AND_RELAUNCH)
+            .shortcut(INSTALL_AND_RELAUNCH),
         row("Relaunch when Idle", Command::RelaunchWhenIdle)
             .local_only()
-            .named("client.update.accept_when_idle")
-            .shortcut("client.update.accept_when_idle"),
+            .named(RELAUNCH_WHEN_IDLE)
+            .shortcut(RELAUNCH_WHEN_IDLE),
         row("Rex Help", Command::Help).app().named("client.help").shortcut("client.help"),
         row(QUIT_REX_OX, Command::Quit).app().named("client.quit").shortcut("app.quit"),
     ];
@@ -1273,6 +1275,13 @@ pub fn repeats(cmd: &Command) -> bool {
 /// argument once per value it can take.
 pub fn by_shortcut(id: &str) -> Option<&'static Entry> {
     entries().iter().find(|e| e.shortcut == Some(split_shortcut_id(id).0))
+}
+
+pub(crate) fn shortcut_available(id: &str) -> bool {
+    // Keep the same inventory across settings reads and saves. Both the selected
+    // and the earlier tarball support relaunch after a release switch.
+    static RELAUNCH: LazyLock<bool> = LazyLock::new(|| crate::updates::RunningCopy::detect().can_relaunch());
+    !matches!(id, INSTALL_AND_RELAUNCH | RELAUNCH_WHEN_IDLE) || *RELAUNCH
 }
 
 /// An action's ID and the value its argument takes, if the ID names one.
@@ -2506,8 +2515,8 @@ mod tests {
         assert_eq!(entry.scope, Scope::LocalOnly);
         assert!(entry.row && !entry.repeats);
         assert_eq!(shortcut_command(id), Some(Command::RelaunchWhenIdle));
-        let settings = crate::settings::Settings::default();
-        assert!(crate::keybind::Keymap::new(&settings.shortcuts).hint(&Command::RelaunchWhenIdle).is_none());
+        let shortcut = crate::settings::default_shortcuts().into_iter().find(|e| e.id == id).unwrap();
+        assert!(shortcut.default_keys.is_empty());
     }
 
     #[::core::prelude::v1::test]
@@ -2518,8 +2527,8 @@ mod tests {
         assert_eq!(entry.scope, Scope::LocalOnly);
         assert!(entry.row && !entry.repeats);
         assert_eq!(shortcut_command(id), Some(Command::InstallAndRelaunch));
-        let settings = crate::settings::Settings::default();
-        assert!(crate::keybind::Keymap::new(&settings.shortcuts).hint(&Command::InstallAndRelaunch).is_none());
+        let shortcut = crate::settings::default_shortcuts().into_iter().find(|e| e.id == id).unwrap();
+        assert!(shortcut.default_keys.is_empty());
     }
 
     #[::core::prelude::v1::test]

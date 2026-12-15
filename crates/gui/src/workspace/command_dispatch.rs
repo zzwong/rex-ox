@@ -474,6 +474,9 @@ impl Workspace {
             }
             Command::About => self.open_about(window, cx),
             Command::InstallAndRelaunch | Command::RelaunchWhenIdle => {
+                if !crate::updates::RunningCopy::detect().can_relaunch() {
+                    return;
+                }
                 let open = if cmd == Command::RelaunchWhenIdle {
                     crate::about::open_when_idle
                 } else {

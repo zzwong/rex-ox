@@ -1185,8 +1185,8 @@ const SPECS: &[Spec] = &[
             ("client.agents.setup", &[]),
             ("client.server.restart", &[]),
             ("client.about", &[]),
-            ("client.update.install", &[]),
-            ("client.update.accept_when_idle", &[]),
+            (crate::commands::INSTALL_AND_RELAUNCH, &[]),
+            (crate::commands::RELAUNCH_WHEN_IDLE, &[]),
             ("client.help", &[]),
             ("app.quit", &["Ctrl+Shift+Q"]),
         ],
@@ -1732,6 +1732,9 @@ pub struct Settings {
 
     // Shortcuts
     pub shortcuts: Vec<ShortcutEntry>,
+    /// Another install can use these keys. Check for conflicts without
+    /// making the bindings editable or including them in the save delta.
+    pub(crate) unavailable_shortcuts: Vec<ShortcutEntry>,
 
     // Integrations
     pub agents_name_sessions: bool,
@@ -1771,6 +1774,8 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
+        let (shortcuts, unavailable_shortcuts) =
+            default_shortcuts().into_iter().partition(|entry| crate::commands::shortcut_available(&entry.id));
         Self {
             theme_dark: None,
             theme_light: None,
@@ -1867,7 +1872,8 @@ impl Default for Settings {
             link_handling: LinkHandling::default(),
             custom_schemes: CustomSchemes::default(),
 
-            shortcuts: default_shortcuts(),
+            shortcuts,
+            unavailable_shortcuts,
 
             agents_name_sessions: false,
 
@@ -2070,7 +2076,7 @@ impl Settings {
         s.custom_schemes = v["custom_schemes"].as_str().and_then(CustomSchemes::parse).unwrap_or_default();
 
         if let Some(map) = v["shortcuts"].as_object() {
-            for entry in &mut s.shortcuts {
+            for entry in s.shortcuts.iter_mut().chain(&mut s.unavailable_shortcuts) {
                 // A saved named weight keeps its key under the number that
                 // replaced its choice.
                 let saved = map.get(&entry.id).or_else(|| {

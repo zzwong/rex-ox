@@ -369,7 +369,7 @@ pub fn effective_chords(entry: &ShortcutEntry) -> Vec<Chord> {
 
 /// Pairs of shortcut IDs whose chords are the same, with that chord: every
 /// key of every action, so a key shared by two actions is always reported.
-pub fn conflicts(entries: &[ShortcutEntry]) -> Vec<(String, String, Chord)> {
+pub fn conflicts<'a>(entries: impl IntoIterator<Item = &'a ShortcutEntry>) -> Vec<(String, String, Chord)> {
     let mut seen: Vec<(Chord, &str)> = Vec::new();
     let mut out = Vec::new();
     for e in entries {
@@ -383,15 +383,29 @@ pub fn conflicts(entries: &[ShortcutEntry]) -> Vec<(String, String, Chord)> {
     out
 }
 
+#[cfg(test)]
+pub fn record(entries: &mut [ShortcutEntry], id: &str, chord: &Chord) -> Result<(), String> {
+    record_for_install(entries, &[], id, chord)
+}
+
 /// Binds `chord` to the entry `id`, as recording a shortcut in Settings
 /// does. Pressing an entry's default chord clears its override. Fails with
 /// the reason to show when the chord is refused or another entry has it.
-pub fn record(entries: &mut [ShortcutEntry], id: &str, chord: &Chord) -> Result<(), String> {
+pub fn record_for_install(
+    entries: &mut [ShortcutEntry],
+    unavailable: &[ShortcutEntry],
+    id: &str,
+    chord: &Chord,
+) -> Result<(), String> {
     if let Some(reason) = refusal(chord) {
         return Err(reason);
     }
-    if let Some(other) = entries.iter().find(|e| e.id != id && effective_chords(e).iter().any(|c| c == chord)) {
+    let taken = |e: &&ShortcutEntry| e.id != id && effective_chords(e).contains(chord);
+    if let Some(other) = entries.iter().find(taken) {
         return Err(format!("{chord} is already {}", other.label()));
+    }
+    if let Some(other) = unavailable.iter().find(taken) {
+        return Err(format!("{chord} is saved for {} on tarball installs.", other.label()));
     }
     let Some(entry) = entries.iter_mut().find(|e| e.id == id) else { return Err(format!("No shortcut {id}")) };
     let mut keys: Vec<String> = entry.effective_keys().into_iter().map(str::to_owned).collect();

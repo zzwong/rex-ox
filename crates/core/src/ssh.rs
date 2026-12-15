@@ -1452,12 +1452,9 @@ mod tests {
         );
     }
 
-    /// An empty directory for one test, in a parent only this user can write to.
-    fn socket_test_root(name: &str) -> PathBuf {
-        use std::os::unix::fs::DirBuilderExt;
-        let root = std::env::temp_dir().join(format!("rex-core-socket-dir-{name}-{}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
-        root
+    fn socket_test_root() -> crate::test_socket::SocketDir {
+        // Reserve space for the deepest fixture and the longest name the forwarder could use.
+        crate::test_socket::SocketDir::new(&format!("state/rex-ox/ssh/{LONGEST_SOCKET_NAME}"))
     }
 
     fn mode(path: &std::path::Path) -> u32 {
@@ -1491,7 +1488,8 @@ mod tests {
     #[test]
     fn a_link_in_place_of_the_socket_directory_is_refused_and_its_target_left_alone() {
         use std::os::unix::fs::PermissionsExt;
-        let root = socket_test_root("link");
+        let scratch = socket_test_root();
+        let root = scratch.path();
         let target = root.join("documents");
         std::fs::create_dir(&target).unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1508,13 +1506,13 @@ mod tests {
         std::os::unix::fs::symlink(&target, &linked_parent).unwrap();
         assert!(prepare_socket_dir(&linked_parent.join("ssh"), false, uid()).is_err());
         assert!(!target.join("ssh").exists());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn a_socket_directory_others_could_change_is_refused_and_left_as_it_was() {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        let root = socket_test_root("shared");
+        let scratch = socket_test_root();
+        let root = scratch.path();
         let open = root.join("open");
         std::fs::DirBuilder::new().mode(0o755).create(&open).unwrap();
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1530,12 +1528,12 @@ mod tests {
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
         assert!(prepare_socket_dir(&shared.join("rex-gui-ssh"), false, uid()).is_err());
         assert!(!shared.join("rex-gui-ssh").exists());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn the_socket_directory_is_made_private_and_swept() {
-        let root = socket_test_root("made");
+        let scratch = socket_test_root();
+        let root = scratch.path();
         let dir = root.join("state/rex-ox/ssh");
         prepare_socket_dir(&dir, true, uid()).unwrap();
         assert_eq!((mode(&root.join("state/rex-ox")), mode(&dir)), (0o700, 0o700));
@@ -1551,7 +1549,22 @@ mod tests {
         let long = root.join("x".repeat(SOCKET_PATH_MAX - LONGEST_SOCKET_NAME.len() - root.as_os_str().len()));
         assert!(prepare_socket_dir(&long, false, uid()).is_err(), "a socket name would not fit");
         assert!(!long.exists());
-        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn socket_directory_checks_work_with_a_long_tmpdir() {
+        // Isolate TMPDIR from other tests in the same process.
+        let scratch = crate::test_socket::SocketDir::new("s");
+        let tmp = scratch.path().join("x".repeat(SOCKET_PATH_MAX));
+        std::fs::create_dir(&tmp).unwrap();
+        let module = module_path!().split_once("::").unwrap().1;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{module}::the_socket_directory_is_made_private_and_swept")])
+            .env("TMPDIR", tmp)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
     }
 
     #[tokio::test]

@@ -154,6 +154,46 @@ fn recording_refusal_paints_caps_and_exports_the_sentence() {
     );
 }
 
+#[test]
+fn tarball_shortcut_warning_wraps_at_minimum_width() {
+    shortcut_frame(
+        "tarball_shortcut_warning_wraps_at_minimum_width",
+        680.0,
+        |sw, window, cx| {
+            sw.data = Settings::parse(r#"{"shortcuts":{"client.update.install":"Ctrl+Alt+Shift+Backspace"}}"#);
+            sw.shortcut_filter = crate::ABOUT_REX_OX.into();
+            sw.recording_shortcut = Some("client.about".into());
+            sw.on_capture_key_down(
+                &gpui_kit::KeyDownEvent {
+                    keystroke: gpui_kit::Keystroke::parse("ctrl-alt-shift-backspace").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                },
+                window,
+                cx,
+            );
+        },
+        |theme, scale, quads, nodes| {
+            let warning = "Ctrl+Alt+Shift+Backspace is saved for Install Update and Relaunch on tarball installs.";
+            assert!(nodes.iter().any(|n| n["value"] == warning));
+            let keys = caps(quads, scale, color(theme.text));
+            assert_eq!(keys.len(), 4);
+            let toast = quads
+                .iter()
+                .find(|q| q.border_color == alpha(theme.accent, 0.45) && q.bounds.contains(&keys[0].center()))
+                .expect("shortcut toast")
+                .bounds;
+            assert!(
+                toast.left() >= px(super::shell::SIDEBAR_W).scale(scale) && toast.right() <= px(680.).scale(scale),
+                "{toast:?}"
+            );
+            assert!(keys.iter().all(|key| key.top() == keys[0].top() && key.right() < toast.right()));
+            // One line of keycaps and the toast padding must not account for the whole height.
+            assert!(toast.size.height > px(40.).scale(scale), "expected a wrapped explanation: {toast:?}");
+        },
+    );
+}
+
 #[::core::prelude::v1::test]
 fn contrast_repaints_standalone_settings_and_its_open_theme_editor() {
     let name = "contrast_repaints_standalone_settings_and_its_open_theme_editor";

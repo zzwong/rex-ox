@@ -1653,7 +1653,7 @@ impl Workspace {
             return true;
         };
         let mut entries = self.settings.shortcuts.clone();
-        match crate::keybind::record(&mut entries, id, &chord) {
+        match crate::keybind::record_for_install(&mut entries, &self.settings.unavailable_shortcuts, id, &chord) {
             Ok(()) => self.save_palette_shortcuts(entries, window, cx),
             Err(reason) => {
                 if let Some(p) = self.palette.as_mut() {
