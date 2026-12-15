@@ -486,3 +486,18 @@ async fn an_ordinary_view_reply_cannot_overtake_a_queued_focus_announcement() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn closing_the_painted_pane_cannot_redirect_input_before_the_next_frame() {
+    let (mut fixture, mut peer) = Fixture::connect().await;
+    let app = &mut fixture.app;
+    app.forget_pane("a");
+    let mut next = view(2, "b");
+    next["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().remove(0);
+    app.on_view(1, next);
+    tests::key(app, KeyCode::Char('x'), KeyModifiers::NONE);
+    app.paste("stale".into(), Some(1));
+    assert_eq!(app.status.as_deref(), Some("Input not sent while refreshing the session."));
+    answer_program_status(&mut peer, "s", &["b"]).await;
+    assert_no_pane_input(&mut peer).await;
+}

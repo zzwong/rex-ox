@@ -537,18 +537,30 @@ fn presenter_keys_and_paste_wait_for_its_own_paint_after_peer_focus_moves() {
         });
         app.run_until_parked();
         rt.block_on(async {
-            let key = next_routing_request(&mut peer).await;
-            assert_eq!(key["method"], "client.key");
+            // Both windows may resize panes as their new frames settle.
+            async fn next_input(peer: &mut super::super::super::tests::TestPeer) -> Value {
+                loop {
+                    let req = next_routing_request(peer).await;
+                    match req["method"].as_str() {
+                        Some("session.own_block") => assert_eq!(req["payload"]["mode"], "take"),
+                        Some("block.method") if req["payload"]["method"] == "resize" => {}
+                        _ => return req,
+                    }
+                    answer_request(peer, &req, json!({})).await;
+                }
+            }
+            let key = next_input(&mut peer).await;
+            assert_eq!(key["method"], "client.key", "{key}");
             assert_eq!(key["payload"]["block_id"], ALT);
             assert_eq!(key["payload"]["key"]["key"], "f5");
             answer_request(&mut peer, &key, json!({"handled":false})).await;
-            let paste = next_routing_request(&mut peer).await;
-            assert_eq!(paste["method"], "block.method");
+            let paste = next_input(&mut peer).await;
+            assert_eq!(paste["method"], "block.method", "{paste}");
             assert_eq!(paste["payload"]["method"], "write");
             assert_eq!(paste["payload"]["block_id"], ALT);
             assert_eq!(paste["payload"]["args"]["data"], "after");
             answer_request(&mut peer, &paste, json!({})).await;
-            no_input(&mut peer).await;
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(100), next_input(&mut peer)).await.is_err());
         });
     });
 }

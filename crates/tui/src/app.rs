@@ -2801,7 +2801,7 @@ impl App {
         };
         // A read can beat the corresponding session_view_changed event.
         if !self.display.awaiting_view_paint()
-            && self.clipboard.painted_block.is_some()
+            && self.display.displayed() == Some(connection)
             && self.clipboard.painted_block != session::focused_block(update.raw_view())
         {
             self.display.begin_refresh();
