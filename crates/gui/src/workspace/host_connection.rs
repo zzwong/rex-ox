@@ -367,6 +367,10 @@ impl Workspace {
         {
             pending.sidebar_close = sidebar_close;
             let seq = pending.seq;
+            // A repeat selection reconnects the host without submitting the request twice.
+            if crate::host_link::reconnect(&server) {
+                self.reset_sidebar_host_backoff(&rex_core::server::canonical_address(&server));
+            }
             self.show_host_switch_progress(seq, &host_name);
             cx.notify();
             return;

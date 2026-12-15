@@ -124,7 +124,9 @@ fn repeat_new_tab_and_default_coalesce_without_promoting_fallback() {
                         (session::HostTarget::Default, session::HostTarget::Default, SwitchIntent::Automatic),
                     ] {
                         let (seq, task) = pending_switch(ws, "https://lab.invalid", pending, intent);
+                        assert!(crate::host_link::disconnect("https://lab.invalid"));
                         ws.switch_host_to("https://LAB.invalid:443/".into(), "Lab".into(), chosen, window, cx);
+                        assert!(!crate::host_link::is_disconnected("https://lab.invalid"));
                         let switch = ws.switches.host.as_ref().unwrap();
                         assert_eq!((switch.seq, switch.handle.id()), (seq, task));
                         assert!(switch.intent == intent);
