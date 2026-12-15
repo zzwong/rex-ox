@@ -3652,9 +3652,9 @@ on repeated terminal hits in that interval, without a second hot-path map.
 For timing comparisons, use ordinary `--features terminal-bench` builds on
 both sides. They compile out all atlas statistics and logging; the diagnostic
 build does extra work on every lookup that an optimized build might avoid.
-With scoped tile reuse, the counters only report lookups that reach the
-persistent atlas, not the scope's own hits. The cache does not bypass GPUI's
-raster-bounds lookup. To check the counters and cache with a GPU or software
+A hit in the window cache bypasses both the raster-bounds lookup and
+the persistent atlas. The counters only record lookups that reach the
+atlas. To check the counters and invalidation with a GPU or software
 adapter, run `cargo test --locked -p rex-gui --features terminal-bench-atlas --test atlas_stats`.
 See [Terminal rendering: redraw and bulk output](terminal-rendering.md) for the
 cache lifetime rules and how to measure scrollback page clears.

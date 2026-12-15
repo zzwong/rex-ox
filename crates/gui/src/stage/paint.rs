@@ -511,7 +511,6 @@ impl Workspace {
             self.surface.cursor_blink_timer = None;
             return;
         };
-        let glyph_tiles = gpui_linux::glyph_atlas_paint_scope();
         let theme = self.theme.clone();
         let interface = self.base_interface_theme();
         let opacity = self.settings.opacity;
@@ -877,7 +876,6 @@ impl Workspace {
         if moving {
             self.animate_stage_window(window);
         }
-        drop(glyph_tiles);
         if interactive {
             self.trim_after_initial_paint(window, drawn, !moving);
         }

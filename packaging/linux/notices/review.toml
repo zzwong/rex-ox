@@ -1,7 +1,7 @@
 # These pins bind the native licence snapshots to the sources used for release.
 ghostty_lock = "c68b0d7a5099437d57422ac542618f750b768d1814e704dfafa4af818c2e6b2b"
 zig = "0.17.1"
-gpui_kit_assets = "0.13.0"
+gpui_kit_assets = "1.0.0"
 reviewed_licences = [
     "0BSD", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0", "CC0-1.0",
     "CDLA-Permissive-2.0", "GCC-exception-3.1", "GPL-2.0-only", "ISC", "LLVM-exception",
@@ -16,13 +16,13 @@ glyphs = "737f6ecd2ca0c9be7dd9f20f767f4f49d46e8d96f7b3637988823a5f83bfa24e"
 themes = "c2d44641ec3e4c353981407ed44cd6db07f32466885a706ccfceade8a57a50cc"
 "settings masks" = "0f5649c4050300eb2e6ba587ca03c257406a9da20cac7d23fc8086946fb5da3e"
 launcher = "af6099025e652a6cc8d8159376f8c806643e413fbf5e47a572fddcd2ce432326"
-"GPUI Kit icons" = "5238a13bc708e5da7900b9ce5c59cedd7be5be951d78b620cefe16ac6b424880"
-"notice snapshots" = "309cb791fe9ae0cbed95bd0490d19ee945ed81e013d31e10ee0cd6352028a8e5"
+"GPUI Kit icons" = "f17cebdb2d1364c50c2f17a5e12de6f0d3f1a5f8ef8d6dc78dc3b1aa39186fe1"
+"notice snapshots" = "df982e95d3f23acc985943c05a9ca2ca6d9ca1e722243cee5748100e21f081b9"
 "accesskit_atspi_common 0.21.2" = "10c36768d386ae6cbc266c8e3c7aad012612b55088bc2706e0e6cca2bf1a6438"
-"gpui-base 0.13.0" = "7355de3f70a47a1cee5e3d4335cc4bfa87c7786bba731e5fc49a9a2dc567882f"
-"gpui-pre 0.3.16" = "3b0d651ee0679fbd0b87921eae9381a0ce7411d35e29be95b2a59896794932b4"
-"gpui-pre-linux 0.3.16" = "ae6e8e6fa51644b06e0f52ceda41b6fdfb8387af82026074e86882a331acabb6"
-"gpui-pre-wgpu 0.3.16" = "2f352660b65384062d80be9d8d72fc53b9f1a6bbb52f237bc91425821fd306bd"
+"gpui-base 1.0.0" = "cc41d9378281de9120c02b0e4f18824cac16d20a22b085ee9c13161b08fb6766"
+"gpui 0.3.0" = "29ce3caa41140d77b91cf06efbc3c9789ccc9defae5eff0ef26ae52924405ad3"
+"gpui_platform_linux 0.3.0" = "b3cfd4f131dcfe0fbd7d0ade36a7158854c9dec435fc47962185e70efb0b168a"
+"gpui_renderer_wgpu 0.3.0" = "4d7c8e3834b34b45b86dabcd334c1fc38368cde89b75aa183f08fe95388db142"
 "ghostty-vt 0.9.0+ghostty-vt.1.1.0" = "bfda348623e1c55090671255f38e5c06fcb3cfec3ea1cc6669f4fb800af02492"
 "ghostty-vt-sys 0.9.0+ghostty-vt.1.1.0" = "248658cbd44dfe712271d791c16918a37aec1abf70f53a33853cf77c8f61b30c"
 
@@ -32,9 +32,9 @@ launcher = "af6099025e652a6cc8d8159376f8c806643e413fbf5e47a572fddcd2ce432326"
 "accesskit 0.25.2" = "Apache-2.0"
 "accesskit_atspi_common 0.21.2" = "Apache-2.0"
 "accesskit_consumer 0.39.3" = "Apache-2.0"
-"accesskit_unix 0.24.2" = "Apache-2.0"
-"gpui-kit 0.13.0" = "Apache-2.0"
-"gpui-kit-assets 0.13.0" = "Apache-2.0"
+"accesskit_unix 0.24.1" = "Apache-2.0"
+"gpui-kit 1.0.0" = "Apache-2.0"
+"gpui-kit-assets 1.0.0" = "Apache-2.0"
 "lyon_geom 1.0.20" = "Apache-2.0"
 "lyon_path 1.0.19" = "Apache-2.0"
 "mac 0.1.1" = "Apache-2.0"
@@ -53,8 +53,8 @@ launcher = "af6099025e652a6cc8d8159376f8c806643e413fbf5e47a572fddcd2ce432326"
 "rust-i18n-support 4.2.4" = ["rust-i18n-support-4.2.4-LICENSE.txt"]
 "seahash 4.1.0" = ["seahash-4.1.0-LICENSE.txt"]
 "taffy 0.16.1" = ["taffy-0.16.1-LICENSE.txt"]
-"xim-ctext 0.3.0" = ["xim-LICENSE.txt"]
-"xim-parser 0.2.2" = ["xim-LICENSE.txt"]
+"zed-xim-ctext 0.3.0" = ["xim-LICENSE.txt"]
+"zed-xim-parser 0.3.0" = ["xim-LICENSE.txt"]
 
 # Non-root files that cover copied sources or data, not test fixtures.
 [extra]

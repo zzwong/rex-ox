@@ -1,0 +1,171 @@
+diff -ruN a/vendor/gpui_renderer_wgpu/Cargo.toml b/vendor/gpui_renderer_wgpu/Cargo.toml
+--- a/vendor/gpui_renderer_wgpu/Cargo.toml	2006-07-23 21:21:28.000000000 -0400
++++ b/vendor/gpui_renderer_wgpu/Cargo.toml	2026-12-14 22:14:55.684583507 -0500
+@@ -27,6 +27,7 @@
+ resolver = "2"
+ 
+ [features]
++atlas-stats = []
+ bench-support = [
+     "gpui/bench-support",
+     "dep:image",
+diff -ruN a/vendor/gpui_renderer_wgpu/src/wgpu_atlas.rs b/vendor/gpui_renderer_wgpu/src/wgpu_atlas.rs
+--- a/vendor/gpui_renderer_wgpu/src/wgpu_atlas.rs	2006-07-23 21:21:28.000000000 -0400
++++ b/vendor/gpui_renderer_wgpu/src/wgpu_atlas.rs	2026-12-14 22:14:55.688626651 -0500
+@@ -58,6 +58,48 @@
+     }
+ }
+ 
++#[cfg(feature = "atlas-stats")]
++#[derive(Debug, Default, PartialEq, Eq)]
++pub struct AtlasLookupCounts {
++    pub hits: u64,
++    pub misses: u64,
++}
++
++#[cfg(feature = "atlas-stats")]
++#[derive(Debug, Default, PartialEq, Eq)]
++pub struct AtlasFrameStats {
++    pub workload_glyphs: AtlasLookupCounts,
++    pub other_glyphs: AtlasLookupCounts,
++    pub non_glyphs: AtlasLookupCounts,
++    pub uploads: u64,
++    pub upload_bytes: u64,
++    /// An upper bound on distinct glyph keys, even across clears and removals.
++    pub glyph_insertions: u64,
++}
++
++#[cfg(feature = "atlas-stats")]
++thread_local! {
++    static ATLAS_WORKLOAD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++}
++
++/// Marks glyph lookups on this thread until the guard is dropped.
++#[cfg(feature = "atlas-stats")]
++pub fn atlas_workload() -> AtlasWorkload {
++    ATLAS_WORKLOAD.set(ATLAS_WORKLOAD.get() + 1);
++    AtlasWorkload(std::marker::PhantomData)
++}
++
++#[cfg(feature = "atlas-stats")]
++#[must_use = "the workload ends when the guard is dropped"]
++pub struct AtlasWorkload(std::marker::PhantomData<*const ()>);
++
++#[cfg(feature = "atlas-stats")]
++impl Drop for AtlasWorkload {
++    fn drop(&mut self) {
++        ATLAS_WORKLOAD.set(ATLAS_WORKLOAD.get() - 1);
++    }
++}
++
+ struct PendingUpload {
+     bounds: Bounds<DevicePixels>,
+     data: Vec<u8>,
+@@ -75,6 +117,8 @@
+     dropped_texture_count: u64,
+     #[cfg(not(target_family = "wasm"))]
+     reclaim_poll: Arc<Mutex<ReclaimPollState>>,
++    #[cfg(feature = "atlas-stats")]
++    frame_stats: Option<AtlasFrameStats>,
+ }
+ 
+ pub struct WgpuTextureInfo {
+@@ -102,6 +146,8 @@
+             dropped_texture_count: 0,
+             #[cfg(not(target_family = "wasm"))]
+             reclaim_poll: Arc::new(Mutex::new(ReclaimPollState::default())),
++            #[cfg(feature = "atlas-stats")]
++            frame_stats: None,
+         });
+         let glyphs_invalidated = state.glyphs_invalidated_flag();
+         WgpuAtlas {
+@@ -229,6 +275,20 @@
+         }
+     }
+ 
++    #[cfg(feature = "atlas-stats")]
++    pub fn enable_frame_stats(&self) {
++        self.state.lock().backend.frame_stats.get_or_insert_default();
++    }
++
++    #[cfg(feature = "atlas-stats")]
++    pub fn take_frame_stats(&self) -> Option<AtlasFrameStats> {
++        let mut state = self.state.lock();
++        let stats = state.backend.frame_stats.as_mut()?;
++        let frame = std::mem::take(stats);
++        stats.glyph_insertions = frame.glyph_insertions;
++        Some(frame)
++    }
++
+     /// Returns the view backing `id`, or `None` once every tile in it has been
+     /// removed. A scene can still reference such a texture when a cached view
+     /// replays a paint from before the image was dropped, so callers must skip
+@@ -277,7 +337,35 @@
+         key: AtlasKey,
+         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
+     ) -> Result<Option<AtlasTile>> {
+-        self.state.lock().get_or_insert_with(key, build)
++        let mut state = self.state.lock();
++        #[cfg(feature = "atlas-stats")]
++        if state.backend.frame_stats.is_some() {
++            let glyph = matches!(key, AtlasKey::Glyph(_));
++            let mut missed = false;
++            // The builder is called only for a vacant entry, even if it cannot build a tile.
++            let result = state.get_or_insert_with(key, &mut || {
++                missed = true;
++                build()
++            });
++            let stats = state.backend.frame_stats.as_mut().unwrap();
++            let counts = if !glyph {
++                &mut stats.non_glyphs
++            } else if ATLAS_WORKLOAD.get() > 0 {
++                &mut stats.workload_glyphs
++            } else {
++                &mut stats.other_glyphs
++            };
++            if missed {
++                counts.misses += 1;
++                if glyph && matches!(result, Ok(Some(_))) {
++                    stats.glyph_insertions += 1;
++                }
++            } else {
++                counts.hits += 1;
++            }
++            return result;
++        }
++        state.get_or_insert_with(key, build)
+     }
+ 
+     fn remove(&self, key: &AtlasKey) {
+@@ -551,6 +639,11 @@
+                     depth_or_array_layers: 1,
+                 },
+             );
++            #[cfg(feature = "atlas-stats")]
++            if let Some(stats) = &mut self.frame_stats {
++                stats.uploads += 1;
++                stats.upload_bytes += upload.data.len() as u64;
++            }
+         }
+     }
+ }
+@@ -1079,6 +1172,19 @@
+         Ok(())
+     }
+ 
++    #[cfg(feature = "atlas-stats")]
++    #[test]
++    fn reading_stats_preserves_glyph_invalidation() -> anyhow::Result<()> {
++        let (device, queue) = test_device_and_queue()?;
++        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
++        atlas.enable_frame_stats();
++        atlas.clear();
++        assert!(atlas.take_frame_stats().is_some());
++        assert!(atlas.take_glyphs_invalidated());
++        assert!(!atlas.take_glyphs_invalidated());
++        Ok(())
++    }
++
+     #[test]
+     fn clear_reports_glyphs_invalidated_once() -> anyhow::Result<()> {
+         let (device, queue) = test_device_and_queue()?;

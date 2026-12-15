@@ -1,7 +1,7 @@
 App chrome embeds the selected outlines in crates/gui/src/icons.rs and the
 fallback set from gpui-kit-assets. The Lucide ISC and Feather MIT terms and
 copyrights appear below with gpui-kit-assets (LICENSE-LUCIDE). Lucide 1.43.0
-supplies 142 byte-identical SVGs and six retained variants: close.svg,
+supplies 143 byte-identical SVGs and six retained variants: close.svg,
 dash.svg, inspector.svg, sort-ascending.svg, sort-descending.svg and
 star-fill.svg. The crate also embeds five retained GPUI drawings
 (resize-corner.svg, window-close.svg, window-maximize.svg, window-minimize.svg
@@ -18,11 +18,11 @@ tile masks are repository artwork. The other 16 Settings glyphs have a Fluent
 UI System Icons attribution (the count includes the two redrawn command signs).
 
 Modified crates (see patches/README.md in the source checkout):
-* vendor/gpui-pre 0.3.16: published crate with GPUI core patches.
-* vendor/gpui-pre-linux 0.3.16: published crate with Linux platform patches.
-* vendor/gpui-pre-wgpu 0.3.16: published crate with renderer patches.
-* gpui-base 0.13.0: fork revision eb5a3837a37a3048e930acffaad9cd718a45c391,
-  with a change to caret timers in inactive windows.
+* vendor/gpui 0.3.0: published crate with GPUI core patches.
+* vendor/gpui_platform_linux 0.3.0: published crate with Linux platform patches.
+* vendor/gpui_renderer_wgpu 0.3.0: published crate with renderer patches.
+* gpui-base 1.0.0: fork revision 745edb5b11f99f3d6cbb22530395a07cdb383c57,
+  with changes to inactive caret timers and disabled and read-only editor states.
 * vendor/ghostty-vt-sys and vendor/ghostty-vt 0.9.0+ghostty-vt.1.1.0:
   published 0.9.0+ghostty-vt.1.0.1 crates changed to build libghostty-vt 1.1.0.
   The build script skips the absent submodule when tracking inputs.

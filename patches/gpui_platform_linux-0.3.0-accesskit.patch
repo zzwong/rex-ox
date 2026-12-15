@@ -1,0 +1,33 @@
+diff --git a/vendor/gpui_platform_linux/Cargo.toml b/vendor/gpui_platform_linux/Cargo.toml
+index 58286d2..0198b55 100644
+--- a/vendor/gpui_platform_linux/Cargo.toml
++++ b/vendor/gpui_platform_linux/Cargo.toml
+@@ -74,11 +74,11 @@ path = "src/gpui_platform_linux.rs"
+ doctest = false
+ 
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.accesskit]
+-version = "0.24.0"
++version = "=0.25.2"
+ features = ["enumn"]
+ 
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.accesskit_unix]
+-version = "0.22"
++version = "=0.24.1"
+ optional = true
+ 
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.anyhow]
+diff --git a/vendor/gpui_platform_linux/Cargo.toml.orig b/vendor/gpui_platform_linux/Cargo.toml.orig
+index d6735c2..3b09a3e 100644
+--- a/vendor/gpui_platform_linux/Cargo.toml.orig
++++ b/vendor/gpui_platform_linux/Cargo.toml.orig
+@@ -54,8 +54,8 @@ screen-capture = [
+ 
+ 
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+-accesskit.workspace = true
+-accesskit_unix = { workspace = true, optional = true }
++accesskit = "=0.25.2"
++accesskit_unix = { version = "=0.24.1", optional = true }
+ anyhow.workspace = true
+ bytemuck.workspace = true
+ futures.workspace = true

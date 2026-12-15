@@ -1,0 +1,820 @@
+diff -ruN a/vendor/gpui_renderer_wgpu/src/cosmic_text_system.rs b/vendor/gpui_renderer_wgpu/src/cosmic_text_system.rs
+--- a/vendor/gpui_renderer_wgpu/src/cosmic_text_system.rs	2026-12-14 22:09:28.631017856 -0500
++++ b/vendor/gpui_renderer_wgpu/src/cosmic_text_system.rs	2026-12-14 22:09:51.846901053 -0500
+@@ -430,21 +430,8 @@
+             "DejaVu Sans",
+             "Liberation Sans",
+         ];
+-        let fontconfig = |command, args: &[&str]| {
+-            gpui_util::new_std_command(command)
+-                .args(args)
+-                // Escape the hyphen so Fontconfig reads it as part of the family name.
+-                .arg(r"sans\-serif:lang=en")
+-                .output()
+-                .ok()
+-                .filter(|output| output.status.success())
+-                .and_then(|output| String::from_utf8(output.stdout).ok())
+-                .unwrap_or_default()
+-        };
+-        // Keep unpruned results for ranking, but use the alias expansion to exclude
+-        // unrelated families: `fc-match --all` ranks every installed face.
+-        let ranked = fontconfig("fc-match", &["--all", "--format", "%{family[0]}\n"]);
+-        let expanded = fontconfig("fc-pattern", &["-c", "--format", r"%{[]family{%{family}\n}}"]);
++        // `fc-match --all` ranks every face, so use the alias expansion to filter it.
++        let [ranked, expanded] = fontconfig::families();
+         // Fontconfig ignores case and blanks in family names. Keep the original
+         // spelling for fontdb, which looks up the family by its stored name.
+         let family_key = |family: &str| {
+@@ -1683,6 +1670,244 @@
+     .unwrap_or(false)
+ }
+ 
++#[cfg(target_os = "linux")]
++mod fontconfig {
++    use std::{
++        io::{self, Read},
++        os::{fd::OwnedFd, unix::net::UnixStream},
++        process::{Child, Command, Stdio},
++        thread,
++        time::{Duration, Instant},
++    };
++
++    // The slower query typically takes about 14 ms. Allow slower font setups
++    // without letting a stuck helper hold up the first window indefinitely.
++    const STARTUP_BUDGET: Duration = Duration::from_millis(250);
++
++    pub(super) fn families() -> [String; 2] {
++        let query = |program: &str, args: &[&str]| {
++            let mut command = gpui_util::new_std_command(program);
++            // Escape the hyphen so Fontconfig reads it as part of the family name.
++            command.args(args).arg(r"sans\-serif:lang=en");
++            command
++        };
++        collect(
++            [
++                query("fc-match", &["--all", "--format", "%{family[0]}\n"]),
++                query(
++                    "fc-pattern",
++                    &["-c", "--format", r"%{[]family{%{family}\n}}"],
++                ),
++            ],
++            STARTUP_BUDGET,
++        )
++    }
++
++    fn collect(commands: [Command; 2], budget: Duration) -> [String; 2] {
++        let deadline = Instant::now() + budget;
++        // Reserve the last 25 ms for kill and reap. Neither a blocked exec nor
++        // a kernel wait for a dying helper should hold up the window thread.
++        let stop = deadline - Duration::from_millis(25);
++        let (send, receive) = std::sync::mpsc::channel();
++        for (index, command) in commands.into_iter().enumerate() {
++            let send = send.clone();
++            let _ = thread::Builder::new().name("Fontconfig".into()).spawn(move || {
++                let output = run(command, stop).unwrap_or_default();
++                let _ = send.send((index, output));
++            });
++        }
++        drop(send);
++        let mut results = [String::new(), String::new()];
++        while let Ok((index, output)) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
++            results[index] = output;
++        }
++        results
++    }
++
++    struct Helper(Child);
++
++    impl Drop for Helper {
++        fn drop(&mut self) {
++            // An error such as ECHILD does not establish ownership of a live PID.
++            if matches!(self.0.try_wait(), Ok(None)) {
++                let _ = self.0.kill();
++                let _ = self.0.wait();
++            }
++        }
++    }
++
++    fn run(mut command: Command, stop: Instant) -> io::Result<String> {
++        // A socket lets the reader time out even if another process inherits stdout.
++        let (mut reader, writer) = UnixStream::pair()?;
++        if Instant::now() >= stop {
++            return Ok(String::new());
++        }
++        let mut helper = Helper(command
++            .stdin(Stdio::null())
++            .stdout(Stdio::from(OwnedFd::from(writer)))
++            .stderr(Stdio::null())
++            .spawn()?);
++        drop(command); // Close our copy of the writer so EOF is observable.
++        let mut bytes = Vec::new();
++        let mut chunk = [0; 8192];
++        while let Some(remaining) = stop.checked_duration_since(Instant::now()) {
++            reader.set_read_timeout(Some(remaining))?;
++            match reader.read(&mut chunk) {
++                // A helper can close stdout before exiting. Never wait unboundedly for status.
++                Ok(0) => match helper.0.try_wait()? {
++                    Some(status) if status.success() => return Ok(String::from_utf8(bytes).unwrap_or_default()),
++                    Some(_) => break,
++                    None => thread::sleep(Duration::from_millis(1).min(remaining)),
++                },
++                // Bound memory if a broken helper writes continuously.
++                Ok(n) if bytes.len() + n > 8 * 1024 * 1024 => break,
++                Ok(n) => bytes.extend_from_slice(&chunk[..n]),
++                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
++                Err(e) => return Err(e),
++            }
++        }
++        Ok(String::new())
++    }
++
++    #[cfg(test)]
++    mod tests {
++        use super::*;
++        use std::{
++            fs,
++            os::unix::fs::DirBuilderExt,
++            path::PathBuf,
++            sync::atomic::{AtomicUsize, Ordering},
++        };
++
++        struct Scratch(PathBuf);
++
++        impl Scratch {
++            fn new() -> Self {
++                static NEXT: AtomicUsize = AtomicUsize::new(0);
++                loop {
++                    let index = NEXT.fetch_add(1, Ordering::Relaxed);
++                    let path = std::env::temp_dir().join(format!(
++                        "gpui-fontconfig-{}-{index}",
++                        std::process::id(),
++                    ));
++                    match fs::DirBuilder::new().mode(0o700).create(&path) {
++                        Ok(()) => return Self(path),
++                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
++                        Err(error) => panic!("failed to create helper directory: {error}"),
++                    }
++                }
++            }
++
++            fn command(&self, name: &str, script: &str) -> Command {
++                let mut command = Command::new("/bin/sh");
++                command
++                    .current_dir(&self.0)
++                    .arg("-c")
++                    .arg(format!("printf '%s\\n' \"$$\" > \"$0.pid\" || exit 1\n{script}"))
++                    .arg(name);
++                command
++            }
++
++            fn assert_reaped(&self, names: [&str; 2]) {
++                // Cleanup can outlast the startup budget on a busy machine.
++                // A zombie still has a /proc entry. Check before sleep exits on its own.
++                let deadline = Instant::now() + Duration::from_millis(500);
++                for name in names {
++                    let pid = fs::read_to_string(self.0.join(format!("{name}.pid"))).unwrap();
++                    let proc = PathBuf::from("/proc").join(pid.trim());
++                    while proc.try_exists().unwrap() {
++                        assert!(Instant::now() < deadline, "{name} PID {pid} was not reaped");
++                        thread::sleep(Duration::from_millis(5));
++                    }
++                }
++            }
++        }
++
++        impl Drop for Scratch {
++            fn drop(&mut self) {
++                let _ = fs::remove_dir_all(&self.0);
++            }
++        }
++
++        #[test]
++        fn fontconfig_drains_large_stdout_and_discards_stderr_from_both_helpers() {
++            // Neither helper can finish until its sibling writes more than a
++            // socket buffer. Starting both but draining them serially fails.
++            let script = r#"
++                printf '%1048576s' '' >&2 || exit 1
++                printf '%1048576s' '' || exit 1
++                : > "$0.ready" || exit 1
++                i=0
++                while [ ! -f "$1.ready" ]; do
++                    [ "$i" -lt 100 ] || exit 1
++                    i=$((i + 1))
++                    /bin/sleep 0.01
++                done
++                printf '%s\n' "$0"
++            "#;
++            let scratch = Scratch::new();
++            let mut ranked = scratch.command("ranked", script);
++            ranked.arg("expanded");
++            let mut expanded = scratch.command("expanded", script);
++            expanded.arg("ranked");
++            let [ranked, expanded] = collect([ranked, expanded], Duration::from_secs(5));
++            scratch.assert_reaped(["ranked", "expanded"]);
++            for (output, suffix) in [(ranked, "ranked\n"), (expanded, "expanded\n")] {
++                let padding = output.strip_suffix(suffix).expect("missing stdout suffix");
++                assert_eq!(padding.len(), 1024 * 1024);
++                assert!(padding.bytes().all(|byte| byte == b' '));
++            }
++        }
++
++        #[test]
++        fn fontconfig_timeout_keeps_successful_sibling_in_either_order() {
++            for stalled in [0, 1] {
++                let scratch = Scratch::new();
++                let names = ["ranked", "expanded"];
++                let commands = std::array::from_fn(|i| {
++                    let script = if i == stalled {
++                        // Keep the same PID, but exit on its own if the timeout is broken.
++                        "printf 'partial\\n'; exec /bin/sleep 3"
++                    } else {
++                        "printf 'family\\n'"
++                    };
++                    scratch.command(names[i], script)
++                });
++                let start = Instant::now();
++                let results = collect(commands, STARTUP_BUDGET);
++                let elapsed = start.elapsed();
++                scratch.assert_reaped(names);
++                assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
++                assert_eq!(results[stalled], "");
++                assert_eq!(results[1 - stalled], "family\n");
++            }
++        }
++
++        #[test]
++        fn fontconfig_reaps_both_helpers_even_if_one_closes_stdout() {
++            let scratch = Scratch::new();
++            let commands = [
++                scratch.command("ranked", "exec /bin/sleep 3"),
++                scratch.command("expanded", "exec /bin/sleep 3 >&-"),
++            ];
++            let start = Instant::now();
++            assert_eq!(collect(commands, STARTUP_BUDGET), ["", ""]);
++            assert!(start.elapsed() < Duration::from_secs(2));
++            scratch.assert_reaped(["ranked", "expanded"]);
++        }
++
++        #[test]
++        fn fontconfig_discards_stdout_from_a_failed_helper() {
++            let scratch = Scratch::new();
++            let failed = scratch.command("failed", "printf 'not a result\\n'; exit 1");
++            let success = scratch.command("success", "printf 'family\\n'");
++            let results = collect([failed, success], Duration::from_secs(5));
++            scratch.assert_reaped(["failed", "success"]);
++            assert_eq!(results, ["", "family\n"]);
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff -ruN a/vendor/gpui_renderer_wgpu/src/wgpu_context.rs b/vendor/gpui_renderer_wgpu/src/wgpu_context.rs
+--- a/vendor/gpui_renderer_wgpu/src/wgpu_context.rs	2026-12-14 22:09:23.121606914 -0500
++++ b/vendor/gpui_renderer_wgpu/src/wgpu_context.rs	2026-12-14 22:10:03.060032715 -0500
+@@ -12,6 +12,105 @@
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use wgpu::TextureFormat;
+ 
++/// One display connection's first window consumes the discovery result. Device
++/// recovery and later connections must discover the hardware again.
++#[derive(Default)]
++pub struct SharedGpuContext {
++    #[cfg(not(target_family = "wasm"))]
++    pub(crate) current: std::cell::RefCell<Option<crate::wgpu_renderer::WindowContext>>,
++    #[cfg(not(target_family = "wasm"))]
++    discovery: std::cell::Cell<Option<std::io::Result<std::thread::JoinHandle<VulkanAdapters>>>>,
++    #[cfg(not(target_family = "wasm"))]
++    pub(crate) compositor_gpu: std::cell::Cell<Option<CompositorGpuHint>>,
++}
++
++#[cfg(not(target_family = "wasm"))]
++pub(crate) type VulkanAdapters = (wgpu::Instance, Vec<wgpu::Adapter>);
++
++#[cfg(not(target_family = "wasm"))]
++impl SharedGpuContext {
++    /// Vulkan can load drivers without a display. EGL, adapter selection and
++    /// device creation still need the actual window and compositor hint.
++    pub fn discover_vulkan() -> std::rc::Rc<Self> {
++        Self::spawn_discovery(|| {
++            let instance = WgpuContext::instance_with_backends(None, wgpu::Backends::VULKAN);
++            let adapters = gpui::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
++            (instance, adapters)
++        })
++    }
++
++    fn spawn_discovery(discover: impl FnOnce() -> VulkanAdapters + Send + 'static) -> std::rc::Rc<Self> {
++        let worker = std::thread::Builder::new()
++            .name("Vulkan discovery".into())
++            .spawn(discover);
++        std::rc::Rc::new(Self {
++            discovery: Some(worker).into(),
++            ..Default::default()
++        })
++    }
++
++    pub(crate) fn take_discovery(&self) -> Option<anyhow::Result<VulkanAdapters>> {
++        // Driver calls cannot be cancelled safely. As with synchronous discovery,
++        // wait for them rather than racing GL against a detached driver thread.
++        let worker = self.discovery.take()?;
++        Some(worker.context("starting Vulkan discovery").and_then(|worker| {
++            worker.join().map_err(|_| anyhow::anyhow!("Vulkan discovery panicked"))
++        }))
++    }
++
++    /// The hint belongs to the display connection, even when a different window
++    /// recreates the device after the original window has closed.
++    pub fn set_compositor_gpu(&self, hint: Option<CompositorGpuHint>) {
++        self.compositor_gpu.set(hint);
++    }
++
++    pub fn supports_dual_source_blending(&self) -> bool {
++        self.current
++            .borrow()
++            .as_ref()
++            .is_some_and(|ctx| ctx.gpu.supports_dual_source_blending())
++    }
++}
++
++#[cfg(all(target_os = "linux", feature = "test-support"))]
++pub mod startup_tests {
++    use super::*;
++    use std::sync::atomic::AtomicUsize;
++
++    // The private X11 test runs alone. Startup can build pipelines on multiple threads.
++    pub static PIPELINE_BUILDS: AtomicUsize = AtomicUsize::new(0);
++    thread_local! {
++        pub static LAST_HINT: std::cell::Cell<Option<CompositorGpuHint>> = const { std::cell::Cell::new(None) };
++    }
++
++    impl SharedGpuContext {
++        /// Inspect the real worker's result and control what reaches the window thread.
++        pub fn intercept_discovery(&self, panic: bool) -> wgpu::Instance {
++            let (instance, adapters) = self.take_discovery().expect("startup worker").unwrap();
++            assert!(!adapters.is_empty());
++            assert!(adapters.iter().all(|a| a.get_info().backend == wgpu::Backend::Vulkan));
++            let expected = instance.clone();
++            self.discovery.set(Some(Ok(std::thread::spawn(move || {
++                assert!(!panic, "simulated discovery panic");
++                (instance, adapters)
++            }))));
++            expected
++        }
++
++        pub fn current_instance(&self) -> wgpu::Instance {
++            self.current.borrow().as_ref().unwrap().gpu.instance.clone()
++        }
++
++        pub fn current_backend(&self) -> wgpu::Backend {
++            self.current.borrow().as_ref().unwrap().gpu.adapter.get_info().backend
++        }
++
++        pub fn clear_device(&self) {
++            self.current.take();
++        }
++    }
++}
++
+ #[derive(Clone)]
+ pub struct WgpuContext {
+     pub instance: wgpu::Instance,
+@@ -126,7 +225,7 @@
+     }
+ }
+ 
+-#[derive(Clone, Copy)]
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub struct CompositorGpuHint {
+     pub vendor_id: u32,
+     pub device_id: u32,
+@@ -140,7 +239,7 @@
+         config: &WgpuSurfaceConfig,
+         compositor_gpu: Option<CompositorGpuHint>,
+     ) -> anyhow::Result<Self> {
+-        Self::new_with_options(instance, surface, config, compositor_gpu, false)
++        Self::new_with_options(instance, surface, config, compositor_gpu, false, None)
+     }
+ 
+     #[cfg(not(target_family = "wasm"))]
+@@ -150,24 +249,28 @@
+         config: &WgpuSurfaceConfig,
+         compositor_gpu: Option<CompositorGpuHint>,
+     ) -> anyhow::Result<Self> {
+-        Self::new_with_options(instance, surface, config, compositor_gpu, true)
++        Self::new_with_options(instance, surface, config, compositor_gpu, true, None)
+     }
+ 
+     #[cfg(not(target_family = "wasm"))]
+-    fn new_with_options(
++    pub(crate) fn new_with_options(
+         instance: wgpu::Instance,
+         surface: &wgpu::Surface<'_>,
+         config: &WgpuSurfaceConfig,
+         compositor_gpu: Option<CompositorGpuHint>,
+         reject_software: bool,
++        discovered: Option<Vec<wgpu::Adapter>>,
+     ) -> anyhow::Result<Self> {
+         let device_id_filter = Self::device_id_filter();
++        let adapters = discovered.unwrap_or_else(|| {
++            gpui::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
++        });
+ 
+         // Select an adapter by actually testing surface configuration with the real device.
+         // This is the only reliable way to determine compatibility on hybrid GPU systems.
+         let (adapter, device, queue, dual_source_blending, color_texture_format) =
+             gpui::block_on(Self::select_adapter_and_device(
+-                &instance,
++                adapters,
+                 device_id_filter,
+                 surface,
+                 config,
+@@ -560,7 +663,7 @@
+     /// Wayland compositor runs on the Intel GPU).
+     #[cfg(not(target_family = "wasm"))]
+     async fn select_adapter_and_device(
+-        instance: &wgpu::Instance,
++        mut adapters: Vec<wgpu::Adapter>,
+         device_id_filter: Option<u32>,
+         surface: &wgpu::Surface<'_>,
+         config: &WgpuSurfaceConfig,
+@@ -573,8 +676,6 @@
+         bool,
+         TextureFormat,
+     )> {
+-        let mut adapters: Vec<_> = instance.enumerate_adapters(wgpu::Backends::all()).await;
+-
+         if adapters.is_empty() {
+             anyhow::bail!("No GPU adapters found");
+         }
+@@ -583,6 +684,8 @@
+             log::info!("GPUI_DEVICE_ID filter: {:#06x}", device_id);
+         }
+ 
++        #[cfg(all(target_os = "linux", feature = "test-support"))]
++        startup_tests::LAST_HINT.set(compositor_gpu.copied());
+         Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
+ 
+         // Log all available adapters (in sorted order)
+@@ -834,6 +937,16 @@
+ mod tests {
+     use super::{DeviceErrorState, parse_pci_id};
+ 
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn failed_workers_do_not_request_synchronous_vulkan_discovery() {
++        let connection = super::SharedGpuContext::spawn_discovery(|| panic!("driver panic"));
++        assert!(connection.take_discovery().unwrap().is_err());
++        assert!(connection.take_discovery().is_none());
++        connection.discovery.set(Some(Err(std::io::ErrorKind::WouldBlock.into())));
++        assert!(connection.take_discovery().unwrap().is_err());
++    }
++
+     #[test]
+     fn device_errors_are_observed_independently() {
+         let errors = DeviceErrorState::default();
+diff -ruN a/vendor/gpui_renderer_wgpu/src/wgpu_renderer/tests/lazy_pipelines.rs b/vendor/gpui_renderer_wgpu/src/wgpu_renderer/tests/lazy_pipelines.rs
+--- a/vendor/gpui_renderer_wgpu/src/wgpu_renderer/tests/lazy_pipelines.rs	2026-12-14 22:09:14.140723687 -0500
++++ b/vendor/gpui_renderer_wgpu/src/wgpu_renderer/tests/lazy_pipelines.rs	2026-12-14 22:09:51.847733420 -0500
+@@ -6,6 +6,7 @@
+     RenderGlyphParams, ScaledPixels, point, px, size,
+ };
+ use std::borrow::Cow;
++use std::cell::RefCell;
+ use std::collections::BTreeMap;
+ 
+ #[derive(Default)]
+diff -ruN a/vendor/gpui_renderer_wgpu/src/wgpu_renderer.rs b/vendor/gpui_renderer_wgpu/src/wgpu_renderer.rs
+--- a/vendor/gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-14 22:09:14.140530873 -0500
++++ b/vendor/gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-14 22:09:51.847523104 -0500
+@@ -13,7 +13,6 @@
+ #[cfg(not(target_family = "wasm"))]
+ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+ use smallvec::SmallVec;
+-use std::cell::RefCell;
+ use std::num::NonZeroU64;
+ use std::ops::Range;
+ use std::rc::Rc;
+@@ -227,7 +226,7 @@
+ }
+ 
+ /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
+-pub type GpuContext = Rc<RefCell<Option<WgpuContext>>>;
++pub type GpuContext = Rc<crate::SharedGpuContext>;
+ 
+ enum InstanceData {
+     Storage(wgpu::Buffer),
+@@ -295,9 +294,6 @@
+     /// Shared GPU context for device recovery coordination (unused on WASM).
+     #[allow(dead_code)]
+     context: Option<GpuContext>,
+-    /// Compositor GPU hint for adapter selection (unused on WASM).
+-    #[allow(dead_code)]
+-    compositor_gpu: Option<CompositorGpuHint>,
+     state: RendererState,
+     surface_config: wgpu::SurfaceConfiguration,
+     atlas: Arc<WgpuAtlas>,
+@@ -341,31 +337,26 @@
+         gpu_context: GpuContext,
+         window: &W,
+         config: WgpuSurfaceConfig,
+-        compositor_gpu: Option<CompositorGpuHint>,
+     ) -> anyhow::Result<Self>
+     where
+         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
+     {
+-        let window_handle = window
+-            .window_handle()
+-            .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
+-
+-        let mut ctx_ref = gpu_context.borrow_mut();
++        let mut ctx_ref = gpu_context.current.borrow_mut();
+         let (surface, context, creation) = match ctx_ref.as_mut() {
+             Some(context) => {
+-                let surface = create_surface(&context.instance, window_handle.as_raw())?;
+-                context.check_compatible_with_surface(&surface)?;
+-                (surface, context, RendererCreation::AdditionalWindow)
++                let surface = context.create_surface(window)?;
++                context.gpu.check_compatible_with_surface(&surface)?;
++                (surface, &context.gpu, RendererCreation::AdditionalWindow)
+             }
+             None => {
+                 let (surface, context) = create_context_for_window(
+                     window,
+-                    window_handle.as_raw(),
+                     &config,
+-                    compositor_gpu,
++                    gpu_context.compositor_gpu.get(),
+                     true,
++                    gpu_context.take_discovery(),
+                 )?;
+-                (surface, ctx_ref.insert(context), RendererCreation::OnScreen)
++                (surface, &ctx_ref.insert(context).gpu, RendererCreation::OnScreen)
+             }
+         };
+ 
+@@ -377,7 +368,6 @@
+             surface,
+             config,
+             matches!(creation, RendererCreation::OnScreen),
+-            compositor_gpu,
+             atlas,
+             creation,
+         )
+@@ -410,7 +400,6 @@
+             surface,
+             config,
+             false,
+-            None,
+             atlas,
+             RendererCreation::OnScreen,
+         )
+@@ -522,7 +511,6 @@
+         surface: wgpu::Surface<'static>,
+         config: WgpuSurfaceConfig,
+         surface_configured: bool,
+-        compositor_gpu: Option<CompositorGpuHint>,
+         atlas: Arc<WgpuAtlas>,
+         creation: RendererCreation,
+     ) -> anyhow::Result<Self> {
+@@ -542,7 +530,6 @@
+ 
+         Ok(Self {
+             context: gpu_context,
+-            compositor_gpu,
+             state: RendererState::Ready { surface, core },
+             surface_config,
+             atlas,
+@@ -909,6 +896,8 @@
+         };
+         #[cfg(all(test, target_os = "linux"))]
+         tests::lazy_pipelines::record_build(name);
++        #[cfg(all(target_os = "linux", feature = "test-support"))]
++        crate::startup_tests::PIPELINE_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+             label: Some(&format!("{name}_layout")),
+             bind_group_layouts: &bind_group_layouts,
+@@ -2090,17 +2079,19 @@
+     /// different instance will cause a "Device does not exist" panic because
+     /// the wgpu device is bound to its originating instance.
+     #[cfg(not(target_family = "wasm"))]
+-    pub fn replace_surface<W: HasWindowHandle>(
++    pub fn replace_surface<W>(
+         &mut self,
+         window: &W,
+         config: WgpuSurfaceConfig,
+         instance: &wgpu::Instance,
+-    ) -> anyhow::Result<()> {
+-        let window_handle = window
+-            .window_handle()
+-            .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
+-
+-        let surface = create_surface(instance, window_handle.as_raw())?;
++    ) -> anyhow::Result<()>
++    where
++        W: HasWindowHandle + HasDisplayHandle + Send + Sync + Clone + 'static,
++    {
++        let display = self.context.as_ref()
++            .and_then(|shared| shared.current.borrow().as_ref().map(|ctx| ctx.display))
++            .unwrap_or(SurfaceDisplay::Instance);
++        let surface = instance.create_surface(display.target(window))?;
+ 
+         let width = (config.size.width.0 as u32).max(1);
+         let height = (config.size.height.0 as u32).max(1);
+@@ -2174,13 +2165,10 @@
+ 
+         // Check if another window already recovered the context
+         let needs_new_context = gpu_context
++            .current
+             .borrow()
+             .as_ref()
+-            .is_none_or(|ctx| ctx.device_lost());
+-
+-        let window_handle = window
+-            .window_handle()
+-            .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
++            .is_none_or(|ctx| ctx.gpu.device_lost());
+ 
+         let config = WgpuSurfaceConfig {
+             size: gpui::Size {
+@@ -2196,7 +2184,7 @@
+ 
+             // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
+             self.state = RendererState::Released;
+-            *gpu_context.borrow_mut() = None;
++            *gpu_context.current.borrow_mut() = None;
+ 
+             // Wait briefly for the GPU driver to stabilize, then try to
+             // recreate the context without software renderers. If this fails
+@@ -2206,22 +2194,21 @@
+ 
+             let (surface, new_context) = create_context_for_window(
+                 window,
+-                window_handle.as_raw(),
+                 &config,
+-                self.compositor_gpu,
++                gpu_context.compositor_gpu.get(),
+                 false,
++                None,
+             )?;
+-            *gpu_context.borrow_mut() = Some(new_context);
++            *gpu_context.current.borrow_mut() = Some(new_context);
+             surface
+         } else {
+-            let ctx_ref = gpu_context.borrow();
+-            let instance = &ctx_ref.as_ref().unwrap().instance;
+-            create_surface(instance, window_handle.as_raw())?
++            let ctx_ref = gpu_context.current.borrow();
++            ctx_ref.as_ref().unwrap().create_surface(window)?
+         };
+ 
+         let gpu_context = Rc::clone(gpu_context);
+-        let ctx_ref = gpu_context.borrow();
+-        let context = ctx_ref.as_ref().expect("context should exist");
++        let ctx_ref = gpu_context.current.borrow();
++        let context = &ctx_ref.as_ref().expect("context should exist").gpu;
+ 
+         self.state = RendererState::Released;
+         self.atlas.handle_device_lost(context);
+@@ -2233,7 +2220,6 @@
+             surface,
+             config,
+             needs_new_context,
+-            self.compositor_gpu,
+             self.atlas.clone(),
+             RendererCreation::Recovery,
+         )?;
+@@ -2789,47 +2775,100 @@
+ }
+ 
+ #[cfg(not(target_family = "wasm"))]
++pub(crate) struct WindowContext {
++    pub(crate) gpu: WgpuContext,
++    display: SurfaceDisplay,
++}
++
++#[cfg(not(target_family = "wasm"))]
++impl WindowContext {
++    fn create_surface<W>(&self, window: &W) -> Result<wgpu::Surface<'static>>
++    where
++        W: HasWindowHandle + HasDisplayHandle + Send + Sync + Clone + 'static,
++    {
++        Ok(self.gpu.instance.create_surface(self.display.target(window))?)
++    }
++}
++
++// A discovered instance has no display. For a display-bound instance, reuse
++// its handle: two X screens on one connection have different display handles
++// and wgpu rejects a second, nonidentical handle.
++#[cfg(not(target_family = "wasm"))]
++#[derive(Clone, Copy)]
++enum SurfaceDisplay {
++    Instance,
++    Window,
++}
++
++#[cfg(not(target_family = "wasm"))]
++impl SurfaceDisplay {
++    fn target<W>(self, window: &W) -> wgpu::SurfaceTarget<'static>
++    where
++        W: HasWindowHandle + HasDisplayHandle + Send + Sync + Clone + 'static,
++    {
++        match self {
++            Self::Instance => wgpu::SurfaceTarget::from_window_without_display(window.clone()),
++            Self::Window => window.clone().into(),
++        }
++    }
++}
++
++#[cfg(not(target_family = "wasm"))]
+ fn create_context_for_window<W>(
+     window: &W,
+-    raw_window_handle: raw_window_handle::RawWindowHandle,
+     config: &WgpuSurfaceConfig,
+     compositor_gpu: Option<CompositorGpuHint>,
+     allow_software: bool,
+-) -> Result<(wgpu::Surface<'static>, WgpuContext)>
++    mut discovery: Option<Result<crate::VulkanAdapters>>,
++) -> Result<(wgpu::Surface<'static>, WindowContext)>
+ where
+     W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
+ {
+     let mut errors = Vec::new();
+     let mut software_candidates = Vec::new();
+     for &backends in WgpuContext::backend_candidates() {
+-        let instance =
+-            WgpuContext::instance_with_backends(Some(Box::new(window.clone())), backends);
+-        let surface = match create_surface(&instance, raw_window_handle) {
++        let (instance, adapters, display) = match discovery.take() {
++            Some(Ok((instance, adapters))) if backends == wgpu::Backends::VULKAN => {
++                (instance, Some(adapters), SurfaceDisplay::Window)
++            }
++            Some(Err(error)) if backends == wgpu::Backends::VULKAN => {
++                errors.push(format!("{backends:?}: {error:#}"));
++                continue;
++            }
++            _ => (
++                WgpuContext::instance_with_backends(Some(Box::new(window.clone())), backends),
++                None,
++                SurfaceDisplay::Instance,
++            ),
++        };
++        let surface = match instance.create_surface(display.target(window)) {
+             Ok(surface) => surface,
+             Err(error) => {
+                 errors.push(format!("{backends:?}: {error:#}"));
+                 continue;
+             }
+         };
+-        match WgpuContext::new_rejecting_software(
++        match WgpuContext::new_with_options(
+             instance.clone(),
+             &surface,
+             config,
+             compositor_gpu,
++            true,
++            adapters,
+         ) {
+-            Ok(context) => return Ok((surface, context)),
++            Ok(gpu) => return Ok((surface, WindowContext { gpu, display })),
+             Err(error) => {
+                 errors.push(format!("{backends:?}: {error:#}"));
+                 if allow_software {
+-                    software_candidates.push((backends, instance, surface));
++                    software_candidates.push((backends, instance, surface, display));
+                 }
+             }
+         }
+     }
+     // A hardware GL adapter should still win over a CPU Vulkan adapter.
+-    for (backends, instance, surface) in software_candidates {
++    for (backends, instance, surface, display) in software_candidates {
+         match WgpuContext::new(instance, &surface, config, compositor_gpu) {
+-            Ok(context) => return Ok((surface, context)),
++            Ok(gpu) => return Ok((surface, WindowContext { gpu, display })),
+             Err(error) => errors.push(format!("{backends:?} (software): {error:#}")),
+         }
+     }
+@@ -2839,22 +2878,6 @@
+     )
+ }
+ 
+-#[cfg(not(target_family = "wasm"))]
+-fn create_surface(
+-    instance: &wgpu::Instance,
+-    raw_window_handle: raw_window_handle::RawWindowHandle,
+-) -> anyhow::Result<wgpu::Surface<'static>> {
+-    unsafe {
+-        instance
+-            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+-                // Fall back to the display handle already provided via InstanceDescriptor::display.
+-                raw_display_handle: None,
+-                raw_window_handle,
+-            })
+-            .map_err(|e| anyhow::anyhow!("{e}"))
+-    }
+-}
+-
+ struct RenderingParameters {
+     gamma_ratios: [f32; 4],
+     grayscale_enhanced_contrast: f32,

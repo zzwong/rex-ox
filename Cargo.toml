@@ -18,14 +18,14 @@ tokio = { version = "1.54.1", features = ["full"] }
 [patch.crates-io]
 # Finger-scroll dispatch, file drop release and synchronous window opening
 # (see patches/).
-gpui-pre = { path = "vendor/gpui-pre" }
+gpui = { path = "vendor/gpui" }
 # Vulkan-first adapter selection, Linux variable font weight, a smaller
 # initial instance buffer and the renderer patches (see patches/).
-gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
-# Stops the input cursor blink in an inactive window.
-gpui-base = { git = "https://github.com/zzwong/gpui-base", rev = "eb5a3837a37a3048e930acffaad9cd718a45c391" }
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+# Stops inactive caret timers and exposes editor access states.
+gpui-base = { git = "https://github.com/zzwong/gpui-base", rev = "745edb5b11f99f3d6cbb22530395a07cdb383c57" }
 # Wayland startup activation, physical keys and X11 frame demand (see patches/).
-gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 # Reports the AT-SPI expanded state only when it is set (see patches/).
 accesskit_atspi_common = { path = "vendor/accesskit_atspi_common" }
 # libghostty-vt 1.1.0, which no published ghostty-vt release wraps yet (see

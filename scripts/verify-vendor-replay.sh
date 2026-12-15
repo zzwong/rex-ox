@@ -8,7 +8,7 @@ fail() {
 }
 
 usage() {
-    echo "Usage: $0 GPUI_PRE_LINUX_CRATE GPUI_PRE_WGPU_CRATE ACCESSKIT_ATSPI_COMMON_CRATE GPUI_PRE_CRATE GHOSTTY_VT_SYS_CRATE GHOSTTY_VT_CRATE" >&2
+    echo "Usage: $0 GPUI_PLATFORM_LINUX_CRATE GPUI_RENDERER_WGPU_CRATE ACCESSKIT_ATSPI_COMMON_CRATE GPUI_CRATE GHOSTTY_VT_SYS_CRATE GHOSTTY_VT_CRATE" >&2
     echo "       $0 --fetch" >&2
     exit 2
 }
@@ -22,15 +22,15 @@ esac
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 patches=$here/patches
-core=gpui-pre
-core_version=0.3.16
-core_sha256=1187be100b89c72fde97a3cff45523ea097e8bce74e798d9395f96fdda0ff01c
-linux=gpui-pre-linux
-linux_version=0.3.16
-linux_sha256=19d6edadbc622a7421c08ba17b2b75a6dcc8a31947f9ec34dca5aeb96ce8d662
-renderer=gpui-pre-wgpu
-renderer_version=0.3.16
-renderer_sha256=2a6e83b112d4349778d3e4ca71f9b6fa1f3b0751dc73e5502f0aae604377070a
+core=gpui
+core_version=0.3.0
+core_sha256=92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c
+linux=gpui_platform_linux
+linux_version=0.3.0
+linux_sha256=661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51
+renderer=gpui_renderer_wgpu
+renderer_version=0.3.0
+renderer_sha256=4e18c61ed6fc8c58788a14d847138a601f80e35298c7a51c03e5063624ab1a60
 atspi=accesskit_atspi_common
 atspi_version=0.21.2
 atspi_sha256=49d8189d4f4ea662799d2ecfc5274643d6c00ae0537f3b117e59cb71674ebb0a

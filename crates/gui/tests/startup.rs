@@ -199,7 +199,7 @@ fn migrates_script_question_permissions_before_connecting() {
         .env("XDG_RUNTIME_DIR", dir)
         .env("REX_RUNTIME_DIR", dir)
         .env("TMPDIR", dir)
-        .env("ZED_HEADLESS", "1")
+        .env("GPUI_HEADLESS", "1")
         .current_dir(dir)
         .stderr(File::create(&log).unwrap())
         .spawn()

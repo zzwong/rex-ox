@@ -19,7 +19,7 @@ allow-git = ["https://github.com/zzwong/gpui-base"]
 confidence-threshold = 0.93
 allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "ISC", "CC0-1.0", "Unicode-3.0", "Zlib"]
 exceptions = [
-  # gpui-pre-apple build tool; not in the Linux normal release graphs.
+  # gpui_platform_apple build tool; not in the Linux normal release graphs.
   { crate = "cbindgen@=0.28.0", allow = ["MPL-2.0"] },
   # zed-font-kit's Windows path; not in the Linux normal release graphs.
   { crate = "dwrote@=0.11.5", allow = ["MPL-2.0"] },

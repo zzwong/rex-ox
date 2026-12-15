@@ -1,0 +1,187 @@
+diff --git a/vendor/gpui_platform_linux/Cargo.toml b/vendor/gpui_platform_linux/Cargo.toml
+index 0198b55..3dc3fb4 100644
+--- a/vendor/gpui_platform_linux/Cargo.toml
++++ b/vendor/gpui_platform_linux/Cargo.toml
+@@ -30,6 +30,7 @@ resolver = "2"
+ ignored = ["scap"]
+ 
+ [features]
++atlas-stats = ["gpui_renderer_wgpu?/atlas-stats"]
+ default = [
+     "wayland",
+     "x11",
+diff --git a/vendor/gpui_platform_linux/Cargo.toml.orig b/vendor/gpui_platform_linux/Cargo.toml.orig
+index 3b09a3e..154e8df 100644
+--- a/vendor/gpui_platform_linux/Cargo.toml.orig
++++ b/vendor/gpui_platform_linux/Cargo.toml.orig
+@@ -15,6 +15,7 @@ path = "src/gpui_platform_linux.rs"
+ doctest = false
+ 
+ [features]
++atlas-stats = ["gpui_renderer_wgpu?/atlas-stats"]
+ default = ["wayland", "x11"]
+ test-support = ["gpui/test-support"]
+ wayland = [
+diff --git a/vendor/gpui_platform_linux/src/gpui_platform_linux.rs b/vendor/gpui_platform_linux/src/gpui_platform_linux.rs
+index 513846f..e4dd36a 100644
+--- a/vendor/gpui_platform_linux/src/gpui_platform_linux.rs
++++ b/vendor/gpui_platform_linux/src/gpui_platform_linux.rs
+@@ -1,6 +1,8 @@
+ #![cfg(any(target_os = "linux", target_os = "freebsd"))]
+ mod linux;
+ 
++#[cfg(all(feature = "atlas-stats", any(feature = "x11", feature = "wayland")))]
++pub use linux::atlas_stats::{AtlasFrameStats, atlas_workload, set_atlas_frame_observer};
+ #[cfg(feature = "x11")]
+ pub use linux::{with_x11_window_activation, x11_user_event_time};
+ pub use linux::{
+diff --git a/vendor/gpui_platform_linux/src/linux/atlas_stats.rs b/vendor/gpui_platform_linux/src/linux/atlas_stats.rs
+new file mode 100644
+index 0000000..332e4f7
+--- /dev/null
++++ b/vendor/gpui_platform_linux/src/linux/atlas_stats.rs
+@@ -0,0 +1,31 @@
++use std::cell::Cell;
++
++use gpui::WindowId;
++use gpui_renderer_wgpu::WgpuAtlas;
++pub use gpui_renderer_wgpu::{AtlasFrameStats, atlas_workload};
++
++type FrameObserver = fn(WindowId, bool, AtlasFrameStats);
++
++thread_local! {
++    static OBSERVER: Cell<Option<FrameObserver>> = const { Cell::new(None) };
++}
++
++/// Installs an observer on the window thread before opening windows. The bool
++/// indicates whether the renderer presented. The observer must not re-enter it.
++pub fn set_atlas_frame_observer(observer: FrameObserver) {
++    OBSERVER.set(Some(observer));
++}
++
++pub(crate) fn enable(atlas: &WgpuAtlas) {
++    if OBSERVER.get().is_some() {
++        atlas.enable_frame_stats();
++    }
++}
++
++pub(crate) fn record(atlas: &WgpuAtlas, window: WindowId, presented: bool) {
++    if let Some(observer) = OBSERVER.get()
++        && let Some(stats) = atlas.take_frame_stats()
++    {
++        observer(window, presented, stats);
++    }
++}
+diff --git a/vendor/gpui_platform_linux/src/linux/wayland/window.rs b/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+index d3df641..7428866 100644
+--- a/vendor/gpui_platform_linux/src/linux/wayland/window.rs
++++ b/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+@@ -33,6 +33,8 @@ use wayland_protocols::{
+ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
+ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
+ 
++#[cfg(feature = "atlas-stats")]
++use crate::linux::atlas_stats;
+ use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
+ use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
+ use gpui::{
+@@ -2091,6 +2093,8 @@ impl PlatformWindow for WaylandWindow {
+             }
+ 
+             state.redraw_requested = true;
++            #[cfg(feature = "atlas-stats")]
++            atlas_stats::record(renderer.sprite_atlas(), state.handle.window_id(), false);
+             return;
+         }
+ 
+@@ -2100,7 +2104,10 @@ impl PlatformWindow for WaylandWindow {
+             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
+             state.pending_frame_callback = Some(callback);
+         }
+-        if renderer.draw(scene) {
++        let presented = renderer.draw(scene);
++        #[cfg(feature = "atlas-stats")]
++        atlas_stats::record(renderer.sprite_atlas(), state.handle.window_id(), presented);
++        if presented {
+             state.presentation = PresentationState::Presented;
+             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+         } else {
+@@ -2118,12 +2125,15 @@ impl PlatformWindow for WaylandWindow {
+     }
+ 
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+-        self.borrow()
++        let state = self.borrow();
++        let atlas = state
+             .renderer
+             .as_ref()
+             .expect("the renderer is only taken when the window is dropped")
+-            .sprite_atlas()
+-            .clone()
++            .sprite_atlas();
++        #[cfg(feature = "atlas-stats")]
++        atlas_stats::enable(atlas);
++        atlas.clone()
+     }
+ 
+     fn show_window_menu(&self, position: Point<Pixels>) {
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/window.rs b/vendor/gpui_platform_linux/src/linux/x11/window.rs
+index ba1774e..5098d34 100644
+--- a/vendor/gpui_platform_linux/src/linux/x11/window.rs
++++ b/vendor/gpui_platform_linux/src/linux/x11/window.rs
+@@ -2,6 +2,8 @@ use anyhow::{Context as _, anyhow};
+ use x11rb::connection::RequestConnection;
+ 
+ use crate::linux::X11ClientStatePtr;
++#[cfg(feature = "atlas-stats")]
++use crate::linux::atlas_stats;
+ use gpui::{
+     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
+     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
+@@ -1885,10 +1887,14 @@ impl PlatformWindow for X11Window {
+             }
+ 
+             inner.force_render_after_recovery = true;
++            #[cfg(feature = "atlas-stats")]
++            atlas_stats::record(renderer.sprite_atlas(), inner.handle.window_id(), false);
+             return;
+         }
+ 
+-        renderer.draw(scene);
++        let _presented = renderer.draw(scene);
++        #[cfg(feature = "atlas-stats")]
++        atlas_stats::record(renderer.sprite_atlas(), inner.handle.window_id(), _presented);
+ 
+         if renderer.needs_redraw() {
+             inner.force_render_after_recovery = true;
+@@ -1896,14 +1902,15 @@ impl PlatformWindow for X11Window {
+     }
+ 
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+-        self.0
+-            .state
+-            .borrow()
++        let state = self.0.state.borrow();
++        let atlas = state
+             .renderer
+             .as_ref()
+             .expect("the renderer is only taken when the window is dropped")
+-            .sprite_atlas()
+-            .clone()
++            .sprite_atlas();
++        #[cfg(feature = "atlas-stats")]
++        atlas_stats::enable(atlas);
++        atlas.clone()
+     }
+ 
+     fn show_window_menu(&self, position: Point<Pixels>) {
+diff --git a/vendor/gpui_platform_linux/src/linux.rs b/vendor/gpui_platform_linux/src/linux.rs
+index 8e8c778..7e91749 100644
+--- a/vendor/gpui_platform_linux/src/linux.rs
++++ b/vendor/gpui_platform_linux/src/linux.rs
+@@ -1,3 +1,5 @@
++#[cfg(all(feature = "atlas-stats", any(feature = "x11", feature = "wayland")))]
++pub(crate) mod atlas_stats;
+ mod dispatcher;
+ mod display_connection;
+ mod headless;

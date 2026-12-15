@@ -317,7 +317,7 @@ struct Page {
     footer: AnyElement,
 }
 
-#[derive(IntoElement)]
+#[derive(gpui_kit::IntoElement)]
 struct PageContent {
     head: Div,
     thumb_colors: scrollbars::ThumbColors,
