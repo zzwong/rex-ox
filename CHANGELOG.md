@@ -18,6 +18,7 @@ releases, see [stable recipe pins][pins].
 ### Fixed
 
 - After you click **Retry** in `rex-gui`, you can type in the refreshed terminal without clicking it first.
+- In `rex-gui`, a queued paste stays with the pane you clicked even if another client changes focus. If `rex-gui` can’t confirm the destination, it cancels the paste.
 - Screen readers can follow the selected program in **Activity** above or below the panes while you type in the filter.
 - The pane menu exposes its highlighted item to screen readers.
 - **About Rex Ox** can check for updates and offer **Use previous version** after a reboot changes the filesystem device number for a verified tarball pair.

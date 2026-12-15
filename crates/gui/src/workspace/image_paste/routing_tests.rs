@@ -50,6 +50,7 @@ use crate::{
 const SESSION: &str = "fixture-session";
 const A: &str = "pane-a";
 const B: &str = "pane-b";
+const C: &str = "pane-c";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
 const WAIT: Duration = Duration::from_secs(2);
 const QUIET: Duration = Duration::from_millis(100);
@@ -1639,6 +1640,129 @@ fn next_pane_paste_enter_reaches_b_with_the_wayland_reader() {
         Command::CyclePane(true),
         "session.focus_next_pane",
     );
+}
+
+fn start_three_panes(ws: &mut Workspace, peer: &Peer) {
+    peer.install(ws);
+    start_ordered(ws, &peer.ctl);
+    let mut view = ws.snapshot().raw().clone();
+    view["revision"] = json!(1);
+    view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
+        "block_id": C, "flavor": "com.superlogical.terminal.shell", "owner": "fixture",
+    }));
+    crate::workspace::tests::show_test_snapshot(ws, view);
+    ws.terminals.install_test_follower(C);
+}
+
+#[::core::prelude::v1::test]
+fn a_peer_cannot_redirect_a_paste_after_a_click() {
+    paste_after_click("a_peer_cannot_redirect_a_paste_after_a_click", false);
+}
+
+#[::core::prelude::v1::test]
+fn closing_the_clicked_pane_discards_the_queued_paste() {
+    paste_after_click("closing_the_clicked_pane_discards_the_queued_paste", true);
+}
+
+fn paste_after_click(test: &'static str, close: bool) {
+    with_test_clipboard_workspace(module_path!(), test, |workspace, app| {
+        let mut peer = Peer::new();
+        app.update(|cx| {
+            fake_reader(cx, [Selection::CapturedText(Ok("only for B".into()))]);
+            workspace
+                .update(cx, |ws, window, cx| {
+                    start_three_panes(ws, &peer);
+                    ws.focus_pane(B, cx);
+                    ws.command_in(Command::Paste, window, cx);
+                    ws.call_ordered("fixture.after-paste", json!({}));
+                })
+                .unwrap();
+        });
+        let click = peer.request("session.focus_block");
+        assert_eq!(click["payload"]["block_id"], B);
+        peer.reply(&click, json!({"payload": {"revision": 2}}));
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    if close {
+                        let mut view = ws.snapshot().raw().clone();
+                        view["windows"][0]["layers"][0]["blocks"]
+                            .as_array_mut()
+                            .unwrap()
+                            .retain(|b| b["block_id"] != B);
+                        crate::workspace::tests::show_test_snapshot(ws, view);
+                    }
+                    show_focus(ws, C, 3, cx);
+                })
+                .unwrap();
+        });
+        drive(app, &peer);
+        if !close {
+            peer.expect_text(B, "only for B");
+        }
+        let barrier = peer.request("fixture.after-paste");
+        peer.reply(&barrier, json!({"payload": {}}));
+        peer.expect_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_peer_cannot_redirect_a_paste_after_relative_focus() {
+    let test = "a_peer_cannot_redirect_a_paste_after_relative_focus";
+    with_test_clipboard_workspace(module_path!(), test, |workspace, app| {
+        let mut peer = Peer::new();
+        app.update(|cx| {
+            cx.write_to_clipboard(mixed_clipboard("must not fall back"));
+            workspace
+                .update(cx, |ws, window, cx| {
+                    start_three_panes(ws, &peer);
+                    ws.command_in(Command::CyclePane(true), window, cx);
+                    ws.command_in(Command::Paste, window, cx);
+                    ws.call_ordered("fixture.after-paste", json!({}));
+                })
+                .unwrap();
+        });
+        let next = peer.request("session.focus_next_pane");
+        peer.reply(&next, json!({"payload": {"revision": 2}}));
+        app.update(|cx| workspace.update(cx, |ws, _, cx| show_focus(ws, C, 3, cx)).unwrap());
+        drive(app, &peer);
+        let barrier = peer.request("fixture.after-paste");
+        peer.reply(&barrier, json!({"payload": {}}));
+        peer.expect_quiet();
+        app.update(|cx| {
+            let ws = workspace.read(cx).unwrap();
+            assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), super::UNCONFIRMED_FOCUS);
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn refused_focus_cancels_only_the_waiting_paste() {
+    let test = "refused_focus_cancels_only_the_waiting_paste";
+    with_test_clipboard_workspace(module_path!(), test, |workspace, app| {
+        let mut peer = Peer::new();
+        app.update(|cx| {
+            fake_reader(cx, ["only for B", "fresh"].map(|s| Selection::CapturedText(Ok(s.into()))));
+            workspace
+                .update(cx, |ws, window, cx| {
+                    peer.install(ws);
+                    start_ordered(ws, &peer.ctl);
+                    ws.focus_pane(B, cx);
+                    ws.command_in(Command::Paste, window, cx);
+                    ws.call_ordered("fixture.after-paste", json!({}));
+                })
+                .unwrap();
+        });
+        let click = peer.request("session.focus_block");
+        peer.reply(&click, json!({"error": {"code": "fixture_refusal", "message": "fixture"}}));
+        drive(app, &peer);
+        let barrier = peer.request("fixture.after-paste");
+        peer.reply(&barrier, json!({"payload": {}}));
+        app.update(|cx| workspace.update(cx, |ws, window, cx| ws.command_in(Command::Paste, window, cx)).unwrap());
+        drive(app, &peer);
+        peer.expect_text(A, "fresh");
+        peer.expect_quiet();
+    });
 }
 
 #[::core::prelude::v1::test]
