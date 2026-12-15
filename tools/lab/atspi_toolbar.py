@@ -235,6 +235,19 @@ class ToolbarProbe(Smoke):
                 raise Failed(f"Orca announced {label} more than once")
             self.report.append(f"PASS Orca requested speech once for {label}")
 
+        def open_activity():
+            if self.backend == "x11":
+                self.keys("ctrl+shift+period")
+                return
+
+            # Cover the accessible toggle on Wayland and the shortcut on X11.
+            def toggle():
+                self.bus.dispatch()
+                return next((n for n, _ in self.nodes(self.app) if n.get_role() == role.TOGGLE_BUTTON
+                             and n.get_name() == "Show Activity" and self.state(n, "ENABLED")), None)
+
+            self.click_a11y(self.wait_for("Show Activity toggle", toggle))
+
         def pane_input(tab, text):
             self.keys(f"text:{text}", "enter")
             self.wait_for("keyboard input in the active pane", lambda: text in self.cli(
@@ -247,7 +260,7 @@ class ToolbarProbe(Smoke):
             assert self.active_tab() == self.first
             expect_speech(offset, label)
 
-        self.keys("ctrl+shift+period")
+        open_activity()
         check("Activity lists both working tabs and selects the first", first)
         move("down", SECOND, second)
         if self.args.out:
@@ -269,7 +282,7 @@ class ToolbarProbe(Smoke):
         assert self.active_tab() == self.first
         pane_input(self.first, "afterescape")
         self.report.append("PASS Escape returned keyboard input to the original pane")
-        self.keys("ctrl+shift+period")
+        open_activity()
         check("reopening Activity shows all results", first)
         if sidebar:
             self.keys("down")
