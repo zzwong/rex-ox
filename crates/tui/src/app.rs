@@ -2801,8 +2801,8 @@ impl App {
         };
         // A read can beat the corresponding session_view_changed event.
         if !self.display.awaiting_view_paint()
-            && self.display.displayed() == Some(connection)
-            && self.clipboard.painted_block != session::focused_block(update.raw_view())
+            && let Some(painted) = self.clipboard.last_visible_block()
+            && Some(painted) != session::focused_block(update.raw_view()).as_deref()
         {
             self.display.begin_refresh();
             self.input.invalidate_unaddressed_keys();
