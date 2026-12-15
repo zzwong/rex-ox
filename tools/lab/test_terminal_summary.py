@@ -95,6 +95,28 @@ class SummaryTests(unittest.TestCase):
         self.assertNotIn("direct", text)
         self.assertIn("excluded", self.render(run(), *rows, valid=False))
 
+    def test_legacy_link_plan_uses_observed_panes_and_repeat_count(self):
+        header = run(link_rtts_ms=[0, 40])
+        del header["pane_counts"], header["repeat"]
+        rows = [trial(role, rep, target_rtt_ms=0, relay_one_way_ms=0)
+                for rep in (1, 2) for role in ("baseline", "candidate")]
+        text = self.render(header, *rows, valid=False)
+        self.assertIn("relay RTT=40 ms", text)
+        self.assertIn("Missing complete repeats, observed 0 of 2", text)
+        self.assertIn("Pairs=2", text)
+        rows += [trial(role, 1, target_rtt_ms=40, relay_one_way_ms=20) for role in ("baseline", "candidate")]
+        self.assertIn("observed 1 of 2", self.render(header, *rows, valid=False))
+
+    def test_busy_trials_must_match_grid_change_counts_per_pane(self):
+        header = run(cases=["key-busy"], pane_counts=[2])
+        rows = [trial(role, 1, case="key-busy", panes=2, pane_grids=[dict(cols=80, rows=24)] * 2,
+                      redraw_grids_per_pane=[dict(cols=80, rows=24)] * 2, redraw_grid_changes_per_pane=[0, 1])
+                for role in ("baseline", "candidate")]
+        self.assertIn("grid_changes=0,1", self.render(header, *rows))
+        for counts in ([1, 0], [0], [-1, 1], [False, 1]):
+            rows[1]["redraw_grid_changes_per_pane"] = counts
+            self.assertNotIn("Pairs=", self.render(header, *rows, valid=False))
+
     def test_startup_separates_cache_and_checks_each_launch(self):
         rows = []
         for role in ("baseline", "candidate"):
@@ -144,16 +166,26 @@ class SummaryTests(unittest.TestCase):
                 for role, limit in (("baseline", 5), ("candidate", 6))]
         self.assertIn("different sample counts", self.render(run(cases=["resize"]), *rows, valid=False))
 
-    def test_missing_switch_group_in_both_roles_of_second_pair(self):
+    def test_large_session_requires_the_complete_route_on_both_roles(self):
+        switches = [{"tab": tab, "visit": "first" if i == 0 else "revisit", "distance": 1, "ms": 1}
+                    for i, tab in enumerate((2, 1, 2, 1))]
         rows = [trial(role, rep, case="large-session", tabs=2, receipts=[{"grid": [80, 24]}] * 2,
                       checkpoints={"startup": {"api_revision": 31}}, tab_cache="fresh", busy_tabs="all",
                       pre_switch_pause_ms=120, post_chord_pause_ms=0, launch_to_reply_ms=25,
                       launch_to_content_ms=20, first_key_ms=5, idle_samples_ms=[1] * 3, busy_samples_ms=[2] * 3,
-                      switches=[{"visit": v, "distance": 1, "ms": 1} for v in ["first", "revisit"][:3 - rep]])
+                      switches=switches if rep == 1 else [])
                 for rep in (1, 2) for role in ("baseline", "candidate")]
-        text = self.render(run(cases=["large-session"], tabs=[2], repeat=2), *rows, valid=False)
-        self.assertIn("different measured groups across repeats", text)
+        header = run(cases=["large-session"], tabs=[2], repeat=2)
+        text = self.render(header, *rows, valid=False)
+        self.assertIn("invalid tab switch route", text)
         self.assertIn("Pairs=1", text)
+        for bad in ([], switches[:-1], [dict(switches[0], tab=1)] + switches[1:],
+                    [dict(switches[0], distance=2)] + switches[1:], [dict(switches[0], visit="revisit")] + switches[1:]):
+            for row in rows[:2]:
+                row["switches"] = bad
+            text = self.render(header, *rows, valid=False)
+            self.assertNotIn("Pairs=", text)
+            self.assertIn("invalid tab switch route", text)
 
     def test_first_key_controls_show_conditions_individually(self):
         labels = ("fresh", "next", "after_idle", "after_motion", "after_motion_next", "after_focus", "after_focus_next")
@@ -167,3 +199,5 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("after_focus inject_to_paint_ms", text)
         self.assertNotIn("later inject_to_paint_ms", text)
         self.assertIn("key control metadata", self.render(run(key_samples=7), *rows, valid=False))
+        rows[0]["key_samples"][0]["read_to_write_ms"] = 22
+        self.assertIn("worker write", self.render(run(key_controls="mutter", key_samples=7), *rows, valid=False))

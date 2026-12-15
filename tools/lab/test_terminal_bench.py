@@ -23,6 +23,7 @@ from lab import lab_vulkan_driver
 from terminal_bench import (HERE, BenchError, Events, Usage, amdgpu_clients, bootstrap_gpu_environment,
                             guard_socket_paths, gui_environment, hardware_proof, idle_process_stats, launch_gui,
                             layout, main, parse_args, private_lab, run)
+from terminal_keys import controls
 from terminal_link import ControlPing
 from terminal_tabs import Fixture, destination_paint, interval, route, switch_summary, wire_stats
 from terminal_transitions import request_resize
@@ -127,6 +128,16 @@ class DriverTests(ScratchTest):
                         "2000 frame\n2000 marker RXBENCH00000042\n")
         sample = Events(path).read().key_sample(42, 0, 1200, pre_handler=True)
         self.assertEqual(sample["pre_handler_frames"], 1)
+
+    def test_controls_reject_worker_writes_outside_the_reply_interval(self):
+        path = self.root / "events"
+        path.write_text("100 key x\n200 frame\n200 marker RXBENCH00000042\n")
+        display = Mock()
+        display.tap.return_value = 50
+        for written in (149, 201):
+            (self.root / "received-42").write_text(json.dumps([150, written]))
+            with patch("terminal_keys.time.sleep"), self.assertRaisesRegex(BenchError, "worker write"):
+                controls(Mock(), self.root, Mock(), display, Events(path).read(), [42], "shell", "1400x900")
 
     def test_first_key_controls_select_two_panes_without_altering_regular_cases(self):
         base = ["--rex", sys.executable, "--bin", sys.executable, "--only", "key-idle"]

@@ -5,7 +5,7 @@ import json
 import time
 
 from terminal_metrics import BenchError
-from terminal_workload import KEY
+from terminal_workload import KEY, marker
 
 # The worker in each pane gets a disjoint range of markers. A key delivered
 # to the wrong pane must never satisfy a pending paint check.
@@ -67,8 +67,8 @@ def controls(lab, job, child, display, events, tokens, source, size):
             receipt = job / f"received-{token}"
             lab.wait(receipt.is_file, 5, f"{condition} PTY receipt", child)
             received, written = json.loads(receipt.read_text())
-            if written < received:
-                raise BenchError("worker write preceded PTY read")
+            if not received <= written <= events.markers[marker(token)]:
+                raise BenchError("worker write outside PTY read to matching paint interval")
             sample = events.key_sample(token, injected, received, pre_handler=True)
             result.append({"condition": condition, "read_to_write_ms": (written - received) / 1e6, **sample})
     return {"key_samples": result}

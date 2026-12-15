@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from terminal_keys import PROBES  # noqa: E402
 from terminal_metrics import summary  # noqa: E402
+from terminal_tabs import route  # noqa: E402
 from terminal_workload import BURST_CASES, CASES  # noqa: E402
 
 KEY_CASES = ("key-idle", "key-busy")
@@ -84,6 +85,10 @@ def settings(run, trial):
         config.append("grids=" + dimensions(trial["pane_grids"]))
         if case == "key-busy":
             config.append("redraw=" + dimensions(trial["redraw_grids_per_pane"]))
+            changes = trial["redraw_grid_changes_per_pane"]
+            check(len(changes) == panes and all(type(n) is int and n >= 0 for n in changes),
+                  "invalid redraw grid change counts")
+            config.append("grid_changes=" + ",".join(map(str, changes)))
         if case == "resize":
             for direction in ("smaller", "full"):
                 actual = {dimensions(s["pane_grids"]) for s in trial["samples"] if s["direction"] == direction}
@@ -112,6 +117,8 @@ def measurements(run, trial):
         groups = (("all", keys), ("first", keys[:1]), ("later", keys[1:]))
         if run.get("key_controls"):
             check(tuple(s["condition"] for s in keys) == PROBES, "wrong key control order")
+            check(all(number(s["read_to_write_ms"]) <= number(s["pty_to_paint_ms"]) for s in keys),
+                  "worker write follows matching paint")
             groups = [(s["condition"], [s]) for s in keys]
         for group, samples in groups:
             if run.get("key_controls"):
@@ -144,6 +151,15 @@ def measurements(run, trial):
             samples = trial[load + "_samples_ms"]
             check(len(samples) == run["key_samples"], "incomplete tab key samples")
             add(f"{load} key_ms", samples)
+        seen = {0}
+        current = 0
+        expected = []
+        for tab, _ in route(trial["tabs"]):
+            expected.append((tab + 1, "revisit" if tab in seen else "first", abs(current - tab)))
+            seen.add(tab)
+            current = tab
+        actual = [(count(s["tab"]), s["visit"], count(s["distance"])) for s in trial["switches"]]
+        check(actual == expected, "invalid tab switch route")
         for visit, distance in itertools.product(("first", "revisit"), ("adjacent", "distant")):
             samples = [s["ms"] for s in trial["switches"] if s["visit"] == visit
                        and (s["distance"] == 1) == (distance == "adjacent")]
@@ -272,6 +288,11 @@ def summarize(lines):
             print(f"Line {n} excluded, malformed or missing trial metadata.")
             valid = False
 
+    # All cases in one invocation use the same pane counts and repeat count.
+    # Older headers omit both, but each observed pane count must cover every requested RTT.
+    panes = panes or sorted({size for _, size, _, _ in series})
+    tabs = tabs or sorted({n for _, _, n, _ in series if n is not None})
+    planned = expected or max((n for repeats in series.values() for n in repeats), default=1)
     for case in run["cases"]:
         rtts = run["link_rtts_ms"] if case in KEY_CASES else None
         for size, tab_count, rtt in itertools.product(panes, tabs or [None], rtts or [None]):
@@ -289,7 +310,6 @@ def summarize(lines):
             label += " " + link
         print(label)
         groups = defaultdict(list)
-        planned = expected or max(repeats, default=1)
         if len(repeats) != planned:
             print(f"  Missing complete repeats, observed {len(repeats)} of {planned}.")
             valid = False
@@ -301,7 +321,8 @@ def summarize(lines):
                     check(roles.count(role) == 1, f"duplicate {role}")
                 b, c = sorted(rows, key=lambda t: t["role"])
                 config = settings(run, b)
-                check(config == settings(run, c), "different grids, renderer or workload settings")
+                check(config == settings(run, c),
+                      "different grids, grid change counts, renderer or workload settings")
                 baseline, candidate = measurements(run, b), measurements(run, c)
                 if 0 in (b.get("frames"), c.get("frames")):
                     print(f"  Repeat {rep} recorded zero frames in at least one trial. Frame phases unavailable.")
