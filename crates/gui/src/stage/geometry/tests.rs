@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     float_resize::float_drawn_bounds,
+    float_shelf::{Slot, Target},
     header::{HEADER, float_header_inset},
     motion::Style,
     settings::{PanePaddingColor, PaneStyle, TerminalAnchoring, ToolbarLayout},
@@ -73,6 +74,29 @@ fn tab_fade_skips_only_invisible_snappy_frames_after_the_slide() {
                         }
                         assert_eq!(finished_early, style == Style::Snappy && !floating, "{style:?}, {hz} Hz");
                     }
+                }
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn tab_fade_keeps_a_layout_after_the_slide_for_shelf_restores() {
+    let name = "tab_fade_keeps_a_layout_after_the_slide_for_shelf_restores";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                let now = Instant::now();
+                ws.motion = Style::Snappy;
+                ws.surface.tab_shift.snap(0.0);
+                for (target, hidden) in [(Target::Layer("layer".into()), 0), (Target::Overflow, 2)] {
+                    let slot = Slot { target, bounds: box_at(0.0, 0.0, 175.0, 30.0), hidden };
+                    ws.surface.float_shelf.layout(None, vec![slot], ws.motion, now);
+                    ws.surface.tab_fade.snap(0.9975);
+                    ws.surface.tab_fade.set(1.0);
+                    ws.step_tab_fade(now);
+                    assert!(1.0 - ws.surface.tab_fade.value() <= super::TAB_VEIL_CUTOFF);
+                    assert!(!ws.surface.tab_fade.settled());
                 }
             })
             .unwrap();

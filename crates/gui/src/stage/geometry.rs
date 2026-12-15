@@ -990,13 +990,14 @@ impl Workspace {
     fn step_tab_fade(&mut self, now: Instant) {
         let fade = &mut self.surface.tab_fade;
         let veil = 1.0 - fade.step(self.motion, now);
-        // Snappy approaches full contrast monotonically. Once the slide ends,
-        // only float resize handles still depend on the unpainted fade.
+        // Snappy never reverses. Float resize handles wait for the fade,
+        // and the shelf needs a layout after the slide to animate a restore.
         if self.motion == Style::Snappy
             && !fade.settled()
             && veil <= TAB_VEIL_CUTOFF
             && self.surface.tab_shift.settled()
             && self.surface.placement.floats.is_empty()
+            && self.surface.float_shelf.slots().is_empty()
         {
             fade.snap(1.0);
         }
