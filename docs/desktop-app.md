@@ -1235,11 +1235,15 @@ sessions and tabs. You can scroll the two lists separately. Use **Expand
 Activity** to give it the whole sidebar, **Show Sessions** to see both
 lists again, or **Hide Activity** to see only sessions and tabs.
 
-Use **Show Activity** to open and focus the list. Press Up or Down to
-select a program and Enter to focus its pane. Clicking a program also
-focuses its pane. The sidebar list stays open. While it has focus,
-Ctrl+Enter toggles its height and Escape hides it and returns focus to
-the terminal. Use **Focus Tab Filter** to search the tree above the list.
+Use **Show Activity** to open the list. Press Up or Down to select a
+program and Enter to focus its pane. In the popover, you can keep typing
+in the filter as you move through the results. Screen readers can follow
+the selection in both the popover and the sidebar.
+
+Clicking a program also focuses its pane. The sidebar list stays open.
+While it has focus, Ctrl+Enter toggles its height and Escape hides it
+and returns focus to the terminal. Use **Focus Tab Filter** to search
+the tree above the list.
 
 ### Notifications
 
@@ -2410,9 +2414,16 @@ Run **Focus Tab Filter** from the palette to focus the sidebar filter.
 If you use a toolbar layout, first run **Tabs on the Left** or
 **Tabs on the Right** to show the sidebar.
 
-There is no keyboard route from the terminal to focus the toolbar tabs.
-To switch tabs without moving focus to the toolbar, run **Show Next Tab**
-or **Show Previous Tab**.
+Press the Menu key in a focused terminal to open the pane menu. This
+works in the main window and in a separate pane window. A whole tab in
+its own window has no pane menu.
+
+Up and Down move between available items. Home and End move to the first
+and last available items. Screen readers can follow the highlighted item.
+Press Enter to choose it or Escape to return to the pane.
+
+Use **Focus Toolbar Tabs** to reach the tabs above or below the panes.
+To switch tabs directly, run **Show Next Tab** or **Show Previous Tab**.
 
 ### Reduce motion and change contrast
 

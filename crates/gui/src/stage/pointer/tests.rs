@@ -2311,6 +2311,70 @@ fn exited_panes(ws: &mut crate::workspace::Workspace, code: Option<i64>, headers
 }
 
 #[test]
+fn pane_menu_key_uses_the_focused_pane_after_bindings() {
+    use crate::{keybind::Keymap, settings::HeaderMode, workspace::Command};
+    use gpui_kit::{AppContext, KeyDownEvent, Keystroke, PlatformInput};
+
+    crate::workspace::tests::with_test_workspace_using(
+        module_path!(),
+        "pane_menu_key_uses_the_focused_pane_after_bindings",
+        true,
+        |workspace, cx| {
+            let _peer = workspace
+                .update(cx, |ws, window, cx| {
+                    let peer = crate::workspace::tests::install_test_terminal_peer(ws);
+                    exited_panes(ws, None, HeaderMode::Always);
+                    ws.surface.focus.focus(window, cx);
+                    peer
+                })
+                .unwrap();
+            let key = |cx: &mut gpui_kit::App, text: &'static str, is_held| {
+                cx.update_window(workspace.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.dispatch_event(
+                        PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke: Keystroke::parse(text).unwrap(),
+                            is_held,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap();
+            };
+            let choice = |cx: &gpui_kit::App| {
+                let ws = workspace.read(cx).unwrap();
+                let menu = ws.surface.menu.as_ref().unwrap();
+                assert_eq!(menu.target.as_deref(), Some("b2"));
+                menu.pick(menu.selected.unwrap()).unwrap()
+            };
+            key(cx, "shift-f10", false);
+            assert!(workspace.read(cx).unwrap().surface.menu.is_none());
+            key(cx, "menu", false);
+            assert_eq!(choice(cx), Command::Paste);
+            key(cx, "down", false);
+            key(cx, "menu", true);
+            assert_eq!(choice(cx), Command::SelectAll);
+            key(cx, "escape", false);
+            workspace
+                .update(cx, |ws, window, cx| {
+                    assert!(ws.surface.focus.is_focused(window));
+                    ws.surface.menu = None;
+                    let mut shortcuts = crate::settings::default_shortcuts();
+                    shortcuts.iter_mut().find(|entry| entry.id == "pane.copy_id").unwrap().custom_keys =
+                        Some(vec!["Menu".into()]);
+                    ws.keys = Keymap::new(&shortcuts);
+                    cx.notify();
+                })
+                .unwrap();
+            key(cx, "menu", false);
+            assert!(workspace.read(cx).unwrap().surface.menu.is_none());
+            assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("b2"));
+        },
+    );
+}
+
+#[test]
 fn copy_block_id_uses_the_right_clicked_pane() {
     use crate::{contextmenu::Entry, settings::HeaderMode, workspace::Command};
     use gpui_kit::{AppContext, KeyDownEvent, Keystroke, MouseButton};

@@ -63,6 +63,10 @@ impl Workspace {
                     cx.stop_propagation();
                     return KeyDispatch::Taken;
                 }
+                if !composing && self.pane_menu_shortcut(ev, window, cx) {
+                    cx.stop_propagation();
+                    return KeyDispatch::Taken;
+                }
                 KeyDispatch::Terminal
             }
             ServerKey::Forward(key, prefix) => {

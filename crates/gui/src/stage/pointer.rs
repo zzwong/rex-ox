@@ -791,7 +791,7 @@ impl Workspace {
             if main && self.pointer_pane_current(block) && self.pane_window_scope(Some(block)).is_err() {
                 self.focus_pane(block, cx);
             }
-            self.open_terminal_menu(block, ev.position, cx);
+            self.open_terminal_menu(block, Some(ev.position), cx);
             return;
         }
         if !main && on_header.is_some() && ev.button != MouseButton::Left {
@@ -865,7 +865,7 @@ impl Workspace {
         // The menu has its own target. Inspecting it need not select that pane.
         if on_header.is_none() && press == Some(Press::Menu) {
             if !grid.is_some_and(|g| g.projected) {
-                self.open_terminal_menu(&block, ev.position, cx);
+                self.open_terminal_menu(&block, Some(ev.position), cx);
             }
             return;
         }
@@ -1456,18 +1456,38 @@ impl Workspace {
         }
     }
 
-    /// The menu a right click on a terminal pane opens, acting on that pane.
-    fn open_terminal_menu(&mut self, block: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
+    /// A keyboard opening has no pointer position. Start at the first live
+    /// row and anchor the menu inside the pane it acts on.
+    pub(crate) fn open_terminal_menu(
+        &mut self,
+        block: &str,
+        at: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.pointer_pane_current(block) {
-            return;
+            return false;
         }
+        let origin = match at {
+            Some(position) => position,
+            None => {
+                let Some(bounds) = self.painted_bounds(block).filter(|_| !self.projected(block)) else { return false };
+                bounds.center()
+            }
+        };
         if self.surface.key.allows_stage_input() {
             self.probe_transfer_support(cx);
         }
         let entries = self.terminal_menu(block);
-        if !entries.is_empty() {
-            self.open_context_menu(entries, Some(block.to_owned()), at, cx);
+        if entries.is_empty() {
+            return false;
         }
+        self.open_context_menu(entries, Some(block.to_owned()), origin, cx);
+        if at.is_none()
+            && let Some(menu) = self.surface.menu.as_mut()
+        {
+            menu.step(1);
+        }
+        true
     }
 
     pub fn terminal_menu(&self, block: &str) -> Vec<Entry> {

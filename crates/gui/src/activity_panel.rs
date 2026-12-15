@@ -113,6 +113,15 @@ impl Line {
         self.tab.as_ref().is_some_and(|t| t.front && t.front_block.as_deref().is_none_or(|b| b == self.block))
     }
 
+    fn title(&self) -> &str {
+        self.tab.as_ref().map_or_else(|| self.record.name(), |tab| tab.name.as_str())
+    }
+
+    // The detail and message can contain arbitrary text from a program.
+    fn option_label(&self) -> String {
+        format!("{} · {}", self.title(), self.record.state.heading())
+    }
+
     /// What the program says it's doing, when it says anything.
     fn message(&self) -> Option<String> {
         self.record.msg.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned)
@@ -660,7 +669,7 @@ impl Workspace {
         let mark = tab.and_then(|t| t.mark);
         // Activity keeps an icon column even when the tab strip hides its icons.
         let icons = tab.map(|t| t.icons.as_slice()).filter(|icons| !icons.is_empty()).unwrap_or(&[None]);
-        let title = tab.map(|t| t.name.clone()).unwrap_or_else(|| r.name().to_owned());
+        let title = line.title().to_owned();
         let focus = crate::toolbar::IconFocus {
             tab_active: line.session == self.shown_id()
                 && tab.is_some_and(|t| self.stage_tab().and_then(|w| w.id()) == Some(t.window.as_str())),
@@ -682,25 +691,17 @@ impl Workspace {
         );
         let msg = line.message();
         let (session, block) = (line.session.clone(), line.block.clone());
-        let menu_session = session.clone();
-        let menu_block = block.clone();
-        let menu_window = line.tab.as_ref().map(|t| t.window.clone());
-        let card = line.tab.as_ref().map(|_| crate::tab_card::ActivityRow {
-            title: title.clone().into(),
-            block: block.clone().into(),
-            record: r.clone(),
-        });
-        let card_key = SharedString::from(format!("activity-card:{session}:{block}:{}", line.id));
         let (top, title_h, detail_h) = (scale.len(TOP), scale.title_h(), scale.detail_h());
         let row_id = SharedString::from(format!("activity-row:{session}:{block}:{}", line.id));
+        let closing = self.activity_panel.as_ref().is_some_and(|p| p.reveal.closing);
+        // Focus returns to the pane before the highlight finishes fading.
+        let selected = lit && !closing;
         let row = div()
             .id(row_id.clone())
-            .when(keep_open, |d| {
-                d.role(Role::ListBoxOption)
-                    .aria_label(format!("{} · {}", title, r.state.heading()))
-                    .aria_selected(lit)
-                    .when(lit, |d| d.aria_active_descendant())
-            })
+            .role(Role::ListBoxOption)
+            .aria_label(line.option_label())
+            .aria_selected(selected)
+            .when(selected, |d| d.aria_active_descendant())
             .h(scale.row(line, grouping))
             .px(px(ROW_PAD_X))
             .flex()
@@ -837,21 +838,33 @@ impl Workspace {
                         cx.stop_propagation();
                     }),
                 )
-            })
+            });
+        let row = crate::bounds::watching(row, row_id);
+        // A report can arrive before its session's tabs. Keep the result
+        // readable until we have a destination for Enter or Click.
+        let Some(tab) = tab.filter(|_| !closing) else {
+            return crate::a11y::Control::new(row, false).into_any_element();
+        };
+        let menu_session = session.clone();
+        let menu_block = block.clone();
+        let menu_window = tab.window.clone();
+        let card =
+            crate::tab_card::ActivityRow { title: tab.name.clone().into(), block: block.clone().into(), record: r };
+        let card_key = SharedString::from(format!("activity-card:{session}:{block}:{}", line.id));
+        let row = row
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    let Some(w) = &menu_window else { return };
                     // A view can change between painting a row and hitting it.
                     if ws.terminal_presence(&menu_session, &menu_block) != Some(true)
-                        || ws.window_of_block(&menu_session, &menu_block).as_ref() != Some(w)
+                        || ws.window_of_block(&menu_session, &menu_block).as_ref() != Some(&menu_window)
                     {
                         return;
                     }
                     ws.dismiss_card();
                     ws.settle_open(window, cx);
-                    ws.open_activity_tab_menu(&menu_session, w, ev.position, window, cx);
+                    ws.open_activity_tab_menu(&menu_session, &menu_window, ev.position, window, cx);
                 }),
             )
             .on_click(cx.listener(move |ws, _, window, cx| {
@@ -866,11 +879,7 @@ impl Workspace {
                 }
                 ws.go_to_program(&session, &block, cx);
             }));
-        let row = crate::bounds::watching(row, row_id);
-        match card {
-            Some(card) => tooltip::anchor_activity(row, card_key, card, side, theme).into_any_element(),
-            None => row.into_any_element(),
-        }
+        tooltip::anchor_activity(row, card_key, card, side, theme).into_any_element()
     }
 
     /// The popover hanging from the toolbar as `hang` says. It opens from
@@ -947,6 +956,8 @@ impl Workspace {
         let height = shown_h + 6.0 + FIELD_H + 2.0 * PAD;
         let (w, h) = popover::revealed(WIDTH, height, open);
         let filter = p.filter.clone();
+        let empty = if filter.read(cx).value().trim().is_empty() { EMPTY } else { "No matching activity" };
+        let closing = p.reveal.closing;
         // The highlight and the clickable rows end before the track.
         let row_left = px(PAD);
         let row_right = row_left + crate::scrollbars::TRACK_WIDTH;
@@ -1004,7 +1015,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .text_color(color(theme.faint))
-                    .child(EMPTY)
+                    .child(empty)
                     .into_any_element(),
             );
         }
@@ -1034,6 +1045,8 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id("activity-list")
+                                        .role(Role::ListBox)
+                                        .aria_label("Activity")
                                         .relative()
                                         .h_full()
                                         .overflow_y_scroll()
@@ -1045,6 +1058,11 @@ impl Workspace {
                                 )
                                 .child(crate::scrollbars::vertical(&scroll, theme)),
                         )
+                        // Orca speaks selection changes while the filter owns focus.
+                        // Only an empty list needs a separate announcement.
+                        .when(count == 0 && !closing, |card| {
+                            card.child(crate::a11y::notice_status(div().id("activity-empty").absolute(), empty))
+                        })
                         .child(
                             div().mx(px(PAD)).mt(px(6.0)).flex().items_center().gap(px(6.0)).child(
                                 popover::field_box(theme)
@@ -1054,6 +1072,7 @@ impl Workspace {
                                     .child(
                                         div().flex_1().min_w_0().child(
                                             Input::new(&filter)
+                                                .aria_label("Filter Activity")
                                                 .appearance(false)
                                                 .bordered(false)
                                                 .h(px(28.0))
@@ -1258,6 +1277,106 @@ mod tests {
                 })
                 .map(|q| q.bounds.map(|p| px(p.0 / scale)))
         })
+    }
+
+    #[::core::prelude::v1::test]
+    fn activity_popover_exposes_the_highlight_while_the_filter_keeps_focus() {
+        let name = "activity_popover_exposes_the_highlight_while_the_filter_keeps_focus";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            cx.simulate_accessibility_activation();
+            let check = |cx: &mut VisualTestContext, selected: &[bool]| {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                    let nodes = tree["nodes"].as_object().unwrap();
+                    assert_eq!(nodes[tree["gpui_focus"].as_str().unwrap()]["aria"]["label"], "Filter Activity");
+                    let mut aria = nodes.values().map(|node| &node["aria"]);
+                    assert!(aria.clone().all(|node| !node.to_string().contains("private-message")));
+                    assert_eq!(
+                        aria.any(|node| node["role"] == "Status" && node["label"] == "No matching activity"),
+                        selected.is_empty()
+                    );
+                    let list = nodes
+                        .values()
+                        .find(|node| node["aria"]["role"] == "ListBox" && node["aria"]["label"] == "Activity")
+                        .unwrap();
+                    let options = list["children"].as_array().map_or(&[][..], Vec::as_slice);
+                    assert_eq!(options.len(), selected.len());
+                    for (id, selected) in options.iter().zip(selected) {
+                        let row = &nodes[id.as_str().unwrap()]["aria"];
+                        assert_eq!(row["role"], "ListBoxOption");
+                        assert_eq!(row["label"], "Build · Working");
+                        assert_eq!(row["selected"], *selected);
+                    }
+                });
+            };
+            for layout in [ToolbarLayout::Above, ToolbarLayout::Below] {
+                let filter = workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.motion = crate::motion::Style::Off;
+                        ws.settings.toolbar_layout = layout;
+                        show_test_session(ws, "lab-alpha");
+                        let mut view = focused_pane_view("com.superlogical.terminal.shell");
+                        view["windows"][0]["label"] = json!("Build");
+                        show_test_snapshot(ws, view);
+                        ws.activity.load(
+                            "lab-alpha",
+                            "b1",
+                            &json!({"records": [
+                                {"id":"compile", "state":"working", "msg":"private-message"},
+                                {"id":"lint", "state":"working"},
+                            ]}),
+                        );
+                        ws.open_activity(window, cx);
+                        ws.activity_panel.as_ref().unwrap().filter.clone()
+                    })
+                    .unwrap();
+                check(cx, &[true, false]);
+                cx.simulate_keystrokes("down");
+                check(cx, &[false, true]);
+                cx.simulate_keystrokes("up");
+                check(cx, &[true, false]);
+                cx.update(|window, cx| filter.update(cx, |i, cx| i.set_value("lint", window, cx)));
+                check(cx, &[true]);
+                cx.update(|window, cx| filter.update(cx, |i, cx| i.set_value("missing", window, cx)));
+                cx.simulate_keystrokes("down enter");
+                check(cx, &[]);
+                cx.simulate_keystrokes("escape");
+                assert!(workspace.update(cx, |ws, window, _| ws.surface.focus.is_focused(window)).unwrap());
+            }
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn activity_without_a_loaded_tab_does_not_offer_click() {
+        let name = "activity_without_a_loaded_tab_does_not_offer_click";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            cx.simulate_accessibility_activation();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.motion = crate::motion::Style::Off;
+                    ws.settings.toolbar_layout = ToolbarLayout::Above;
+                    show_test_session(ws, "lab-alpha");
+                    ws.activity.load("lab-beta", "remote", &json!({"records":[{"app":"Build","state":"working"}]}));
+                    ws.open_activity(window, cx);
+                })
+                .unwrap();
+            cx.simulate_keystrokes("enter");
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let row = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .map(|node| &node["aria"])
+                    .find(|node| node["role"] == "ListBoxOption" && node["label"] == "Build · Working")
+                    .unwrap();
+                assert_eq!(row["selected"], true);
+                assert!(row["on_action"].is_null());
+            });
+        });
     }
 
     #[::core::prelude::v1::test]

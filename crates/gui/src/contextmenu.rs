@@ -489,6 +489,13 @@ impl Workspace {
         };
         let mods = &k.modifiers;
         let plain = !mods.control && !mods.alt && !mods.platform;
+        if ev.is_held && plain && matches!(k.key.as_str(), "menu" | "enter" | "space") {
+            return true;
+        }
+        if k.key == "menu" && *mods == Modifiers::default() {
+            self.close_context_menu(cx);
+            return true;
+        }
         let outcome = if plain { m.key(&k.key) } else { MenuKey::Pass };
         match outcome {
             MenuKey::Handled => {
@@ -561,6 +568,7 @@ impl Workspace {
         let scroll = m.scroll.clone();
         let top = if from_below { origin.y + px(full_h - h) } else { origin.y };
         let closing = m.closing;
+        let pane_menu = m.target.is_some();
         let selected = m.selected;
         let hy = selected.map_or(0.0, |i| m.y_of(i));
         let entries = m.entries.clone();
@@ -577,7 +585,7 @@ impl Workspace {
                     .child(div().h(px(1.0)).w_full().bg(theme.interface_edge(alpha(theme.faint, 0.40))))
                     .into_any_element(),
                 Entry::Item(item) => {
-                    let hot = selected == Some(i);
+                    let hot = item.enabled && selected == Some(i);
                     let ink = match (item.enabled, hot, item.danger) {
                         (false, _, _) => alpha(theme.muted, 0.45),
                         (true, true, true) => color(theme.danger),
@@ -644,9 +652,14 @@ impl Workspace {
                     };
                     div()
                         .id(("menu-row", i))
-                        .role(accesskit::Role::MenuItem)
-                        .aria_label(item.label.clone())
-                        .when_some(item.hint, |d, hint| d.aria_description(hint))
+                        .when(!closing, |d| {
+                            d.role(accesskit::Role::MenuItem)
+                                .aria_label(item.label.clone())
+                                .when(hot, |d| d.aria_active_descendant())
+                                .when_some(item.hint.or_else(|| item.reason.map(str::to_owned)), |d, hint| {
+                                    d.aria_description(hint)
+                                })
+                        })
                         .h(px(height))
                         .mx(px(INSET))
                         .px(px(TEXT_X))
@@ -718,6 +731,11 @@ impl Workspace {
         let opacity = shown.clamp(0.0, 1.0);
         let card = div()
             .id("context-menu")
+            // The stage still receives keys. Expose its focus on the menu only
+            // while it can take them, even if the card is still fading out.
+            .when(!closing, |d| {
+                d.role(accesskit::Role::Menu).track_focus(&self.surface.focus).when(pane_menu, |d| d.aria_label("Pane"))
+            })
             .occlude()
             .absolute()
             .left(origin.x)

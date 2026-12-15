@@ -2462,6 +2462,17 @@ open tab reports Selected if it appears in the list. Enter opens the
 highlighted result. The saved `sidebar-filter-tree.txt` includes the entry
 and synthetic tab rows at each checkpoint.
 
+Use `--pane-menu` to check the focused pane's menu in isolation. Open it
+with a right-click and with the Menu key. The probe checks which item
+takes focus, including when **Copy** is unavailable. It also checks
+activation and focus after Escape.
+
+```sh
+/usr/bin/python3 -I -B tools/lab/atspi_workspace.py menu-r31 --pane-menu \
+    --bin target/debug/rex-gui --rex /absolute/path/to/1.0.1/rex \
+    --expect-revision 31 --out /path/to/evidence
+```
+
 ### Terminal privacy qualification
 
 Build `rex-gui` with `--features terminal-a11y-lab`. Use a Python with the
@@ -2553,6 +2564,18 @@ and `--overflow` to verify that a clipped tab scrolls into view when focused.
 /usr/bin/python3 -I -B tools/lab/atspi_toolbar.py toolbar-r24 --backend x11 \
     --bin target/debug/rex-gui --rex /absolute/path/to/preview.25/rex \
     --revision 24 --out /path/to/evidence
+```
+
+Use `--activity` to check **Show Activity**. Run with each of `above`,
+`below`, `left` and `right` for `--layout`. In the popover, check that
+the filter keeps focus while the selected program changes. Use `--orca`
+to check the speech log.
+
+```sh
+/usr/bin/python3 -I -B tools/lab/atspi_toolbar.py activity-r31 --activity \
+    --layout above --backend x11 --orca --expect-revision 31 \
+    --bin target/debug/rex-gui --rex /absolute/path/to/1.0.1/rex \
+    --out /path/to/evidence
 ```
 
 ## Check a concurrent shared-host edit

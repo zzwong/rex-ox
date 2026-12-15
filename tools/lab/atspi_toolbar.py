@@ -41,6 +41,10 @@ class ToolbarProbe(Smoke):
             self.first, self.second = self.wait_tabs(2)
             for tab, label in [(self.first, FIRST), (self.second, SECOND)]:
                 self.cli(["window", "rename", "-s", self.SESSION, tab, label])
+            if self.args.activity:
+                # Activity groups working programs newest first.
+                self.working_program(self.second)
+                self.working_program(self.first)
             self.cli(["window", "focus", "-s", self.SESSION, self.first])
             self.wait_active(self.first)
         if self.backend == "x11" and not self.lab.running("dbus"):
@@ -58,7 +62,8 @@ class ToolbarProbe(Smoke):
             self.atspi = self.bus.atspi
             if self.args.orca:
                 self.speech = self.bus.start_orca(self.wait_for)
-        kit.gui_start(self.lab, self.binary, self.SESSION, relay, json.dumps(settings), False, "off",
+        motion = "natural" if self.args.activity else "off"
+        kit.gui_start(self.lab, self.binary, self.SESSION, relay, json.dumps(settings), False, motion,
                       bounds=self.bounds.path, api_revision=self.api_revision, gui_path=self.gui_path,
                       x11_session_bus=self.backend == "x11")
         self.pid = self.lab.load()["procs"]["gui"]["pid"]
@@ -76,8 +81,9 @@ class ToolbarProbe(Smoke):
         audit = self.lab.dir / "logs/relay.log"
         revisions = self.wait_for("GUI welcome", lambda: re.findall(r"conn \d+ control down welcome r(\d+)",
                                                                   audit.read_text()))
-        assert set(revisions) == {str(self.api_revision)}, revisions
-        self.report.append(f"PASS {self.backend}, {self.args.layout} toolbar, private registry, negotiated r{self.api_revision}")
+        expected = self.args.expect_revision or self.api_revision
+        assert set(revisions) == {str(expected)}, revisions
+        self.report.append(f"PASS {self.backend}, {self.args.layout} layout, private registry, negotiated r{expected}")
 
     def toolbar(self):
         self.bus.dispatch()
@@ -152,6 +158,158 @@ class ToolbarProbe(Smoke):
         self.wait_for("terminal input fixture", lambda: "tab-lab-ready" in capture())
         self.keys("tab")
         self.wait_for("the PTY to receive byte 9", lambda: any(line.strip() == "9" for line in capture()))
+
+    def working_program(self, tab):
+        # Leave a synthetic marker in the terminal to detect accidental announcements.
+        command = r"printf '\033[2J\033[H\033]7501;state=working\007activitycanary\n'; exec cat"
+        self.cli(["send", "-s", self.SESSION, "-w", tab, command + "\r"])
+
+        def working():
+            reports = self.cli(["block", "call", "program_status", "-s", self.SESSION, "-w", tab])
+            return any(record.get("state") == "working" for record in json.loads(reports).get("records", ()))
+
+        self.wait_for("working program", working)
+        assert "activitycanary" in self.cli(["capture", "-s", self.SESSION, "-w", tab, "--trim"])
+
+    def activity(self):
+        from gi.repository import GLib
+
+        sidebar = self.args.layout in ("left", "right")
+        role = self.atspi.Role
+        selection = self.atspi.Selection
+        first, second = (f"{label} · Working" for label in (FIRST, SECOND))
+
+        def matches(selected, options, query):
+            self.bus.dispatch()
+            try:
+                nodes = [node for node, _ in self.nodes(self.app)]
+                if any("activitycanary" in (text or "") for n in nodes for text in (n.get_name(), n.get_description())):
+                    raise Failed("terminal marker in the accessibility tree")
+                lists = [n for n in nodes if n.get_role() == role.LIST_BOX and n.get_name() == "Activity"]
+                fields = [n for n in nodes if n.get_role() == role.ENTRY and n.get_name() == "Filter Activity"]
+                if options is None:
+                    return not lists and not fields
+                if len(lists) != 1:
+                    return False
+                rows = list(children(lists[0]))
+                names = [row.get_name() for row in rows]
+                if sorted(names) != sorted(options):
+                    return False
+                for row in rows:
+                    active = row.get_name() == selected
+                    if (row.get_role() != role.LIST_ITEM or not self.state(row, "SELECTABLE")
+                            or not self.state(row, "ENABLED") or self.atspi.Action.get_n_actions(row) != 1
+                            or self.state(row, "SELECTED") != active
+                            or self.state(row, "FOCUSED") != (sidebar and active)):
+                        return False
+                if selection.get_n_selected_children(lists[0]) != int(selected is not None):
+                    return False
+                if selected:
+                    active = selection.get_selected_child(lists[0], 0)
+                    if active is None or active.get_name() != selected:
+                        return False
+                if sidebar:
+                    return not fields
+                empty = any(n.get_role() == role.STATUS_BAR and n.get_name() == "No matching activity" for n in nodes)
+                return (len(fields) == 1 and self.state(fields[0], "FOCUSED")
+                        and self.atspi.Text.get_text(fields[0], 0, -1) == query
+                        and empty == (not options))
+            except GLib.Error:
+                # A query edit can replace the row during a read.
+                return False
+
+        def check(label, selected, options=(first, second), query=""):
+            self.wait_for(label, lambda: matches(selected, options, query))
+            self.report.append(f"PASS {label}")
+
+        def expect_speech(offset, label):
+            if not self.speech:
+                return
+
+            def count():
+                return sum(label in line for line in speech_since(self.speech, offset))
+
+            self.wait_for(f"Orca to speak {label}", count)
+            # Selection and live-region events can arrive on separate callbacks.
+            time.sleep(0.5)
+            if count() != 1:
+                raise Failed(f"Orca announced {label} more than once")
+            self.report.append(f"PASS Orca requested speech once for {label}")
+
+        def open_activity():
+            if self.backend == "x11":
+                self.keys("ctrl+shift+period")
+                return
+
+            # Cover the accessible toggle on Wayland and the shortcut on X11.
+            def toggle():
+                self.bus.dispatch()
+                return next((n for n, _ in self.nodes(self.app) if n.get_role() == role.TOGGLE_BUTTON
+                             and n.get_name() == "Show Activity" and self.state(n, "ENABLED")), None)
+
+            self.click_a11y(self.wait_for("Show Activity toggle", toggle))
+
+        def pane_input(tab, text):
+            self.keys(f"text:{text}", "enter")
+            self.wait_for("keyboard input in the active pane", lambda: text in self.cli(
+                ["capture", "-s", self.SESSION, "-w", tab, "--trim"]))
+
+        def move(key, label, selected):
+            offset = self.speech.stat().st_size if self.speech else None
+            self.keys(key)
+            check(f"{key} selects {label} in Activity", selected)
+            assert self.active_tab() == self.first
+            expect_speech(offset, label)
+
+        open_activity()
+        check("Activity lists both working tabs and selects the first", first)
+        move("down", SECOND, second)
+        if self.args.out:
+            shutil.copyfile(kit.shot(self.lab, "activity"), self.args.out / "activity.png")
+        move("up", FIRST, first)
+        if not sidebar:
+            offset = self.speech.stat().st_size if self.speech else None
+            self.keys("text:second")
+            check("typing in the focused filter selects the only match", second, (second,), "second")
+            expect_speech(offset, SECOND)
+            offset = self.speech.stat().st_size if self.speech else None
+            self.keys("text:x")
+            check("no matches clears the selection", None, (), "secondx")
+            expect_speech(offset, "No matching activity")
+            self.keys("down", "up", "enter")
+            check("Enter with no match keeps the filter focused", None, (), "secondx")
+        self.keys("esc")
+        check("Escape closes Activity", None, None)
+        assert self.active_tab() == self.first
+        pane_input(self.first, "afterescape")
+        self.report.append("PASS Escape returned keyboard input to the original pane")
+        offset = self.speech.stat().st_size if self.speech else None
+        open_activity()
+        check("reopening Activity shows all results", first)
+        expect_speech(offset, FIRST)
+        offset = self.speech.stat().st_size if self.speech else None
+        if sidebar:
+            self.keys("down")
+            check("Down selects the second tab in the sidebar", second)
+        else:
+            self.keys("text:second")
+            check("the filter highlights the second tab", second, (second,), "second")
+        expect_speech(offset, SECOND)
+        offset = self.speech.stat().st_size if self.speech else None
+        self.keys("enter")
+        self.wait_active(self.second)
+        if sidebar:
+            check("Enter keeps Activity open and releases sidebar focus", None)
+        else:
+            check("Enter opens the filtered tab and closes Activity", None, None)
+        pane_input(self.second, "afterenter")
+        self.report.append("PASS Enter switched to the second tab and returned input to its pane")
+        if self.speech:
+            if any(second in line for line in speech_since(self.speech, offset)):
+                raise Failed("Orca returned to the Activity option after Enter")
+            self.report.append("PASS Orca left the Activity option after Enter")
+            assert not any("activitycanary" in line for line in speech_since(self.speech))
+            self.report.append("PASS the terminal marker stayed out of speech")
 
     def overflow(self):
         for _ in range(16):
@@ -230,6 +388,9 @@ class ToolbarProbe(Smoke):
                         self.lab.env(GSETTINGS_BACKEND="keyfile"))
         settings = {"toolbar_layout": self.args.layout, "show_back_forward_buttons": True}
         self.start(settings, relay=True)
+        if self.args.activity:
+            self.activity()
+            return
         if self.args.behavior != "always":
             self.lab.stop("gui")
             self.open_gui(settings | {"toolbar_behavior": self.args.behavior}, relay=True)
@@ -363,15 +524,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name", help="fresh lab name")
     parser.add_argument("--backend", choices=("x11", "gnome"), required=True)
-    parser.add_argument("--layout", choices=("above", "below"), default="above")
+    parser.add_argument("--layout", choices=("above", "below", "left", "right"), default="above")
     parser.add_argument("--behavior", choices=("always", "hover", "hidden"), default="always")
-    parser.add_argument("--revision", required=True, type=kit.api_revision)
+    revisions = parser.add_mutually_exclusive_group(required=True)
+    revisions.add_argument("--revision", type=kit.api_revision, help="cap and check the negotiated revision")
+    revisions.add_argument("--expect-revision", type=kit.api_revision, help="check negotiation without a cap")
+    parser.add_argument("--activity", action="store_true", help="check Activity navigation and filtering")
     parser.add_argument("--rex", required=True, type=Path)
     parser.add_argument("--bin", required=True, type=Path)
     parser.add_argument("--out", type=Path, help="new evidence directory")
     parser.add_argument("--orca", action="store_true", help="check focus speech on the private bus")
     parser.add_argument("--overflow", action="store_true", help="also test focus on clipped tabs")
     args = parser.parse_args()
+    if args.layout in ("left", "right") and not args.activity:
+        parser.error("side layouts require --activity")
+    if args.activity and (args.overflow or args.behavior != "always"):
+        parser.error("--activity checks a visible toolbar without --overflow")
     lab = kit.Lab(args.name)
     with lab.try_lock_name() as locked:
         if not locked or lab.dir.exists():

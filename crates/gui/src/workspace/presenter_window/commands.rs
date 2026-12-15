@@ -96,6 +96,17 @@ impl PresenterWindow {
         let key = SurfaceKey::Presenter(self.token);
         let mut restore = false;
         let used = owner.update(cx, |ws, cx| {
+            // Resolving a menu key could restore the window or start a sequence
+            // that would take the next key after the menu closes.
+            if ws.surface_for(key).is_some_and(|surface| surface.menu.is_some())
+                && ws.with_surface_in(key, window, |ws, window| ws.context_menu_key(ev, window, cx)).unwrap_or(true)
+            {
+                // A held activation key still belongs to the menu after it closes.
+                if !ev.is_held {
+                    self.shortcuts.repeat = Some((ev.keystroke.key.clone(), None));
+                }
+                return true;
+            }
             let binding = self.shortcuts.resolve(ws, ev);
             if let PressBinding::Command(Command::RestoreTabWindow(tab)) = &binding {
                 restore = match ws.presenters.scope(self.token) {
@@ -109,9 +120,6 @@ impl PresenterWindow {
                 && ws.paste_key_intent(KeyPress::new(&ev.keystroke, keys::current_physical()).as_ref())
                     == crate::workspace::SwitchIntent::Chosen;
             ws.with_surface_in(key, window, |ws, window| {
-                if ws.is_layer_stage() && ws.context_menu_key(ev, window, cx) {
-                    return true;
-                }
                 if !ws.surface.focus.is_focused(window) {
                     return ws.presenter_editor_key(binding, ev, window, cx);
                 }
@@ -120,7 +128,7 @@ impl PresenterWindow {
                         ws.presenter_command(self.token, cmd, None, allow_image, Some(window), cx)
                     }
                     PressBinding::Reserved => {}
-                    PressBinding::Unbound => return false,
+                    PressBinding::Unbound => return ws.pane_menu_shortcut(ev, window, cx),
                 }
                 true
             })
