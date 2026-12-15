@@ -14,6 +14,7 @@ from statistics import median
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from terminal_keys import PROBES  # noqa: E402
 from terminal_metrics import summary  # noqa: E402
 from terminal_workload import BURST_CASES, CASES  # noqa: E402
 
@@ -106,7 +107,14 @@ def measurements(run, trial):
     if case in KEY_CASES:
         keys = trial["key_samples"]
         check(len(keys) == run["key_samples"], "incomplete key samples")
-        for group, samples in (("all", keys), ("first", keys[:1]), ("later", keys[1:])):
+        groups = (("all", keys), ("first", keys[:1]), ("later", keys[1:]))
+        if run.get("key_controls"):
+            check(tuple(s["condition"] for s in keys) == PROBES, "wrong key control order")
+            groups = [(s["condition"], [s]) for s in keys]
+        for group, samples in groups:
+            if run.get("key_controls"):
+                for name in ("pre_handler_frames", "read_to_write_ms"):
+                    add(f"{group} {name}", (s[name] for s in samples))
             for name in ("inject_to_paint_ms", "inject_to_handler_ms", "handler_to_pty_ms", "pty_to_paint_ms",
                          "inject_to_frame_ms", "frame_to_paint_ms"):
                 add(f"{group} {name}", (s[name] for s in samples))
@@ -213,6 +221,9 @@ def header(run):
     print(f"Lines={run['seq_lines']} ANSI rows={run['ansi_rows']} redraw={run['redraw_hz']} Hz "
           f"for {run['redraw_seconds']} s idle={run['idle_seconds']} s keys={run['key_samples']} "
           f"startup pairs={run['startup_pairs']} actions={run['action_samples']} burst updates={run['burst_updates']}")
+    if run.get("key_controls"):
+        check(run["key_controls"] in ("shell", "mutter"))
+        print(f"Key controls via {run['key_controls']}, idle pause=3 s.")
     print("Only large-session records negotiated API. Paint excludes physical presentation.")
     print("B=baseline C=candidate. Pooled p50=median, p95=nearest rank. Differences pair run medians.")
     if "repeat" not in run:

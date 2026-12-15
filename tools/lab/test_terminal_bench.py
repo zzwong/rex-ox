@@ -109,6 +109,24 @@ class DriverTests(ScratchTest):
                                      "threads_at_edges": [3, 3]})
         self.assertIn(str(os.getpid()), Usage.read(os.getpid()).switches)
 
+    def test_first_key_controls_count_only_pre_handler_frames_in_reply_window(self):
+        path = self.root / "events"
+        path.write_text("500 workspace-frame 2\n500 frame\n800 workspace-frame 1\n800 frame\n"
+                        "1000 workspace-key 1\n1000 key x\n2000 workspace-frame 1\n"
+                        "2000 frame\n2000 marker RXBENCH00000042\n")
+        sample = Events(path).read().key_sample(42, 0, 1200, pre_handler=True)
+        self.assertEqual(sample["pre_handler_frames"], 1)
+
+    def test_first_key_controls_select_two_panes_without_altering_regular_cases(self):
+        base = ["--rex", sys.executable, "--bin", sys.executable, "--only", "key-idle"]
+        args = parse_args(base + ["--backend", "gnome", "--key-controls", "shell"])
+        self.assertEqual((args.panes, args.key_samples), ("2", 7))
+        self.assertIn("split", layout(self.root, 2))
+        self.assertEqual(parse_args(base).key_samples, 20)
+        for extra in ([], ["--backend", "gnome", "--link-rtt", "0"], ["--backend", "gnome", "--panes", "8"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args(base + ["--key-controls", "mutter"] + extra)
+
     def test_idle_rss_and_cpu_samples_are_separate(self):
         ticks = os.sysconf("SC_CLK_TCK")
         stats = idle_process_stats([(1_000_000_000, 0, 100), (2_000_000_000, ticks, 150), (3_000_000_000, ticks, 125)])
@@ -615,7 +633,7 @@ PTY_WAIT = 30
 
 
 class WorkloadTests(ScratchTest):
-    def start_worker(self, case, *, samples=0, updates=0, pane=0):
+    def start_worker(self, case, *, samples=0, updates=0, pane=0, controls=False):
         folder = self.root / case
         folder.mkdir()
         master, slave = pty.openpty()
@@ -623,7 +641,8 @@ class WorkloadTests(ScratchTest):
         try:
             termios.tcsetwinsize(slave, (12, 50))
             child = subprocess.Popen([sys.executable, "-I", "-B", str(HERE / "terminal_workload.py"), case,
-                                      str(folder), str(pane), "531", "532", "533", "0.1", "20", str(samples), str(updates)],
+                                      str(folder), str(pane), "531", "532", "533", "0.1", "20", str(samples), str(updates),
+                                      *(["--key-controls"] if controls else [])],
                                      stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
         finally:
             os.close(slave)
@@ -710,6 +729,19 @@ class WorkloadTests(ScratchTest):
                     time.sleep(0.01)
                 first, second = [json.loads((folder / f"received-{i}").read_text()) for i in (533, 534)]
                 self.assertTrue(start <= first <= second <= end)
+
+    def test_second_control_worker_confirms_key_and_marker_write(self):
+        folder, master, expect = self.start_worker("key-idle", pane=1, controls=True)
+        (folder / "start").touch()
+        start = time.monotonic_ns()
+        os.write(master, b"x")
+        expect(marker(533))
+        receipt = folder / "received-533"
+        deadline = time.monotonic() + PTY_WAIT
+        while not receipt.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        read, written = json.loads(receipt.read_text())
+        self.assertTrue(start <= read <= written <= time.monotonic_ns())
 
     def test_raw_key_produces_next_marker_during_redraw(self):
         folder, master, expect = self.start_worker("key-busy")

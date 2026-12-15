@@ -22,6 +22,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 
 import lab as kit  # noqa: E402
+import terminal_keys  # noqa: E402
 import terminal_tabs  # noqa: E402
 from core import WORKSPACE_TITLES_WITH_LEGACY, Lab, group_running, prepare_private_directory  # noqa: E402
 from fonts import warn_default  # noqa: E402
@@ -251,7 +252,7 @@ def layout(home, panes):
             return {"block": {"flavor": "com.superlogical.terminal.shell", "options": {"cwd": str(home)}}}
         return {"split": {"direction": directions[0], "before": split(directions[1:]),
                           "after": split(directions[1:])}}
-    return split(("horizontal", "vertical", "horizontal") if panes == 8 else ())
+    return split({1: (), 2: ("horizontal",), 8: ("horizontal", "vertical", "horizontal")}[panes])
 
 
 def create_session(lab, label, panes, tabs, *, pane_layout=None):
@@ -329,7 +330,7 @@ class Events:
         self.read()
         return all(marker(token) in self.markers for token in tokens)
 
-    def key_sample(self, token, injected, received):
+    def key_sample(self, token, injected, received, *, pre_handler=False):
         painted = self.markers[marker(token)]
         handlers = [ts for ts in self.keys if injected <= ts <= painted]
         if len(handlers) != 1 or not handlers[0] <= received <= painted:
@@ -344,7 +345,11 @@ class Events:
                       and self.workspace_frames.get(ts) == window), None)
         if first is None:
             raise BenchError("missing workspace frame for the key probe")
-        return {"inject_to_handler_ms": (handled - injected) / 1e6,
+        extra = {}
+        if pre_handler:
+            extra["pre_handler_frames"] = sum(injected <= ts < handled and self.workspace_frames.get(ts) == window
+                                              for ts in self.frames)
+        return {**extra, "inject_to_handler_ms": (handled - injected) / 1e6,
                 "inject_to_paint_ms": (painted - injected) / 1e6,
                 "handler_to_paint_ms": (painted - handled) / 1e6,
                 "handler_to_pty_ms": (received - handled) / 1e6,
@@ -682,6 +687,8 @@ def start_workers(lab, args, job, sid, blocks, case, ready_tokens, *, end_tokens
         worker = [sys.executable, "-I", "-B", str(HERE / "terminal_workload.py"), case, str(job), str(i),
                   str(ready_tokens[i]), str(end_tokens[i] if end_tokens else 0), str(first_keys[i] if first_keys else 0),
                   str(seconds), str(args.seq_lines), str(args.samples), str(args.burst_updates)]
+        if args.key_controls:
+            worker.append("--key-controls")
         lab.rex("send", "-s", sid, "-b", block, "exec " + shlex.join(worker) + "\r")
 
 
@@ -839,9 +846,14 @@ def trial(lab, args, job_id, binary, case, panes, tokens, display, *, gui_base=N
     else:
         end_tokens = [next(tokens) for _ in blocks]
         key_tokens = [next(tokens) for _ in range(args.key_samples)] if case in KEY_CASES else []
+        first_keys = [key_tokens[0]] * panes if key_tokens else None
+        if args.key_controls:
+            # Leave the left worker enough unused markers to detect misdirected keys.
+            key_tokens = key_tokens[:len(terminal_keys.LEFT)] + [next(tokens) for _ in terminal_keys.RIGHT]
+            first_keys = [key_tokens[0], key_tokens[len(terminal_keys.LEFT)]]
         seconds = args.idle_seconds if case in ("idle", "scroll-held") else args.redraw_seconds
         start_workers(lab, args, job, sid, blocks, case, ready_tokens, end_tokens=end_tokens,
-                      first_keys=[key_tokens[0]] * panes if key_tokens else None, seconds=seconds)
+                      first_keys=first_keys, seconds=seconds)
     via_relay = rtt is not None or case == "reconnect"
     if via_relay:
         relay.delay(rtt or 0)
@@ -867,7 +879,9 @@ def trial(lab, args, job_id, binary, case, panes, tokens, display, *, gui_base=N
         with (profile_process(child.pid, args.out / f"{job.name}.perf" if args.perf else None),
               ControlPing(lab.relay_sock, min(args.api_revision or 25, 25))
               if rtt is not None else contextlib.nullcontext() as ping):
-            if case in SWITCH_CASES:
+            if args.key_controls:
+                stats = terminal_keys.controls(lab, job, child, display, events, key_tokens, args.key_controls, args.size)
+            elif case in SWITCH_CASES:
                 raw = switch_samples(lab, args, job, child, display, events, targets)
                 stats = {"samples": raw, "click_to_paint_ms": summary(s["latency_ms"] for s in raw)}
             elif case in ("resize", "reconnect", *BURST_CASES):
@@ -960,6 +974,8 @@ def parse_args(argv=None):
     parser.add_argument("--tab-cache", choices=("fresh", "shared"), help="cache per large-session trial (default fresh)")
     parser.add_argument("--busy-tabs", choices=("all", "last"), help="hidden output for large-session (default all)")
     parser.add_argument("--rapid-switches", action="store_true", help="skip the pause before each large-session switch")
+    parser.add_argument("--key-controls", choices=("shell", "mutter"),
+                        help="compare idle, motion and focus in two panes (--backend gnome --only key-idle)")
     parser.add_argument("--link-rtt", type=rtts_arg, help="run selected key cases through the relay at these RTTs (ms)")
     parser.add_argument("--api-revision", type=api_revision, help="cap the highest Rex API revision the GUI offers")
     parser.add_argument("--smooth", choices=("on", "off"), default="on",
@@ -996,6 +1012,11 @@ def parse_args(argv=None):
     args.redraw_seconds = 1.5 if args.quick else 8
     args.idle_seconds = 2 if args.quick else 8
     args.key_samples = 3 if args.quick else 20
+    if args.key_controls:
+        if args.only != ["key-idle"] or args.backend != "gnome" or args.panes != "1" or args.link_rtt or args.perf:
+            parser.error("--key-controls needs --backend gnome --only key-idle without --panes, --link-rtt or --perf")
+        args.panes = "2"
+        args.key_samples = len(terminal_keys.PROBES)
     args.samples = 4 if args.quick else 10
     args.startup_pairs = 1 if args.quick else 3
     args.burst_updates = 8 if args.quick else 60
@@ -1030,7 +1051,7 @@ def run(lab, args, out):
               "seq_lines": args.seq_lines, "ansi_rows": args.ansi_rows, "redraw_hz": HZ,
               "redraw_seconds": args.redraw_seconds, "idle_seconds": args.idle_seconds,
               "key_samples": args.key_samples, "smooth_scrolling": args.smooth == "on",
-              "repeat": args.repeat, "pane_counts": pane_counts, "tabs": args.tabs,
+              "repeat": args.repeat, "pane_counts": pane_counts, "tabs": args.tabs, "key_controls": args.key_controls,
               "cases": args.only, "link_rtts_ms": args.link_rtt, "api_revision_cap": args.api_revision,
               "startup_pairs": args.startup_pairs, "action_samples": args.samples, "burst_updates": args.burst_updates}, out)
         binaries = [("baseline", args.bin)] + ([("candidate", args.compare)] if args.compare else [])

@@ -145,3 +145,15 @@ class SummaryTests(unittest.TestCase):
         text = self.render(run(cases=["large-session"], tabs=[2], repeat=2), *rows, valid=False)
         self.assertIn("different switch groups across repeats", text)
         self.assertIn("Pairs=1", text)
+
+    def test_first_key_controls_show_conditions_individually(self):
+        labels = ("fresh", "next", "after_idle", "after_motion", "after_motion_next", "after_focus", "after_focus_next")
+        rows = [trial(role, 1) for role in ("baseline", "candidate")]
+        for row in rows:
+            row["key_samples"] = [dict(row["key_samples"][0], condition=condition, pre_handler_frames=1,
+                                       read_to_write_ms=0.02) for condition in labels]
+        text = self.render(run(key_controls="mutter", key_samples=7), *rows)
+        self.assertIn("Key controls via mutter", text)
+        self.assertIn("after_motion pre_handler_frames", text)
+        self.assertIn("after_focus inject_to_paint_ms", text)
+        self.assertNotIn("later inject_to_paint_ms", text)
