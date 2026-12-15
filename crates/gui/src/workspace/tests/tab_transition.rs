@@ -919,6 +919,10 @@ fn announce(handle: WindowHandle<Workspace>, app: &mut App, revision: u64) {
         .unwrap();
 }
 
+fn next_frame(handle: WindowHandle<Workspace>, app: &mut App) {
+    app.update_window(handle.into(), |_, window, cx| assert!(window.simulate_next_frame(cx) > 0)).unwrap();
+}
+
 fn enter_text(handle: WindowHandle<Workspace>, app: &mut App, c: char) {
     handle
         .update(app, |ws, _, cx| {
@@ -977,6 +981,10 @@ fn announced_view_fences_input_until_paint_and_recovers_without_another_event() 
         enter_text(handle, app, 'z');
         draw(handle, app);
         assert_eq!(handle.read(app).unwrap().surface.stage_window.as_deref(), Some("right"));
+        enter_text(handle, app, 'a');
+        next_frame(handle, app);
+        enter_text(handle, app, 'b');
+        next_frame(handle, app);
         enter_text(handle, app, 'q');
         rt.block_on(async {
             let key = request(
@@ -1073,6 +1081,10 @@ fn announced_view_blocks_quick_terminal_keys_and_paste_until_a_new_focus_is_pain
             .unwrap();
         enter_text(handle, app, 'x');
         draw(handle, app);
+        enter_text(handle, app, 'a');
+        next_frame(handle, app);
+        enter_text(handle, app, 'b');
+        next_frame(handle, app);
         enter_text(handle, app, 'y');
         rt.block_on(async {
             let key = request(
@@ -1095,6 +1107,22 @@ fn announced_view_blocks_quick_terminal_keys_and_paste_until_a_new_focus_is_pain
             respond(&mut peer, paste, json!({"payload":{}})).await;
             assert!(tokio::time::timeout(Duration::from_millis(75), peer.next()).await.is_err());
         });
+        // A local, named choice in Quick Terminal can use the exact reply.
+        let payload = json!({"session_id":"source","block_id":"left"});
+        let mut reply = handle
+            .update(app, |ws, _, _| {
+                ws.submit_focus("session.focus_block", payload.clone());
+                ws.local_pane_focus.as_ref().unwrap().revision.clone()
+            })
+            .unwrap();
+        rt.block_on(async {
+            let focus = request(&mut peer, "session.focus_block", payload).await;
+            respond(&mut peer, focus, json!({"payload":{"revision":3}})).await;
+            tokio::time::timeout(Duration::from_secs(2), reply.changed()).await.unwrap().unwrap();
+        });
+        handle.update(app, |ws, _, _| ws.on_view(split("left", 3))).unwrap();
+        draw(handle, app);
+        assert!(!handle.read(app).unwrap().displayed.awaiting_view_paint());
         ctl.close();
     });
 }
@@ -1194,7 +1222,82 @@ fn an_ordinary_view_that_beats_the_announcement_waits_for_paint() {
         });
         assert!(handle.read(app).unwrap().displayed.awaiting_view_paint());
         draw(handle, app);
+        // Several queued key events can each force a draw before a single presentation.
+        enter_text(handle, app, 'a');
+        draw(handle, app);
+        next_frame(handle, app);
+        enter_text(handle, app, 'b');
+        rt.block_on(async {
+            assert!(tokio::time::timeout(Duration::from_millis(75), peer.next()).await.is_err());
+        });
+        next_frame(handle, app);
         assert!(!handle.read(app).unwrap().displayed.awaiting_view_paint());
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_late_frame_cannot_open_input_after_another_focus_change() {
+    let name = "a_late_frame_cannot_open_input_after_another_focus_change";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        let _msgs = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl)).unwrap();
+        source_frame(handle, app, "left", 1);
+        source_frame(handle, app, "right", 2);
+        next_frame(handle, app);
+        source_frame(handle, app, "left", 3);
+        next_frame(handle, app);
+        assert!(handle.read(app).unwrap().displayed.awaiting_view_paint());
+        // A new revision with the same focus must not restart the wait.
+        source_frame(handle, app, "left", 4);
+        next_frame(handle, app);
+        assert!(!handle.read(app).unwrap().displayed.awaiting_view_paint());
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn unchanged_focus_and_a_confirmed_local_choice_need_no_extra_frame() {
+    let name = "unchanged_focus_and_a_confirmed_local_choice_need_no_extra_frame";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        let _msgs = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl)).unwrap();
+        source_frame(handle, app, "left", 1);
+        announce(handle, app, 2);
+        source_frame(handle, app, "left", 2);
+        assert!(!handle.read(app).unwrap().displayed.awaiting_view_paint());
+        handle
+            .update(app, |ws, _, _| {
+                ws.expect_pane_focus(Some("right".into()), None).finish_revision(Ok(Some(3)));
+            })
+            .unwrap();
+        source_frame(handle, app, "right", 3);
+        assert!(!handle.read(app).unwrap().displayed.awaiting_view_paint());
+        handle
+            .update(app, |ws, _, _| {
+                ws.expect_pane_focus(Some("right".into()), None).finish_revision(Ok(Some(4)));
+            })
+            .unwrap();
+        source_frame(handle, app, "left", 5);
+        assert!(handle.read(app).unwrap().displayed.awaiting_view_paint());
+        // A local return can arrive before the peer's frame callback.
+        handle
+            .update(app, |ws, _, _| {
+                ws.expect_pane_focus(Some("right".into()), None).finish_revision(Ok(Some(6)));
+            })
+            .unwrap();
+        source_frame(handle, app, "right", 6);
+        assert!(!handle.read(app).unwrap().displayed.awaiting_view_paint());
+        // A reply to a different named target cannot authorize this focus.
+        handle
+            .update(app, |ws, _, _| {
+                ws.expect_pane_focus(Some("right".into()), None).finish_revision(Ok(Some(7)));
+            })
+            .unwrap();
+        source_frame(handle, app, "left", 7);
+        assert!(handle.read(app).unwrap().displayed.awaiting_view_paint());
         ctl.close();
     });
 }

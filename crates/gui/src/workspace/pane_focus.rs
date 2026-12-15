@@ -166,6 +166,22 @@ impl PresenterPaneFocus {
 }
 
 impl LocalPaneFocus {
+    pub(super) fn confirmed_at(&self, view: SessionView<'_>, block: Option<&str>) -> bool {
+        // A later revision can already include a peer's choice. When the
+        // main tab is pinned, a separate read can only prove a named pane.
+        if !matches!(*self.revision.borrow(), Some(FocusView::Confirmed(at)) if at == view.revision()) {
+            return false;
+        }
+        match &self.main {
+            None => self.block.as_deref().is_none_or(|target| Some(target) == block),
+            Some(main) => {
+                main.explicit
+                    && main.block.as_deref().is_some_and(|target| Some(target) == block)
+                    && main.state(self, view) == MainFocusState::Proved
+            }
+        }
+    }
+
     pub(super) fn unanswered(&self) -> bool {
         matches!(*self.revision.borrow(), Some(FocusView::Unanswered(_)))
     }

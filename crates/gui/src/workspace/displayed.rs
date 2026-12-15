@@ -3,7 +3,10 @@
 //! Back and switch landings carry proof between their steps so the root can order its effects
 //! without resetting view admission on its own.
 
-use std::time::{Duration, Instant};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use rex_core::{
     session,
@@ -30,6 +33,60 @@ enum RefreshPaint {
     Ready(Instant),
 }
 
+// A new view can arrive before the previous scene reaches the window.
+pub(super) enum PaintedFocus {
+    Visible(Option<String>),
+    Local(Option<String>),
+    Peer,
+    Submitted { block: Option<String>, frame: Rc<()> },
+}
+
+impl PaintedFocus {
+    pub(super) fn is_visible(&self, focus: Option<&str>) -> bool {
+        matches!(self, Self::Visible(block) if block.as_deref() == focus)
+    }
+
+    pub(super) fn change(&mut self, arriving: Option<&str>, local: bool) -> bool {
+        match self {
+            Self::Visible(None) => return false,
+            Self::Visible(block) | Self::Local(block) | Self::Submitted { block, .. }
+                if block.as_deref() == arriving =>
+            {
+                return false;
+            }
+            _ if local => *self = Self::Local(arriving.map(str::to_owned)),
+            _ => *self = Self::Peer,
+        }
+        true
+    }
+
+    pub(super) fn submit(&mut self, focus: Option<String>) -> Option<Rc<()>> {
+        let needs_frame = match self {
+            Self::Visible(_) => false,
+            Self::Local(block) => *block != focus,
+            Self::Submitted { block, .. } if *block == focus => return None,
+            Self::Peer | Self::Submitted { .. } => true,
+        };
+        if !needs_frame {
+            *self = Self::Visible(focus);
+            return None;
+        }
+        let frame = Rc::new(());
+        *self = Self::Submitted { block: focus, frame: frame.clone() };
+        Some(frame)
+    }
+
+    pub(super) fn finish(&mut self, submitted: Rc<()>) -> bool {
+        if let Self::Submitted { block, frame } = self
+            && Rc::ptr_eq(frame, &submitted)
+        {
+            *self = Self::Visible(block.take());
+            return true;
+        }
+        false
+    }
+}
+
 pub(super) struct Displayed {
     session_id: String,
     attachment_connection: u64,
@@ -38,7 +95,7 @@ pub(super) struct Displayed {
     view_revisions: Announced,
     refresh: refresh::Refresh,
     paint: RefreshPaint,
-    painted_focus: Option<String>,
+    painted_focus: PaintedFocus,
     paste_view: watch::Sender<u64>,
     destroyed: bool,
     restore: RestoreAttach,
@@ -58,7 +115,7 @@ impl Default for Displayed {
             view_revisions: Announced::default(),
             refresh: Default::default(),
             paint: RefreshPaint::Current,
-            painted_focus: None,
+            painted_focus: PaintedFocus::Visible(None),
             paste_view: watch::Sender::new(0),
             destroyed: false,
             restore: RestoreAttach::Idle,
@@ -171,27 +228,39 @@ impl Displayed {
         self.paint != RefreshPaint::Current
     }
 
-    pub(super) fn fence_changed_focus(&mut self, arriving: Option<&str>) -> bool {
-        if self.awaiting_view_paint() || self.painted_focus.is_none() || self.painted_focus.as_deref() == arriving {
+    pub(super) fn fence_changed_focus(&mut self, arriving: Option<&str>, local: bool) -> bool {
+        if !self.painted_focus.change(arriving, local) || self.awaiting_view_paint() {
             return false;
         }
         self.paint = RefreshPaint::Ready(Instant::now());
         true
     }
 
-    pub(super) fn painted(&mut self, focus: Option<String>) {
-        self.painted_focus = focus;
-        if matches!(self.paint, RefreshPaint::Ready(_)) {
+    pub(super) fn painted(&mut self, focus: Option<String>) -> Option<Rc<()>> {
+        let frame = self.painted_focus.submit(focus);
+        self.finish_paint();
+        frame
+    }
+
+    pub(super) fn finish_focus_frame(&mut self, submitted: Rc<()>) {
+        if self.painted_focus.finish(submitted) {
+            self.finish_paint();
+        }
+    }
+
+    fn finish_paint(&mut self) {
+        if matches!(self.painted_focus, PaintedFocus::Visible(_)) && matches!(self.paint, RefreshPaint::Ready(_)) {
             self.paint = RefreshPaint::Current;
         }
     }
 
     pub(super) fn refreshing_painted_focus(&self) -> Option<&str> {
         let (RefreshPaint::Waiting(since) | RefreshPaint::Ready(since)) = self.paint else { return None };
+        let PaintedFocus::Visible(block) = &self.painted_focus else { return None };
         if self.refresh.stalled() || since.elapsed() >= REFRESH_NOTICE_DELAY {
             return None;
         }
-        self.painted_focus.as_deref()
+        block.as_deref()
     }
 
     pub(super) fn retry_stalled_refresh(&mut self) -> bool {
@@ -216,7 +285,7 @@ impl Displayed {
     pub(super) fn finish_bootstrap(&mut self, landing: BootstrapDisplay, prepare_view: impl FnOnce()) {
         self.refresh = Default::default();
         self.paint = RefreshPaint::Current;
-        self.painted_focus = None;
+        self.painted_focus = PaintedFocus::Visible(None);
         self.session_id = landing.0;
         prepare_view();
         self.paste_view = watch::Sender::new(0);
@@ -225,7 +294,7 @@ impl Displayed {
 
     pub(super) fn begin_back(&mut self, back: AcceptedBack) -> Option<FreshDisplayBack> {
         self.refresh = Default::default();
-        self.painted_focus = None;
+        self.painted_focus = PaintedFocus::Visible(None);
         let continuous = back.continuous();
         self.paste_view = watch::Sender::new(if continuous { self.revision } else { 0 });
         (!continuous).then_some(FreshDisplayBack(()))
@@ -407,7 +476,7 @@ impl Displayed {
     pub(super) fn show_switch(&mut self, landing: SwitchDisplay) -> ShownSwitch {
         self.refresh = Default::default();
         self.paint = RefreshPaint::Current;
-        self.painted_focus = None;
+        self.painted_focus = PaintedFocus::Visible(None);
         self.session_id = landing.0;
         ShownSwitch(())
     }

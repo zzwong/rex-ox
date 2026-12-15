@@ -246,6 +246,39 @@ fn attached_display() -> Displayed {
 }
 
 #[test]
+fn a_second_view_before_a_local_draw_only_keeps_the_confirmed_focus() {
+    let mut display = attached_display();
+    assert!(display.painted(Some("left".into())).is_none());
+    assert!(display.fence_changed_focus(Some("right"), true));
+    assert!(!display.fence_changed_focus(Some("right"), false));
+    assert!(display.painted(Some("right".into())).is_none());
+    assert!(!display.awaiting_view_paint());
+
+    assert!(display.fence_changed_focus(Some("left"), true));
+    assert!(!display.fence_changed_focus(Some("other"), false));
+    assert!(display.painted(Some("other".into())).is_some());
+    assert!(display.awaiting_view_paint());
+}
+
+#[test]
+fn a_completed_focus_frame_cannot_clear_a_newer_refresh() {
+    let mut display = attached_display();
+    assert!(display.painted(Some("left".into())).is_none());
+    assert!(display.fence_changed_focus(Some("right"), false));
+    let frame = display.painted(Some("right".into())).unwrap();
+    assert_eq!(display.refreshing_painted_focus(), None);
+    display.announce("shown", 2);
+    let _read = display.begin_refresh().unwrap();
+    display.finish_focus_frame(frame);
+    assert!(display.painted(Some("right".into())).is_none());
+    assert!(display.awaiting_view_paint());
+
+    assert!(install(&mut display, view(Some("shown"), 2), &SidebarState::default()));
+    assert!(display.painted(Some("right".into())).is_none());
+    assert!(!display.awaiting_view_paint());
+}
+
+#[test]
 fn missing_inventory_probes_only_once_and_keeps_the_last_list_position() {
     let mut display = attached_display();
     assert!(matches!(display.observe_inventory(&inventory(&["before", "shown", "after"])), ShownInventory::Listed));

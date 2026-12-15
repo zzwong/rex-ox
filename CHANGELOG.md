@@ -34,6 +34,7 @@ releases, see [stable recipe pins][pins].
 - When another client changes focus, both clients keep typing on the visible pane or pause input until the new pane appears. They retry failed session view reads and discard keys and pastes entered during the pause.
 - For a Debian or RPM package, **Copy update command** and **About Rex Ox** now target the package even when you also have a tarball install.
 - In **Settings > Terminal**, the font controls wrap in narrow windows so both **Line height** buttons and the percentage stay visible.
+- In `rex-gui`, a focus change from another client keeps input paused through the first frame of the new pane. The app discards keys and pastes during that pause.
 
 ## [1.5.0] - 2026-12-15
 

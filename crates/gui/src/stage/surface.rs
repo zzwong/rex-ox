@@ -69,7 +69,7 @@ pub struct Surface {
 
     // Painted state
     /// A tab presenter can draw later than the window that admitted the view.
-    pub(crate) presenter_painted_focus: Option<String>,
+    pub(super) presenter_painted_focus: super::displayed::PaintedFocus,
     /// Panes where they were last drawn.
     pub painted: Vec<(String, Bounds<Pixels>)>,
     pub painted_grids: HashMap<String, crate::stage::GridView>,
@@ -216,7 +216,7 @@ impl Surface {
             tab_shift: Spring::pixels(0.0, Feel::Quick),
             tab_fade: Spring::new(1.0, Feel::Quick),
             window_fade: Spring::new(0.0, Feel::Quick),
-            presenter_painted_focus: None,
+            presenter_painted_focus: super::displayed::PaintedFocus::Visible(None),
             painted: Vec::new(),
             painted_grids: HashMap::new(),
             progress: HashMap::new(),

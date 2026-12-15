@@ -978,8 +978,9 @@ impl Workspace {
         let Some(surface) = self.surface_for(SurfaceKey::Presenter(token)) else { return false };
         surface.presenter_pane_focus.is_none()
             && surface.stage_window.is_some()
-            && self.snapshot().window(tab).and_then(|window| window.focused_block_id())
-                != surface.presenter_painted_focus.as_deref()
+            && !surface
+                .presenter_painted_focus
+                .is_visible(self.snapshot().window(tab).and_then(|w| w.focused_block_id()))
     }
 
     fn reject_unpainted_presenter_input(&mut self, token: Token, cx: &mut Context<Self>) -> bool {

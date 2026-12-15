@@ -3037,8 +3037,33 @@ impl Workspace {
             && self.resume_card.is_none()
     }
 
-    pub(crate) fn note_view_painted(&mut self, focus: Option<String>) {
-        self.displayed.painted(focus);
+    pub(crate) fn note_view_painted(&mut self, focus: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.surface.key;
+        let frame = match key {
+            SurfaceKey::Main => self.displayed.painted(focus),
+            SurfaceKey::Presenter(_) => {
+                // A Pane Window or a locally selected pane has its own addressed input route.
+                if self.is_layer_stage() || self.surface.presenter_pane_focus.is_some() {
+                    return;
+                }
+                let painted = &mut self.surface.presenter_painted_focus;
+                painted.change(focus.as_deref(), false);
+                painted.submit(focus)
+            }
+        };
+        let Some(frame) = frame else { return };
+        // GPUI can draw synchronously before dispatching a key. The
+        // first frame callback can still precede presentation of that draw.
+        cx.on_next_frame(window, move |_, window, cx| {
+            cx.on_next_frame(window, move |ws, window, _| {
+                ws.with_surface_in(key, window, |ws, _| match key {
+                    SurfaceKey::Main => ws.displayed.finish_focus_frame(frame),
+                    SurfaceKey::Presenter(_) => {
+                        ws.surface.presenter_painted_focus.finish(frame);
+                    }
+                });
+            });
+        });
     }
 
     fn refresh_announced_view(&mut self) {
@@ -3091,7 +3116,8 @@ impl Workspace {
         // An ordinary read can install a peer's new focus before the
         // matching announcement arrives on the event channel.
         let next_focus = self.stage_focus_in(arriving);
-        if self.displayed.fence_changed_focus(next_focus)
+        let local = self.local_pane_focus.as_ref().is_some_and(|focus| focus.confirmed_at(arriving, next_focus));
+        if self.displayed.fence_changed_focus(next_focus, local)
             && let Some(input) = &self.input
         {
             input.invalidate_unaddressed_keys();

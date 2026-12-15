@@ -460,6 +460,12 @@ fn escape_restores_the_float_header_without_sending_input_or_geometry() {
                 })
                 .unwrap();
             draw(workspace, cx);
+            // The fixture moved focus from a tiled pane to the float.
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.simulate_next_frame(cx);
+            })
+            .unwrap();
             let ws = workspace.read(cx).unwrap();
             let initial = ws.painted_bounds("front-top").unwrap();
             let (cols, rows) =
