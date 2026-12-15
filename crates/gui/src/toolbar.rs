@@ -248,8 +248,8 @@ pub struct Toolbar {
     scroll: Spring,
     /// The tab last brought into view and whether it had keyboard focus.
     kept_in_view: Option<(String, bool)>,
-    /// Window button widths and the previous visible width of the tab strip.
-    tab_view: ([f32; 2], f32),
+    /// Window button widths, visible strip width and space for each tab number.
+    tab_view: ([f32; 2], f32, f32),
     chip_press: Spring,
     pane_drop: PaneDropStrip,
     pub claim: Option<Claim>,
@@ -942,10 +942,11 @@ impl Workspace {
                 *w = w.max(share);
             }
         }
+        let number_space = numbers.space(PILL_INNER_GAP);
         let floors: Vec<f32> = pills
             .iter()
             .map(|p| {
-                numbers.space(PILL_INNER_GAP)
+                number_space
                     + if p.renaming {
                         RENAME_MIN
                     } else if p.armed {
@@ -965,10 +966,12 @@ impl Workspace {
         let inset = if overflow { SCROLL_INSET } else { TRACK_INSET };
         let view_w = (track_w - 2.0 * inset).max(0.0);
         let button_widths = [left.width(), right.width()];
-        let (old_buttons, old_view_w) = std::mem::replace(&mut self.toolbar.tab_view, (button_widths, view_w));
+        let (old_buttons, old_view_w, old_number_space) =
+            std::mem::replace(&mut self.toolbar.tab_view, (button_widths, view_w, number_space));
         let old_scroll = self.toolbar.scroll.target();
-        // Follow a shrinking strip only if the user hasn't scrolled the tab out of view.
-        let keep_visible = (view_w < old_view_w || old_buttons != button_widths)
+        // Wider numbers can move a visible tab out of the clip even when
+        // the strip itself hasn't shrunk. Preserve manual scrolling away.
+        let keep_visible = (view_w < old_view_w || old_buttons != button_widths || old_number_space != number_space)
             && self
                 .toolbar
                 .kept_in_view
@@ -3468,6 +3471,48 @@ mod tests {
         // A floor never makes a short pill wider than it wants.
         let (w, _) = fit_pills(&[60.0, 240.0], &[76.0, 76.0], 100.0, 0.0);
         assert_eq!(w[0], 60.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn compact_strip_follows_visible_tabs_when_number_width_changes() {
+        use serde_json::json;
+        crate::workspace::tests::with_test_native_input_workspace(
+            module_path!(),
+            "compact_strip_follows_visible_tabs_when_number_width_changes",
+            |workspace, cx| {
+                cx.simulate_resize(size(px(720.), px(480.)));
+                let draw = |cx: &mut VisualTestContext, revision, count, numbered, selected| {
+                    workspace
+                        .update(cx, |ws, _, cx| {
+                            ws.settings.toolbar_layout = ToolbarLayout::Above;
+                            ws.settings.show_tab_numbers = numbered;
+                            ws.motion = Style::Off;
+                            let tabs: Vec<_> =
+                                (1..=count).map(|i| json!({"window_id":format!("t{i}"),"layers":[]})).collect();
+                            ws.on_view(
+                                json!({"revision":revision,"windows":tabs,"active_window_id":format!("t{selected}")}),
+                            );
+                            cx.notify();
+                        })
+                        .unwrap();
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                    workspace
+                        .update(cx, |ws, _, _| {
+                            let bar = &ws.toolbar;
+                            let x = bar.pills[&format!("t{selected}")].x.target() - bar.scroll.target();
+                            let width = bar.pills[&format!("t{selected}")].w.target();
+                            (x >= -0.01 && x + width <= bar.tab_view.1 + 0.01, bar.scroll.target())
+                        })
+                        .unwrap()
+                };
+                assert!(draw(cx, 1, 12, false, 12).0);
+                assert!(draw(cx, 2, 12, true, 12).0);
+                assert!(draw(cx, 3, 9, true, 9).0);
+                assert!(draw(cx, 4, 10, true, 9).0);
+                workspace.update(cx, |ws, _, _| ws.toolbar.scroll.snap(0.)).unwrap();
+                assert_eq!(draw(cx, 5, 10, false, 9), (false, 0.));
+            },
+        );
     }
 
     #[::core::prelude::v1::test]
