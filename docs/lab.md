@@ -1131,12 +1131,10 @@ check does not time when the client read the file. A workspace test
 applies the change while delivery is suspended and checks for one queued
 request per eligible pane after simulated attachment confirmation.
 
-A workspace test simulates **Auto** appearance changes. It checks that an
-explicit light theme survives a palette change and that dismissing a
-preview reveals the latest followed dark theme. The physical check covers
-terminal defaults only. Workspace and **Settings** appearance, previews,
-overrides and the GNOME appearance notification still need visual checks.
-The single display run skipped the physical monitor move.
+The physical GNOME check covered terminal defaults on a single display.
+The [headless GNOME checks](#headless-gnome-compatibility-checks) also
+covered the workspace, **Settings**, previews, overrides and **Auto**.
+Those visual checks still need a run on a physical desktop.
 
 On Xvfb with Rex Server 1.0.1 at r31, `display-demo` received the
 [Ghostty layout sequence](terminal-client.md#ghostty-with-nested-tmux-on-x11)
@@ -1206,6 +1204,68 @@ host `/tmp`, run the dry kit with a private `/tmp` mount.
   --rex "$REX_FIXTURES/0.1.0-preview.25/rex" \
   --revision 24 --out /path/to/private/kit/results-r24
 ```
+
+## Headless GNOME compatibility checks
+
+These checks used Fedora 44, GNOME Shell 50.6 on Wayland and Rex Server
+1.0.1 at r31. They used a private desktop, bus and client profile.
+
+### Moving a window between scales
+
+The `display-demo` window kept a 120×28 terminal grid at a frame size of
+1000×660 logical pixels. The first virtual output ran at 1440×960 and
+100%. The second ran at 2560×1600 and either 125% or 200%. The Wayland
+trace showed the surface entering and leaving the outputs and receiving
+the corresponding scale changes.
+
+| Scale | Maximized grid | Grid after restoring |
+| --- | --- | --- |
+| 100% | 175×42 | 120×28 |
+| 125% | 251×59 | 120×28 |
+| 200% | 155×35 | 120×28 |
+
+The ruler and cursor stayed aligned. The pane context menu opened near
+the click at all three scales. At 200%, the first screenshot did not
+show the menu. Two repeat moves with a check of the pointer position
+showed the menu both times.
+
+Dragging the split divider at 100% grew the pane from 58 to 68 columns.
+Dragging it back at 200% restored 58 columns.
+
+At each scale, a virtual keyboard sent dead acute then E and AltGr+5
+on `us(intl)`, then AltGr+Q and dead acute then E on `de`. After a paste
+from the private clipboard, the pane contained exactly `é€@é0123456789`.
+With IBus 1.5.34 and libpinyin 1.16.5, typing `nihao` showed preedit at
+the cursor. The pane received nothing until Space committed `你好` once.
+Screenshots showed candidates below the preedit at all three scales.
+At 200% the first capture missed the popup. A repeat with the fixture
+pane focused in a split showed it.
+
+The run did not check physical monitor moves, native Xorg, hand typing,
+copying a selection or dragging a pane by its header.
+
+### Following Ghostty with automatic appearance
+
+The open `theme-demo` workspace and **Settings > Themes** followed a
+replacement palette directory without restarting. The file
+`ghostty/config.ghostty` included `current/palette.conf` with direct hex
+colors. Ghostty 1.4.0-1.fc44 confirmed the valid colors with
+`ghostty +show-config`. Screenshots, OSC 10 and 11 replies and the relay
+log showed how the changes reached the windows and terminal.
+
+- With **Color scheme** set to **Auto**, the client followed the light
+  and dark preferences from the GNOME settings portal. Changing the
+  palette left **Paper** active in light mode. Returning to dark mode
+  revealed the latest colors from **Following Ghostty**.
+- An invalid background kept the previous colors and sent no new theme
+  request. Restoring valid colors updated both windows and the pane.
+- A **Paper** preview in **Change Theme** stayed visible across a palette
+  change. **Settings** and the terminal defaults followed the file.
+  Escape revealed the new colors in the workspace.
+- While the relay was offline, both windows changed but the terminal
+  kept its previous defaults. After reconnecting, the relay recorded
+  one new theme request for the same block and the pane reported the
+  latest colors.
 
 ## Hold and release one GUI's reply
 
