@@ -166,6 +166,14 @@ impl PresenterPaneFocus {
 }
 
 impl LocalPaneFocus {
+    pub(super) fn confirmed_at(&self, revision: u64, block: Option<&str>) -> bool {
+        // A later revision can already include a peer's choice. Presenter
+        // focus can be confirmed by a separate read without a reply revision.
+        self.main.is_none()
+            && self.block.as_deref().is_none_or(|target| Some(target) == block)
+            && matches!(*self.revision.borrow(), Some(FocusView::Confirmed(at)) if at == revision)
+    }
+
     pub(super) fn unanswered(&self) -> bool {
         matches!(*self.revision.borrow(), Some(FocusView::Unanswered(_)))
     }

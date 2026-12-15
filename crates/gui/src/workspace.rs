@@ -3037,8 +3037,13 @@ impl Workspace {
             && self.resume_card.is_none()
     }
 
-    pub(crate) fn note_view_painted(&mut self, focus: Option<String>) {
-        self.displayed.painted(focus);
+    pub(crate) fn note_view_painted(&mut self, focus: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(frame) = self.displayed.painted(focus) else { return };
+        // GPUI can draw synchronously before dispatching a key. The
+        // first frame callback can still precede presentation of that draw.
+        cx.on_next_frame(window, move |_, window, cx| {
+            cx.on_next_frame(window, move |ws, _, _| ws.displayed.finish_focus_frame(frame));
+        });
     }
 
     fn refresh_announced_view(&mut self) {
@@ -3091,7 +3096,9 @@ impl Workspace {
         // An ordinary read can install a peer's new focus before the
         // matching announcement arrives on the event channel.
         let next_focus = self.stage_focus_in(arriving);
-        if self.displayed.fence_changed_focus(next_focus)
+        let local =
+            self.local_pane_focus.as_ref().is_some_and(|focus| focus.confirmed_at(arriving.revision(), next_focus));
+        if self.displayed.fence_changed_focus(next_focus, local)
             && let Some(input) = &self.input
         {
             input.invalidate_unaddressed_keys();
