@@ -11,7 +11,7 @@ releases, see [stable recipe pins][pins].
 
 ### Added
 
-- In `rex-gui`, press the Menu key in a focused terminal to open the pane menu. Existing key bindings take priority.
+- In the main window or a separate pane window, press the Menu key in a focused terminal to open the pane menu. Existing key bindings take priority.
 - Use `sh install.sh --update --package` to update only the installed Debian or RPM package. A separate tarball install keeps its current and previous versions.
 - If a session still fails to refresh after automatic retries, choose **Retry** in `rex-gui` or reopen the current session in `rex-tui`.
 
