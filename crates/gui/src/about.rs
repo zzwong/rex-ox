@@ -135,6 +135,9 @@ fn outcome_of(finished: &updates::writer::Finished) -> (String, Option<String>, 
 pub(crate) fn downloads_disabled(cx: &mut App) {
     for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<AboutWindow>()) {
         let _ = handle.update(cx, |about, _, cx| {
+            if let Some(request) = &mut about.notice_check {
+                request.download.take_if(|candidate| candidate.background);
+            }
             if matches!(&about.outcome, Some(updates::Outcome::Saved(candidate)) if candidate.background) {
                 about.outcome = None;
                 about.confirm_install = false;
@@ -268,11 +271,13 @@ impl AboutWindow {
                         updates::notice::forget_ready(cx);
                         cx.refresh_windows();
                     }
-                    // Direct openings use whatever is prepared. A notice is only
-                    // a shortcut for the exact download the user clicked.
-                    if self.notice_check.as_ref().is_none_or(|request| request.download.as_ref().is_some_and(matches))
-                        && let Some(candidate) = snapshot.ready
+                    // Only the exact download the user clicked can skip the listing.
+                    // Keep a replacement until the listing confirms its version.
+                    if let Some(request) = &mut self.notice_check
+                        && !request.download.as_ref().is_some_and(matches)
                     {
+                        request.download = snapshot.ready;
+                    } else if let Some(candidate) = snapshot.ready {
                         self.set_outcome(updates::Outcome::Saved(candidate), cx);
                     }
                 }
@@ -282,7 +287,7 @@ impl AboutWindow {
                 self.failed = true;
                 self.refused_command = None;
                 self.mutation_message =
-                    "Rex Ox couldn't confirm the installed version. If an installer is running, wait for it to finish, then reopen About Rex Ox. If the warning remains, check both clients with --version before making another change.".into();
+                    "Rex Ox couldn't confirm the installed version. Wait for any installer to finish, then reopen About Rex Ox. If the warning remains, check both clients with --version. After a rollback, use the terminal installer for a release newer than the one you rolled back.".into();
             }
         }
     }
@@ -565,13 +570,21 @@ impl AboutWindow {
                 about.idle_requested &= offered.is_some();
                 // A download may also have finished while the listing was in flight.
                 about.accept_prepared(cx);
+                // A failed listing says nothing about the inspected replacement.
+                // Keep it and the clicked version together for a retry.
+                let retry = outcome.failed() && about.notice_check.as_ref().is_some_and(|r| r.download.is_some());
+                let inspected = about
+                    .notice_check
+                    .as_mut()
+                    .and_then(|request| request.download.take_if(|candidate| offered == Some(&candidate.version)));
+                let outcome = inspected.map_or(outcome, updates::Outcome::Saved);
                 match &about.outcome {
                     Some(updates::Outcome::Saved(_)) if outcome.failed() => about.check_warning = Some(outcome),
                     Some(updates::Outcome::Saved(candidate))
                         if outcome.offered(Instant::now()) == Some(&candidate.version) => {}
                     _ => about.set_outcome(outcome, cx),
                 }
-                if about.changed_update().is_none() {
+                if !retry && about.changed_update().is_none() {
                     about.notice_check = None;
                 }
                 about.offer_relaunch(window, cx);
@@ -2205,7 +2218,9 @@ mod tests {
         handle
             .update(&mut app, |about, _, cx| about.inspected(Err(std::io::ErrorKind::WouldBlock.into()), false, cx))
             .unwrap();
-        assert!(shown(&mut app, handle).0.contains("couldn't confirm the installed version"));
+        let warning = shown(&mut app, handle).0;
+        assert!(warning.contains("couldn't confirm the installed version"));
+        assert!(warning.contains("terminal installer"));
         assert!(!drawn(&mut app, handle, "about-previous-version"));
         assert!(!drawn(&mut app, handle, "about-restart"));
         app.update_window(handle.into(), |_, window, _| window.remove_window()).unwrap();
@@ -2639,9 +2654,10 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn a_changed_notice_requires_review_before_offering_the_replacement() {
-        updates::CHECK_FIXTURE.set(Some(|| updates::Outcome::fixture_offer("1.3.2", Duration::from_secs(60))));
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        for prepared in [true, false] {
+        for (prepared, retry) in [(true, false), (false, false), (true, true)] {
+            let available = || updates::Outcome::fixture_offer("1.3.2", Duration::from_secs(60));
+            updates::CHECK_FIXTURE.set(Some(if retry { || updates::Outcome::Unavailable } else { available }));
             let mut app = TestAppContext::single();
             let copy = updates::fixture_tarball(true, false);
             let handle = about_with(&mut app, copy.clone());
@@ -2660,6 +2676,13 @@ mod tests {
                     about.set_install(InstallGuidance::Ready(Arc::new(copy)), window, cx);
                 })
                 .unwrap();
+            if retry {
+                assert!(drawn(&mut app, handle, "about-check-updates"));
+                assert!(!drawn(&mut app, handle, "about-install-update"));
+                assert!(!drawn(&mut app, handle, "about-show-update"));
+                updates::CHECK_FIXTURE.set(Some(available));
+                click(&mut app, handle, "about-check-updates");
+            }
             assert!(!drawn(&mut app, handle, "about-install-update"));
             handle
                 .update(&mut app, |about, _, cx| {
@@ -2675,7 +2698,14 @@ mod tests {
             assert!(drawn(&mut app, handle, "about-install-update"));
             handle
                 .update(&mut app, |about, _, cx| {
-                    assert_eq!(about.status(cx).title, "Version 1.3.2 is available");
+                    let status = about.status(cx);
+                    if prepared {
+                        assert_eq!(status.title, "Version 1.3.2 is downloaded");
+                        assert!(status.line.contains(&status.title));
+                        assert!(matches!(&about.outcome, Some(updates::Outcome::Saved(c)) if c.version == "1.3.2"));
+                    } else {
+                        assert_eq!(status.title, "Version 1.3.2 is available");
+                    }
                     assert!(about.writer.read(cx).running().is_none());
                 })
                 .unwrap();

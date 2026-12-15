@@ -44,6 +44,49 @@ fn a_receipt_cannot_outlive_eviction_expiry_or_a_replaced_base() {
 }
 
 #[test]
+fn clearing_a_bad_receipt_preserves_unrelated_files_and_refuses_links() {
+    let temp = tempfile::tempdir().unwrap();
+    let copy = crate::updates::fixture_tarball(true, false);
+    let cache = Cache::at(temp.path(), copy.tarball().unwrap()).unwrap();
+    let path = cache.0.path().join(RECORD);
+    let other = cache.0.path().join("other");
+    cache.0.save("other", &"Lab Alpha").unwrap();
+    cache.0.save(RECORD, &"invalid").unwrap();
+    cache.clear().unwrap();
+    assert!(!path.exists());
+    fs::hard_link(&other, &path).unwrap();
+    assert!(cache.lookup(&base()).is_err());
+    assert!(cache.clear().is_err());
+    fs::remove_file(&path).unwrap();
+    symlink(&other, &path).unwrap();
+    assert!(cache.lookup(&base()).is_err());
+    assert!(cache.clear().is_err());
+    assert!(path.is_symlink());
+    assert_eq!(fs::read(&other).unwrap(), br#""Lab Alpha""#);
+}
+
+#[test]
+fn background_cleanup_discards_incomplete_downloads_despite_a_bad_receipt() {
+    let temp = tempfile::tempdir().unwrap();
+    let copy = crate::updates::fixture_tarball(true, false);
+    let cache = Cache::at(temp.path(), copy.tarball().unwrap()).unwrap();
+    let root = cache.0.path();
+    cache.incoming().unwrap().save("SHA256SUMS", &"Lab Alpha").unwrap();
+    cache.publish(&candidate()).unwrap();
+    cache.incoming().unwrap().save("SHA256SUMS", &"Lab Alpha").unwrap();
+    fs::write(root.join(RECORD), b"{").unwrap();
+    cache.discard_background().unwrap();
+    for entry in [RECORD, "ready", "incoming"] {
+        assert!(!root.join(entry).exists());
+    }
+    cache.0.save("other", &"Lab Alpha").unwrap();
+    symlink("other", root.join(RECORD)).unwrap();
+    assert!(cache.discard_background().is_err());
+    assert!(root.join(RECORD).is_symlink());
+    assert_eq!(fs::read(root.join("other")).unwrap(), br#""Lab Alpha""#);
+}
+
+#[test]
 fn a_peer_or_link_cannot_replace_an_incoming_set() {
     let temp = tempfile::tempdir().unwrap();
     let copy = crate::updates::fixture_tarball(true, false);

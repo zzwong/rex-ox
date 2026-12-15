@@ -94,12 +94,41 @@ struct Rollback {
     version: String,
 }
 
+// A saved installer can leave the source in place instead of moving it to
+// the version marker. Neither file is an independent record of what ran.
+struct RollbackVersion {
+    number: String,
+    marked: bool,
+}
+
+impl RollbackVersion {
+    fn read(dir: &Directory, source: &str) -> io::Result<Option<Self>> {
+        let pending = dir.read::<String>(&format!("source-{source}.json"))?;
+        let Some(receipt) = dir.read::<Release>(&format!("verified-{source}.json"))? else {
+            if pending.is_some() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            return Ok(None);
+        };
+        let number = receipt.version;
+        if receipt.name != source || !digest(&receipt.identity) || version(&number).is_none() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let marker = dir.read::<String>(&format!("rolled-back-{number}.json"))?;
+        if pending.is_none() && marker.is_none()
+            || pending.is_some_and(|v| v != number)
+            || marker.as_ref().is_some_and(|v| v != &number)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Some(Self { number, marked: marker.is_some() }))
+    }
+}
+
 impl Record {
-    // A version-wide suppression marker could be from a different attempt.
-    // Only a post-switch record for this exact target can explain the lost link.
-    fn confirmed_return(&self, selected: &Selection, dir: &Directory) -> io::Result<bool> {
+    fn confirmed_return(&self, selected: &Selection, dir: &Directory, store: &Path) -> io::Result<bool> {
         let Some(previous) = &self.previous else { return Ok(false) };
-        if self.phase != Phase::Proposed
+        if !matches!(self.phase, Phase::Proposed | Phase::Unchanged)
             || selected.name != self.base
             || selected.identity != self.identity
             || selected.previous.is_some()
@@ -109,12 +138,39 @@ impl Record {
         {
             return Ok(false);
         }
-        Ok(dir.read::<Rollback>(&format!("rollback-{}.json", self.target))?.is_some_and(|rollback| {
-            rollback.base == self.base
-                && rollback.identity == self.identity
-                && rollback.previous == *previous
-                && rollback.version == self.version
-        }))
+        let restored = |r: &Rollback| r.base == self.base && r.identity == self.identity && r.previous == *previous;
+        if self.phase == Phase::Proposed {
+            // Only a return from this exact stage can settle an unknown switch.
+            return Ok(dir
+                .read::<Rollback>(&format!("rollback-{}.json", self.target))?
+                .is_some_and(|r| restored(&r) && r.version == self.version));
+        }
+        // Only one rollback can consume this link. Check for competing claims
+        // before using any version marker, even if one of the markers is gone.
+        let mut confirmation = None;
+        for entry in std::fs::read_dir(dir.path())? {
+            let name = entry?.file_name();
+            let Some(file) = name.to_str() else { continue };
+            let Some(source) = file.strip_prefix("rollback-").and_then(|s| s.strip_suffix(".json")) else { continue };
+            if release_name(source.as_ref())
+                && let Some(r) = dir.read::<Rollback>(file)?
+                && restored(&r)
+            {
+                if confirmation.is_some() {
+                    return Ok(false);
+                }
+                confirmation = Some((source.to_owned(), r.version));
+            }
+        }
+        let Some((source, number)) = confirmation else { return Ok(false) };
+        // A vetoed stage never switched. The terminal update has its own
+        // release name and install-time receipt, even for the same version.
+        Ok(source != self.base
+            && source != *previous
+            && source != self.target
+            && missing(&store.join(&source))
+            && version(&number) > version(&selected.version)
+            && RollbackVersion::read(dir, &source)?.is_some_and(|r| r.marked && r.number == number))
     }
 
     // Older rollback scripts consume .previous and prune the outgoing
@@ -183,6 +239,10 @@ impl Journal {
             .run(no_vote)
             .map_err(|_| invalid())?;
         let selection = Selection::parse(&packet, name).ok_or_else(invalid)?;
+        let store = tarball.data.join(".rex-ox-installer-v1");
+        if !missing(&store.join(name).join(".rollback-unconfirmed")) {
+            return Err(invalid());
+        }
         if let Some(mut record) = self.0.read::<Record>(FILE)? {
             if record.schema != 1
                 || !release_name(record.target.as_ref())
@@ -194,22 +254,30 @@ impl Journal {
             {
                 return Err(invalid());
             }
-            let store = tarball.data.join(".rex-ox-installer-v1");
             let target_gone = missing(&store.join(&record.target));
-            let reconciled = match record.reconcile(&selection, target_gone) {
-                None if target_gone && record.confirmed_return(&selection, &self.0)? => Some(Phase::RolledBack),
-                other => other,
-            };
+            let mut reconciled = record.reconcile(&selection, target_gone);
+            let returned =
+                reconciled.is_none() && target_gone && record.confirmed_return(&selection, &self.0, &store)?;
+            if returned && record.phase == Phase::Proposed {
+                reconciled = Some(Phase::RolledBack);
+            }
             // The next proposal replaces transaction.json. Keep a confirmed
             // rollback even if that proposal is vetoed or itself rolled back.
             if record.phase == Phase::RolledBack || reconciled == Some(Phase::RolledBack) {
                 self.record_rollback(&record.version)?;
-            } else if let Some(source) = record.retired_source(&selection)
-                && missing(&store.join(source))
-                && let Some(number) = self.0.read::<String>(&format!("source-{source}.json"))?
-            {
-                // This evidence can veto a retry, never resolve an unknown switch.
-                self.record_rollback(&number)?;
+            } else if let Some(source) = record.retired_source(&selection) {
+                // A proposal can be vetoed before either receipt exists. A
+                // retired base, in contrast, was definitely installed.
+                if let Some(retired) = RollbackVersion::read(&self.0, source)? {
+                    if !missing(&store.join(source))
+                        || (record.phase == Phase::Proposed && retired.number != record.version)
+                    {
+                        return Err(invalid());
+                    }
+                    self.record_rollback(&retired.number)?;
+                } else if record.phase == Phase::Unchanged {
+                    return Err(invalid());
+                }
             }
             match reconciled {
                 Some(phase) if phase != record.phase => {
@@ -217,7 +285,7 @@ impl Journal {
                     self.0.save(FILE, &record)?;
                 }
                 Some(_) => (),
-                None if record.superseded(&selection, &store) => {
+                None if returned || record.superseded(&selection, &store) => {
                     std::fs::remove_file(self.0.path().join(FILE))?;
                     self.0.sync()?;
                 }

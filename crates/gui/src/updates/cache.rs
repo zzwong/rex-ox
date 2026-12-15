@@ -103,10 +103,18 @@ impl Cache {
         Ok(Self(updates.child(&key, true)?.lock()?))
     }
 
+    fn receipt(&self) -> io::Result<Option<Candidate>> {
+        // A truncated or invalid receipt cannot vouch for any of the saved bytes.
+        // clear() still checks ownership and file type independently of the JSON.
+        match self.0.read(RECORD) {
+            Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => Ok(None),
+            other => other,
+        }
+    }
+
     pub fn lookup(&self, selection: &Selection) -> io::Result<Option<Candidate>> {
         self.discard("incoming")?;
-        let record = self.0.read::<Candidate>(RECORD)?;
-        if let Some(candidate) = record
+        if let Some(candidate) = self.receipt()?
             && candidate.matches(selection)
             && self.assets().is_ok()
         {
@@ -150,17 +158,14 @@ impl Cache {
     }
 
     pub fn discard_background(&self) -> io::Result<()> {
-        if self.0.read::<Candidate>(RECORD)?.is_some_and(|c| c.background) {
+        if self.receipt()?.is_none_or(|c| c.background) {
             self.clear()?;
         }
         self.discard("incoming")
     }
 
     pub fn clear(&self) -> io::Result<()> {
-        if let Some(record) = self.0.read::<Candidate>(RECORD)? {
-            if record.schema != 1 {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
+        if self.0.open_record(RECORD)?.is_some() {
             fs::remove_file(self.0.path().join(RECORD))?;
             self.0.sync()?;
         }

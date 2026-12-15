@@ -41,7 +41,7 @@ impl Directory {
         Ok(self)
     }
 
-    pub fn read<T: DeserializeOwned>(&self, name: &str) -> io::Result<Option<T>> {
+    pub fn open_record(&self, name: &str) -> io::Result<Option<(File, u64)>> {
         let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
         let file = match openat(&self.0, name, flags, Mode::empty()) {
             Ok(fd) => File::from(fd),
@@ -49,17 +49,20 @@ impl Directory {
             Err(error) => return Err(error.into()),
         };
         let meta = file.metadata()?;
-        if !meta.is_file()
-            || meta.uid() != getuid().as_raw()
-            || meta.mode() & 0o7777 != 0o600
-            || meta.nlink() != 1
-            || meta.len() > 4096
-        {
+        if !meta.is_file() || meta.uid() != getuid().as_raw() || meta.mode() & 0o7777 != 0o600 || meta.nlink() != 1 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Some((file, meta.len())))
+    }
+
+    pub fn read<T: DeserializeOwned>(&self, name: &str) -> io::Result<Option<T>> {
+        let Some((file, len)) = self.open_record(name)? else { return Ok(None) };
+        if len > 4096 {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut bytes = Vec::new();
         file.take(4097).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != meta.len() {
+        if bytes.len() as u64 != len {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(Some(serde_json::from_slice(&bytes)?))

@@ -117,25 +117,192 @@ fn check_saved_rollback(base: &Tarball, script: &Path) {
     assert_rollback_suppression(base);
 }
 
-#[test]
-fn rollback_suppression_after_veto_of_a_newer_proposal() {
+fn veto_relaunch(base: &Tarball) -> Tarball {
     use crate::updates::{presence::Presence, writer};
     use gpui_kit::TestAppContext;
+    assert!(matches!(install(base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+    let installed = base.reread().unwrap();
+    assert!(installed.previous);
+    let mut app = TestAppContext::single();
+    let writer = app.update(|cx| {
+        cx.set_global(Presence::enter(&base.data, None).unwrap());
+        writer::writer(cx)
+    });
+    let (commit, _) = writer.update(&mut app, |_, cx| Commit::new(None, cx));
+    assert!(matches!(install(&installed, "9.0.3", None, Some(commit), |_| {}), Ended::Blocked(_)));
+    let record = Journal::open(&base.data).unwrap().0.read::<serde_json::Value>("transaction.json").unwrap().unwrap();
+    assert_eq!(record["phase"], "Unchanged");
+    assert_eq!(record["version"], "9.0.3");
+    assert_eq!(record["previous"], base.selected.to_str().unwrap());
+    installed
+}
+
+#[test]
+fn rollback_suppression_after_veto_of_a_newer_proposal() {
     offline(|base, script| {
-        assert!(matches!(install(&base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
-        let installed = base.reread().unwrap();
-        let mut app = TestAppContext::single();
-        let writer = app.update(|cx| {
-            cx.set_global(Presence::enter(&base.data, None).unwrap());
-            writer::writer(cx)
-        });
-        let (commit, _) = writer.update(&mut app, |_, cx| Commit::new(None, cx));
-        assert!(matches!(install(&installed, "9.0.3", None, Some(commit), |_| {}), Ended::Blocked(_)));
-        let record =
-            Journal::open(&base.data).unwrap().0.read::<serde_json::Value>("transaction.json").unwrap().unwrap();
-        assert_eq!(record["phase"], "Unchanged");
-        assert_eq!(record["version"], "9.0.3");
+        veto_relaunch(&base);
         check_saved_rollback(&base, script);
+    });
+}
+
+#[test]
+fn conflicting_retired_source_keeps_the_veto_unresolved() {
+    offline(|base, script| {
+        let installed = veto_relaunch(&base);
+        let name = installed.selected.to_str().unwrap();
+        let source = format!("source-{name}.json");
+        Journal::open(&base.data).unwrap().0.save(&source, &"9.0.4").unwrap();
+        terminal(script, &["--rollback"]);
+        let restored = installed.reread().unwrap();
+        assert_eq!(restored.selected, base.selected);
+        assert!(inspect(&restored).is_err());
+        let journal = Journal::open(&base.data).unwrap();
+        assert!(journal.0.path().join("transaction.json").exists());
+        assert!(!journal.suppressed("9.0.4").unwrap());
+    });
+}
+
+#[test]
+fn older_rollback_requires_consistent_evidence_for_the_retired_source() {
+    offline(|base, script| {
+        let installed = veto_relaunch(&base);
+        terminal(script, &["--rollback"]);
+        let journal = Journal::open(&base.data).unwrap();
+        let dir = journal.0.path();
+        let name = installed.selected.to_str().unwrap();
+        let source = format!("source-{name}.json");
+        // The 1.4.0 rollback switches back without publishing a version marker.
+        std::fs::remove_file(dir.join("rolled-back-9.0.2.json")).unwrap();
+        journal.0.save(&source, &"9.0.4").unwrap();
+        assert!(journal.inspect(&base).is_err());
+        assert!(!journal.suppressed("9.0.4").unwrap());
+        std::fs::remove_file(dir.join(&source)).unwrap();
+        assert!(journal.inspect(&base).is_err());
+        journal.0.save(&source, &"9.0.2").unwrap();
+        std::fs::remove_file(dir.join(format!("verified-{name}.json"))).unwrap();
+        assert!(journal.inspect(&base).is_err());
+        assert!(dir.join("transaction.json").exists());
+    });
+}
+
+#[test]
+fn missing_terminal_rollback_evidence_blocks_automatic_reinstallation_without_a_proposal() {
+    offline(|base, script| {
+        terminal(script, &["--tarball", "--update", "--version", "v9.0.2"]);
+        let installed = base.reread().unwrap();
+        let dir = base.data.join(".rex-ox-update-v1");
+        for prefix in ["verified", "source"] {
+            std::fs::remove_file(dir.join(format!("{prefix}-{}.json", installed.selected.to_str().unwrap()))).unwrap();
+        }
+        terminal(script, &["--rollback"]);
+        assert_eq!(base.reread().unwrap().selected, base.selected);
+        assert!(inspect(&base).is_err());
+        terminal(script, &["--tarball", "--update", "--version", "v9.0.3"]);
+        assert_eq!(inspect(&base.reread().unwrap()).unwrap().version, "9.0.3");
+    });
+}
+
+#[test]
+fn veto_then_terminal_update_and_offline_rollback_allows_a_newer_install() {
+    offline(|base, script| {
+        let installed = veto_relaunch(&base);
+        terminal(script, &["--tarball", "--update", "--version", "v9.0.3"]);
+        let outgoing = installed.reread().unwrap().selected;
+        terminal(script, &["--rollback"]);
+        let current = installed.reread().unwrap();
+        {
+            let journal = Journal::open(&current.data).unwrap();
+            let record = journal.0.read::<serde_json::Value>("transaction.json").unwrap().unwrap();
+            let name = format!("rollback-{}.json", outgoing.to_str().unwrap());
+            let evidence = journal.0.read::<serde_json::Value>(&name).unwrap().unwrap();
+            assert!(journal.suppressed("9.0.3").unwrap());
+            for (field, wrong) in [
+                ("base", "release.aaaaaaaa".into()),
+                ("identity", "b".repeat(64)),
+                ("previous", "release.cccccccc".into()),
+                ("version", "9.0.4".into()),
+            ] {
+                let mut conflict = evidence.clone();
+                conflict[field] = wrong.into();
+                journal.0.save(&name, &conflict).unwrap();
+                assert!(journal.inspect(&current).is_err(), "accepted mismatched {field}");
+            }
+            journal.0.save(&name, &evidence).unwrap();
+            let mut unresolved = record.clone();
+            unresolved["phase"] = "Proposed".into();
+            journal.0.save("transaction.json", &unresolved).unwrap();
+            assert!(journal.inspect(&current).is_err());
+            journal.0.save("transaction.json", &record).unwrap();
+        }
+        restored(&installed);
+        assert!(matches!(install(&current, "9.0.4", None, None, |_| {}), Ended::Done { .. }));
+        let journal = Journal::open(&current.data).unwrap();
+        let pair = journal.inspect(&current.reread().unwrap()).unwrap();
+        assert_eq!(pair.version, "9.0.4");
+        assert_eq!(pair.previous.unwrap().name, installed.selected.to_str().unwrap());
+        assert!(journal.suppressed("9.0.3").unwrap());
+    });
+}
+
+#[test]
+fn wrong_source_version_cannot_confirm_a_return_after_veto() {
+    offline(|base, script| {
+        let installed = veto_relaunch(&base);
+        terminal(script, &["--tarball", "--update", "--version", "v9.0.3"]);
+        let outgoing = installed.reread().unwrap().selected;
+        let name = outgoing.to_str().unwrap();
+        Journal::open(&base.data).unwrap().0.save(&format!("source-{name}.json"), &"9.0.4").unwrap();
+        terminal(script, &["--rollback"]);
+        let restored = installed.reread().unwrap();
+        assert_eq!(restored.selected, installed.selected);
+        let journal = Journal::open(&base.data).unwrap();
+        assert!(journal.inspect(&restored).is_err());
+        assert!(journal.0.path().join("transaction.json").exists());
+        assert!(!journal.0.path().join(format!("rollback-{name}.json")).exists());
+        assert!(!journal.suppressed("9.0.4").unwrap());
+    });
+}
+
+#[test]
+fn competing_confirmations_cannot_retire_a_veto() {
+    offline(|base, script| {
+        let installed = veto_relaunch(&base);
+        terminal(script, &["--tarball", "--update", "--version", "v9.0.3"]);
+        let outgoing = installed.reread().unwrap().selected;
+        terminal(script, &["--rollback"]);
+        let restored = installed.reread().unwrap();
+        let journal = Journal::open(&base.data).unwrap();
+        let file = format!("rollback-{}.json", outgoing.to_str().unwrap());
+        let mut other = journal.0.read::<serde_json::Value>(&file).unwrap().unwrap();
+        other["version"] = "9.0.4".into();
+        journal.0.save("rollback-release.aaaaaaaa.json", &other).unwrap();
+        journal.record_rollback("9.0.4").unwrap();
+        std::fs::remove_file(journal.0.path().join("rolled-back-9.0.3.json")).unwrap();
+        assert!(journal.inspect(&restored).is_err());
+        journal.record_rollback("9.0.3").unwrap();
+        assert!(journal.inspect(&restored).is_err());
+        assert!(journal.0.path().join("transaction.json").exists());
+    });
+}
+
+#[test]
+fn malformed_receipt_forces_fresh_manual_preparation() {
+    offline(|base, _| {
+        let saved = pin(&base, "9.0.2", None).unwrap();
+        let corrupt = || {
+            let cache = Cache::open(&base).unwrap();
+            std::fs::write(cache.0.path().join("receipt.json"), b"{").unwrap();
+            let archive = format!("rex-ox-9.0.2-linux-{}.tar.gz", env::consts::ARCH);
+            std::fs::write(cache.assets().unwrap().path().join(archive), b"Lab Alpha").unwrap();
+        };
+        corrupt();
+        assert!(matches!(pin(&base, "9.0.2", Some(&saved)), Err(Ended::Refused(_))));
+        assert!(pin(&base, "9.0.2", None).is_ok());
+        corrupt();
+        assert_eq!(
+            install(&base, "9.0.2", None, None, |_| {}),
+            Ended::Done { version: Some("9.0.2".into()), unchanged: false }
+        );
     });
 }
 

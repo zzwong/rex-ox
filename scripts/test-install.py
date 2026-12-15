@@ -839,6 +839,49 @@ class InstallTests(unittest.TestCase):
                 self.assertEqual(other.read_text(), 'Lab Alpha')
                 self.assertEqual(json.loads(malformed.read_text())['version'], '09.0.3')
 
+    def test_rollback_suppression_survives_device_renumbering(self):
+        for tag in (TAG, NEW_TAG, 'v9.0.3'):
+            self.publish(tag)
+        first = self.assert_selected(self.run_installer('--tarball'), TAG)
+        second = self.assert_selected(self.run_installer('--update', tag=NEW_TAG), NEW_TAG, previous=first)
+        third = self.assert_selected(self.run_installer('--update', tag='v9.0.3'), 'v9.0.3', previous=second)
+        directory = self.data / '.rex-ox-update-v1'
+        self.mock_tools('stat', 'find')
+        result = self.run_installer('--rollback', tag=None, device=str(self.store.stat().st_dev + 1))
+        self.assertEqual(self.assert_selected(result, NEW_TAG), second)
+        self.assertNotIn(b'may install it automatically again', result.stderr)
+        self.assertEqual((directory / 'rolled-back-9.0.3.json').read_text(), '"9.0.3"')
+        self.assertEqual(json.loads((directory / f'rollback-{third}.json').read_bytes())['previous'], first)
+
+    def test_offline_rollback_suppresses_the_version_without_cmp(self):
+        self.publish()
+        self.publish(NEW_TAG)
+        first = self.assert_selected(self.run_installer('--tarball'), TAG)
+        self.run_installer('--update', tag=NEW_TAG)
+        for tool in ('curl', 'jq', 'cmp'):
+            (self.tools / tool).unlink()
+        result = self.run_installer('--rollback', tag=None)
+        self.assertEqual(self.assert_selected(result, TAG), first)
+        self.assertNotIn(b'may install it automatically again', result.stderr)
+        self.assertEqual((self.data / '.rex-ox-update-v1/rolled-back-9.0.2.json').read_text(), '"9.0.2"')
+
+    def test_rollback_does_not_confirm_a_damaged_source_version(self):
+        for tag in (TAG, NEW_TAG, 'v9.0.3'):
+            self.publish(tag)
+        first = self.assert_selected(self.run_installer('--tarball'), TAG)
+        second = self.assert_selected(self.run_installer('--update', tag=NEW_TAG), NEW_TAG, previous=first)
+        third = self.assert_selected(self.run_installer('--update', tag='v9.0.3'), 'v9.0.3', previous=second)
+        directory = self.data / '.rex-ox-update-v1'
+        (directory / f'source-{third}.json').write_text('"9.0.4"')
+        result = self.run_installer('--rollback', tag=None)
+        self.assertEqual(self.assert_selected(result, NEW_TAG), second)
+        self.assertIn(b'Rex Ox may install it automatically again', result.stderr)
+        self.assertFalse((directory / 'rolled-back-9.0.4.json').exists())
+        self.assertFalse((directory / f'rollback-{third}.json').exists())
+        self.assertTrue((self.current / '.rollback-unconfirmed').is_file())
+        self.run_installer('--uninstall', tag=None)
+        self.assertFalse(self.store.exists())
+
     def test_rollback_checks_the_existing_marker_instead_of_the_move_status(self):
         self.publish()
         self.publish(NEW_TAG)

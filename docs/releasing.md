@@ -770,25 +770,48 @@ It saves the failed pair in `.rex-ox-update-v1/failed-launch.json`. That
 record stops another in-app install of the failed release against the same
 predecessor. It does not block a terminal install or authorize a switch.
 
-Before an update switches releases, the installer saves the verified
-version in `source-release.XXXXXXXX.json` beside `transaction.json`. The
-name matches the staged release. On rollback it moves the outgoing
-release's record to `rolled-back-VERSION.json` before switching back.
-It does not need to launch the outgoing clients or trust the last desktop
-proposal. The desktop also records the outgoing version after confirming
-a rollback of a pair that predates these records. If an older saved script
-leaves a version receipt behind, the desktop can use it to block a retry,
-not to authorize a switch.
+Before an update switches releases, the installer writes two private
+records beside `transaction.json`. `source-release.XXXXXXXX.json` holds
+the version. `verified-release.XXXXXXXX.json` binds the release name and
+the version both staged clients reported to the SHA-256 digest of their
+payload inventory. The receipt does not depend on device or inode numbers.
+The live identity checks for a supervised switch still use both.
 
-When rollback consumes the restored release's own `.previous` link, the
-installer writes `rollback-release.XXXXXXXX.json` after switching back.
+Before switching back, the installer checks the outgoing source record
+against the verified receipt and the outgoing payload inventory. It moves
+the source record to `rolled-back-VERSION.json` to prevent automatic
+reinstallation. Rollback does not run the outgoing clients. If the records
+are missing or disagree, or the installer cannot save the marker, terminal
+rollback leaves `.rollback-unconfirmed` in the restored release. This
+blocks desktop updates only for that release. Installing an intermediate
+release from the terminal lifts the hold. Check both clients with
+`--version`. Turn off **Install updates automatically** or install a
+release newer than the one you rolled back.
+
+The 1.4.0 installer writes neither receipt. For updates made by that
+installer, **Use previous version** can restore the previous release
+without recording the version you left. This can happen after a vetoed
+update or if the desktop exits or cannot reacquire the journal lock after
+the switch. The rolled-back version can then install automatically again.
+
+If the 1.4.0 script performs the rollback, it writes no marker or
+confirmation. When a desktop proposal identifies the retired release,
+the desktop can use a matching source and verified receipt to block a
+retry. It cannot infer a rollback that left no evidence.
+
+After switching back, the current installer writes
+`rollback-release.XXXXXXXX.json` only if it consumed the restored release's
+own `.previous` link and confirmed the outgoing version's rollback marker.
 The filename identifies the outgoing release. The record binds its version
 to the restored release name and identity and the link it consumed. If the
 desktop was interrupted before it confirmed the update, it checks that
-record against its proposal and the inspected selection. A version number
-alone cannot explain a missing link. If the selector rename fails and
-both links still point to their original releases, the installer restores
-the inputs for a later rollback attempt. It does not confirm the return.
+record against its exact target and the inspected selection. After a veto,
+a terminal update has a different target. The desktop requires a single
+confirmation for the restored identity and consumed link, a matching
+verified receipt and the version marker. Conflicting evidence leaves the
+proposal unresolved. If the selector rename fails and both links still
+point to their original releases, the installer restores the inputs for a
+later rollback attempt. It does not confirm the return.
 Check both rollback routes offline, then offer a newer stable release.
 
 If neither the state nor the settings folder can save **Later**, the
