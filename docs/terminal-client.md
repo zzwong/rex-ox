@@ -12,13 +12,10 @@ Each Rex pane is mirrored in its own `libghostty` terminal and drawn into a
 split layout. Typing goes back to the server as key events, so Rex encodes
 them for each program and its keybindings still apply.
 
-`rex-tui` draws in the terminal you launch it from. If that terminal
-supports your screen reader, you may be able to read and navigate the
-output with the terminal's own accessibility features.
-Check what your reader announces before relying on automatic speech.
-In an X11 lab with VTE 0.84.1, the synthetic screen appeared in
-`rex-tui`, but Orca 50.3 logged “blank” and did not read the screen
-updates automatically. The check did not cover manual review commands.
+Your screen reader sees the terminal you launch `rex-tui` from. It can
+read across pane boundaries. [Check the review keys](#screen-reader-review)
+before using them in a live pane. A key that reads a line can also send
+input to the program.
 
 Opening or switching to a session takes ownership of its terminals. Each
 pane has one shared PTY grid, sized by its current owner. When another
@@ -50,6 +47,47 @@ then uppercase `U` to restore the latest item. When the GUI restores a pane,
 an attached TUI can show its live output without reattaching. See the
 [Undo close lifetime rules](#undo-close) and the
 [mixed-client lab](lab.md#run-the-mixed-gui-and-tui-handoff).
+
+## Screen reader review
+
+Orca's **Flat Review** can read a line, a word or a character in
+`rex-tui`. Test the keys in an idle session first. In a GTK 3 terminal
+the program sometimes received arrow and page keys and a minus sign
+while Orca requested speech. This happened even outside Rex.
+
+In a private X11 lab with GTK 4 and VTE 0.84.1, these steps let Orca
+50.3 read the output without sending any review keys to either program.
+The check used Orca's desktop keyboard layout with Num Lock off.
+
+1. Press Ctrl+] then `[` for [copy mode](#keyboard-copy-mode). Check
+   that the status line says COPY. Review keys may move the copy cursor.
+2. Press keypad 8 for the current line. Review started on the COPY line.
+   Insert+keypad 7 moved to the top of the window. Keypad 9 then moved
+   down to the first line of output.
+3. Use keypad 5 for the current word and keypad 6 for the next word.
+   Keypad 2 read the current character, including `界`.
+4. Press keypad minus to leave **Flat Review**, then Escape to leave
+   copy mode.
+
+In GTK 4, the programs received no review keys even outside copy mode.
+In GTK 3 with the same VTE version, copy mode kept the keys out of the
+programs, but after keypad 3 and keypad 6 Orca read COPY again.
+
+Each terminal showed three synthetic lines in the same 80 × 24 window,
+first directly, then through `rex-tui` with Rex Server 1.0.1 (API r31).
+AT-SPI exposed the text on both paths. With two panes, line review read
+across both. Outside copy mode, Ctrl+] then `o` moved focus. Word and
+character review then started in the second pane. This still worked
+after resizing to 96 × 28.
+
+Automatic speech varied. In the GTK 3 check Orca logged “blank” on
+initial focus. It saw the direct text insertion but skipped speech
+because it could not identify a cause. After keyboard input it treated
+the `rex-tui` update as command output and requested all three lines.
+
+The checks compared muted English speech requests with raw input logs.
+They did not test pronunciation or establish that arbitrary terminal
+output is safe to share with a reader.
 
 ## Launching and connecting
 

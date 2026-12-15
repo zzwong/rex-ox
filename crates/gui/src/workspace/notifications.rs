@@ -397,6 +397,8 @@ impl Workspace {
         } else if self.toast.take().is_some() {
             self.plain_http_warning = None;
             cx.notify();
+        } else if self.file_transfer.dismiss_ended() {
+            cx.notify();
         }
     }
 

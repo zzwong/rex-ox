@@ -101,8 +101,13 @@ fn a_refused_switch_discards_an_unfinished_composition() {
         let attach = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
         assert_eq!(attach["method"], "session.attach");
         ws.replace_and_mark_text_in_range(None, "´", None, window, cx);
-        rt.block_on(answer(&mut peer, &attach, json!({"error":{"code":"not_found","message":"gone"}})));
+        let private = "private.example.invalid /private/folder program-output";
+        rt.block_on(answer(&mut peer, &attach, json!({"error":{"code":"busy","message":private}})));
         ws.on_msg(rt.block_on(message(&mut rx)), cx);
+        let toast = ws.toast.as_ref().unwrap();
+        assert!(toast.text.contains(private));
+        assert!(toast.accessible_message.is_none());
+        assert_eq!(ws.switch_result_notice(true, cx).unwrap().1, "Session switch failed");
         assert!(!ws.is_switching());
         assert!(ws.surface.marked_text.is_none());
         ws.replace_text_in_range(None, "é", window, cx);

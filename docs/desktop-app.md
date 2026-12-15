@@ -2274,23 +2274,47 @@ screen reader.
   It appeared in the workspace and **Settings** on GNOME Wayland, but
   not in the X11 check.
 
-The copy version and debug info confirmations expose their text and a
-**Dismiss Notice** button in the accessibility tree. Other workspace
-notices do not expose their text. Press Ctrl+Alt+Shift+. to run
-**Dismiss Notice**. Update notices are announced.
+A screen reader can announce these workspace notices without moving
+keyboard focus.
+
+- **Copy Version Info** and **Copy Debug Info** announce the confirmation.
+  Update notices are also announced.
+- When you switch to another session on the same host, the app announces
+  “Session switched” when the new view opens, “Session switch failed”
+  for a switch error notice, or “Session switch cancelled” if you cancel
+  the pending switch. This does not cover tab or host switches.
+- A file transfer card announces whether an upload or download completed,
+  failed, stopped after a connection change or was cancelled. A download
+  can also report skipped links. An upload can report that some files may
+  have changed or that the outcome is unknown. Closing a file chooser
+  before starting a transfer does not announce a cancellation.
+
+These outcome messages omit file names, paths, host names, terminal output
+and server error text. The transfer confirmation still names the files
+and destination. Press Ctrl+Alt+Shift+. for **Dismiss Notice**. If both a
+notice and a finished transfer card are present, dismiss the notice first.
+Dismissing a notice never stops a running transfer.
 
 In private X11 and GNOME Wayland labs, Orca 50.3 requested speech for
 the next tab's name when Right moved focus, before Enter selected it.
 It requested “Copied version info” once per **Copy Version Info** action.
 The pane received keyboard input after **Dismiss Notice** and after
-the notice expired. These checks used Orca's English speech log with
-sound muted. They did not assess pronunciation or interruptions.
+the notice expired.
+
+With Rex Server 1.0.1 (API r31), each lab recorded one AT-SPI announcement
+and one Orca speech request per result for two completed session switches,
+three failures, one cancellation, a completed upload and download, a
+failed upload and a cancelled upload. One failure replaced another. The
+synthetic server error appeared on screen. Its host name, path and program
+output stayed out of the announcements and speech log. These checks used
+Orca's English speech log with sound muted. They did not assess
+pronunciation or interruptions.
 
 Rex Ox does not expose terminal text, scrollback, or text selections to
 screen readers. The server owns the terminal, and the desktop app cannot
 verify that the output is safe to share. A terminal with screen reader
 support may let you read output from
-[`rex-tui`](terminal-client.md#what-the-client-shows). To read a pane as
+[`rex-tui`](terminal-client.md#screen-reader-review). To read a pane as
 text without attaching, run `rex capture -s SESSION -b BLOCK --trim`.
 Run **Copy Block ID** from the palette to get the block ID.
 

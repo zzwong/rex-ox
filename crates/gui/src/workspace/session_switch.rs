@@ -141,6 +141,9 @@ impl Workspace {
             self.retire_session_composition();
         }
         if let Some(error) = error {
+            if self.switches.destination.as_deref().is_some_and(|id| id != self.shown_id()) {
+                self.report_switch("Session switch failed");
+            }
             self.toast(error, true);
         }
         self.continue_session_switch(false);

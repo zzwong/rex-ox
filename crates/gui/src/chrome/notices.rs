@@ -155,11 +155,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id("toast-status")
-                                        .when_some(accessible_message, |d, message| {
-                                            d.role(Role::Status).aria_label(message).a11y_synthetic_children(|tree| {
-                                                tree.parent_node().set_live(accesskit::Live::Polite)
-                                            })
-                                        })
+                                        .when_some(accessible_message, crate::a11y::notice_status)
                                         .when(!toast.wrap, |d| d.truncate())
                                         .child(toast.text.clone()),
                                 )

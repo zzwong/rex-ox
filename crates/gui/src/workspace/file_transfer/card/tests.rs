@@ -210,3 +210,29 @@ fn download_actions_confirm_copy_and_report_a_failed_reveal() {
         },
     );
 }
+
+#[::core::prelude::v1::test]
+fn dismiss_notice_only_closes_the_current_finished_transfer_after_toasts() {
+    use crate::workspace::{Command, tests::with_test_workspace};
+    let name = "dismiss_notice_only_closes_the_current_finished_transfer_after_toasts";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        handle
+            .update(app, |ws, _, cx| {
+                let old = start_card_job(&mut ws.file_transfer, Direction::Upload, &rt);
+                ws.command(Command::DismissNotice, cx);
+                assert_eq!(ws.file_transfer.running(), Some(Direction::Upload));
+                ws.file_transfer.job.as_mut().unwrap().end(Outcome::Cancelled, false, Instant::now());
+                start_card_job(&mut ws.file_transfer, Direction::Download, &rt);
+                ws.file_transfer.job.as_mut().unwrap().end(Outcome::Failed("private".into()), false, Instant::now());
+                ws.dismiss_transfer_card(old, cx);
+                ws.toast("private", true);
+                ws.command(Command::DismissNotice, cx);
+                assert!(ws.toast.is_none());
+                assert!(ws.file_transfer.job.is_some());
+                ws.command(Command::DismissNotice, cx);
+                assert!(ws.file_transfer.job.is_none());
+            })
+            .unwrap();
+    });
+}

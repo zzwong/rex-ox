@@ -180,6 +180,7 @@ impl Workspace {
             home: binding.home.clone(),
         };
         let ended = Ended {
+            accessible_message: direction.failure_message(),
             text: text.to_owned(),
             detail: Some(why),
             skipped_note: None,

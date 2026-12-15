@@ -59,6 +59,13 @@ pub(crate) enum Direction {
 }
 
 impl Direction {
+    fn failure_message(self) -> &'static str {
+        match self {
+            Self::Upload => "Upload failed",
+            Self::Download => "Download failed",
+        }
+    }
+
     fn noun(self) -> &'static str {
         match self {
             Self::Upload => "upload",
@@ -242,6 +249,25 @@ impl fmt::Debug for Outcome {
 }
 
 impl Outcome {
+    fn accessible_message(&self, direction: Direction) -> &'static str {
+        match self {
+            Self::Uploaded(_) => "Upload complete",
+            Self::Downloaded { skipped_links: 0, .. } => "Download complete",
+            Self::Downloaded { .. } => "Download complete. Some links were skipped.",
+            Self::Failed(_) | Self::BlockUnconfirmed => direction.failure_message(),
+            Self::UploadWriteFailed(_) => "Upload failed. Some files may have changed.",
+            Self::Unknown => "Upload outcome unknown",
+            Self::Cancelled => match direction {
+                Direction::Upload => "Upload cancelled",
+                Direction::Download => "Download cancelled",
+            },
+            Self::Disconnected => match direction {
+                Direction::Upload => "Upload stopped. Connection changed.",
+                Direction::Download => "Download stopped. Connection changed.",
+            },
+        }
+    }
+
     fn of_error(e: &anyhow::Error) -> Self {
         if block_create_unconfirmed(e) {
             Self::BlockUnconfirmed
@@ -272,6 +298,7 @@ enum Tone {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Ended {
+    accessible_message: &'static str,
     text: String,
     detail: Option<String>,
     skipped_note: Option<String>,
@@ -307,6 +334,7 @@ impl Label {
 
     fn ended(&self, outcome: Outcome) -> Ended {
         let title = self.direction.title();
+        let accessible_message = outcome.accessible_message(self.direction);
         let mut skipped_note = None;
         let mut local_download = None;
         let (text, detail, tone) = match outcome {
@@ -354,7 +382,7 @@ impl Label {
                 (format!("{title} stopped"), Some(format!("The connection to {} changed.", self.host)), Tone::Failed)
             }
         };
-        Ended { text, detail, skipped_note, local_download, tone }
+        Ended { accessible_message, text, detail, skipped_note, local_download, tone }
     }
 }
 
@@ -480,6 +508,10 @@ pub(crate) struct Transfers {
 }
 
 impl Transfers {
+    pub(super) fn dismiss_ended(&mut self) -> bool {
+        self.job.take_if(|job| matches!(job.state, State::Ended { .. })).is_some()
+    }
+
     fn next(&mut self) -> u64 {
         self.seq += 1;
         self.seq
@@ -885,6 +917,7 @@ mod tests {
         assert_eq!(
             up.ended(Outcome::Uploaded("/home/u/src/app".into())),
             Ended {
+                accessible_message: "Upload complete",
                 text: "Uploaded 2 items to Studio".into(),
                 detail: Some("~/src/app".into()),
                 skipped_note: None,
@@ -914,6 +947,33 @@ mod tests {
         assert!(failed.detail.unwrap().contains("Some files may have changed. Check ~/src/app on Studio"));
         assert_eq!(up.ended(Outcome::Cancelled).text, "Upload cancelled");
         assert_eq!(up.ended(Outcome::Disconnected).detail.as_deref(), Some("The connection to Studio changed."));
+    }
+
+    #[::core::prelude::v1::test]
+    fn transfer_announcements_only_describe_the_outcome() {
+        let private = "private.example.invalid /private/folder program-output";
+        for (direction, outcome, expected) in [
+            (Direction::Upload, Outcome::Uploaded(private.into()), "Upload complete"),
+            (
+                Direction::Upload,
+                Outcome::UploadWriteFailed(private.into()),
+                "Upload failed. Some files may have changed.",
+            ),
+            (Direction::Upload, Outcome::Unknown, "Upload outcome unknown"),
+            (Direction::Upload, Outcome::Cancelled, "Upload cancelled"),
+            (Direction::Upload, Outcome::Disconnected, "Upload stopped. Connection changed."),
+            (Direction::Download, Outcome::Downloaded { path: private.into(), skipped_links: 0 }, "Download complete"),
+            (
+                Direction::Download,
+                Outcome::Downloaded { path: private.into(), skipped_links: 1 },
+                "Download complete. Some links were skipped.",
+            ),
+            (Direction::Download, Outcome::Failed(private.into()), "Download failed"),
+            (Direction::Download, Outcome::Cancelled, "Download cancelled"),
+            (Direction::Download, Outcome::Disconnected, "Download stopped. Connection changed."),
+        ] {
+            assert_eq!(label(direction).ended(outcome).accessible_message, expected);
+        }
     }
 
     #[::core::prelude::v1::test]

@@ -2,7 +2,11 @@
 //! Workspace supplies the current control, navigation and view evidence, then carries out
 //! the decision. Displayed evidence and attachment leases have separate owners.
 
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{Context, Modifiers, Task};
 use rex_core::{
@@ -81,7 +85,32 @@ pub(crate) struct SessionChoice {
 struct SwitchProgress {
     choice: SessionChoice,
     visible: bool,
+    announced: bool,
     _delay: Task<()>,
+}
+
+// Orca can discard a result immediately following progress or another result.
+const SWITCH_SPEECH_GAP: Duration = Duration::from_millis(150);
+
+#[derive(Default)]
+struct SwitchNotices {
+    pending: VecDeque<(u64, &'static str)>,
+    shown: Option<(u64, &'static str)>,
+    after: Option<Instant>,
+    timer: Option<Task<()>>,
+}
+
+impl SwitchNotices {
+    fn advance(&mut self, now: Instant) -> Duration {
+        if let Some(after) = self.after
+            && now < after
+        {
+            return after - now;
+        }
+        self.shown = self.pending.pop_front();
+        self.after = Some(now + SWITCH_SPEECH_GAP);
+        if self.pending.is_empty() { Duration::from_secs(3) } else { SWITCH_SPEECH_GAP }
+    }
 }
 
 /// In-flight session and host switches and the work held for them.
@@ -89,6 +118,7 @@ struct SwitchProgress {
 pub(super) struct SwitchState {
     // A sequence also fences creations that switch to the new session.
     session_seq: u64,
+    notices: SwitchNotices,
     pub(super) attempt: Option<u64>,
     // Creations also use the attachment lane. Only a known destination
     // in another session makes the shown pane ambiguous for typing.
@@ -190,7 +220,7 @@ impl Workspace {
         if let Some(progress) = &self.switches.progress
             && progress.choice == choice
         {
-            return progress.visible.then(|| {
+            let notice = progress.visible.then(|| {
                 let label = if choice.attempt.is_some() {
                     self.session_name(id)
                 } else if matches!(id, "next tab" | "previous tab") {
@@ -214,6 +244,11 @@ impl Workspace {
                 };
                 (choice, label)
             });
+            if notice.is_some() && choice.attempt.is_some() && !progress.announced {
+                self.switches.progress.as_mut().unwrap().announced = true;
+                self.switches.notices.after = Some(cx.background_executor().now() + SWITCH_SPEECH_GAP);
+            }
+            return notice;
         }
         // The worker can take a queued tab or finish after the view arrives without another paint.
         let delay = cx.spawn(async move |this, cx| {
@@ -236,7 +271,7 @@ impl Workspace {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
             }
         });
-        self.switches.progress = Some(SwitchProgress { choice, visible: false, _delay: delay });
+        self.switches.progress = Some(SwitchProgress { choice, visible: false, announced: false, _delay: delay });
         None
     }
 
@@ -258,9 +293,46 @@ impl Workspace {
         // and releases an unused attachment when its reply arrives.
         self.choose_switch_target();
         self.switches.cancel_session();
+        self.report_switch("Session switch cancelled");
         self.check_shown();
         cx.notify();
         true
+    }
+
+    // A question can hide and reveal the same error toast. Keep the live
+    // status independent so restoring a toast never repeats its announcement.
+    pub(super) fn report_switch(&mut self, message: &'static str) {
+        let notices = &mut self.switches.notices;
+        notices.pending.push_back((self.switches.session_seq, message));
+        notices.timer = None;
+    }
+
+    pub(crate) fn switch_result_notice(&mut self, active: bool, cx: &mut Context<Self>) -> Option<(u64, &'static str)> {
+        let notices = &mut self.switches.notices;
+        if notices.pending.is_empty() && notices.shown.is_none() {
+            return None;
+        }
+        if !active {
+            *notices = SwitchNotices::default();
+            return None;
+        }
+        if notices.timer.is_some() {
+            return notices.shown;
+        }
+
+        let wait = notices.advance(cx.background_executor().now());
+        notices.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |ws, cx| {
+                let notices = &mut ws.switches.notices;
+                notices.timer = None;
+                if notices.pending.is_empty() {
+                    notices.shown = None;
+                }
+                cx.notify();
+            });
+        }));
+        notices.shown
     }
 
     pub(super) fn escape_session_switch(&mut self, cx: &mut Context<Self>) -> bool {

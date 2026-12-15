@@ -507,6 +507,10 @@ impl Render for Workspace {
             });
         let root =
             root.children(self.toast_overlay(&interface, (top_bar, bottom_bar), now, &mut animating, viewport, cx));
+        let root = root.when_some(self.switch_result_notice(window.is_a11y_active(), cx), |root, (seq, message)| {
+            let status = div().id(("session-result", seq as usize)).absolute().size(px(0.));
+            root.child(crate::a11y::notice_status(status, message))
+        });
         let root = root.children(self.ssh_ask_overlay(&interface, cx));
         let root =
             root.children(self.context_menu_overlay(&interface, frame_origin, viewport, now, &mut animating, cx));

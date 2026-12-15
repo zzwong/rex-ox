@@ -203,3 +203,102 @@ fn successor_attempts_are_bounded_and_back_does_not_reset_replacement_creation()
     assert_eq!(switches.next_after_destroy("shown", None), None);
     assert_eq!(switches.next_after_destroy("shown", Some("next")), Some(DestroyedSuccessor::Switch("next".into())));
 }
+
+#[::core::prelude::v1::test]
+fn switch_notice_expires_only_its_own_action() {
+    use crate::workspace::tests::with_test_clipboard_workspace;
+    use std::time::Duration;
+
+    with_test_clipboard_workspace(module_path!(), "switch_notice_expires_only_its_own_action", |handle, app| {
+        let show = |app: &mut gpui_kit::TestApp, active: bool| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |ws, _, cx| {
+                        let seq = ws.switches.begin_session(ws.navigation).unwrap();
+                        ws.switches.cancel_session();
+                        ws.report_switch("Session switch cancelled");
+                        let notice = active.then_some((seq, "Session switch cancelled"));
+                        assert_eq!(ws.switch_result_notice(active, cx), notice);
+                        assert_eq!(ws.switches.notices.timer.is_some(), active);
+                        assert_eq!(ws.switch_result_notice(true, cx), notice);
+                        notice
+                    })
+                    .unwrap()
+            })
+        };
+        let read = |app: &mut gpui_kit::TestApp| {
+            app.update(|cx| handle.update(cx, |ws, _, cx| ws.switch_result_notice(true, cx)).unwrap())
+        };
+        assert_eq!(show(app, false), None);
+        let first = show(app, true);
+        app.run_until_parked();
+        app.advance_clock(Duration::from_secs(2));
+        let second = show(app, true);
+        assert_ne!(first, second);
+        app.run_until_parked();
+        app.advance_clock(Duration::from_secs(2));
+        assert_eq!(read(app), second);
+        app.advance_clock(Duration::from_secs(2));
+        assert_eq!(read(app), None);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_question_cannot_reannounce_a_switch_failure() {
+    use crate::workspace::{Toast, tests::with_test_workspace};
+
+    let name = "a_question_cannot_reannounce_a_switch_failure";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        handle
+            .update(app, |ws, _, cx| {
+                let seq = ws.switches.begin_session(ws.navigation).unwrap();
+                ws.switches.destination = Some("destination".into());
+                ws.switches.attempt = None;
+                ws.finish_session_switch_failed(Some("private failure".into()));
+                let status = Some((seq, "Session switch failed"));
+                assert_eq!(ws.switch_result_notice(true, cx), status);
+                ws.question_notices.toast = Some(Toast::message("Allow questions from Lab", false));
+                assert_eq!(ws.switch_result_notice(true, cx), status);
+                ws.dismiss_toast(cx);
+                assert!(ws.question_notices.toast.is_none());
+                assert!(ws.toast.as_ref().unwrap().accessible_message.is_none());
+                assert_eq!(ws.switch_result_notice(true, cx), status);
+                assert!(ws.switches.notices.pending.is_empty());
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn replacing_a_delayed_failure_does_not_drop_its_announcement() {
+    use super::SWITCH_SPEECH_GAP;
+    use crate::workspace::tests::with_test_workspace;
+
+    let name = "replacing_a_delayed_failure_does_not_drop_its_announcement";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        handle
+            .update(app, |ws, _, cx| {
+                let now = cx.background_executor().now();
+                let first = ws.switches.begin_session(ws.navigation).unwrap();
+                ws.switches.destination = Some("destination".into());
+                ws.switches.attempt = None;
+                ws.switches.notices.after = Some(now + SWITCH_SPEECH_GAP);
+                ws.finish_session_switch_failed(Some("private failure".into()));
+                assert_eq!(ws.switch_result_notice(true, cx), None);
+                assert!(ws.switches.notices.timer.is_some());
+                ws.toast("replacement", false);
+                let second = ws.switches.begin_session(ws.navigation).unwrap();
+                ws.switches.cancel_session();
+                ws.report_switch("Session switch cancelled");
+                let notices = &mut ws.switches.notices;
+                assert_eq!(notices.advance(now), SWITCH_SPEECH_GAP);
+                assert_eq!(notices.shown, None);
+                assert_eq!(notices.advance(now + SWITCH_SPEECH_GAP), SWITCH_SPEECH_GAP);
+                assert_eq!(notices.shown, Some((first, "Session switch failed")));
+                notices.advance(now + 2 * SWITCH_SPEECH_GAP);
+                assert_eq!(notices.shown, Some((second, "Session switch cancelled")));
+                assert!(notices.pending.is_empty());
+            })
+            .unwrap();
+    });
+}

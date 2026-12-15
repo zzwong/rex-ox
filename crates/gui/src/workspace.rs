@@ -2031,6 +2031,8 @@ impl Workspace {
                 };
                 let completion =
                     self.switches.complete_session(reply, &self.sessions, &self.sidebar_state, &self.displayed);
+                let switching =
+                    self.switches.destination.as_deref() == Some(session_id.as_str()) && self.shown_id() != session_id;
                 let landing = match completion {
                     SessionCompletion::Stale => return,
                     SessionCompletion::Superseded => None,
@@ -2053,6 +2055,9 @@ impl Workspace {
                 };
                 self.connection_receipt.finish_attempt(key, attach_outcome, &[AttachmentPhase::view(installed)]);
                 let _ = shown.send(SwitchHandoff::Shown(done));
+                if switching && installed {
+                    self.report_switch("Session switched");
+                }
                 self.continue_session_switch(true);
                 self.check_shown();
                 self.badge_front_changed(cx);
