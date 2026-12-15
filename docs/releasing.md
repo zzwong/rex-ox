@@ -806,6 +806,18 @@ the version both staged clients reported to the SHA-256 digest of their
 payload inventory. The receipt does not depend on device or inode numbers.
 The live identity checks for a supervised switch still use both.
 
+When the desktop inspects the target of a supervised update, it passes
+the predecessor name, its live identity and the target version after
+`--inspect-tarball BASE`. The installer checks both payloads and their
+receipts under the install locks. If a fresh predecessor has no receipt,
+the installer can save one while the original identity still matches.
+
+After a reboot changes device numbers, the reopened desktop can refresh
+the predecessor identity for a completed update with both receipts.
+An interrupted switch still requires the original identity. If the
+device number changed before an older install saved a predecessor
+receipt, use the terminal installer to update or roll back.
+
 Before switching back, the installer checks the outgoing source record
 against the verified receipt and the outgoing payload inventory. It moves
 the source record to `rolled-back-VERSION.json` to prevent automatic

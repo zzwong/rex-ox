@@ -235,15 +235,9 @@ impl Journal {
     pub fn inspect(&self, tarball: &Tarball) -> io::Result<Selection> {
         let invalid = || io::Error::from(io::ErrorKind::InvalidData);
         let name = tarball.selected.to_str().ok_or_else(invalid)?;
-        let packet = Invocation { tarball, flags: &["--inspect-tarball", name], directory: None, locks: &[&self.0] }
-            .run(no_vote)
-            .map_err(|_| invalid())?;
-        let selection = Selection::parse(&packet, name).ok_or_else(invalid)?;
-        let store = tarball.data.join(".rex-ox-installer-v1");
-        if !missing(&store.join(name).join(".rollback-unconfirmed")) {
-            return Err(invalid());
-        }
-        if let Some(mut record) = self.0.read::<Record>(FILE)? {
+        let proposal = self.0.read::<Record>(FILE)?;
+        let mut flags = vec!["--inspect-tarball", name];
+        if let Some(record) = &proposal {
             if record.schema != 1
                 || !release_name(record.target.as_ref())
                 || !release_name(record.base.as_ref())
@@ -253,6 +247,34 @@ impl Journal {
                 || version(&record.version).is_none()
             {
                 return Err(invalid());
+            }
+            if name == record.target && matches!(record.phase, Phase::Installed | Phase::Proposed) {
+                flags.extend([record.base.as_str(), &record.identity, &record.version]);
+            }
+        }
+        let packet = Invocation { tarball, flags: &flags, directory: None, locks: &[&self.0] }
+            .run(no_vote)
+            .map_err(|_| invalid())?;
+        let selection = Selection::parse(&packet, name).ok_or_else(invalid)?;
+        let store = tarball.data.join(".rex-ox-installer-v1");
+        if !missing(&store.join(name).join(".rollback-unconfirmed")) {
+            return Err(invalid());
+        }
+        if let Some(mut record) = proposal {
+            // Only the reopened target of a completed switch may refresh its
+            // predecessor identity. The installer checked both receipts under
+            // the same locks as the live selection and payloads.
+            if record.phase == Phase::Installed
+                && tarball.release == record.target.as_str()
+                && selection.name == record.target
+                && selection.version == record.version
+                && let Some(old) = &selection.previous
+                && old.name == record.base
+                && old.identity != record.identity
+                && version(&old.version) < version(&record.version)
+            {
+                record.identity.clone_from(&old.identity);
+                self.0.save(FILE, &record)?;
             }
             let target_gone = missing(&store.join(&record.target));
             let mut reconciled = record.reconcile(&selection, target_gone);

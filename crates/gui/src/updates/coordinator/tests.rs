@@ -582,3 +582,114 @@ fn veto_then_failed_check_does_not_revive_download() {
 fn veto_then_aged_result_does_not_revive_download() {
     veto_then(|dir| latest::age(dir, latest::INTERVAL));
 }
+
+#[test]
+fn renumber_after_install_allows_a_manual_check_download_and_offline_rollback() {
+    offline_with(&["--renumber"], |base, script| {
+        assert!(matches!(install(&base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        let current = base.reread().unwrap();
+        let original = Journal::open(&base.data).unwrap().inspect(&current).unwrap();
+        let device = Path::new(&env::var_os("HOME").unwrap()).join("device");
+        for number in ["62", "51", "62"] {
+            std::fs::write(&device, number).unwrap();
+            let reopened = Tarball::at(&base.data).unwrap();
+            let snapshot = inspect(&reopened).unwrap();
+            assert_eq!(snapshot.version, "9.0.2");
+            assert!(reopened.previous);
+        }
+        assert_eq!(rollback_pair(&current, Some(&original)), Err(Ended::Unknown));
+        let reopened = Tarball::at(&base.data).unwrap();
+        let snapshot = inspect(&reopened).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let outcome =
+            runtime.block_on(crate::updates::check::manual(&snapshot.version, || std::fs::File::open(script), async {
+                Ok(listing::Release {
+                    version: "9.0.3".into(),
+                    url: "https://github.com/zzwong/rex-ox/releases/tag/v9.0.3".into(),
+                })
+            }));
+        assert_eq!(outcome.offered(std::time::Instant::now()), Some("9.0.3"));
+        assert_eq!(pin(&reopened, "9.0.3", None).unwrap().version, "9.0.3");
+        assert_eq!(rollback(&reopened), Ended::Done { version: Some("9.0.1".into()), unchanged: false });
+        assert_eq!(inspect(&Tarball::at(&base.data).unwrap()).unwrap().version, "9.0.1");
+    });
+}
+
+#[test]
+fn renumber_does_not_settle_an_interrupted_switch_or_accept_a_changed_release() {
+    offline_with(&["--renumber"], |base, _| {
+        assert!(matches!(install(&base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        let current = base.reread().unwrap();
+        let journal = Journal::open(&base.data).unwrap();
+        let mut record = journal.0.read::<serde_json::Value>("transaction.json").unwrap().unwrap();
+        std::fs::write(Path::new(&env::var_os("HOME").unwrap()).join("device"), "62").unwrap();
+        for phase in ["Proposed", "Unchanged", "RolledBack"] {
+            record["phase"] = phase.into();
+            journal.0.save("transaction.json", &record).unwrap();
+            assert!(journal.inspect(&current).is_err());
+        }
+        record["phase"] = "Installed".into();
+        journal.0.save("transaction.json", &record).unwrap();
+        let store = base.data.join(".rex-ox-installer-v1");
+        for release in [&base.selected, &current.selected] {
+            let file = store.join(release).join("bin/rex-tui");
+            let original = std::fs::read(&file).unwrap();
+            std::fs::write(&file, "damaged").unwrap();
+            assert!(journal.inspect(&current).is_err());
+            std::fs::write(&file, original).unwrap();
+        }
+        assert_eq!(journal.inspect(&current).unwrap().version, "9.0.2");
+    });
+}
+
+#[test]
+fn renumber_requires_both_original_inventories_even_after_a_successful_recheck() {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    offline_with(&["--renumber"], |base, _| {
+        assert!(matches!(install(&base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        let current = base.reread().unwrap();
+        let journal = Journal::open(&base.data).unwrap();
+        let device = Path::new(&env::var_os("HOME").unwrap()).join("device");
+        let saved = journal.0.path().join(format!("verified-{}.json", base.selected.to_str().unwrap()));
+        // An older first upgrade has no independent predecessor receipt.
+        fs::remove_file(&saved).unwrap();
+        fs::write(&device, "62").unwrap();
+        assert!(journal.inspect(&current).is_err());
+        assert!(!saved.exists());
+        fs::write(&device, "51").unwrap();
+        let original = journal.inspect(&current).unwrap();
+        assert!(saved.exists());
+        fs::write(&device, "62").unwrap();
+        let mut running_old = current.clone();
+        running_old.release.clone_from(&base.selected);
+        assert!(journal.installed_pair(&running_old).is_err());
+        let store = base.data.join(".rex-ox-installer-v1");
+        for release in [&base.selected, &current.selected] {
+            let file = store.join(release).join("bin/rex-tui");
+            let inventory = store.join(release).join(".payload.sha256");
+            let content = fs::read_to_string(&file).unwrap();
+            let hashes = fs::read_to_string(&inventory).unwrap();
+            let replacement = format!("#!/bin/sh\necho ran > \"$HOME/probed\"\n{content}");
+            let hash =
+                |text: &str| Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
+            let changed = hashes.replace(&hash(&content), &hash(&replacement));
+            assert_ne!(changed, hashes);
+            fs::write(&file, replacement).unwrap();
+            fs::write(&inventory, changed).unwrap();
+            if release == &current.selected {
+                let link = store.join(release).join(".previous");
+                fs::remove_file(&link).unwrap();
+                assert!(journal.inspect(&current).is_err());
+                std::os::unix::fs::symlink(&base.selected, link).unwrap();
+            }
+            assert!(journal.inspect(&current).is_err());
+            assert!(!device.with_file_name("probed").exists());
+            fs::write(&file, content).unwrap();
+            fs::write(&inventory, hashes).unwrap();
+            let checked = journal.inspect(&current).unwrap();
+            assert_ne!(checked.identity, original.identity);
+            assert!(journal.0.path().join("transaction.json").is_file());
+        }
+    });
+}

@@ -813,15 +813,19 @@ rollback_source() (
     printf '%s\n' "$number"
 )
 
+verify_receipt() (
+    verified=$dir/verified-$1.json
+    private_record "$verified" 600 || exit 1
+    expected=$(verified_release "$1" "$2") || exit 1
+    [ "$(stat -c %s -- "$verified")" = "${#expected}" ] && [ "$(head -n 1 -- "$verified")" = "$expected" ] || exit 1
+)
+
 suppress_outgoing() (
     dir=$data/.rex-ox-update-v1
     [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] || exit 1
     source=$dir/source-$old.json
     number=$(rollback_source "$source") || exit 1
-    verified=$dir/verified-$old.json
-    private_record "$verified" 600 || exit 1
-    expected=$(verified_release "$old" "$number") || exit 1
-    [ "$(stat -c %s -- "$verified")" = "${#expected}" ] && [ "$(head -n 1 -- "$verified")" = "$expected" ] || exit 1
+    verify_receipt "$old" "$number" || exit 1
     # Publish before consuming the selector. While it is still selected the
     # same version cannot be a newer update, even if the switch is interrupted.
     marker=$dir/rolled-back-$number.json
@@ -1730,7 +1734,6 @@ inspect_selection() {
     need cmp
     prepare_tarball_roots
     installed_tarball_ok "$old" || die 'The selected release changed.'
-    current_output=$(versions "$store/$old/bin")
     current_id=$(base_identity)
     previous=- previous_version=- previous_id=-
     if exists "$store/$old/.previous"; then
@@ -1738,9 +1741,41 @@ inspect_selection() {
         literal_link "$store/$old/.previous" "$previous" || die 'Invalid previous release.'
         user_dir "$store/$previous"
         installed_tarball_ok "$previous" || die 'The saved release changed.'
-        previous_output=$(versions "$store/$previous/bin")
-        previous_version=$(reported_version "$previous_output")
         previous_id=$(base=$previous base_identity)
+    fi
+    # A supervised switch starts with a strict identity. It can establish a
+    # missing receipt for a fresh predecessor only while that identity matches.
+    remember='' saved_version=''
+    if [ -n "$saved" ]; then
+        [ "$previous" = - ] || [ "$previous" = "$saved" ] || die 'The saved release changed.'
+        dir=$data/.rex-ox-update-v1
+        [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] ||
+            die 'Invalid update directory.'
+        verify_receipt "$old" "$expected_version" || die 'The installed receipt changed.'
+    fi
+    if [ -n "$saved" ] && [ "$previous" = "$saved" ]; then
+        verified=$dir/verified-$previous.json
+        if exists "$verified" || exists "$dir/source-$previous.json"; then
+            private_record "$verified" 600 || die 'Missing saved receipt.'
+            saved_version=$(head -n 1 -- "$verified")
+            saved_version=${saved_version#*\"version\":\"}
+            saved_version=${saved_version%%\"*}
+            valid_version "$saved_version" && verify_receipt "$previous" "$saved_version" ||
+                die 'The saved receipt changed.'
+        elif [ "$previous_id" = "$saved_id" ]; then
+            remember=yes
+        else
+            die 'Cannot verify the saved release.'
+        fi
+    fi
+    current_output=$(versions "$store/$old/bin")
+    if [ "$previous" != - ]; then
+        previous_output=$(versions "$store/$previous/bin" "$saved_version")
+        previous_version=$(reported_version "$previous_output")
+        if [ -n "$remember" ]; then
+            (umask 077; set -C; verified_release "$previous" "$previous_version" > "$verified") ||
+                die 'Could not save the predecessor receipt.'
+        fi
     fi
     printf 'selected-v1 %s %s %s %s %s %s\n' "$old" "$(reported_version "$current_output")" "$current_id" \
         "$previous" "$previous_version" "$previous_id" >&4
@@ -1798,6 +1833,11 @@ main() {
             fi
             [ "$#" = 0 ] || die 'Unexpected supervised update arguments.' ;;
         --inspect-tarball)
+            if [ "$#" = 5 ]; then
+                release_name "$3" && hex_id "$4" 64 && valid_version "$5" || die 'Invalid proposal.'
+                saved=$3 saved_id=$4 expected_version=$5
+                set -- "$1" "$2"
+            fi
             [ "$#" = 2 ] && release_name "$2" || die 'Expected the selected release name.'
             mode=inspect kind=tar base=$2
             shift 2 ;;
