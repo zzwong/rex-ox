@@ -196,17 +196,17 @@ impl PresentedTerm<'_> {
     pub(crate) fn restart_find(&mut self, find: &mut Find) -> bool {
         let Some(t) = self.0.pane.terminal() else { return false };
         find.restart(t);
-        find.refresh(&mut self.0.pane);
+        find.refresh(&mut self.0.pane, self.0.output_revision);
         true
     }
 
     pub(crate) fn refresh_find(&mut self, find: &mut Find) {
-        find.refresh(&mut self.0.pane);
+        find.refresh(&mut self.0.pane, self.0.output_revision);
     }
 
     pub(crate) fn step_find(&mut self, find: &mut Find, direction: FindDirection) {
         find.step(direction);
-        find.refresh(&mut self.0.pane);
+        find.refresh(&mut self.0.pane, self.0.output_revision);
     }
 
     /// Continues copy mode's own search and keeps its cursor in view.

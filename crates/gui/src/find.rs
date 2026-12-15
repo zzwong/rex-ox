@@ -99,8 +99,8 @@ pub struct Find {
     search: Option<Search>,
     pub total: usize,
     pub selected: Option<usize>,
-    anchor: Option<MatchAnchor>,
-    pending_step: Option<FindDirection>,
+    anchors: [Option<MatchAnchor>; 2],
+    pending_steps: isize,
     pub hits: Vec<Hit>,
     pub opened: Instant,
     /// Still searching; frames keep coming until it's done.
@@ -136,94 +136,60 @@ impl CopySearch {
         self.cursor.as_ref()?.point(PointSpace::Screen).ok().flatten().map(|p| Pos::new(p.x, u64::from(p.y)))
     }
 
-    fn select(&self, s: &mut Search, pane: &mut Pane) {
-        let Some(t) = pane.terminal() else { return };
-        let matches = s.matches(t).unwrap_or_default();
-        if matches.is_empty() {
-            return;
-        }
-        let starts = match_starts(t, &matches);
-        let target = self
-            .origin(t)
+    fn target(&self, t: &Terminal, matches: &[Selection<'_>]) -> usize {
+        let starts = match_starts(t, matches);
+        self.origin(t)
             .and_then(|at| next_match(&starts, at, self.back))
             .and_then(|(pos, _)| matches.iter().position(|m| match_start(t, m) == Some(pos)))
-            .unwrap_or(0);
-        select_index(s, pane, matches.len(), target);
+            .unwrap_or(0)
     }
 }
 
-fn select_index(s: &mut Search, pane: &mut Pane, len: usize, target: usize) {
-    let Some(t) = pane.terminal() else { return };
-    let selected = s.selected_index().ok().flatten().filter(|i| *i < len);
-    if selected == Some(target) {
-        return;
-    }
-    if selected.is_none() && target == 0 {
-        pane.select_search_match(s, true);
-        return;
-    }
-    // Ghostty can only step. Skip scrolling until the final step, so
-    // the pane never visits the matches between the newest and this one.
-    let _ = s.set_select_scroll(Some(Scroll::None));
-    let current = selected.unwrap_or_else(|| {
-        let _ = s.select_next(t);
-        0
-    });
-    let older_steps = if target >= current { target - current } else { len - (current - target) };
-    let newer_steps = len - older_steps;
-    let older = older_steps <= newer_steps;
-    for _ in 1..older_steps.min(newer_steps) {
-        let moved = if older { s.select_next(t) } else { s.select_prev(t) };
-        if !matches!(moved, Ok(true)) {
-            break;
-        }
-    }
-    let _ = s.set_select_scroll(Some(Scroll::IfNeeded));
-    pane.select_search_match(s, older);
-}
-
-/// A reflow replaces Ghostty's search results. Its tracked cells survive,
-/// even when two occurrences of the needle move onto different rows.
+/// Reflow replaces the search results, but tracked cells survive. Each
+/// screen keeps its own match. The index is valid only for this output.
 struct MatchAnchor {
-    screen: Screen,
     start: TrackedGridRef,
     end: TrackedGridRef,
+    index: usize,
+    output: u64,
+    resize: u64,
 }
 
 impl MatchAnchor {
-    fn selected(s: &Search, pane: &Pane) -> Option<Self> {
-        let t = pane.terminal()?;
-        let m = s.selected_match(t).ok()??;
+    fn new(t: &Terminal, m: &Selection<'_>, index: usize, output: u64, resize: u64) -> Option<Self> {
         let track = |g| {
             let point = t.point_from_grid_ref(&g, PointSpace::Screen).ok()??;
             t.track_grid_ref(Point::Screen(point)).ok()
         };
-        Some(Self { screen: t.active_screen().ok()?, start: track(m.start())?, end: track(m.end())? })
+        Some(Self { start: track(m.start())?, end: track(m.end())?, index, output, resize })
     }
 
     fn snapshot<'t>(&self, t: &'t Terminal) -> Option<Selection<'t>> {
-        if t.active_screen().ok()? != self.screen {
-            return None;
-        }
         Some(Selection::new(self.start.snapshot(t).ok()??, self.end.snapshot(t).ok()??, false))
     }
 
-    fn restore(&self, s: &mut Search, pane: &mut Pane, busy: bool) -> Option<usize> {
-        let t = pane.terminal()?;
-        let anchor = self.snapshot(t)?;
-        let same = |m: &Selection<'_>| anchor.equals(t, m).unwrap_or(false);
-        if s.selected_match(t).ok().flatten().as_ref().is_some_and(same) {
-            return s.selected_index().ok()?;
+    fn reveal(&self, pane: &mut Pane) {
+        let Some(view) = pane.terminal().and_then(|t| t.scrollbar().ok()) else { return };
+        let row = |pin: &TrackedGridRef| pin.point(PointSpace::Screen).ok().flatten().map(|p| u64::from(p.y));
+        let (Some(a), Some(b)) = (row(&self.start), row(&self.end)) else { return };
+        // A wrapped highlight needs both endpoints in the viewport.
+        if a.min(b) < view.offset || a.max(b) >= view.offset + view.len {
+            pane.scroll(a.min(b) as isize - view.offset as isize);
         }
-        // A result missing from an incomplete search may still be in history.
-        if busy {
-            return None;
-        }
-        let matches = s.matches(t).ok()?;
-        let target = matches.iter().position(same)?;
-        select_index(s, pane, matches.len(), target);
-        s.selected_index().ok()?.filter(|&index| index == target)
     }
+}
+
+/// Ghostty orders matches newest first. A step with no current result
+/// starts at the newest for Previous and the oldest for Next.
+fn stepped_index(current: Option<usize>, steps: isize, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    if steps == 0 {
+        return current;
+    }
+    let start = current.unwrap_or(if steps > 0 { len - 1 } else { 0 });
+    Some((start as isize + steps % len as isize).rem_euclid(len as isize) as usize)
 }
 
 impl Find {
@@ -239,15 +205,15 @@ impl Find {
         let Some(s) = self.search.as_mut() else { return };
         let _ = s.set_needle(t, (!needle.is_empty()).then_some(needle.as_str()));
         // Ordinary Find can select its newest match as soon as it has one.
-        self.anchor = None;
-        self.pending_step = None;
+        self.anchors = [None, None];
+        self.pending_steps = 0;
         self.pending_select = true;
         self.accept_when_ready = false;
         self.changed = Instant::now();
     }
 
     /// Catches up with new output and collects the matches in view.
-    pub fn refresh(&mut self, pane: &mut Pane) {
+    pub fn refresh(&mut self, pane: &mut Pane, output: u64) {
         self.hits.clear();
         let Some(t) = pane.terminal() else { return };
         if self.search.is_none() && !self.needle.is_empty() {
@@ -257,44 +223,73 @@ impl Find {
         let viewport = pane.viewport_revision();
         self.busy = !advance(s, t);
         self.total = s.total_matches().unwrap_or(0);
-        if self.pending_select && self.total > 0 && (self.copy_search.is_none() || !self.busy) {
-            self.pending_select = false;
-            match &self.copy_search {
-                Some(origin) => origin.select(s, pane),
-                None => pane.select_search_match(s, true),
-            }
-            self.anchor = MatchAnchor::selected(s, pane);
-            self.selected = s.selected_index().ok().flatten();
-        } else {
-            self.selected = self.anchor.as_ref().and_then(|anchor| anchor.restore(s, pane, self.busy));
-            if !self.busy && self.selected.is_none() {
-                // Ghostty may select a different match when output overwrites this one.
-                self.anchor = None;
-            }
-        }
-        if let Some(direction) = self.pending_step
-            && (!self.busy || self.selected.is_some())
-        {
-            self.pending_step = None;
-            if self.total > 0 {
-                if self.selected.is_some() {
-                    pane.select_search_match(s, direction.older());
-                } else {
-                    let target = if direction.older() { 0 } else { self.total - 1 };
-                    select_index(s, pane, self.total, target);
-                }
-                self.anchor = MatchAnchor::selected(s, pane);
-                self.selected = s.selected_index().ok().flatten();
-            }
-        }
+        let Ok(screen) = t.active_screen() else { return };
+        let slot = usize::from(screen == Screen::Alternate);
+        self.update_selection(pane, slot, output);
+        let Some(s) = self.search.as_mut() else { return };
         let Some(t) = pane.terminal() else { return };
         if pane.viewport_revision() != viewport {
             let _ = s.feed(t);
         }
-        let selected = self.anchor.as_ref().and_then(|anchor| anchor.snapshot(t));
+        let selected = self.anchors[slot].as_ref().and_then(|anchor| anchor.snapshot(t));
         for m in s.viewport_matches(t).unwrap_or_default() {
             let is = selected.as_ref().is_some_and(|sel| sel.equals(t, &m).unwrap_or(false));
             hits_of(t, &m, is, &mut self.hits);
+        }
+    }
+
+    fn update_selection(&mut self, pane: &mut Pane, slot: usize, output: u64) {
+        let Some(s) = self.search.as_mut() else { return };
+        let Some(t) = pane.terminal() else { return };
+        let anchor = &mut self.anchors[slot];
+        let resize = pane.resize_serial();
+        let steps = self.pending_steps;
+        self.selected = None;
+        if self.pending_select && (self.total == 0 || (self.copy_search.is_some() && self.busy)) {
+            return;
+        }
+        if !self.pending_select && steps == 0 && anchor.as_ref().is_none_or(|a| a.output == output) {
+            self.selected = anchor.as_ref().map(|a| a.index);
+            return;
+        }
+        let expected = anchor.as_ref().and_then(|a| a.snapshot(t));
+        let native = expected.as_ref().is_some_and(|expected| {
+            s.selected_match(t).ok().flatten().is_some_and(|m| expected.equals(t, &m).unwrap_or(false))
+        });
+        let reveal = self.pending_select || steps != 0 || anchor.as_ref().is_some_and(|a| a.resize != resize);
+        if (self.pending_select && self.copy_search.is_none()) || (native && (-1..=1).contains(&steps)) {
+            // Ordinary Find can step without collecting matches from the whole history.
+            if self.pending_select || steps != 0 {
+                pane.select_search_match(s, self.pending_select || steps > 0);
+            }
+            let Some(t) = pane.terminal() else { return };
+            *anchor = s
+                .selected_index()
+                .ok()
+                .flatten()
+                .and_then(|index| MatchAnchor::new(t, &s.selected_match(t).ok()??, index, output, resize));
+        } else {
+            // A missing result may still be in unsearched history. Keep both
+            // the tracked endpoints and any keys pressed while we catch up.
+            if self.busy {
+                return;
+            }
+            // Ghostty can only step, and each step scans the history again.
+            // Resolve the tracked range once and jump directly to the target.
+            let matches = s.matches(t).unwrap_or_default();
+            let current = if self.pending_select {
+                self.copy_search.as_ref().map(|origin| origin.target(t, &matches))
+            } else {
+                expected.and_then(|expected| matches.iter().position(|m| expected.equals(t, m).unwrap_or(false)))
+            };
+            *anchor = stepped_index(current, steps, matches.len())
+                .and_then(|index| MatchAnchor::new(t, matches.get(index)?, index, output, resize));
+        }
+        self.pending_select = false;
+        self.pending_steps = 0;
+        self.selected = anchor.as_ref().map(|a| a.index);
+        if reveal && let Some(anchor) = anchor {
+            anchor.reveal(pane);
         }
     }
 
@@ -307,20 +302,22 @@ impl Find {
     }
 
     pub fn can_step(&self) -> bool {
-        self.has_search() && self.total > 0 && !self.waiting_for_copy_match()
+        self.has_search()
+            && (self.total > 0 || (self.busy && self.anchors.iter().any(Option::is_some)))
+            && !self.waiting_for_copy_match()
     }
 
     pub(crate) fn step(&mut self, direction: FindDirection) {
         // The stream may have resized the pane since the last layout.
-        self.pending_step = Some(direction);
+        self.pending_steps = self.pending_steps.saturating_add(if direction.older() { 1 } else { -1 });
     }
 
     pub fn forget_terminal(&mut self) {
         self.search = None;
         self.total = 0;
         self.selected = None;
-        self.anchor = None;
-        self.pending_step = None;
+        self.anchors = [None, None];
+        self.pending_steps = 0;
         self.hits.clear();
         self.busy = false;
         self.pending_select = false;
@@ -431,8 +428,8 @@ impl Workspace {
             search: None,
             total: 0,
             selected: None,
-            anchor: None,
-            pending_step: None,
+            anchors: [None, None],
+            pending_steps: 0,
             hits: Vec::new(),
             opened: now,
             busy: false,
@@ -746,6 +743,84 @@ mod tests {
     }
 
     #[test]
+    fn find_reveals_both_ends_of_a_wrapped_match_and_keeps_screens_separate() {
+        let name = "find_reveals_both_ends_of_a_wrapped_match_and_keeps_screens_separate";
+        with_test_workspace(module_path!(), name, |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.on_view(focused_pane_view("com.superlogical.terminal.shell"));
+                    let text = b"abcde fail\r\na\r\nb\r\nc\r\nd\r\ne";
+                    replace_test_terminal_stream(ws, "b1", test_terminal_snapshot(40, 6, text));
+                    ws.surface.last_find = "fail".into();
+                    ws.open_find(window, cx);
+                    feed_test_terminal(ws, "b1", &resize(8));
+                    ws.find_layout(window, cx);
+                    ws.find_layout(window, cx);
+                    let f = ws.surface.find.as_ref().unwrap();
+                    assert_eq!((f.total, f.selected), (1, Some(0)));
+                    assert_eq!(f.hits.iter().filter(|h| h.selected).count(), 2);
+                    feed_test_terminal(ws, "b1", b"\x1b[?1049h\x1b[Habcde fail");
+                    ws.find_layout(window, cx);
+                    ws.find_layout(window, cx);
+                    let f = ws.surface.find.as_ref().unwrap();
+                    assert_eq!((f.total, f.selected), (1, None));
+                    assert!(f.hits.iter().all(|h| !h.selected));
+                    feed_test_terminal(ws, "b1", b"\x1b[?1049l");
+                    ws.find_layout(window, cx);
+                    ws.find_layout(window, cx);
+                    assert_eq!(ws.surface.find.as_ref().unwrap().selected, Some(0));
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn find_resumes_in_long_history_without_stepping_through_intermediate_results() {
+        let name = "find_resumes_in_long_history_without_stepping_through_intermediate_results";
+        with_test_workspace(module_path!(), name, |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.on_view(focused_pane_view("com.superlogical.terminal.shell"));
+                    let mut t = Terminal::new(Options { cols: 40, rows: 6, max_scrollback: 16 << 20 }).unwrap();
+                    t.vt_write(&b"fail\r\n".repeat(4096));
+                    replace_test_terminal_stream(ws, "b1", ghostty_vt::snapshot::encode(&t).unwrap().to_vec());
+                    ws.surface.last_find = "fail".into();
+                    ws.open_find(window, cx);
+                    for _ in 0..512 {
+                        if !ws.surface.find.as_ref().unwrap().busy {
+                            break;
+                        }
+                        ws.find_layout(window, cx);
+                    }
+                    let f = ws.surface.find.as_mut().unwrap();
+                    assert_eq!(f.settled_count(), Some(MatchCount { position: 4096, total: 4096 }));
+                    for _ in 0..2048 {
+                        f.step(FindDirection::Previous);
+                    }
+                    ws.find_layout(window, cx);
+                    assert_eq!(ws.surface.find.as_ref().unwrap().selected, Some(2048));
+                    feed_test_terminal(ws, "b1", &resize(30));
+                    ws.find_step(FindDirection::Next, cx);
+                    ws.find_step(FindDirection::Next, cx);
+                    for _ in 0..512 {
+                        if !ws.surface.find.as_ref().unwrap().busy {
+                            break;
+                        }
+                        ws.find_layout(window, cx);
+                    }
+                    let f = ws.surface.find.as_ref().unwrap();
+                    assert_eq!(f.settled_count(), Some(MatchCount { position: 2050, total: 4096 }));
+                    assert_eq!(f.search.as_ref().unwrap().selected_index().unwrap(), None);
+                    let t = ws.terminals.get("b1").unwrap().pane.terminal().unwrap();
+                    let selected = f.anchors[0].as_ref().unwrap().snapshot(t).unwrap();
+                    assert_eq!(match_start(t, &selected), Some(Pos::new(0, 2049)));
+                    assert!(f.hits.iter().any(|h| h.selected));
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
     fn find_does_not_substitute_a_different_match_when_output_replaces_the_selection() {
         let name = "find_does_not_substitute_a_different_match_when_output_replaces_the_selection";
         with_test_workspace(module_path!(), name, |workspace, cx| {
@@ -1007,9 +1082,12 @@ mod tests {
             let mut search = Search::new(t).unwrap();
             search.set_needle(t, Some("needle")).unwrap();
             search.run(t).unwrap();
-            CopySearch::new(t, Pos::new(0, row), back).select(&mut search, &mut pane);
+            let matches = search.matches(t).unwrap();
+            let index = CopySearch::new(t, Pos::new(0, row), back).target(t, &matches);
+            let anchor = super::MatchAnchor::new(t, &matches[index], index, 0, 0).unwrap();
+            anchor.reveal(&mut pane);
             let t = pane.terminal().unwrap();
-            let selected = search.selected_match(t).unwrap().unwrap();
+            let selected = anchor.snapshot(t).unwrap();
             assert_eq!(match_start(t, &selected), Some(Pos::new(0, expected)));
             let view = t.scrollbar().unwrap();
             assert!((view.offset..view.offset + view.len).contains(&expected));
