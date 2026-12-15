@@ -652,7 +652,25 @@ impl TerminalInput {
 
     /// Fence unsent keys that relied on server focus. Addressed input keeps its place.
     pub fn invalidate_unaddressed_keys(&self) {
-        self.shared.state.lock().unwrap().order.focus_epoch += 1;
+        let connection = self.shared.ctl.connection();
+        let mut state = self.shared.state.lock().unwrap();
+        let epoch = state.order.focus_epoch;
+        state.order.focus_epoch += 1;
+        // Report once at invalidation. Pump may reach the discarded keys
+        // much later, after an in-flight paste has finished.
+        let discarded = state.lanes.iter().any(|(id, lane)| {
+            id.connection == connection
+                && lane.queue.iter().any(|item| {
+                    matches!(item, Item::Key(key) if key.focus_epoch == Some(epoch)
+                    && item.is_waiting_input()
+                    && !key.ready.as_ref().is_some_and(|ready| ready.get() == Some(&false)))
+                })
+        });
+        drop(state);
+        if discarded {
+            self.shared.note_failure(connection, InputFailure::WaitingDiscarded);
+            (self.shared.report)("Queued input was dropped because the session view changed.".into());
+        }
     }
 
     /// Reports input that the frontend discarded from its own ordering queue.
@@ -2465,6 +2483,32 @@ mod tests {
         settled(&input).await;
         ctl.close();
         peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_view_change_reports_waiting_keys_once_and_keeps_the_addressed_paste() {
+        let (endpoint, peer) = serve_one(|mut ws| async move {
+            let write = next_request(&mut ws).await;
+            assert_eq!(data(&write), "paste");
+            answer(&mut ws, &write, json!({})).await;
+            assert!(matches!(ws.next().await.unwrap().unwrap(), Message::Close(_)));
+        })
+        .await;
+        let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
+        let (input, mut reports, failures) = input_with_failures(&ctl, true);
+        let paste = input.reserve_paste("s", "b", false).unwrap();
+        for c in ['x', 'y'] {
+            input.key("s", Some("b"), typed(c), &[]);
+        }
+        input.invalidate_unaddressed_keys();
+        input.invalidate_unaddressed_keys();
+        assert!(reports.try_recv().unwrap().contains("Queued input"));
+        paste.fill("paste");
+        settled(&input).await;
+        failures.check(&[InputFailure::WaitingDiscarded]);
+        assert!(reports.try_recv().is_err());
+        ctl.close();
+        tokio::time::timeout(Duration::from_secs(5), peer).await.unwrap().unwrap();
     }
 
     #[tokio::test]

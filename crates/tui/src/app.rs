@@ -1654,7 +1654,7 @@ impl App {
     }
 
     fn note_refresh_refusal(&mut self) {
-        self.status = Some("Input not sent while refreshing the session.".into());
+        self.status.get_or_insert_with(|| "Input not sent while refreshing the session.".into());
         self.dirty = true;
     }
 
@@ -2799,6 +2799,14 @@ impl App {
         else {
             return;
         };
+        // A read can beat the corresponding session_view_changed event.
+        if !self.display.awaiting_view_paint()
+            && self.clipboard.painted_block.is_some()
+            && self.clipboard.painted_block != session::focused_block(update.raw_view())
+        {
+            self.display.begin_refresh();
+            self.input.invalidate_unaddressed_keys();
+        }
         let terminals: HashSet<_> = session::blocks(update.raw_view())
             .filter(|block| session::is_terminal(block))
             .filter_map(|block| block["block_id"].as_str())

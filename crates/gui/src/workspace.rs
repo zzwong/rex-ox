@@ -3083,8 +3083,16 @@ impl Workspace {
                 self.resolve_quick_tab(arriving);
             }
         }
+        // An ordinary read can install a peer's new focus before the
+        // matching announcement arrives on the event channel.
+        let next_focus = self.stage_focus_in(arriving);
+        if self.displayed.fence_changed_focus(next_focus)
+            && let Some(input) = &self.input
+        {
+            input.invalidate_unaddressed_keys();
+        }
         if self.displayed.awaiting_view_paint()
-            && self.stage_focus_in(arriving) != self.stage_focused_block()
+            && next_focus != self.stage_focused_block()
             && matches!(self.key_repeat, Some((_, KeyRepeat::Terminal { .. } | KeyRepeat::Forward { .. })))
         {
             // A held key cannot start repeating into the new pane.

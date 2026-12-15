@@ -1156,3 +1156,34 @@ fn announced_view_restarts_a_retired_read_after_recovery_and_allows_manual_retry
         ctl.close();
     });
 }
+
+#[::core::prelude::v1::test]
+fn an_ordinary_view_that_beats_the_announcement_waits_for_paint() {
+    let name = "an_ordinary_view_that_beats_the_announcement_waits_for_paint";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        let _msgs = handle
+            .update(app, |ws, _, _| {
+                let rx = fixture(ws, &rt, &ctl);
+                ws.input = Some(TerminalInput::new(ctl.clone(), ws.rt.clone(), |err| panic!("{err}")));
+                for block in ["left", "right"] {
+                    super::seed_test_terminal_follower(ws, block);
+                }
+                ws.theme_delivery.suspend();
+                ws.on_view(terminal_tabs("left", 1));
+                rx
+            })
+            .unwrap();
+        draw(handle, app);
+        handle.update(app, |ws, _, _| ws.on_view(terminal_tabs("right", 2))).unwrap();
+        enter_text(handle, app, 'x');
+        rt.block_on(async {
+            assert!(tokio::time::timeout(Duration::from_millis(75), peer.next()).await.is_err());
+        });
+        assert!(handle.read(app).unwrap().displayed.awaiting_view_paint());
+        draw(handle, app);
+        assert!(!handle.read(app).unwrap().displayed.awaiting_view_paint());
+        ctl.close();
+    });
+}

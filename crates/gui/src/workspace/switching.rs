@@ -218,7 +218,11 @@ impl Workspace {
     }
 
     pub(crate) fn session_switch_progress(&mut self, cx: &mut Context<Self>) -> Option<(SessionChoice, String)> {
-        let Some((choice, id)) = self.cancellable_session().or_else(|| self.pending_tab_choice()) else {
+        // A confirmed tab change can still be waiting for its view. Leave
+        // room for Retry once the read budget is exhausted.
+        let Some((choice, id)) = self.cancellable_session().or_else(|| {
+            self.pending_tab_choice().filter(|(choice, _)| !self.refresh_stalled() || self.can_cancel_choice(*choice))
+        }) else {
             self.switches.progress = None;
             return None;
         };

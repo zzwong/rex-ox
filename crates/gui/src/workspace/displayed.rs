@@ -171,6 +171,14 @@ impl Displayed {
         self.paint != RefreshPaint::Current
     }
 
+    pub(super) fn fence_changed_focus(&mut self, arriving: Option<&str>) -> bool {
+        if self.awaiting_view_paint() || self.painted_focus.is_none() || self.painted_focus.as_deref() == arriving {
+            return false;
+        }
+        self.paint = RefreshPaint::Ready(Instant::now());
+        true
+    }
+
     pub(super) fn painted(&mut self, focus: Option<String>) {
         self.painted_focus = focus;
         if matches!(self.paint, RefreshPaint::Ready(_)) {
