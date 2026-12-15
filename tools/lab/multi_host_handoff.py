@@ -12,7 +12,7 @@ from pathlib import Path
 
 import lab as kit
 from lost_reply import CREATE, one_added, tree
-from multi_host import REMOTE, Fixture, Target, fixture_layout, read_receipt, require, row_id
+from multi_host import REMOTE, Fixture, Target, fixture_layout, read_receipt, require
 from resume_audit import RECORDS, block_tag
 from retention_soak import process_start
 from smoke import parse_line
@@ -367,9 +367,8 @@ class Handoff:
         self.p.fixtures[other] = Fixture(directory, receipt["nonce"])
 
         self.p.select(self.b, self.b1)
-        if self.p.tab_row(self.b, other) is None:
-            self.p.click(row_id(self.b.lab, True, "s", session))
-            self.p.wait_tab(self.b, other)
+        # A new session starts expanded even while its tabs are loading.
+        self.p.wait_tab(self.b, other)
         self.set_clipboard(HELD_PASTE)
         before = self.p.receipts()
         offset = self.p.audit.stat().st_size
