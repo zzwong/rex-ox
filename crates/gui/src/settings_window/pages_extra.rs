@@ -397,7 +397,7 @@ impl SettingsWindow {
             );
         }
         col = col.child(kit::footnote(
-            "Recorded shortcuts take priority over the host’s configuration. Type a key such as Ctrl+K to check its action or the next keys in a sequence.",
+            "Recorded shortcuts take priority over the host’s configuration. Type Ctrl+K, key:Escape or key:X to check a key or see how a sequence continues.",
             theme,
         ));
         if matches!(self.shortcut_map_stamp, Some((_, _, false))) {

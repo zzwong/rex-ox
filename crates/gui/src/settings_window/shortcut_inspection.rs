@@ -59,11 +59,12 @@ impl ActiveModes {
             Outcome::Swallow if state.modes != self.state.modes => Some(note("Leave the active mode")),
             Outcome::Swallow => Some(note("The active mode ignores this key")),
             Outcome::Blocked => Some(note("The active mode sends this key to the terminal")),
-            Outcome::Wait { mode: Some(_) }
-            | Outcome::Run { mode: Some(_), .. }
-            | Outcome::Forward { mode: Some(_), .. } => {
+            Outcome::Wait { .. } | Outcome::Run { mode: Some(_), .. } | Outcome::Forward { mode: Some(_), .. } => {
                 let mut rows = Vec::new();
                 collect(&mut rows, &self.map, &self.actions, self.state.clone(), Some(chord));
+                if rows.is_empty() {
+                    return Some(note("No next key is available in the active modes"));
+                }
                 Some(rows)
             }
             _ => None,
@@ -139,11 +140,13 @@ mod tests {
         let map = ServerKeymap::parse(&json!({
             "bindings": [
                 {"keys":["ctrl+k"],"action":"client.tab.new"},
+                {"keys":["ctrl+b", "t"],"action":"client.tab.new"},
+                {"keys":["x"],"action":"client.tab.next","mode":"nav"},
                 {"keys":["ctrl+j"],"action":"client.tab.next","mode":"nav"},
                 {"keys":["ctrl+j","t"],"action":"client.tab.previous","mode":"resize"}
             ],
             "modes":[
-                {"name":"nav","blocked":[["ctrl+k"]]},
+                {"name":"nav","blocked":[["ctrl+k"],["ctrl+b", "t"]]},
                 {"name":"resize"},
                 {"name":"quiet","exclusive":true}
             ]
@@ -151,12 +154,20 @@ mod tests {
         let mut state = KeyState::default();
         let lookup = |state: &KeyState, key: &str| {
             let modes = ActiveModes::new(&map, &actions, &state.modes)?;
-            let mut found = modes.lookup(&Chord::parse(key).unwrap())?;
+            let mut found = modes.lookup(&crate::keybind::parse_filter_chord(key).unwrap())?;
             assert_eq!(1, found.len());
             Some(found.remove(0).title)
         };
         assert_eq!(lookup(&state, "ctrl+k"), None);
         state.enter("nav", false);
+        assert_eq!(lookup(&state, "ctrl+b").unwrap(), "No next key is available in the active modes");
+        let mut dispatch = state.clone();
+        let mut press = |key| {
+            map.resolve(&mut dispatch, &KeyPress::exact(Chord::parse(key).unwrap()), |name| actions.performs(name))
+        };
+        assert_eq!(press("ctrl+b"), Outcome::Wait { mode: None });
+        assert_eq!(press("t"), Outcome::Blocked);
+        assert_eq!(lookup(&state, "key:x").unwrap(), "Show Next Tab");
         assert_eq!(lookup(&state, "ctrl+k").unwrap(), "The active mode sends this key to the terminal");
         assert_eq!(lookup(&state, "ctrl+j").unwrap(), "Show Next Tab");
         state.enter("resize", false);
@@ -164,7 +175,7 @@ mod tests {
         assert_eq!(lookup(&state, "ctrl+k").unwrap(), "The active mode sends this key to the terminal");
         state.enter("quiet", false);
         assert_eq!(lookup(&state, "ctrl+k").unwrap(), "The active mode ignores this key");
-        assert_eq!(lookup(&state, "escape").unwrap(), "Leave the active mode");
+        assert_eq!(lookup(&state, "key:Escape").unwrap(), "Leave the active mode");
         assert_eq!(state.modes.len(), 3, "inspection must never exit a mode");
         state.exit_all();
         assert_eq!(lookup(&state, "ctrl+k"), None);

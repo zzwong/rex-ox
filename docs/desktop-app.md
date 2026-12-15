@@ -625,6 +625,8 @@ Keys pressed together appear in separate keycaps. A wider gap separates
 steps in a sequence. A dot separates alternative shortcuts, and a dash
 marks a range of keys. In **Settings > Shortcuts**, type Ctrl+K in
 **Filter Shortcuts…** to see what that shortcut runs in your workspace.
+To check a key without modifiers, type `key:Escape` or `key:X`. Plain
+words and single letters still search action names.
 When a search result can't show every shortcut, it shows how many more
 there are.
 
