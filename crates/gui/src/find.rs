@@ -742,7 +742,6 @@ mod tests {
                     check(ws, 2, vec![(2, 6, 9)]);
                     feed_test_terminal(ws, "b1", &resize(8));
                     ws.find_layout(window, cx);
-                    ws.find_layout(window, cx);
                     check(ws, 2, vec![(3, 6, 7), (4, 0, 1)]);
                     ws.find_step(FindDirection::for_enter(false), cx);
                     check(ws, 3, vec![(4, 3, 6)]);
@@ -770,7 +769,6 @@ mod tests {
                     ws.surface.last_find = "fail".into();
                     ws.open_find(window, cx);
                     feed_test_terminal(ws, "b1", &resize(8));
-                    ws.find_layout(window, cx);
                     ws.find_layout(window, cx);
                     let f = ws.surface.find.as_ref().unwrap();
                     assert_eq!((f.total, f.selected), (1, Some(0)));
@@ -1056,17 +1054,18 @@ mod tests {
                     ws.open_copy_find(false, window, cx);
                     assert_eq!(ws.surface.find.as_ref().unwrap().selected, Some(1));
                     feed_test_terminal(ws, "b1", &resize(20));
-                    for key in ["down", "enter"] {
-                        ws.find_key(
-                            &KeyDownEvent {
-                                keystroke: Keystroke::parse(key).unwrap(),
-                                is_held: false,
-                                prefer_character_input: false,
-                            },
-                            window,
-                            cx,
-                        );
-                    }
+                    // Down is queued while Find waits for more history.
+                    ws.surface.find.as_mut().unwrap().step(FindDirection::Next);
+                    ws.find_key(
+                        &KeyDownEvent {
+                            keystroke: Keystroke::parse("enter").unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    assert!(ws.surface.find.as_ref().unwrap().accept_when_ready);
                     ws.find_layout(window, cx);
                 })
                 .unwrap();

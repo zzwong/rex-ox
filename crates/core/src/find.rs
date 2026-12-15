@@ -48,7 +48,11 @@ pub fn advance(s: &mut Search, t: &Terminal) -> bool {
             // that arrived since, and is cheap when nothing did.
             Ok(Status::Complete) => {
                 let _ = s.feed(t);
-                return !matches!(s.status(), Ok(Status::Running | Status::FeedRequired));
+                // Reflow can restart the search. Use this frame's remaining
+                // steps before showing a partial result.
+                if !matches!(s.status(), Ok(Status::Running | Status::FeedRequired)) {
+                    return true;
+                }
             }
             Err(_) => return true,
         }
