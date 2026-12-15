@@ -237,8 +237,10 @@ impl Workspace {
                 ButtonStyle::Neutral,
                 true,
                 theme,
-                cx.listener(|ws, _, _, cx| ws.retry_refresh(cx)),
+                cx.listener(|ws, _, window, cx| ws.retry_refresh(window, cx)),
             )
+            // The button can disappear between the press and release.
+            .map_element(|button| button.capture_any_mouse_down(|_, window, _| window.prevent_default()))
         });
         let cancel = choice.filter(|&choice| self.can_cancel_choice(choice)).map(|choice| {
             kit::dialog_button(

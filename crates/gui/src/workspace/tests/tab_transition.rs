@@ -1138,10 +1138,14 @@ fn announced_view_restarts_a_retired_read_after_recovery_and_allows_manual_retry
         deliver(handle, app, retired);
         deliver(handle, app, failed);
         handle
-            .update(app, |ws, _, cx| {
+            .update(app, |ws, window, cx| {
                 assert_eq!(ws.refresh_notice(cx), Some("Couldn’t refresh the session."));
-                ws.retry_refresh(cx);
-                ws.retry_refresh(cx);
+                let button = cx.focus_handle();
+                button.focus(window, cx);
+                assert!(!ws.surface.focus.is_focused(window));
+                ws.retry_refresh(window, cx);
+                assert!(ws.surface.focus.is_focused(window));
+                ws.retry_refresh(window, cx);
             })
             .unwrap();
         let reply = rt.block_on(async {
@@ -1149,6 +1153,13 @@ fn announced_view_restarts_a_retired_read_after_recovery_and_allows_manual_retry
             respond(&mut peer, read, json!({"payload":source("right", 2)})).await;
             tokio::time::timeout(Duration::from_secs(2), msgs.recv()).await.unwrap().unwrap()
         });
+        handle
+            .update(app, |ws, window, cx| {
+                ws.command_in(Command::OpenPalette, window, cx);
+                ws.retry_refresh(window, cx);
+                assert!(ws.palette.as_ref().unwrap().input.read(cx).focus_handle(cx).is_focused(window));
+            })
+            .unwrap();
         deliver(handle, app, reply);
         draw(handle, app);
         assert!(!handle.read(app).unwrap().displayed.awaiting_view_paint());
