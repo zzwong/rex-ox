@@ -352,6 +352,9 @@ impl Workspace {
                 (items, typed_only, "Search commands, sessions, and tabs…".into())
             }
             Mode::Anything => {
+                if quick_switch.is_none() {
+                    self.favorite_tabs = crate::anything::favorites::load();
+                }
                 self.read_unlisted_sessions();
                 (
                     crate::anything::items(self, quick_switch.is_some()),

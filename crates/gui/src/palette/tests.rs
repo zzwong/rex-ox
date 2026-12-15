@@ -1716,3 +1716,58 @@ fn dismissing_a_palette_only_keeps_painted_rows_for_visible_motion() {
         },
     );
 }
+
+#[::core::prelude::v1::test]
+fn pinned_tabs_keep_search_order_and_cannot_activate_a_reused_name() {
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "pinned_tabs_keep_search_order_and_cannot_activate_a_reused_name",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    crate::workspace::tests::show_test_session(ws, "s");
+                    let view = |last| {
+                        json!({"session_id":"s","windows":[
+                            {"window_id":"a","label":"Build A"},
+                            {"window_id":"b","label":"Build B"},
+                            {"window_id":last,"label":"Build C"}
+                        ]})
+                    };
+                    ws.on_view(view("c"));
+                    ws.open_palette(Mode::Anything, window, cx);
+                    let target = Action::Go("s".into(), crate::anything::Aim::Tab("c".into()));
+                    let p = ws.palette.as_mut().unwrap();
+                    assert_eq!(p.lines.len(), 3);
+                    assert!(p.select_action(&target));
+                    ws.palette_enter(true, window, cx);
+                    assert_eq!(ws.favorite_tabs.len(), 1);
+                    let p = ws.palette.as_mut().unwrap();
+                    assert_eq!(p.item_at(0).unwrap().action, target);
+                    assert_eq!(p.item_at(0).unwrap().heading, Some("Pinned"));
+                    assert_eq!(p.item_at(1).unwrap().title, "Build A");
+                    assert_eq!(p.item_at(2).unwrap().title, "Build B");
+                    p.input.update(cx, |i, cx| i.set_value("build", window, cx));
+                    p.refilter(cx);
+                    assert_eq!(p.lines.len(), 3);
+                    assert_eq!(p.item_at(2).unwrap().action, target);
+                    ws.palette = None;
+                    ws.favorite_tabs.clear();
+                    ws.on_view(view("replacement"));
+                    ws.open_palette(Mode::Anything, window, cx);
+                    let p = ws.palette.as_ref().unwrap();
+                    assert!(matches!(p.chosen(), Some(Action::UnavailableFavorite(_))));
+                    let row = RenderedRow::new(p, p.input.read(cx).value(), 0, p.item_at(0).unwrap());
+                    assert_eq!(shortcut_id(&row.action), None);
+                    ws.palette_enter(false, window, cx);
+                    assert!(ws.pending_action.is_none());
+                    ws.accept_rendered_palette_row(&row, window, cx);
+                    assert!(ws.pending_action.is_none());
+                    ws.palette_enter(true, window, cx);
+                    assert!(ws.favorite_tabs.is_empty());
+                    assert!(crate::anything::favorites::load().is_empty());
+                    assert_eq!(ws.palette.as_ref().unwrap().lines.len(), 3);
+                })
+                .unwrap();
+        },
+    );
+}

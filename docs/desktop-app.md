@@ -828,6 +828,16 @@ list opens on the last few places visited, then the programs that are
 blocked, failed, working or done, then everything in the sidebar's order. A
 session whose tabs haven't been read yet is one row until they arrive.
 
+To keep a tab near the top, select its row and press Ctrl+Enter for
+**Pin Tab**. With the search field empty, **Pinned** appears first. Typing
+uses the usual search order. Press Ctrl+Enter again for **Unpin Tab**.
+
+A pin follows the same tab when you rename it or move it to another session
+on the same host. The client stores the host fingerprint and session and tab
+IDs locally. It reads titles from the picker. If it can't identify a single
+tab, you see a short reference and **Unavailable**. You can still unpin it
+without connecting.
+
 **Go to Anything…** also lists sessions and tabs the sidebar has already
 seen on other hosts. Results from other hosts show the host name, so
 `studio logs` finds the Logs tab on Studio. Results can show **Offline** or

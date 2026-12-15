@@ -112,14 +112,18 @@ impl Palette {
         close_session_asks: bool,
     ) -> Vec<(SharedString, &'static str)> {
         let chosen = self.chosen();
-        footer_hints_for(
+        let mut hints = footer_hints_for(
             &self.mode,
             chosen.as_ref(),
             self.depth() > 0,
             self.prompt.as_ref(),
             chosen.as_ref().is_some_and(|action| availability.why(action).is_some()),
             close_session_asks,
-        )
+        );
+        if let Some(pin) = self.chosen_item().and_then(|i| i.place.as_deref()).and_then(|p| p.pin.as_ref()) {
+            hints.insert(0, (pin.hint().into(), "Ctrl ↩"));
+        }
+        hints
     }
 }
 
@@ -214,6 +218,7 @@ pub(super) fn footer_hints_for(
         {
             "Cancel"
         }
+        Some(Action::UnavailableFavorite(_)) => return hints,
         Some(Action::Back) => "Back",
         Some(Action::Dir(Step::Open(_))) => {
             hints.push((finish.into(), "Ctrl ↩"));

@@ -442,6 +442,16 @@ impl Workspace {
                                 workspace.update(cx, |ws, cx| ws.accept_rendered_palette_row(&rendered, window, cx));
                         })
                         .into_any_element()
+                } else if let Some(pin) = item.place.as_deref().and_then(|p| p.pin.as_ref()) {
+                    result_option(
+                        row,
+                        item.title.clone().into(),
+                        Some(pin.description()),
+                        lit,
+                        None,
+                        !submitting && unavailable.is_none(),
+                    )
+                    .into_any_element()
                 } else if commands || keybindings || question_picks {
                     result_option(row, item.title.clone().into(), item.keys.as_deref(), lit, unavailable, !submitting)
                         .into_any_element()

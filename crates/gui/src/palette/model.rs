@@ -104,6 +104,13 @@ pub(super) fn grouped(items: &[Item], shown: &mut [(usize, Match)], typed: bool)
 pub(super) fn list_lines(mode: &Mode, items: &[Item], shown: &mut [(usize, Match)], typed: bool) -> Vec<Line> {
     match mode {
         Mode::Commands => grouped(items, shown, typed),
+        Mode::Anything if !typed && items.iter().any(|item| item.heading.is_some()) => {
+            // Leave the picker's ordering intact within each section.
+            shown.sort_by_key(|(i, _)| {
+                (items[*i].heading.is_none(), matches!(items[*i].action, Action::UnavailableFavorite(_)))
+            });
+            headed_lines(shown, |i| items[i].heading.or(Some("Other results")))
+        }
         Mode::Setting(_) => {
             let heading = |i: usize| items[i].heading;
             if typed && items.iter().any(|item| item.heading.is_some()) {
@@ -1067,7 +1074,7 @@ impl Palette {
         self.keep_selected_in_view();
     }
 
-    pub(super) fn chosen_item(&self) -> Option<&Item> {
+    pub(crate) fn chosen_item(&self) -> Option<&Item> {
         if self.mode == Mode::Sessions {
             return None;
         }

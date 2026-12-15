@@ -104,6 +104,7 @@ pub enum Action {
     Pane(String),
     /// A tab or pane of any session: the session, then which.
     Go(String, crate::anything::Aim),
+    UnavailableFavorite(Box<crate::anything::favorites::Favorite>),
     /// A session or tab from a sidebar snapshot, keyed by its host rather than its display name.
     GoObserved {
         host: String,
@@ -225,7 +226,7 @@ pub struct Item {
     pub place: Option<Box<crate::anything::Place>>,
     /// The command list's group it is listed in.
     pub group: Group,
-    /// The section heading for a row in a setting's step.
+    /// The section heading in a setting's step or Go to Anything.
     pub heading: Option<&'static str>,
 }
 
@@ -569,6 +570,7 @@ struct CommandAvailability {
 impl CommandAvailability {
     fn why(self, action: &Action) -> Option<&'static str> {
         match action {
+            Action::UnavailableFavorite(_) => Some("Unavailable"),
             Action::Run(Command::UndoClose) => (!self.connected).then_some(UNDO_CLOSE_DISCONNECTED),
             Action::Run(Command::MoveTabToNewWindow) => self.tab_move.map(TabMoveUnavailable::message),
             Action::Run(Command::MoveTabToSession(forward)) => {
@@ -1136,6 +1138,9 @@ impl Workspace {
         {
             return;
         }
+        if matches!(action, Action::UnavailableFavorite(_)) {
+            return;
+        }
         if matches!(action, Action::Transfer(_))
             && !self.palette.as_ref().is_some_and(|p| Some(p.input.entity_id()) == transfer_input)
         {
@@ -1289,6 +1294,7 @@ impl Workspace {
             | Action::FollowedTheme
             | Action::OpenStep(_)
             | Action::Back
+            | Action::UnavailableFavorite(_)
             | Action::Dir(Step::Open(_) | Step::Pick { .. } | Step::Go(_) | Step::Insert(_))
             | Action::Answer(_)
             | Action::Tick(_)
@@ -1765,6 +1771,14 @@ impl Workspace {
                 } else {
                     self.palette_accept(window, cx);
                 }
+            }
+            return;
+        }
+        if secondary && self.palette.as_ref().is_some_and(|p| p.mode == Mode::Anything && p.quick_switch.is_none()) {
+            if !held {
+                self.refresh_anything_items(cx);
+                self.toggle_favorite(cx);
+                self.refresh_anything_items(cx);
             }
             return;
         }

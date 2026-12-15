@@ -9,6 +9,7 @@ development before that launch.
 ### Added
 
 - Screen readers can announce session switch and file transfer results in `rex-gui` without reading private error details. **Dismiss Notice** can also close a finished file transfer card.
+- In **Go to Anything…**, press Ctrl+Enter on a tab to pin or unpin it. Pinned tabs appear first when the search field is empty.
 - In **Settings > Terminal > Advanced font settings**, choose **Bold weight** to adjust bold and bold italic text independently of the regular face. **Automatic** keeps the existing appearance.
 - In **Settings > Interface > Customize tabs**, turn on **Show tab numbers** to see each tab’s position in the current session, even while filtering the sidebar.
 
