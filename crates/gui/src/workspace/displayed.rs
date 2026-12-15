@@ -34,11 +34,57 @@ enum RefreshPaint {
 }
 
 // A new view can arrive before the previous scene reaches the window.
-enum PaintedFocus {
+pub(super) enum PaintedFocus {
     Visible(Option<String>),
     Local(Option<String>),
     Peer,
     Submitted { block: Option<String>, frame: Rc<()> },
+}
+
+impl PaintedFocus {
+    pub(super) fn is_visible(&self, focus: Option<&str>) -> bool {
+        matches!(self, Self::Visible(block) if block.as_deref() == focus)
+    }
+
+    pub(super) fn change(&mut self, arriving: Option<&str>, local: bool) -> bool {
+        match self {
+            Self::Visible(None) => return false,
+            Self::Visible(block) | Self::Local(block) | Self::Submitted { block, .. }
+                if block.as_deref() == arriving =>
+            {
+                return false;
+            }
+            _ if local => *self = Self::Local(arriving.map(str::to_owned)),
+            _ => *self = Self::Peer,
+        }
+        true
+    }
+
+    pub(super) fn submit(&mut self, focus: Option<String>) -> Option<Rc<()>> {
+        let needs_frame = match self {
+            Self::Visible(_) => false,
+            Self::Local(block) => *block != focus,
+            Self::Submitted { block, .. } if *block == focus => return None,
+            Self::Peer | Self::Submitted { .. } => true,
+        };
+        if !needs_frame {
+            *self = Self::Visible(focus);
+            return None;
+        }
+        let frame = Rc::new(());
+        *self = Self::Submitted { block: focus, frame: frame.clone() };
+        Some(frame)
+    }
+
+    pub(super) fn finish(&mut self, submitted: Rc<()>) -> bool {
+        if let Self::Submitted { block, frame } = self
+            && Rc::ptr_eq(frame, &submitted)
+        {
+            *self = Self::Visible(block.take());
+            return true;
+        }
+        false
+    }
 }
 
 pub(super) struct Displayed {
@@ -183,17 +229,7 @@ impl Displayed {
     }
 
     pub(super) fn fence_changed_focus(&mut self, arriving: Option<&str>, local: bool) -> bool {
-        match &self.painted_focus {
-            PaintedFocus::Visible(None) => return false,
-            PaintedFocus::Visible(block) | PaintedFocus::Local(block) | PaintedFocus::Submitted { block, .. }
-                if block.as_deref() == arriving =>
-            {
-                return false;
-            }
-            _ if local => self.painted_focus = PaintedFocus::Local(arriving.map(str::to_owned)),
-            _ => self.painted_focus = PaintedFocus::Peer,
-        }
-        if self.awaiting_view_paint() {
+        if !self.painted_focus.change(arriving, local) || self.awaiting_view_paint() {
             return false;
         }
         self.paint = RefreshPaint::Ready(Instant::now());
@@ -201,33 +237,19 @@ impl Displayed {
     }
 
     pub(super) fn painted(&mut self, focus: Option<String>) -> Option<Rc<()>> {
-        let needs_frame = match &self.painted_focus {
-            PaintedFocus::Visible(_) => false,
-            PaintedFocus::Local(block) => *block != focus,
-            PaintedFocus::Submitted { block, .. } if *block == focus => return None,
-            PaintedFocus::Peer | PaintedFocus::Submitted { .. } => true,
-        };
-        if !needs_frame {
-            self.finish_paint(focus);
-            return None;
-        }
-        let frame = Rc::new(());
-        self.painted_focus = PaintedFocus::Submitted { block: focus, frame: frame.clone() };
-        Some(frame)
+        let frame = self.painted_focus.submit(focus);
+        self.finish_paint();
+        frame
     }
 
     pub(super) fn finish_focus_frame(&mut self, submitted: Rc<()>) {
-        if let PaintedFocus::Submitted { block, frame } = &mut self.painted_focus
-            && Rc::ptr_eq(frame, &submitted)
-        {
-            let focus = block.take();
-            self.finish_paint(focus);
+        if self.painted_focus.finish(submitted) {
+            self.finish_paint();
         }
     }
 
-    fn finish_paint(&mut self, focus: Option<String>) {
-        self.painted_focus = PaintedFocus::Visible(focus);
-        if matches!(self.paint, RefreshPaint::Ready(_)) {
+    fn finish_paint(&mut self) {
+        if matches!(self.painted_focus, PaintedFocus::Visible(_)) && matches!(self.paint, RefreshPaint::Ready(_)) {
             self.paint = RefreshPaint::Current;
         }
     }

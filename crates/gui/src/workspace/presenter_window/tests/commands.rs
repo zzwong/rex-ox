@@ -477,6 +477,44 @@ fn pane_window_direction_starts_at_server_focus_only_inside_its_layer() {
 }
 
 #[::core::prelude::v1::test]
+fn a_named_local_pane_in_the_pinned_main_window_needs_no_extra_frame() {
+    let name = "a_named_local_pane_in_the_pinned_main_window_needs_no_extra_frame";
+    with_presenter_test(name, |owner, cx| {
+        let (rt, mut peer, _presenter) = setup_commands(owner, cx, "pane.paste", false);
+        owner
+            .update(cx, |ws, _, _| {
+                install_text(ws, "main-pane");
+                ws.terminals.set_size_presenters(Default::default());
+                assert!(ws.main_stage_requires_address());
+                assert_eq!(ws.stage_focused_block(), Some("peer-pane"));
+            })
+            .unwrap();
+        cx.update_window(owner.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        let mut reply = owner
+            .update(cx, |ws, _, _| {
+                ws.submit_focus("session.focus_block", json!({"session_id":"fixture", "block_id":"main-pane"}));
+                ws.local_pane_focus.as_ref().unwrap().revision.clone()
+            })
+            .unwrap();
+        rt.block_on(async {
+            let focus = next_routing_request(&mut peer).await;
+            assert_eq!(focus["method"], "session.focus_block");
+            assert_eq!(focus["payload"]["block_id"], "main-pane");
+            answer_request(&mut peer, &focus, json!({"revision":2})).await;
+            tokio::time::timeout(std::time::Duration::from_secs(2), reply.changed()).await.unwrap().unwrap();
+        });
+        owner
+            .update(cx, |ws, _, _| {
+                assert!(ws.apply_view(main_tab_view(2, "main", TABS)));
+                assert!(ws.displayed.awaiting_view_paint());
+            })
+            .unwrap();
+        cx.update_window(owner.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        assert!(!owner.read(cx).unwrap().displayed.awaiting_view_paint());
+    });
+}
+
+#[::core::prelude::v1::test]
 fn presenter_keys_and_paste_wait_for_its_own_paint_after_peer_focus_moves() {
     // Both windows may resize panes as their new frames settle.
     async fn next_input(peer: &mut super::super::super::tests::TestPeer) -> Value {
@@ -550,6 +588,26 @@ fn presenter_keys_and_paste_wait_for_its_own_paint_after_peer_focus_moves() {
         rt.block_on(expect_no_input(&mut peer));
         app.update(|cx| {
             cx.update_window(presenter.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            assert!(presenter.read(cx).unwrap().input_target(cx).is_none());
+            type_and_paste(cx, "queued");
+            cx.update_window(owner.into(), |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.simulate_next_frame(cx);
+            })
+            .unwrap();
+            assert!(presenter.read(cx).unwrap().input_target(cx).is_none());
+            cx.update_window(presenter.into(), |_, window, cx| {
+                assert!(window.simulate_next_frame(cx) > 0);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            assert!(presenter.read(cx).unwrap().input_target(cx).is_none());
+            type_and_paste(cx, "during");
+        });
+        app.run_until_parked();
+        rt.block_on(expect_no_input(&mut peer));
+        app.update(|cx| {
+            cx.update_window(presenter.into(), |_, window, cx| assert!(window.simulate_next_frame(cx) > 0)).unwrap();
             assert_eq!(presenter.read(cx).unwrap().input_target(cx).unwrap().block, ALT);
             type_and_paste(cx, "after");
         });

@@ -1107,6 +1107,22 @@ fn announced_view_blocks_quick_terminal_keys_and_paste_until_a_new_focus_is_pain
             respond(&mut peer, paste, json!({"payload":{}})).await;
             assert!(tokio::time::timeout(Duration::from_millis(75), peer.next()).await.is_err());
         });
+        // A local, named choice in Quick Terminal can use the exact reply.
+        let payload = json!({"session_id":"source","block_id":"left"});
+        let mut reply = handle
+            .update(app, |ws, _, _| {
+                ws.submit_focus("session.focus_block", payload.clone());
+                ws.local_pane_focus.as_ref().unwrap().revision.clone()
+            })
+            .unwrap();
+        rt.block_on(async {
+            let focus = request(&mut peer, "session.focus_block", payload).await;
+            respond(&mut peer, focus, json!({"payload":{"revision":3}})).await;
+            tokio::time::timeout(Duration::from_secs(2), reply.changed()).await.unwrap().unwrap();
+        });
+        handle.update(app, |ws, _, _| ws.on_view(split("left", 3))).unwrap();
+        draw(handle, app);
+        assert!(!handle.read(app).unwrap().displayed.awaiting_view_paint());
         ctl.close();
     });
 }
