@@ -878,8 +878,10 @@ Run this checklist for every release:
 [retained-art]: package-notices.md#retained-artwork-and-mark-use
 
 - Include [retained artwork and mark use][retained-art] in the release
-  review. Forge attachments can include artwork or data that the candidate
-  tree has dropped.
+  review. Record the disposition of the launcher, program marks and Kit
+  defaults using the [artwork inventory](package-notices.md#launcher-and-fallback-review).
+  List missing grants separately from decisions to retain artwork.
+  Check forge attachments for artwork or data removed from the tree.
 - Scan the candidate offline from a clean, detached index. Take paths
   from `git ls-files -z` and read the indexed bytes, including hidden
   files, filenames, binary metadata and archive members. Check for keys,
