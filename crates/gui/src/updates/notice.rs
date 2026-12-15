@@ -7,7 +7,7 @@ use tokio::{runtime::Handle, task::AbortHandle};
 
 use super::{
     Candidate, background, idle,
-    install::{NoticeMethod, UPDATE_COMMAND, version},
+    install::{NoticeMethod, PACKAGE_UPDATE_COMMAND, version},
     listing::Release,
     writer,
 };
@@ -75,7 +75,7 @@ impl Available {
     }
 
     fn copy_command(&self) -> Option<&'static str> {
-        (self.method == NoticeMethod::InstallerCommand).then_some(UPDATE_COMMAND)
+        (self.method == NoticeMethod::InstallerCommand).then_some(PACKAGE_UPDATE_COMMAND)
     }
 
     fn detail(&self) -> &'static str {

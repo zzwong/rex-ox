@@ -12,6 +12,7 @@ development before that launch.
 
 ### Fixed
 
+- For a Debian or RPM package, **Copy update command** and **About Rex Ox** now give you a command that updates only the package. It leaves any separate tarball install and its previous version in place.
 - In `rex-tui`, **Name session** and **Name window** reject a rename if you switched sessions or reconnected while editing the name.
 - In `rex-tui`, delayed paste markers keep multiline text behind the paste prompt, and split UTF-8 characters reach the pane intact.
 - If you switch sessions or hosts during a paste, `rex-tui` discards the whole paste.

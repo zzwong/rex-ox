@@ -26,13 +26,8 @@ pub(crate) enum RunningCopy {
     /// An earlier release of a one-line tarball install, still running after
     /// the install switched to another one.
     EarlierTarball(Tarball),
-    /// `/usr/bin/rex-gui`. `manager` is the one the one-line installer uses
-    /// on this distribution. `installer` says that installer would update
-    /// the native package here.
-    SystemPackage {
-        manager: Option<Manager>,
-        installer: bool,
-    },
+    /// `/usr/bin/rex-gui` and the package manager the installer supports here.
+    SystemPackage(Option<Manager>),
     Source,
     Nix,
     Other,
@@ -59,7 +54,6 @@ pub(crate) enum Manager {
 
 /// What the classifier reads about the system, apart from the copy.
 struct System {
-    defaults: Option<(PathBuf, PathBuf)>,
     os_release: Vec<u8>,
     atomic: bool,
 }
@@ -68,7 +62,6 @@ impl RunningCopy {
     pub(crate) fn detect() -> Self {
         let Ok(exe) = fs::read_link("/proc/self/exe") else { return Self::Other };
         let system = System {
-            defaults: default_roots(),
             os_release: read_regular(Path::new("/etc/os-release"), true).unwrap_or_default(),
             atomic: Path::new("/run/ostree-booted").exists(),
         };
@@ -90,7 +83,7 @@ impl RunningCopy {
 
     fn unsandboxed_notice_method(&self) -> Option<NoticeMethod> {
         match self {
-            Self::SystemPackage { installer: true, .. } => Some(NoticeMethod::InstallerCommand),
+            Self::SystemPackage(Some(_)) => Some(NoticeMethod::InstallerCommand),
             // About Rex Ox passes the install's own roots to the installer.
             Self::SelectedTarball(_) => Some(NoticeMethod::InApp),
             // The update is installed; a restart opens it.
@@ -100,38 +93,20 @@ impl RunningCopy {
     }
 }
 
-/// The roots `install.sh` uses without `REX_OX_BIN` or `XDG_DATA_HOME`.
-fn default_roots() -> Option<(PathBuf, PathBuf)> {
-    let home = PathBuf::from(env::var_os("HOME").filter(|home| !home.is_empty())?);
-    // The installer resolves the physical home, as on Fedora Atomic.
-    let home = home.canonicalize().unwrap_or(home);
-    Some((home.join(".local/bin"), home.join(".local/share")))
-}
-
 /// `exe` is the path the kernel reports for `image`, the running file.
 fn classify(exe: &Path, image: &Path, system: &System) -> RunningCopy {
     if exe.starts_with("/nix/store") {
         return RunningCopy::Nix;
     }
     if exe == Path::new(NATIVE_GUI) {
-        return system.package();
+        // The installer checks the package database when the user runs --update --package.
+        return RunningCopy::SystemPackage(installer_manager(&system.os_release, system.atomic));
     }
     let uid = rustix::process::getuid().as_raw();
     if let Some(copy) = tarball(exe, image, uid) {
         return copy;
     }
     if source_build(exe) { RunningCopy::Source } else { RunningCopy::Other }
-}
-
-impl System {
-    /// Judged by the path and the distribution alone: the package database
-    /// is not asked, so this never claims an install method it can't see.
-    fn package(&self) -> RunningCopy {
-        let manager = installer_manager(&self.os_release, self.atomic);
-        // An existing tarball selector takes precedence over the distro's package manager.
-        let tarball = self.defaults.as_ref().is_some_and(|(_, data)| !absent(&data.join(STORE).join("current")));
-        RunningCopy::SystemPackage { manager, installer: manager.is_some() && !tarball }
-    }
 }
 
 /// `<data>/.rex-ox-installer-v1/release.XXXXXXXX/bin/rex-gui`, with the

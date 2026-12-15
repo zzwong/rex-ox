@@ -15,8 +15,8 @@ fn install(bin: &Path, data: &Path, release: &str) -> PathBuf {
     gui
 }
 
-fn system(defaults: Option<(PathBuf, PathBuf)>, os_release: &str) -> System {
-    System { defaults, os_release: os_release.into(), atomic: false }
+fn system(os_release: &str) -> System {
+    System { os_release: os_release.into(), atomic: false }
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn a_tarball_is_identified_by_its_own_records_and_the_running_file() {
     let bin = home.join("Lab Alpha 100% bin");
     let data = home.join("Lab Alpha data");
     let gui = install(&bin, &data, "release.a1B2c3D4");
-    let system = system(None, "ID=ubuntu\n");
+    let system = system("ID=ubuntu\n");
     let mut tarball = Tarball {
         bin: bin.clone(),
         data: data.clone(),
@@ -137,29 +137,15 @@ fn a_tarball_is_identified_by_its_own_records_and_the_running_file() {
 
 #[test]
 fn a_system_copy_follows_the_distribution() {
-    let fixture = tempfile::tempdir().unwrap();
-    let home = fixture.path().canonicalize().unwrap();
-    let defaults = (home.join(".local/bin"), home.join(".local/share"));
     let exe = Path::new(NATIVE_GUI);
-    let package = |os_release: &str, atomic: bool| {
-        let system = System { defaults: Some(defaults.clone()), os_release: os_release.into(), atomic };
-        classify(exe, exe, &system)
-    };
-    let copy = package("ID=ubuntu\n", false);
-    assert_eq!(copy, RunningCopy::SystemPackage { manager: Some(Manager::Apt), installer: true });
-    assert_eq!(copy.unsandboxed_notice_method(), Some(NoticeMethod::InstallerCommand));
-    assert_eq!(
-        package("ID=fedora\n", false),
-        RunningCopy::SystemPackage { manager: Some(Manager::Dnf), installer: true }
-    );
-    let copy = package("ID=fedora\n", true);
-    assert_eq!(copy, RunningCopy::SystemPackage { manager: None, installer: false });
-    assert_eq!(copy.unsandboxed_notice_method(), Some(NoticeMethod::OriginalMethod));
-    fs::create_dir_all(defaults.1.join(STORE)).unwrap();
-    symlink("possibly-missing", defaults.1.join(STORE).join("current")).unwrap();
-    let copy = package("ID=ubuntu\n", false);
-    let selector = RunningCopy::SystemPackage { manager: Some(Manager::Apt), installer: false };
-    assert_eq!(copy, selector, "a tarball selector wins");
+    for (id, manager) in [("ubuntu", Manager::Apt), ("debian", Manager::Apt), ("fedora", Manager::Dnf)] {
+        let copy = classify(exe, exe, &system(&format!("ID={id}\n")));
+        assert_eq!(copy, RunningCopy::SystemPackage(Some(manager)));
+        assert_eq!(copy.unsandboxed_notice_method(), Some(NoticeMethod::InstallerCommand));
+    }
+    let atomic = System { atomic: true, ..system("ID=fedora\n") };
+    let copy = classify(exe, exe, &atomic);
+    assert_eq!(copy, RunningCopy::SystemPackage(None));
     assert_eq!(copy.unsandboxed_notice_method(), Some(NoticeMethod::OriginalMethod));
 }
 
@@ -167,7 +153,7 @@ fn a_system_copy_follows_the_distribution() {
 fn nix_and_source_copies_are_told_apart_by_path() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path().canonicalize().unwrap();
-    let system = system(None, "ID=ubuntu\n");
+    let system = system("ID=ubuntu\n");
     let nix = Path::new("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-rex-ox/bin/rex-gui");
     assert_eq!(classify(nix, nix, &system), RunningCopy::Nix);
     let build = home.join("rex-ox/target/release/rex-gui");

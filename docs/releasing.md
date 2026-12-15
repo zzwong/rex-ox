@@ -512,10 +512,13 @@ the removed store, it leaves the record in place. A later reinstall at
 those roots can default to checks only. You can turn downloads on in
 **Settings > General > App Version**.
 
-On a tarball install, **About Rex Ox** can run the update for you; see
+On a tarball install, **About Rex Ox** can run the update for you. See
 [Update from About Rex Ox](desktop-app.md#update-from-about-rex-ox).
-From a terminal, close both clients. Download the installer and run it
-with `--update`:
+
+Close both clients before updating from a terminal. If you have both a
+system package and a tarball, add `--package` after `--update` to update
+only the package. Otherwise the installer gives priority to a tarball at
+your install roots, including an exact-tag tarball.
 
 ```sh
 curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
@@ -523,10 +526,16 @@ curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
 ```
 
 `--update` needs an existing install. It selects the latest release, or
-the newer release you choose with `--version vX.Y.Z`. For an `apt` or
-`dnf` install, it verifies the newer package and asks the package manager
-to upgrade, and stops if the release has no native package for your
-system. Use the package manager to roll back a system package.
+the newer release you choose with `--version vX.Y.Z`.
+
+`sh install.sh --update --package` upgrades only the installed `rex-ox`
+package. It uses `apt` on Debian and Ubuntu and `dnf` on non-Atomic Fedora.
+It ignores `REX_OX_BIN` and `XDG_DATA_HOME`. It stops if the release has
+no package for your system. Use the package manager to roll back.
+
+If `sh install.sh --help` omits `--package`, use an installer that lists
+it or follow the package instructions in the release notes. Removing
+`--package` from the command can update a separate tarball install.
 
 For tarballs, use the original `REX_OX_BIN` and `XDG_DATA_HOME` if set.
 The installer checks both new clients before switching them and the

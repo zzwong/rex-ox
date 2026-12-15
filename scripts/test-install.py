@@ -511,11 +511,12 @@ class InstallTests(unittest.TestCase):
             with self.subTest(manager=kind):
                 self.publish(old_tag, arch="aarch64", kind=kind)
                 self.run_installer(tag=old_tag, os_id=os_id, arch="aarch64")
-                self.run_installer("--update", tag=LEGACY_TAG, os_id=os_id, arch="aarch64",
-                                   error="Choose a release with a native package")
-                self.assertEqual(self.events, [["curl", asset_url(LEGACY_TAG, candidate)]])
-                self.assertEqual((self.native_bin / "version").read_text(), old_tag[1:])
-                self.assert_no_install()
+                for flags in ((), ("--package",)):
+                    self.run_installer("--update", *flags, tag=LEGACY_TAG, os_id=os_id, arch="aarch64",
+                                       error="Choose a release with a native package")
+                    self.assertEqual(self.events, [["curl", asset_url(LEGACY_TAG, candidate)]])
+                    self.assertEqual((self.native_bin / "version").read_text(), old_tag[1:])
+                    self.assert_no_install()
 
     def test_new_arm_release_rejects_tar_only_manifest(self):
         manifest, _, _ = self.publish(arch="aarch64")
@@ -646,6 +647,78 @@ class InstallTests(unittest.TestCase):
                 self.assertEqual(self.events, [])
                 self.run_installer("--rollback", tag=None, os_id=os_id, error="your package manager")
                 self.assertEqual(self.events, [])
+
+    def test_package_update_targets_only_the_installed_package(self):
+        previous, installed = "v1.3.0", "v1.4.0"
+        self.publish(previous)
+        self.publish(installed)
+        self.publish()
+        for os_id, manager, kind, operation in (
+            ("debian", "apt", "deb", ["install", "--only-upgrade", "-y"]),
+            ("fedora", "dnf", "rpm", ["upgrade", "-y"]),
+        ):
+            self.publish(installed, kind=kind)
+            names = self.publish(kind=kind)
+            for layout in ("package only", "legacy", "current", "custom"):
+                with self.subTest(os_id=os_id, layout=layout):
+                    self.home = self.work / f"{os_id} {layout}"
+                    self.home.mkdir()
+                    defaults = layout != "custom"
+                    root = self.home / (".local" if defaults else "custom roots")
+                    self.set_roots(root / "bin", root / "share")
+                    options = dict(os_id=os_id, default_roots=defaults)
+                    self.run_installer(tag=installed, **options)
+                    version = self.native_bin / "version"
+                    if layout == "legacy":
+                        root.mkdir()
+                        self.legacy_fixture("v1.2.0")
+                    elif layout in ("current", "custom"):
+                        first = self.assert_selected(self.run_installer("--tarball", tag=previous, **options), previous)
+                        result = self.run_installer("--update", tag=installed, **options)
+                        self.assert_selected(result, installed, previous=first)
+                        self.assertEqual(os.readlink(self.current / ".previous"), first)
+
+                    before = self.root_snapshot()
+                    self.assertEqual(version.read_text(), installed[1:])
+                    result = self.run_installer("--update", "--package", tag=None, **options)
+                    self.assertEqual(self.requests, [f"{REPO}/releases/latest", *(asset_url(TAG, n) for n in names)])
+                    self.assertEqual(self.events[-1][0], manager)
+                    self.assertEqual(self.events[-1][1][:-1], operation)
+                    self.assertEqual(version.read_text(), TAG[1:])
+                    self.assertEqual(result.stdout.decode(), f"rex-gui {TAG[1:]}\nrex-tui {TAG[1:]}\n")
+                    self.assertEqual(self.root_snapshot(), before)
+
+                    current = self.run_installer("--package", "--update", **options)
+                    self.assertIn(b"already up to date", current.stderr)
+                    self.assertEqual(self.events, [])
+                    self.assertEqual(self.root_snapshot(), before)
+                    for file in self.native_bin.iterdir():
+                        file.unlink()
+                    self.run_installer("--update", "--package", tag=None, **options, error="No installed Rex Ox package")
+                    self.assertEqual(self.events, [])
+                    self.assertEqual(self.root_snapshot(), before)
+
+    def test_package_update_rejects_other_modes_and_unsupported_systems(self):
+        self.assertIn(b"--update --package", self.run_installer("--help", tag=None).stdout)
+        self.publish()
+        self.run_installer("--tarball", os_id="ubuntu")
+        before = self.root_snapshot()
+        for args in (("--package",), ("--package", "--rollback"), ("--uninstall", "--package"),
+                     ("--update", "--package", "--tarball"), ("--tarball", "--update", "--package")):
+            with self.subTest(args=args):
+                self.run_installer(*args, os_id="ubuntu", tag=None, error="--package")
+                self.assertEqual(self.events, [])
+        self.run_installer("--update", "--version", "--package", os_id="ubuntu", tag=NEW_TAG,
+                           error="Pass an exact tag after --version")
+        self.assertEqual(self.events, [])
+        self.run_installer("--update", "--package", os_id="ubuntu", tag=RC_TAG, error="stable release")
+        self.assertEqual(self.events, [])
+        self.ostree.touch()
+        for os_id in ("generic", "fedora"):
+            with self.subTest(os_id=os_id):
+                self.run_installer("--package", "--update", os_id=os_id, tag=None, error="--package")
+                self.assertEqual(self.events, [])
+                self.assertEqual(self.root_snapshot(), before)
 
     def test_unpacked_deb_is_not_reported_as_up_to_date(self):
         self.publish(kind="deb")
