@@ -3,7 +3,7 @@
 
 use rex_core::{
     control::Control,
-    view::{Announced, SessionView},
+    view::{Announced, SessionView, refresh},
 };
 use serde_json::Value;
 
@@ -16,6 +16,7 @@ pub(super) struct AcceptedAttachment {
     view: Value,
     view_connection: Option<u64>,
     announced: Announced,
+    refresh: refresh::Refresh,
     reopen_failed: bool,
     closed: bool,
 }
@@ -79,6 +80,7 @@ impl AcceptedAttachment {
             view,
             view_connection: Some(generation),
             announced: Announced::default(),
+            refresh: Default::default(),
             reopen_failed: false,
             closed: false,
         }
@@ -138,6 +140,18 @@ impl AcceptedAttachment {
         session == self.session && !self.closed && (!self.accepted_on(connection) || revision > self.revision())
     }
 
+    pub(super) fn begin_refresh(&mut self) -> Option<refresh::Read> {
+        self.refresh.begin(&self.session, &self.announced)
+    }
+
+    pub(super) fn finish_refresh(&mut self, reply: refresh::Reply) -> refresh::Outcome {
+        self.refresh.finish(reply, &self.session, &self.announced)
+    }
+
+    pub(super) fn refresh_stalled(&self) -> bool {
+        self.refresh.stalled()
+    }
+
     pub(super) fn forget_destroyed(&mut self, session: &str) {
         self.announced.forget(session);
     }
@@ -176,6 +190,9 @@ impl AcceptedAttachment {
 
     pub(super) fn apply_view(&mut self, update: ViewUpdate) -> ViewEffects {
         let ViewUpdate { connection, view, recovered, reread, .. } = update;
+        if !reread {
+            self.refresh = Default::default();
+        }
         self.view = view;
         self.view_connection = Some(connection);
         self.reopen_failed = false;
@@ -183,6 +200,7 @@ impl AcceptedAttachment {
     }
 
     pub(super) fn show_opened(&mut self, connection: u64, session: String, view: Value) -> PreviousSession {
+        self.refresh = Default::default();
         let id = std::mem::replace(&mut self.session, session);
         let closed = std::mem::take(&mut self.closed);
         self.view = view;
@@ -192,6 +210,7 @@ impl AcceptedAttachment {
     }
 
     pub(super) fn close_shown(&mut self) {
+        self.refresh = Default::default();
         self.closed = true;
         self.announced.forget(&self.session);
         self.view = Value::Null;
@@ -219,6 +238,7 @@ impl AcceptedAttachment {
     }
 
     pub(super) fn lost(&mut self, why: String) {
+        self.refresh = Default::default();
         self.offline = Some(why);
         self.view_connection = None;
         self.reopen_failed = false;

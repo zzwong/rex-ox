@@ -13,6 +13,8 @@ pub(super) struct DisplayFence {
     layout_epoch: u64,
     displayed_connection: Option<u64>,
     painted_revision: u64,
+    awaiting_view_paint: bool,
+    reader_generation: u64,
     painted_input: PaintedConnection,
 }
 
@@ -24,19 +26,44 @@ impl DisplayFence {
             layout_epoch: 0,
             displayed_connection: None,
             painted_revision: 0,
+            awaiting_view_paint: false,
+            reader_generation: self.reader_generation + 1,
             painted_input: self.painted_input.clone(),
         }
     }
 
     pub(super) fn on_session_replaced_or_closed(&mut self) {
+        self.awaiting_view_paint = false;
         self.displayed_connection = None;
         self.clear_pane_target();
         self.workspace += 1;
+        self.reader_generation += 1;
     }
 
     pub(super) fn on_control_lost(&mut self) {
+        self.awaiting_view_paint = false;
         self.displayed_connection = None;
         self.clear_pane_target();
+    }
+
+    pub(super) fn pause_for_refresh(&mut self) {
+        self.awaiting_view_paint = true;
+    }
+
+    pub(super) fn awaiting_view_paint(&self) -> bool {
+        self.awaiting_view_paint
+    }
+
+    pub(super) fn refreshed_view_drawn(&mut self, terminal_active: bool) {
+        if std::mem::take(&mut self.awaiting_view_paint) && terminal_active {
+            // Retire queued, partially parsed and unread terminal input without
+            // retiring the attachment that owns open prompts and clipboard work.
+            self.reader_generation += 1;
+        }
+    }
+
+    pub(super) fn reader_generation(&self) -> u64 {
+        self.reader_generation
     }
 
     pub(super) fn layout_changed(&mut self) {
@@ -53,7 +80,8 @@ impl DisplayFence {
         typeahead: StartupInput,
         connection: Option<u64>,
     ) -> io::Result<()> {
-        self.painted_input = PaintedConnection::with_startup_input(file, self.workspace, connection, typeahead)?;
+        self.painted_input =
+            PaintedConnection::with_startup_input(file, self.reader_generation, connection, typeahead)?;
         Ok(())
     }
 
@@ -93,6 +121,6 @@ impl DisplayFence {
     }
 
     pub(super) fn publish_target(&self, target: InputTarget) -> io::Result<()> {
-        self.painted_input.publish(self.workspace, target)
+        self.painted_input.publish(self.reader_generation, target)
     }
 }

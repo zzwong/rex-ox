@@ -232,3 +232,125 @@ async fn rename_draft_cannot_follow_a_reconnected_session() {
     .await
     .unwrap();
 }
+
+fn announce_view(app: &mut App, revision: u64) {
+    app.on_server_event(
+        1,
+        revision,
+        &json!({"type":"session_event","payload":{"session_id":"s","event":{
+            "type":"session_view_changed","payload":{"revision":revision}
+        }}}),
+    );
+}
+
+#[tokio::test]
+async fn announced_view_fences_input_until_paint_and_recovers_without_another_event() {
+    tokio::time::timeout(Duration::from_secs(6), async {
+        let (mut fixture, mut peer) = control::test_support::with_short_reply_deadlines(Fixture::connect()).await;
+        let app = &mut fixture.app;
+        announce_view(app, 2);
+        let late = peer.next().await;
+        assert_eq!(late["method"], "session.view");
+        app.render_to(&mut Vec::new()).unwrap();
+        assert_eq!(app.focused_block().as_deref(), Some("a"));
+        assert!(app.priority_notice().unwrap().contains("Input paused"));
+        fixture.host.write_all(b"x\x1b[200~old\x1b[201~").unwrap();
+        for _ in 0..2 {
+            app.on_input(fixture.reader.recv().await.unwrap());
+        }
+        assert_no_pane_input(&mut peer).await;
+        let retry = peer.next().await;
+        assert_eq!(retry["method"], "session.view");
+        assert_eq!(retry["payload"], json!({"session_id":"s"}));
+        fixture.host.write_all(b"yz").unwrap();
+        app.on_input(fixture.reader.recv().await.unwrap());
+        let buffered = fixture.reader.recv().await.unwrap();
+        peer.answer(&late, view(99, "a")).await;
+        peer.answer(&retry, view(2, "b")).await;
+        app.on_msg(fixture.msgs.recv().await.unwrap());
+        assert_eq!(app.focused_block().as_deref(), Some("b"));
+        assert_eq!(app.display.painted_revision(), 1);
+        super::tests::key(app, KeyCode::Char('m'), KeyModifiers::NONE);
+        app.paste("before paint".into(), Some(1));
+        answer_program_status(&mut peer, "s", &["a", "b"]).await;
+        app.render_to(&mut Vec::new()).unwrap();
+        app.on_input(buffered);
+        assert_no_pane_input(&mut peer).await;
+        assert_eq!(app.display.painted_revision(), 2);
+
+        fixture.host.write_all(b"q\x1b[200~new\x1b[201~").unwrap();
+        for _ in 0..2 {
+            app.on_input(fixture.reader.recv().await.unwrap());
+        }
+        let key = peer.next().await;
+        assert_eq!(key["method"], "client.key");
+        assert_eq!(key["payload"]["key"]["text"], "q");
+        peer.answer(&key, json!({"handled":true})).await;
+        let write = peer.next().await;
+        assert_eq!(write["payload"], json!({"session_id":"s","block_id":"b","method":"write","args":{"data":"new"}}));
+        peer.answer(&write, json!({})).await;
+        assert_no_pane_input(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn announced_view_coalesces_successive_focus_changes_and_retires_reads_on_disconnect() {
+    tokio::time::timeout(Duration::from_secs(6), async {
+        let (mut fixture, mut peer) = Fixture::connect().await;
+        announce_view(&mut fixture.app, 2);
+        let first = peer.next().await;
+        assert_eq!(first["method"], "session.view");
+        for revision in 3..10 {
+            announce_view(&mut fixture.app, revision);
+        }
+        assert_no_pane_input(&mut peer).await;
+        peer.answer(&first, view(2, "b")).await;
+        fixture.app.on_msg(fixture.msgs.recv().await.unwrap());
+        assert_eq!(fixture.app.attachment.revision(), 1);
+        let read = peer.next().await;
+        assert_eq!(read["method"], "session.view");
+        peer.answer(&read, view(9, "a")).await;
+        let late = fixture.msgs.recv().await.unwrap();
+        let mut next = fixture.recover_with_focus_on_b(peer).await;
+        fixture.app.on_msg(late);
+        assert_eq!(fixture.app.attachment.revision(), 2);
+        assert_eq!(fixture.app.focused_block().as_deref(), Some("b"));
+        assert_no_pane_input(&mut next).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn announced_view_bounds_outage_reads_and_shows_a_stale_notice() {
+    tokio::time::timeout(Duration::from_secs(6), async {
+        let (mut fixture, mut peer) = Fixture::connect().await;
+        let app = &mut fixture.app;
+        announce_view(app, 2);
+        for _ in 0..3 {
+            let read = peer.next().await;
+            assert_eq!(read["method"], "session.view");
+            peer.send(json!({"type":"response","id":read["id"],"error":{"code":"unavailable"}})).await;
+        }
+        app.on_msg(fixture.msgs.recv().await.unwrap());
+        app.render_to(&mut Vec::new()).unwrap();
+        let frame = app.prev.as_ref().unwrap();
+        let status: String = (0..frame.cols).map(|x| frame.get(x, frame.rows - 1).unwrap().text.as_str()).collect();
+        assert!(status.contains("Input paused. Could not refresh"), "{status}");
+        announce_view(app, 2);
+        super::tests::key(app, KeyCode::Char('x'), KeyModifiers::NONE);
+        app.paste("stale".into(), Some(1));
+        assert_no_pane_input(&mut peer).await;
+        announce_view(app, 3);
+        let read = peer.next().await;
+        assert_eq!(read["method"], "session.view");
+        peer.answer(&read, view(3, "b")).await;
+        app.on_msg(fixture.msgs.recv().await.unwrap());
+        assert_eq!(app.attachment.revision(), 3);
+        assert!(!app.attachment.refresh_stalled());
+    })
+    .await
+    .unwrap();
+}

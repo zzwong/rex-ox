@@ -17,7 +17,7 @@ use rex_core::{
     input::TerminalInput,
     session::{self, SessionEntry},
     stream::DataMsg,
-    view::SessionView,
+    view::{SessionView, refresh},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -188,6 +188,12 @@ pub enum Msg {
         connection: u64,
         session: String,
         view: Value,
+    },
+    Refreshed {
+        control_id: u64,
+        connection: u64,
+        session: String,
+        reply: refresh::Reply,
     },
     PanePaste(image_paste::PanePaste),
     DragResizeResult {
@@ -1918,6 +1924,17 @@ impl Workspace {
                     self.on_front_view(view, cx);
                 }
             }
+            Msg::Refreshed { control_id, connection, session, reply } => {
+                if control_id != self.incarnation() || !self.current_control(connection) || self.shown_id() != session {
+                    return;
+                }
+                match self.displayed.finish_refresh(reply) {
+                    refresh::Outcome::Apply(view) => self.on_front_view(view, cx),
+                    refresh::Outcome::NewerAnnouncement => self.refresh_announced_view(),
+                    refresh::Outcome::Stalled => (),
+                    refresh::Outcome::Ignore => return,
+                }
+            }
             Msg::PanePaste(paste) => paste.apply(self, cx),
             Msg::MouseModeChecked(checked) => self.restore_mouse_releases(checked),
             Msg::DragResizeResult { control_id, update, result, unanswered_notice } => {
@@ -2658,6 +2675,9 @@ impl Workspace {
                 {
                     self.forwards.retain(|f| f.tunnel.block != block);
                 }
+                if inner["type"] == "session_view_changed" && !self.current_control(source.0) {
+                    return;
+                }
                 if inner["type"] == "session_view_changed"
                     && let Some(rev) = inner["payload"]["revision"].as_u64()
                 {
@@ -2681,7 +2701,11 @@ impl Workspace {
             Some("session_view_changed") => {
                 let rev = ev["payload"]["revision"].as_u64().unwrap_or(u64::MAX);
                 if rev > self.displayed.view_floor() {
-                    self.refresh_view();
+                    if ev["payload"]["revision"].is_u64() {
+                        self.refresh_announced_view();
+                    } else {
+                        self.refresh_view();
+                    }
                 }
             }
             Some("block_event") => self.on_block_event(seq, &ev["payload"], source, cx),
@@ -3005,6 +3029,27 @@ impl Workspace {
             && self.resume_card.is_none()
     }
 
+    pub(crate) fn note_view_painted(&mut self) {
+        if self.surface.key.allows_stage_input() {
+            self.displayed.painted();
+        }
+    }
+
+    fn refresh_announced_view(&mut self) {
+        let Some(ctl) = self.installed_control().cloned() else { return };
+        let Some(read) = self.displayed.begin_refresh() else { return };
+        self.retain_addressed_main_keys();
+        if let Some(input) = &self.input {
+            input.invalidate_unaddressed_keys();
+        }
+        let (tx, session, connection) = (self.msg_tx.clone(), self.shown_id().to_owned(), self.accepted_epoch());
+        let control_id = self.incarnation();
+        self.rt.spawn(async move {
+            let reply = read.run(&ctl, connection, &session).await;
+            let _ = tx.send(Msg::Refreshed { control_id, connection, session, reply });
+        });
+    }
+
     pub(crate) fn refresh_view(&self) {
         self.read_shown_view(None);
     }
@@ -3089,7 +3134,7 @@ impl Workspace {
         // Changes announced while switching here, before this view was
         // shown, came in as another session's events.
         if self.announced_after(self.shown_id(), rev) {
-            self.refresh_view();
+            self.refresh_announced_view();
         }
         // Every pane's output is followed from the start, so switching to a
         // tab shows its text at once instead of an empty card that fills in.

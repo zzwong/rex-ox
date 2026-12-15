@@ -207,6 +207,7 @@ impl Element for Stage {
                     });
                 }
                 ws.paint_stage(bounds, frame, window, cx);
+                ws.note_view_painted();
             });
         });
     }

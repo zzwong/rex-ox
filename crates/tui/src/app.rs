@@ -35,7 +35,7 @@ use rex_core::{
         create_session_on_connection, list_sessions, pick_launch_target, pick_session_on_connection,
     },
     stream::{self, DataMsg, QueuedData},
-    view::SessionView,
+    view::{SessionView, refresh},
 };
 
 use crate::{
@@ -127,6 +127,11 @@ enum AppMsg {
         connection: u64,
         session_id: String,
         view: Option<Value>,
+    },
+    Refreshed {
+        connection: u64,
+        session_id: String,
+        reply: refresh::Reply,
     },
     Repaired(dropped_events::Repaired),
     ClosedStreamView {
@@ -506,14 +511,10 @@ async fn drive(
         tokio::select! {
             ev = input.recv() => {
                 let Some(ev) = ev else { break Ok("host terminal input closed".into()) };
-                let resizing = app.prefix.is_some()
-                    && matches!(&ev.input, Input::Key(key, _) if matches!(app.bindings.lookup(*key), Some(Command::ResizePane(_))))
-                    || matches!(
-                        (&app.overlay, &ev.input),
-                        (Some(Overlay::Commands { menu, .. }), Input::Key(key, _))
-                            if key.code == KeyCode::Enter && matches!(menu.chosen(), Some(Command::ResizePane(_)))
-                    );
-                if (resizing || matches!(ev.target, InputTarget::ScriptQuestion(_) | InputTarget::Ports { .. } | InputTarget::OpenReview { .. }))
+                // A focus announcement and host input can wake different select
+                // arms. Check changes already delivered to this client first.
+                if (matches!(ev.input, Input::Key(..) | Input::Event(Event::Paste(_)))
+                    || matches!(ev.target, InputTarget::ScriptQuestion(_) | InputTarget::Ports { .. } | InputTarget::OpenReview { .. }))
                     && let Some(reason) = app.drain_control(events)
                 {
                     break Ok(reason);
@@ -1022,7 +1023,7 @@ impl App {
     }
 
     fn on_workspace_input(&mut self, received: Received) -> Option<String> {
-        if received.workspace != self.display.workspace() {
+        if received.workspace != self.display.reader_generation() {
             return None;
         }
         if matches!(received.input, Input::PasteTooLarge) {
@@ -1614,7 +1615,19 @@ impl App {
         self.is_terminal(&block).then_some(block)
     }
 
+    fn reject_refresh_input(&mut self) -> bool {
+        if !self.display.awaiting_view_paint() {
+            return false;
+        }
+        self.status = Some("Input not sent while refreshing the session.".into());
+        self.dirty = true;
+        true
+    }
+
     fn send_key(&mut self, k: &KeyEvent, info: &KeyInfo, connection: Option<u64>) {
+        if self.reject_refresh_input() {
+            return;
+        }
         let Some(key) = keys::to_rex(k, info) else { return };
         let Some(connection) = connection.filter(|&c| self.display.displayed() == Some(c) && self.accepts(c)) else {
             self.status = Some(KEY_NOT_SENT.into());
@@ -2277,6 +2290,7 @@ impl App {
                 | AppMsg::SplitDone(_)
                 | AppMsg::ShellCreated(_)
                 | AppMsg::Ports(_)
+                | AppMsg::Refreshed { .. }
                 | AppMsg::Repaired(_)
         ) && let Some(reason) = self.drain_control(events)
         {
@@ -2314,6 +2328,17 @@ impl App {
                     return;
                 }
                 self.on_view_reply(connection, view);
+            }
+            AppMsg::Refreshed { connection, session_id, reply } => {
+                if session_id != self.attachment.session() || self.attachment.is_closed() || !self.accepts(connection) {
+                    return;
+                }
+                match self.attachment.finish_refresh(reply) {
+                    refresh::Outcome::Apply(view) => self.on_view(connection, view),
+                    refresh::Outcome::NewerAnnouncement => self.refresh_view(connection),
+                    refresh::Outcome::Stalled => self.dirty = true,
+                    refresh::Outcome::Ignore => (),
+                }
             }
             AppMsg::ClosedStreamView { connection, block, stream, view } => {
                 if !self.accepts(connection) || !self.terminals.matches(&block, stream) {
@@ -2563,12 +2588,12 @@ impl App {
             // Changes to a session being switched to arrive before its view.
             Some("session_event") if ev["payload"]["event"]["type"] == "session_view_changed" => {
                 let session = ev["payload"]["session_id"].as_str().unwrap_or_default();
-                let rev = ev["payload"]["event"]["payload"]["revision"].as_u64().unwrap_or(u64::MAX);
-                if self.attachment.note_change(connection, session, rev) {
+                let rev = ev["payload"]["event"]["payload"]["revision"].as_u64();
+                if self.attachment.note_change(connection, session, rev.unwrap_or(0))
+                    || (rev.is_none() && session == self.attachment.session() && !self.attachment.is_closed())
+                {
                     self.clipboard.cancel();
-                    if matches!(self.overlay, Some(Overlay::Resume(_))) {
-                        self.dirty = true;
-                    }
+                    self.dirty = true;
                     if !self.navigation.pending() {
                         self.refresh_view(connection);
                     }
@@ -2704,6 +2729,16 @@ impl App {
     fn refresh_view(&mut self, connection: u64) {
         let (ctl, tx, s) =
             (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
+        if self.attachment.shown_has_newer_announcement() {
+            let Some(read) = self.attachment.begin_refresh() else { return };
+            self.display.pause_for_refresh();
+            self.input.invalidate_unaddressed_keys();
+            self.tasks.spawn(async move {
+                let reply = read.run(&ctl, connection, &s).await;
+                let _ = tx.send(AppMsg::Refreshed { connection, session_id: s, reply });
+            });
+            return;
+        }
         self.tasks.spawn(async move {
             let view = read_view(&ctl, connection, &s).await.ok();
             let _ = tx.send(AppMsg::View { connection, session_id: s, view });
@@ -3012,6 +3047,10 @@ impl App {
         self.navigation.painted(self.attachment.raw_view(), self.attachment.session());
         let displayed = if self.attachment.is_closed() { connection } else { self.current_input_view() };
         self.display.frame_drawn(displayed, self.attachment.revision());
+        if displayed.is_some() && !self.attachment.shown_has_newer_announcement() {
+            self.display
+                .refreshed_view_drawn(self.overlay.is_none() && self.host_picker.is_none() && self.copy_mode.is_none());
+        }
         self.finish_painted_split();
         self.finish_painted_shell_create();
         self.clipboard.painted_block = focused.filter(|block| self.placement.panes().any(|(id, _)| id == block));
@@ -3189,6 +3228,13 @@ impl App {
     }
 
     fn priority_notice(&self) -> Option<&str> {
+        if self.attachment.shown_has_newer_announcement() && !self.navigation.pending() {
+            return Some(if self.attachment.refresh_stalled() {
+                "Input paused. Could not refresh. Reopen the session."
+            } else {
+                "Input paused. Refreshing the session…"
+            });
+        }
         let actionable = |status: &str| {
             matches!(
                 status,
@@ -4292,7 +4338,7 @@ mod tests {
     pub(super) fn received_key(app: &App, code: KeyCode, mods: KeyModifiers) -> Received {
         Received {
             input: Input::Key(KeyEvent::new(code, mods), KeyInfo::default()),
-            workspace: app.display.workspace(),
+            workspace: app.display.reader_generation(),
             target: app.display.target(),
         }
     }
@@ -5355,7 +5401,7 @@ mod tests {
             let paste = |app: &mut App| {
                 app.on_input(Received {
                     input: Input::PasteTooLarge,
-                    workspace: app.display.workspace(),
+                    workspace: app.display.reader_generation(),
                     target: app.display.target(),
                 });
             };
@@ -5379,7 +5425,7 @@ mod tests {
         assert_eq!(app.priority_notice(), Some(KEY_INPUT_RESTORED));
         app.on_input(Received {
             input: Input::PasteTooLarge,
-            workspace: app.display.workspace(),
+            workspace: app.display.reader_generation(),
             target: app.display.target(),
         });
         app.render_to(&mut Vec::new()).unwrap();
@@ -5432,7 +5478,7 @@ mod tests {
             assert_eq!(app.display.target().connection(), None);
             app.on_input(Received {
                 input: Input::PasteTooLarge,
-                workspace: app.display.workspace(),
+                workspace: app.display.reader_generation(),
                 target: app.display.target(),
             });
             app.render_to(&mut Vec::new()).unwrap();

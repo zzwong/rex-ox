@@ -269,7 +269,7 @@ impl Workspace {
         prefix: &[String],
         physical: Option<PhysicalKey>,
     ) {
-        if !self.has_presenter_windows() {
+        if !self.has_presenter_windows() && !self.displayed.awaiting_view_paint() {
             self.send_key_after_focus_on(self.terminal_key_connection(), key, prefix, physical);
         }
     }

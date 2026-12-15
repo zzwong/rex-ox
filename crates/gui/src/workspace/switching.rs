@@ -127,6 +127,7 @@ pub(super) struct SwitchState {
     // focus request once the user has abandoned the selection.
     focus_intent: Option<Arc<()>>,
     progress: Option<SwitchProgress>,
+    refreshing: Option<(bool, Task<()>)>,
     pub(super) navigation: u64,
     /// The next target while a switch is in flight. Background requests fill
     /// an empty slot; an explicit selection clears it first.
@@ -350,10 +351,44 @@ impl Workspace {
         self.cancel_session_choice(choice, cx)
     }
 
+    pub(crate) fn refresh_notice(&mut self, cx: &mut Context<Self>) -> Option<&'static str> {
+        if !self.current_control(self.accepted_epoch())
+            || !self.announced_after(self.shown_id(), self.view_floor())
+            || self.main_stage_requires_address()
+        {
+            self.switches.refreshing = None;
+            return None;
+        }
+        if self.displayed.refresh_stalled() {
+            return Some("Couldn’t refresh the session. Reopen it to try again.");
+        }
+        if let Some((visible, _)) = self.switches.refreshing {
+            return visible.then_some("Refreshing the session…");
+        }
+        // A routine update should finish before the notice appears.
+        let delay = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let _ = this.update(cx, |ws, cx| {
+                if let Some((visible, _)) = &mut ws.switches.refreshing {
+                    *visible = true;
+                    cx.notify();
+                }
+            });
+        });
+        self.switches.refreshing = Some((false, delay));
+        None
+    }
+
     /// While a live session choice is pending, the old pane is still on
     /// screen. Sending there or buffering for the new session would guess
     /// where the user meant to type. Reconnect has its own input lifetime.
     pub(super) fn reject_pending_session_input(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.displayed.awaiting_view_paint() && !self.main_stage_requires_address() {
+            self.clear_key_repeat();
+            self.toast_wrapped("Input wasn’t sent while refreshing the session.", true);
+            cx.notify();
+            return true;
+        }
         if !self.session_input_paused() {
             return false;
         }

@@ -891,3 +891,133 @@ fn queued_tab_can_be_cancelled_only_until_the_worker_takes_it() {
         ctl.close();
     });
 }
+
+fn terminal_tabs(tab: &str, revision: u64) -> Value {
+    let mut view = source(tab, revision);
+    for window in view["windows"].as_array_mut().unwrap() {
+        window["layers"][0]["blocks"][0]["flavor"] = json!("com.superlogical.terminal.shell");
+    }
+    view
+}
+
+fn announce(handle: WindowHandle<Workspace>, app: &mut App, revision: u64) {
+    handle
+        .update(app, |ws, window, cx| {
+            ws.on_event(
+                control::Event::Server {
+                    connection: ws.accepted_epoch(),
+                    seq: revision,
+                    received_at: Instant::now(),
+                    event: json!({"type":"session_event", "payload":{"session_id":"source", "event":{
+                        "type":"session_view_changed", "payload":{"revision": revision}
+                    }}}),
+                },
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+}
+
+fn enter_text(handle: WindowHandle<Workspace>, app: &mut App, c: char) {
+    handle
+        .update(app, |ws, _, cx| {
+            ws.send_key(rex_core::keys::RexKey::typed(c), cx);
+            ws.queue_pane_paste(None, image_paste::PasteContent::Text(c.to_string()), cx);
+        })
+        .unwrap();
+}
+
+#[::core::prelude::v1::test]
+fn announced_view_fences_input_until_paint_and_recovers_without_another_event() {
+    let name = "announced_view_fences_input_until_paint_and_recovers_without_another_event";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        let ctl = ctl.with_short_reply_deadline();
+        let mut msgs = handle
+            .update(app, |ws, _, _| {
+                let rx = fixture(ws, &rt, &ctl);
+                ws.input = Some(TerminalInput::new(ctl.clone(), ws.rt.clone(), |err| panic!("{err}")));
+                for block in ["left", "right"] {
+                    super::seed_test_terminal_follower(ws, block);
+                }
+                ws.theme_delivery.suspend();
+                ws.on_view(terminal_tabs("left", 1));
+                rx
+            })
+            .unwrap();
+        draw(handle, app);
+        announce(handle, app, 2);
+        let read = rt.block_on(request(&mut peer, "session.view", json!({"session_id":"source"})));
+        enter_text(handle, app, 'x');
+        draw(handle, app);
+        assert_eq!(handle.read(app).unwrap().surface.stage_window.as_deref(), Some("left"));
+        let retry = rt.block_on(request(&mut peer, "session.view", json!({"session_id":"source"})));
+        enter_text(handle, app, 'y');
+        let refreshed = rt.block_on(async {
+            respond(&mut peer, read, json!({"payload":terminal_tabs("left", 99)})).await;
+            respond(&mut peer, retry, json!({"payload":terminal_tabs("right", 2)})).await;
+            tokio::time::timeout(Duration::from_secs(2), msgs.recv()).await.unwrap().unwrap()
+        });
+        assert!(matches!(refreshed, Msg::Refreshed { .. }));
+        deliver(handle, app, refreshed);
+        assert_eq!(handle.read(app).unwrap().focused_block().as_deref(), Some("right"));
+        enter_text(handle, app, 'z');
+        draw(handle, app);
+        assert_eq!(handle.read(app).unwrap().surface.stage_window.as_deref(), Some("right"));
+        enter_text(handle, app, 'q');
+        rt.block_on(async {
+            let key = request(
+                &mut peer,
+                "client.key",
+                json!({"session_id":"source", "key":rex_core::keys::RexKey::typed('q').to_json()}),
+            )
+            .await;
+            respond(&mut peer, key, json!({"payload":{"handled":true}})).await;
+            let paste = request(
+                &mut peer,
+                "block.method",
+                json!({"session_id":"source", "block_id":"right",
+                "method":"write","args":{"data":"q"}}),
+            )
+            .await;
+            respond(&mut peer, paste, json!({"payload":{}})).await;
+            assert!(tokio::time::timeout(Duration::from_millis(75), peer.next()).await.is_err());
+        });
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn announced_view_rejects_superseded_reads_and_replies_from_a_retired_socket() {
+    let name = "announced_view_rejects_superseded_reads_and_replies_from_a_retired_socket";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        let mut msgs = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl)).unwrap();
+        source_frame(handle, app, "left", 1);
+        announce(handle, app, 2);
+        let read = rt.block_on(request(&mut peer, "session.view", json!({"session_id":"source"})));
+        for rev in 3..10 {
+            announce(handle, app, rev);
+        }
+        let mut reply = |peer: &mut TestPeer, read, rev| {
+            rt.block_on(async {
+                respond(peer, read, json!({"payload":source("right", rev)})).await;
+                tokio::time::timeout(Duration::from_secs(2), msgs.recv()).await.unwrap().unwrap()
+            })
+        };
+        deliver(handle, app, reply(&mut peer, read, 2));
+        assert_eq!(handle.read(app).unwrap().view_floor(), 1);
+        let latest = rt.block_on(request(&mut peer, "session.view", json!({"session_id":"source"})));
+        let late = reply(&mut peer, latest, 9);
+        rt.block_on(async {
+            assert!(tokio::time::timeout(Duration::from_millis(75), peer.next()).await.is_err());
+        });
+        ctl.close();
+        rt.block_on(ctl.wait_closed());
+        deliver(handle, app, late);
+        assert_eq!(handle.read(app).unwrap().view_floor(), 1);
+    });
+}

@@ -226,9 +226,12 @@ impl Workspace {
     }
 
     fn session_switch_notice(&mut self, theme: &Theme, max_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (choice, name) = self.session_switch_progress(cx)?;
-        let message = format!("Opening {name}…");
-        let cancel = self.can_cancel_choice(choice).then(|| {
+        let (choice, message) = if let Some((choice, name)) = self.session_switch_progress(cx) {
+            (Some(choice), format!("Opening {name}…"))
+        } else {
+            (None, self.refresh_notice(cx)?.to_owned())
+        };
+        let cancel = choice.filter(|&choice| self.can_cancel_choice(choice)).map(|choice| {
             kit::dialog_button(
                 "cancel-session-switch",
                 "Cancel",
