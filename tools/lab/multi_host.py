@@ -20,7 +20,7 @@ import lab as kit
 from core import is_installed_rex, is_workspace_title
 from gnome import Gnome, WAYLAND_DISPLAY
 from lost_reply import one_added, tree
-from retention_soak import process_start
+from retention_soak import process_start, tab_rect
 from smoke import Smoke, tailscale_fixture
 from terminal_bench import BenchError, BenchLab, Events, child_exit, guard_socket_paths
 from terminal_workload import marker, publish
@@ -490,7 +490,12 @@ class Baseline:
         return self.watchdog.wait(lambda: self.smoke.bounds.read().get(key))
 
     def tab_row(self, host, target):
-        return row_id(host.lab, host is self.b, "w", target.window, tcp_port=self.tcp_port)
+        session = target.identity.session
+        header = row_id(host.lab, host is self.b, "s", session, tcp_port=self.tcp_port)
+        return tab_rect(self.smoke.bounds.read(), header, session, target.window)
+
+    def wait_tab(self, host, target):
+        return self.watchdog.wait(lambda: self.tab_row(host, target))
 
     def shown(self, host, target):
         self.wait_bound("pane-split-right:" + target.block)
@@ -500,7 +505,7 @@ class Baseline:
         self.smoke.click_rect(self.wait_bound(key))
 
     def select(self, host, target):
-        self.click(self.tab_row(host, target))
+        self.smoke.click_rect(self.wait_tab(host, target))
         self.shown(host, target)
 
     def search(self, target):
@@ -642,7 +647,7 @@ class Baseline:
         with self.step("local-version", role="A", expected_revision=expected_a) as facts:
             self.revision(a, a2, facts)
         with self.step("anything", role="B", target="B2") as facts:
-            self.wait_bound(self.tab_row(b, b2))
+            self.wait_tab(b, b2)
             self.search(b2)
             facts["paint_ms"] = self.paint(b, b2)
         for phase, target, tag in (("remote-first-tab", b1, "B1"), ("remote-second-tab", b2, "B2")):
@@ -668,7 +673,7 @@ class Baseline:
             after_a = self.watchdog.wait(changed)
             window, block = one_added(original["A"], after_a)
             new = Target(a.identity, window, block)
-            self.wait_bound(self.tab_row(a, new))
+            self.wait_tab(a, new)
             self.shown(a, new)
             require(b.inventory() == original["B"])
             facts.update(tabs=len(after_a), panes=sum(map(len, after_a.values())))

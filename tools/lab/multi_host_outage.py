@@ -231,7 +231,7 @@ class Outage:
         return "pane-split-right:" + target.block in self.p.smoke.bounds.read()
 
     def order(self, host):
-        one, two = (self.p.wait_bound(self.p.tab_row(host, target)) for target in host.targets)
+        one, two = (self.p.wait_tab(host, target) for target in host.targets)
         require(one.y < two.y, "wrong-target")
 
     def stop_relay(self):
