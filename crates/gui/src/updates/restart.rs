@@ -167,10 +167,8 @@ impl Blocked {
             Self::Dialog => "Finish editing and close dialogs in your workspaces before restarting.",
             Self::Input => "Wait for terminal input and pastes to finish.",
             Self::UndoClose => "Waiting until Undo Close expires.",
-            Self::UnconfirmedClose => "Waiting for the server to confirm a close.",
-            Self::LostClose => {
-                "A close reply was lost. To protect Undo Close, Rex Ox won't restart automatically. Choose Install Update and Relaunch in the Command Palette to continue."
-            }
+            Self::UnconfirmedClose => "The automatic update is waiting for the server to confirm a close.",
+            Self::LostClose => "A close reply was lost. To protect Undo Close, Rex Ox won't restart automatically.",
             Self::Attachment => "Wait for each workspace to connect and finish switching sessions or hosts.",
             Self::Host => "Choose a saved host or This Computer in each workspace before restarting.",
             Self::Limit => "Close some workspaces before restarting. Rex Ox can reopen up to 32 windows.",

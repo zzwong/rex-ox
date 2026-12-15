@@ -343,8 +343,10 @@ session or run your startup command again.
 **Undo Close** period to end. This usually takes a minute, or up to ten
 minutes with **Longer undo**. The ten-second wait starts on its own once
 all restart conditions are met. If a close times out, Rex Ox waits for the
-server's reply before it starts counting the undo period. If the connection
-stays open but the server never answers, there is no automatic restart.
+server's reply before it starts counting the undo period. **About Rex Ox**
+shows that the automatic update is waiting for the server to confirm the
+close. If the connection stays open but the server never answers, there
+is no automatic restart.
 
 If the connection drops and the close reply is lost, Rex Ox can't tell
 when **Undo Close** ends. There's no time limit on this wait. Rex Ox keeps
@@ -353,9 +355,9 @@ unless the server gives it a new client. Reconnecting as the same client
 doesn't clear the wait.
 
 To restart yourself, even if a close reply is missing, choose **Install
-Update and Relaunch** in the **Command Palette** and confirm with **Install
-and relaunch**. If the update is already installed, choose **Restart Rex
-Ox** and then **Restart now**. Restarting clears **Undo Close** history in
+Update and Relaunch** in the **Command Palette**. Then choose **Install
+and relaunch** if the update is downloaded, or **Restart now** if it's
+already installed. Restarting clears **Undo Close** history in
 all workspaces. Choose **Cancel** to keep it. A new close can stop the
 restart even after you confirm. A check can expire after five minutes.
 If it does, check again and confirm the version you want.

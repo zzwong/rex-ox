@@ -221,14 +221,6 @@ async fn unix_relay_replacement_preserves_the_resumed_workspace_and_undo() {
 }
 
 #[test]
-fn lost_close_wait_names_the_command_to_restart_sooner() {
-    assert_eq!(
-        Blocked::LostClose.reason(),
-        "A close reply was lost. To protect Undo Close, Rex Ox won't restart automatically. Choose Install Update and Relaunch in the Command Palette to continue."
-    );
-}
-
-#[test]
 fn undo_wait_describes_automatic_expiry() {
     assert_eq!(Blocked::UndoClose.reason(), "Waiting until Undo Close expires.");
 }

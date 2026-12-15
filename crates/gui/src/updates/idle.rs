@@ -42,8 +42,27 @@ struct Job {
     consent: Consent,
     copy: Arc<RunningCopy>,
     stage: Stage,
-    reason: &'static str,
+    reason: WaitReason,
     _watch: Task<()>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WaitReason {
+    Restart(Blocked),
+    Message(&'static str),
+}
+
+impl WaitReason {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Restart(blocked) => blocked.reason(),
+            Self::Message(message) => message,
+        }
+    }
+
+    fn waiting_for_close(self) -> bool {
+        matches!(self, Self::Restart(Blocked::LostClose | Blocked::UnconfirmedClose))
+    }
 }
 
 enum Stage {
@@ -232,25 +251,28 @@ pub(crate) fn clear_failure(cx: &mut App) {
     }
 }
 
-pub(super) fn lost_close(cx: &App) -> bool {
-    job(cx).is_some_and(|job| job.reason == Blocked::LostClose.reason())
+pub(super) fn waiting_for_close(cx: &App) -> bool {
+    job(cx).is_some_and(|job| job.reason.waiting_for_close())
 }
 
 pub(crate) fn status(cx: &App) -> Option<(u64, String)> {
     let job = job(cx)?;
     let version = &job.version;
+    let reason = job.reason.message();
     let line = match job.stage {
         Stage::Preparing => format!("Preparing version {version} for Relaunch when Idle…"),
-        Stage::Ready(_) if lost_close(cx) => format!("Version {version} is downloaded. {}", job.reason),
+        Stage::Ready(_) if job.reason.waiting_for_close() => format!(
+            "Version {version} is downloaded. {reason} Choose Install Update and Relaunch in the Command Palette to continue."
+        ),
         Stage::Ready(_) => {
-            format!("Version {version} will install after ten seconds with all windows hidden. {}", job.reason)
+            format!("Version {version} will install after ten seconds with all windows hidden. {reason}")
         }
         Stage::Applying(_) => format!("Installing version {version}. Cancel stops the relaunch."),
-        Stage::Installed(_) if lost_close(cx) => format!(
-            "Version {version} is installed. A close reply was lost. To protect Undo Close, Rex Ox won't restart automatically. Choose Restart Rex Ox in the Command Palette to continue."
+        Stage::Installed(_) if job.reason.waiting_for_close() => format!(
+            "Version {version} is installed. {reason} Choose Install Update and Relaunch in the Command Palette, then choose Restart now."
         ),
         Stage::Installed(_) => {
-            format!("Version {version} is installed. Rex Ox will reopen when all windows are hidden. {}", job.reason)
+            format!("Version {version} is installed. Rex Ox will reopen when all windows are hidden. {reason}")
         }
     };
     Some((cx.global::<Idle>().generation, line))
@@ -298,16 +320,21 @@ fn hidden(backend: &str, mapped: bool, visible: bool, active: bool) -> bool {
         }
 }
 
+#[cfg(test)]
 pub(crate) fn blocker(backend: &str, cx: &mut App) -> Option<&'static str> {
+    wait_reason(backend, cx).map(WaitReason::message)
+}
+
+fn wait_reason(backend: &str, cx: &mut App) -> Option<WaitReason> {
     if let Some(reason) = restart::blocked(cx) {
-        return Some(reason.reason());
+        return Some(WaitReason::Restart(reason));
     }
     if crate::about::is_open(cx) {
-        return Some("Close About Rex Ox to start the wait.");
+        return Some(WaitReason::Message("Close About Rex Ox to start the wait."));
     }
     for handle in cx.windows() {
         let Some(ws) = handle.downcast::<Workspace>().and_then(|w| w.read(cx).ok()) else {
-            return Some(Blocked::OtherWindows.reason());
+            return Some(WaitReason::Restart(Blocked::OtherWindows));
         };
         // A fast input round trip may neither wake the view nor leave a
         // lane outstanding at the next vote.
@@ -321,14 +348,14 @@ pub(crate) fn blocker(backend: &str, cx: &mut App) -> Option<&'static str> {
             .update(cx, |_, window, _| hidden(backend, mapped, window.is_visible(), window.is_window_active()))
             .unwrap_or(false)
         {
-            return Some("Your desktop hasn't reported that all windows are hidden.");
+            return Some(WaitReason::Message("Your desktop hasn't reported that all windows are hidden."));
         }
     }
     None
 }
 
 fn sample(peer: Option<Blocked>, cx: &mut App) -> Option<Ticket> {
-    let reason = peer.map(Blocked::reason).or_else(|| blocker(cx.compositor_name(), cx));
+    let reason = peer.map(WaitReason::Restart).or_else(|| wait_reason(cx.compositor_name(), cx));
     let now = cx.background_executor().now();
     let idle = cx.global_mut::<Idle>();
     let job = idle.job.as_mut()?;
@@ -340,7 +367,7 @@ fn sample(peer: Option<Blocked>, cx: &mut App) -> Option<Ticket> {
     idle.clock.check_sleep(time(ClockId::Boottime).saturating_sub(time(ClockId::Monotonic)));
     let ready = idle.clock.sample(now, reason.is_none());
     let ticket = Ticket { generation: idle.generation, epoch: idle.clock.epoch, consent: job.consent };
-    let line = reason.unwrap_or("Your sessions keep running.");
+    let line = reason.unwrap_or(WaitReason::Message("Your sessions keep running."));
     if job.reason != line {
         job.reason = line;
         cx.refresh_windows();
@@ -421,7 +448,7 @@ pub(super) fn automatic(copy: &Tarball, candidate: &Candidate, cx: &mut App) {
         consent: Consent::Automatic,
         copy: Arc::new(RunningCopy::SelectedTarball(copy.clone())),
         stage: Stage::Ready(candidate.clone()),
-        reason: "Your sessions keep running.",
+        reason: WaitReason::Message("Your sessions keep running."),
         _watch: watch,
     });
     cx.refresh_windows();
@@ -476,7 +503,7 @@ pub(crate) fn request(copy: Arc<RunningCopy>, version: String, pinned: Option<Ca
         consent: Consent::Once { dismissed: dismissed_at_request },
         copy,
         stage: Stage::Preparing,
-        reason: "",
+        reason: WaitReason::Message(""),
         _watch: watch,
     });
     cx.refresh_windows();
