@@ -2405,10 +2405,13 @@ Run **Focus Tab Filter** from the palette to focus the sidebar filter.
 If you use a toolbar layout, first run **Tabs on the Left** or
 **Tabs on the Right** to show the sidebar.
 
-Press the Menu key in the focused pane to open its menu. Up and Down
-move between available items. Home and End move to the first and last
-available items. Screen readers can follow the highlighted item. Press
-Enter to choose it or Escape to return to the pane.
+Press the Menu key in a focused terminal to open the pane menu. This
+works in the main window and in a separate pane window. A whole tab in
+its own window has no pane menu.
+
+Up and Down move between available items. Home and End move to the first
+and last available items. Screen readers can follow the highlighted item.
+Press Enter to choose it or Escape to return to the pane.
 
 Use **Focus Toolbar Tabs** to reach the tabs above or below the panes.
 To switch tabs directly, run **Show Next Tab** or **Show Previous Tab**.
