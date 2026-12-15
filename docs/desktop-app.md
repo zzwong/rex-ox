@@ -1010,8 +1010,15 @@ opens a pane's menu, even over a program that uses the mouse, such as Claude
 Code, and Shift+right-click sends the click to that program instead. Turn
 off **Right-click opens the menu in programs that use the mouse** in
 **Settings > Terminal** to give plain right-click back to such programs. Drag
-the gap between panes to resize them. **Find** remembers what it last looked
-for. **Jump to Previous Prompt** and **Jump to Next Prompt** step between
+the gap between panes to resize them.
+
+Press Ctrl+Shift+F to open **Find…** in the focused pane. The bar adapts
+to narrow splits so you can see the query and the match count. If you
+resize the terminal, the same match stays selected when it survives the
+resize. Press Enter for the next match or Shift+Enter for the previous
+one. Escape closes the bar. **Find…** remembers your last query.
+
+**Jump to Previous Prompt** and **Jump to Next Prompt** step between
 shell prompts. They need a shell that marks prompts with OSC 133. Without
 marks, the app shows "No prompt marks; the shell needs OSC 133".
 
