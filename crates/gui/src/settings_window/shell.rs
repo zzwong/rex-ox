@@ -762,10 +762,13 @@ impl SettingsWindow {
                 .bottom(px(18.0))
                 .left(px(SIDEBAR_W))
                 .right_0()
+                .px(px(18.0))
                 .flex()
                 .justify_center()
                 .child(
                     div()
+                        .min_w_0()
+                        .max_w_full()
                         // A toast over a sheet must not pass clicks to its dismissible backdrop.
                         .when(over_sheet, |pill| pill.occlude())
                         .px(px(14.0))
