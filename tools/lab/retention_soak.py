@@ -158,9 +158,35 @@ class Soak(Smoke):
         return [c for c in self.clients() if c["info"]["name"] == "rex-gui"]
 
     def switch(self, session, tab, pane):
-        if not any(key.endswith("w:" + tab) for key in self.bounds.read()):
-            self.click(suffix="s:" + session)
-        self.click(suffix="w:" + tab)
+        # A moved tab can linger in the old session's cached view.
+        view = self.json(["session", "inspect", session])
+        if not any(w["window_id"] == tab for w in view["windows"]):
+            raise Failed(f"tab {tab} no longer belongs to session {session}")
+
+        header, _ = self.bounds.find(suffix=f"s:{session}")
+        prefix = header.removesuffix(f"s:{session}")
+        cached = f"{prefix}cached:{len(session.encode())}:{session}:{tab}"
+        current = f"{prefix}w:{tab}"
+
+        def rows(state):
+            # Current rows omit the session ID. Use the section between
+            # this header and the next one, including any sibling tabs.
+            if header not in state:
+                return {}
+            top = state[header].y
+            end = min((r.y for key, r in state.items() if key.startswith(prefix + "s:") and r.y > top),
+                      default=float("inf"))
+            return {key: r for key, r in state.items()
+                    if key.startswith((prefix + "w:", prefix + "cached:")) and top < r.y < end}
+
+        if not rows(self.bounds.read()):
+            self.click(header)
+
+        def target(state):
+            visible = rows(state)
+            return visible.get(current) or visible.get(cached)
+
+        self.click_rect(self.bounds.wait(f"tab {tab} under session {session}", target))
         self.ready(session, pane)
 
     def palette_action(self, query):

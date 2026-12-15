@@ -1,20 +1,99 @@
-"""The soak's transport and process readings, without a display or server."""
+"""The soak's session switches and resource readings, without a display or server."""
 
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from lab import Lab
-from retention_soak import RelayConnections, proc_sample, process_start, run
+from retention_soak import RelayConnections, Soak, proc_sample, process_start, run
+from smoke import Failed, Rect
 
 
 class RetentionSoakTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="rex-ox-soak-test-", dir="/var/tmp")))
         self.log = self.root / "relay.log"
+
+    def switch_fixture(self, rows):
+        args = SimpleNamespace(bin="gui", rex="rex", backend="x11", api_revision=31)
+        soak = Soak(SimpleNamespace(dir=self.root), args)
+        soak.bounds.latest.update(rows)
+        soak.json = Mock(return_value={"windows": [{"window_id": "window:1"}]})
+        soak.click_rect = Mock()
+        soak.ready = Mock()
+        return soak
+
+    def test_switch_uses_the_expanded_cached_row_even_with_a_stale_copy(self):
+        target = Rect(8, 110, 300, 30)
+        soak = self.switch_fixture({
+            "s:old": Rect(8, 10, 300, 30),
+            "cached:3:old:window:1": Rect(8, 40, 300, 30),
+            "s:lab:é": Rect(8, 80, 300, 30),
+            "cached:6:lab:é:window:1": target,
+        })
+        soak.switch("lab:é", "window:1", "pane:1")
+        soak.click_rect.assert_called_once_with(target)
+        soak.ready.assert_called_once_with("lab:é", "pane:1")
+
+    def test_switch_uses_the_current_row_under_the_requested_header(self):
+        target = Rect(8, 40, 300, 30)
+        soak = self.switch_fixture({
+            "host:3:lab:s:new": Rect(8, 10, 300, 30),
+            "host:3:lab:w:window:1": target,
+            "host:3:lab:s:old": Rect(8, 80, 300, 30),
+            "host:3:lab:cached:3:old:window:1": Rect(8, 110, 300, 30),
+        })
+        soak.switch("new", "window:1", "pane:1")
+        soak.click_rect.assert_called_once_with(target)
+        soak.ready.assert_called_once_with("new", "pane:1")
+
+    def test_switch_expands_once_and_ignores_a_current_row_in_another_session(self):
+        header = Rect(8, 10, 300, 30)
+        target = Rect(8, 40, 300, 30)
+        soak = self.switch_fixture({
+            "s:new": header,
+            "s:old": Rect(8, 48, 300, 30),
+            "w:window:1": Rect(8, 78, 300, 30),
+        })
+
+        def expand(rect):
+            if rect == header:
+                soak.bounds.latest.update({
+                    "cached:3:new:window:1": target,
+                    "s:old": Rect(8, 78, 300, 30),
+                    "w:window:1": Rect(8, 108, 300, 30),
+                })
+
+        soak.click_rect.side_effect = expand
+        soak.switch("new", "window:1", "pane:1")
+        self.assertEqual(soak.click_rect.call_args_list, [call(header), call(target)])
+        soak.ready.assert_called_once_with("new", "pane:1")
+
+    def test_switch_waits_for_a_missing_tab_without_folding_its_sibling(self):
+        target = Rect(8, 70, 300, 30)
+        initial = {
+            "s:lab": Rect(8, 10, 300, 30),
+            "cached:3:lab:window:2": Rect(8, 40, 300, 30),
+        }
+        soak = self.switch_fixture(initial)
+        updated = {**initial, "cached:3:lab:window:1": target}
+        soak.bounds.read = Mock(side_effect=[initial, initial, updated])
+        soak.switch("lab", "window:1", "pane:1")
+        soak.click_rect.assert_called_once_with(target)
+
+    def test_switch_refuses_a_cached_row_after_the_tab_moved_away(self):
+        soak = self.switch_fixture({
+            "s:old": Rect(8, 10, 300, 30),
+            "cached:3:old:window:1": Rect(8, 40, 300, 30),
+        })
+        soak.json.return_value = {"windows": [{"window_id": "window:2"}]}
+        with self.assertRaisesRegex(Failed, "no longer belongs"):
+            soak.switch("old", "window:1", "pane:1")
+        soak.json.assert_called_once_with(["session", "inspect", "old"])
+        soak.click_rect.assert_not_called()
 
     def test_tracks_only_live_connections_and_preserves_totals(self):
         counts = RelayConnections(self.log)
