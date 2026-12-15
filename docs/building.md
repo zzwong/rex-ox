@@ -153,8 +153,11 @@ scripts/check.sh
 ```
 
 The script runs the CI build checks, including formatting, the lab and
-release script tests, clippy, the atlas test, and the workspace tests. It
-uses Cargo's incremental builds. Clippy runs beside the tests in
+release script tests, clippy, the atlas test and the workspace tests.
+It also checks the standalone `rex-tui` binary so GUI dependencies cannot
+hide missing features. Run `scripts/check.sh tui-check` for that check alone.
+
+The script uses Cargo's incremental builds. Clippy runs beside the tests in
 `target/clippy/` (about 2 GiB); with `CARGO_TARGET_DIR` set, it uses a
 `clippy/` subdirectory there instead. The script tests run beside both.
 With eight or more CPUs (as `nproc` reports), the installer tests run as
@@ -177,22 +180,24 @@ disposable Rex server, use the [lab kit](lab.md) (see
 
 On GitHub-hosted Ubuntu 24.04, two required jobs run the steps of
 `scripts/check.sh` on separate runners. The `checks` job runs the Rust
-checks: the vendored crate check, the scope input test, formatting, clippy,
-the atlas test and the workspace tests. The `dependencies` job runs the lab
-unit tests and the release script suites, including the offline release
-proof tests with Bubblewrap and Cosign. It installs its own Rust
-toolchain, OpenSSH and C toolchain, and does not restore the Rust build
-cache.
+checks. These cover vendored crates, scope inputs, formatting, the standalone
+`rex-tui` binary, clippy, the atlas test and the workspace tests. The
+`dependencies` job runs the lab unit tests and the release script suites,
+including the offline release proof tests with Bubblewrap and Cosign. It
+installs its own Rust toolchain, OpenSSH and C toolchain, and does not
+restore the Rust build cache.
 
 A pull request scoped to `crates/tui/` runs the `rex-core` and `rex-tui`
 checks. One scoped to `tools/lab/` runs the lab unit tests without Cargo.
 Changes under `docs/` and to top-level Markdown files such as
 `CHANGELOG.md` can accompany either scope. Pull requests that change only
-those documentation paths skip build checks. Changes to a `Cargo.toml` or
-`build.rs` anywhere under either scoped directory run the full suite, as do
-mixed changes, pushes to `main` and tag pushes. When `main` saves the build
-cache, it also builds the `rex-core` and `rex-tui` dependency selection used
-by scoped checks.
+those documentation paths skip build checks. All three scopes check the
+release page and the packaged README, including its security policy.
+
+Changes to a `Cargo.toml` or `build.rs` under either scoped directory run
+the full suite, as do mixed changes, pushes to `main` and tag pushes. When
+`main` saves the build cache, it also builds the `rex-core` and `rex-tui`
+dependency selection used by scoped checks.
 
 The scope input test checks Rust includes and Cargo paths against the
 workspace's known cross-directory inputs. If a build script or test starts

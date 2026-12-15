@@ -54,6 +54,9 @@ scope=${4:-full}"
 }
 
 case_ false false 'echo more >>README.md' docs
+case_ false false 'echo more >>SECURITY.md' docs
+case_ false false 'mkdir -p docs/images; touch docs/images/hero.png' docs
+case_ false false 'mkdir -p tools/lab; touch tools/lab/test_fixture.py; echo more >>README.md' lab
 case_ false false 'echo more >>docs/lab.md; echo new >docs/new.md' docs
 case_ false false 'git mv README.md docs/README.md' docs
 case_ true false 'echo more >>crates/core/src/lib.rs'

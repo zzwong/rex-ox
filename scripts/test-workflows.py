@@ -254,13 +254,20 @@ esac
                 self.assertNotIn("@TAG@", html)
                 self.assertIn("rex-tui attach work", html)
                 self.assertIn("curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh", html)
-            (release / "README.md").write_text("Missing install instructions")
-            bad = root / "bad"
-            bad.mkdir()
-            result = run(["bash", "-eo", "pipefail", "-c", script], env | {"RUNNER_TEMP": str(bad)},
-                         cwd=root, timeout=5, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn(b"Review the installer example", result.stderr)
+            readme = release / "README.md"
+            for name, text, error in (
+                ("installer", "Missing install instructions", b"Review the installer example"),
+                ("session", readme.read_text().replace("rex-tui attach work", "rex-tui attach lab"),
+                 b"no longer mentions rex-tui attach work"),
+            ):
+                with self.subTest(example=name):
+                    readme.write_text(text)
+                    bad = root / name
+                    bad.mkdir()
+                    result = run(["bash", "-eo", "pipefail", "-c", script], env | {"RUNNER_TEMP": str(bad)},
+                                 cwd=root, timeout=5, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
             (release / "scripts/install.sh").unlink()
             retry_temp = root / "retry temp"
             retry_temp.mkdir()
@@ -304,6 +311,28 @@ esac
         self.assertIn("    environment:\n      name: github-pages\n", deploy)
         self.assertNotRegex(header + stage + deploy, r"pull_request|secrets\.|continue-on-error")
         self.assertEqual((header + stage + deploy).count("github.token"), 2)
+
+
+class PackagedReadmeTests(unittest.TestCase):
+    def test_package_includes_the_security_policy_and_local_links(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            output = root / "packaged.md"
+            command = ["sh", ROOT / "scripts/package-readme.sh", "2.3.4", output]
+            for name in ("README.md", "SECURITY.md"):
+                shutil.copyfile(ROOT / name, root / name)
+            run(command, cwd=root, check=True)
+            self.assertTrue(output.read_bytes().endswith((root / "SECURITY.md").read_bytes()))
+            for name, required in (("README.md", "- [Contributing](CONTRIBUTING.md)"),
+                                   ("README.md", "- [Security policy](SECURITY.md)"),
+                                   ("README.md", "<!-- /package: omit -->"),
+                                   ("SECURITY.md", "# Security policy")):
+                with self.subTest(missing=required):
+                    source = root / name
+                    original = source.read_text()
+                    source.write_text(original.replace(required, "", 1))
+                    self.assertNotEqual(run(command, cwd=root).returncode, 0)
+                    source.write_text(original)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -378,6 +407,17 @@ fi
         self.assertIn("permissions:\n  contents: read\n", text)
         # The required job carries the replay, so a vendor change cannot merge without it.
         self.assertIn("run: sh scripts/verify-vendor-replay.sh --fetch\n", text)
+
+    def test_scoped_checks_cover_release_docs_and_the_standalone_tui(self):
+        checks, dependencies = CI.read_text().split("\n  dependencies:\n", 1)
+        self.assertIn("        if: steps.scope.outputs.code != 'false'\n"
+                      "        run: scripts/check.sh tui-check\n", checks)
+        self.assertIn("        if: steps.scope.outputs.scope == 'docs' || steps.scope.outputs.scope == 'lab' || "
+                      "steps.scope.outputs.scope == 'tui'\n"
+                      "        run: >-\n"
+                      "          python3 -I -B scripts/test-workflows.py\n"
+                      "          PagesTests.test_pages_stages_release_installer_and_project_page\n"
+                      "          PackagedReadmeTests\n", dependencies)
 
     def test_split_local_steps_run_every_program_once_and_report_failures(self):
         for name, script in (("release-script-test:install", "scripts/test-install.py"),
