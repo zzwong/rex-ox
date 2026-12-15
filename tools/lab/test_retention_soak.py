@@ -100,12 +100,19 @@ class RetentionSoakTests(unittest.TestCase):
         soak.anchor, soak.pane = "session:1", "block:1"
         soak.lab.stop = Mock()
         old = {1: "control", 2: "data"}
-        events = iter([(old, {1: 31}), ({}, {}), ({3: "control", 4: "data"}, {}),
-                       ({3: "control"}, {3: 31}), ({3: "control", 5: "data"}, {3: 31})])
+        events = iter([
+            (False, old, {1: 31}),
+            (False, {}, {}),
+            (False, {3: "control", 4: "data"}, {}),
+            (False, {3: "control"}, {3: 31}),
+            (False, {3: "control", 5: "data"}, {3: 31}),
+            (True, {3: "control"}, {3: 31}),
+            (True, {3: "control", 6: "data"}, {3: 31}),
+        ])
 
         def read():
-            self.assertFalse(soak.ready.called)
-            live, soak.relay.revisions = next(events)
+            attached, live, soak.relay.revisions = next(events)
+            self.assertEqual(soak.ready.called, attached)
             return live
 
         with patch("retention_soak._server_start") as start, patch.object(soak.relay, "read", read):

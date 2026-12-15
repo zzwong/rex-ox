@@ -227,6 +227,7 @@ class Soak(Smoke):
         # sessions. Wait for the GUI to reconnect before querying the server.
         self.wait_for("a new control welcome and pane data connection", reconnected, timeout=60)
         self.ready(self.anchor, self.pane)
+        self.wait_for("live control and pane data after attachment", reconnected)
 
     def cycle(self, number):
         self.number = number
