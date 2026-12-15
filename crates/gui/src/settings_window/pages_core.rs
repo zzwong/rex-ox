@@ -1749,7 +1749,6 @@ impl SettingsWindow {
             .into_any_element(),
         ];
 
-        // One four-up strip, as the Mac lays out its typography row.
         let weight = self.data.font_weight;
         let (weight_min, weight_max, weight_enabled) = weight_stepper(self.font_weight_axis, weight);
         // A static family's faces set the weight, so the stepper reports the
@@ -1796,128 +1795,98 @@ impl SettingsWindow {
                 ))
                 .into_any_element()
         };
+        let cell = |label: &'static str| {
+            div()
+                .flex_1()
+                .px(px(6.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(6.0))
+                .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child(label))
+        };
+        let style = self.control_cell(
+            "Font style",
+            theme,
+            cell("Font style").child(kit::dropdown(
+                self.popup_trigger("term-font-style-btn", "Font style", &style_label, "term-font-style", theme, cx),
+                style_menu,
+            )),
+        );
+        let size = self.control_cell(
+            "Font size",
+            theme,
+            cell("Font size").child(kit::stepper(
+                "term-font-size",
+                "Font size",
+                format!("{font_size:.0}"),
+                "pt",
+                font_size > *FONT_SIZES.start(),
+                font_size < *FONT_SIZES.end(),
+                theme,
+                Some(&self.primary_focus("Font size", "term-font-size", cx)),
+                cx.listener(|sw, _, _, cx| {
+                    let cur = sw.data.font_size.unwrap_or(crate::stage::FONT_SIZE);
+                    let next = (cur - FONT_SIZE_STEP).clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
+                    sw.data.font_size = (next != crate::stage::FONT_SIZE).then_some(next);
+                    sw.save_adjustment(cx);
+                }),
+                cx.listener(|sw, _, _, cx| {
+                    let cur = sw.data.font_size.unwrap_or(crate::stage::FONT_SIZE);
+                    let next = (cur + FONT_SIZE_STEP).clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
+                    sw.data.font_size = (next != crate::stage::FONT_SIZE).then_some(next);
+                    sw.save_adjustment(cx);
+                }),
+            )),
+        );
+        let weight = self.control_cell("Weight", theme, cell("Weight").child(weight_cell));
+        let height = self.control_cell(
+            "Line height",
+            theme,
+            cell("Line height").child(kit::stepper(
+                "term-line-h",
+                "Line height",
+                format!("{}", self.data.line_height_pct),
+                "%",
+                self.data.line_height_pct > *LINE_HEIGHT_PCT.start(),
+                self.data.line_height_pct < *LINE_HEIGHT_PCT.end(),
+                theme,
+                Some(&self.primary_focus("Line height", "term-line-h", cx)),
+                cx.listener(|sw, _, _, cx| {
+                    sw.data.line_height_pct = (sw.data.line_height_pct - LINE_HEIGHT_STEP)
+                        .clamp(*LINE_HEIGHT_PCT.start(), *LINE_HEIGHT_PCT.end());
+                    sw.save_adjustment(cx);
+                }),
+                cx.listener(|sw, _, _, cx| {
+                    sw.data.line_height_pct = (sw.data.line_height_pct + LINE_HEIGHT_STEP)
+                        .clamp(*LINE_HEIGHT_PCT.start(), *LINE_HEIGHT_PCT.end());
+                    sw.save_adjustment(cx);
+                }),
+            )),
+        );
+
+        // Wrap whole pairs so the divider stays between controls and the
+        // installed face name can determine how much room the first pair needs.
+        let pair = |left: Stateful<Div>, right: Stateful<Div>| {
+            div()
+                .flex_auto()
+                .flex()
+                .items_start()
+                .child(left)
+                .child(div().w(px(1.0)).h(px(44.0)).bg(kit::hairline(theme)))
+                .child(right)
+        };
         let strip = div()
+            .debug_selector(|| "term-font-controls".into())
             .px(px(14.0))
             .py(px(10.0))
             .flex()
-            .items_start()
-            .child(
-                self.control_cell(
-                    "Font style",
-                    theme,
-                    div()
-                        .flex_1()
-                        .px(px(6.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child("Font style"))
-                        .child(kit::dropdown(
-                            self.popup_trigger(
-                                "term-font-style-btn",
-                                "Font style",
-                                &style_label,
-                                "term-font-style",
-                                theme,
-                                cx,
-                            ),
-                            style_menu,
-                        )),
-                ),
-            )
-            .child(div().w(px(1.0)).h(px(44.0)).bg(kit::hairline(theme)))
-            .child(
-                self.control_cell(
-                    "Font size",
-                    theme,
-                    div()
-                        .flex_1()
-                        .px(px(6.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child("Font size"))
-                        .child(kit::stepper(
-                            "term-font-size",
-                            "Font size",
-                            format!("{font_size:.0}"),
-                            "pt",
-                            font_size > *FONT_SIZES.start(),
-                            font_size < *FONT_SIZES.end(),
-                            theme,
-                            Some(&self.primary_focus("Font size", "term-font-size", cx)),
-                            cx.listener(|sw, _, _, cx| {
-                                let cur = sw.data.font_size.unwrap_or(crate::stage::FONT_SIZE);
-                                let next = (cur - FONT_SIZE_STEP).clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
-                                sw.data.font_size = (next != crate::stage::FONT_SIZE).then_some(next);
-                                sw.save_adjustment(cx);
-                            }),
-                            cx.listener(|sw, _, _, cx| {
-                                let cur = sw.data.font_size.unwrap_or(crate::stage::FONT_SIZE);
-                                let next = (cur + FONT_SIZE_STEP).clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
-                                sw.data.font_size = (next != crate::stage::FONT_SIZE).then_some(next);
-                                sw.save_adjustment(cx);
-                            }),
-                        )),
-                ),
-            )
-            .child(div().w(px(1.0)).h(px(44.0)).bg(kit::hairline(theme)))
-            .child(
-                self.control_cell(
-                    "Weight",
-                    theme,
-                    div()
-                        .flex_1()
-                        .px(px(6.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child("Weight"))
-                        .child(weight_cell),
-                ),
-            )
-            .child(div().w(px(1.0)).h(px(44.0)).bg(kit::hairline(theme)))
-            .child(
-                self.control_cell(
-                    "Line height",
-                    theme,
-                    div()
-                        .flex_1()
-                        .px(px(6.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child("Line height"))
-                        .child(kit::stepper(
-                            "term-line-h",
-                            "Line height",
-                            format!("{}", self.data.line_height_pct),
-                            "%",
-                            self.data.line_height_pct > *LINE_HEIGHT_PCT.start(),
-                            self.data.line_height_pct < *LINE_HEIGHT_PCT.end(),
-                            theme,
-                            Some(&self.primary_focus("Line height", "term-line-h", cx)),
-                            cx.listener(|sw, _, _, cx| {
-                                sw.data.line_height_pct = (sw.data.line_height_pct - LINE_HEIGHT_STEP)
-                                    .clamp(*LINE_HEIGHT_PCT.start(), *LINE_HEIGHT_PCT.end());
-                                sw.save_adjustment(cx);
-                            }),
-                            cx.listener(|sw, _, _, cx| {
-                                sw.data.line_height_pct = (sw.data.line_height_pct + LINE_HEIGHT_STEP)
-                                    .clamp(*LINE_HEIGHT_PCT.start(), *LINE_HEIGHT_PCT.end());
-                                sw.save_adjustment(cx);
-                            }),
-                        )),
-                ),
-            )
+            .flex_wrap()
+            .gap(px(8.0))
+            .child(pair(style, size))
+            .child(pair(weight, height))
             .into_any_element();
         typo_rows.push(strip);
         if !weight_enabled && faces.is_none() {
