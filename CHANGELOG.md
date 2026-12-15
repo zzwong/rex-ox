@@ -12,6 +12,8 @@ development before that launch.
 
 ### Fixed
 
+- Screen readers can follow the selected program in **Activity** above or below the panes while you type in the filter.
+- The pane menu exposes its highlighted item to screen readers. Press the Menu key in a focused terminal to open it.
 - **About Rex Ox** can check for updates and offer **Use previous version** after a reboot changes the filesystem device number for a verified tarball pair.
 - On one-line tarball installs, background downloads and **Install update** in **About Rex Ox** work when your home directory is a symlink.
 - In `rex-tui`, **Name session** and **Name window** reject a rename if you switched sessions or reconnected while editing the name.
