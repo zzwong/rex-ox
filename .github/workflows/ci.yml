@@ -334,6 +334,10 @@ jobs:
             tui) echo 'Changes are limited to rex-tui and documentation. This job checks the release page and packaged README.' ;;
           esac >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Start lab unit tests
+        if: steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'
+        run: scripts/ci.sh start lab-tests scripts/check.sh lab-tests
+
       # Documentation can accompany either scoped change. The full release
       # script suite already runs these tests.
       - name: Check the release page and packaged README
@@ -342,10 +346,6 @@ jobs:
           python3 -I -B scripts/test-workflows.py
           PagesTests.test_pages_stages_release_installer_and_project_page
           PackagedReadmeTests
-
-      - name: Start lab unit tests
-        if: steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'
-        run: scripts/ci.sh start lab-tests scripts/check.sh lab-tests
 
       # Before any package install, as in a fresh checkout's first minute.
       - name: Start offline script tests
