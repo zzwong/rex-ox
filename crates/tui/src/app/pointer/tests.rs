@@ -806,3 +806,25 @@ async fn opening_the_picker_retires_a_local_drag() {
     assert!(matches!(app.overlay, Some(crate::app::Overlay::Sessions(_))));
     assert!(app.drag.is_none(), "opening the picker must retire a local drag");
 }
+
+#[tokio::test]
+async fn a_release_queued_before_a_refresh_still_ends_the_original_press() {
+    let (mut app, _, mut peer, _, _) = fixture().await;
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 2);
+    expect_write(&mut peer, "left", "\x1b[<0;3;1M").await;
+    let release = Received {
+        workspace: app.display.reader_generation(),
+        target: app.display.target(),
+        input: Input::Event(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: 2,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        })),
+    };
+    app.display.begin_refresh();
+    app.display.refreshed_view_drawn(false, true);
+    app.on_input(release);
+    expect_write(&mut peer, "left", "\x1b[<0;3;1m").await;
+    no_input(&mut peer).await;
+}

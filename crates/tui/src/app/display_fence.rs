@@ -2,7 +2,11 @@
 //! the user has seen the new destination. The reader keeps the original stamp
 //! on input across paint, workspace changes and partial escape sequences.
 
-use std::{fs::File, io};
+use std::{
+    fs::File,
+    io,
+    time::{Duration, Instant},
+};
 
 use crate::input::{InputTarget, PaintedConnection, Reader, StartupInput};
 
@@ -13,7 +17,9 @@ pub(super) struct DisplayFence {
     layout_epoch: u64,
     displayed_connection: Option<u64>,
     painted_revision: u64,
-    awaiting_view_paint: bool,
+    refresh_started: Option<Instant>,
+    refresh_notice: bool,
+    first_reader_generation: u64,
     reader_generation: u64,
     painted_input: PaintedConnection,
 }
@@ -26,40 +32,61 @@ impl DisplayFence {
             layout_epoch: 0,
             displayed_connection: None,
             painted_revision: 0,
-            awaiting_view_paint: false,
+            refresh_started: None,
+            refresh_notice: false,
+            first_reader_generation: self.reader_generation + 1,
             reader_generation: self.reader_generation + 1,
             painted_input: self.painted_input.clone(),
         }
     }
 
     pub(super) fn on_session_replaced_or_closed(&mut self) {
-        self.awaiting_view_paint = false;
+        self.refresh_started = None;
+        self.refresh_notice = false;
         self.displayed_connection = None;
         self.clear_pane_target();
         self.workspace += 1;
         self.reader_generation += 1;
+        self.first_reader_generation = self.reader_generation;
     }
 
     pub(super) fn on_control_lost(&mut self) {
-        self.awaiting_view_paint = false;
+        self.refresh_started = None;
+        self.refresh_notice = false;
         self.displayed_connection = None;
         self.clear_pane_target();
     }
 
-    pub(super) fn pause_for_refresh(&mut self) {
-        self.awaiting_view_paint = true;
+    pub(super) fn begin_refresh(&mut self) {
+        self.refresh_started.get_or_insert_with(Instant::now);
     }
 
     pub(super) fn awaiting_view_paint(&self) -> bool {
-        self.awaiting_view_paint
+        self.refresh_started.is_some()
     }
 
-    pub(super) fn refreshed_view_drawn(&mut self, terminal_active: bool) {
-        if std::mem::take(&mut self.awaiting_view_paint) && terminal_active {
+    pub(super) fn slow_refresh(&self) -> bool {
+        self.refresh_started.is_some_and(|start| start.elapsed() >= Duration::from_millis(250))
+    }
+
+    pub(super) fn refresh_notice_due(&mut self) -> bool {
+        self.slow_refresh() && !std::mem::replace(&mut self.refresh_notice, true)
+    }
+
+    pub(super) fn refreshed_view_drawn(&mut self, same_pane: bool, current: bool) {
+        if self.awaiting_view_paint() && (!same_pane || (current && self.slow_refresh())) {
             // Retire queued, partially parsed and unread terminal input without
             // retiring the attachment that owns open prompts and clipboard work.
             self.reader_generation += 1;
         }
+        if current {
+            self.refresh_started = None;
+            self.refresh_notice = false;
+        }
+    }
+
+    pub(super) fn earlier_frame(&self, generation: u64) -> bool {
+        (self.first_reader_generation..self.reader_generation).contains(&generation)
     }
 
     pub(super) fn reader_generation(&self) -> u64 {

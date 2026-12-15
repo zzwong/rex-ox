@@ -643,6 +643,7 @@ async fn drive(
             _ = autoscroll.tick() => app.autoscroll(),
             _ = tick.tick() => {
                 app.check_resume();
+                app.dirty |= app.display.refresh_notice_due();
                 app.expire_script_question();
                 app.check_open_offer();
                 if app.paste_refused_until.is_some_and(|until| Instant::now() >= until) {
@@ -1024,6 +1025,23 @@ impl App {
 
     fn on_workspace_input(&mut self, received: Received) -> Option<String> {
         if received.workspace != self.display.reader_generation() {
+            // A release still belongs to the original press. Never dispatch a
+            // fresh command or a press from before the new pane was painted.
+            if self.display.earlier_frame(received.workspace)
+                && received.target.connection().is_some()
+                && received.target.connection() == self.display.displayed()
+            {
+                match &received.input {
+                    Input::Key(k, info) if k.kind == KeyEventKind::Release => {
+                        if let Some(code) = self.kitty_code(info) {
+                            self.route_key_event(code, k, info, received.target);
+                        }
+                    }
+                    Input::Event(Event::Mouse(m)) => self.release_reported_button(*m),
+                    Input::Key(..) | Input::Event(Event::Paste(_)) => self.note_refresh_refusal(),
+                    _ => {}
+                }
+            }
             return None;
         }
         if matches!(received.input, Input::PasteTooLarge) {
@@ -1619,9 +1637,20 @@ impl App {
         if !self.display.awaiting_view_paint() {
             return false;
         }
+        if !self.display.slow_refresh() && self.same_painted_terminal() {
+            return false;
+        }
+        self.note_refresh_refusal();
+        true
+    }
+
+    fn same_painted_terminal(&self) -> bool {
+        self.clipboard.painted_block.as_ref().is_some_and(|block| self.terminal_input_block().as_ref() == Some(block))
+    }
+
+    fn note_refresh_refusal(&mut self) {
         self.status = Some("Input not sent while refreshing the session.".into());
         self.dirty = true;
-        true
     }
 
     fn send_key(&mut self, k: &KeyEvent, info: &KeyInfo, connection: Option<u64>) {
@@ -1642,7 +1671,8 @@ impl App {
                 self.held_keys
                     .insert(code, KeyPress::Terminal { hold, block, name: key.key, unshifted: key.unshifted });
             }
-        } else if self.shell_creates.pending()
+        } else if self.display.awaiting_view_paint()
+            || self.shell_creates.pending()
             || self.pending_pointer_focus().is_some()
             || self.navigation.painted_target.is_some()
         {
@@ -2116,6 +2146,9 @@ impl App {
             && !self.attachment.is_closed()
         {
             self.attach_attempts.cancel_selection();
+            if self.attachment.retry_stalled() {
+                self.refresh_view(connection);
+            }
             return;
         }
         let detach = self.attach_attempts.detach_state(&id);
@@ -2731,7 +2764,7 @@ impl App {
             (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
         if self.attachment.shown_has_newer_announcement() {
             let Some(read) = self.attachment.begin_refresh() else { return };
-            self.display.pause_for_refresh();
+            self.display.begin_refresh();
             self.input.invalidate_unaddressed_keys();
             self.tasks.spawn(async move {
                 let reply = read.run(&ctl, connection, &s).await;
@@ -3047,9 +3080,9 @@ impl App {
         self.navigation.painted(self.attachment.raw_view(), self.attachment.session());
         let displayed = if self.attachment.is_closed() { connection } else { self.current_input_view() };
         self.display.frame_drawn(displayed, self.attachment.revision());
-        if displayed.is_some() && !self.attachment.shown_has_newer_announcement() {
-            self.display
-                .refreshed_view_drawn(self.overlay.is_none() && self.host_picker.is_none() && self.copy_mode.is_none());
+        if displayed.is_some() {
+            let same_pane = self.clipboard.painted_block.is_some() && self.clipboard.painted_block == focused;
+            self.display.refreshed_view_drawn(same_pane, !self.attachment.shown_has_newer_announcement());
         }
         self.finish_painted_split();
         self.finish_painted_shell_create();
@@ -3228,7 +3261,7 @@ impl App {
     }
 
     fn priority_notice(&self) -> Option<&str> {
-        if self.attachment.shown_has_newer_announcement() && !self.navigation.pending() {
+        if self.attachment.shown_has_newer_announcement() && !self.navigation.pending() && self.display.slow_refresh() {
             return Some(if self.attachment.refresh_stalled() {
                 "Input paused. Could not refresh. Reopen the session."
             } else {

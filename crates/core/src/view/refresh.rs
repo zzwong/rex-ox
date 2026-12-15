@@ -39,6 +39,11 @@ impl Refresh {
         self.failed.is_some()
     }
 
+    /// Allow one more bounded read sequence when the user asks to retry.
+    pub fn retry_stalled(&mut self) -> bool {
+        self.failed.take().is_some()
+    }
+
     /// A new event after exhaustion can start another bounded set of reads.
     pub fn begin(&mut self, session: &str, announced: &Announced) -> Option<Read> {
         let floor = *announced.0.get(session)?;

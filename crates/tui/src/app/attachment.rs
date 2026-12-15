@@ -148,6 +148,10 @@ impl AcceptedAttachment {
         self.refresh.finish(reply, &self.session, &self.announced)
     }
 
+    pub(super) fn retry_stalled(&mut self) -> bool {
+        self.refresh.retry_stalled()
+    }
+
     pub(super) fn refresh_stalled(&self) -> bool {
         self.refresh.stalled()
     }

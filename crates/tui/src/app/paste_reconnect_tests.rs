@@ -251,6 +251,7 @@ async fn announced_view_fences_input_until_paint_and_recovers_without_another_ev
         announce_view(app, 2);
         let late = peer.next().await;
         assert_eq!(late["method"], "session.view");
+        tokio::time::sleep(Duration::from_millis(260)).await;
         app.render_to(&mut Vec::new()).unwrap();
         assert_eq!(app.focused_block().as_deref(), Some("a"));
         assert!(app.priority_notice().unwrap().contains("Input paused"));
@@ -343,13 +344,82 @@ async fn announced_view_bounds_outage_reads_and_shows_a_stale_notice() {
         super::tests::key(app, KeyCode::Char('x'), KeyModifiers::NONE);
         app.paste("stale".into(), Some(1));
         assert_no_pane_input(&mut peer).await;
-        announce_view(app, 3);
+        app.switch_from_picker("s".into(), 1, Some(1));
         let read = peer.next().await;
         assert_eq!(read["method"], "session.view");
         peer.answer(&read, view(3, "b")).await;
         app.on_msg(fixture.msgs.recv().await.unwrap());
         assert_eq!(app.attachment.revision(), 3);
         assert!(!app.attachment.refresh_stalled());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn dismissing_a_prompt_cannot_forward_old_input_after_a_peer_switch() {
+    tokio::time::timeout(Duration::from_secs(6), async {
+        let (mut fixture, mut peer) = Fixture::connect().await;
+        let app = &mut fixture.app;
+        tests::prefix(app);
+        tests::key(app, KeyCode::Char('$'), KeyModifiers::NONE);
+        app.render_to(&mut Vec::new()).unwrap();
+        assert!(matches!(app.overlay, Some(Overlay::Prompt { .. })));
+        announce_view(app, 2);
+        let read = peer.next().await;
+        assert_eq!(read["method"], "session.view");
+        fixture.host.write_all(b"\x03x\x1b[200~old\x1b[201~").unwrap();
+        let dismiss = fixture.reader.recv().await.unwrap();
+        let key = fixture.reader.recv().await.unwrap();
+        let paste = fixture.reader.recv().await.unwrap();
+        peer.answer(&read, view(2, "b")).await;
+        app.on_msg(fixture.msgs.recv().await.unwrap());
+        answer_program_status(&mut peer, "s", &["a", "b"]).await;
+        app.render_to(&mut Vec::new()).unwrap();
+        assert_eq!(app.focused_block().as_deref(), Some("b"));
+        app.on_input(dismiss);
+        app.on_input(key);
+        app.on_input(paste);
+        assert_no_pane_input(&mut peer).await;
+        assert!(matches!(app.overlay, Some(Overlay::Prompt { .. })));
+        tests::key(app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.overlay.is_none());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_quick_refresh_pins_the_press_and_a_queued_release_to_the_painted_pane() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut fixture, mut peer) = Fixture::connect().await;
+        let app = &mut fixture.app;
+        announce_view(app, 2);
+        let read = peer.next().await;
+        assert_eq!(read["method"], "session.view");
+        app.host_key_events = true;
+        fixture.host.write_all(b"x\x1b[97u\x1b[97;1:3u").unwrap();
+        for name in ["key_x", "key_a"] {
+            app.on_input(fixture.reader.recv().await.unwrap());
+            let press = peer.next().await;
+            assert_eq!(press["method"], "client.key");
+            assert_eq!(press["payload"]["block_id"], "a");
+            assert_eq!(press["payload"]["key"]["key"], name);
+            peer.answer(&press, json!({"handled":false})).await;
+        }
+        let release = fixture.reader.recv().await.unwrap();
+        peer.answer(&read, view(2, "b")).await;
+        app.on_msg(fixture.msgs.recv().await.unwrap());
+        answer_program_status(&mut peer, "s", &["a", "b"]).await;
+        app.render_to(&mut Vec::new()).unwrap();
+        assert_ne!(release.workspace, app.display.reader_generation());
+        app.on_input(release);
+        let key = peer.next().await;
+        assert_eq!(key["method"], "client.key");
+        assert_eq!(key["payload"]["block_id"], "a");
+        assert_eq!(key["payload"]["key"]["action"], "release");
+        peer.answer(&key, json!({})).await;
+        assert_no_pane_input(&mut peer).await;
     })
     .await
     .unwrap();
