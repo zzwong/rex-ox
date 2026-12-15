@@ -109,6 +109,17 @@ class DriverTests(ScratchTest):
                                      "threads_at_edges": [3, 3]})
         self.assertIn(str(os.getpid()), Usage.read(os.getpid()).switches)
 
+    def test_startup_timing_ends_at_last_pane_marker(self):
+        path = self.root / "events"
+        path.write_text("1000000 frame 0 0 0\n2000000 frame 100000 200000 300000\n"
+                        "3000000 frame 100000 300000 700000\n4000000 frame 999999 999999 999999\n")
+        events = Events(path).read()
+        self.assertEqual(events.startup_timing(0, [3000000, 2000000]), {
+            "launch_to_frame_ms": 1, "launch_to_content_ms": 3, "frames_through_content": 3,
+            "through_content_ms": {"feed": 0.2, "refresh": 0.5, "paint": 1}})
+        with self.assertRaisesRegex(BenchError, "corresponding frame"):
+            events.startup_timing(0, [3010000])
+
     def test_first_key_controls_count_only_pre_handler_frames_in_reply_window(self):
         path = self.root / "events"
         path.write_text("500 workspace-frame 2\n500 frame\n800 workspace-frame 1\n800 frame\n"

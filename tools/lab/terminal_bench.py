@@ -363,6 +363,20 @@ class Events:
                   for token in tokens]
         return paints if all(ts is not None for ts in paints) else None
 
+    def startup_timing(self, start, paints):
+        end = max(paints)
+        frames = [t for t in self.frames if start <= t <= end]
+        if not frames or frames[-1] != end:
+            raise BenchError("startup content needs a corresponding frame")
+        timing = {"launch_to_frame_ms": (frames[0] - start) / 1e6,
+                  "launch_to_content_ms": (end - start) / 1e6,
+                  "frames_through_content": len(frames)}
+        # The event reader can already have consumed frames after the marker.
+        if all(t in self.phases for t in frames):
+            phases = zip(*(self.phases[t] for t in frames))
+            timing["through_content_ms"] = {k: sum(v) for k, v in zip(("feed", "refresh", "paint"), phases)}
+        return timing
+
     def frame_stats(self, start, end):
         self.read()
         frames = sorted(t for t in self.frames if start <= t <= end)
@@ -748,8 +762,7 @@ def startup_samples(lab, args, job, binary, sid, ready_tokens, gui_base):
                 paints = lab.wait(lambda: events.painted_after(ready_tokens, start), args.timeout,
                                   "startup paint of the seeded panes", child)
                 row = {"cache": mode, "pair": i + 1, "cache_before": cache_before,
-                       "launch_to_frame_ms": (events.frames[0] - start) / 1e6,
-                       "launch_to_content_ms": (max(paints) - start) / 1e6}
+                       **events.startup_timing(start, paints)}
                 if args.gpu:
                     row["gpu_proof"] = lab.wait(lambda: hardware_proof(Path(f"/proc/{child.pid}"), {}), 3,
                                                 "AMDGPU graphics work on startup", child)

@@ -129,6 +129,11 @@ def measurements(run, trial):
             for name in ("launch_to_content_ms", "launch_to_frame_ms"):
                 add(f"{cache} {name}", (s[name] for s in launches))
             add(f"{cache} frame_to_content_ms", (s["launch_to_content_ms"] - s["launch_to_frame_ms"] for s in launches))
+            if any("frames_through_content" in s for s in launches):
+                add(f"{cache} frames_through_content", (s["frames_through_content"] for s in launches))
+            if any("through_content_ms" in s for s in launches):
+                for phase in ("feed", "refresh", "paint"):
+                    add(f"{cache} {phase}_through_content_ms", (s["through_content_ms"][phase] for s in launches))
     elif case == "large-session":
         for name in ("launch_to_reply_ms", "launch_to_content_ms", "first_key_ms"):
             add(name, [trial[name]])
@@ -298,8 +303,8 @@ def summarize(lines):
                     print(f"  Repeat {rep} recorded zero frames in at least one trial. Frame phases unavailable.")
                 else:
                     check(baseline.keys() == candidate.keys(), "different measured stages")
-                if case == "large-session" and groups[config]:
-                    check(groups[config][0][2].keys() == baseline.keys(), "different switch groups across repeats")
+                if case in ("large-session", "startup") and groups.get(config):
+                    check(groups[config][0][2].keys() == baseline.keys(), "different measured groups across repeats")
                 check(all(len(baseline[k]) == len(candidate[k]) for k in baseline.keys() & candidate.keys()),
                       "different sample counts")
                 order = "BC" if roles[0] == "baseline" else "CB"

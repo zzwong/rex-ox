@@ -104,6 +104,10 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("cold launch_to_content_ms\n    baseline  n=1 p50=105.00", text)
         self.assertIn("warm launch_to_frame_ms\n    baseline  n=1 p50=70.00", text)
         self.assertIn("warm frame_to_content_ms\n    baseline  n=1 p50=5.00", text)
+        for row in rows:
+            for sample in row["samples"]:
+                sample.update(frames_through_content=3, through_content_ms={"feed": 1, "refresh": 2, "paint": 3})
+        self.assertIn("warm paint_through_content_ms", self.render(header, *rows))
         del rows[1]["samples"][1]["gpu_proof"]
         self.assertIn("GPU proof", self.render(header, *rows, valid=False))
 
@@ -143,7 +147,7 @@ class SummaryTests(unittest.TestCase):
                       switches=[{"visit": v, "distance": 1, "ms": 1} for v in ["first", "revisit"][:3 - rep]])
                 for rep in (1, 2) for role in ("baseline", "candidate")]
         text = self.render(run(cases=["large-session"], tabs=[2], repeat=2), *rows, valid=False)
-        self.assertIn("different switch groups across repeats", text)
+        self.assertIn("different measured groups across repeats", text)
         self.assertIn("Pairs=1", text)
 
     def test_first_key_controls_show_conditions_individually(self):

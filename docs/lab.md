@@ -3587,6 +3587,15 @@ Startup uses a new XDG profile and Mesa cache for every cold/warm pair,
 with the same already seeded PTYs for both. `cache_before` and `cache_after`
 show disk state, not whether the driver hit its cache. The OS page cache,
 Rex, and the display are not reset. `--perf` is not available for startup.
+
+For each launch, `frames_through_content` counts stage paints through the
+last pane's first marker. When the client provides phase timings,
+`through_content_ms` sums the terminal feed, refresh and paint intervals
+through that frame. The summary computes `frame_to_content_ms` within each
+launch. That interval also includes waits for the workspace and display.
+The phase totals exclude renderer setup, font discovery and other work
+outside the terminal hooks.
+
 Burst time starts at release of the prepared workload and ends when the
 last pane paints its marker. The driver reports bytes and stage paints per
 burst. The marker shows progress, not that every intermediate update was
