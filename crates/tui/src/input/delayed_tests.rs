@@ -150,3 +150,22 @@ fn a_digit_after_a_short_pause_protects_paste_across_a_long_pause() {
         }
     }
 }
+
+#[test]
+fn partial_keys_keep_the_generation_of_the_first_byte() {
+    let target = InputTarget::Pane(Some(1));
+    for frame in [b"\x1b[97;1:3u".as_slice(), b"\x1b[A", b"\x1b[<0;3;1m", "文".as_bytes()] {
+        let mut whole = Vec::new();
+        Parser::default().push(frame, target, &mut whole);
+        assert_eq!(whole.len(), 1);
+        whole.push(Received { input: key(KeyCode::Char('z'), KeyModifiers::NONE), workspace: 1, target });
+        for cut in 1..frame.len() {
+            let mut parser = Parser::default();
+            let mut out = Vec::new();
+            parser.push(&frame[..cut], target, &mut out);
+            parser.set_workspace(1);
+            parser.push(&[&frame[cut..], b"z"].concat(), target, &mut out);
+            assert_eq!(out, whole, "frame {frame:?}, cut {cut}");
+        }
+    }
+}

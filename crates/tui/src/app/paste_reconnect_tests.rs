@@ -407,7 +407,9 @@ async fn a_quick_refresh_pins_the_press_and_a_queued_release_to_the_painted_pane
             assert_eq!(press["payload"]["key"]["key"], name);
             peer.answer(&press, json!({"handled":false})).await;
         }
-        let release = fixture.reader.recv().await.unwrap();
+        let mut release = fixture.reader.recv().await.unwrap();
+        // The reader clears the target for host bytes still unread at paint.
+        release.target = InputTarget::Pane(None);
         peer.answer(&read, view(2, "b")).await;
         app.on_msg(fixture.msgs.recv().await.unwrap());
         answer_program_status(&mut peer, "s", &["a", "b"]).await;
@@ -419,6 +421,66 @@ async fn a_quick_refresh_pins_the_press_and_a_queued_release_to_the_painted_pane
         assert_eq!(key["payload"]["block_id"], "a");
         assert_eq!(key["payload"]["key"]["action"], "release");
         peer.answer(&key, json!({})).await;
+        assert_no_pane_input(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_slow_refresh_refuses_a_repeat_but_allows_the_release() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut fixture, mut peer) = Fixture::connect().await;
+        let app = &mut fixture.app;
+        app.host_key_events = true;
+        fixture.host.write_all(b"\x1b[97u").unwrap();
+        app.on_input(fixture.reader.recv().await.unwrap());
+        let press = peer.next().await;
+        assert_eq!(press["payload"]["key"]["action"], "press");
+        peer.answer(&press, json!({"handled":false})).await;
+        announce_view(app, 2);
+        let read = peer.next().await;
+        assert_eq!(read["method"], "session.view");
+        tokio::time::sleep(Duration::from_millis(260)).await;
+        fixture.host.write_all(b"\x1b[97;1:2u\x1b[97;1:3u").unwrap();
+        for _ in 0..2 {
+            app.on_input(fixture.reader.recv().await.unwrap());
+        }
+        let key = peer.next().await;
+        assert_eq!(key["payload"]["block_id"], "a");
+        assert_eq!(key["payload"]["key"]["action"], "release");
+        peer.answer(&key, json!({})).await;
+        assert_no_pane_input(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_ordinary_view_reply_cannot_overtake_a_queued_focus_announcement() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut fixture, mut peer) = Fixture::connect().await;
+        let app = &mut fixture.app;
+        let (tx, mut events) = mpsc::unbounded_channel();
+        tx.send(control::Event::Server {
+            connection: 1,
+            seq: 2,
+            received_at: Instant::now(),
+            event: json!({"type":"session_event","payload":{"session_id":"s","event":{
+                "type":"session_view_changed","payload":{"revision":2}
+            }}}),
+        })
+        .unwrap();
+        fixture.host.write_all(b"x").unwrap();
+        let queued = fixture.reader.recv().await.unwrap();
+        let reply = AppMsg::View { connection: 1, session_id: "s".into(), view: Some(view(2, "b")) };
+        assert!(app.deliver_msg(reply, &mut events).is_none());
+        assert!(events.is_empty());
+        assert_eq!(app.focused_block().as_deref(), Some("b"));
+        tests::key(app, KeyCode::Char('y'), KeyModifiers::NONE);
+        answer_program_status(&mut peer, "s", &["a", "b"]).await;
+        app.render_to(&mut Vec::new()).unwrap();
+        app.on_input(queued);
         assert_no_pane_input(&mut peer).await;
     })
     .await

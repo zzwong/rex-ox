@@ -814,7 +814,7 @@ async fn a_release_queued_before_a_refresh_still_ends_the_original_press() {
     expect_write(&mut peer, "left", "\x1b[<0;3;1M").await;
     let release = Received {
         workspace: app.display.reader_generation(),
-        target: app.display.target(),
+        target: InputTarget::Pane(None),
         input: Input::Event(Event::Mouse(MouseEvent {
             kind: MouseEventKind::Up(MouseButton::Left),
             column: 2,

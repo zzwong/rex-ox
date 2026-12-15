@@ -1028,8 +1028,7 @@ impl App {
             // A release still belongs to the original press. Never dispatch a
             // fresh command or a press from before the new pane was painted.
             if self.display.earlier_frame(received.workspace)
-                && received.target.connection().is_some()
-                && received.target.connection() == self.display.displayed()
+                && received.target.connection().is_none_or(|c| self.display.displayed() == Some(c))
             {
                 match &received.input {
                     Input::Key(k, info) if k.kind == KeyEventKind::Release => {
@@ -1210,7 +1209,13 @@ impl App {
                     let original = *original;
                     Some(original) == self.local_key_target(target, k)
                 }
-                Some(KeyPress::Terminal { hold, name, unshifted, .. }) => {
+                Some(KeyPress::Terminal { hold, name, unshifted, block }) => {
+                    if self.display.awaiting_view_paint()
+                        && (self.display.slow_refresh() || self.clipboard.painted_block.as_ref() != Some(block))
+                    {
+                        self.note_refresh_refusal();
+                        return false;
+                    }
                     if let Some(mut key) = keys::to_rex(k, info) {
                         key.key.clone_from(name);
                         key.unshifted = *unshifted;
@@ -2323,6 +2328,8 @@ impl App {
                 | AppMsg::SplitDone(_)
                 | AppMsg::ShellCreated(_)
                 | AppMsg::Ports(_)
+                | AppMsg::View { .. }
+                | AppMsg::ClosedStreamView { .. }
                 | AppMsg::Refreshed { .. }
                 | AppMsg::Repaired(_)
         ) && let Some(reason) = self.drain_control(events)
