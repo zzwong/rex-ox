@@ -305,13 +305,14 @@ pub(crate) fn card(window: AnyWindowHandle, cx: &App) -> Option<Card> {
     }
     let ready = notice.ready.as_ref().is_some_and(|c| c.version == offer.release.version);
     let status = if ready { "ready to install" } else { "available" };
+    let scheduled = idle::version(cx) == Some(&offer.release.version);
     Some(Card {
         message: format!("Rex Ox {} is {status}.", offer.release.version),
         version: offer.release.version.clone(),
-        detail: if idle::version(cx) == Some(&offer.release.version) {
-            "Rex Ox will reopen when all windows are hidden. Later skips this version."
-        } else if ready && notice.automatic && idle::failure(cx).is_some() {
+        detail: if scheduled && idle::lost_close(cx) || ready && notice.automatic && idle::failure(cx).is_some() {
             "Automatic installation is paused. See About Rex Ox for details."
+        } else if scheduled {
+            "Rex Ox will reopen when all windows are hidden. Later skips this version."
         } else if ready {
             "Your sessions keep running."
         } else {

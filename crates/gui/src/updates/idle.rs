@@ -232,15 +232,23 @@ pub(crate) fn clear_failure(cx: &mut App) {
     }
 }
 
+pub(super) fn lost_close(cx: &App) -> bool {
+    job(cx).is_some_and(|job| job.reason == Blocked::LostClose.reason())
+}
+
 pub(crate) fn status(cx: &App) -> Option<(u64, String)> {
     let job = job(cx)?;
     let version = &job.version;
     let line = match job.stage {
         Stage::Preparing => format!("Preparing version {version} for Relaunch when Idle…"),
+        Stage::Ready(_) if lost_close(cx) => format!("Version {version} is downloaded. {}", job.reason),
         Stage::Ready(_) => {
             format!("Version {version} will install after ten seconds with all windows hidden. {}", job.reason)
         }
         Stage::Applying(_) => format!("Installing version {version}. Cancel stops the relaunch."),
+        Stage::Installed(_) if lost_close(cx) => format!(
+            "Version {version} is installed. A close reply was lost. To protect Undo Close, Rex Ox won't restart automatically. Choose Restart Rex Ox in the Command Palette to continue."
+        ),
         Stage::Installed(_) => {
             format!("Version {version} is installed. Rex Ox will reopen when all windows are hidden. {}", job.reason)
         }

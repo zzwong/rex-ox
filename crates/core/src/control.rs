@@ -607,13 +607,13 @@ const SILENT_LIMIT: Duration = Duration::from_secs(50);
 /// restarting, and won't be back for this client.
 pub(crate) const LOCAL_GIVE_UP: Duration = Duration::from_secs(60);
 
-/// How long a request waits for its answer unless `SLOW_METHODS` names
+/// How long a request waits for its answer unless [`SLOW_METHODS`] names
 /// it. A server that has stopped answering is found by the keepalive, but
 /// one that ignores a single request would otherwise hold its caller
 /// forever. The slowest of the remaining methods by the server's own
 /// limits is `server.tailscale.*`, which fails when Tailscale doesn't
 /// accept it within 10 s; the rest answer once their work is done.
-pub const ANSWER_WITHIN: Duration = Duration::from_secs(15);
+const ANSWER_WITHIN: Duration = Duration::from_secs(15);
 
 /// Methods the server may legitimately take longer than [`ANSWER_WITHIN`]
 /// to answer, and how long to wait for each.
@@ -676,6 +676,8 @@ impl PendingReply {
 
 struct ConnectionPeer {
     client_id: String,
+    server_client_since: u64,
+    // Recovery requests additionally require the token and stable peer PID.
     client_since: u64,
     ssh_attachment: Option<SshAttachment>,
     local_pid: Option<u32>,
@@ -976,6 +978,14 @@ impl Control {
     pub fn is_unidentified_connection(&self, connection: u64) -> bool {
         let (epoch, peer) = &*self.peer.borrow();
         *epoch == connection && peer.client_id.is_empty()
+    }
+
+    /// Attachments and Undo Close belong to the client Rex resumed. The
+    /// local socket may belong to a replaceable relay, so this does not
+    /// prove process identity or authorize recovery reads.
+    pub fn retains_server_client(&self, original: u64) -> bool {
+        let (epoch, peer) = &*self.peer.borrow();
+        (peer.server_client_since..=*epoch).contains(&original)
     }
 
     /// An address can now point to another server. Only a continuous resume
@@ -1556,6 +1566,7 @@ async fn handshake_at(
         .map(|socket| SshAttachment { socket, generation: NEXT_ATTACHMENT.fetch_add(1, Ordering::Relaxed) });
     let peer = ConnectionPeer {
         client_id: welcome.client_id.clone(),
+        server_client_since: 1,
         client_since: 1,
         ssh_attachment,
         local_pid: peer.local_pid,
@@ -1860,20 +1871,18 @@ impl Supervisor {
             match result {
                 Ok((ws, welcome, mut peer, _)) => {
                     let connection = self.connections.fetch_add(1, Ordering::AcqRel) + 1;
-                    peer.client_since = {
+                    {
                         let (_, previous) = &*self.peer.borrow();
+                        let resumed =
+                            welcome.resumed && !peer.client_id.is_empty() && previous.client_id == peer.client_id;
+                        peer.server_client_since = if resumed { previous.server_client_since } else { connection };
                         let changed_pid = previous.local_pid.zip(peer.local_pid).is_some_and(|(a, b)| a != b);
-                        if welcome.resumed
-                            && self.token.is_some()
-                            && !peer.client_id.is_empty()
-                            && previous.client_id == peer.client_id
-                            && !changed_pid
-                        {
+                        peer.client_since = if resumed && self.token.is_some() && !changed_pid {
                             previous.client_since
                         } else {
                             connection
-                        }
-                    };
+                        };
+                    }
                     // Each welcome's token replaces the last, which stops working.
                     self.token = welcome.token;
                     self.info.send_replace(welcome.info);
@@ -1913,6 +1922,7 @@ pub(crate) mod tests {
     pub(crate) fn install_test_ssh_attachment(ctl: &mut Control, socket: PathBuf) {
         let peer = ConnectionPeer {
             client_id: ctl.client_id.clone(),
+            server_client_since: ctl.connection(),
             client_since: ctl.connection(),
             ssh_attachment: Some(SshAttachment { socket, generation: 1 }),
             local_pid: None,
@@ -2933,6 +2943,9 @@ pub(crate) mod tests {
                 assert!(matches!(events.recv().await, Some(Event::Lost(_))));
                 assert!(matches!(events.recv().await, Some(Event::Back { connection, resumed: r })
                     if connection == generation && r == resumed));
+                assert!(ctl.retains_server_client(since));
+                assert!(!ctl.retains_server_client(since - 1));
+                assert!(!ctl.retains_server_client(generation + 1));
                 assert!(!ctl.same_client_on_connection(generation - 1, generation - 1));
                 assert!(ctl.same_client_on_connection(since, generation));
                 assert!(!ctl.same_client_on_connection(since - 1, generation));

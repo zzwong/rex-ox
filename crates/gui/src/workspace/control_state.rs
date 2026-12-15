@@ -90,9 +90,7 @@ impl ControlState {
 
     pub(super) fn observe_back(&mut self, connection: u64, wire_resumed: bool) -> Back {
         let live = self.ctl.as_ref().filter(|ctl| ctl.is_up()).map(Control::connection);
-        let resumed = wire_resumed
-            && self.ctl.as_ref().is_some_and(|ctl| ctl.same_client_on_event(connection.saturating_sub(1), connection));
-        self.classify_back(connection, resumed, live)
+        self.classify_back(connection, wire_resumed, live)
     }
 
     fn classify_back(&mut self, connection: u64, wire_resumed: bool, live: Option<u64>) -> Back {

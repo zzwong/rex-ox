@@ -169,7 +169,7 @@ impl Blocked {
             Self::UndoClose => "Waiting until Undo Close expires.",
             Self::UnconfirmedClose => "Waiting for the server to confirm a close.",
             Self::LostClose => {
-                "A close reply was lost. Waiting up to 10 minutes and 16 seconds for Undo Close to expire. To restart sooner, choose Install Update and Relaunch in the Command Palette."
+                "A close reply was lost. To protect Undo Close, Rex Ox won't restart automatically. Choose Install Update and Relaunch in the Command Palette to continue."
             }
             Self::Attachment => "Wait for each workspace to connect and finish switching sessions or hosts.",
             Self::Host => "Choose a saved host or This Computer in each workspace before restarting.",

@@ -308,13 +308,17 @@ impl Attachments {
         ShownCheck { connection, session, view }
     }
 
-    pub(crate) async fn reconnect(&self, connection: u64, client_since: u64) -> anyhow::Result<Transaction<'_>> {
+    pub(crate) async fn reconnect(
+        &self,
+        connection: u64,
+        client_since: u64,
+    ) -> anyhow::Result<(Transaction<'_>, bool)> {
         let mut leases = self.0.leases.lock().await;
         anyhow::ensure!(self.current(connection), "The Rex connection changed");
         // A claimed resume cannot preserve leases or undo history if the
         // control identified a different client in the handshake chain.
         let client_since =
-            if self.0.control.same_client_on_event(leases.connection, connection) { client_since } else { connection };
+            if self.0.control.retains_server_client(leases.connection) { client_since } else { connection };
         let resumed = leases.reconnect(connection, client_since);
         if resumed {
             // A confirmed resume inherits the attachments, but no task from
@@ -325,7 +329,7 @@ impl Attachments {
         } else {
             *self.0.undo.lock().unwrap() = Default::default();
         }
-        Ok(self.transaction(leases))
+        Ok((self.transaction(leases), resumed))
     }
 
     fn schedule(&self, connection: u64, session: &str, deadline: Instant) {

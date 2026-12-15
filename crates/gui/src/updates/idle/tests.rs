@@ -22,6 +22,16 @@ pub(crate) fn arm(version: &str, cx: &mut App) {
     });
 }
 
+#[::core::prelude::v1::test]
+fn lost_close_status_does_not_promise_a_timed_install() {
+    TestAppContext::single().update(|cx| {
+        arm_automatic("9.0.2", cx);
+        cx.global_mut::<Idle>().job.as_mut().unwrap().reason = Blocked::LostClose.reason();
+        let (_, line) = status(cx).unwrap();
+        assert_eq!(line, format!("Version 9.0.2 is downloaded. {}", Blocked::LostClose.reason()));
+    });
+}
+
 pub(crate) fn arm_automatic(version: &str, cx: &mut App) {
     arm(version, cx);
     cx.global_mut::<Idle>().job.as_mut().unwrap().consent = Consent::Automatic;

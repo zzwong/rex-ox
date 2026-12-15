@@ -20,7 +20,7 @@ pub(super) struct History {
     until: Option<Instant>,
     latest: u64,
     unconfirmed: bool,
-    lost: HashMap<String, Instant>,
+    lost: bool,
 }
 
 impl History {
@@ -41,14 +41,13 @@ impl Attachments {
         if history.latest <= consent.0 {
             return None;
         }
+        if history.lost {
+            return Some(UndoBlock::Lost);
+        }
         if history.unconfirmed {
             return Some(UndoBlock::Unconfirmed);
         }
-        let now = Instant::now();
-        if history.lost.values().any(|until| *until > now) {
-            return Some(UndoBlock::Lost);
-        }
-        history.until.is_some_and(|until| until > now).then_some(UndoBlock::Held)
+        history.until.is_some_and(|until| until > Instant::now()).then_some(UndoBlock::Held)
     }
 }
 
@@ -81,16 +80,16 @@ impl Transaction<'_> {
         lease: Duration,
         late: Option<control::LateClose>,
     ) {
+        // Without a reply there's no bound on when Rex applies the close.
+        // Keep its share of the attachment until a fresh client replaces us.
+        *self.leases.unconfirmed.entry(session.to_owned()).or_default() += 1;
         {
             let mut history = self.gate.0.undo.lock().unwrap();
             history.invalidate_consent();
             history.unconfirmed = true;
+            history.lost |= late.is_none();
         }
-        let Some(late) = late else {
-            self.lost_close(session, Instant::now());
-            return;
-        };
-        *self.leases.unconfirmed.entry(session.to_owned()).or_default() += 1;
+        let Some(late) = late else { return };
         let weak = Arc::downgrade(&self.gate.0);
         let connection = self.socket.connection;
         let (method, session) = (method.to_owned(), session.to_owned());
@@ -98,17 +97,24 @@ impl Transaction<'_> {
             let accepted = late.accepted().await;
             let observed = Instant::now();
             let Some(gate) = weak.upgrade().map(Attachments) else { return };
-            if accepted == Some(true) {
+            let accepted = {
                 // Undo can hold the attachment lock across an RPC. A restart
                 // check during that wait must already see the new history.
                 let mut history = gate.0.undo.lock().unwrap();
-                if !gate.0.control.same_client_on_event(connection, connection) {
+                if !gate.0.control.retains_server_client(connection) {
                     return;
                 }
-                history.invalidate_consent();
-            }
+                let Some(accepted) = accepted else {
+                    history.lost = true;
+                    return;
+                };
+                if accepted {
+                    history.invalidate_consent();
+                }
+                accepted
+            };
             let leases = gate.0.leases.lock().await;
-            if !gate.0.control.same_client_on_event(connection, leases.connection) {
+            if !gate.0.control.retains_server_client(connection) {
                 return;
             }
             let mut tx = gate.transaction(leases);
@@ -117,10 +123,6 @@ impl Transaction<'_> {
             if *count == 0 {
                 tx.leases.unconfirmed.remove(&session);
             }
-            let Some(accepted) = accepted else {
-                tx.lost_close(&session, observed);
-                return;
-            };
             if accepted {
                 tx.hold_close(&method, &session, observed + lease);
             }
@@ -131,33 +133,12 @@ impl Transaction<'_> {
         });
     }
 
-    fn lost_close(&mut self, session: &str, observed: Instant) {
-        // The server can still apply a close after the connection drops.
-        // One request deadline is a buffer, not a bound on that delay.
-        let until = observed
-            + Duration::from_secs(rex_core::session::close::MAX_UNDO_SECS)
-            + control::ANSWER_WITHIN
-            + EXPIRY_MARGIN;
-        self.keep_until(session, until);
-        let mut history = self.gate.0.undo.lock().unwrap();
-        history.unconfirmed = !self.leases.unconfirmed.is_empty();
-        history.lost.retain(|_, deadline| *deadline > observed);
-        let deadline = history.lost.entry(session.to_owned()).or_insert(until);
-        *deadline = (*deadline).max(until);
-    }
-
     pub(super) fn clear_confirmed_history(&mut self) {
         // An empty Undo reply need not follow an outstanding session.destroy.
-        let mut history = self.gate.0.undo.lock().unwrap();
-        history.until = None;
+        self.gate.0.undo.lock().unwrap().until = None;
         let now = Instant::now();
-        for (session, deadline) in &mut self.leases.deadlines {
-            let next = history.lost.get(session).copied().unwrap_or(now);
-            if now < next && next < *deadline {
-                // A resume re-arms only the longest hold on the new socket.
-                self.gate.schedule(self.socket.connection, session, next);
-            }
-            *deadline = next;
+        for deadline in self.leases.deadlines.values_mut() {
+            *deadline = now;
         }
     }
 }
