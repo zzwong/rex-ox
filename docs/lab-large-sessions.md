@@ -192,3 +192,6 @@ Two launches per build also leave startup timings inconclusive.
 Before changing the default, test whether opening the visible stream
 first and starting other streams in batches can reduce startup work
 while preserving the state users expect when they return to a tab.
+
+The [follow-up comparison](lab-stream-budget.md) adds recent tabs and
+separate pane windows to the working set and checks what survives eviction.
