@@ -348,6 +348,26 @@ and packages can differ, so the release gets its own install checks.
    gh variable delete ENABLE_RELEASE_SIGNING --repo zzwong/rex-ox
    gh variable delete ENABLE_BINARY_DRAFTS --repo zzwong/rex-ox
    ```
+
+   Refresh the Arch and Nix recipes together once the release is stable.
+   Skip drafts and prereleases. Both recipes use the same published x86-64
+   tarball. [Verify the signed manifest and tarball](#verify-a-sigstore-release-offline)
+   for the immutable tag from step 7. In the download directory, run
+   `gh release verify-asset "$tag" "$package" --repo zzwong/rex-ox`.
+   Stop if either check fails. Use the verified tarball digest for both
+   recipes, even if the workspace version has already advanced.
+
+   - [Arch](../packaging/arch/README.md#verification-and-maintenance):
+     update `pkgver`, `pkgrel`, `sha256sums` and the install examples. Check
+     a clean install and an upgrade from the previous stable package.
+   - [Nix](../packaging/nix/README.md#update-the-release-pin):
+     convert the same SHA-256 to SRI, update `release.version` and
+     `release.hash` together and build the new output.
+
+   Confirm that both recipes fetch the same archive. Check `rex-gui --version`
+   and `rex-tui --version` from each installation against the stable tag.
+   Record any checks you could not run.
+
 9. Move the amd64 and arm64 Debian upgrade baselines to the same
    published release in a separate pull request. Work on a branch whose
    workspace version is already newer than the release. Set `tag` to the
