@@ -59,14 +59,17 @@ impl Workspace {
         let top_inset = self.pane_inset(&f.block, pane);
         pane.origin -= frame_origin;
         let bar = find_bar_layout(pane, viewport, f.total, window);
-        let avoid = f.hits.iter().find(|h| h.selected).and_then(|h| {
-            let m = self.surface.metrics.as_ref()?;
+        let avoid = self.surface.metrics.as_ref().and_then(|m| {
             let o = crate::stage::text_origin(m, pane, top_inset, self.settings.terminal_anchoring);
-            let cols = f32::from(h.to.saturating_sub(h.from) + 1);
-            Some(Bounds {
-                origin: o + point(m.cell_w * f32::from(h.from), m.line_h * f32::from(h.row)),
-                size: size(m.cell_w * cols, m.line_h),
-            })
+            // A selected match can wrap across several rows in a narrow pane.
+            f.hits
+                .iter()
+                .filter(|h| h.selected)
+                .map(|h| Bounds {
+                    origin: o + point(m.cell_w * f32::from(h.from), m.line_h * f32::from(h.row)),
+                    size: size(m.cell_w * f32::from(h.to.saturating_sub(h.from) + 1), m.line_h),
+                })
+                .reduce(|a, b| a.union(&b))
         });
         let pos = find_bar_origin(
             pane,
@@ -134,11 +137,30 @@ impl Workspace {
                 counter.into_any_element()
             })
             .child(buttons);
-        let query = Input::new(&f.input)
-            .appearance(false)
-            .bordered(false)
-            .h(px(30.0))
-            .when(bar.stacked, |field| field.px(px(0.0)));
+        let editor = f.input.clone();
+        let previous_width = editor.read(cx).input_bounds().size.width;
+        let query = div()
+            .min_w_0()
+            .map(|d| if bar.stacked { d.w_full() } else { d.flex_1() })
+            .child(
+                Input::new(&editor)
+                    .appearance(false)
+                    .bordered(false)
+                    .h(px(30.0))
+                    .when(bar.stacked, |field| field.px(px(0.0))),
+            )
+            .on_children_prepainted(move |_, window, cx| {
+                // The editor follows edits horizontally. A resize alone can
+                // leave its unchanged caret past the new right edge.
+                let Some(caret) = editor.read(cx).prepaint_caret_geometry() else { return };
+                let bounds = caret.input_bounds();
+                let overflow = caret.cursor_bounds().right() - bounds.right();
+                if bounds.size.width < previous_width && overflow > px(0.0) {
+                    let offset = caret.scroll_offset() - point(overflow + px(4.0), px(0.0));
+                    editor.update(cx, |editor, cx| editor.set_scroll_offset(offset, cx));
+                    window.request_animation_frame();
+                }
+            });
         Some(
             div()
                 .absolute()
@@ -162,7 +184,7 @@ impl Workspace {
                         .border_1()
                         .border_color(if none { alpha(theme.danger, 0.6) } else { alpha(theme.faint, 0.22) })
                         .when(key == SurfaceKey::Main, |frame| frame.capture_key_down(cx.listener(Self::find_key)))
-                        .child(div().min_w_0().map(|d| if bar.stacked { d.w_full() } else { d.flex_1() }).child(query))
+                        .child(query)
                         .child(controls)
                         .map(|frame| {
                             crate::text_field_chrome::field_frame(frame, f.input.clone(), radius, theme, surface, true)

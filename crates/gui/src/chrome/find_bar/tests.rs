@@ -151,3 +151,54 @@ fn find_bar_clears_floating_pane_header_and_clamps_to_narrow_viewport() {
     assert!(clamped.y >= px(TITLE_H + 4.0));
     assert!(clamped.y + bar.height <= px(vp.height.as_f32() - FIND_INSET));
 }
+
+#[::core::prelude::v1::test]
+fn shrinking_find_keeps_the_unedited_caret_in_view() {
+    use crate::workspace::tests::{
+        focused_pane_view, replace_test_terminal_stream, test_terminal_snapshot, with_test_workspace,
+    };
+    use gpui_kit::{AppContext, Focusable};
+
+    let name = "shrinking_find_keeps_the_unedited_caret_in_view";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        let needle = "deploy after build";
+        let editor = workspace
+            .update(cx, |ws, window, cx| {
+                ws.on_view(focused_pane_view("com.superlogical.terminal.shell"));
+                replace_test_terminal_stream(ws, "b1", test_terminal_snapshot(40, 6, b"build"));
+                ws.open_find(window, cx);
+                let editor = ws.active_find().unwrap().input.clone();
+                editor.update(cx, |input, cx| input.replace(needle, window, cx));
+                editor
+            })
+            .unwrap();
+
+        for width in [500.0, 100.0] {
+            for _ in 0..2 {
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        ws.surface.painted = vec![(
+                            "b1".into(),
+                            Bounds { origin: point(px(10.0), px(60.0)), size: size(px(width), px(420.0)) },
+                        )];
+                        cx.notify();
+                    })
+                    .unwrap();
+                cx.update_window(workspace.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+            }
+            cx.update_window(workspace.into(), |_, window, cx| {
+                let input = editor.read(cx);
+                let caret = input.prepaint_caret_geometry().unwrap();
+                assert!(input.focus_handle(cx).is_focused(window));
+                assert_eq!(input.value().as_ref(), needle);
+                assert_eq!(input.cursor(), needle.len());
+                assert!(caret.cursor_bounds().right() <= caret.input_bounds().right());
+                assert_eq!(caret.scroll_offset().x < px(0.0), width == 100.0);
+            })
+            .unwrap();
+        }
+    });
+}
