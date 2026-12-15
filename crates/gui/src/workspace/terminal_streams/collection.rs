@@ -380,7 +380,6 @@ impl TerminalStreams {
         self.settling.clear();
     }
 
-    #[cfg(any(test, feature = "terminal-a11y-viewport-lab"))]
     pub(in crate::workspace) fn follows(&self, block: &str) -> bool {
         self.streams.contains_key(block)
     }
