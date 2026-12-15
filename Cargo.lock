@@ -6299,7 +6299,7 @@ dependencies = [
 
 [[package]]
 name = "rex-core"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6318,7 +6318,7 @@ dependencies = [
 
 [[package]]
 name = "rex-gui"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -6365,7 +6365,7 @@ dependencies = [
 
 [[package]]
 name = "rex-tui"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
