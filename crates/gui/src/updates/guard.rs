@@ -34,7 +34,11 @@ fn absolute(path: Option<OsString>) -> Option<PathBuf> {
 }
 
 pub(super) fn cache(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    absolute(var("XDG_CACHE_HOME")).or_else(|| absolute(var("HOME")).map(|home| home.join(".cache")))
+    absolute(var("XDG_CACHE_HOME")).or_else(|| {
+        let home = absolute(var("HOME"))?;
+        // Match the installer's physical home. Keep .cache itself subject to the directory checks.
+        Some(home.canonicalize().unwrap_or(home).join(".cache"))
+    })
 }
 
 /// Private directories for the lock, in order of preference.
@@ -136,25 +140,23 @@ mod tests {
 
     #[test]
     fn the_runtime_directory_comes_first_and_the_cache_last() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| OsString::from(value))
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let runtime = PathBuf::from("/run/user/1000");
+        let dirs = |cache: &str, home: &Path| {
+            parents(1000, |key| match key {
+                "XDG_RUNTIME_DIR" => Some("/run/lab".into()),
+                "XDG_CACHE_HOME" if !cache.is_empty() => Some(cache.into()),
+                "HOME" => Some(home.into()),
+                _ => None,
+            })
         };
-        let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
         // A process with another XDG_RUNTIME_DIR still uses the login runtime directory first.
-        assert_eq!(
-            parents(1000, env(&[("XDG_RUNTIME_DIR", "/run/lab"), ("HOME", "/home/lab")])),
-            paths(&["/run/user/1000", "/home/lab/.cache"])
-        );
-        assert_eq!(
-            parents(1000, env(&[("XDG_CACHE_HOME", "/cache/lab"), ("HOME", "/home/lab")])),
-            paths(&["/run/user/1000", "/cache/lab"])
-        );
+        assert_eq!(dirs("", &home), [runtime.clone(), home.join(".cache")]);
+        assert_eq!(dirs("/cache/lab", &home), [runtime.clone(), PathBuf::from("/cache/lab")]);
         // Relative values are not the user's directories.
-        assert_eq!(parents(1000, env(&[("XDG_CACHE_HOME", "cache"), ("HOME", "lab")])), paths(&["/run/user/1000"]));
-        assert_eq!(
-            parents(1000, env(&[("XDG_CACHE_HOME", "cache"), ("HOME", "/lab")])),
-            paths(&["/run/user/1000", "/lab/.cache"])
-        );
+        assert_eq!(dirs("cache", Path::new("lab")), std::slice::from_ref(&runtime));
+        assert_eq!(dirs("cache", &home), [runtime, home.join(".cache")]);
     }
 
     #[test]

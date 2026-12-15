@@ -84,14 +84,14 @@ pub(super) struct Cache(pub Directory);
 impl Cache {
     pub fn open(tarball: &Tarball) -> io::Result<Self> {
         let root = guard::cache(|key| std::env::var_os(key)).ok_or(io::ErrorKind::NotFound)?;
-        if !super::install::safe_dir(&root, rustix::process::getuid().as_raw()) {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        let _ = fs::DirBuilder::new().mode(0o700).create(&root);
         Self::at(&root, tarball)
     }
 
     fn at(root: &Path, tarball: &Tarball) -> io::Result<Self> {
+        if !super::install::safe_dir(root, rustix::process::getuid().as_raw()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let _ = fs::DirBuilder::new().mode(0o700).create(root);
         let mut hash = Sha256::new();
         for path in [&tarball.bin, &tarball.data] {
             hash.update(path.as_os_str().as_encoded_bytes());

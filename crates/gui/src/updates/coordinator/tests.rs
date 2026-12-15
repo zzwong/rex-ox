@@ -3,6 +3,10 @@ use crate::updates::listing;
 use std::{env, path::Path, process::Command};
 
 pub(in crate::updates) fn offline(run: impl FnOnce(Tarball, &Path)) {
+    offline_with(&[], run)
+}
+
+pub(in crate::updates) fn offline_with(options: &[&str], run: impl FnOnce(Tarball, &Path)) {
     if let Some(script) = env::var_os("REX_TEST_INSTALLER") {
         let data = env::var_os("XDG_DATA_HOME").unwrap();
         run(Tarball::at(Path::new(&data)).unwrap(), Path::new(&script));
@@ -12,6 +16,7 @@ pub(in crate::updates) fn offline(run: impl FnOnce(Tarball, &Path)) {
         .args(["-I", "-B", concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/test-install.py"), "--coordinator"])
         .arg(env::current_exe().unwrap())
         .args([std::thread::current().name().unwrap(), env::consts::ARCH])
+        .args(options)
         .status()
         .unwrap();
     assert!(status.success());
@@ -425,7 +430,7 @@ fn guarded_rollback_rejects_a_changed_predecessor_or_missing_pair() {
     });
 }
 
-fn publish_newer(dir: &Path) {
+pub(in crate::updates) fn publish_newer(dir: &Path) {
     let release = listing::Release {
         version: "9.0.3".into(),
         url: "https://github.com/zzwong/rex-ox/releases/tag/v9.0.3".into(),
