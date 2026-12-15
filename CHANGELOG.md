@@ -2,18 +2,23 @@
 
 User-visible changes in `rex-gui` and `rex-tui`, newest first. Version
 1.0.0 is the public launch and is source only. Entries before 1.0.0 describe
-development before that launch.
+development before that launch. For Arch and Nix updates to published
+releases, see [stable recipe pins][pins].
+
+[pins]: https://github.com/zzwong/rex-ox/blob/main/docs/releasing.md#stable-recipe-pins
 
 ## [Unreleased]
 
-### Changed
+### Added
 
-- The x86-64 Arch and Nix recipes now install Rex Ox 1.5.0.
+- In the main window or a separate pane window, press the Menu key in a focused terminal to open the pane menu. Existing key bindings take priority.
+- Use `sh install.sh --update --package` to update only the installed Debian or RPM package. A separate tarball install keeps its current and previous versions.
+- If a session still fails to refresh after automatic retries, choose **Retry** in `rex-gui` or reopen the current session in `rex-tui`.
 
 ### Fixed
 
 - Screen readers can follow the selected program in **Activity** above or below the panes while you type in the filter.
-- The pane menu exposes its highlighted item to screen readers. Press the Menu key in a focused terminal to open it.
+- The pane menu exposes its highlighted item to screen readers.
 - **About Rex Ox** can check for updates and offer **Use previous version** after a reboot changes the filesystem device number for a verified tarball pair.
 - On one-line tarball installs, background downloads and **Install update** in **About Rex Ox** work when your home directory is a symlink.
 - In `rex-tui`, **Name session** and **Name window** reject a rename if you switched sessions or reconnected while editing the name.
@@ -24,7 +29,7 @@ development before that launch.
 - Ctrl+F3 and Shift+F3 reach programs in `rex-tui` when the host uses legacy key sequences.
 - In `rex-gui`, notices and copy confirmations stay still and selections no longer flash when animations are off or the desktop requests **Reduced Motion**.
 - When another client changes focus, both clients keep typing on the visible pane or pause input until the new pane appears. They retry failed session view reads and discard keys and pastes entered during the pause.
-- For a Debian or RPM package, **Copy update command** and **About Rex Ox** now give you a command that updates only the package. It leaves any separate tarball install and its previous version in place.
+- For a Debian or RPM package, **Copy update command** and **About Rex Ox** now target the package even when you also have a tarball install.
 - In **Settings > Terminal**, the font controls wrap in narrow windows so both **Line height** buttons and the percentage stay visible.
 
 ## [1.5.0] - 2026-12-15
