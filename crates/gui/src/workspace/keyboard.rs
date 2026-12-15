@@ -421,6 +421,28 @@ impl Workspace {
         self.handle_presenter_shortcut(ev, physical, composing, window, cx)
     }
 
+    /// The dedicated Menu key is a fallback after Rex and local bindings.
+    /// A terminal may already use Shift+F10 for its own menu.
+    pub(super) fn pane_menu_shortcut(&mut self, ev: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) -> bool {
+        if ev.keystroke.key != "menu"
+            || ev.keystroke.modifiers != Modifiers::default()
+            || ev.is_held
+            || !self.surface.focus.is_focused(window)
+            || self.surface.drag.is_some()
+        {
+            return false;
+        }
+        let block = match self.surface.key {
+            super::SurfaceKey::Main if !self.session_input_paused() && !self.main_window_input_pending() => {
+                self.chosen_pane()
+            }
+            super::SurfaceKey::Presenter(token) if self.is_layer_stage() => self.presenter_input_block(token),
+            _ => None,
+        };
+        let Some(block) = block.filter(|block| self.is_terminal_block(block)).map(str::to_owned) else { return false };
+        self.open_terminal_menu(&block, None, cx)
+    }
+
     fn handle_presenter_shortcut(
         &mut self,
         ev: &KeyDownEvent,
@@ -477,6 +499,10 @@ impl Workspace {
                         SwitchIntent::Chosen
                     };
                     self.command_from_key(cmd, intent, window, cx);
+                    cx.stop_propagation();
+                    return KeyDispatch::Taken;
+                }
+                if !composing && self.pane_menu_shortcut(ev, window, cx) {
                     cx.stop_propagation();
                     return KeyDispatch::Taken;
                 }

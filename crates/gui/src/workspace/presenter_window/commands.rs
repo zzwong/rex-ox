@@ -120,7 +120,7 @@ impl PresenterWindow {
                         ws.presenter_command(self.token, cmd, None, allow_image, Some(window), cx)
                     }
                     PressBinding::Reserved => {}
-                    PressBinding::Unbound => return false,
+                    PressBinding::Unbound => return ws.pane_menu_shortcut(ev, window, cx),
                 }
                 true
             })
