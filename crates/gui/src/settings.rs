@@ -1517,6 +1517,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "show_key_hints",
     "show_system_notifications",
     "show_tab_icons",
+    "show_tab_numbers",
     "sidebar_swipe",
     "sidebar_text_size",
     "smooth_scrolling",
@@ -1669,6 +1670,7 @@ pub struct Settings {
     pub animation_style: AnimationStyle,
     pub icon_style: IconStyle,
     pub tabs_fill_space: bool,
+    pub show_tab_numbers: bool,
     pub show_tab_icons: u8,
     pub tab_icon_color: TabIconColor,
     pub shell_icon_theme: ShellIconTheme,
@@ -1832,6 +1834,7 @@ impl Default for Settings {
             animation_style: AnimationStyle::default(),
             icon_style: IconStyle::default(),
             tabs_fill_space: false,
+            show_tab_numbers: false,
             show_tab_icons: 3,
             tab_icon_color: TabIconColor::default(),
             shell_icon_theme: ShellIconTheme::default(),
@@ -2004,6 +2007,7 @@ impl Settings {
         s.animation_style = v["animation_style"].as_str().and_then(AnimationStyle::parse).unwrap_or_default();
         s.icon_style = v["icon_style"].as_str().and_then(IconStyle::parse).unwrap_or_default();
         s.tabs_fill_space = v["tabs_fill_space"].as_bool().unwrap_or(s.tabs_fill_space);
+        s.show_tab_numbers = v["show_tab_numbers"].as_bool().unwrap_or(s.show_tab_numbers);
         s.show_tab_icons =
             v["show_tab_icons"].as_u64().map_or(s.show_tab_icons, |n| n.min(u64::from(TAB_ICON_LIMIT)) as u8);
         s.tab_icon_color = v["tab_icon_color"].as_str().and_then(TabIconColor::parse).unwrap_or_default();

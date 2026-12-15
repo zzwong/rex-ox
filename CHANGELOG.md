@@ -9,6 +9,7 @@ development before that launch.
 ### Added
 
 - Screen readers can announce session switch and file transfer results in `rex-gui` without reading private error details. **Dismiss Notice** can also close a finished file transfer card.
+- In **Settings > Interface > Customize tabs**, turn on **Show tab numbers** to see each tab’s position in the current session, even while filtering the sidebar.
 
 ## [1.5.0] - 2026-12-15
 

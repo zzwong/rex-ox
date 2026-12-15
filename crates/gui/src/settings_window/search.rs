@@ -186,6 +186,12 @@ pub const ROWS: &[Row] = &[
     row(
         Page::Tabs,
         Some("Tab behavior"),
+        "Show tab numbers",
+        "Tab positions for Go to Tab shortcuts in the toolbar and sidebar",
+    ),
+    row(
+        Page::Tabs,
+        Some("Tab behavior"),
         "Tabs fill available space",
         "Stretch each tab across the toolbar's free space",
     ),

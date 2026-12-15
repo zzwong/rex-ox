@@ -258,6 +258,17 @@ fn sidebar_width_defaults_clamps_and_round_trips() {
 }
 
 #[test]
+fn tab_numbers_require_an_explicit_opt_in() {
+    for profile in ["{}", r#"{"show_tab_numbers":1}"#, r#"{"show_tab_numbers":false}"#] {
+        let s = Settings::parse(profile);
+        assert!(!s.show_tab_numbers);
+        assert!(s.to_json().get("show_tab_numbers").is_none());
+    }
+    let s = Settings { show_tab_numbers: true, ..Settings::default() };
+    assert_eq!(Settings::parse(&s.to_json().to_string()), s);
+}
+
+#[test]
 fn tab_icon_count_caps_only_sidebar_layouts() {
     use ToolbarLayout::{Above, Below, Left, Right};
     for (layout, expected) in [

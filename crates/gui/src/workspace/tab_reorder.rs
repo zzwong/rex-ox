@@ -63,7 +63,7 @@ impl Workspace {
 
     /// The shown session's tab ids in the order the window draws, including a
     /// drop the server has not echoed back yet.
-    pub(super) fn shown_tab_order(&self) -> Vec<&str> {
+    pub(crate) fn shown_tab_order(&self) -> Vec<&str> {
         let mut ids: Vec<&str> = self.snapshot().windows().filter_map(|w| w.id()).collect();
         self.tab_reorder.project(self.shown_id(), &mut ids, |id| id);
         ids

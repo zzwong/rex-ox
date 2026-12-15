@@ -845,6 +845,23 @@ impl SettingsWindow {
             theme,
             vec![
                 self.row(
+                    "Show tab numbers",
+                    Some("Show each tab’s position in the current session."),
+                    self.toggle_switch(
+                        "tabs-show-numbers",
+                        "Show tab numbers",
+                        self.data.show_tab_numbers,
+                        theme,
+                        cx,
+                        cx.listener(|sw, _, _, cx| {
+                            sw.data.show_tab_numbers = !sw.data.show_tab_numbers;
+                            sw.save_and_notify(cx);
+                        }),
+                    ),
+                    theme,
+                )
+                .into_any_element(),
+                self.row(
                     "Tabs fill available space",
                     None,
                     self.toggle_switch(

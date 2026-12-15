@@ -94,6 +94,56 @@ const CLOSE_ARMED: f32 = 54.0;
 /// A tab asking whether to close keeps room for the question beside its icon.
 const ARMED_MIN: f32 = PILL_MIN + CLOSE_ARMED - CLOSE;
 
+/// A filtered sidebar and a strip hiding a temporary drop holder can both
+/// omit tabs. Only the full shortcut order gives their actual positions.
+#[derive(Default)]
+pub(crate) struct TabNumbers {
+    positions: HashMap<String, usize>,
+    width: f32,
+}
+
+const NUMBER_SIZE: f32 = 11.0;
+
+impl TabNumbers {
+    pub(crate) fn new(ws: &Workspace, window: &mut Window) -> Self {
+        if !ws.settings.show_tab_numbers {
+            return Self::default();
+        }
+        let order = ws.shown_tab_order();
+        let digits = order.len().to_string().len();
+        let widest = ('0'..='9')
+            .map(|digit| text_width(window, &digit.to_string(), NUMBER_SIZE, FontWeight::MEDIUM))
+            .fold(0.0, f32::max);
+        Self {
+            positions: order.into_iter().enumerate().map(|(i, id)| (id.to_owned(), i + 1)).collect(),
+            width: (widest * digits as f32).ceil(),
+        }
+    }
+
+    pub(crate) fn space(&self, gap: f32) -> f32 {
+        if self.positions.is_empty() { 0.0 } else { self.width + gap }
+    }
+
+    pub(crate) fn position(&self, id: &str) -> Option<(usize, usize)> {
+        Some((*self.positions.get(id)?, self.positions.len()))
+    }
+
+    pub(crate) fn label(&self, id: &str, theme: &Theme) -> Option<Div> {
+        // The parent exposes position and set size once to assistive technology.
+        let (position, _) = self.position(id)?;
+        Some(
+            div()
+                .flex_shrink_0()
+                .w(px(self.width))
+                .text_right()
+                .text_size(px(NUMBER_SIZE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color(theme.muted))
+                .child(position.to_string()),
+        )
+    }
+}
+
 fn badge_trail_space(trail: f32, shown: f32) -> f32 {
     // The marks keep their full painted width while only their opacity fades.
     if trail > 0.0 && shown > 0.0 { trail + TRAIL_GAP } else { 0.0 }
@@ -318,13 +368,14 @@ fn fit_with_armed(natural: &[f32], floors: &[f32], armed: Option<usize>, avail: 
     let Some(armed) = armed.filter(|_| fit.1) else {
         return fit;
     };
-    let lenders = floors.iter().enumerate().filter(|&(i, &f)| i != armed && f == PILL_MIN).count();
+    let ordinary = floors[armed] - (ARMED_MIN - PILL_MIN);
+    let lenders = floors.iter().enumerate().filter(|&(i, &f)| i != armed && f == ordinary).count();
     let lend = (ARMED_MIN - PILL_MIN) / lenders.max(1) as f32;
     if lenders == 0 || lend > MIN_TITLE {
         return fit;
     }
     let lent: Vec<f32> =
-        floors.iter().enumerate().map(|(i, &f)| if i != armed && f == PILL_MIN { f - lend } else { f }).collect();
+        floors.iter().enumerate().map(|(i, &f)| if i != armed && f == ordinary { f - lend } else { f }).collect();
     let refit = fit_pills(natural, &lent, avail, gap);
     if refit.1 { fit } else { refit }
 }
@@ -879,6 +930,7 @@ impl Workspace {
 
         let landing = self.surface.tiled_drop_presentation.new_tab_landing(self.snapshot()).map(str::to_owned);
         let tab_shortcuts = self.tab_shortcut_hints(window, cx);
+        let numbers = TabNumbers::new(self, window);
         let mut pills = self.pill_infos();
         self.tab_reorder.project(self.shown_id(), &mut pills, |p| &p.id);
         let flat_single = self.settings.tabs_fill_space && pills.len() == 1;
@@ -893,13 +945,14 @@ impl Workspace {
         let floors: Vec<f32> = pills
             .iter()
             .map(|p| {
-                if p.renaming {
-                    RENAME_MIN
-                } else if p.armed {
-                    ARMED_MIN
-                } else {
-                    PILL_MIN
-                }
+                numbers.space(PILL_INNER_GAP)
+                    + if p.renaming {
+                        RENAME_MIN
+                    } else if p.armed {
+                        ARMED_MIN
+                    } else {
+                        PILL_MIN
+                    }
             })
             .collect();
         let armed = pills.iter().position(|p| p.armed);
@@ -1069,6 +1122,7 @@ impl Workspace {
                     &colors,
                     theme,
                     &focus,
+                    &numbers,
                     tab_shortcuts.get(&p.id).map(String::as_str),
                     window,
                     now,
@@ -1076,7 +1130,9 @@ impl Workspace {
                     cx,
                 );
                 let grab = (!p.renaming).then(|| Grab { track: track.clone(), tab: p.id.clone(), start: x });
-                let pill = chrome::tab_drag::press(pill.aria_position_in_set(i + 1).aria_size_of_set(count), grab, cx);
+                let (position, total) = numbers.position(&p.id).unwrap_or((i + 1, count));
+                let pill =
+                    chrome::tab_drag::press(pill.aria_position_in_set(position).aria_size_of_set(total), grab, cx);
                 if lifted {
                     lifted_pill = Some(pill);
                 } else {
@@ -1645,6 +1701,7 @@ impl Workspace {
         colors: &StripColors,
         theme: &Theme,
         focus: &FocusHandle,
+        numbers: &TabNumbers,
         shortcut: Option<&str>,
         window: &mut Window,
         now: Instant,
@@ -1663,10 +1720,14 @@ impl Workspace {
             hover
         };
         let close_w = if p.armed && p.presenter.is_none() { CLOSE_ARMED } else { CLOSE };
-        let icon_count = visible_icon_count(w, p.armed, p.icons.len());
+        let number_space = numbers.space(PILL_INNER_GAP);
+        let icon_count = visible_icon_count(w - number_space, p.armed, p.icons.len());
         let icons = &p.icons[..icon_count];
-        let lead =
-            PILL_EDGES + PILL_PAD_L + tab_icons_width(icon_count) + if icons.is_empty() { 0.0 } else { PILL_INNER_GAP };
+        let lead = number_space
+            + PILL_EDGES
+            + PILL_PAD_L
+            + tab_icons_width(icon_count)
+            + if icons.is_empty() { 0.0 } else { PILL_INNER_GAP };
         // The label column, at rest and with the close button out.
         let rest_column = w - lead - PILL_PAD_REST;
         let open_column = w - lead - PILL_INNER_GAP - close_w - PILL_PAD_R;
@@ -1813,6 +1874,7 @@ impl Workspace {
             .pl(px(PILL_PAD_L))
             .pr(px(pad_r))
             .when(!p.renaming, |d| d.overflow_hidden())
+            .children(numbers.label(&id, theme))
             .children(tab_icon_group(
                 theme,
                 icons,
@@ -2806,6 +2868,7 @@ mod tests {
                         &StripColors::new(&theme),
                         &theme,
                         &focus,
+                        &TabNumbers::default(),
                         None,
                         window,
                         Instant::now(),
@@ -3312,6 +3375,59 @@ mod tests {
             assert_eq!(visible_icon_count(floor, armed, 0), 0);
             assert_eq!(tab_icons_width(0), 0.0);
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn tab_numbers_follow_shortcut_order_across_filters_moves_and_new_snapshots() {
+        use crate::workspace::tests::{show_test_session, show_test_snapshot, with_test_workspace};
+        use serde_json::json;
+        with_test_workspace(
+            module_path!(),
+            "tab_numbers_follow_shortcut_order_across_filters_moves_and_new_snapshots",
+            |handle, app| {
+                handle
+                    .update(app, |ws, window, _| {
+                        let view = |session: &str, n: usize| {
+                            let tabs: Vec<_> =
+                                (1..=n).map(|i| json!({"window_id":format!("w{i}"), "name":"Lab"})).collect();
+                            json!({"session_id":session,"revision":n,"windows":tabs})
+                        };
+                        show_test_session(ws, "s");
+                        show_test_snapshot(ws, view("s", 1));
+                        assert_eq!(TabNumbers::new(ws, window).space(PILL_INNER_GAP), 0.0);
+                        ws.settings.show_tab_numbers = true;
+                        for count in [1, 9, 10, 12] {
+                            show_test_snapshot(ws, view("s", count));
+                            let numbers = TabNumbers::new(ws, window);
+                            assert_eq!(numbers.position(&format!("w{count}")), Some((count, count)));
+                        }
+                        ws.sidebar_state.set_filter_query("w9".into());
+                        assert_eq!(TabNumbers::new(ws, window).position("w9"), Some((9, 12)));
+                        ws.tab_reorder.submit(
+                            "s".into(),
+                            chrome::tab_drag::Move { tab: "w12".into(), before: Some("w1".into()) },
+                        );
+                        let moved = TabNumbers::new(ws, window);
+                        assert_eq!(moved.position("w12"), Some((1, 12)));
+                        assert_eq!(moved.position("w9"), Some((10, 12)));
+                        ws.tab_reorder = Default::default();
+                        let mut closed = view("s", 11);
+                        closed["revision"] = json!(13);
+                        show_test_snapshot(ws, closed);
+                        assert_eq!(TabNumbers::new(ws, window).position("w12"), None);
+                        let mut restored = view("s", 12);
+                        restored["revision"] = json!(14);
+                        show_test_snapshot(ws, restored);
+                        assert_eq!(TabNumbers::new(ws, window).position("w12"), Some((12, 12)));
+                        show_test_session(ws, "other");
+                        show_test_snapshot(ws, view("other", 1));
+                        let other = TabNumbers::new(ws, window);
+                        assert_eq!(other.position("w1"), Some((1, 1)));
+                        assert_eq!(other.position("w9"), None);
+                    })
+                    .unwrap();
+            },
+        );
     }
 
     #[::core::prelude::v1::test]

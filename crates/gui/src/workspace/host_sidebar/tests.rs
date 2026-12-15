@@ -355,6 +355,62 @@ fn check_first_inventory_reveal(name: &str, fresh_selection: bool) {
 }
 
 #[test]
+fn tab_numbers_only_announce_the_current_sessions_unfiltered_positions() {
+    use crate::workspace::tests::{show_test_snapshot, with_test_native_input_workspace};
+    use gpui_kit::{px, size};
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "tab_numbers_only_announce_the_current_sessions_unfiltered_positions",
+        |workspace, cx| {
+            cx.simulate_resize(size(px(920.), px(740.)));
+            cx.simulate_accessibility_activation();
+            workspace
+                .update(cx, |ws, _, cx| {
+                    seed_fold_workspace(ws, "unix:///builder.sock");
+                    ws.motion = crate::motion::Style::Off;
+                    ws.sidebar_open = true;
+                    ws.settings.show_tab_numbers = true;
+                    show_test_snapshot(
+                        ws,
+                        json!({"session_id":"same", "active_window_id":"w", "windows":[
+                            {"window_id":"first","label":"skip"}, {"window_id":"w","label":"terminal"}
+                        ]}),
+                    );
+                    ws.sidebar_state.apply_view_result(
+                        ws.sidebar_state.epoch(),
+                        "spare",
+                        false,
+                        Ok(&json!({
+                            "revision":1,"windows":[{"window_id":"w","label":"terminal"}]
+                        })),
+                    );
+                    ws.sidebar_state.set_filter_query("terminal".into());
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let names = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .map(|node| &node["aria"])
+                    .filter(|node| node["label"] == "terminal")
+                    .collect::<Vec<_>>();
+                assert_eq!(names.len(), 4, "{names:?}");
+                let numbered = names.iter().filter(|node| !node["position_in_set"].is_null()).collect::<Vec<_>>();
+                assert_eq!(numbered.len(), 1, "{names:?}");
+                assert_eq!(numbered[0]["position_in_set"], 2);
+                assert_eq!(numbered[0]["size_of_set"], 2);
+            });
+        },
+    );
+}
+
+#[test]
 fn anything_finds_a_tab_already_observed_by_the_sidebar() {
     with_fold_workspace("anything_finds_a_tab_already_observed_by_the_sidebar", |ws, _, _| {
         let items = crate::anything::items(ws, false);

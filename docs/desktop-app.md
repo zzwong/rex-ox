@@ -560,6 +560,12 @@ active tab's panes appear as cards. The app supports Wayland and X11.
 | Ctrl+Shift+F | **Find** in the focused pane and its scrollback; Enter for the next (newer) match, Shift+Enter for the previous (older) match |
 | Ctrl+=, Ctrl+-, Ctrl+0 | Bigger, smaller, or default text, as in other terminals |
 
+Turn on **Settings > Interface > Customize tabs > Show tab numbers** to see
+the current session’s tab positions in the toolbar or sidebar. They start at
+1 and follow **Go to Tab** after you reorder tabs. Filtering the sidebar
+keeps the same numbers. Other sessions have no numbers until you switch to
+them. Positions beyond 9 have no default shortcut.
+
 Hold Ctrl+Shift alone in the active workspace to show the keys that currently
 select its tabs.
 

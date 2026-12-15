@@ -593,6 +593,11 @@ pub static DECLS: &[Decl] = &[
         "Settings",
         "always show on hover hidden auto-hide autohide toolbar tab bar title row reveal minimal setting preference",
     ),
+    switch(
+        toggle!("client.setting.interface.tabs.numbers", "Tab Numbers", show_tab_numbers),
+        "Show Tab Numbers",
+        "Hide Tab Numbers",
+    ).with_search_metadata("Settings", "tab position index shortcut go to tab toolbar sidebar"),
     toggle!("client.setting.interface.tab_behavior.fill", "Tabs Fill Available Space", tabs_fill_space)
         .with_search_metadata(
             "Settings",

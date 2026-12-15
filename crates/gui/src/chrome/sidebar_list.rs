@@ -376,6 +376,7 @@ impl Workspace {
         let activity_full = self.activity_fills_sidebar();
         let pane_drag = self.pane_drag_captures_pointer();
         let tab_shortcuts = if activity_full { Default::default() } else { self.tab_shortcut_hints(window, cx) };
+        let numbers = if activity_full { Default::default() } else { crate::toolbar::TabNumbers::new(self, window) };
         let mut groups = if activity_full { Vec::new() } else { self.sidebar_groups() };
         let multi_host = groups.len() > 1;
         let tab_count: usize = groups.iter().map(|g| g.tree.navigable.len()).sum();
@@ -685,7 +686,8 @@ impl Workspace {
                                 y += row_step;
                                 continue;
                             }
-                            let tkey = row_key(host, multi_host, &format!("w:{wid}"));
+                            // A moved window can still appear in its old session’s cached view.
+                            let tkey = row_key(host, multi_host, &format!("cached:{}:{}:{wid}", s.id.len(), s.id));
                             let thover = self.hover_amount(&tkey, now, animating);
                             let is_kbd_selected = selected_key
                                 .as_ref()
@@ -924,6 +926,7 @@ impl Workspace {
                                 window,
                             )?;
                             let lead = ROW_PAD
+                                + numbers.space(ROW_GAP)
                                 + tab_icons_width(m.tab.icons.len())
                                 + if m.tab.icons.is_empty() { 0.0 } else { ROW_GAP };
                             let title_column =
@@ -943,6 +946,12 @@ impl Workspace {
                                 .when(pane_drag, |d| self.watch_pane_drop_row(d, wid.clone()))
                                 .role(Role::TreeItem)
                                 .aria_label(m.tab.name.clone())
+                                .map(|row| match numbers.position(&wid) {
+                                    Some((position, total)) => {
+                                        row.aria_position_in_set(position).aria_size_of_set(total)
+                                    }
+                                    None => row,
+                                })
                                 // While the filter owns the keys, selection describes what Enter will open.
                                 .aria_selected(if filter_focused { is_kbd_selected } else { is_active })
                                 .aria_level(if multi_host { 3 } else { 2 })
@@ -952,6 +961,7 @@ impl Workspace {
                                 .when(is_kbd_selected, |d| {
                                     d.bg(alpha(theme.accent, 0.16)).border_1().border_color(alpha(theme.accent, 0.55))
                                 })
+                                .children(numbers.label(&wid, theme))
                                 .children(tab_icon_group(
                                     theme,
                                     &m.tab.icons,
