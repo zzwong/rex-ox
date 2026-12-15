@@ -221,13 +221,16 @@ installation, it can show downloads as off while the two choices are
 linked. Turning downloads back on there only enables downloads. To resume
 automatic installation, turn it on again in a version that supports it.
 
-**Copy update command** is available only for:
+The notice offers **Copy update command** for these packages.
 
 - `rex-ox` Debian packages on Ubuntu or Debian.
 - Native `rex-ox` RPM packages on non-Atomic Fedora.
 
-Close Rex Ox before you run the command in a terminal. The installer checks
-the files before updating them.
+Close Rex Ox before you run the command in a terminal. The notice and
+**About Rex Ox** use `--update --package` to update only the system
+package. A separate tarball install keeps its selected and previous
+versions. If the installer does not recognize `--package`, follow the
+[package update instructions](releasing.md#update-or-roll-back-a-one-line-install).
 
 On all other copies that check automatically, the notice says "Update Rex Ox
 the same way you installed it." That includes legacy exact-tag tarball

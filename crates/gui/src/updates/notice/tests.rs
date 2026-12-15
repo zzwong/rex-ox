@@ -544,12 +544,12 @@ fn offer(method: NoticeMethod) -> Available {
 }
 
 #[::core::prelude::v1::test]
-fn only_installer_supported_copies_have_the_fixed_command() {
+fn the_package_notice_copies_a_package_only_update_command() {
     let supported = offer(NoticeMethod::InstallerCommand);
     assert_eq!(supported.actions(), [Action::WhatsNew, Action::Copy, Action::Later]);
     assert_eq!(
         supported.copy_command(),
-        Some("curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --update")
+        Some("curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --update --package")
     );
     assert_eq!(supported.detail(), "Close Rex Ox, then run the update command in a terminal.");
     let other = offer(NoticeMethod::OriginalMethod);

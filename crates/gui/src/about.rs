@@ -2547,7 +2547,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn a_copy_about_cannot_update_gets_advice_instead_of_buttons() {
         use updates::{Manager, RunningCopy::SystemPackage};
-        let package = SystemPackage { manager: None, installer: false };
+        let package = SystemPackage(None);
         let mut app = TestAppContext::single();
         let handle = about_with(&mut app, package);
         handle
@@ -2558,7 +2558,11 @@ mod tests {
         assert!(!drawn(&mut app, handle, "about-check-updates"));
         assert!(!drawn(&mut app, handle, "about-update-command"));
         // A package the installer manages updates through the installer's command.
-        let installer = SystemPackage { manager: Some(Manager::Dnf), installer: true };
+        let installer = SystemPackage(Some(Manager::Dnf));
+        assert_eq!(
+            installer.update_command(),
+            Some("curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --update --package")
+        );
         let handle = about_with(&mut app, installer);
         assert!(drawn(&mut app, handle, "about-update-command"));
         assert!(!drawn(&mut app, handle, "about-check-updates"));

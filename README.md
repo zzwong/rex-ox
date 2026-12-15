@@ -102,14 +102,16 @@ The installer needs `curl` and `jq`. It uses a system package on Ubuntu, Debian,
 
 On a tarball install made with the one-line installer, Rex Ox 1.3.0 and later can update itself: open **About Rex Ox** and choose **Check for updates**, then **Install update**. Older versions have no **Install update**; use the terminal command below. See [Update from About Rex Ox](docs/desktop-app.md#update-from-about-rex-ox).
 
-From a terminal, close both clients, then download the installer and update your existing install:
+Close both clients before updating from a terminal. If you have both a system package and a tarball, use `--update --package` to update only the package. Plain `--update` gives priority to the tarball at your install roots.
 
 ```sh
 curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
     sh install.sh --update
 ```
 
-`--update` installs the latest release, or the one you choose with `--version vX.Y.Z`. It upgrades a system package with `apt` or `dnf`; use them to roll back. For tarball installs, it keeps the previous release: keep `install.sh` and run `sh install.sh --rollback` with the same install roots to switch back offline. It also moves a `v1.1.0` or `v1.2.0` exact-tag tarball install to the one-line installer, without a previous release to roll back to. See [One-line install](docs/releasing.md#one-line-install) for options and verification.
+`--update` installs the latest release, or the one you choose with `--version vX.Y.Z`. It upgrades a system package with `apt` or `dnf`. Use the same package manager to roll back. If the installer does not recognize `--package`, see [Update or roll back a one-line install](docs/releasing.md#update-or-roll-back-a-one-line-install).
+
+For tarball installs, keep `install.sh` and run `sh install.sh --rollback` with the same install roots to switch back offline. Updating a `v1.1.0` or `v1.2.0` exact-tag tarball install moves it to the one-line installer without a previous release to roll back to.
 
 To remove a one-line tarball install offline, close both clients and run `sh install.sh --uninstall` with the same install roots. See [Remove a one-line tarball install](docs/releasing.md#remove-a-one-line-tarball-install) if you set custom settings or state paths, or if the installer does not list that option in `--help`.
 

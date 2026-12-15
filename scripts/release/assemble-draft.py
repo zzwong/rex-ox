@@ -143,7 +143,7 @@ The candidate reports the same version as its final release. Run `sh install.sh 
 {details}"""
     return f"""## Update
 
-Close `rex-gui` and `rex-tui`. In a private directory, download the installer from the `{tag}` tag and update your install to this release:
+Close `rex-gui` and `rex-tui`. In a private directory, download the installer from the `{tag}` tag. If you have both a system package and a tarball, use `--update --package` to update only the package. Plain `--update` gives priority to the tarball at your install roots.
 
 ```sh
 curl -q -fsS -o install.sh https://raw.githubusercontent.com/{REPO}/refs/tags/{tag}/scripts/install.sh && sh install.sh --update --version {tag}

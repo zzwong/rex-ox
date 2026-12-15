@@ -1579,6 +1579,7 @@ read_native_version() {
             if [ "$query_status" = 2 ]; then
                 die 'The Rex Ox package is not fully configured. Finish configuring it with apt or dpkg before updating.'
             fi
+            if [ -n "$package_only" ]; then die "No installed Rex Ox package found for $manager."; fi
             die "No installed Rex Ox package found for $manager. Run without --update to install it."
         fi
     fi
@@ -1773,7 +1774,7 @@ supervised_update() {
 }
 
 main() {
-    tag='' kind='' mode=install prepared='' staged='' scratch='' switch_dir='' record=''
+    tag='' kind='' mode=install package_only='' prepared='' staged='' scratch='' switch_dir='' record=''
     bin_locked='' data_locked='' prepare_stage='' adoption_stage='' link_tmp='' unrecorded_trash=''
     legacy_name=.rex-ox-releases-v1 marker_name=.rex-ox-install-v1.json
     base='' saved='' receipt='' background='' expected_id='' saved_id=''
@@ -1815,13 +1816,16 @@ main() {
         case $1 in
             --help)
                 printf '%s\n' 'Usage: sh install.sh [--update] [--version vX.Y.Z] [--tarball]' \
+                    '       sh install.sh --update --package [--version vX.Y.Z]' \
                     '       sh install.sh --rollback' \
                     '       sh install.sh --uninstall' \
                     'Install both Rex Ox clients from the latest GitHub release, or choose an exact tag.' \
                     'Use --tarball to install per user even on a system with a native package.' \
                     'Testers can pass --tarball --version vX.Y.Z-rc.N to try a release candidate in test roots.' \
-                    'Use --update to upgrade an existing install. For tarballs, it keeps the previous release.' \
-                    'Use --rollback offline with the same install roots. Roll back system packages with apt or dnf.' \
+                    'Use --update to upgrade an existing install. A tarball at the selected roots takes priority.' \
+                    'Use --update --package to upgrade only the installed system package with apt or dnf.' \
+                    'Tarball updates keep the previous release. Use --rollback offline with the same install roots.' \
+                    'Roll back system packages with apt or dnf.' \
                     'Use --uninstall offline with the same install roots. It removes a one-line tarball install and keeps settings.' \
                     'Uninstall uses findmnt and jq. Moving the store requires mv with --no-copy or Python 3.' \
                     'REX_OX_BIN defaults to ~/.local/bin. XDG_DATA_HOME defaults to ~/.local/share.' \
@@ -1830,12 +1834,20 @@ main() {
             --update|--rollback|--uninstall)
                 [ "$mode" = install ] || die 'Choose only one of --update, --rollback or --uninstall.'
                 mode=${1#--} ;;
-            --version) [ "$#" -ge 2 ] && [ -n "$2" ] || die 'Pass an exact tag after --version.'; tag=$2; shift ;;
+            --version)
+                case ${2:-} in ''|--*) die 'Pass an exact tag after --version.' ;; esac
+                tag=$2
+                shift ;;
             --tarball) kind=tar ;;
+            --package) package_only=yes ;;
             *) die "Unknown option: $1. Run with --help." ;;
         esac
         shift
     done
+    if [ -n "$package_only" ]; then
+        [ "$mode" = update ] || die 'Use --package only with --update.'
+        [ "$kind" != tar ] || die 'Choose either --package or --tarball.'
+    fi
     case $mode in
         rollback)
             [ -z "$tag" ] || die '--rollback uses the saved release, not --version.'
@@ -1851,6 +1863,7 @@ main() {
         rc=''
     else
         case $rc in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) die 'Choose an exact release candidate tag (vX.Y.Z-rc.N).' ;; esac
+        [ -z "$package_only" ] || die 'Use --package with a stable release.'
         [ "$kind" = tar ] || die "Pass --tarball to try a release candidate. In empty test roots: REX_OX_BIN=DIR/bin XDG_DATA_HOME=DIR/share sh install.sh --tarball --version $tag"
     fi
     for tool in uname awk grep id sha256sum realpath stat mktemp rm; do need "$tool"; done
@@ -1858,28 +1871,33 @@ main() {
     arch=$(uname -m)
     case $arch in x86_64|aarch64) ;; *) die 'This installer supports x86-64 and AArch64 only.' ;; esac
     uid=$(id -u)
-    [ -n "${HOME:-}" ] || die 'Set HOME to your home directory.'
-    physical_home=''
-    if [ -z "${REX_OX_BIN:-}" ] || [ -z "${XDG_DATA_HOME:-}" ]; then
-        # Fedora Atomic can put the real home under /var/home.
-        physical_home=$(realpath -e -- "$HOME" 2>/dev/null) || physical_home=''
-    fi
-    path_help='Choose fresh roots with no control characters.'
-    bin=$(release_path "${REX_OX_BIN:-${physical_home:-$HOME}/.local/bin}") || die "Invalid bin path. $path_help"
-    data=$(release_path "${XDG_DATA_HOME:-${physical_home:-$HOME}/.local/share}") || die "Invalid data path. $path_help"
-    store=$data/.rex-ox-installer-v1
-    legacy=$bin/$legacy_name
-    # A receipt in the data root alone can belong to a source install.
-    if [ -z "$kind" ] && { legacy_records || exists "$store/current"; }; then
-        kind=tar
+    if [ -z "$package_only" ]; then
+        [ -n "${HOME:-}" ] || die 'Set HOME to your home directory.'
+        physical_home=''
+        if [ -z "${REX_OX_BIN:-}" ] || [ -z "${XDG_DATA_HOME:-}" ]; then
+            # Fedora Atomic can put the real home under /var/home.
+            physical_home=$(realpath -e -- "$HOME" 2>/dev/null) || physical_home=''
+        fi
+        path_help='Choose fresh roots with no control characters.'
+        bin=$(release_path "${REX_OX_BIN:-${physical_home:-$HOME}/.local/bin}") || die "Invalid bin path. $path_help"
+        data=$(release_path "${XDG_DATA_HOME:-${physical_home:-$HOME}/.local/share}") || die "Invalid data path. $path_help"
+        store=$data/.rex-ox-installer-v1
+        legacy=$bin/$legacy_name
+        # A receipt in the data root alone can belong to a source install.
+        if [ -z "$kind" ] && { legacy_records || exists "$store/current"; }; then
+            kind=tar
+        fi
     fi
     if [ -z "$kind" ]; then
         os=$(awk -F= '$1 == "ID" { gsub(/[\047\042]/, "", $2); print $2; exit }' /etc/os-release 2>/dev/null || :)
-        kind=tar
-        if [ "$os" = fedora ] && [ -e "$ostree_marker" ]; then
-            say 'Fedora Atomic detected. Using a per-user tarball.'
-        else
-            case $os in ubuntu|debian) kind=deb ;; fedora) kind=rpm ;; esac
+        case $os in
+            ubuntu|debian) kind=deb ;;
+            fedora) if [ ! -e "$ostree_marker" ]; then kind=rpm; fi ;;
+        esac
+        if [ -z "$kind" ]; then
+            [ -z "$package_only" ] || die '--package requires Ubuntu, Debian or non-Atomic Fedora.'
+            if [ "$os" = fedora ]; then say 'Fedora Atomic detected. Using a per-user tarball.'; fi
+            kind=tar
         fi
     fi
     trap cleanup EXIT
