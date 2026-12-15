@@ -95,6 +95,32 @@ class RetentionSoakTests(unittest.TestCase):
         soak.json.assert_called_once_with(["session", "inspect", "old"])
         soak.click_rect.assert_not_called()
 
+    def test_reconnect_waits_for_the_restored_server_before_querying_clients(self):
+        soak = self.switch_fixture({})
+        soak.anchor, soak.pane = "session:1", "block:1"
+        soak.lab.stop = Mock()
+        old = {1: "control", 2: "data"}
+        events = iter([
+            (False, old, {1: 31}),
+            (False, {}, {}),
+            (False, {3: "control", 4: "data"}, {}),
+            (False, {3: "control"}, {3: 31}),
+            (False, {3: "control", 5: "data"}, {3: 31}),
+            (True, {3: "control"}, {3: 31}),
+            (True, {3: "control", 6: "data"}, {3: 31}),
+        ])
+
+        def read():
+            attached, live, soak.relay.revisions = next(events)
+            self.assertEqual(soak.ready.called, attached)
+            return live
+
+        with patch("retention_soak._server_start") as start, patch.object(soak.relay, "read", read):
+            soak.reconnect()
+        start.assert_called_once_with(soak.lab, soak.rex, restore=True)
+        soak.ready.assert_called_once_with(soak.anchor, soak.pane)
+        self.assertIsNone(next(events, None))
+
     def test_tracks_only_live_connections_and_preserves_totals(self):
         counts = RelayConnections(self.log)
         self.log.write_text("00:00:01 conn 1 control opened\n"

@@ -218,13 +218,16 @@ class Soak(Smoke):
         self.lab.stop("server")
         self.wait_for("the server's old relay connections to close", lambda: self.relay.read().keys().isdisjoint(current))
         _server_start(self.lab, self.rex, restore=True)
-        self.ready(self.anchor, self.pane)
 
         def reconnected():
             live = self.relay.read()
             return self.relay.revisions and "data" in live.values()
 
-        self.wait_for("a new control welcome and pane data connection", reconnected)
+        # The socket can appear before the server has finished restoring
+        # sessions. Wait for the GUI to reconnect before querying the server.
+        self.wait_for("a new control welcome and pane data connection", reconnected, timeout=60)
+        self.ready(self.anchor, self.pane)
+        self.wait_for("live control and pane data after attachment", reconnected)
 
     def cycle(self, number):
         self.number = number
