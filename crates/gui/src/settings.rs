@@ -1450,6 +1450,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "cursor_style",
     "cursor_trail",
     "custom_schemes",
+    "cycle_visible_sessions",
     "developer_mode",
     "dock_badge",
     "done_rule",
@@ -1537,7 +1538,6 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "toolbar_behavior",
     "toolbar_layout",
     "trackpad_gestures",
-    "cycle_visible_sessions",
     "vim_list_motions",
     "working_rule",
 ];
