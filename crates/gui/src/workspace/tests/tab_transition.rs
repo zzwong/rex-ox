@@ -522,6 +522,44 @@ fn cycling_hosts_pauses_input_until_escape_or_failure_and_rejects_late_replies()
 }
 
 #[::core::prelude::v1::test]
+fn a_held_next_session_continues_after_the_first_same_host_attachment() {
+    let name = "a_held_next_session_continues_after_the_first_same_host_attachment";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        handle
+            .update(app, |ws, window, cx| {
+                let _rx = fixture(ws, &rt, &ctl);
+                ws.on_view(source("left", 1));
+                assert!(!ws.settings.cycle_visible_sessions);
+                ws.sessions.entries = ["source", "destination", "third"]
+                    .map(|id| session::SessionEntry { id: id.into(), label: id.into() })
+                    .into();
+                ws.take_keymap(&json!({"bindings": [
+                    {"keys": ["ctrl+j"], "action": "session.next"}
+                ]}));
+                let mut press = KeyDownEvent {
+                    keystroke: Keystroke::parse("ctrl-j").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                ws.on_key_down(&press, window, cx);
+                assert_eq!(ws.selected_session_destination(), Some("destination"));
+                let (reply, mut handoff) =
+                    late_reply(ws.incarnation(), ctl.connection(), ws.switches.attempt.unwrap(), None);
+                ws.on_msg(reply, cx);
+                assert!(matches!(handoff.try_recv(), Ok(SwitchHandoff::Shown(_))));
+                assert_eq!(ws.shown_id(), "destination");
+                press.is_held = true;
+                ws.on_key_down(&press, window, cx);
+                assert_eq!(ws.selected_session_destination(), Some("third"));
+            })
+            .unwrap();
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn server_session_commands_stay_local_even_when_the_filter_hides_every_row() {
     let name = "server_session_commands_stay_local_even_when_the_filter_hides_every_row";
     with_test_workspace(module_path!(), name, |handle, app| {

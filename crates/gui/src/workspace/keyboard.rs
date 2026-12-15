@@ -311,11 +311,11 @@ impl Workspace {
 
     pub(super) fn finish_session_shortcuts(&mut self) {
         self.clear_shortcut_prefix();
-        // Following a moved tab belongs to the same key press. Never
-        // carry a terminal repeat or an unfinished prefix into the pane.
+        // Session shortcuts can repeat after the new attachment lands.
+        // Never carry terminal repeats or unfinished prefixes into the pane.
         if !matches!(
             self.key_repeat.as_ref().and_then(|(_, repeat)| self.repeated_command(repeat)),
-            Some(Command::MoveTabToSession(_))
+            Some(Command::MoveTabToSession(_) | Command::CycleSession(_))
         ) {
             self.clear_key_repeat();
         }
