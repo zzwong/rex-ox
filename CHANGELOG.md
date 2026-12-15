@@ -6,6 +6,8 @@ development before that launch.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-15
+
 ### Added
 
 - In **Settings > Interface**, turn on **Cycle sessions across visible hosts** to follow the sidebar with **Next Session** and **Previous Session**.
@@ -15,15 +17,6 @@ development before that launch.
 - In **Go to Anything…**, press Ctrl+Enter on a tab to pin or unpin it. Pinned tabs appear first when the search field is empty.
 - In **Settings > Terminal > Advanced font settings**, choose **Bold weight** to adjust bold and bold italic text independently of the regular face. **Automatic** keeps the existing appearance.
 - In **Settings > Interface > Customize tabs**, turn on **Show tab numbers** to see each tab’s position in the current session, even while filtering the sidebar.
-
-### Changed
-
-- On Wayland, `rex-gui` waits 16 ms before hiding the pointer when you start typing in an idle window under it. This can show the first reply sooner on GNOME.
-
-## [1.5.0] - 2026-12-15
-
-### Added
-
 - On x86-64 Arch Linux, build a local `rex-ox-bin` package to manage both clients with pacman.
 - The installer page shows how to open a session on the desktop, switch hosts and return to the same work in `rex-tui`.
 - In **Settings > Interface > Closing tabs**, **Ask if busy** checks the foreground program before closing a pane or tab. It can miss background jobs and shell built-ins.
@@ -48,6 +41,7 @@ development before that launch.
 
 ### Changed
 
+- On Wayland, `rex-gui` waits 16 ms before hiding the pointer when you start typing in an idle window under it. This can show the first reply sooner on GNOME.
 - To force headless mode in `rex-gui`, set `GPUI_HEADLESS` instead of `ZED_HEADLESS`.
 - The Nix recipe packages Rex Ox 1.4.0.
 - The sidebar redraws faster after you scroll down a long list of tabs.
