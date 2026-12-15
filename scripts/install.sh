@@ -813,15 +813,19 @@ rollback_source() (
     printf '%s\n' "$number"
 )
 
+verify_receipt() (
+    verified=$dir/verified-$1.json
+    private_record "$verified" 600 || exit 1
+    expected=$(verified_release "$1" "$2") || exit 1
+    [ "$(stat -c %s -- "$verified")" = "${#expected}" ] && [ "$(head -n 1 -- "$verified")" = "$expected" ] || exit 1
+)
+
 suppress_outgoing() (
     dir=$data/.rex-ox-update-v1
     [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] || exit 1
     source=$dir/source-$old.json
     number=$(rollback_source "$source") || exit 1
-    verified=$dir/verified-$old.json
-    private_record "$verified" 600 || exit 1
-    expected=$(verified_release "$old" "$number") || exit 1
-    [ "$(stat -c %s -- "$verified")" = "${#expected}" ] && [ "$(head -n 1 -- "$verified")" = "$expected" ] || exit 1
+    verify_receipt "$old" "$number" || exit 1
     # Publish before consuming the selector. While it is still selected the
     # same version cannot be a newer update, even if the switch is interrupted.
     marker=$dir/rolled-back-$number.json
@@ -1742,6 +1746,15 @@ inspect_selection() {
         previous_version=$(reported_version "$previous_output")
         previous_id=$(base=$previous base_identity)
     fi
+    if [ -n "$saved" ]; then
+        [ "$previous" = "$saved" ] || die 'The saved release changed.'
+        dir=$data/.rex-ox-update-v1
+        verify_receipt "$old" "$(reported_version "$current_output")" || die 'The installed receipt changed.'
+        # A fresh install has no update receipts. An earlier upgrade can have both.
+        if exists "$dir/verified-$previous.json" || exists "$dir/source-$previous.json"; then
+            verify_receipt "$previous" "$previous_version" || die 'The saved receipt changed.'
+        fi
+    fi
     printf 'selected-v1 %s %s %s %s %s %s\n' "$old" "$(reported_version "$current_output")" "$current_id" \
         "$previous" "$previous_version" "$previous_id" >&4
 }
@@ -1801,6 +1814,11 @@ main() {
             [ "$#" = 2 ] && release_name "$2" || die 'Expected the selected release name.'
             mode=inspect kind=tar base=$2
             shift 2 ;;
+        --revalidate-pair)
+            [ "$#" = 3 ] && release_name "$2" && release_name "$3" && [ "$2" != "$3" ] ||
+                die 'Expected the selected and saved release names.'
+            mode=inspect kind=tar base=$2 saved=$3
+            shift 3 ;;
         --rollback-pair)
             if [ "$#" = 5 ]; then
                 hex_id "$4" 64 && hex_id "$5" 64 || die 'Expected both release identities.'

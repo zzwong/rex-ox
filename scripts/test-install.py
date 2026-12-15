@@ -2521,6 +2521,18 @@ def run_coordinator(binary, test, arch, *options):
         if symlinked:
             fixture.use_symlinked_home()
         fixture.run_installer('--tarball', arch=arch, default_roots=symlinked)
+        if '--renumber' in options:
+            stat = fixture.tools / 'stat'
+            stat.unlink()
+            stat.write_text('''#!/bin/sh
+if [ "$1" = -c ] && [ "$2" = '%d:%i' ]; then
+    shift 2
+    exec "$STAT" -c "$(cat "$HOME/device"):%i" "$@"
+fi
+exec "$STAT" "$@"
+''')
+            stat.chmod(0o755)
+            (fixture.home / 'device').write_text('51')
         saved = fixture.work / 'install.sh'
         saved.write_bytes(fixture.installer)
         env = dict(fixture.env, REX_TEST_INSTALLER=str(saved), XDG_DATA_HOME=str(fixture.data))

@@ -235,10 +235,13 @@ impl Journal {
     pub fn inspect(&self, tarball: &Tarball) -> io::Result<Selection> {
         let invalid = || io::Error::from(io::ErrorKind::InvalidData);
         let name = tarball.selected.to_str().ok_or_else(invalid)?;
-        let packet = Invocation { tarball, flags: &["--inspect-tarball", name], directory: None, locks: &[&self.0] }
-            .run(no_vote)
-            .map_err(|_| invalid())?;
-        let selection = Selection::parse(&packet, name).ok_or_else(invalid)?;
+        let inspect = |flags: &[&str]| {
+            let packet = Invocation { tarball, flags, directory: None, locks: &[&self.0] }
+                .run(no_vote)
+                .map_err(|_| invalid())?;
+            Selection::parse(&packet, name).ok_or_else(invalid)
+        };
+        let selection = inspect(&["--inspect-tarball", name])?;
         let store = tarball.data.join(".rex-ox-installer-v1");
         if !missing(&store.join(name).join(".rollback-unconfirmed")) {
             return Err(invalid());
@@ -256,6 +259,24 @@ impl Journal {
             }
             let target_gone = missing(&store.join(&record.target));
             let mut reconciled = record.reconcile(&selection, target_gone);
+            // After a reboot the live identity can change. Only a settled
+            // update reopened in its target may retire the old proposal.
+            // Never grant restart fallback authority to a different pair.
+            if reconciled.is_none()
+                && record.phase == Phase::Installed
+                && tarball.release == record.target.as_str()
+                && selection.name == record.target
+                && selection.version == record.version
+                && selection
+                    .previous
+                    .as_ref()
+                    .is_some_and(|old| old.name == record.base && version(&old.version) < version(&record.version))
+                && inspect(&["--revalidate-pair", name, &record.base])? == selection
+            {
+                std::fs::remove_file(self.0.path().join(FILE))?;
+                self.0.sync()?;
+                return Ok(selection);
+            }
             let returned =
                 reconciled.is_none() && target_gone && record.confirmed_return(&selection, &self.0, &store)?;
             if returned && record.phase == Phase::Proposed {

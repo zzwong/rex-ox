@@ -582,3 +582,62 @@ fn veto_then_failed_check_does_not_revive_download() {
 fn veto_then_aged_result_does_not_revive_download() {
     veto_then(|dir| latest::age(dir, latest::INTERVAL));
 }
+
+#[test]
+fn renumber_after_install_allows_a_manual_check_download_and_offline_rollback() {
+    offline_with(&["--renumber"], |base, script| {
+        assert!(matches!(install(&base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        let current = base.reread().unwrap();
+        let original = Journal::open(&base.data).unwrap().inspect(&current).unwrap();
+        let device = Path::new(&env::var_os("HOME").unwrap()).join("device");
+        for number in ["62", "51", "62"] {
+            std::fs::write(&device, number).unwrap();
+            let reopened = Tarball::at(&base.data).unwrap();
+            let snapshot = inspect(&reopened).unwrap();
+            assert_eq!(snapshot.version, "9.0.2");
+            assert!(reopened.previous);
+        }
+        assert_eq!(rollback_pair(&current, Some(&original)), Err(Ended::Unknown));
+        let reopened = Tarball::at(&base.data).unwrap();
+        let snapshot = inspect(&reopened).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let outcome =
+            runtime.block_on(crate::updates::check::manual(&snapshot.version, || std::fs::File::open(script), async {
+                Ok(listing::Release {
+                    version: "9.0.3".into(),
+                    url: "https://github.com/zzwong/rex-ox/releases/tag/v9.0.3".into(),
+                })
+            }));
+        assert_eq!(outcome.offered(std::time::Instant::now()), Some("9.0.3"));
+        assert_eq!(pin(&reopened, "9.0.3", None).unwrap().version, "9.0.3");
+        assert_eq!(rollback(&reopened), Ended::Done { version: Some("9.0.1".into()), unchanged: false });
+        assert_eq!(inspect(&Tarball::at(&base.data).unwrap()).unwrap().version, "9.0.1");
+    });
+}
+
+#[test]
+fn renumber_does_not_settle_an_interrupted_switch_or_accept_a_changed_release() {
+    offline_with(&["--renumber"], |base, _| {
+        assert!(matches!(install(&base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        let current = base.reread().unwrap();
+        let journal = Journal::open(&base.data).unwrap();
+        let mut record = journal.0.read::<serde_json::Value>("transaction.json").unwrap().unwrap();
+        std::fs::write(Path::new(&env::var_os("HOME").unwrap()).join("device"), "62").unwrap();
+        for phase in ["Proposed", "Unchanged", "RolledBack"] {
+            record["phase"] = phase.into();
+            journal.0.save("transaction.json", &record).unwrap();
+            assert!(journal.inspect(&current).is_err());
+        }
+        record["phase"] = "Installed".into();
+        journal.0.save("transaction.json", &record).unwrap();
+        let store = base.data.join(".rex-ox-installer-v1");
+        for release in [&base.selected, &current.selected] {
+            let file = store.join(release).join("bin/rex-tui");
+            let original = std::fs::read(&file).unwrap();
+            std::fs::write(&file, "damaged").unwrap();
+            assert!(journal.inspect(&current).is_err());
+            std::fs::write(&file, original).unwrap();
+        }
+        assert_eq!(journal.inspect(&current).unwrap().version, "9.0.2");
+    });
+}
