@@ -2314,7 +2314,7 @@ Rex Ox does not expose terminal text, scrollback, or text selections to
 screen readers. The server owns the terminal, and the desktop app cannot
 verify that the output is safe to share. A terminal with screen reader
 support may let you read output from
-[`rex-tui`](terminal-client.md#what-the-client-shows). To read a pane as
+[`rex-tui`](terminal-client.md#screen-reader-review). To read a pane as
 text without attaching, run `rex capture -s SESSION -b BLOCK --trim`.
 Run **Copy Block ID** from the palette to get the block ID.
 
