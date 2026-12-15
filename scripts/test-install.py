@@ -231,6 +231,12 @@ class InstallTests(unittest.TestCase):
         self.store = self.data / ".rex-ox-installer-v1"
         self.current = self.store / "current"
 
+    def use_symlinked_home(self):
+        home = self.home.resolve()
+        self.set_roots(home / ".local/bin", home / ".local/share")
+        self.home = self.work / "alias"
+        self.home.symlink_to(home, target_is_directory=True)
+
     def tool(self, name):
         path = shutil.which(name)
         self.assertIsNotNone(path, f"Missing test prerequisite: {name}")
@@ -561,12 +567,7 @@ class InstallTests(unittest.TestCase):
 
     def test_fedora_atomic_uses_tarball_with_symlinked_home(self):
         self.ostree.touch()
-        self.bin, self.data = self.home / ".local/bin", self.home / ".local/share"
-        self.store = self.data / ".rex-ox-installer-v1"
-        self.current = self.store / "current"
-        alias = self.work / "alias"
-        alias.symlink_to(self.home, target_is_directory=True)
-        self.home = alias
+        self.use_symlinked_home()
         self.publish(arch="aarch64", kind="rpm")
         result = self.run_installer(os_id="fedora", arch="aarch64", default_roots=True)
         self.assertIn(b"Fedora Atomic detected. Using a per-user tarball.", result.stderr)
@@ -2436,17 +2437,20 @@ if [ "$2" = "$XDG_DATA_HOME/applications" ]; then chmod 1777 -- "$2"; fi
                                          asset_url(TAG, sums), asset_url(TAG, package)])
 
 
-def run_coordinator(binary, test, arch):
+def run_coordinator(binary, test, arch, *options):
     # A separate test process keeps the mock transport and profile private to this install.
     fixture = InstallTests()
     try:
         fixture.setUp()
         for tag in (TAG, NEW_TAG, 'v9.0.3', 'v9.0.4'):
             fixture.publish(tag, arch=arch)
-        fixture.run_installer('--tarball', arch=arch)
+        symlinked = '--symlinked-home' in options
+        if symlinked:
+            fixture.use_symlinked_home()
+        fixture.run_installer('--tarball', arch=arch, default_roots=symlinked)
         saved = fixture.work / 'install.sh'
         saved.write_bytes(fixture.installer)
-        env = dict(fixture.env, REX_TEST_INSTALLER=str(saved))
+        env = dict(fixture.env, REX_TEST_INSTALLER=str(saved), XDG_DATA_HOME=str(fixture.data))
         result = subprocess.run([binary, '--exact', test, '--nocapture'], env=env, cwd=fixture.work,
                                 stdout=subprocess.PIPE, timeout=90, check=True)
         fixture.assertIn(b'1 passed', result.stdout)

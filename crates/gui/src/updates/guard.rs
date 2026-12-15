@@ -34,7 +34,11 @@ fn absolute(path: Option<OsString>) -> Option<PathBuf> {
 }
 
 pub(super) fn cache(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    absolute(var("XDG_CACHE_HOME")).or_else(|| absolute(var("HOME")).map(|home| home.join(".cache")))
+    absolute(var("XDG_CACHE_HOME")).or_else(|| {
+        let home = absolute(var("HOME"))?;
+        // Match the installer's physical home. Keep .cache itself subject to the directory checks.
+        Some(home.canonicalize().unwrap_or(home).join(".cache"))
+    })
 }
 
 /// Private directories for the lock, in order of preference.

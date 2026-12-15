@@ -1,6 +1,6 @@
 use super::*;
 use crate::updates::transaction::Release;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 fn base() -> Selection {
     Selection {
@@ -12,6 +12,42 @@ fn base() -> Selection {
 pub(in crate::updates) fn candidate() -> Candidate {
     let line = format!("prepared-v1 v1.3.1 {} release.11111111 {}", std::env::consts::ARCH, "b".repeat(64));
     Candidate::from_packet(&line, "1.3.1", &base()).unwrap()
+}
+
+#[test]
+fn only_the_default_home_may_be_a_symlink() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let alias = root.join("alias");
+    fs::create_dir(&home).unwrap();
+    symlink(&home, &alias).unwrap();
+    let copy = crate::updates::fixture_tarball(true, false);
+    let open = |explicit: Option<&Path>| {
+        let root = guard::cache(|key| match key {
+            "HOME" => Some(alias.as_os_str().to_owned()),
+            "XDG_CACHE_HOME" => explicit.map(|path| path.as_os_str().to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        Cache::at(&root, copy.tarball().unwrap())
+    };
+    let custom = home.join("custom");
+    let default = home.join(".cache");
+    open(Some(&custom)).unwrap();
+    assert!(custom.join("rex-gui/updates-v1").is_dir());
+    assert!(!default.exists());
+    assert!(open(Some(&alias.join("custom"))).is_err());
+
+    symlink(&custom, &default).unwrap();
+    assert!(open(None).is_err());
+    fs::remove_file(&default).unwrap();
+    fs::create_dir(&default).unwrap();
+    fs::set_permissions(&default, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(matches!(open(None), Err(e) if e.kind() == io::ErrorKind::PermissionDenied));
+    fs::set_permissions(&default, fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(custom.join("rex-gui"), default.join("rex-gui")).unwrap();
+    assert!(open(None).is_err());
 }
 
 #[test]

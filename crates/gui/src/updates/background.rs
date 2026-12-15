@@ -101,3 +101,31 @@ fn download(copy: &Tarball, version: &str, allowed: &dyn Fn() -> bool) -> io::Re
         }
     }
 }
+
+#[test]
+fn symlinked_home_allows_background_download_and_manual_install() {
+    use crate::updates::coordinator::tests::{offline_with, publish_newer};
+    use std::{env, path::PathBuf};
+
+    offline_with(&["--symlinked-home"], |copy, _| {
+        let home = PathBuf::from(env::var_os("HOME").unwrap());
+        assert!(home.is_symlink());
+        assert!(env::var_os("XDG_CACHE_HOME").is_none());
+        assert_eq!(copy.data, home.canonicalize().unwrap().join(".local/share"));
+        assert!(copy.fresh());
+
+        let installed = |version: &str| Ended::Done { version: Some(version.into()), unchanged: false };
+        assert_eq!(coordinator::install(&copy, "9.0.2", None, None, |_| {}), installed("9.0.2"));
+        let copy = copy.reread().unwrap();
+
+        let offered = "9.0.3";
+        publish_newer(&last_session::state_dir().unwrap());
+        let saved = download(&copy, offered, &|| true).unwrap().unwrap();
+        assert!(saved.background);
+        let snapshot = coordinator::inspect(&copy).unwrap();
+        assert_eq!(snapshot.version, "9.0.2");
+        assert_eq!(snapshot.ready.as_ref(), Some(&saved));
+        assert_eq!(coordinator::install(&copy, offered, Some(&saved), None, |_| {}), installed(offered));
+        assert_eq!(coordinator::inspect(&copy.reread().unwrap()).unwrap().version, offered);
+    });
+}
