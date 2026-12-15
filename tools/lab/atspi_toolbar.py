@@ -283,8 +283,10 @@ class ToolbarProbe(Smoke):
         assert self.active_tab() == self.first
         pane_input(self.first, "afterescape")
         self.report.append("PASS Escape returned keyboard input to the original pane")
+        offset = self.speech.stat().st_size if self.speech else None
         open_activity()
         check("reopening Activity shows all results", first)
+        expect_speech(offset, FIRST)
         offset = self.speech.stat().st_size if self.speech else None
         if sidebar:
             self.keys("down")
