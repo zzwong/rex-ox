@@ -63,9 +63,8 @@ pub(super) struct QueuedPaste {
     key: SurfaceKey,
     connection: u64,
     session: String,
-    block: Option<String>,
+    choice: PasteChoice,
     content: PasteContent,
-    prior_focus: Option<FocusBeforePaste>,
     view: watch::Receiver<u64>,
     earlier_keys: oneshot::Receiver<()>,
     input_receipt: InputBinding,
@@ -75,16 +74,19 @@ pub(super) struct QueuedPaste {
 
 type FocusReceipt = watch::Receiver<Option<FocusView>>;
 
-enum FocusBeforePaste {
-    Pending(FocusReceipt),
+enum PasteChoice {
+    Pane(String),
+    Pending { focus: FocusReceipt, block: Option<String> },
     Refresh(FocusReceipt),
 }
 
-impl QueuedPaste {
-    fn note_discard(&self) {
-        self.input_receipt.note_failure(self.connection, InputFailure::WaitingDiscarded);
-    }
+enum PasteDestination {
+    Pane(String),
+    FocusedAt(u64),
+    Refreshed(FocusReceipt, Value),
+}
 
+impl QueuedPaste {
     pub(super) fn discard_text_after(&mut self, failed: &FailedPaneInput) {
         if self.connection == failed.connection && self.session == failed.session {
             self.skip_text_in.push(failed.block.clone());
@@ -97,52 +99,55 @@ impl QueuedPaste {
         control_id: u64,
         replies: &mpsc::UnboundedSender<Msg>,
     ) -> Option<FailedPaneInput> {
-        if (&mut self.earlier_keys).await.is_err() || self.view.has_changed().is_err() {
-            self.note_discard();
+        let discard = || self.input_receipt.note_failure(self.connection, InputFailure::WaitingDiscarded);
+        let unconfirmed = || {
+            discard();
+            let _ = replies.send(Msg::Status(UNCONFIRMED_FOCUS.into()));
+        };
+        if self.earlier_keys.await.is_err() || self.view.has_changed().is_err() {
+            discard();
             return None;
         }
-        let mut refreshed = None;
-        let prior_focus = self.prior_focus.take();
-        if let Some(FocusBeforePaste::Refresh(focus)) = prior_focus {
-            // The latest event can belong to a different request. Check where
-            // focus actually landed without repeating the unanswered mutation.
-            let result =
-                worker.call_on_connection(self.connection, "session.view", json!({"session_id": self.session})).await;
-            let Ok(view) = result else {
-                self.note_discard();
-                let _ = replies.send(Msg::Status(UNCONFIRMED_FOCUS.into()));
-                return None;
-            };
-            refreshed = Some((focus, view));
-        } else if let Some(FocusBeforePaste::Pending(mut focus)) = prior_focus {
-            // The focus reply can arrive either before or after the corresponding view.
-            if focus.borrow().is_none() {
-                let _ = focus.changed().await;
+        let destination = match self.choice {
+            PasteChoice::Pane(block) => PasteDestination::Pane(block),
+            PasteChoice::Refresh(focus) => {
+                // Check where focus landed without repeating the unanswered mutation.
+                let result = worker
+                    .call_on_connection(self.connection, "session.view", json!({"session_id": self.session}))
+                    .await;
+                let Ok(view) = result else {
+                    unconfirmed();
+                    return None;
+                };
+                PasteDestination::Refreshed(focus, view)
             }
-            let result = *focus.borrow();
-            if matches!(result, Some(FocusView::Unanswered(_))) {
-                self.note_discard();
-                let _ = replies.send(Msg::Status(UNCONFIRMED_FOCUS.into()));
-                return None;
-            }
-            if let Some(FocusView::Confirmed(revision)) = result {
+            PasteChoice::Pending { mut focus, block } => {
+                // The focus reply can arrive either before or after the corresponding view.
+                if focus.borrow().is_none() {
+                    let _ = focus.changed().await;
+                }
+                let Some(FocusView::Confirmed(revision)) = *focus.borrow() else {
+                    unconfirmed();
+                    return None;
+                };
                 let settled = self.view.wait_for(|&seen| seen >= revision);
-                match tokio::time::timeout(Duration::from_secs(5), settled).await.map(|view| view.map(|_| ())) {
+                match tokio::time::timeout(Duration::from_secs(5), settled).await {
                     Ok(Ok(_)) => {}
                     Ok(Err(_)) => {
-                        self.note_discard();
+                        discard();
                         return None;
                     }
                     Err(_) => {
-                        self.note_discard();
-                        let _ = replies.send(Msg::Status(UNCONFIRMED_FOCUS.into()));
+                        unconfirmed();
                         return None;
                     }
                 }
+                // A click names its pane. Only the matching view can resolve a relative choice.
+                block.map_or(PasteDestination::FocusedAt(revision), PasteDestination::Pane)
             }
-        }
+        };
         if self.view.has_changed().is_err() {
-            self.note_discard();
+            discard();
             return None;
         }
         let (started, completion) = oneshot::channel();
@@ -152,10 +157,9 @@ impl QueuedPaste {
                 control_id,
                 connection: self.connection,
                 session: self.session.clone(),
-                block: self.block,
+                destination,
                 content: self.content,
                 skip_text_in: self.skip_text_in,
-                refreshed,
                 started,
             }))
             .ok()?;
@@ -186,11 +190,37 @@ pub struct PanePaste {
     control_id: u64,
     connection: u64,
     session: String,
-    block: Option<String>,
+    destination: PasteDestination,
     content: PasteContent,
     skip_text_in: Vec<String>,
-    refreshed: Option<(FocusReceipt, Value)>,
     started: PasteStarted,
+}
+
+impl PasteDestination {
+    fn resolve(self, ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<String> {
+        match self {
+            Self::Pane(block) => Some(block),
+            // A peer can move focus between the worker waking and this UI turn.
+            Self::FocusedAt(revision) if ws.view_floor() == revision => ws.focused_block(),
+            Self::FocusedAt(_) => None,
+            Self::Refreshed(focus, view) => {
+                // A rejected read leaves the unanswered choice for the next paste to check.
+                let raw = view.get("view").unwrap_or(&view);
+                if !raw["revision"].is_u64()
+                    || !matches!(raw.get("windows"), Some(Value::Array(_) | Value::Null))
+                    || !ws.apply_view(view)
+                {
+                    return None;
+                }
+                ws.badge_front_changed(cx);
+                let block = ws.focused_block()?;
+                if ws.local_pane_focus.as_ref().is_some_and(|pending| pending.revision.same_channel(&focus)) {
+                    ws.local_pane_focus = None;
+                }
+                Some(block)
+            }
+        }
+    }
 }
 
 impl PanePaste {
@@ -201,14 +231,14 @@ impl PanePaste {
             && !self.started.is_closed()
             && ws.has_surface(self.key)
         {
-            if let Some((focus, view)) = self.refreshed {
-                ws.on_front_view(view, cx);
-                if ws.local_pane_focus.as_ref().is_some_and(|pending| pending.revision.same_channel(&focus)) {
-                    ws.local_pane_focus = None;
-                }
-            }
+            let Some(block) = self.destination.resolve(ws, cx) else {
+                ws.connection_receipt.input.note_failure(self.connection, InputFailure::WaitingDiscarded);
+                ws.toast(UNCONFIRMED_FOCUS, true);
+                cx.notify();
+                return;
+            };
             ws.with_surface(self.key, |ws| {
-                ws.start_pane_paste(self.block, self.content, Some(self.started), &self.skip_text_in, cx);
+                ws.start_pane_paste(Some(block), self.content, Some(self.started), &self.skip_text_in, cx);
             });
         }
     }
@@ -334,23 +364,19 @@ impl Workspace {
             self.start_pane_paste(block.or_else(|| self.chosen_pane().map(str::to_owned)), content, None, &[], cx);
             return;
         };
-        let prior_focus = self.local_pane_focus.as_ref().filter(|_| block.is_none()).and_then(|focus| {
-            if focus.unanswered() {
-                Some(FocusBeforePaste::Refresh(focus.revision.clone()))
-            } else {
-                focus.unseen_at(self.view_floor()).then(|| FocusBeforePaste::Pending(focus.revision.clone()))
+        let choice = match self.local_pane_focus.as_ref().filter(|_| block.is_none()) {
+            Some(focus) if focus.unanswered() => PasteChoice::Refresh(focus.revision.clone()),
+            Some(focus) if focus.unseen_at(self.view_floor()) => {
+                PasteChoice::Pending { focus: focus.revision.clone(), block: focus.block.clone() }
             }
-        });
-        let block = if prior_focus.is_none() {
-            let Some(block) = block.or_else(|| self.focused_block()) else {
-                self.toast(NEEDS_TERMINAL, true);
-                cx.notify();
-                return;
-            };
-            Some(block)
-        } else {
-            // Only an unresolved focus request can choose the pane later.
-            None
+            _ => {
+                let Some(block) = block.or_else(|| self.focused_block()) else {
+                    self.toast(NEEDS_TERMINAL, true);
+                    cx.notify();
+                    return;
+                };
+                PasteChoice::Pane(block)
+            }
         };
         let content = match self.capture_pane_paste(content, false, cx) {
             Ok(content) => content,
@@ -361,11 +387,10 @@ impl Workspace {
             key: self.surface.key,
             connection,
             session: self.shown_id().to_owned(),
-            prior_focus,
+            choice,
             view: self.view_progress(),
             earlier_keys: input.focus_fence(connection, self.shown_id()),
             input_receipt: self.connection_receipt.input.clone(),
-            block,
             content,
             skip_text_in: Vec::new(),
             _ordered: self.focus_order.track_pane_input(connection),
