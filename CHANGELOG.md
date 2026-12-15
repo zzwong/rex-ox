@@ -6,6 +6,10 @@ development before that launch.
 
 ## [Unreleased]
 
+### Changed
+
+- The x86-64 Arch and Nix recipes now install Rex Ox 1.5.0.
+
 ## [1.5.0] - 2026-12-15
 
 ### Added
