@@ -538,3 +538,31 @@ fn the_users_own_shortcut_still_chooses_the_ssh_agent() {
         },
     );
 }
+
+#[::core::prelude::v1::test]
+fn losing_the_connection_discards_unfinished_sequences_and_hints() {
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "losing_the_connection_discards_unfinished_sequences_and_hints",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.take_keymap(&json!({"bindings": [
+                        {"keys": ["ctrl+b", "t"], "action": "client.tab.new", "source":"init.lua:1"}
+                    ]}));
+                    let key = |text| KeyPress::exact(crate::keybind::Chord::parse(text).unwrap());
+                    let press = |ws: &mut Workspace, text| {
+                        ws.server_keymap.as_ref().unwrap().resolve(&mut ws.key_state, &key(text), |_| true)
+                    };
+                    assert!(matches!(press(ws, "ctrl+b"), crate::server_keymap::Outcome::Wait { .. }));
+                    ws.show_key_hints(cx);
+                    assert!(ws.key_hints.is_some());
+                    ws.observe_test_host_lost(window, cx);
+                    assert!(ws.key_state.pending.is_empty());
+                    assert!(ws.key_hints.is_none());
+                    assert_eq!(press(ws, "t"), crate::server_keymap::Outcome::Pass);
+                })
+                .unwrap();
+        },
+    );
+}

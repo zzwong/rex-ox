@@ -44,7 +44,7 @@ pub fn next_key_rows(map: &ServerKeymap, state: &KeyState, actions: &ClientActio
         .collect()
 }
 
-fn binding_title(map: &ServerKeymap, binding: &Binding, actions: &ClientActions) -> String {
+pub(crate) fn binding_title(map: &ServerKeymap, binding: &Binding, actions: &ClientActions) -> String {
     if let Some(script) = map.actions.iter().find(|a| a.name == binding.action) {
         return script.title.clone();
     }

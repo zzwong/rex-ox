@@ -295,6 +295,13 @@ impl Workspace {
         }
     }
 
+    pub(super) fn clear_shortcut_sequence(&mut self) {
+        self.leader = None;
+        self.key_hints = None;
+        self.key_state.pending.clear();
+        self.clear_key_repeat();
+    }
+
     pub(crate) fn clear_key_repeat(&mut self) {
         self.key_repeat = None;
         self.key_state.clear_repeat();

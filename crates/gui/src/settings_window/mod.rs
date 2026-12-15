@@ -32,6 +32,7 @@ mod secondary_focus_tests;
 mod server_binary;
 mod server_page;
 mod shell;
+mod shortcut_inspection;
 #[cfg(test)]
 mod shortcuts_tests;
 mod ssh_agent;
@@ -231,6 +232,8 @@ pub struct SettingsWindow {
     effective_shortcuts: Option<Keymap>,
     shortcut_source: Option<ShortcutSource>,
     shortcut_map_stamp: Option<(u64, u64)>,
+    shortcut_host: Option<String>,
+    host_bindings: Vec<shortcut_inspection::Row>,
     pub shortcut_filter: String,
     pub shortcut_filter_input: Entity<InputState>,
     /// The shortcut whose button waits for the next key press.
@@ -665,6 +668,8 @@ impl SettingsWindow {
             effective_shortcuts: None,
             shortcut_source: None,
             shortcut_map_stamp: None,
+            shortcut_host: None,
+            host_bindings: Vec::new(),
             shortcut_filter: String::new(),
             shortcut_filter_input,
             recording_shortcut: None,
@@ -1206,20 +1211,26 @@ impl SettingsWindow {
         self.shortcut_source.as_ref().is_some_and(|source| source.id == id)
     }
 
+    pub(crate) fn inspecting_shortcuts(&self) -> bool {
+        self.nav.current() == Page::Section(Section::Shortcuts)
+    }
+
     pub(crate) fn set_shortcut_source(
         &mut self,
         workspace: &Entity<Workspace>,
-        map: Option<((u64, u64), &Keymap)>,
+        source: &Workspace,
         cx: &mut Context<Self>,
     ) {
         let id = workspace.entity_id();
         if !self.shortcut_source_is(id) {
             self.shortcut_map_stamp = None;
             self.effective_shortcuts = None;
+            self.host_bindings.clear();
+            self.recording_shortcut = None;
             self.shortcut_source = Some(ShortcutSource {
                 id,
                 _updated: cx.observe(workspace, move |sw, workspace, cx| {
-                    if sw.shortcut_source_is(id) && sw.update_shortcut_map(workspace.read(cx).current_shortcut_map()) {
+                    if sw.shortcut_source_is(id) && sw.update_shortcut_map(Some(workspace.read(cx))) {
                         cx.notify();
                     }
                 }),
@@ -1232,17 +1243,24 @@ impl SettingsWindow {
                 }),
             });
         }
-        self.update_shortcut_map(map);
+        self.update_shortcut_map(Some(source));
         cx.notify();
     }
 
-    fn update_shortcut_map(&mut self, map: Option<((u64, u64), &Keymap)>) -> bool {
+    fn update_shortcut_map(&mut self, workspace: Option<&Workspace>) -> bool {
+        let map = workspace.and_then(Workspace::current_shortcut_map);
         let stamp = map.map(|(stamp, _)| stamp);
-        if stamp == self.shortcut_map_stamp {
+        let host = workspace.map(Workspace::startup_host_name);
+        if stamp == self.shortcut_map_stamp && self.shortcut_host == host {
             return false;
         }
+        self.shortcut_host = host;
         self.shortcut_map_stamp = stamp;
         self.effective_shortcuts = map.map(|(_, keys)| keys.clone());
+        self.host_bindings = workspace
+            .filter(|_| map.is_some())
+            .and_then(|ws| ws.server_keymap.as_ref().map(|map| shortcut_inspection::rows(map, &ws.actions)))
+            .unwrap_or_default();
         true
     }
 

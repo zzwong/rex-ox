@@ -2398,11 +2398,11 @@ impl Workspace {
                                                 return false;
                                             }
                                             // Edit Host targets a saved host, not the workspace's active server.
-                                            if !sw.is_editing_host() {
+                                            if !sw.is_editing_host() && !sw.inspecting_shortcuts() {
                                                 settings_window.remove_window();
                                                 return false;
                                             }
-                                            sw.set_shortcut_source(&source, ws.current_shortcut_map(), cx);
+                                            sw.set_shortcut_source(&source, &ws, cx);
                                             sw.follow_workspace(ws.endpoint(), ws.report(window), cx);
                                             true
                                         })
@@ -2524,6 +2524,7 @@ impl Workspace {
                 }
             },
             control::Event::Lost(why) => {
+                self.clear_shortcut_sequence();
                 self.note_sidebar_control_lost();
                 self.connection_receipt.observe(ReceiptTransition::Lost, cx);
                 self.reset_navigation();
@@ -2544,6 +2545,7 @@ impl Workspace {
             }
             control::Event::Back { resumed, connection } => self.on_back(connection, resumed, cx),
             control::Event::Gone(why) => {
+                self.clear_shortcut_sequence();
                 self.clipboard_binding = None;
                 self.connection_receipt.observe(ReceiptTransition::Gone, cx);
                 self.connection_receipt.supersede(AttemptKind::Session);
@@ -2862,6 +2864,7 @@ impl Workspace {
         self.connection_receipt.supersede(AttemptKind::Session);
         self.connection_receipt.supersede(AttemptKind::Recovery);
         self.connection_receipt.observe_back(connection, handshake, cx);
+        self.clear_shortcut_sequence();
         self.retain_key_releases(Some(connection));
         self.clear_geometry_drags();
         self.reset_navigation();
@@ -3158,6 +3161,7 @@ impl Workspace {
         if let Some(ctl) = self.control_state.take_for_disconnect() {
             ctl.close();
         }
+        self.clear_shortcut_sequence();
         self.connection_receipt.observe(ReceiptTransition::Disconnected, cx);
         self.ordered_tx = None;
         self.pane_drop_methods = None;
@@ -3353,7 +3357,7 @@ impl Workspace {
         }
         self.palette_snapshot = None;
         self.tab_menu.take_if(|menu| menu.session.is_some() || menu.reveal.closing);
-        self.leader = None;
+        self.clear_shortcut_sequence();
         self.terminals.clear_size_candidates();
         self.tab_reorder.cancel();
         self.armed_close = None;

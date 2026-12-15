@@ -1342,9 +1342,25 @@ on its own machine. The palette lists the actions and key modes `init.lua`
 defines, each with the key that runs it, as a built-in row shows its own; a
 changed key shows once the server has read `init.lua` again. When bindings
 share a key, hints skip client actions this app cannot perform, as key
-handling does. **Settings > Shortcuts** shows configured keys for editing and
-notes where the server's resolved single key differs. Open it with **Change
-Shortcut** in the **Command Palette**.
+handling does. Open **Settings > Shortcuts** with **Change Shortcut** in the
+**Command Palette**.
+
+**Host bindings and overrides** shows which host supplied the keymap, the
+keys in each sequence and the mode a binding needs. Filter by the first key
+or the mode name. **Cleared in Settings** means you removed the keys for an
+action. When a key has no binding outside modes, the lookup says so. A host
+can remove a binding without reporting where it was removed.
+
+Recorded shortcuts take priority over the host's `init.lua`, then defaults.
+The newest active mode has first choice. An exclusive mode can take a key
+without running an action. Bindings by key position and by name may compete
+on your keyboard layout.
+
+The page follows the workspace that opened it. It shows only local shortcuts
+until that workspace has a current keymap. Switching hosts drops unfinished
+sequences and the old host's modes. Rex Ox uses each host's own keymap.
+Importing bindings from **This Computer** could replace a shortcut or start
+a sequence that has another meaning on the active host.
 
 ### Script questions
 

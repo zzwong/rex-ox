@@ -104,6 +104,7 @@ impl Workspace {
         target: session::HostTarget,
         intent: SwitchIntent,
     ) -> u64 {
+        self.clear_shortcut_sequence();
         let seq = self.switches.next_host_seq();
         self.connection_receipt.start_attempt(AttemptKey::Host(seq));
         let is_ssh = server.trim().starts_with("ssh://");

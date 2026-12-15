@@ -289,6 +289,15 @@ pub struct KeyPress {
 }
 
 impl KeyPress {
+    /// Inspect a chord as written, without guessing its other spelling on this keyboard.
+    pub(crate) fn exact(chord: Chord) -> Self {
+        if chord.physical_key().is_some() {
+            Self { logical: None, physical: Some(chord) }
+        } else {
+            Self { logical: Some(chord), physical: None }
+        }
+    }
+
     pub fn new(k: &Keystroke, physical: Option<Physical>) -> Option<Self> {
         // Rex's chords cannot name AltGr, and text must not become a logical
         // shortcut. An empty press still lets modes and pending sequences see a miss.

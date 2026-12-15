@@ -385,12 +385,35 @@ impl SettingsWindow {
 
     pub fn render_shortcuts_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let query = self.shortcut_filter.trim().to_ascii_lowercase();
-        let mut col = div().flex().flex_col().child(kit::footnote(
-            "Shortcuts you record here take priority over shortcuts in your configuration file. Type Ctrl+K in the search field to see what it runs in your workspace.",
+        let mut col = div().flex().flex_col();
+        if let Some(host) = &self.shortcut_host {
+            let label = if self.effective_shortcuts.is_some() {
+                format!("Shortcuts on {host}")
+            } else {
+                format!("{host} · Showing local shortcuts only")
+            };
+            col = col.child(
+                kit::section_heading(&label, false, theme).id("shortcut-host").role(Role::Label).aria_value(label),
+            );
+        }
+        col = col.child(kit::footnote(
+            "Recorded shortcuts take priority over the host’s configuration. Type a key such as Ctrl+K to check its action or the next keys in a sequence.",
             theme,
         ));
-
-        if let Some(chord) = crate::keybind::parse_filter_chord(&self.shortcut_filter) {
+        let chord = crate::keybind::parse_filter_chord(&self.shortcut_filter);
+        let host_rows = self
+            .host_bindings
+            .iter()
+            .filter(|row| row.matches(&query, chord.as_ref()))
+            .map(|row| kit::row(&row.title, Some(&row.note), div(), theme).into_any_element())
+            .collect::<Vec<_>>();
+        let has_host_rows = !host_rows.is_empty();
+        if has_host_rows {
+            col = col
+                .child(kit::section_heading("Host bindings and overrides", true, theme))
+                .child(kit::card(theme, host_rows));
+        }
+        if let Some(chord) = chord {
             return col.child(self.shortcut_lookup(&chord, theme, cx)).into_any_element();
         }
 
@@ -442,6 +465,7 @@ impl SettingsWindow {
                 .child(kit::section_heading("Global", true, theme))
                 .child(kit::card(theme, vec![row.into_any_element()]));
         }
+        matched_any |= has_host_rows;
         for group in groups {
             let entries: Vec<_> = self
                 .data
@@ -543,7 +567,7 @@ impl SettingsWindow {
             let note = if competing {
                 "No shortcut matches these keys exactly."
             } else if resolved.is_some() {
-                "No workspace shortcut uses these keys."
+                "Unbound outside modes on this host."
             } else {
                 "No local shortcut uses these keys."
             };
@@ -554,10 +578,10 @@ impl SettingsWindow {
             "Not active in this workspace"
         } else {
             if let LookupWinner::Editable(entry) = result.winner {
-                let note = match (competing, resolved.is_some()) {
-                    (true, _) => "From Settings",
-                    (false, true) => "Runs in this workspace · From Settings",
-                    (false, false) => "Runs locally",
+                let note = match (resolved.is_some(), entry.custom_keys.is_some()) {
+                    (true, false) => "Default shortcut",
+                    (true, true) => "Recorded in Settings",
+                    (false, _) => "Runs locally",
                 };
                 rows.push(editable(entry, note, cx));
             } else if let Some(row) = shortcut_lookup_summary(result.winner, theme) {
@@ -623,6 +647,9 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut notes: Vec<String> = lookup_note.into_iter().map(str::to_owned).collect();
+        if entry.custom_keys.as_ref().is_some_and(Vec::is_empty) {
+            notes.push("Cleared in Settings".to_owned());
+        }
         let (_, value) = crate::commands::split_shortcut_id(&entry.id);
         let mut others = clashes.iter().filter_map(|(a, b, _)| {
             if *a == entry.id {
