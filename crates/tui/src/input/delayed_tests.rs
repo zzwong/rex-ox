@@ -60,7 +60,7 @@ fn possible_paste_does_not_swallow_unrelated_keys() {
         let plain = |c| key(KeyCode::Char(c), KeyModifiers::NONE);
         let esc = key(KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(delayed(&[b"\x1b["], gap, poll), [key(KeyCode::Char('['), KeyModifiers::ALT)]);
-        assert_eq!(delayed(&[b"\x1b[", b"2"], gap, poll), [key(KeyCode::Char('['), KeyModifiers::ALT), plain('2')]);
+        assert!(delayed(&[b"\x1b[", b"2"], gap, poll).is_empty());
         assert_eq!(
             delayed(&[b"\x1b[", b"2", b"x"], gap, poll),
             [key(KeyCode::Char('['), KeyModifiers::ALT), plain('2'), plain('x')]
@@ -89,5 +89,56 @@ fn slow_utf8_keeps_the_scalar_and_recovers_at_an_invalid_continuation() {
             delayed(&[b"\xe4", b"\xbd", b"x\xff\xc0\xf4\x90", b"y"], gap, poll),
             [key(KeyCode::Char('x'), KeyModifiers::NONE), key(KeyCode::Char('y'), KeyModifiers::NONE)]
         );
+    }
+}
+
+#[test]
+fn a_delayed_numeric_marker_stays_discarded_across_workspaces() {
+    let mut parser = Parser::default();
+    let mut out = Vec::new();
+    let target = InputTarget::Pane(Some(1));
+    let mut at = Instant::now();
+    parser.push_at(b"\x1b[2", at, target, |_| false, &mut out);
+    parser.set_workspace(1);
+    for chunk in [b"0".as_slice(), b"0", b"~a\rb\x1b[201~x"] {
+        at += Duration::from_secs(5);
+        parser.expire(at, &mut out);
+        parser.push_at(chunk, at, target, |_| false, &mut out);
+    }
+    assert_eq!(out, [Received { input: key(KeyCode::Char('x'), KeyModifiers::NONE), workspace: 1, target }]);
+}
+
+#[test]
+fn a_digit_after_a_short_pause_protects_paste_across_a_long_pause() {
+    let target = InputTarget::Pane(Some(1));
+    let frame = b"\x1b[200~aYb\rc\x1b[201~";
+    for first in [1, 2] {
+        for second in 3..PASTE_START.len() {
+            for poll in [false, true] {
+                let mut at = Instant::now();
+                let mut parser = Parser::default();
+                let mut out = Vec::new();
+                parser.push_at(&frame[..first], at, target, |_| false, &mut out);
+                if poll {
+                    parser.expire(at + LONE_ESC_TIMEOUT, &mut out);
+                }
+                at += Duration::from_millis(75);
+                parser.push_at(&frame[first..second], at, target, |_| false, &mut out);
+                if first == 1 {
+                    assert_eq!(out, [Received { input: key(KeyCode::Esc, KeyModifiers::NONE), workspace: 0, target }]);
+                    out.clear();
+                }
+                at += Duration::from_secs(5);
+                if poll {
+                    parser.expire(at, &mut out);
+                }
+                assert!(out.is_empty(), "first {first}, second {second}, poll {poll}");
+                parser.push_at(&frame[second..], at, target, |_| false, &mut out);
+                assert_eq!(
+                    out,
+                    [Received { input: Input::Event(Event::Paste("aYb\rc".into())), workspace: 0, target }]
+                );
+            }
+        }
     }
 }

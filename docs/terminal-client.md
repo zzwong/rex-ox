@@ -27,7 +27,9 @@ returned ownership and sizing to the remaining client.
 Tab and pane focus are shared. A paste following a click waits for confirmation
 of the clicked pane instead of going to the previously focused pane. Host
 bracketed pastes are limited to 1 MiB; larger pastes are refused in full, not
-truncated, and input resumes after the closing marker.
+truncated, and input resumes after the closing marker. Switching sessions
+or hosts during a paste discards the entire paste. If the host never sends
+the closing marker, input stays blocked until you restart the client.
 
 Your host terminal must mark the input as a paste. When bracketed paste is
 off in the pane, a line break can run a command. Before pasting line breaks
@@ -43,10 +45,11 @@ without a prompt. To skip the prompt, set
 [`keys.json`](#customize-prefix-keys) and restart `rex-tui`.
 
 In a legacy terminal, a paste marker starts with the same bytes as Escape
-or Alt+[. After startup, a lone Escape reaches the client after 10 ms.
-If the rest of the marker follows within 150 ms, the client still treats
-the text as a paste. A longer pause after Escape or Alt+[ can make the
-remaining bytes look like typing.
+or Alt+[. After startup, a pause of 10 ms after the first byte can send
+Escape to the pane before the paste prompt appears. **Cancel** cannot
+recall that key. The client still recognizes the paste if the next bytes
+arrive less than 150 ms apart. A longer pause after Escape or Alt+[ can
+make the remaining bytes look like typing.
 
 Deliberate closes enter this client's **Undo close** history. Press Ctrl+],
 then uppercase `U` to restore the latest item. When the GUI restores a pane,

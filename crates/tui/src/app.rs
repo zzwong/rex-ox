@@ -4909,7 +4909,7 @@ mod tests {
             assert!(app.on_input(queued).is_none());
             no_request(&mut peer_b).await;
 
-            write.write_all(b"b").unwrap();
+            write.write_all(b" trailing\rlines\x1b[201~b").unwrap();
             let fresh = reader.recv().await.unwrap();
             assert_eq!(fresh.workspace, app.display.workspace());
             assert!(app.on_input(fresh).is_none());
@@ -5724,6 +5724,28 @@ mod tests {
             assert_eq!(rename["payload"], json!({"session_id":"other", "label":"y"}));
             peer.answer(&rename, json!({})).await;
             no_request(&mut peer).await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_paste_started_while_attaching_cannot_type_in_the_next_session() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+            let (mut reader, mut host) = host_reader(&mut app);
+            app.switch_from_picker("other".into(), 1, Some(1));
+            let attach = expect_session_request(&mut peer, "session.attach", "other").await;
+            host.write_all(b"a\x1b[200~old").unwrap();
+            let previous = reader.recv().await.unwrap();
+            answer_open(&mut peer, &attach, "other", 5).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            expect_session_request(&mut peer, "session.detach", "s").await;
+            app.render_to(&mut Vec::new()).unwrap();
+            assert_ne!(previous.workspace, app.display.workspace());
+            host.write_all(b" trailing\rlines\x1b[201~b").unwrap();
+            let fresh = reader.recv().await.unwrap();
+            assert_eq!(fresh, received_key(&app, KeyCode::Char('b'), KeyModifiers::NONE));
         })
         .await
         .unwrap();
