@@ -783,18 +783,25 @@ the source record to `rolled-back-VERSION.json` to prevent automatic
 reinstallation. Rollback does not run the outgoing clients. If the records
 are missing or disagree, or the installer cannot save the marker, terminal
 rollback leaves `.rollback-unconfirmed` in the restored release. This
-blocks desktop updates for that release. Check both clients with
-`--version` and use the terminal installer for a newer release.
+blocks desktop updates only for that release. Installing an intermediate
+release from the terminal lifts the hold. Check both clients with
+`--version`. Turn off **Install updates automatically** or install a
+release newer than the one you rolled back.
 
-The 1.4.0 installer writes neither receipt. The current desktop can record
-the outgoing version itself when **Use previous version** confirms the
-exact pair. If the 1.4.0 script performs the rollback, it writes no marker
-or confirmation. When a desktop proposal identifies the retired release,
+The 1.4.0 installer writes neither receipt. For updates made by that
+installer, **Use previous version** can restore the previous release
+without recording the version you left. This can happen after a vetoed
+update or if the desktop exits or cannot reacquire the journal lock after
+the switch. The rolled-back version can then install automatically again.
+
+If the 1.4.0 script performs the rollback, it writes no marker or
+confirmation. When a desktop proposal identifies the retired release,
 the desktop can use a matching source and verified receipt to block a
 retry. It cannot infer a rollback that left no evidence.
 
-When rollback consumes the restored release's own `.previous` link, the
-installer writes `rollback-release.XXXXXXXX.json` after switching back.
+After switching back, the current installer writes
+`rollback-release.XXXXXXXX.json` only if it consumed the restored release's
+own `.previous` link and confirmed the outgoing version's rollback marker.
 The filename identifies the outgoing release. The record binds its version
 to the restored release name and identity and the link it consumed. If the
 desktop was interrupted before it confirmed the update, it checks that

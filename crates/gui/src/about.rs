@@ -287,7 +287,7 @@ impl AboutWindow {
                 self.failed = true;
                 self.refused_command = None;
                 self.mutation_message =
-                    "Rex Ox couldn't confirm the installed version. Wait for any installer to finish, then reopen About Rex Ox. If the warning remains, check both clients with --version and use the terminal installer for a newer release.".into();
+                    "Rex Ox couldn't confirm the installed version. Wait for any installer to finish, then reopen About Rex Ox. If the warning remains, check both clients with --version. After a rollback, use the terminal installer for a release newer than the one you rolled back.".into();
             }
         }
     }

@@ -200,9 +200,10 @@ version.
 If the current `--rollback` script cannot verify or save the version you
 left, it pauses desktop updates for the restored release. This can happen
 when the 1.4.0 script installed the update. Check both clients with
-`--version` and use the terminal installer for a newer release. Older
-desktops do not recognize this pause. If you use the 1.4.0 script to roll
-back, it may leave no record that would prevent automatic reinstallation.
+`--version`. Turn off **Install updates automatically** or use the terminal
+installer for a release newer than the one you rolled back. Older desktops
+do not recognize this pause. If you use the 1.4.0 script to roll back, it
+may leave no record that would prevent automatic reinstallation.
 
 Rolling back a release candidate such as `vX.Y.Z-rc.N` also skips the
 stable `X.Y.Z` update because both report the same version number. You
