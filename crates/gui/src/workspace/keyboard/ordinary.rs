@@ -111,6 +111,10 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        // Even an invisible preedit can hide the tab shortcut hints.
+        if self.surface.empty_preedit != EmptyPreedit::Idle {
+            cx.notify();
+        }
         let composing = self.composition_owns_key(&ev.keystroke);
         if composing {
             self.surface.typed_by = composing_target;
@@ -141,6 +145,7 @@ impl Workspace {
         }
         if self.leader.is_some_and(|at| at.elapsed() > LEADER_WAIT) {
             self.leader = None;
+            cx.notify();
         }
         let k = &ev.keystroke;
         let physical = keys::current_physical();
@@ -238,6 +243,7 @@ impl Workspace {
         }
         // XIM can send the empty preedit update after the commit.
         let had_mark = self.surface.marked_text.take().is_some();
+        let had_preedit = had_mark || self.surface.empty_preedit != EmptyPreedit::Idle;
         self.surface.empty_preedit = if had_mark { EmptyPreedit::AfterVisibleCommit } else { EmptyPreedit::Idle };
         let mut by = self.surface.typed_by.take();
         let physical =
@@ -258,7 +264,9 @@ impl Workspace {
                 self.send_key_with_prefix(key, &prefix, physical, cx);
             }
         }
-        cx.notify();
+        if had_preedit || target.is_some() {
+            cx.notify();
+        }
     }
 
     pub(super) fn replace_and_mark_text_in_range_ordinary(

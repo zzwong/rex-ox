@@ -80,7 +80,8 @@ pub struct Surface {
     pub trail: Option<crate::stage::Trail>,
     pub cursor_blink_at: Instant,
     pub cursor_blink_gen: u64,
-    pub cursor_blink_timer: Option<(Instant, gpui_kit::Task<()>)>,
+    /// The next flip, whether the last paint showed the cursor, and the pending wake.
+    pub cursor_blink_timer: Option<(Instant, bool, gpui_kit::Task<()>)>,
     /// The textures of each drawn pane's kitty graphics images. They live in
     /// the window's atlas, so they are released through the window when a
     /// pane stops showing them.

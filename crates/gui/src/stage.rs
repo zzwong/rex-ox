@@ -213,13 +213,13 @@ impl Element for Stage {
 }
 
 impl Workspace {
-    fn schedule_cursor_blink(&mut self, due: Option<Instant>, window: &Window, cx: &mut Context<Self>) {
-        if self.surface.cursor_blink_timer.as_ref().map(|(at, _)| *at) == due {
+    fn schedule_cursor_blink(&mut self, due: Option<(Instant, bool)>, window: &Window, cx: &mut Context<Self>) {
+        if self.surface.cursor_blink_timer.as_ref().map(|(at, visible, _)| (*at, *visible)) == due {
             return;
         }
         // Dropping the task unregisters its sleep. Only the window that drew
         // this cursor needs a frame, not every observer of the workspace.
-        self.surface.cursor_blink_timer = due.map(|at| {
+        self.surface.cursor_blink_timer = due.map(|(at, visible)| {
             let sleep = {
                 let _runtime = self.rt.enter();
                 tokio::time::sleep_until(at.into())
@@ -236,13 +236,13 @@ impl Workspace {
                     });
                 });
             });
-            (at, task)
+            (at, visible, task)
         });
     }
 
     fn take_cursor_blink(&mut self, generation: u64, at: Instant) -> bool {
         self.surface.cursor_blink_gen == generation
-            && self.surface.cursor_blink_timer.take_if(|(due, _)| *due == at).is_some()
+            && self.surface.cursor_blink_timer.take_if(|(due, ..)| *due == at).is_some()
     }
 
     fn prepare_stage(&mut self, hits: StageHits, window: &mut Window, cx: &mut Context<Self>) -> StageFrame {
