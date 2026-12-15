@@ -664,7 +664,7 @@ impl Workspace {
             ),
             PromptTarget::Source(location) => (
                 "Source location",
-                format!("Reveal the file in the browser on {}. You can review any download before it starts.", self.startup_host_name()),
+                format!("Reveal the file in the browser on {}. You can review any download before it starts.", self.numbered_host_name()),
                 location.text(),
                 ("link-copy-location", "Copy Location"),
                 ("link-reveal-file", "Reveal File"),

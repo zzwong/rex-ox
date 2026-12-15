@@ -78,9 +78,9 @@ fn shortcut_heading_accepts_only_the_sidebar_number_after_the_safe_name() {
         let safe = ws.startup_host_name();
         let index = ws.host_sidebar.listed.iter().position(|h| h.is_current).unwrap();
         ws.host_sidebar.listed[index].name = format!("{safe} (2)");
-        assert_eq!(ws.shortcut_host_name(), format!("{safe} (2)"));
+        assert_eq!(ws.numbered_host_name(), format!("{safe} (2)"));
         ws.host_sidebar.listed[index].name = format!("{safe} (unix:///lab/server.sock)");
-        assert_eq!(ws.shortcut_host_name(), safe);
+        assert_eq!(ws.numbered_host_name(), safe);
     });
 }
 

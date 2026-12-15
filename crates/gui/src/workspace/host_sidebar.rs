@@ -123,13 +123,13 @@ impl Workspace {
         })
     }
 
-    pub(crate) fn shortcut_host_name(&self) -> String {
+    pub(crate) fn numbered_host_name(&self) -> String {
         let safe = self.startup_host_name();
         let Some(host) = self.host_sidebar.listed.iter().find(|host| host.is_current) else {
             return safe;
         };
         // Only adopt the sidebar's numbering. Its raw label can include
-        // endpoint details the Settings window deliberately omits.
+        // endpoint details the host label deliberately omits.
         if let Some(number) = host
             .name
             .strip_prefix(&safe)

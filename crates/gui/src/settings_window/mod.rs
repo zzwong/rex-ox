@@ -1252,7 +1252,7 @@ impl SettingsWindow {
 
     fn update_shortcut_map(&mut self, workspace: Option<&Workspace>) -> bool {
         let stamp = workspace.and_then(Workspace::shortcut_inspection_stamp);
-        let host = workspace.map(Workspace::shortcut_host_name);
+        let host = workspace.map(Workspace::numbered_host_name);
         let modes = workspace.map(|ws| ws.key_state.modes.as_slice()).unwrap_or_default();
         if stamp == self.shortcut_map_stamp
             && self.shortcut_host == host
