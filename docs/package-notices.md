@@ -19,7 +19,7 @@ redistribution clearance.
 | Official colour program marks from `crates/gui/assets/marks/colour/` | Ninety upstream SVGs ship alongside the retained masks and the Lua logo. The Buck2 file omits editor export metadata, and the Boundary file adjusts the `viewBox` to centre the symbol. [Program mark sources](../crates/gui/assets/marks/SOURCES.md#official-colour-svgs) records the pinned sources, retrieval dates, hashes, attributions, policy labels, and licence and trademark notices. Of the 91 rows, 22 record policy `silent`, 33 `restricted` and 4 `permits`; the other 31 carry a source policy link or `None recorded`, and Lua's row records the logo terms. Silent and restricted files are retained without a grant. The four files recorded under CC BY-NC-SA 4.0 (`julia.svg`, `vite.svg`, `vitest.svg` and `vite-plus.svg`) ship unmodified with that licence and its notice, by maintainer decision. The record points to the exact Corresponding Source for the MPL-2.0 Helix and Syncthing SVGs. |
 | Terminal themes from `crates/gui/assets/themes/` | Twenty-eight unchanged Ghostty theme files from iTerm2-Color-Schemes, the same files as Ghostty 1.4.0's theme pack. [Terminal theme sources](../crates/gui/assets/themes/SOURCES.md) records each file's pinned source, SHA-256, licence and copyright line. It ships the collection's MIT notice, twelve upstream MIT notices, and the Apache-2.0 text for the three TokyoNight files. Gruvbox's upstream declares MIT in `package.json` without a licence file or copyright line, so the record ships the MIT text without one. |
 | Chrome and Settings | The GPUI Kit Assets 1.0.0 inventory contains 155 unique SVGs. It includes 143 exact Lucide 1.43.0 files and six retained Lucide variants, covered by `LICENSE-LUCIDE` (ISC and Feather MIT). The seven shell command icons are among the exact files. Microsoft Fluent's MIT attribution ships for the 16 derived glyphs. The six original glyphs and two masks use the app's `LICENSE`. The six other Kit fallback drawings are retained as recorded below. |
-| `packaging/linux/icons/hicolor/` | Retained by project decision: the introducing change did not record a grant for the launcher illustration. The eight PNGs are sizes of the same illustration. The GUI also embeds the 256 px image. |
+| `packaging/linux/icons/hicolor/` | Retained by project decision: the introducing change did not record a grant for the launcher illustration. The eight PNGs are sizes of the same illustration. The GUI embeds the 128 and 256 px images. |
 | Modified GPUI | `gpui`, `gpui_platform_linux` and `gpui_renderer_wgpu` use the published 0.3.0 sources plus the patches listed in `patches/README.md`; `gpui-base` 1.0.0 uses `745edb5b11f99f3d6cbb22530395a07cdb383c57`. The modification summary and Apache-2.0 terms ship. |
 | Modified `vendor/ghostty-vt-sys` and `vendor/ghostty-vt` | Published `0.9.0+ghostty-vt.1.0.1` crates, changed to build libghostty-vt 1.1.0 as listed in `patches/README.md`. The build script skips the absent submodule when tracking inputs. The safe crate omits Ghostty's shell integration scripts and module. The Apache-2.0 terms and the modification summary ship. Ghostty's MIT notice ships with the native section. |
 | Modified `vendor/accesskit_atspi_common` | Published 0.21.2 with an expanded-state change. The package and source ship the Apache-2.0 option and the Chromium BSD-3-Clause notice from the pinned AccessKit source. |
@@ -115,7 +115,7 @@ in [Program mark sources](../crates/gui/assets/marks/SOURCES.md).
 
 | Retained artwork | Evidence and distribution |
 | --- | --- |
-| Launcher illustration, eight PNGs under `packaging/linux/icons/hicolor/` | Retained by project decision. The introducing change identifies the illustration and sizes. The change record has no recorded creator, source or grant, and the PNGs contain only image and palette data. Both tarballs and the RPM include all eight sizes of the same illustration. The README displays the 256 px image and the GUI embeds it for About and the launcher badge. |
+| Launcher illustration, eight PNGs under `packaging/linux/icons/hicolor/` | Retained by project decision. The introducing change identifies the illustration and sizes. The change record has no recorded creator, source or grant, and the PNGs contain only image and palette data. The [launcher inventory](#launcher-and-fallback-review) maps each size to its package and GUI uses. |
 | Two hundred and nine program masks and ninety-one colour files under `crates/gui/assets/marks/` | Retained by project decision. [Program mark sources](../crates/gui/assets/marks/SOURCES.md) record each file's source, pinned hash, policy label, terms and notice. Mask rows: 84 carry no policy label, 84 record `silent`, 36 `restricted` and 5 `permits`. Colour rows: 22 record `silent`, 33 `restricted` and 4 `permits`, 31 carry a source policy link or `None recorded`, and Lua's row records the logo terms. A `silent` row means no separate policy was found and a `restricted` row quotes the term that limits use; those files are retained without a grant. Twenty-six of the unlabelled masks carry a recorded artwork licence (Creative Commons, MIT, BSD, ISC, Apache-2.0 and CC BY-NC terms), six are original to this repository, and `flux.svg` records trademark terms only; the other 51 record no artwork licence, including the Python drawing and the six Simple Icons drawings retained earlier: `claude-code.svg`, `cursor-agent.svg`, `gemini-cli.svg`, `opencode.svg`, `pi.svg` and `qwen-code.svg`. `marks.rs` embeds all 209 masks and 91 colour files. |
 | `github.svg` from GPUI Kit | Retained by project decision. The pinned crate lists it in `default-icons.txt`. Its `README.md` describes Apache-2.0 for code and `LICENSE-LUCIDE` records ISC and Feather MIT for Lucide artwork. The GitHub drawing has no asset-specific grant in those records. |
 | `resize-corner.svg`, `window-close.svg`, `window-maximize.svg`, `window-minimize.svg`, `window-restore.svg` from GPUI Kit | Retained by project decision. All five appear in the same default list. The crate distinguishes retained artwork from Lucide and supplies no per-drawing provenance for these files. GPUI Component's title bar requests the four window-control paths. |
@@ -138,6 +138,48 @@ the app **Rex Ox** does not clear any artwork or marks for redistribution.
 The app's MIT grant covers repository-owned work, not undocumented
 third-party artwork. Carry these limits into candidate copies under the
 [release checklist](releasing.md#candidate-privacy-checklist).
+
+### Launcher and fallback review
+
+All eight sizes use the same source record in the table above. Under
+[`hicolor/`](../packaging/linux/icons/hicolor), each square uses the path
+`<size>x<size>/apps/io.github.zzwong.RexOx.png`. The tarball, RPM and
+Debian package include every size. The Arch and Nix recipes copy the
+tarball icons. The `launcher` digest binds all eight paths and files.
+
+| Size in pixels | Additional uses |
+| --- | --- |
+| 16, 24, 32, 48, 64, 512 | Desktop icon theme only. |
+| 128 | [`window_icon`](../crates/gui/src/icons.rs) embeds the X11 window icon. On Wayland it returns no image. |
+| 256 | [`APP_LOGO`](../crates/gui/src/icons.rs) supplies **About Rex Ox** and onboarding. The README references this file directly. |
+
+The [notice generator](../scripts/generate-linux-notices.py) reads 85
+selected icons from `RexIcons` and 107 defaults from the pinned Kit crate.
+Their union has 155 files. All six Kit drawings with incomplete records
+in the table above occur only in the default list. Their source paths are
+`assets/icons/<filename>` in that crate. The `GPUI Kit icons` digest also
+covers `default-icons.txt` and `LICENSE-LUCIDE`. The `marks` digest covers
+the program files and their individual records in `SOURCES.md`.
+
+Review unresolved items in this order. For each decision, record the
+source, creator, applicable terms and required notice separately from the
+decision to retain or replace the asset.
+
+1. **Launcher.** Ask for the original source and permission to distribute
+   it at all eight sizes. If neither can be documented, propose a new
+   vector drawing of an ox with a terminal prompt in negative space.
+   Review a single-colour silhouette at 16 px and the full artwork at
+   512 px before approving a change. Keep the editable original, creator
+   credit and grant with the approved exports.
+2. **Program marks.** Start with restricted uses and missing artwork terms
+   in the source table. Review colour and mask variants together. Where a
+   mark cannot be retained, propose a generic program glyph with the
+   program name still visible. Check both variants in the GUI.
+3. **Kit defaults.** Request the source records for the four title bar
+   controls first, then the resize corner and GitHub drawing. If a
+   replacement is needed, check the Kit default bundle as well as the
+   displayed control. A display override alone leaves the original bytes
+   in the package.
 
 ## Refreshing the packaging inputs
 
