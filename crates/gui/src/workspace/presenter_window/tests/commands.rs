@@ -478,6 +478,24 @@ fn pane_window_direction_starts_at_server_focus_only_inside_its_layer() {
 
 #[::core::prelude::v1::test]
 fn presenter_keys_and_paste_wait_for_its_own_paint_after_peer_focus_moves() {
+    // Both windows may resize panes as their new frames settle.
+    async fn next_input(peer: &mut super::super::super::tests::TestPeer) -> Value {
+        loop {
+            let req = next_routing_request(peer).await;
+            match req["method"].as_str() {
+                Some("session.own_block") => assert_eq!(req["payload"]["mode"], "take"),
+                Some("block.method") if req["payload"]["method"] == "resize" => {}
+                _ => return req,
+            }
+            answer_request(peer, &req, json!({})).await;
+        }
+    }
+
+    async fn expect_no_input(peer: &mut super::super::super::tests::TestPeer) {
+        let result = tokio::time::timeout(std::time::Duration::from_millis(100), next_input(peer)).await;
+        assert!(result.is_err(), "unexpected input: {result:?}");
+    }
+
     let name = "presenter_keys_and_paste_wait_for_its_own_paint_after_peer_focus_moves";
     with_test_clipboard_workspace(module_path!(), name, |owner, app| {
         let (rt, mut peer, presenter) = app.update(|cx| {
@@ -529,7 +547,7 @@ fn presenter_keys_and_paste_wait_for_its_own_paint_after_peer_focus_moves() {
             type_and_paste(cx, "before");
         });
         app.run_until_parked();
-        rt.block_on(no_input(&mut peer));
+        rt.block_on(expect_no_input(&mut peer));
         app.update(|cx| {
             cx.update_window(presenter.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
             assert_eq!(presenter.read(cx).unwrap().input_target(cx).unwrap().block, ALT);
@@ -537,18 +555,6 @@ fn presenter_keys_and_paste_wait_for_its_own_paint_after_peer_focus_moves() {
         });
         app.run_until_parked();
         rt.block_on(async {
-            // Both windows may resize panes as their new frames settle.
-            async fn next_input(peer: &mut super::super::super::tests::TestPeer) -> Value {
-                loop {
-                    let req = next_routing_request(peer).await;
-                    match req["method"].as_str() {
-                        Some("session.own_block") => assert_eq!(req["payload"]["mode"], "take"),
-                        Some("block.method") if req["payload"]["method"] == "resize" => {}
-                        _ => return req,
-                    }
-                    answer_request(peer, &req, json!({})).await;
-                }
-            }
             let key = next_input(&mut peer).await;
             assert_eq!(key["method"], "client.key", "{key}");
             assert_eq!(key["payload"]["block_id"], ALT);
@@ -560,7 +566,7 @@ fn presenter_keys_and_paste_wait_for_its_own_paint_after_peer_focus_moves() {
             assert_eq!(paste["payload"]["block_id"], ALT);
             assert_eq!(paste["payload"]["args"]["data"], "after");
             answer_request(&mut peer, &paste, json!({})).await;
-            assert!(tokio::time::timeout(std::time::Duration::from_millis(100), next_input(&mut peer)).await.is_err());
+            expect_no_input(&mut peer).await;
         });
     });
 }
