@@ -20,6 +20,18 @@ use crate::{
     switcher::HostState,
 };
 
+fn cycle_target(rows: &[(SidebarHost, String)], shown: &str, forward: bool) -> Option<(SidebarHost, String)> {
+    let current = rows.iter().position(|(host, session)| host.is_current && session == shown);
+    match current {
+        None if forward => rows.first(),
+        None => rows.last(),
+        Some(_) if rows.len() == 1 => None,
+        Some(i) if forward => rows.get((i + 1) % rows.len()),
+        Some(i) => rows.get((i + rows.len() - 1) % rows.len()),
+    }
+    .cloned()
+}
+
 #[derive(Default)]
 pub(super) struct HostSidebar {
     cache: SidebarHostCache,
@@ -109,6 +121,25 @@ impl Workspace {
             }
             Some((address, self.host_sidebar.cache.connected_snapshot(address)?))
         })
+    }
+
+    pub(crate) fn numbered_host_name(&self) -> String {
+        let safe = self.startup_host_name();
+        let Some(host) = self.host_sidebar.listed.iter().find(|host| host.is_current) else {
+            return safe;
+        };
+        // Only adopt the sidebar's numbering. Its raw label can include
+        // endpoint details the host label deliberately omits.
+        if let Some(number) = host
+            .name
+            .strip_prefix(&safe)
+            .and_then(|suffix| suffix.strip_prefix(" ("))
+            .and_then(|n| n.strip_suffix(')'))
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            return format!("{safe} ({number})");
+        }
+        safe
     }
 
     pub(crate) fn sidebar_hosts(&self) -> Vec<SidebarHost> {
@@ -536,6 +567,76 @@ impl Workspace {
         })
     }
 
+    pub(super) fn cycles_visible_sessions(&self) -> bool {
+        self.settings.cycle_visible_sessions && self.sidebar_observers_eligible() && !self.activity_fills_sidebar()
+    }
+
+    fn cycle_rows(&self) -> Vec<(SidebarHost, String)> {
+        // Reconnection retains the old labels until a new list arrives.
+        if !self.sessions.is_loaded() {
+            return Vec::new();
+        }
+        // A row can outlive the subscription that supplied it. Never connect
+        // to a host just because its last known sessions still appear.
+        let live: HashSet<_> = self
+            .anything_hosts()
+            .filter_map(|(host, _, note)| note.is_none().then_some(host.canonical.as_str()))
+            .collect();
+        self.visible_sidebar_sessions()
+            .filter(|(host, _)| host.is_current || live.contains(host.canonical.as_str()))
+            .collect()
+    }
+
+    pub(super) fn cycle_visible_session(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_switching()
+            || self.switches.host.is_some()
+            || self.session_input_paused()
+            || !self.forward_connection_ready()
+        {
+            return;
+        }
+        let Some((host, session)) = cycle_target(&self.cycle_rows(), self.shown_id(), forward) else {
+            self.toast("No other visible session", false);
+            cx.notify();
+            return;
+        };
+        if host.is_current {
+            self.switch_to(session);
+            return;
+        }
+        let change = super::file_transfer::HostChange::ObservedPlace {
+            canonical: host.canonical.clone(),
+            host_name: host.name.clone(),
+            session: session.clone(),
+            tab: None,
+            cycle: true,
+        };
+        if !self.confirm_transfer_host_change(change, window, cx) {
+            self.cycle_to_host(&host, session, window, cx);
+        }
+    }
+
+    pub(super) fn cycle_to_host(
+        &mut self,
+        host: &SidebarHost,
+        session: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.retire_session_composition();
+        self.choose_sidebar_host_target(host, session, None, window, cx);
+        self.switches.cycle_host = self.switches.host.as_ref().map(|pending| pending.seq);
+    }
+
+    pub(super) fn cycle_target_available(&self, canonical: &str, session: &str) -> bool {
+        self.cycles_visible_sessions()
+            && self.forward_connection_ready()
+            && self
+                .cycle_rows()
+                .iter()
+                .any(|(host, id)| !host.is_current && host.canonical == canonical && id == session)
+    }
+
     pub(crate) fn choose_observed_place(
         &mut self,
         canonical: &str,
@@ -551,6 +652,7 @@ impl Workspace {
         };
         let change = super::file_transfer::HostChange::ObservedPlace {
             canonical: canonical.to_owned(),
+            cycle: false,
             host_name: host.name.clone(),
             session: session.clone(),
             tab: tab.clone(),

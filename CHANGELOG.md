@@ -8,6 +8,9 @@ development before that launch.
 
 ### Added
 
+- In **Settings > Interface**, turn on **Cycle sessions across visible hosts** to follow the sidebar with **Next Session** and **Previous Session**.
+- **Settings > Shortcuts** shows the active host, shortcut sources, sequences and mode bindings.
+- In `rex-gui`, Ctrl+Click a location such as `src/worker.rs:42:7` to copy it or reveal the file in the pane’s host browser.
 - Screen readers can announce session switch and file transfer results in `rex-gui` without reading private error details. **Dismiss Notice** can also close a finished file transfer card.
 
 ## [1.5.0] - 2026-12-15

@@ -135,6 +135,8 @@ pub(super) struct SwitchState {
     pub(super) tab: Option<TabTarget>,
     pub(super) reconnect_input: Option<Vec<ReconnectInput>>,
     handover: Option<Handover>,
+    // A keyboard cycle pauses input only for its own pre-flight, never a replacement.
+    pub(super) cycle_host: Option<u64>,
     host_seq: u64,
     pub(super) host: Option<PendingHostSwitch>,
     pub(super) pause_fallback: Option<u64>,
@@ -168,7 +170,9 @@ impl Workspace {
     }
 
     pub(super) fn session_input_paused(&self) -> bool {
-        self.pending_session_destination().is_some() || self.pending_tab_choice().is_some()
+        self.switches.cycling_host()
+            || self.pending_session_destination().is_some()
+            || self.pending_tab_choice().is_some()
     }
 
     fn pending_tab_choice(&self) -> Option<(SessionChoice, &str)> {
@@ -336,6 +340,12 @@ impl Workspace {
     }
 
     pub(super) fn escape_session_switch(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.switches.cycling_host() {
+            self.choose_switch_target();
+            self.toast("Session switch cancelled", false);
+            cx.notify();
+            return true;
+        }
         let Some((choice, _)) = self.cancellable_session().or_else(|| self.pending_tab_choice()) else { return false };
         self.cancel_session_choice(choice, cx)
     }
@@ -536,6 +546,10 @@ impl SwitchState {
         if let Some(h) = &mut self.handover {
             h.switch = self.attempt;
         }
+    }
+
+    pub(super) fn cycling_host(&self) -> bool {
+        self.host.as_ref().is_some_and(|pending| Some(pending.seq) == self.cycle_host)
     }
 
     pub(super) fn next_host_seq(&mut self) -> u64 {

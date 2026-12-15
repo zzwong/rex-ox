@@ -422,6 +422,174 @@ fn host_switch_ignores_late_completion_with_colliding_ids() {
 }
 
 #[::core::prelude::v1::test]
+fn cycling_hosts_pauses_input_until_escape_or_failure_and_rejects_late_replies() {
+    let name = "cycling_hosts_pauses_input_until_escape_or_failure_and_rejects_late_replies";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let ((a, _, _a_peer), (b, events, _b_peer)) =
+            rt.block_on(async { tokio::join!(test_control_peer(), test_control_peer()) });
+        let host = "http://fixture-b.invalid";
+        let cycle = |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            let target = crate::sidebar_hosts::SidebarHost {
+                canonical: host.into(),
+                address: host.into(),
+                name: "Lab Beta".into(),
+                icon: crate::icons::IconName::Server,
+                is_current: false,
+                is_local: false,
+            };
+            ws.cycle_to_host(&target, "source".into(), window, cx);
+            ws.switches.host.as_ref().unwrap().seq
+        };
+        let seq = handle
+            .update(app, |ws, window, cx| {
+                let _rx = fixture(ws, &rt, &a);
+                ws.on_view(source("left", 1));
+                ws.settings.cycle_visible_sessions = true;
+                ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
+                ws.sidebar_open = true;
+                ws.sidebar_window_visible = true;
+                ws.take_keymap(&json!({"bindings": [
+                    {"keys": ["ctrl+b", "x"], "action": "client.tab.new"}
+                ]}));
+                ws.key_state
+                    .pending
+                    .push(crate::keybind::KeyPress::exact(crate::keybind::Chord::parse("ctrl+b").unwrap()));
+                ws.show_key_hints(cx);
+                assert!(ws.key_hints.is_some());
+                let seq = cycle(ws, window, cx);
+                assert!(ws.key_state.pending.is_empty());
+                assert!(ws.key_hints.is_none());
+                for forward in [true, false] {
+                    ws.command_in(Command::CycleSession(forward), window, cx);
+                    assert_eq!(ws.switches.host.as_ref().unwrap().seq, seq);
+                }
+                assert!(ws.session_input_paused());
+                assert!(ws.pointer_write_target("left").is_none());
+                assert!(ws.press_terminal_mouse("left", vec![1], true).is_none());
+                seq
+            })
+            .unwrap();
+        dispatch_key(handle, app, Keystroke::parse("x").unwrap());
+        assert!(handle.read(app).unwrap().session_input_paused());
+        dispatch_key(handle, app, Keystroke::parse("escape").unwrap());
+        handle
+            .update(app, |ws, window, cx| {
+                assert!(!ws.session_input_paused());
+                assert!(ws.switches.host.is_none());
+                let next = cycle(ws, window, cx);
+                ws.on_msg(
+                    Msg::HostSwitchReady {
+                        seq,
+                        host_name: "Lab Beta".into(),
+                        list_at: Instant::now(),
+                        folder_notice: None,
+                        attach_outcome: Some(session::AttachOutcome::Replied),
+                        attached: session::AttachedHost {
+                            server: host.into(),
+                            instance_id: None,
+                            connection: b.connection(),
+                            ctl: b.clone(),
+                            events,
+                            session_id: "source".into(),
+                            view: source("right", 2),
+                            sessions: ws.sessions.entries.clone(),
+                            seq: 0,
+                        },
+                    },
+                    cx,
+                );
+                assert_eq!(ws.switches.host.as_ref().unwrap().seq, next);
+                ws.on_msg(
+                    Msg::HostSwitchFailed {
+                        seq: next,
+                        canonical: host.into(),
+                        host_name: "Lab Beta".into(),
+                        error: session::HostSwitchError::Connect(control::ProbeError::Unavailable),
+                        attach_outcome: None,
+                    },
+                    cx,
+                );
+                assert!(!ws.session_input_paused());
+                assert!(ws.pointer_write_target("left").is_some());
+                assert_eq!(ws.shown_id(), "source");
+                assert_eq!(ws.main_tab_id(), Some("left"));
+                assert_ne!(ws.endpoint(), host);
+            })
+            .unwrap();
+        a.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_held_next_session_continues_after_the_first_same_host_attachment() {
+    let name = "a_held_next_session_continues_after_the_first_same_host_attachment";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        handle
+            .update(app, |ws, window, cx| {
+                let _rx = fixture(ws, &rt, &ctl);
+                ws.on_view(source("left", 1));
+                assert!(!ws.settings.cycle_visible_sessions);
+                ws.sessions.entries = ["source", "destination", "third"]
+                    .map(|id| session::SessionEntry { id: id.into(), label: id.into() })
+                    .into();
+                ws.take_keymap(&json!({"bindings": [
+                    {"keys": ["ctrl+j"], "action": "session.next"}
+                ]}));
+                let mut press = KeyDownEvent {
+                    keystroke: Keystroke::parse("ctrl-j").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                ws.on_key_down(&press, window, cx);
+                assert_eq!(ws.selected_session_destination(), Some("destination"));
+                let (reply, mut handoff) =
+                    late_reply(ws.incarnation(), ctl.connection(), ws.switches.attempt.unwrap(), None);
+                ws.on_msg(reply, cx);
+                assert!(matches!(handoff.try_recv(), Ok(SwitchHandoff::Shown(_))));
+                assert_eq!(ws.shown_id(), "destination");
+                press.is_held = true;
+                ws.on_key_down(&press, window, cx);
+                assert_eq!(ws.selected_session_destination(), Some("third"));
+            })
+            .unwrap();
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn server_session_commands_stay_local_even_when_the_filter_hides_every_row() {
+    let name = "server_session_commands_stay_local_even_when_the_filter_hides_every_row";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        handle
+            .update(app, |ws, window, cx| {
+                let _rx = fixture(ws, &rt, &ctl);
+                ws.on_view(source("left", 1));
+                ws.settings.cycle_visible_sessions = true;
+                ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
+                ws.sidebar_open = true;
+                ws.sidebar_window_visible = true;
+                ws.sidebar_state.set_filter_query("no-match".into());
+                ws.command_in(Command::CycleSession(true), window, cx);
+                assert!(!ws.is_switching());
+                ws.command_in_with_intent(Command::CycleSession(true), SwitchIntent::Automatic, window, cx);
+                assert_eq!(ws.selected_session_destination(), Some("unanswered"));
+                assert!(ws.switches.host.is_none());
+                assert!(ws.escape_session_switch(cx));
+                ws.settings.cycle_visible_sessions = false;
+                ws.command_in(Command::CycleSession(false), window, cx);
+                assert_eq!(ws.selected_session_destination(), Some("destination"));
+            })
+            .unwrap();
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn picker_switch_resets_tab_motion_only_after_attach() {
     with_test_workspace(module_path!(), "picker_switch_resets_tab_motion_only_after_attach", |handle, app| {
         let rt = Builder::new_current_thread().enable_all().build().unwrap();

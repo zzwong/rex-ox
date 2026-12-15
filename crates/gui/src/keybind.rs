@@ -289,6 +289,15 @@ pub struct KeyPress {
 }
 
 impl KeyPress {
+    /// Inspect a chord as written, without guessing its other spelling on this keyboard.
+    pub(crate) fn exact(chord: Chord) -> Self {
+        if chord.physical_key().is_some() {
+            Self { logical: None, physical: Some(chord) }
+        } else {
+            Self { logical: Some(chord), physical: None }
+        }
+    }
+
     pub fn new(k: &Keystroke, physical: Option<Physical>) -> Option<Self> {
         // Rex's chords cannot name AltGr, and text must not become a logical
         // shortcut. An empty press still lets modes and pending sequences see a miss.
@@ -471,7 +480,13 @@ fn lua_args(args: Option<&serde_json::Value>) -> String {
 /// A Settings > Shortcuts query can name a chord or an explicit position.
 /// A plain word is a search for a name, not a key.
 pub fn parse_filter_chord(text: &str) -> Option<Chord> {
-    let normalized = text.trim().replace(' ', "+");
+    let text = text.trim();
+    if let Some((label, key)) = text.split_once(':')
+        && label.eq_ignore_ascii_case("key")
+    {
+        return Chord::parse(key);
+    }
+    let normalized = text.replace(' ', "+");
     let chord = Chord::parse(&normalized)?;
     let modifier = chord.ctrl || chord.alt || chord.sup || chord.shift;
     (modifier || chord.is_function_key() || chord.physical_key().is_some()).then_some(chord)
@@ -674,6 +689,25 @@ impl Keymap {
         keys
     }
 
+    /// During a Settings refresh the old server bindings still get first
+    /// choice. Only a miss reaches the newly recorded local shortcuts.
+    pub(crate) fn inspection(
+        &self,
+        server: &crate::server_keymap::ServerKeymap,
+        actions: &crate::actions::ClientActions,
+    ) -> Self {
+        if self.is_resolved() {
+            return self.clone();
+        }
+        let mut active = Self::from_server(server, actions);
+        let mut fallback: Vec<_> = self.by_chord.iter().collect();
+        fallback.sort_by_key(|(_, binding)| binding.order);
+        for (key, binding) in fallback {
+            active.insert(key.clone(), binding.command.clone(), binding.lookup.clone());
+        }
+        active
+    }
+
     fn insert(&mut self, chord: Chord, cmd: Option<Command>, lookup: BindingLookup) {
         let order = self.by_chord.len();
         if let Entry::Vacant(entry) = self.by_chord.entry(chord) {
@@ -809,6 +843,9 @@ mod tests {
         assert_eq!(parse_filter_chord("f11").map(|c| c.to_string()), Some("F11".to_owned()));
         assert_eq!(parse_filter_chord("split"), None);
         assert_eq!(parse_filter_chord("k"), None, "a bare key is a name search");
+        assert_eq!(parse_filter_chord("key:k"), Chord::parse("k"));
+        assert_eq!(parse_filter_chord("Key: Escape"), Chord::parse("Escape"));
+        assert_eq!(parse_filter_chord("key:"), None);
         assert_eq!(parse_filter_chord("ctrl"), None);
         assert_eq!(parse_filter_chord("[not-a-key]"), None);
     }

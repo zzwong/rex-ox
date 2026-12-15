@@ -644,6 +644,21 @@ fn selection_sources_merge_independently_across_stale_writers() {
 }
 
 #[test]
+fn cycling_across_hosts_requires_an_explicit_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let base = Settings::load_from_path(&path);
+    assert!(!base.cycle_visible_sessions);
+    assert!(!Settings::parse(r#"{"cycle_visible_sessions":"true"}"#).cycle_visible_sessions);
+    let enabled = Settings { cycle_visible_sessions: true, ..base.clone() };
+    enabled.save_changes_to_path(&base, &path).unwrap();
+    assert!(Settings::load_from_path(&path).cycle_visible_sessions);
+    base.save_changes_to_path(&enabled, &path).unwrap();
+    assert!(!read_root_checked(&path).unwrap().contains_key("cycle_visible_sessions"));
+    assert!(!Settings::load_from_path(&path).cycle_visible_sessions);
+}
+
+#[test]
 fn smooth_scrolling_defaults_off_and_merges_with_other_edits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");

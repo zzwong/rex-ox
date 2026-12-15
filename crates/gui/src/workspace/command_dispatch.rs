@@ -351,6 +351,13 @@ impl Workspace {
             return;
         }
         match cmd {
+            Command::CycleSession(forward)
+                if intent == SwitchIntent::Chosen
+                    && !self.is_remote_control_dispatch()
+                    && self.cycles_visible_sessions() =>
+            {
+                self.cycle_visible_session(forward, window, cx);
+            }
             Command::ShowPaneWindow => self.show_pane_window(self.pane_window_command_block().as_deref(), window, cx),
             Command::Paste
                 if image_paste::use_image_paste(

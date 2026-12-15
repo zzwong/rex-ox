@@ -461,6 +461,12 @@ impl Workspace {
             .collect()
     }
 
+    pub(crate) fn visible_sidebar_sessions(&self) -> impl Iterator<Item = (SidebarHost, String)> {
+        self.sidebar_groups().into_iter().flat_map(|group| {
+            group.tree.sessions.into_iter().filter(|row| !row.leaving).map(move |row| (group.host.clone(), row.id))
+        })
+    }
+
     /// The tab targets in the same order used by rendering and scroll-to-row.
     pub(crate) fn sidebar_navigable(&self) -> Vec<(SidebarHost, String, String)> {
         self.sidebar_groups()

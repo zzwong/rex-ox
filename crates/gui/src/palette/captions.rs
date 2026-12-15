@@ -35,7 +35,14 @@ impl Palette {
         match self.mode {
             Mode::Prompt(_) => self.prompt.as_ref().map(|asking| format!("From {}", asking.host).into()),
             Mode::Dirs(purpose) if purpose.transfers() => {
-                let host = self.browse.as_ref()?.bound.as_ref()?.binding.host.as_str();
+                let bound = self.browse.as_ref()?.bound.as_ref()?;
+                let host = bound.binding.host.as_str();
+                if let Some(location) = &bound.location {
+                    return Some(
+                        format!("Download from {host} · {}:{}", dirs::base_name(&location.path), location.coordinates)
+                            .into(),
+                    );
+                }
                 Some(
                     if purpose == Purpose::Download {
                         format!("Download from {host}")

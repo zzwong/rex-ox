@@ -193,7 +193,7 @@ impl Workspace {
         for handle in open {
             let home_sync = self.home_sync.clone();
             let reopened = handle.update(cx, |sw, w, cx| {
-                sw.set_shortcut_source(&source, self.current_shortcut_map(), cx);
+                sw.set_shortcut_source(&source, self, cx);
                 sw.sync_home_state_from_workspace(home_sync, cx);
                 if let Some(page) = crate::settings_window::model::page_on_invoke(
                     requested,
@@ -237,7 +237,7 @@ impl Workspace {
         ) {
             Ok(handle) => {
                 let _ = handle.update(cx, |sw, _, cx| {
-                    sw.set_shortcut_source(&source, self.current_shortcut_map(), cx);
+                    sw.set_shortcut_source(&source, self, cx);
                 });
                 self.settings_window = Some(handle);
             }

@@ -625,6 +625,8 @@ Keys pressed together appear in separate keycaps. A wider gap separates
 steps in a sequence. A dot separates alternative shortcuts, and a dash
 marks a range of keys. In **Settings > Shortcuts**, type Ctrl+K in
 **Filter Shortcuts…** to see what that shortcut runs in your workspace.
+To check a key without modifiers, type `key:Escape` or `key:X`. Plain
+words and single letters still search action names.
 When a search result can't show every shortcut, it shows how many more
 there are.
 
@@ -767,6 +769,17 @@ in this window, or use the + on a hovered label to open a new tab in that
 session. The bottom-left filter button and **Focus Tab Filter** open the tab
 filter; Esc or clearing the field dismisses it. Drag the sidebar's inner
 edge to set its width. Both side layouts use the same saved width.
+
+**Next Session** and **Previous Session** stay on the current host by
+default. To follow the session labels in the open sidebar, turn on **Cycle
+sessions across visible hosts** in **Settings > Interface > Keyboard and
+trackpad**. Both commands wrap around. They skip hidden rows, paused hosts
+and hosts without a live session list. Press Escape while connecting to
+keep the current session. Rex Ox discards typing during the switch.
+
+With the sidebar hidden or filled by **Activity**, both commands stay on the
+current host. Numbered tab shortcuts, tab moves and commands requested by
+the server always stay on the current host.
 
 Hover over a sidebar tab to see its panes in a status popover. The popover
 lists reported tasks under each program and updates as their status changes.
@@ -914,7 +927,7 @@ there.
 On API r22 and newer, **Move Tab to Previous Session** and **Move Tab to
 Next Session** move the tab in front, including its running programs, to
 the session above or below the shown one in the sidebar. The last session
-wraps to the first, as with **Previous Session** and **Next Session**.
+wraps to the first on the same host.
 Sessions that are closing are skipped. Once Rex confirms the move, the
 window shows the tab in its new session, so holding a bound key keeps
 moving it. A key that repeats while a move is in flight is ignored. A
@@ -1342,9 +1355,29 @@ on its own machine. The palette lists the actions and key modes `init.lua`
 defines, each with the key that runs it, as a built-in row shows its own; a
 changed key shows once the server has read `init.lua` again. When bindings
 share a key, hints skip client actions this app cannot perform, as key
-handling does. **Settings > Shortcuts** shows configured keys for editing and
-notes where the server's resolved single key differs. Open it with **Change
-Shortcut** in the **Command Palette**.
+handling does. Open **Settings > Shortcuts** with **Change Shortcut** in the
+**Command Palette**.
+
+**Host bindings and overrides** shows which host supplied the keymap, the
+keys in each sequence and the mode a binding needs. Filter by the first key
+or the mode name. **Cleared in Settings** means you removed the keys for an
+action. When a key has no binding outside modes, the lookup says so. A host
+can remove a binding without reporting where it was removed.
+
+Recorded shortcuts take priority over the host's `init.lua`, then defaults.
+The newest active mode has first choice. An exclusive mode can take a key
+without running an action. Bindings by key position and by name may compete
+on your keyboard layout.
+
+The page follows the workspace that opened it. Filter by a key to see how
+the active modes handle it. A mode can also ignore a key or send it to the
+terminal. Before the first host keymap arrives, the page shows local
+shortcuts. During a refresh, the last host keymap still gets first choice.
+Switching hosts drops unfinished sequences and the old host's modes.
+
+Rex Ox uses each host's own keymap.
+Importing bindings from **This Computer** could replace a shortcut or start
+a sequence that has another meaning on the active host.
 
 ### Script questions
 
@@ -1831,6 +1864,16 @@ doesn't fit in the pane. A plain-text link that continues beyond the visible
 rows cannot be opened until its boundaries are visible. An OSC 8 link can
 still open when its label is partly offscreen because it carries its own
 target.
+
+Click a source location such as `src/worker.rs:42:7` with the same gesture.
+Choose **Copy Location** to copy the path, line and column or **Reveal File**
+to filter **Download from Pane…** on the pane's host. A download still needs
+your confirmation. Escape cancels. This never runs the file.
+
+Use a slash in the path or quote a name with spaces, as in
+`"two words.c":5`. A line number is required. The column is optional.
+Relative paths need a working directory from the pane. If the server can't
+report one, you can still copy the location.
 
 Web, mail and file links open with the desktop's handler. Clicking an HTTP
 or HTTPS loopback link, such as `http://localhost:5173`, in a terminal on a

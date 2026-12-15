@@ -163,6 +163,12 @@ pub const ROWS: &[Row] = &[
     row(
         INTERFACE,
         Some("Keyboard and trackpad"),
+        "Cycle sessions across visible hosts",
+        "Next Session and Previous Session follow the order in the open sidebar",
+    ),
+    row(
+        INTERFACE,
+        Some("Keyboard and trackpad"),
         "Vim motions in list search fields",
         "Ctrl+J and Ctrl+K move the highlight in the Command Palette, its pickers, Go to Anything, Change Session and the Activity filter",
     ),

@@ -277,9 +277,12 @@ impl Workspace {
         self.refresh_mode_step(cx);
     }
 
-    pub(crate) fn current_shortcut_map(&self) -> Option<((u64, u64), &Keymap)> {
-        let stamp = self.keymap_stamp?;
-        (self.keys.is_resolved() && self.current_control(stamp.0)).then_some((stamp, &self.keys))
+    // A failed or delayed refresh leaves server_key dispatching the
+    // installed map first, even after Settings changed the local fallback.
+    pub(crate) fn shortcut_inspection_stamp(&self) -> Option<(u64, u64, bool)> {
+        let (connection, installed) = self.keymap_stamp?;
+        let current = self.keys.is_resolved() && self.current_control(connection) && self.keymap_request == installed;
+        Some((installed, self.keymap_request, current))
     }
 
     pub(super) fn on_keymap_changed(&mut self, ev: &Value) {
@@ -292,6 +295,45 @@ impl Workspace {
             || self.server_keymap.as_ref().is_none_or(|m| Some(m.hash.as_str()) != hash)
         {
             self.fetch_keymap();
+        }
+    }
+
+    fn clear_shortcut_prefix(&mut self) {
+        self.leader = None;
+        self.key_hints = None;
+        self.key_state.pending.clear();
+    }
+
+    pub(super) fn clear_shortcut_sequence(&mut self) {
+        self.clear_shortcut_prefix();
+        self.clear_key_repeat();
+    }
+
+    pub(super) fn finish_session_shortcuts(&mut self) {
+        self.clear_shortcut_prefix();
+        // Session shortcuts can repeat after the new attachment lands.
+        // Never carry terminal repeats or unfinished prefixes into the pane.
+        if !matches!(
+            self.key_repeat.as_ref().and_then(|(_, repeat)| self.repeated_command(repeat)),
+            Some(Command::MoveTabToSession(_) | Command::CycleSession(_))
+        ) {
+            self.clear_key_repeat();
+        }
+    }
+
+    fn repeated_command(&self, repeat: &KeyRepeat) -> Option<Command> {
+        match repeat {
+            KeyRepeat::Shortcut(cmd) => Some(cmd.clone()),
+            KeyRepeat::Server => {
+                let map = self.server_keymap.as_ref()?;
+                let crate::server_keymap::Outcome::Run { action, args, .. } =
+                    map.held(&self.key_state, |name| self.actions.repeats(name))
+                else {
+                    return None;
+                };
+                self.actions.command(&action, args.as_ref())
+            }
+            _ => None,
         }
     }
 
@@ -344,22 +386,8 @@ impl Workspace {
         }
         let Some(repeat) = self.repeat_for(&ev.keystroke.key, keys::current_physical()) else { return false };
         if self.surface.find.is_some() {
-            use crate::server_keymap::Outcome;
-
             // Find Next and Previous can open the field themselves on the first press.
-            let cmd = match repeat {
-                KeyRepeat::Shortcut(Command::FindNext(next)) => Some(Command::FindNext(*next)),
-                KeyRepeat::Server => self.server_keymap.as_ref().and_then(|map| {
-                    let Outcome::Run { action, args, .. } =
-                        map.held(&self.key_state, |name| self.actions.repeats(name))
-                    else {
-                        return None;
-                    };
-                    self.actions.command(&action, args.as_ref())
-                }),
-                _ => None,
-            };
-            if let Some(Command::FindNext(next)) = cmd {
+            if let Some(Command::FindNext(next)) = self.repeated_command(repeat) {
                 self.find_step(FindDirection::from_next(next), cx);
             }
         }
@@ -511,6 +539,19 @@ impl Workspace {
 
     pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if crate::quick_terminal::opening_from(window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        // Do not start another host’s sequence or queue typing while a
+        // keyboard session choice is waiting for a new attachment.
+        if self.switches.cycling_host() && !self.overlay_has_keys(window, cx) {
+            let key = &ev.keystroke;
+            if !ev.is_held && key.key == "escape" && !key.modifiers.modified() {
+                self.escape_session_switch(cx);
+            } else if !is_modifier(&key.key) {
+                self.reject_pending_session_input(cx);
+            }
             window.prevent_default();
             cx.stop_propagation();
             return;

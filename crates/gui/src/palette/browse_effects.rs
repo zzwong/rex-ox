@@ -116,11 +116,18 @@ impl Workspace {
         let Some(b) = p.browse.as_mut() else { return };
         let process = process.unwrap_or_default();
         b.home = process["home"].as_str().unwrap_or_default().to_owned();
-        b.start = session::shell_cwd(&process).map_or_else(|| "~/".to_owned(), |cwd| dirs::field_text(&cwd, &b.home));
+        // A diagnostic has already fixed the path on the clicked pane.
+        // A later process sample must not rebase it onto another directory.
+        let location = b.bound.as_ref().and_then(|bound| bound.location.as_ref());
+        b.start = match location {
+            Some(location) => dirs::split(&location.path).0.to_owned(),
+            None => session::shell_cwd(&process).map_or_else(|| "~/".to_owned(), |cwd| dirs::field_text(&cwd, &b.home)),
+        };
+        let field = location.map_or(&b.start, |location| &location.path).clone();
         let start = b.start.clone();
-        p.set_placeholder(start.clone().into(), window, cx);
+        p.set_placeholder(start.into(), window, cx);
         if p.query(cx).is_empty() {
-            p.input.update(cx, |i, cx| i.set_value(start, window, cx));
+            p.input.update(cx, |i, cx| i.set_value(field, window, cx));
         }
         p.refilter(cx);
         self.browse_list(cx);
