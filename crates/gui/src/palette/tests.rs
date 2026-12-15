@@ -1771,3 +1771,46 @@ fn pinned_tabs_keep_search_order_and_cannot_activate_a_reused_name() {
         },
     );
 }
+
+#[::core::prelude::v1::test]
+fn bold_weight_refreshes_on_axis_arrival_and_family_changes_without_settings_open() {
+    use crate::{setting_actions::BOLD_WEIGHT_ACTION, settings_window::model};
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "bold_weight_refreshes_on_axis_arrival_and_family_changes_without_settings_open",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let variable = "Lab Narrow Axis";
+                    ws.settings.font_family = Some(variable.to_owned());
+                    ws.settings.bold_weight = Some(350);
+                    model::remember_faces(variable, None);
+                    ws.open_palette(Mode::Setting(BOLD_WEIGHT_ACTION), window, cx);
+                    let titles = |p: &Palette| p.items.iter().map(|i| i.title.clone()).collect::<Vec<_>>();
+                    let p = ws.palette.as_mut().unwrap();
+                    assert_eq!(titles(p), ["Automatic", "350"]);
+                    let current = Action::Run(Command::Setting(BOLD_WEIGHT_ACTION, Some(json!(350))));
+                    assert!(p.select_action(&current));
+                    model::remember_weight_axis(variable, Some((350, 625)));
+                    ws.refresh_font_step(cx);
+                    let p = ws.palette.as_mut().unwrap();
+                    assert_eq!(titles(p), ["Automatic", "350", "400", "500", "600", "625"]);
+                    assert_eq!(p.chosen(), Some(current));
+                    assert!(p.chosen_item().unwrap().current);
+                    assert!(p.select_action(&Action::Run(Command::Setting(BOLD_WEIGHT_ACTION, Some(json!(625))))));
+                    let family = "Lab Static Palette";
+                    ws.settings.font_family = Some(family.into());
+                    model::remember_weight_axis(family, None);
+                    model::remember_faces(
+                        family,
+                        Some(vec![model::FontFaceInfo { style: "Bold".into(), weight: 700, italic: false }]),
+                    );
+                    ws.refresh_status_palette(window, cx);
+                    let p = ws.palette.as_ref().unwrap();
+                    assert_eq!(titles(p), ["Automatic", "350", "700"]);
+                    assert_eq!(p.chosen(), None);
+                })
+                .unwrap();
+        },
+    );
+}

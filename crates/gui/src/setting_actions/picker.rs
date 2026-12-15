@@ -196,12 +196,15 @@ impl Decl {
                 {
                     return self.choice_rows(values, &current, None);
                 }
-                if self.field == "bold_weight" {
+                if self.name == super::BOLD_WEIGHT_ACTION {
                     use crate::settings_window::model;
                     let family = s.font_family.as_deref().unwrap_or(crate::stage::FONT_FAMILY);
-                    let axis = model::cached_weight_axis(family).flatten();
-                    let faces = model::cached_faces(family).flatten();
-                    return model::bold_weights(axis, faces.as_deref(), s.bold_weight)
+                    let weights = match (model::cached_weight_axis(family), model::cached_faces(family)) {
+                        (Some(axis), Some(faces)) => model::bold_weights(axis, faces.as_deref(), s.bold_weight),
+                        // Until the family is known, only offer reset and the saved request.
+                        _ => std::iter::once(None).chain(s.bold_weight.map(Some)).collect(),
+                    };
+                    return weights
                         .into_iter()
                         .map(|weight| {
                             // Numeric arguments cover every face. String keys name only presets.

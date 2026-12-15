@@ -41,6 +41,7 @@ pub const STARTUP_COMMAND_ACTION: &str = "client.setting.terminal.shell.command"
 pub(crate) const NEW_SESSION_DEFAULT_FOLDER_ACTION: &str = "client.setting.terminal.new_sessions.default_folder";
 /// Font style, which also takes a face the terminal font installs.
 pub const FONT_STYLE_ACTION: &str = "client.setting.terminal.typography.style";
+pub(crate) const BOLD_WEIGHT_ACTION: &str = "client.setting.terminal.advanced_fonts.bold_weight";
 /// Links That Open Apps, which only the window's own controls may change.
 pub const CUSTOM_SCHEMES_ACTION: &str = "client.setting.terminal.links.custom_schemes";
 pub const FALLBACK_FONTS: &str = "client.setting.terminal.advanced_fonts.fallback_fonts";
@@ -1132,7 +1133,7 @@ pub static DECLS: &[Decl] = &[
         "font style face variant italic regular light medium semibold book setting preference",
     ),
     Decl {
-        name: "client.setting.terminal.advanced_fonts.bold_weight",
+        name: BOLD_WEIGHT_ACTION,
         title: "Bold Weight",
         keywords: None,
         category: None,

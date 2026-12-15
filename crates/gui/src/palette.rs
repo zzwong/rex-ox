@@ -1383,14 +1383,10 @@ impl Workspace {
         let hosts_changed = p.settings.remote_hosts != self.settings.remote_hosts;
         let recent_changed = p.settings.recent_paths != self.settings.recent_paths;
         p.settings = self.settings.clone();
-        // Font style lists the terminal font's faces, so a change of family
-        // relists it rather than refiltering the old family's rows.
-        let font_style = p.mode == Mode::Setting(crate::setting_actions::FONT_STYLE_ACTION);
-        if font_style {
-            self.refresh_font_style_step(cx);
-            return;
-        }
         match p.mode {
+            Mode::Setting(crate::setting_actions::FONT_STYLE_ACTION | crate::setting_actions::BOLD_WEIGHT_ACTION) => {
+                self.refresh_font_step(cx)
+            }
             Mode::Commands => refresh_status_tails(&mut p.items, &self.settings),
             Mode::AddHost if hosts_changed => {
                 if let crate::tailnet::TailnetList::Ready(peers) = &p.tailnet {
@@ -1415,18 +1411,15 @@ impl Workspace {
         }
     }
 
-    /// Relists the Font Style step from the terminal font's cached faces, for
-    /// a family change and for faces that arrive after the step opened with
-    /// the four styles.
-    pub(crate) fn refresh_font_style_step(&mut self, cx: &App) {
+    /// Font Style and Bold Weight can both open before the background
+    /// font lookup finishes. Keep the selection by action as rows arrive.
+    pub(crate) fn refresh_font_step(&mut self, cx: &App) {
+        use crate::setting_actions::{BOLD_WEIGHT_ACTION, FONT_STYLE_ACTION};
         let Some(p) = self.palette.as_mut() else { return };
-        if p.mode != Mode::Setting(crate::setting_actions::FONT_STYLE_ACTION) {
-            return;
-        }
+        let Mode::Setting(name @ (FONT_STYLE_ACTION | BOLD_WEIGHT_ACTION)) = p.mode else { return };
         p.settings = self.settings.clone();
-        if let Some(decl) = crate::setting_actions::find(crate::setting_actions::FONT_STYLE_ACTION) {
-            let items = decl.values(&p.settings);
-            p.replace_items(items, cx);
+        if let Some(decl) = crate::setting_actions::find(name) {
+            p.replace_items(decl.values(&p.settings), cx);
         }
     }
 
