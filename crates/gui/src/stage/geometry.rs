@@ -14,7 +14,7 @@ use crate::{
     float_resize,
     float_shelf::{self, Endpoints, FloatShelf, Target as ShelfTarget},
     header, images,
-    motion::{BoundsSpring, Feel, Spring},
+    motion::{BoundsSpring, Feel, Spring, Style},
     resize_preview::{self, REBUILDS_PER_FRAME, Wake},
     split::{Divider, Float, Placement, place_stage_layer, place_stage_tab},
     term::{Frame, PaintedLinkView, RowPaint, Term, ViewStamp},
@@ -473,6 +473,7 @@ const TAB_SLIDE: f32 = 14.0;
 /// How far an incoming tab starts faded toward the chrome. A small step
 /// reads as the tab arriving; starting from nothing reads as a flash.
 const TAB_FADE_FROM: f32 = 0.6;
+pub(super) const TAB_VEIL_CUTOFF: f32 = 0.003;
 
 /// Where the input method should show its candidates: at the cursor.
 pub fn cursor_bounds(ws: &Workspace) -> Option<Bounds<Pixels>> {
@@ -979,12 +980,26 @@ impl Workspace {
                 (block.clone(), Bounds { origin: r.origin + shift, ..r })
             })
             .collect();
-        // Resize is also suppressed for the rest of a tab's fade.
-        self.surface.tab_fade.step(self.motion, now);
         self.surface.placement = placement;
+        self.step_tab_fade(now);
         let stage = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let cursors = self.stage_cursor_hits(&drawn, shift, window);
         StageHits { stage, cursors, drawn, shift, layout_moving }
+    }
+
+    fn step_tab_fade(&mut self, now: Instant) {
+        let fade = &mut self.surface.tab_fade;
+        let veil = 1.0 - fade.step(self.motion, now);
+        // Snappy approaches full contrast monotonically. Once the slide ends,
+        // only float resize handles still depend on the unpainted fade.
+        if self.motion == Style::Snappy
+            && !fade.settled()
+            && veil <= TAB_VEIL_CUTOFF
+            && self.surface.tab_shift.settled()
+            && self.surface.placement.floats.is_empty()
+        {
+            fade.snap(1.0);
+        }
     }
 
     fn layout_stage_terminal_views(&mut self, placement: &Placement, window: &mut Window, cx: &mut Context<Self>) {

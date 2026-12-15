@@ -7,7 +7,7 @@ use gpui_kit::{prelude::*, *};
 
 use super::{
     GridView, Metrics, RADIUS, StageFrame, cursor_blink_state, cursor_shape, float_drawn_bounds,
-    geometry::{INSET, PaddingPaper, badge_origin, padding_regions, preedit_bounds, progress_track},
+    geometry::{INSET, PaddingPaper, TAB_VEIL_CUTOFF, badge_origin, padding_regions, preedit_bounds, progress_track},
     hitboxes::StageCursor,
     note, paper_mask, text_origin,
 };
@@ -535,7 +535,7 @@ impl Workspace {
         let shift = hits.shift;
         let drawn = &hits.drawn;
         let tab_veil = (1.0 - self.surface.tab_fade.value()).max(0.0);
-        let tab_veiled = tab_veil > 0.003;
+        let tab_veiled = tab_veil > TAB_VEIL_CUTOFF;
         let raised =
             self.surface.tiled_drop_presentation.raised().and_then(|block| drawn.iter().position(|(b, _)| b == block));
         self.note_tiled_drag_stage_painted();

@@ -8,6 +8,7 @@ development before that launch.
 
 ### Changed
 
+- In `rex-gui`, **Snappy** tab switches skip extra redraws after the slide and fade finish on tabs without floating panes.
 - The x86-64 Arch and Nix recipes now install Rex Ox 1.5.0.
 
 ### Fixed
