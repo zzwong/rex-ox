@@ -405,7 +405,16 @@ impl SettingsWindow {
             .host_bindings
             .iter()
             .filter(|row| row.matches(&query, chord.as_ref()))
-            .map(|row| kit::row(&row.title, Some(&row.note), div(), theme).into_any_element())
+            .map(|row| {
+                self.row_with_search_mark(
+                    &format!("host-binding:{}", row.note),
+                    &row.title,
+                    Some(&row.note),
+                    div(),
+                    theme,
+                )
+                .into_any_element()
+            })
             .collect::<Vec<_>>();
         let has_host_rows = !host_rows.is_empty();
         if has_host_rows {
