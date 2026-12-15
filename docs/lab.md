@@ -1114,7 +1114,7 @@ on a move between differently scaled displays fails the check.
 | --- | --- |
 | `swipe-wayland` or `swipe-x11` | Try **Swipe**, **Alt-swipe** and **Off** on both sides. Swipe toward the sidebar edge to hide it. Test the reporting pane with **Use trackpad gestures** on and off. The kit records sidebar changes, modifier and axis events and pane bytes. |
 | `theme` | Approve an Omarchy theme switch, change it back yourself and judge whether workspace colors followed. |
-| `palette` | The kit replaces an included Ghostty palette directory inside the fixture, writes an invalid color and restores valid colors. It compares terminal foreground and background replies and counts theme requests. |
+| `palette` | The kit replaces an included Ghostty palette directory inside the fixture, writes an invalid color and restores valid colors. It also changes colors while the relay is offline. It compares terminal foreground and background replies and counts theme requests. |
 | `mixed-dpi` | Move to another monitor and back. Resize, check the ruler, cursor, menu and pane drag, then copy and paste the displayed digits. The kit records the grid and pasted bytes. |
 | `ime` | Judge preedit placement and the candidate UI. Commit the displayed example. The kit compares Wayland composition events with the exact pane bytes. |
 | `keyboard` | Name the layout and switch to it. Type an AltGr character and a dead-key combination. The kit compares the exact pane bytes with your examples. This check works without an IME. |
@@ -1123,10 +1123,20 @@ On native GNOME 50.6 at 125%, the `palette` check passed with direct
 hex colors in a `config-file` include on Rex Server 1.0.1 at r31 and
 1.0.2-snapshot.3133 at r41.
 The invalid write left the terminal colors unchanged and sent no theme
-request during the two-second observation. This check covers terminal
-defaults only. Workspace and **Settings** appearance, previews, explicit
-overrides and desktop **Auto** switching need separate checks. The single
-display run skipped the physical monitor move.
+request during the two-second observation. With the relay offline, the pane
+kept the restored colors. After reconnecting at the same revision, it
+reported the new foreground and background through OSC 10 and 11. The
+relay recorded one theme request by the time each sample matched. The
+check does not time when the client read the file. A workspace test
+applies the change while delivery is suspended and checks for one queued
+request per eligible pane after simulated attachment confirmation.
+
+A workspace test simulates **Auto** appearance changes. It checks that an
+explicit light theme survives a palette change and that dismissing a
+preview reveals the latest followed dark theme. The physical check covers
+terminal defaults only. Workspace and **Settings** appearance, previews,
+overrides and the GNOME appearance notification still need visual checks.
+The single display run skipped the physical monitor move.
 
 On Xvfb with Rex Server 1.0.1 at r31, `display-demo` received the
 [Ghostty layout sequence](terminal-client.md#ghostty-with-nested-tmux-on-x11)

@@ -418,7 +418,23 @@ class Check:
                 ok = self.watch_colors(label, colors, audit, offset, start)
             if not ok:
                 return False
-        return True
+        # Keep the pane and GUI alive. Use previously unseen colors so a
+        # delayed response from before the disconnect cannot satisfy the check.
+        offline = {"background": "#201e36", "foreground": "#b8eac5"}
+        self.lab.stop("relay")
+        offset = len(complete_lines(audit))
+        replace("offline", offline)
+        pause(2)
+        actual = self.colors()
+        self.step("offline", status="pass" if actual == first else "fail", expected=first, pty=actual)
+        if actual != first:
+            return False
+        start = time.monotonic()
+        relay_start(self.lab, audit_resume=True)
+        welcome = f"welcome r{self.record['api_revision']}".encode()
+        wait_for(lambda: any(line.rstrip().endswith(welcome) for line in complete_lines(audit)[offset:]),
+                 "GUI did not reconnect at the original revision")
+        return self.watch_colors("reconnected", offline, audit, offset, start)
 
     def theme(self):
         before = self.source.snapshot()

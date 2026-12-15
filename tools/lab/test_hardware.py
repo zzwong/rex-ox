@@ -357,6 +357,30 @@ class GnomeHardwareTests(unittest.TestCase):
             self.assertFalse(self.check.palette())
         self.assertEqual(self.check.record["steps"]["invalid"]["set_theme_requests"], 1)
 
+    def test_palette_requires_a_fresh_welcome_at_the_same_revision(self):
+        (self.root / "config").mkdir()
+        audit = self.root / "logs/relay.log"
+        audit.write_text("welcome r31\n")
+        self.check.record["api_revision"] = 31
+        self.check.launch = Mock()
+        self.check.lab.stop = Mock()
+        self.check.watch_colors = Mock(return_value=True)
+        self.check.colors = Mock(side_effect=[{"background": "#402732", "foreground": "#d5eab8"},
+                                              {"background": "#172a39", "foreground": "#edcfb3"}])
+
+        def restart(*args, **kwargs):
+            with audit.open("a") as log:
+                log.write("welcome r41\n")
+
+        def probe_once(probe, message):
+            if not probe():
+                raise RuntimeError(message)
+
+        with patch("run.pause"), patch("run.relay_start", restart), patch("run.wait_for", probe_once):
+            with self.assertRaisesRegex(RuntimeError, "original revision"):
+                self.check.palette()
+        self.check.lab.stop.assert_called_once_with("relay")
+
     def test_inotify_preflight_reserves_capacity(self):
         for limit, expected in ((128, 80), (1024, 640), (60, 12)):
             with patch.object(Path, "read_text", return_value=str(limit)):
