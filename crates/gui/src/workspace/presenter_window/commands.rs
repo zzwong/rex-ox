@@ -101,6 +101,10 @@ impl PresenterWindow {
             if ws.surface_for(key).is_some_and(|surface| surface.menu.is_some())
                 && ws.with_surface_in(key, window, |ws, window| ws.context_menu_key(ev, window, cx)).unwrap_or(true)
             {
+                // A held activation key still belongs to the menu after it closes.
+                if !ev.is_held {
+                    self.shortcuts.repeat = Some((ev.keystroke.key.clone(), None));
+                }
                 return true;
             }
             let binding = self.shortcuts.resolve(ws, ev);

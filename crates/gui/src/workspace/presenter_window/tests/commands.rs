@@ -636,6 +636,11 @@ fn copy_block_id_from_the_pane_window_terminal_menu() {
         for key in ["down", "enter"] {
             press(presenter, cx, &KeyDownEvent { keystroke: Keystroke::parse(key).unwrap(), ..binding_press() });
         }
+        press(
+            presenter,
+            cx,
+            &KeyDownEvent { keystroke: Keystroke::parse("enter").unwrap(), is_held: true, ..binding_press() },
+        );
         assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(TARGET));
         assert_eq!(owner.read(cx).unwrap().toast.as_ref().unwrap().text.as_ref(), "Copied block ID");
         presenter
