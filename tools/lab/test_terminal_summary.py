@@ -115,3 +115,33 @@ class SummaryTests(unittest.TestCase):
         text = self.render(run(cases=["seq"], pane_counts=[2]), *rows)
         self.assertIn("release_to_last_paint_ms\n    baseline  n=1 p50=1000.00", text)
         self.assertIn("paint_ms_per_frame_p50", text)
+
+        rows[0]["pane_complete_ms"].pop()
+        self.assertIn("incomplete pane samples",
+                      self.render(run(cases=["seq"], pane_counts=[2]), *rows, valid=False))
+
+    def test_idle_without_paints_keeps_cpu_and_rss(self):
+        rows = [trial(role, 1, case="idle", idle_samples=[{"rss_kib": 100}], seconds=8, fps=0, gui_cpu_pct=0.1,
+                      frames=0, phase_ms_per_frame={}) for role in ("baseline", "candidate")]
+        text = self.render(run(cases=["idle"]), *rows)
+        self.assertIn("Frame phases unavailable", text)
+        self.assertIn("gui_cpu_pct", text)
+        self.assertIn("rss_kib", text)
+
+    def test_resize_rejects_different_counts_by_direction(self):
+        rows = [trial(role, 1, case="resize", samples=[
+            {"direction": "full" if i < limit else "smaller", "latency_ms": 10,
+             "pane_grids": [{"cols": 80, "rows": 24}]} for i in range(10)])
+                for role, limit in (("baseline", 5), ("candidate", 6))]
+        self.assertIn("different sample counts", self.render(run(cases=["resize"]), *rows, valid=False))
+
+    def test_missing_switch_group_in_both_roles_of_second_pair(self):
+        rows = [trial(role, rep, case="large-session", tabs=2, receipts=[{"grid": [80, 24]}] * 2,
+                      checkpoints={"startup": {"api_revision": 31}}, tab_cache="fresh", busy_tabs="all",
+                      pre_switch_pause_ms=120, post_chord_pause_ms=0, launch_to_reply_ms=25,
+                      launch_to_content_ms=20, first_key_ms=5, idle_samples_ms=[1] * 3, busy_samples_ms=[2] * 3,
+                      switches=[{"visit": v, "distance": 1, "ms": 1} for v in ["first", "revisit"][:3 - rep]])
+                for rep in (1, 2) for role in ("baseline", "candidate")]
+        text = self.render(run(cases=["large-session"], tabs=[2], repeat=2), *rows, valid=False)
+        self.assertIn("different switch groups across repeats", text)
+        self.assertIn("Pairs=1", text)

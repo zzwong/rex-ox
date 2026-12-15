@@ -125,7 +125,9 @@ def measurements(run, trial):
         for name in ("launch_to_reply_ms", "launch_to_content_ms", "first_key_ms"):
             add(name, [trial[name]])
         for load in (("idle", "busy") if trial["tabs"] > 1 else ("idle",)):
-            add(f"{load} key_ms", trial[load + "_samples_ms"])
+            samples = trial[load + "_samples_ms"]
+            check(len(samples) == run["key_samples"], "incomplete tab key samples")
+            add(f"{load} key_ms", samples)
         for visit, distance in itertools.product(("first", "revisit"), ("adjacent", "distant")):
             samples = [s["ms"] for s in trial["switches"] if s["visit"] == visit
                        and (s["distance"] == 1) == (distance == "adjacent")]
@@ -145,13 +147,15 @@ def measurements(run, trial):
             phases(samples)
     else:
         if case in ("redraw", "seq", "ansi"):
+            check(len(trial["pane_complete_ms"]) == trial["panes"], "incomplete pane samples")
             add("release_to_last_paint_ms", [max(map(number, trial["pane_complete_ms"]))])
         if case == "idle":
             add("rss_kib", (s["rss_kib"] for s in trial["idle_samples"]))
         add("seconds", [trial["seconds"]])
         add("stage_paints_per_s", [trial["fps"]])
         add("gui_cpu_pct", [trial["gui_cpu_pct"]])
-        phases([trial])
+        if trial.get("frames") != 0:
+            phases([trial])
     return values
 
 
@@ -166,7 +170,11 @@ def describe(runs):
 def report(pairs):
     pairs.sort()
     print("  Repeat and order:", " ".join(f"{rep}={order}" for rep, order, _, _ in pairs))
-    for name in pairs[0][2]:
+    metrics = dict.fromkeys(name for _, _, b, c in pairs for name in (*b, *c))
+    for name in metrics:
+        if any(name not in b or name not in c for _, _, b, c in pairs):
+            print(f"  {name} unavailable across all pairs (no stage paints in at least one trial).")
+            continue
         base = [b[name] for _, _, b, _ in pairs]
         candidate = [c[name] for _, _, _, c in pairs]
         delta = [median(c) - median(b) for b, c in zip(base, candidate)]
@@ -275,7 +283,14 @@ def summarize(lines):
                 config = settings(run, b)
                 check(config == settings(run, c), "different grids, renderer or workload settings")
                 baseline, candidate = measurements(run, b), measurements(run, c)
-                check(baseline.keys() == candidate.keys(), "different measured stages")
+                if 0 in (b.get("frames"), c.get("frames")):
+                    print(f"  Repeat {rep} recorded zero frames in at least one trial. Frame phases unavailable.")
+                else:
+                    check(baseline.keys() == candidate.keys(), "different measured stages")
+                if case == "large-session" and groups[config]:
+                    check(groups[config][0][2].keys() == baseline.keys(), "different switch groups across repeats")
+                check(all(len(baseline[k]) == len(candidate[k]) for k in baseline.keys() & candidate.keys()),
+                      "different sample counts")
                 order = "BC" if roles[0] == "baseline" else "CB"
                 groups[config].append((rep, order, baseline, candidate))
             except INVALID as error:
