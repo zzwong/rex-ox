@@ -1131,10 +1131,34 @@ check does not time when the client read the file. A workspace test
 applies the change while delivery is suspended and checks for one queued
 request per eligible pane after simulated attachment confirmation.
 
-The physical GNOME check covered terminal defaults on a single display.
-The [headless GNOME checks](#headless-gnome-compatibility-checks) also
-covered the workspace, **Settings**, previews, overrides and **Auto**.
-Those visual checks still need a run on a physical desktop.
+In a separate check on a physical Fedora 44 desktop with GNOME 50.6
+Wayland at 125%, the `theme-demo` workspace and standalone **Settings**
+followed three palettes without restarting. Ghostty 1.4.0-1.fc44 and
+`rex-gui` shared a disposable `ghostty/config.ghostty` that included
+`live/colors.conf` with hex foreground and background colors. The test
+replaced the included directory and reloaded Ghostty after valid writes.
+Rex Server 1.0.1 ran at r31.
+
+The check compared frames from both Rex windows with OSC 10 and 11
+replies from Ghostty and the Rex pane at 12 checkpoints.
+
+- An invalid color left both windows and the pane on the last valid
+  palette. The relay recorded no new theme request. Restoring valid
+  colors updated all three.
+- With **Color scheme** set to **Auto**, a private GNOME settings portal
+  supplied light and dark preferences. **Paper** stayed pinned in light
+  mode. Dark mode showed the latest palette under **Following Ghostty**.
+- A **Paper** preview survived a palette change. **Settings** and the
+  pane defaults followed the file. Dismissing the preview revealed the
+  new workspace colors.
+- Both windows updated while the relay was offline. The pane kept its
+  old colors until reconnecting. The relay recorded one new theme
+  request for the same block.
+
+The check captured the application's frames before desktop composition.
+It left the desktop's appearance preference and Ghostty profile alone.
+The [headless GNOME checks](#headless-gnome-compatibility-checks) cover
+the same appearance changes and moves between virtual monitors.
 
 On Xvfb with Rex Server 1.0.1 at r31, `display-demo` received the
 [Ghostty layout sequence](terminal-client.md#ghostty-with-nested-tmux-on-x11)
