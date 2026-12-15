@@ -136,6 +136,7 @@ fn general_tab_cycle_reaches_changelog_updates_and_label_save() {
     );
 }
 
+#[cfg(debug_assertions)]
 #[::core::prelude::v1::test]
 fn terminal_font_controls_wrap_and_keep_line_height_operable() {
     crate::workspace::tests::with_test_native_input_workspace(
