@@ -901,6 +901,7 @@ pub(super) fn stepper_with(
         };
         div()
             .id(SharedString::from(format!("{id_prefix}-{suffix}")))
+            .debug_selector(|| format!("{id_prefix}-{suffix}"))
             .role(Role::Button)
             .aria_label(format!("{label} {symbol}"))
             .w(px(24.0))
@@ -975,7 +976,13 @@ pub(super) fn stepper_with(
                 )),
         )
         .when(!unit.is_empty(), |d| {
-            d.child(div().text_size(px(12.0)).text_color(color(theme.muted)).child(unit.to_owned()))
+            d.child(
+                div()
+                    .debug_selector(|| format!("{id_prefix}-unit"))
+                    .text_size(px(12.0))
+                    .text_color(color(theme.muted))
+                    .child(unit.to_owned()),
+            )
         });
     Control::new(stepper, can_dec || can_inc)
 }

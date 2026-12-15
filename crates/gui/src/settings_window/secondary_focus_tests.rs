@@ -136,6 +136,62 @@ fn general_tab_cycle_reaches_changelog_updates_and_label_save() {
     );
 }
 
+#[cfg(debug_assertions)]
+#[::core::prelude::v1::test]
+fn terminal_font_controls_wrap_and_keep_line_height_operable() {
+    crate::workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "terminal_font_controls_wrap_and_keep_line_height_operable",
+        |_, app| {
+            let initial = Settings { line_height_pct: 95, ..Settings::default() };
+            let settings = app.update(|_, cx| open_at(Page::Section(Section::Terminal), initial, cx));
+            let mut view = VisualTestContext::from_window(settings.into(), app);
+            view.update(|w, _| w.activate_window());
+            view.run_until_parked();
+            for style in ["Regular", "ExtraLight Italic"] {
+                settings
+                    .update(&mut view, |sw, _, cx| {
+                        sw.font_faces =
+                            Some(vec![model::FontFaceInfo { style: style.into(), weight: 400, italic: false }]);
+                        cx.notify();
+                    })
+                    .unwrap();
+                for (width, height) in [(680., 480.), (720., 520.), (880., 640.)] {
+                    view.simulate_resize(size(px(width), px(height)));
+                    view.update(|w, cx| w.draw(cx).clear(cx));
+                    let strip = view.debug_bounds("term-font-controls").unwrap();
+                    let size = view.debug_bounds("term-font-size-unit").unwrap();
+                    let weight = view.debug_bounds("term-weight-dec").unwrap();
+                    let minus = view.debug_bounds("term-line-h-dec").unwrap();
+                    let plus = view.debug_bounds("term-line-h-inc").unwrap();
+                    let unit = view.debug_bounds("term-line-h-unit").unwrap();
+                    for part in [size, weight, minus, plus, unit] {
+                        assert_eq!(part.intersect(&strip), part, "{style} at {width}px: {strip:?}");
+                    }
+                    assert_eq!(weight.top(), minus.top());
+                    assert_eq!(minus.top(), plus.top());
+                    assert!(plus.left() >= minus.right() + px(36.) && unit.left() > plus.right());
+                    assert_eq!(minus.top() > size.bottom(), width < 880., "{style} at {width}px");
+
+                    view.simulate_mouse_move(plus.center(), None, Default::default());
+                    view.simulate_click(plus.center(), Default::default());
+                    view.run_until_parked();
+                    settings
+                        .update(&mut view, |sw, w, cx| {
+                            assert_eq!(sw.data.line_height_pct, 100);
+                            sw.control_focus("term-font-size", cx).focus(w, cx);
+                            w.focus_next(cx);
+                            assert!(sw.control_focus("term-line-h", cx).is_focused(w));
+                        })
+                        .unwrap();
+                    view.simulate_keystrokes("left");
+                    settings.update(&mut view, |sw, _, _| assert_eq!(sw.data.line_height_pct, 95)).unwrap();
+                }
+            }
+        },
+    );
+}
+
 #[::core::prelude::v1::test]
 fn download_switch_search_focus_pointer_and_parent_permission() {
     crate::workspace::tests::with_test_native_input_workspace(
