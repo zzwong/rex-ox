@@ -218,6 +218,47 @@ fn split_rex_theme_after_snapshot_cannot_replace_the_displayed_defaults() {
 }
 
 #[::core::prelude::v1::test]
+fn auto_appearance_preserves_a_pinned_slot_and_reveals_the_latest_followed_palette() {
+    use crate::{desktop_theme, ghostty_config::source::follow::Palettes, settings::ColorScheme, workspace::tests};
+
+    let name = "auto_appearance_preserves_a_pinned_slot_and_reveals_the_latest_followed_palette";
+    tests::with_test_workspace(module_path!(), name, |window, cx| {
+        let (publish, palettes) = tokio::sync::watch::channel(std::sync::Arc::new(Palettes::default()));
+        desktop_theme::install(palettes, cx);
+        window
+            .update(cx, |ws, _, cx| {
+                ws.settings.color_scheme = ColorScheme::Auto;
+                ws.settings.theme_light = Some("Paper".into());
+                ws.settings.theme_dark = None;
+                ws.system_appearance_changed(false, cx);
+                assert_eq!(ws.theme, Theme::paper());
+                let defaults = ws.saved_defaults.args.clone();
+                ws.preview_theme(Some(Theme::kiln()), cx);
+
+                let mut pair = Palettes::default();
+                pair.light.theme.bg = 0xeeeeee;
+                pair.dark.theme.bg = 0x112233;
+                let dark = pair.dark.theme.clone();
+                publish.send_replace(pair.into());
+                ws.desktop_theme_changed(cx);
+                assert_eq!(ws.saved_theme, Theme::paper());
+                assert_eq!(ws.saved_defaults.args, defaults);
+                assert_eq!(ws.theme, Theme::kiln());
+
+                ws.system_appearance_changed(true, cx);
+                assert_eq!(ws.saved_theme, dark);
+                assert_eq!(ws.theme, Theme::kiln());
+                ws.preview_theme(None, cx);
+                assert_eq!(ws.theme, dark);
+                ws.system_appearance_changed(false, cx);
+                assert_eq!(ws.theme, Theme::paper());
+                assert_eq!(ws.saved_defaults.args, defaults);
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn followed_palette_updates_only_eligible_blocks_and_preserves_previews() {
     use crate::{desktop_theme, ghostty_config::source::follow::Palettes, settings::ColorScheme, workspace::tests};
 
@@ -297,6 +338,26 @@ fn followed_palette_updates_only_eligible_blocks_and_preserves_previews() {
                 });
                 assert_eq!(ws.saved_theme_name(), "Same colors");
                 assert!(picker_theme_change(ws.picker_base(&ws.settings.themes()), picked).is_none());
+
+                ws.theme_delivery.suspend();
+                let mut offline = Palettes::default();
+                offline.dark.theme.bg = 0x201e36;
+                let latest = offline.dark.theme.clone();
+                publish.send_replace(offline.into());
+                ws.desktop_theme_changed(cx);
+                assert_eq!(ws.saved_theme, latest);
+                assert!(rx.try_recv().is_err());
+                assert!(ws.theme_delivery.recovered(ShownLease::Confirmed));
+                ws.send_theme();
+                ws.send_theme();
+                for block in ["left", "right"] {
+                    let Ordered::SetTheme { payload, .. } = rx.try_recv().unwrap() else {
+                        panic!("expected set_theme")
+                    };
+                    assert_eq!(payload["block_id"], block);
+                    assert_eq!(payload["args"], latest.terminal_args(ws.settings.extended_palette_dark));
+                }
+                assert!(rx.try_recv().is_err());
 
                 ws.theme_delivery = ThemeDelivery::Checking { requested_again: false };
                 for check in stale_checks {
