@@ -646,6 +646,12 @@ keyboard. The text still types, and bindings such as Ctrl+N still match by
 character. The client also accepts xterm's `modifyOtherKeys` reports,
 including modified Enter and Tab, when the terminal uses that encoding.
 
+Legacy terminals encode F3 with Shift, Alt or Ctrl as `CSI 1;2R` through
+`CSI 1;8R`. A cursor position report for row 1, columns 2 through 8, has
+the same bytes. The client never asks the host for its cursor position,
+so it treats those sequences as keys. An unsolicited report for one of
+those positions can therefore trigger a modified F3.
+
 When the host reports press, repeat, and release events, repeats and releases
 follow their press to the same pane, even after focus moves. Keys consumed by
 `rex-tui` commands and panels stay local. A reconnect ends the pairing for keys

@@ -914,6 +914,12 @@ fn csi(b: &[u8]) -> Step {
 }
 
 fn csi_event(params: &str, f: u8) -> Option<Input> {
+    // The host queries colors and capabilities, never cursor position.
+    // Accept only the legacy Shift/Alt/Ctrl combinations that overlap a
+    // row-one position report. A query interceptor gets first refusal.
+    if f == b'R' && !matches!(params.as_bytes(), [b'1', b';', b'2'..=b'8']) {
+        return None;
+    }
     if let Some(p) = params.strip_prefix('<') {
         return mouse(p, f == b'M').map(Input::Event);
     }
@@ -954,8 +960,6 @@ fn csi_event(params: &str, f: u8) -> Option<Input> {
         b'I' => Some(Input::Event(Event::FocusGained)),
         b'O' => Some(Input::Event(Event::FocusLost)),
         b'Z' => Some(key(KeyCode::BackTab, mods | KeyModifiers::SHIFT)),
-        // `CSI row ; col R` is a cursor position report, not F3.
-        b'R' => None,
         _ => {
             let code = letter_key(f)?;
             Some(functional_key(code, mods, kind))
@@ -1188,6 +1192,39 @@ mod tests {
                 plain(KeyCode::BackTab, KeyModifiers::SHIFT),
             ]
         );
+    }
+
+    #[test]
+    fn only_legacy_modified_f3_overlaps_a_cursor_position_report() {
+        let f3 = |mods| functional_key(KeyCode::F(3), mods, KeyEventKind::Press);
+        assert_eq!(
+            parse(&[b"\x1bOR\x1b[1;2R\x1b[1;", b"5R\x1b[13;5~"]),
+            [f3(KeyModifiers::NONE), f3(KeyModifiers::SHIFT), f3(KeyModifiers::CONTROL), f3(KeyModifiers::CONTROL)]
+        );
+        assert!(parse(&[b"\x1b[24;80R\x1b[2;5R\x1b[?1;5R\x1b[1;1R\x1b[1;9R\x1b[1;5;1R\x1b[1;5:2R\x1b[R"]).is_empty());
+        for modifier in 2..=8 {
+            let legacy = format!("\x1b[1;{modifier}R");
+            let kitty = format!("\x1b[13;{modifier}~");
+            assert_eq!(parse_expecting(&[legacy.as_bytes()], true), parse(&[kitty.as_bytes()]));
+        }
+    }
+
+    #[test]
+    fn a_pending_cursor_query_can_intercept_the_ambiguous_reply_once() {
+        let mut pending = true;
+        let mut parser = Parser::default();
+        let mut out = Vec::new();
+        for bytes in [b"\x1b[1;".as_slice(), b"5R\x1b[1;5R"] {
+            parser.push_with(
+                bytes,
+                InputTarget::default(),
+                |frame| frame == b"\x1b[1;5R" && std::mem::take(&mut pending),
+                &mut out,
+            );
+        }
+        assert!(!pending);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].input, functional_key(KeyCode::F(3), KeyModifiers::CONTROL, KeyEventKind::Press));
     }
 
     #[test]
