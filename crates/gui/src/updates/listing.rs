@@ -111,7 +111,7 @@ fn require_enabled(allowed: &impl Fn() -> bool) -> Result<(), Error> {
     if allowed() { Ok(()) } else { Err(Error::OptOut) }
 }
 
-#[cfg(all(debug_assertions, feature = "terminal-bench"))]
+#[cfg(any(test, all(debug_assertions, feature = "terminal-bench")))]
 fn fixture_endpoint(value: &str) -> Option<(std::net::SocketAddr, hyper::Uri)> {
     let uri: hyper::Uri = value.parse().ok()?;
     if uri.scheme_str() != Some("http") {
@@ -342,7 +342,6 @@ mod tests {
         }
     }
 
-    #[cfg(all(debug_assertions, feature = "terminal-bench"))]
     #[test]
     fn fixture_endpoint_requires_numeric_loopback_http() {
         for (url, port) in [("http://127.0.0.1:4321/listing?fixture=1", 4321), ("http://[::1]/listing", 80)] {

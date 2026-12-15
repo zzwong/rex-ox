@@ -297,6 +297,7 @@ check_test_commands 0 "$tui_nextest
 test --config .github/ci-test.toml --locked --doc -p rex-core -p rex-tui" test tui
 check_test_commands 23 "$tui_nextest" test tui
 check_test_commands 0 "$tui_nextest --no-run" test-build tui
+check_test_commands 0 'check --locked -p rex-tui --bin rex-tui' tui-check
 check_test_commands 0 'clippy --locked -p rex-core -p rex-tui --all-targets -- -D warnings' clippy tui
 
 check_target_build_jobs() {

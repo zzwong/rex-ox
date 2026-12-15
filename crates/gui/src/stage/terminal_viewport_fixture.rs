@@ -1,19 +1,23 @@
 //! The lab may publish only these compiled-in rows, after the painted mirror agrees.
 
+#[cfg(feature = "terminal-a11y-viewport-lab")]
 use std::{fs::File, io::Read, path::PathBuf, sync::OnceLock};
 
-use gpui_kit::{prelude::*, *};
+#[cfg(feature = "terminal-a11y-viewport-lab")]
+use gpui_kit::prelude::*;
+use gpui_kit::*;
 
+#[cfg(feature = "terminal-a11y-viewport-lab")]
 use super::{StageHits, text_origin};
-use crate::{
-    term::{Frame, RowPaint},
-    workspace::Workspace,
-};
+use crate::term::{Frame, RowPaint};
+#[cfg(feature = "terminal-a11y-viewport-lab")]
+use crate::workspace::Workspace;
 
 const PRIMARY: &[&str] = &["Viewport fixture", "", "A 界 e\u{301} Z"];
 const UPDATED: &[&str] = &["Viewport updated", "", "A 界 e\u{301} Z"];
 const ALTERNATE: &[&str] = &["Alternate fixture"];
 
+#[cfg(feature = "terminal-a11y-viewport-lab")]
 fn fixture_block() -> Option<&'static str> {
     static BLOCK: OnceLock<Option<String>> = OnceLock::new();
     BLOCK
@@ -31,6 +35,7 @@ fn fixture_block() -> Option<&'static str> {
         .as_deref()
 }
 
+#[cfg(feature = "terminal-a11y-viewport-lab")]
 pub(super) fn prepaint(ws: &Workspace, hits: &StageHits, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let block = fixture_block()?;
     if !window.is_a11y_active()
@@ -222,7 +227,19 @@ impl FixtureRow {
 
 #[cfg(test)]
 mod tests {
-    use super::{FixtureRow, Frame, fixture_selection};
+    use super::{FixtureRow, Frame, fixture_rows, fixture_selection};
+    use crate::stage::tests::{box_at, mouse_term};
+    use gpui_kit::px;
+
+    #[test]
+    fn text_run_keeps_wide_and_combining_cells_whole() {
+        let mut term = mouse_term("Viewport fixture\r\n\r\nA 界 e\u{301} Z".as_bytes());
+        term.refresh();
+        let row = fixture_rows(&term.frame).unwrap().pop().unwrap();
+        let node = row.node(2, box_at(0.0, 0.0, 160.0, 60.0), px(8.0), px(20.0), 1.0);
+        assert_eq!(node.value(), Some("A 界 e\u{301} Z\n"));
+        assert_eq!(node.character_lengths(), &[1, 1, 3, 1, 3, 1, 1, 1]);
+    }
 
     #[test]
     fn selection_maps_whole_cells_only_in_the_matched_row() {

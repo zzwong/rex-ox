@@ -92,6 +92,8 @@ mod startup;
 mod status_motion;
 mod switcher;
 mod tab_card;
+#[cfg(any(test, feature = "terminal-bench"))]
+mod tab_drop_trace;
 mod tab_menu;
 mod tab_status;
 mod tab_status_card;

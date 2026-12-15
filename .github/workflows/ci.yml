@@ -197,6 +197,11 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
 
+      # A workspace build can enable GUI-only features on shared dependencies.
+      - name: Check rex-tui on its own
+        if: steps.scope.outputs.code != 'false'
+        run: scripts/check.sh tui-check
+
       - name: clippy
         if: steps.scope.outputs.code != 'false'
         env:
