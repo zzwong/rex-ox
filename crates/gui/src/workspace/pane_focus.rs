@@ -15,9 +15,11 @@ use super::{
     switching::{TAB_PICK_FAILED, tab_focus_missing, tab_pick_error, tab_pick_view},
 };
 
+pub(super) type FocusReply = watch::Receiver<Option<FocusView>>;
+
 pub(super) struct LocalPaneFocus {
     pub(super) block: Option<String>,
-    pub(super) revision: watch::Receiver<Option<FocusView>>,
+    pub(super) revision: FocusReply,
     pub(super) tab_choice: Option<(u64, String, String)>,
     main: Option<MainFocus>,
 }
@@ -166,6 +168,11 @@ impl PresenterPaneFocus {
 }
 
 impl LocalPaneFocus {
+    pub(super) fn pending_reply(&self) -> Option<FocusReply> {
+        // A settled choice can still be waiting for a view. Fresh keys don't depend on its reply.
+        (self.revision.borrow().is_none() && self.revision.has_changed().is_ok()).then(|| self.revision.clone())
+    }
+
     pub(super) fn confirmed_at(&self, view: SessionView<'_>, block: Option<&str>) -> bool {
         // A later revision can already include a peer's choice. When the
         // main tab is pinned, a separate read can only prove a named pane.

@@ -7,7 +7,10 @@ use rex_core::{
     keys::RexKey,
 };
 
-use super::{Ordered, Workspace, presenter_window::surface_target::SurfaceTarget, switching::ReconnectInput};
+use super::{
+    Ordered, Workspace, pane_focus::FocusReply, presenter_window::surface_target::SurfaceTarget,
+    switching::ReconnectInput,
+};
 use crate::term::Term;
 
 fn reports_key_releases(term: &Term) -> bool {
@@ -234,12 +237,13 @@ impl Workspace {
             return;
         }
         let connection = self.terminal_key_connection();
+        let reply = self.local_pane_focus.as_ref().and_then(|focus| focus.pending_reply());
         let focus = self.pending_pane_focus();
         let focus_queued = self.focus_order.pending(self.accepted_epoch());
         if focus.is_some_and(|focus| focus.block.is_none())
             || self.focus_order.pane_input_pending(self.accepted_epoch())
         {
-            self.send_key_after_focus_on(connection, key, prefix, physical);
+            self.send_key_after_focus_on(connection, key, prefix, physical, reply);
             self.note_pane_key();
             return;
         }
@@ -247,7 +251,9 @@ impl Workspace {
         let Some(block) = self.chosen_pane().filter(|b| self.is_terminal_block(b)).map(str::to_owned) else { return };
         self.prepare_terminal_input(&block, cx);
         if let Some(input) = &self.input {
-            if let Some(mut physical) = physical {
+            if !pin && reply.is_some() && self.ordered_tx.is_some() {
+                self.send_key_after_focus_on(connection, key, prefix, physical, reply);
+            } else if let Some(mut physical) = physical {
                 let code = physical.code;
                 if key.action == "repeat"
                     && let Some(held) = self.surface.held_terminal_keys.get(&code)
@@ -295,7 +301,7 @@ impl Workspace {
         physical: Option<PhysicalKey>,
     ) {
         if !self.has_presenter_windows() && !self.displayed.awaiting_view_paint() {
-            self.send_key_after_focus_on(self.terminal_key_connection(), key, prefix, physical);
+            self.send_key_after_focus_on(self.terminal_key_connection(), key, prefix, physical, None);
         }
     }
 
@@ -398,17 +404,23 @@ impl Workspace {
         key: RexKey,
         prefix: &[String],
         physical: Option<PhysicalKey>,
+        focus: Option<FocusReply>,
     ) {
         if key.action == "repeat"
             && let Some(held) = physical.and_then(|physical| self.surface.held_terminal_keys.get(&physical.code))
         {
-            let deferred = held.repeat(&key, prefix, self.focus_order.pane_input_pending(self.accepted_epoch()));
-            self.queue_ordered_key(deferred);
+            let deferred = held.repeat(
+                &key,
+                prefix,
+                focus.is_some() || self.focus_order.pane_input_pending(self.accepted_epoch()),
+            );
+            self.queue_key_after_focus(deferred, focus);
             return;
         }
         let Some(input) = &self.input else { return };
-        let defer =
-            self.ordered_tx.is_some() && connection == self.accepted_epoch() && self.focus_order.pending(connection);
+        let defer = self.ordered_tx.is_some()
+            && connection == self.accepted_epoch()
+            && (focus.is_some() || self.focus_order.pending(connection));
         let physical = physical.map(|mut physical| {
             // We don't know which pane will receive the press. Keep the pair if a possible receiver reports releases.
             physical.pair_release &= key.action == "press"
@@ -418,19 +430,31 @@ impl Workspace {
         });
         let (deferred, hold) =
             input.key_after_focus(connection, self.shown_id(), key.to_json(), prefix, physical, defer);
-        self.queue_ordered_key(deferred);
+        self.queue_key_after_focus(deferred, focus);
         if let Some((hold, physical)) = hold.zip(physical) {
             self.hold_terminal_key(physical.code, key, hold);
         }
     }
 
     pub(super) fn queue_ordered_key(&mut self, key: Option<rex_core::input::DeferredFocusKey>) {
+        self.queue_key_after_focus(key, None);
+    }
+
+    fn queue_key_after_focus(&mut self, key: Option<DeferredFocusKey>, focus: Option<FocusReply>) {
         if let Some((key, worker)) = key.zip(self.ordered_tx.as_ref()) {
-            let _queued = worker.send(Ordered::KeyAfterFocus {
-                key,
-                sent: self.focus_order.track(self.accepted_epoch()),
-                discard: Default::default(),
+            let focus = focus.filter(|_| {
+                matches!(
+                    key.target(self.accepted_epoch(), self.shown_id()),
+                    Some(rex_core::input::QueuedKeyTarget::Focus)
+                )
             });
+            // Later keys must stay behind this choice even when its pane is already named.
+            let sent = if focus.is_some() {
+                self.focus_order.track_pane_input(self.accepted_epoch())
+            } else {
+                self.focus_order.track(self.accepted_epoch())
+            };
+            let _queued = worker.send(Ordered::KeyAfterFocus { key, focus, sent, discard: Default::default() });
             #[cfg(feature = "terminal-bench")]
             if _queued.is_ok() {
                 crate::terminal_bench::handoff_input("ordered", "key");

@@ -27,6 +27,7 @@ releases, see [stable recipe pins][pins].
 - On X11, `rex-gui` can show a program’s reply sooner as you type. Enter also clears the selection even if the program prints nothing.
 - **Find…** keeps the query, match count and buttons visible in narrow split panes.
 - When you resize a terminal, **Find…** keeps the same match selected if it survives the resize.
+- If Rex refuses a pane switch or leaves it unanswered, `rex-gui` discards keys waiting for that switch, including Enter after a paste.
 - In `rex-tui`, delayed paste markers keep multiline text behind the paste prompt, and split UTF-8 characters reach the pane intact.
 - If you switch sessions or hosts during a paste, `rex-tui` discards the whole paste.
 - In `rex-gui`, **Snappy** tab switches skip extra redraws after the slide and fade finish on tabs without floating panes.

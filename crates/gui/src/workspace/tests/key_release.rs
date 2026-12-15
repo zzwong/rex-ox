@@ -679,3 +679,99 @@ fn back_keeps_a_press_already_accepted_on_the_resumed_connection() {
         });
     });
 }
+
+#[::core::prelude::v1::test]
+fn refused_click_discards_enter_after_paste_but_keeps_addressed_input_and_earlier_release() {
+    use rex_core::{input::PhysicalKey, keys::RexKey};
+    let name = "refused_click_discards_enter_after_paste_but_keeps_addressed_input_and_earlier_release";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        workspace.update(cx, |ws, _, _| show_test_session(ws, "fixture-session")).unwrap();
+        install_input(workspace, cx, &ctl, rt.handle());
+        key(workspace, cx, "f5", 71, "press");
+        rt.block_on(async {
+            let press = expect_key(&mut peer, "f5", "press").await;
+            answer(&mut peer, &press, json!({"handled":false})).await;
+        });
+        workspace
+            .update(cx, |ws, _, cx| {
+                ws.rt = rt.handle().clone();
+                // Discard any paste delivery. A dropped paste cannot authorize the next Enter.
+                drop(start_ordered_worker(ws, &rt));
+                ws.focus_pane("b2", cx);
+                ws.queue_pane_paste(None, image_paste::PasteContent::Text("only for b2".into()), cx);
+                let physical = PhysicalKey { code: 36, pair_release: true };
+                ws.send_key_with_prefix(RexKey::named("enter"), &[], Some(physical), cx);
+                ws.send_key_with_prefix(RexKey { action: "repeat", ..RexKey::named("enter") }, &[], Some(physical), cx);
+                ws.release_terminal_key_code(36, Modifiers::default());
+                ws.send_remote_key(RexKey::named("escape"), Some("b1"), cx);
+                ws.release_terminal_key_code(71, Modifiers::default());
+                ws.call_ordered("fixture.after-keys", json!({}));
+            })
+            .unwrap();
+        rt.block_on(async {
+            let focus = expect_focus(&mut peer, "b2").await;
+            creation_tests::answer(&mut peer, &focus, json!({"error":{"code":"refused","message":"fixture"}})).await;
+            let addressed = request(&mut peer).await;
+            assert_eq!(addressed["payload"]["block_id"], "b1", "{addressed}");
+            assert_eq!(addressed["payload"]["key"], RexKey::named("escape").to_json());
+            answer(&mut peer, &addressed, json!({})).await;
+            let release = expect_key(&mut peer, "f5", "release").await;
+            answer(&mut peer, &release, json!({})).await;
+            let barrier = request(&mut peer).await;
+            assert_eq!(barrier["method"], "fixture.after-keys");
+            answer(&mut peer, &barrier, json!({})).await;
+        });
+        workspace
+            .update(cx, |ws, _, cx| {
+                assert_eq!(ws.focused_block().as_deref(), Some("b1"));
+                ws.send_key(RexKey::named("enter"), cx);
+            })
+            .unwrap();
+        rt.block_on(async {
+            let fresh = expect_key(&mut peer, "enter", "press").await;
+            answer(&mut peer, &fresh, json!({})).await;
+            quiet(&mut peer).await;
+        });
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn unanswered_click_discards_keys_without_a_paste_or_view() {
+    use rex_core::keys::RexKey;
+    let name = "unanswered_click_discards_keys_without_a_paste_or_view";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        let ctl = ctl.with_short_reply_deadline();
+        workspace.update(cx, |ws, _, _| show_test_session(ws, "fixture-session")).unwrap();
+        install_input(workspace, cx, &ctl, rt.handle());
+        workspace
+            .update(cx, |ws, _, cx| {
+                ws.rt = rt.handle().clone();
+                drop(start_ordered_worker(ws, &rt));
+                ws.focus_pane("b2", cx);
+                ws.send_key(RexKey::typed('x'), cx);
+                ws.send_key(RexKey::named("enter"), cx);
+                ws.submit_focus("session.focus_next_pane", json!({"session_id": ws.shown_id()}));
+                ws.send_key(RexKey::named("f7"), cx);
+                ws.call_ordered("fixture.after-keys", json!({}));
+            })
+            .unwrap();
+        rt.block_on(async {
+            let _unanswered = expect_focus(&mut peer, "b2").await;
+            let next = request(&mut peer).await;
+            assert_eq!(next["method"], "session.focus_next_pane", "{next}");
+            answer(&mut peer, &next, json!({"revision": 3})).await;
+            let press = expect_key(&mut peer, "f7", "press").await;
+            answer(&mut peer, &press, json!({})).await;
+            let barrier = request(&mut peer).await;
+            assert_eq!(barrier["method"], "fixture.after-keys");
+            answer(&mut peer, &barrier, json!({})).await;
+            quiet(&mut peer).await;
+        });
+        ctl.close();
+    });
+}
