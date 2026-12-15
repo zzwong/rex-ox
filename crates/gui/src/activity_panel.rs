@@ -956,7 +956,6 @@ impl Workspace {
         let filter = p.filter.clone();
         let empty = if filter.read(cx).value().trim().is_empty() { EMPTY } else { "No matching activity" };
         let closing = p.reveal.closing;
-        let mut status = None;
         // The highlight and the clickable rows end before the track.
         let row_left = px(PAD);
         let row_right = row_left + crate::scrollbars::TRACK_WIDTH;
@@ -973,9 +972,6 @@ impl Workspace {
                 let i = n;
                 n += 1;
                 let lit = i == selected;
-                if lit {
-                    status = Some(format!("{}, {} of {count}", line.option_label(), i + 1));
-                }
                 let row = self.activity_row(
                     line,
                     RowStyle { lit, fill: None, hover: None },
@@ -1060,19 +1056,10 @@ impl Workspace {
                                 )
                                 .child(crate::scrollbars::vertical(&scroll, theme)),
                         )
-                        // Only the sidebar list owns focus. Announce the popover highlight
-                        // separately so the filter keeps its text input and caret.
-                        .when(!closing, |card| {
-                            card.child(
-                                div()
-                                    .id("activity-status")
-                                    .absolute()
-                                    .role(Role::Status)
-                                    .aria_label(status.unwrap_or_else(|| empty.to_owned()))
-                                    .a11y_synthetic_children(|tree| {
-                                        tree.parent_node().set_live(accesskit::Live::Polite)
-                                    }),
-                            )
+                        // Orca speaks selection changes while the filter owns focus.
+                        // Only an empty list needs a separate announcement.
+                        .when(count == 0 && !closing, |card| {
+                            card.child(crate::a11y::notice_status(div().id("activity-empty").absolute(), empty))
                         })
                         .child(
                             div().mx(px(PAD)).mt(px(6.0)).flex().items_center().gap(px(6.0)).child(
@@ -1295,7 +1282,7 @@ mod tests {
         let name = "activity_popover_exposes_the_highlight_while_the_filter_keeps_focus";
         with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
             cx.simulate_accessibility_activation();
-            let check = |cx: &mut VisualTestContext, selected: &[bool], status: &str| {
+            let check = |cx: &mut VisualTestContext, selected: &[bool]| {
                 cx.update(|window, cx| {
                     window.draw(cx).clear(cx);
                     let tree: serde_json::Value =
@@ -1304,7 +1291,10 @@ mod tests {
                     assert_eq!(nodes[tree["gpui_focus"].as_str().unwrap()]["aria"]["label"], "Filter Activity");
                     let mut aria = nodes.values().map(|node| &node["aria"]);
                     assert!(aria.clone().all(|node| !node.to_string().contains("private-message")));
-                    assert!(aria.any(|node| node["role"] == "Status" && node["label"] == status));
+                    assert_eq!(
+                        aria.any(|node| node["role"] == "Status" && node["label"] == "No matching activity"),
+                        selected.is_empty()
+                    );
                     let list = nodes
                         .values()
                         .find(|node| node["aria"]["role"] == "ListBox" && node["aria"]["label"] == "Activity")
@@ -1340,16 +1330,16 @@ mod tests {
                         ws.activity_panel.as_ref().unwrap().filter.clone()
                     })
                     .unwrap();
-                check(cx, &[true, false], "Build · Working, 1 of 2");
+                check(cx, &[true, false]);
                 cx.simulate_keystrokes("down");
-                check(cx, &[false, true], "Build · Working, 2 of 2");
+                check(cx, &[false, true]);
                 cx.simulate_keystrokes("up");
-                check(cx, &[true, false], "Build · Working, 1 of 2");
+                check(cx, &[true, false]);
                 cx.update(|window, cx| filter.update(cx, |i, cx| i.set_value("lint", window, cx)));
-                check(cx, &[true], "Build · Working, 1 of 1");
+                check(cx, &[true]);
                 cx.update(|window, cx| filter.update(cx, |i, cx| i.set_value("missing", window, cx)));
                 cx.simulate_keystrokes("down enter");
-                check(cx, &[], "No matching activity");
+                check(cx, &[]);
                 cx.simulate_keystrokes("escape");
                 assert!(workspace.update(cx, |ws, window, _| ws.surface.focus.is_focused(window)).unwrap());
             }
