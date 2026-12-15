@@ -1,5 +1,8 @@
 # Vendor patches
 
+See the [standalone GPUI port plan](../docs/gpui-port.md) for the target
+versions and the decision for each patch.
+
 ## Verify all six trees
 
 From the repository root, pass local copies of the six published crate
