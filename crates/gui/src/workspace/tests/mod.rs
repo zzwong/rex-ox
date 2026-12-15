@@ -205,7 +205,21 @@ fn late_close_blocks_restart_for_the_full_hold_after_its_reply() {
         assert_eq!(app.update(restart::blocked), Some(Blocked::UnconfirmedClose));
         assert_eq!(app.update(|cx| restart::blocked_with(before_reply, cx)), None);
         resume();
+        // Undo holds the same transaction across its request. The restart
+        // check must not wait for that transaction to finish to revoke consent.
+        let (gate, connection) =
+            window.update(&mut app, |ws, _, _| (ws.attachments.clone().unwrap(), ws.accepted_epoch())).unwrap();
+        let busy = gate.begin(connection).await.unwrap();
         answer(&mut peer, &close, json!({"payload":{"revision":5}})).await;
+        timeout(wait, async {
+            while app.update(|cx| restart::blocked_with(before_reply, cx)).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("late success must invalidate consent before attachment cleanup");
+        let after_reply = UndoConsent::through_now();
+        drop(busy);
         timeout(wait, async {
             while app.update(restart::blocked) == Some(Blocked::UnconfirmedClose) {
                 tokio::task::yield_now().await;
@@ -214,6 +228,7 @@ fn late_close_blocks_restart_for_the_full_hold_after_its_reply() {
         .await
         .unwrap();
         assert_eq!(app.update(|cx| restart::blocked_with(before_reply, cx)), Some(Blocked::UndoClose));
+        assert_eq!(app.update(|cx| restart::blocked_with(after_reply, cx)), None);
         pause();
         advance(Duration::from_secs(45)).await;
         assert_eq!(

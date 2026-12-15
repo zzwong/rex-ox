@@ -344,9 +344,12 @@ session or run your startup command again.
 minutes with **Longer undo**. The ten-second wait starts on its own once
 all restart conditions are met. If a close times out, Rex Ox waits for the
 server's reply before it starts counting the undo period. If the connection
-drops and the reply is lost, Rex Ox waits up to ten minutes from the loss.
-This covers the longest possible hold. Rex Ox then releases any attachment
-kept only for that close and resumes the idle check automatically.
+stays open but the server never answers, there is no automatic restart.
+If the connection drops and the reply is lost, Rex Ox waits up to 10
+minutes and 16 seconds from the loss. This allows 16 seconds beyond the
+longest undo period. A close the server applies later can still lose its
+undo history. When the wait ends, Rex Ox releases any attachment kept only
+for that close and resumes the idle check automatically.
 
 To restart sooner, even if a close reply is missing, choose **Install
 Update and Relaunch** in the **Command Palette** and confirm with **Install

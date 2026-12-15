@@ -169,7 +169,7 @@ impl Blocked {
             Self::UndoClose => "Waiting until Undo Close expires.",
             Self::UnconfirmedClose => "Waiting for the server to confirm a close.",
             Self::LostClose => {
-                "A close reply was lost. Waiting up to ten minutes for Undo Close to expire. You can restart now instead."
+                "A close reply was lost. Waiting up to 10 minutes and 16 seconds for Undo Close to expire. To restart sooner, choose Install Update and Relaunch in the Command Palette."
             }
             Self::Attachment => "Wait for each workspace to connect and finish switching sessions or hosts.",
             Self::Host => "Choose a saved host or This Computer in each workspace before restarting.",

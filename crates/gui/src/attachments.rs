@@ -22,13 +22,14 @@ pub(crate) use undo::{UndoBlock, UndoConsent};
 
 // preview.25 restores at 59.5 s and refuses at 60.5 s. Count from the
 // reply, with a margin before freeing the session.
-const HOLD_FOR: Duration = Duration::from_secs(61);
+const EXPIRY_MARGIN: Duration = Duration::from_secs(1);
+const HOLD_FOR: Duration = Duration::from_secs(60).saturating_add(EXPIRY_MARGIN);
 
 pub(crate) fn close_lease(payload: &Value) -> Duration {
     // Use the argument selected for this connection. Older servers always
     // get a boolean, even when the client requested a longer hold.
     match payload["undoable_for_secs"].as_u64() {
-        Some(seconds) => Duration::from_secs(seconds) + Duration::from_secs(1),
+        Some(seconds) => Duration::from_secs(seconds) + EXPIRY_MARGIN,
         None => HOLD_FOR,
     }
 }
@@ -310,6 +311,10 @@ impl Attachments {
     pub(crate) async fn reconnect(&self, connection: u64, client_since: u64) -> anyhow::Result<Transaction<'_>> {
         let mut leases = self.0.leases.lock().await;
         anyhow::ensure!(self.current(connection), "The Rex connection changed");
+        // A claimed resume cannot preserve leases or undo history if the
+        // control identified a different client in the handshake chain.
+        let client_since =
+            if self.0.control.same_client_on_event(leases.connection, connection) { client_since } else { connection };
         let resumed = leases.reconnect(connection, client_since);
         if resumed {
             // A confirmed resume inherits the attachments, but no task from

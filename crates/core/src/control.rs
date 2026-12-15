@@ -607,13 +607,13 @@ const SILENT_LIMIT: Duration = Duration::from_secs(50);
 /// restarting, and won't be back for this client.
 pub(crate) const LOCAL_GIVE_UP: Duration = Duration::from_secs(60);
 
-/// How long a request waits for its answer unless [`SLOW_METHODS`] names
+/// How long a request waits for its answer unless `SLOW_METHODS` names
 /// it. A server that has stopped answering is found by the keepalive, but
 /// one that ignores a single request would otherwise hold its caller
 /// forever. The slowest of the remaining methods by the server's own
 /// limits is `server.tailscale.*`, which fails when Tailscale doesn't
 /// accept it within 10 s; the rest answer once their work is done.
-const ANSWER_WITHIN: Duration = Duration::from_secs(15);
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(15);
 
 /// Methods the server may legitimately take longer than [`ANSWER_WITHIN`]
 /// to answer, and how long to wait for each.

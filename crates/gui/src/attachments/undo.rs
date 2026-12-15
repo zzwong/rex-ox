@@ -23,6 +23,12 @@ pub(super) struct History {
     lost: HashMap<String, Instant>,
 }
 
+impl History {
+    fn invalidate_consent(&mut self) {
+        self.latest = LAST_CLOSE.fetch_add(1, Ordering::SeqCst) + 1;
+    }
+}
+
 pub(crate) enum UndoBlock {
     Unconfirmed,
     Lost,
@@ -48,10 +54,13 @@ impl Attachments {
 
 impl Transaction<'_> {
     pub(super) fn record_close(&mut self, method: &str, session: &str, lease: Duration) {
-        let deadline = Instant::now() + lease;
+        self.gate.0.undo.lock().unwrap().invalidate_consent();
+        self.hold_close(method, session, Instant::now() + lease);
+    }
+
+    fn hold_close(&mut self, method: &str, session: &str, deadline: Instant) {
         {
             let mut history = self.gate.0.undo.lock().unwrap();
-            history.latest = LAST_CLOSE.fetch_add(1, Ordering::SeqCst) + 1;
             history.until = history.until.max(Some(deadline));
         }
         if method == "session.destroy" {
@@ -74,7 +83,7 @@ impl Transaction<'_> {
     ) {
         {
             let mut history = self.gate.0.undo.lock().unwrap();
-            history.latest = LAST_CLOSE.fetch_add(1, Ordering::SeqCst) + 1;
+            history.invalidate_consent();
             history.unconfirmed = true;
         }
         let Some(late) = late else {
@@ -89,6 +98,15 @@ impl Transaction<'_> {
             let accepted = late.accepted().await;
             let observed = Instant::now();
             let Some(gate) = weak.upgrade().map(Attachments) else { return };
+            if accepted == Some(true) {
+                // Undo can hold the attachment lock across an RPC. A restart
+                // check during that wait must already see the new history.
+                let mut history = gate.0.undo.lock().unwrap();
+                if !gate.0.control.same_client_on_event(connection, connection) {
+                    return;
+                }
+                history.invalidate_consent();
+            }
             let leases = gate.0.leases.lock().await;
             if !gate.0.control.same_client_on_event(connection, leases.connection) {
                 return;
@@ -104,7 +122,7 @@ impl Transaction<'_> {
                 return;
             };
             if accepted {
-                tx.record_close(&method, &session, lease);
+                tx.hold_close(&method, &session, observed + lease);
             }
             gate.0.undo.lock().unwrap().unconfirmed = !tx.leases.unconfirmed.is_empty();
             if !accepted {
@@ -114,12 +132,13 @@ impl Transaction<'_> {
     }
 
     fn lost_close(&mut self, session: &str, observed: Instant) {
-        // No reply can arrive on the replacement socket. Allow the server's
-        // longest hold, even if the request asked for less.
-        let until = observed + Duration::from_secs(rex_core::session::close::MAX_UNDO_SECS);
-        // An empty Undo can clear a longer confirmed hold before this one ends.
-        self.leases.extend_hold(session, until);
-        self.gate.schedule(self.socket.connection, session, until);
+        // The server can still apply a close after the connection drops.
+        // One request deadline is a buffer, not a bound on that delay.
+        let until = observed
+            + Duration::from_secs(rex_core::session::close::MAX_UNDO_SECS)
+            + control::ANSWER_WITHIN
+            + EXPIRY_MARGIN;
+        self.keep_until(session, until);
         let mut history = self.gate.0.undo.lock().unwrap();
         history.unconfirmed = !self.leases.unconfirmed.is_empty();
         history.lost.retain(|_, deadline| *deadline > observed);
@@ -133,7 +152,12 @@ impl Transaction<'_> {
         history.until = None;
         let now = Instant::now();
         for (session, deadline) in &mut self.leases.deadlines {
-            *deadline = history.lost.get(session).copied().unwrap_or(now);
+            let next = history.lost.get(session).copied().unwrap_or(now);
+            if now < next && next < *deadline {
+                // A resume re-arms only the longest hold on the new socket.
+                self.gate.schedule(self.socket.connection, session, next);
+            }
+            *deadline = next;
         }
     }
 }
