@@ -155,7 +155,7 @@ mod tests {
         assert_eq!(dirs("", &home), [runtime.clone(), home.join(".cache")]);
         assert_eq!(dirs("/cache/lab", &home), [runtime.clone(), PathBuf::from("/cache/lab")]);
         // Relative values are not the user's directories.
-        assert_eq!(dirs("cache", Path::new("lab")), [runtime.clone()]);
+        assert_eq!(dirs("cache", Path::new("lab")), std::slice::from_ref(&runtime));
         assert_eq!(dirs("cache", &home), [runtime, home.join(".cache")]);
     }
 
