@@ -817,6 +817,40 @@ Ctrl+] then D detached with exit status zero. These runs checked bytes
 and grid dimensions. They did not check physical input, glyph placement,
 SSH or an input method.
 
+#### xterm with nested tmux and loopback SSH
+
+On Xvfb, xterm 411 delivered the same input to `tui-demo` on four
+paths. Each used a fresh Rex Server 1.0.1 at r31. The two SSH paths
+used OpenSSH 10.2p1 with a private loopback server. Both tmux 3.8
+servers used empty configurations. A PTY recorder queried Kitty
+keyboard flags while `rex-tui` was attached.
+
+| Host path | `TERM` | Kitty flags | Pane grid before and after resize |
+| --- | --- | --- | --- |
+| xterm | `xterm` | No reply | 86×32 to 66×21 |
+| xterm → SSH | `xterm` | No reply | 86×32 to 66×21 |
+| xterm → tmux → tmux | `tmux-256color` | No reply | 86×30 to 66×19 |
+| xterm → SSH → tmux → tmux | `tmux-256color` | No reply | 86×30 to 66×19 |
+
+XTEST repeated the Ghostty sequence above with Shift+Insert and a
+GTK 3 UTF-8 primary selection. xterm used `-u8` and
+`VT100.i18nSelections: true`. Each pane received exactly
+`atlas界🙂é€@é`. With mouse reporting on, a click produced one press
+and one release at column 20, row 9. OSC 10 and 11 returned black
+on white. Ctrl+] then D detached with exit status zero.
+
+On all four paths, the PTY recorder sent SIGTSTP to `rex-tui`, waited
+for the process to stop and sent SIGCONT. The pane received `resume`
+once after the client resumed.
+
+On both paths without tmux, the recorder changed xterm's foreground
+and background with OSC 10 and 11. After focus left and returned, the
+pane reported `#ebdcab` and `#142738`. This checks a focus refresh.
+It does not test desktop notifications or live changes through tmux.
+
+These paths did not test a second machine, physical typing, glyph
+placement or IME composition.
+
 ### Kitty graphics
 
 `rex-tui` draws the pane's text, not its graphics. A pane program can get a
