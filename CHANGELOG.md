@@ -18,7 +18,7 @@ development before that launch.
 
 ### Changed
 
-- On Wayland, `rex-gui` waits 16 ms before hiding the pointer as you type in the window under it. This can show the first reply sooner on GNOME.
+- On Wayland, `rex-gui` waits 16 ms before hiding the pointer when you start typing in an idle window under it. This can show the first reply sooner on GNOME.
 
 ## [1.5.0] - 2026-12-15
 

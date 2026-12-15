@@ -1501,10 +1501,11 @@ impl WaylandConnection {
         let Some(pointer) = &state.mouse_focused_window else {
             return;
         };
-        if !state
-            .keyboard_focused_window
-            .as_ref()
-            .is_some_and(|w| w.ptr_eq(pointer))
+        if !pointer.frame_loop_parked()
+            || !state
+                .keyboard_focused_window
+                .as_ref()
+                .is_some_and(|w| w.ptr_eq(pointer))
         {
             state.hide_cursor_until_mouse_moves();
             return;
