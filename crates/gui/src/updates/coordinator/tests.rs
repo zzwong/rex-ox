@@ -146,6 +146,63 @@ fn rollback_suppression_after_veto_of_a_newer_proposal() {
 }
 
 #[test]
+fn conflicting_retired_source_keeps_the_veto_unresolved() {
+    offline(|base, script| {
+        let installed = veto_relaunch(&base);
+        let name = installed.selected.to_str().unwrap();
+        let source = format!("source-{name}.json");
+        Journal::open(&base.data).unwrap().0.save(&source, &"9.0.4").unwrap();
+        terminal(script, &["--rollback"]);
+        let restored = installed.reread().unwrap();
+        assert_eq!(restored.selected, base.selected);
+        assert!(inspect(&restored).is_err());
+        let journal = Journal::open(&base.data).unwrap();
+        assert!(journal.0.path().join("transaction.json").exists());
+        assert!(!journal.suppressed("9.0.4").unwrap());
+    });
+}
+
+#[test]
+fn older_rollback_requires_consistent_evidence_for_the_retired_source() {
+    offline(|base, script| {
+        let installed = veto_relaunch(&base);
+        terminal(script, &["--rollback"]);
+        let journal = Journal::open(&base.data).unwrap();
+        let dir = journal.0.path();
+        let name = installed.selected.to_str().unwrap();
+        let source = format!("source-{name}.json");
+        // The 1.4.0 rollback switches back without publishing a version marker.
+        std::fs::remove_file(dir.join("rolled-back-9.0.2.json")).unwrap();
+        journal.0.save(&source, &"9.0.4").unwrap();
+        assert!(journal.inspect(&base).is_err());
+        assert!(!journal.suppressed("9.0.4").unwrap());
+        std::fs::remove_file(dir.join(&source)).unwrap();
+        assert!(journal.inspect(&base).is_err());
+        journal.0.save(&source, &"9.0.2").unwrap();
+        std::fs::remove_file(dir.join(format!("verified-{name}.json"))).unwrap();
+        assert!(journal.inspect(&base).is_err());
+        assert!(dir.join("transaction.json").exists());
+    });
+}
+
+#[test]
+fn missing_terminal_rollback_evidence_blocks_automatic_reinstallation_without_a_proposal() {
+    offline(|base, script| {
+        terminal(script, &["--tarball", "--update", "--version", "v9.0.2"]);
+        let installed = base.reread().unwrap();
+        let dir = base.data.join(".rex-ox-update-v1");
+        for prefix in ["verified", "source"] {
+            std::fs::remove_file(dir.join(format!("{prefix}-{}.json", installed.selected.to_str().unwrap()))).unwrap();
+        }
+        terminal(script, &["--rollback"]);
+        assert_eq!(base.reread().unwrap().selected, base.selected);
+        assert!(inspect(&base).is_err());
+        terminal(script, &["--tarball", "--update", "--version", "v9.0.3"]);
+        assert_eq!(inspect(&base.reread().unwrap()).unwrap().version, "9.0.3");
+    });
+}
+
+#[test]
 fn veto_then_terminal_update_and_offline_rollback_allows_a_newer_install() {
     offline(|base, script| {
         let installed = veto_relaunch(&base);

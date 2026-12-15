@@ -94,6 +94,37 @@ struct Rollback {
     version: String,
 }
 
+// A saved installer can leave the source in place instead of moving it to
+// the version marker. Neither file is an independent record of what ran.
+struct RollbackVersion {
+    number: String,
+    marked: bool,
+}
+
+impl RollbackVersion {
+    fn read(dir: &Directory, source: &str) -> io::Result<Option<Self>> {
+        let pending = dir.read::<String>(&format!("source-{source}.json"))?;
+        let Some(receipt) = dir.read::<Release>(&format!("verified-{source}.json"))? else {
+            if pending.is_some() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            return Ok(None);
+        };
+        let number = receipt.version;
+        if receipt.name != source || !digest(&receipt.identity) || version(&number).is_none() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let marker = dir.read::<String>(&format!("rolled-back-{number}.json"))?;
+        if pending.is_none() && marker.is_none()
+            || pending.is_some_and(|v| v != number)
+            || marker.as_ref().is_some_and(|v| v != &number)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Some(Self { number, marked: marker.is_some() }))
+    }
+}
+
 impl Record {
     fn confirmed_return(&self, selected: &Selection, dir: &Directory, store: &Path) -> io::Result<bool> {
         let Some(previous) = &self.previous else { return Ok(false) };
@@ -139,10 +170,7 @@ impl Record {
             && source != self.target
             && missing(&store.join(&source))
             && version(&number) > version(&selected.version)
-            && dir
-                .read::<Release>(&format!("verified-{source}.json"))?
-                .is_some_and(|r| r.name == source && r.version == number && digest(&r.identity))
-            && dir.read::<String>(&format!("rolled-back-{number}.json"))? == Some(number))
+            && RollbackVersion::read(dir, &source)?.is_some_and(|r| r.marked && r.number == number))
     }
 
     // Older rollback scripts consume .previous and prune the outgoing
@@ -211,6 +239,10 @@ impl Journal {
             .run(no_vote)
             .map_err(|_| invalid())?;
         let selection = Selection::parse(&packet, name).ok_or_else(invalid)?;
+        let store = tarball.data.join(".rex-ox-installer-v1");
+        if !missing(&store.join(name).join(".rollback-unconfirmed")) {
+            return Err(invalid());
+        }
         if let Some(mut record) = self.0.read::<Record>(FILE)? {
             if record.schema != 1
                 || !release_name(record.target.as_ref())
@@ -222,7 +254,6 @@ impl Journal {
             {
                 return Err(invalid());
             }
-            let store = tarball.data.join(".rex-ox-installer-v1");
             let target_gone = missing(&store.join(&record.target));
             let mut reconciled = record.reconcile(&selection, target_gone);
             let returned =
@@ -234,12 +265,19 @@ impl Journal {
             // rollback even if that proposal is vetoed or itself rolled back.
             if record.phase == Phase::RolledBack || reconciled == Some(Phase::RolledBack) {
                 self.record_rollback(&record.version)?;
-            } else if let Some(source) = record.retired_source(&selection)
-                && missing(&store.join(source))
-                && let Some(number) = self.0.read::<String>(&format!("source-{source}.json"))?
-            {
-                // This evidence can veto a retry, never resolve an unknown switch.
-                self.record_rollback(&number)?;
+            } else if let Some(source) = record.retired_source(&selection) {
+                // A proposal can be vetoed before either receipt exists. A
+                // retired base, in contrast, was definitely installed.
+                if let Some(retired) = RollbackVersion::read(&self.0, source)? {
+                    if !missing(&store.join(source))
+                        || (record.phase == Phase::Proposed && retired.number != record.version)
+                    {
+                        return Err(invalid());
+                    }
+                    self.record_rollback(&retired.number)?;
+                } else if record.phase == Phase::Unchanged {
+                    return Err(invalid());
+                }
             }
             match reconciled {
                 Some(phase) if phase != record.phase => {

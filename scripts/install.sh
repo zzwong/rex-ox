@@ -571,7 +571,7 @@ inspect_tarball() {
     awk -v root="$stem" '
         ($1 != "drwxr-xr-x" && $1 != "-rwxr-xr-x" && $1 != "-rw-r--r--") ||
         index($6, root "/") != 1 || index($6, "//") || NF != 6 || seen[$6]++ ||
-        $6 ~ /^[^/]+\/(\.payload\.sha256(\/|$)|\.previous(\/|$)|\.adopted-from-)/ ||
+        $6 ~ /^[^/]+\/((\.payload\.sha256|\.previous|\.rollback-unconfirmed)(\/|$)|\.adopted-from-)/ ||
         $6 !~ /^[A-Za-z0-9._\/-]+$/ || $6 ~ /(^|\/)\.\.?($|\/)/ ||
         (total += $3) > 268435456 { exit 1 }
         END { if (NR == 0) exit 1 }
@@ -776,11 +776,13 @@ mark_fresh_install() (
     printf '{"schema":1,"identity":"%s"}\n' "$identity" > "$dir/fresh.json"
 )
 
-# Bind the version both staged clients reported to their release directory
-# and payload inventory. Rollback must not run a broken outgoing client.
+# Unlike a live switch, offline rollback can span boots and device renumbering.
+# Bind the reported version to the release name and its payload inventory.
 verified_release() (
-    id=$(base=$1 base_identity) || exit 1
-    printf '{"name":"%s","version":"%s","identity":"%s"}' "$1" "$2" "$id"
+    inventory=$store/$1/.payload.sha256
+    [ -f "$inventory" ] && [ ! -L "$inventory" ] || exit 1
+    payload=$(sha256sum < "$inventory") || exit 1
+    printf '{"name":"%s","version":"%s","identity":"%s"}' "$1" "$2" "${payload%% *}"
 )
 
 remember_rollback_source() (
@@ -819,7 +821,7 @@ suppress_outgoing() (
     verified=$dir/verified-$old.json
     private_record "$verified" 600 || exit 1
     expected=$(verified_release "$old" "$number") || exit 1
-    printf '%s' "$expected" | cmp -s -- - "$verified" || exit 1
+    [ "$(stat -c %s -- "$verified")" = "${#expected}" ] && [ "$(head -n 1 -- "$verified")" = "$expected" ] || exit 1
     # Publish before consuming the selector. While it is still selected the
     # same version cannot be a newer update, even if the switch is interrupted.
     marker=$dir/rolled-back-$number.json
@@ -833,6 +835,7 @@ suppress_outgoing() (
 # A retry needs both inputs. Keep the version veto: it may predate this
 # attempt, and the still-selected version cannot be a newer update.
 restore_rollback_inputs() {
+    if [ -n "$hold" ]; then rm -f -- "$hold" || say 'Could not lift the desktop update hold.'; fi
     if [ -n "$consumed" ]; then
         ln -sT -- "$consumed" "$store/$previous/.previous" || say 'Could not restore the previous release link.'
     fi
@@ -956,9 +959,21 @@ rollback_tarball() {
     consumed=$(old=$previous previous_release) || consumed=''
     if ! literal_link "$store/$previous/.previous" "$consumed" || [ "$consumed" = "$old" ]; then consumed=''; fi
     rm -f -- "$store/$previous/.previous" || die 'Could not clear the saved rollback record. Nothing was switched.'
+    hold=''
     outgoing=$(suppress_outgoing) || {
         outgoing=''
-        say 'Could not save the version you are leaving. Rex Ox may install it automatically again.'
+        # The desktop knows the verified pair for its own rollback. A terminal
+        # rollback can have no journal at all, or a read-only one. Keep the
+        # hold with the release it protects, even if the rename result is lost.
+        if [ -z "$expected_id" ] && ! exists "$store/$previous/.rollback-unconfirmed"; then
+            hold=$store/$previous/.rollback-unconfirmed
+            if ! (umask 077; set -C; : > "$hold"); then
+                hold=''
+                restore_rollback_inputs
+                die 'Could not pause desktop updates for the previous release. Nothing was switched.'
+            fi
+        fi
+        say 'Could not save the version you are leaving. Older versions of Rex Ox may install it automatically again.'
     }
     switch_tarball "$previous"
     if [ -n "$consumed" ] && [ -n "$outgoing" ]; then
@@ -1350,7 +1365,7 @@ release_inventory() (
         if ! (links require_payload_record) || ! awk -v uid="$uid" -v prefix="$2" '
             length($1) != 64 || $1 ~ /[^0-9a-f]/ || $0 != $1 "  " $2 ||
             $2 !~ /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/ || $2 ~ /(^|\/)\.\.?($|\/)/ ||
-            $2 ~ /^(\.payload\.sha256|\.previous)(\/|$)|^\.adopted-from-/ || seen[$2]++ { exit 1 }
+            $2 ~ /^(\.payload\.sha256|\.previous|\.rollback-unconfirmed)(\/|$)|^\.adopted-from-/ || seen[$2]++ { exit 1 }
             {
                 path = prefix "/" $2
                 printf "f %s %s%c", uid, path, 0
@@ -1363,6 +1378,9 @@ release_inventory() (
         fi
         if target=$(readlink -- .previous) && release_name "$target" && [ "$target" != "$2" ] && literal_link .previous "$target"; then
             owned_entry l "$2/.previous"
+        fi
+        if private_record .rollback-unconfirmed 600 && ! [ -s .rollback-unconfirmed ]; then
+            owned_entry f "$2/.rollback-unconfirmed"
         fi
         for marker in .adopted-from-view-*; do
             if hex_id "${marker#.adopted-from-view-}" 32 && private_record "$marker" 600 && ! [ -s "$marker" ]; then
