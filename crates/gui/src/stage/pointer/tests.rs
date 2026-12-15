@@ -2309,10 +2309,12 @@ fn pane_menu_key_uses_the_focused_pane_after_bindings() {
         "pane_menu_key_uses_the_focused_pane_after_bindings",
         true,
         |workspace, cx| {
-            workspace
+            let _peer = workspace
                 .update(cx, |ws, window, cx| {
+                    let peer = crate::workspace::tests::install_test_terminal_peer(ws);
                     exited_panes(ws, None, HeaderMode::Always);
                     ws.surface.focus.focus(window, cx);
+                    peer
                 })
                 .unwrap();
             let key = |cx: &mut gpui_kit::App, text: &'static str, is_held| {

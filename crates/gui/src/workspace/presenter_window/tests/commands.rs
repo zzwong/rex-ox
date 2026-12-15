@@ -612,6 +612,10 @@ fn copy_block_id_from_the_pane_window_terminal_menu() {
         let (_rt, _peer, presenter) = setup_scoped_commands(owner, cx, "pane.copy_id", true, true);
         owner
             .update(cx, |ws, _, cx| {
+                ws.take_keymap(&json!({"bindings":[
+                    {"keys":["enter"],"action":crate::commands::RESTORE_TAB_WINDOW_ACTION},
+                    {"keys":["down", "alt+f6"],"action":crate::commands::RESTORE_TAB_WINDOW_ACTION},
+                ]}));
                 let token = ws.lent_pane_presenter(TARGET).unwrap();
                 ws.with_surface(SurfaceKey::Presenter(token), |ws| {
                     ws.open_context_menu(ws.terminal_menu(TARGET), Some(TARGET.into()), Default::default(), cx);
@@ -624,14 +628,21 @@ fn copy_block_id_from_the_pane_window_terminal_menu() {
                     assert!(menu.enter_submenu(terminal));
                     let rename = (0..menu.entries.len()).find(|&i| menu.pick(i) == Some(Command::RenamePane)).unwrap();
                     assert_eq!(menu.pick(rename + 1), Some(Command::CopyPaneId));
-                    menu.hover(rename + 1);
+                    menu.hover(rename);
                 })
                 .unwrap();
             })
             .unwrap();
-        press(presenter, cx, &KeyDownEvent { keystroke: Keystroke::parse("enter").unwrap(), ..binding_press() });
+        for key in ["down", "enter"] {
+            press(presenter, cx, &KeyDownEvent { keystroke: Keystroke::parse(key).unwrap(), ..binding_press() });
+        }
         assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(TARGET));
         assert_eq!(owner.read(cx).unwrap().toast.as_ref().unwrap().text.as_ref(), "Copied block ID");
+        presenter
+            .update(cx, |this, window, cx| {
+                assert!(!this.shortcut(&binding_press(), window, cx), "Down left a prefix in the keymap");
+            })
+            .unwrap();
     });
 }
 

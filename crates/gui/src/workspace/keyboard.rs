@@ -432,15 +432,18 @@ impl Workspace {
         {
             return false;
         }
-        let block = match self.surface.key {
-            super::SurfaceKey::Main if !self.session_input_paused() && !self.main_window_input_pending() => {
-                self.chosen_pane()
+        // A menu pins its actions to one pane. Relative focus may still be
+        // waiting for Rex to name that pane.
+        let target = match self.surface.key {
+            super::SurfaceKey::Main if !self.session_input_paused() && !self.displayed.awaiting_view_paint() => {
+                self.main_surface_target(cx)
             }
-            super::SurfaceKey::Presenter(token) if self.is_layer_stage() => self.presenter_input_block(token),
+            super::SurfaceKey::Presenter(token) if self.is_layer_stage() => {
+                self.presenter_input_block(token).and_then(|block| self.surface_target(self.entered_presenter(), block))
+            }
             _ => None,
         };
-        let Some(block) = block.filter(|block| self.is_terminal_block(block)).map(str::to_owned) else { return false };
-        self.open_terminal_menu(&block, None, cx)
+        target.is_some_and(|target| self.open_terminal_menu(&target.block, None, cx))
     }
 
     fn handle_presenter_shortcut(
@@ -992,6 +995,11 @@ impl Workspace {
         }
         if ev.is_none() && !self.overlay_action_takes_key("tab") {
             return;
+        }
+        // A bound Tab bypasses context_menu_key. Like other unhandled keys,
+        // it dismisses the menu before reaching its normal destination.
+        if self.surface.menu.is_some() {
+            self.close_context_menu(cx);
         }
         let composing_target = self.surface.typed_by.take().filter(|by| by.composition.is_some());
         let composing = ev.is_some_and(|ev| self.composition_owns_key(&ev.keystroke));

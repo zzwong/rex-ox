@@ -4,6 +4,41 @@ use serde_json::json;
 use super::*;
 
 #[::core::prelude::v1::test]
+fn pane_menu_key_waits_for_a_known_focus_target() {
+    use crate::workspace::tests::{
+        focused_pane_view, install_test_terminal_peer, show_test_snapshot, with_test_workspace,
+    };
+
+    with_test_workspace(module_path!(), "pane_menu_key_waits_for_a_known_focus_target", |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                let _peer = install_test_terminal_peer(ws);
+                let mut view = focused_pane_view("com.superlogical.terminal.shell");
+                view["windows"][0]["layers"][0]["layout"] = json!({"block_id": "b1"});
+                show_test_snapshot(ws, view);
+                ws.surface.painted.push(("b1".into(), Bounds::new(Point::default(), size(px(400.), px(300.)))));
+                ws.surface.focus.focus(window, cx);
+                let key = KeyDownEvent {
+                    keystroke: Keystroke::parse("menu").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                let pending = ws.expect_pane_focus(None, None);
+                ws.on_key_down(&key, window, cx);
+                assert!(ws.surface.menu.is_none(), "the old pane is still visible");
+                drop(pending);
+                let queued = ws.focus_order.track_pane_input(ws.accepted_epoch());
+                ws.on_key_down(&key, window, cx);
+                assert!(ws.surface.menu.is_none(), "a key still waits on relative focus");
+                drop(queued);
+                ws.on_key_down(&key, window, cx);
+                assert_eq!(ws.surface.menu.as_ref().unwrap().target.as_deref(), Some("b1"));
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_held_sequence_key_cannot_borrow_the_prefix_press() {
     use crate::server_keymap::{KeyState, Outcome, ServerKeymap};
 
