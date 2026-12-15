@@ -54,6 +54,9 @@ scope=${4:-full}"
 }
 
 case_ false false 'echo more >>README.md' docs
+case_ false false 'echo more >>SECURITY.md' docs
+case_ false false 'mkdir -p docs/images; touch docs/images/hero.png' docs
+case_ false false 'mkdir -p tools/lab; touch tools/lab/test_fixture.py; echo more >>README.md' lab
 case_ false false 'echo more >>docs/lab.md; echo new >docs/new.md' docs
 case_ false false 'git mv README.md docs/README.md' docs
 case_ true false 'echo more >>crates/core/src/lib.rs'
@@ -297,6 +300,7 @@ check_test_commands 0 "$tui_nextest
 test --config .github/ci-test.toml --locked --doc -p rex-core -p rex-tui" test tui
 check_test_commands 23 "$tui_nextest" test tui
 check_test_commands 0 "$tui_nextest --no-run" test-build tui
+check_test_commands 0 'check --locked -p rex-tui --bin rex-tui' tui-check
 check_test_commands 0 'clippy --locked -p rex-core -p rex-tui --all-targets -- -D warnings' clippy tui
 
 check_target_build_jobs() {

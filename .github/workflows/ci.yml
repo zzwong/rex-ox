@@ -197,6 +197,11 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
 
+      # A workspace build can enable GUI-only features on shared dependencies.
+      - name: Check rex-tui on its own
+        if: steps.scope.outputs.code != 'false'
+        run: scripts/check.sh tui-check
+
       - name: clippy
         if: steps.scope.outputs.code != 'false'
         env:
@@ -324,14 +329,23 @@ jobs:
           CHECK_SCOPE: ${{ steps.scope.outputs.scope }}
         run: |
           case "$CHECK_SCOPE" in
-            docs) echo 'Only documentation changed. No script tests ran.' ;;
+            docs) echo 'Only documentation changed. This job checks the release page and packaged README.' ;;
             advisories) echo 'This run checks for new dependency advisories only.' ;;
-            tui) echo 'Changes are limited to rex-tui and documentation. No script tests ran.' ;;
+            tui) echo 'Changes are limited to rex-tui and documentation. This job checks the release page and packaged README.' ;;
           esac >> "$GITHUB_STEP_SUMMARY"
 
       - name: Start lab unit tests
         if: steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'
         run: scripts/ci.sh start lab-tests scripts/check.sh lab-tests
+
+      # Documentation can accompany either scoped change. The full release
+      # script suite already runs these tests.
+      - name: Check the release page and packaged README
+        if: steps.scope.outputs.scope == 'docs' || steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'tui'
+        run: >-
+          python3 -I -B scripts/test-workflows.py
+          PagesTests.test_pages_stages_release_installer_and_project_page
+          PackagedReadmeTests
 
       # Before any package install, as in a fresh checkout's first minute.
       - name: Start offline script tests

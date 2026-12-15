@@ -21,7 +21,7 @@ mod pointer;
 mod sidebar_swipe;
 #[cfg(feature = "terminal-a11y-lab")]
 pub(crate) mod terminal_a11y;
-#[cfg(feature = "terminal-a11y-viewport-lab")]
+#[cfg(any(test, feature = "terminal-a11y-viewport-lab"))]
 mod terminal_viewport_fixture;
 
 pub(crate) use crate::float_resize::float_drawn_bounds;

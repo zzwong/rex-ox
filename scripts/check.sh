@@ -63,6 +63,7 @@ run_step() {
             fi
             ;;
         linux-notices) python3 -I -B scripts/test-linux-notices.py ;;
+        tui-check) cargo check --locked -p rex-tui --bin rex-tui ;;
         clippy) cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings ;;
         atlas) cargo test "${test_args[@]}" -p rex-gui --features terminal-bench-atlas --test atlas_stats ;;
         test)
@@ -146,6 +147,7 @@ run_local() {
     # Wait on the build as a job too, so a signal can interrupt the wait.
     (
         set +m
+        scripts/check.sh tui-check || exit "$?"
         if [[ $scope == full ]]; then scripts/check.sh atlas || exit "$?"; fi
         scripts/check.sh test "$scope"
     ) </dev/null &
