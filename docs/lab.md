@@ -3505,8 +3505,10 @@ After a typing key, look for one `wl_pointer.set_cursor` request with a
 null surface. Typing again while the pointer is hidden should leave it
 hidden. Move the pointer to restore its shape. Then send a key and motion
 together. If the client receives motion before the 16 ms timer fires,
-there should be no delayed hide. Repeat after moving focus away. Keep
-protocol logs private and exclude traced runs from the timing comparison.
+there should be no delayed hide. With the pointer still, send a key and
+switch keyboard focus away before the timer fires. Check that no hide
+follows. Keep protocol logs private and exclude traced runs from the timing
+comparison.
 
 ### Finger lift and scrollback
 
