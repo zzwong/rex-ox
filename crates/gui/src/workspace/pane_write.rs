@@ -242,8 +242,8 @@ impl Workspace {
         self.surface.cursor_blink_timer = None;
     }
 
-    /// Restart the visible phase. A lit cursor can keep its wake: that paint
-    /// or an earlier reply will schedule the next flip from the new start.
+    /// A lit cursor keeps its wake. That paint or an earlier reply will
+    /// schedule the next flip from the new start.
     fn restart_input_blink(&mut self, block: &str, now: Instant) -> bool {
         if let Some((due, true, _)) = &self.surface.cursor_blink_timer
             && *due > now
