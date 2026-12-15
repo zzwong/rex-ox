@@ -224,16 +224,6 @@ impl Workspace {
         )
     }
 
-    pub(crate) fn activate_refresh_retry(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(event, ClickEvent::Keyboard(_))
-            && !self.overlay_has_keys(window, cx)
-            && !self.question_modal(window)
-        {
-            self.surface.focus.focus(window, cx);
-        }
-        self.retry_refresh(cx);
-    }
-
     fn session_switch_notice(&mut self, theme: &Theme, max_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (choice, message) = if let Some((choice, name)) = self.session_switch_progress(cx) {
             (Some(choice), format!("Opening {name}…"))
@@ -247,7 +237,7 @@ impl Workspace {
                 ButtonStyle::Neutral,
                 true,
                 theme,
-                cx.listener(Self::activate_refresh_retry),
+                cx.listener(|ws, _, window, cx| ws.retry_refresh(window, cx)),
             )
             // The button can disappear between the press and release.
             .map_element(|button| button.capture_any_mouse_down(|_, window, _| window.prevent_default()))

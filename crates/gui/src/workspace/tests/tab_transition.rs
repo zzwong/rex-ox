@@ -1142,15 +1142,11 @@ fn announced_view_restarts_a_retired_read_after_recovery_and_allows_manual_retry
                 assert_eq!(ws.refresh_notice(cx), Some("Couldn’t refresh the session."));
                 let button = cx.focus_handle();
                 button.focus(window, cx);
-                let retry = ClickEvent::Keyboard(KeyboardClickEvent {
-                    button: KeyboardButton::Enter,
-                    bounds: Bounds::default(),
-                });
                 assert!(!ws.surface.focus.is_focused(window));
-                ws.activate_refresh_retry(&retry, window, cx);
+                ws.retry_refresh(window, cx);
                 assert!(ws.surface.focus.is_focused(window));
                 ws.command_in(Command::OpenPalette, window, cx);
-                ws.activate_refresh_retry(&retry, window, cx);
+                ws.retry_refresh(window, cx);
                 assert!(ws.palette.as_ref().unwrap().input.read(cx).focus_handle(cx).is_focused(window));
             })
             .unwrap();
