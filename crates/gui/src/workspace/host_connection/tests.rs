@@ -194,9 +194,18 @@ fn launch_window_host_switch_then_reconnect_leaves_last_session_unchanged() {
     );
 }
 
+#[::core::prelude::v1::test]
+fn disconnect_during_a_host_switch_keeps_the_current_workspace() {
+    assert_host_switch_last_session(
+        "disconnect_during_a_host_switch_keeps_the_current_workspace",
+        SwitchCase::DisconnectDuringSwitch,
+    );
+}
+
 #[derive(PartialEq)]
 enum SwitchCase {
     Ordinary,
+    DisconnectDuringSwitch,
     Launch,
     LaunchReconnect,
 }
@@ -209,7 +218,7 @@ fn assert_host_switch_last_session(name: &str, case: SwitchCase) {
     use serde_json::json;
 
     with_test_workspace(module_path!(), name, move |handle, cx| {
-        let launch_window = case != SwitchCase::Ordinary;
+        let launch_window = matches!(case, SwitchCase::Launch | SwitchCase::LaunchReconnect);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -247,6 +256,10 @@ fn assert_host_switch_last_session(name: &str, case: SwitchCase) {
                     sidebar_close: None,
                     notification_raise: None,
                 });
+                if case == SwitchCase::DisconnectDuringSwitch {
+                    assert!(crate::host_link::disconnect(&endpoint));
+                    ws.host_links_changed(cx);
+                }
                 ws.on_msg(
                     Msg::HostSwitchReady {
                         seq,
@@ -271,6 +284,16 @@ fn assert_host_switch_last_session(name: &str, case: SwitchCase) {
             })
             .unwrap();
         let switched = handle.entity(cx).unwrap().entity_id();
+        if case == SwitchCase::DisconnectDuringSwitch {
+            assert_eq!(switched, old);
+            let ws = handle.read(cx).unwrap();
+            assert_ne!(ws.endpoint(), endpoint);
+            assert!(ws.switches.host.is_none());
+            assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Host “Lab Beta” is disconnected");
+            assert!(crate::host_link::is_disconnected(&endpoint));
+            assert_eq!(last_session::load().as_ref(), Some(&previous));
+            return;
+        }
         assert_ne!(switched, old);
         let ws = handle.read(cx).unwrap();
         assert_eq!(ws.endpoint(), endpoint);
