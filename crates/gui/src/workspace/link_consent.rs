@@ -238,6 +238,13 @@ fn terminal_link(
     }
 }
 
+// The display directory survives gaps in terminal activity. A relative
+// file must use a process sample from the current connection instead.
+fn source_directory(activity: &crate::activity::Activity, session: &str, block: &str) -> Option<String> {
+    let terminal = activity.terminals.get(block).filter(|t| t.session == session)?;
+    terminal.titles.process.as_ref()?.raw_cwd.clone()
+}
+
 impl Workspace {
     fn projection_revision(&self, source: &Source) -> Option<ProjectionRevision> {
         source.projection?;
@@ -263,9 +270,7 @@ impl Workspace {
             .then(|| Source {
                 epoch: self.accepted_epoch(),
                 incarnation: self.incarnation(),
-                cwd: relative
-                    .then(|| self.activity.terminals.get(block).filter(|t| t.session == self.shown_id())?.cwd.clone())
-                    .flatten(),
+                cwd: relative.then(|| source_directory(&self.activity, self.shown_id(), block)).flatten(),
                 server: self.endpoint().to_owned(),
                 session: self.shown_id().to_owned(),
                 tab: self.stage_tab().and_then(|tab| tab.id()).map(str::to_owned),
@@ -865,6 +870,32 @@ mod tests {
         };
         assert_eq!(r.decide(Answer::AlwaysOpen, &now(), ask_first, remember), Outcome::Open(uri.clone()));
         assert_eq!(saved.get(), 1);
+    }
+
+    #[::core::prelude::v1::test]
+    fn relative_sources_require_a_fresh_process_directory() {
+        let mut activity = crate::activity::Activity::default();
+        let sample = |cwd| serde_json::json!({"foreground":{"pid": 8, "name": "sh", "cwd":cwd}});
+        let directory = |activity: &crate::activity::Activity| source_directory(activity, "s1", "b1");
+        activity.apply_front("s1", "b1", &sample("/first"), 1);
+        assert_eq!(directory(&activity).as_deref(), Some("/first"));
+        assert_eq!(source_directory(&activity, "other", "b1"), None);
+        activity.stale();
+        assert_eq!(directory(&activity), None);
+        activity.apply_front("s1", "b1", &sample("/second"), 2);
+        assert_eq!(directory(&activity).as_deref(), Some("/second"));
+        activity.rebase_titles();
+        assert_eq!(directory(&activity), None);
+        activity.apply_front("s1", "b1", &sample("/third"), 3);
+        activity.apply_front("s1", "b1", &serde_json::json!({"foreground":{"pid":9,"name":"build"}}), 4);
+        assert_eq!(directory(&activity), None);
+        let target = PromptTarget::parse("src/main.rs:5").unwrap();
+        let source = Source { cwd: directory(&activity), ..source() };
+        let request = Request { id: 1, source: source.clone(), target: target.clone() };
+        let current = Now { source: Some(source), target: Some(target), ..now() };
+        let decide = |answer| request.decide(answer, &current, ask_first, |_| unreachable!());
+        assert!(matches!(decide(Answer::Reveal), Outcome::Retry(_)));
+        assert_eq!(decide(Answer::CopyLocation), Outcome::CopyLocation("src/main.rs:5".into()));
     }
 
     #[::core::prelude::v1::test]
