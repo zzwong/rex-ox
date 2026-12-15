@@ -13,7 +13,6 @@ development before that launch.
 ### Fixed
 
 - **About Rex Ox** can check for updates and offer **Use previous version** after a reboot changes the filesystem device number for a verified tarball pair.
-
 - On one-line tarball installs, background downloads and **Install update** in **About Rex Ox** work when your home directory is a symlink.
 - In `rex-tui`, **Name session** and **Name window** reject a rename if you switched sessions or reconnected while editing the name.
 - In `rex-tui`, delayed paste markers keep multiline text behind the paste prompt, and split UTF-8 characters reach the pane intact.

@@ -1746,15 +1746,20 @@ inspect_selection() {
     # A supervised switch starts with a strict identity. It can establish a
     # missing receipt for a fresh predecessor only while that identity matches.
     remember='' saved_version=''
-    if [ -n "$saved" ] && [ "$previous" = "$saved" ]; then
+    if [ -n "$saved" ]; then
+        [ "$previous" = - ] || [ "$previous" = "$saved" ] || die 'The saved release changed.'
         dir=$data/.rex-ox-update-v1
         [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] ||
             die 'Invalid update directory.'
         verify_receipt "$old" "$expected_version" || die 'The installed receipt changed.'
+    fi
+    if [ -n "$saved" ] && [ "$previous" = "$saved" ]; then
         verified=$dir/verified-$previous.json
         if exists "$verified" || exists "$dir/source-$previous.json"; then
             private_record "$verified" 600 || die 'Missing saved receipt.'
-            saved_version=$(jq -er '.version' "$verified") || die 'Invalid saved receipt.'
+            saved_version=$(head -n 1 -- "$verified")
+            saved_version=${saved_version#*\"version\":\"}
+            saved_version=${saved_version%%\"*}
             valid_version "$saved_version" && verify_receipt "$previous" "$saved_version" ||
                 die 'The saved receipt changed.'
         elif [ "$previous_id" = "$saved_id" ]; then
@@ -1765,7 +1770,7 @@ inspect_selection() {
     fi
     current_output=$(versions "$store/$old/bin")
     if [ "$previous" != - ]; then
-        previous_output=$(versions "$store/$previous/bin" "${saved_version:-}")
+        previous_output=$(versions "$store/$previous/bin" "$saved_version")
         previous_version=$(reported_version "$previous_output")
         if [ -n "$remember" ]; then
             (umask 077; set -C; verified_release "$previous" "$previous_version" > "$verified") ||

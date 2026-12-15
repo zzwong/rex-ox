@@ -671,11 +671,18 @@ fn renumber_requires_both_original_inventories_even_after_a_successful_recheck()
             let content = fs::read_to_string(&file).unwrap();
             let hashes = fs::read_to_string(&inventory).unwrap();
             let replacement = format!("#!/bin/sh\necho ran > \"$HOME/probed\"\n{content}");
-            let hash = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
+            let hash =
+                |text: &str| Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
             let changed = hashes.replace(&hash(&content), &hash(&replacement));
             assert_ne!(changed, hashes);
             fs::write(&file, replacement).unwrap();
             fs::write(&inventory, changed).unwrap();
+            if release == &current.selected {
+                let link = store.join(release).join(".previous");
+                fs::remove_file(&link).unwrap();
+                assert!(journal.inspect(&current).is_err());
+                std::os::unix::fs::symlink(&base.selected, link).unwrap();
+            }
             assert!(journal.inspect(&current).is_err());
             assert!(!device.with_file_name("probed").exists());
             fs::write(&file, content).unwrap();
