@@ -1065,6 +1065,10 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    pub(super) fn frame_loop_parked(&self) -> bool {
+        self.frame_loop.get() == FrameLoop::Parked
+    }
+
     pub fn is_configured(&self) -> bool {
         self.frame_loop.get() != FrameLoop::Unconfigured
     }

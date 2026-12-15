@@ -1,0 +1,154 @@
+diff --git a/vendor/gpui_platform_linux/src/linux/wayland/client.rs b/vendor/gpui_platform_linux/src/linux/wayland/client.rs
+index 9f5d1ea7..058372b0 100644
+--- a/vendor/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/vendor/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -411,6 +411,7 @@ pub(crate) struct WaylandClientState {
+     loop_handle: LoopHandle<'static, ()>,
+     cursor_style: Option<CursorStyle>,
+     cursor_hidden_window: Option<WaylandWindowStatePtr>,
++    pending_cursor_hide: Option<RegistrationToken>,
+     clipboard: Clipboard,
+     data_offers: Vec<DataOffer<WlDataOffer>>,
+     primary_data_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>,
+@@ -864,6 +865,7 @@ impl WaylandClientStatePtr {
+         if let Some(window) = state.mouse_focused_window.take() {
+             if window.ptr_eq(&closed_window) {
+                 state.pointer_scroll.clear();
++                state.cancel_cursor_hide();
+             } else {
+                 state.mouse_focused_window = Some(window);
+             }
+@@ -883,6 +885,7 @@ impl WaylandClientStatePtr {
+
+ impl WaylandClientState {
+     fn release_pointer(&mut self) {
++        self.cancel_cursor_hide();
+         self.pointer_scroll = PointerScroll::default();
+         self.mouse_focused_window = None;
+         self.mouse_location = None;
+@@ -899,6 +902,12 @@ impl WaylandClientState {
+         }
+     }
+
++    fn cancel_cursor_hide(&mut self) {
++        if let Some(token) = self.pending_cursor_hide.take() {
++            self.loop_handle.remove(token);
++        }
++    }
++
+     fn hide_cursor_until_mouse_moves(&mut self) {
+         if self.cursor_hidden_window.is_some() {
+             return;
+@@ -917,6 +926,7 @@ impl WaylandClientState {
+     }
+
+     fn restore_cursor_after_hide(&mut self) {
++        self.cancel_cursor_hide();
+         if self.cursor_hidden_window.take().is_none() {
+             return;
+         }
+@@ -971,6 +981,7 @@ impl Drop for WaylandConnection {
+         }
+
+         let mut state = self.0.borrow_mut();
++        state.cancel_cursor_hide();
+         state.drag.cancel();
+         state.windows.clear();
+
+@@ -1202,6 +1213,7 @@ impl WaylandConnection {
+             enter_token: None,
+             cursor_style: None,
+             cursor_hidden_window: None,
++            pending_cursor_hide: None,
+             clipboard: Clipboard::new(conn.clone(), handle.clone()),
+             data_offers: Vec::new(),
+             primary_data_offer: None,
+@@ -1482,7 +1494,39 @@ impl WaylandConnection {
+     }
+
+     pub(crate) fn hide_cursor_until_mouse_moves(&self) {
+-        self.0.borrow_mut().hide_cursor_until_mouse_moves();
++        let mut state = self.0.borrow_mut();
++        if state.cursor_hidden_window.is_some() || state.pending_cursor_hide.is_some() {
++            return;
++        }
++        let Some(pointer) = &state.mouse_focused_window else {
++            return;
++        };
++        if !pointer.frame_loop_parked()
++            || !state
++                .keyboard_focused_window
++                .as_ref()
++                .is_some_and(|w| w.ptr_eq(pointer))
++        {
++            state.hide_cursor_until_mouse_moves();
++            return;
++        }
++
++        // On Mutter, hiding the pointer just before the key's first buffer
++        // can hold the reply behind a full frame callback. Give the reply a
++        // turn without delaying input or requesting an extra frame.
++        let client = Rc::downgrade(&self.0);
++        let timer = Timer::from_duration(Duration::from_millis(16));
++        match state.loop_handle.insert_source(timer, move |_, _, _| {
++            if let Some(client) = client.upgrade() {
++                let mut state = client.borrow_mut();
++                state.pending_cursor_hide = None;
++                state.hide_cursor_until_mouse_moves();
++            }
++            TimeoutAction::Drop
++        }) {
++            Ok(token) => state.pending_cursor_hide = Some(token),
++            Err(_) => state.hide_cursor_until_mouse_moves(),
++        }
+     }
+
+     pub(crate) fn is_cursor_visible(&self) -> bool {
+@@ -2085,6 +2129,8 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
+                 }
+
+                 state.wl_keyboard = Some(keyboard);
++            } else {
++                state.cancel_cursor_hide();
+             }
+             if !capabilities.contains(wl_seat::Capability::Pointer) {
+                 state.release_pointer();
+@@ -2168,6 +2214,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                 this.handle_keyboard_layout_change();
+             }
+             wl_keyboard::Event::Enter { surface, .. } => {
++                state.cancel_cursor_hide();
+                 state.keyboard_focused_window = get_window(&mut state, &surface.id());
+                 state.enter_token = Some(());
+
+@@ -2544,6 +2591,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 ..
+             } => {
+                 let position = point(px(surface_x as f32), px(surface_y as f32));
++                state.cancel_cursor_hide();
+                 state.serial_tracker.update(SerialKind::MouseEnter, serial);
+                 state.pointer_scroll.clear();
+                 state.mouse_focused_window = None;
+@@ -2581,6 +2629,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 }
+             }
+             wl_pointer::Event::Leave { .. } => {
++                state.cancel_cursor_hide();
+                 state.pointer_scroll.clear();
+                 if let Some(focused_window) = state.mouse_focused_window.take() {
+                     let input = PlatformInput::MouseExited(MouseExitEvent {
+diff --git a/vendor/gpui_platform_linux/src/linux/wayland/window.rs b/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+index a1850d3e..6baff07d 100644
+--- a/vendor/gpui_platform_linux/src/linux/wayland/window.rs
++++ b/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+@@ -1065,6 +1065,10 @@ impl WaylandWindowStatePtr {
+         }
+     }
+
++    pub(super) fn frame_loop_parked(&self) -> bool {
++        self.frame_loop.get() == FrameLoop::Parked
++    }
++
+     pub fn is_configured(&self) -> bool {
+         self.frame_loop.get() != FrameLoop::Unconfigured
+     }
