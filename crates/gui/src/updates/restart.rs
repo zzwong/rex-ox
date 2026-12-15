@@ -146,6 +146,7 @@ pub(crate) enum Blocked {
     Input,
     UndoClose,
     UnconfirmedClose,
+    LostClose,
     Attachment,
     Host,
     Limit,
@@ -165,8 +166,11 @@ impl Blocked {
             Self::Detached => "Close detached tab and pane windows before restarting.",
             Self::Dialog => "Finish editing and close dialogs in your workspaces before restarting.",
             Self::Input => "Wait for terminal input and pastes to finish.",
-            Self::UndoClose => "Wait for the Undo Close period to end before restarting.",
-            Self::UnconfirmedClose => "Rex Ox is waiting for the server to confirm a close.",
+            Self::UndoClose => "Waiting until Undo Close expires.",
+            Self::UnconfirmedClose => "Waiting for the server to confirm a close.",
+            Self::LostClose => {
+                "A close reply was lost. Waiting up to ten minutes for Undo Close to expire. You can restart now instead."
+            }
             Self::Attachment => "Wait for each workspace to connect and finish switching sessions or hosts.",
             Self::Host => "Choose a saved host or This Computer in each workspace before restarting.",
             Self::Limit => "Close some workspaces before restarting. Rex Ox can reopen up to 32 windows.",
@@ -190,6 +194,7 @@ impl Blocked {
             Self::Input => "Wait for terminal input",
             Self::UndoClose => "Wait for Undo Close to expire",
             Self::UnconfirmedClose => "Waiting for a close reply",
+            Self::LostClose => "A close reply was lost",
             Self::Attachment => "Wait for workspaces to connect",
             Self::Host => "Choose a saved host first",
             Self::Limit => "Close some workspaces first",

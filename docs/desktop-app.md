@@ -344,13 +344,17 @@ session or run your startup command again.
 minutes with **Longer undo**. The ten-second wait starts on its own once
 all restart conditions are met. If a close times out, Rex Ox waits for the
 server's reply before it starts counting the undo period. If the connection
-loses that reply, restart can stay blocked for the life of that client.
+drops and the reply is lost, Rex Ox waits up to ten minutes from the loss.
+This covers the longest possible hold. Rex Ox then releases any attachment
+kept only for that close and resumes the idle check automatically.
 
-To restart during the undo period, choose **Install and relaunch** or
-**Restart now**. Restarting clears **Undo Close** history in all workspaces.
-Choose **Cancel** to keep it. A new close can stop the restart even after
-you confirm. If you wait and the update check expires, check again and
-confirm the version you want. A check can expire after five minutes.
+To restart sooner, even if a close reply is missing, choose **Install
+Update and Relaunch** in the **Command Palette** and confirm with **Install
+and relaunch**. If the update is already installed, choose **Restart Rex
+Ox** and then **Restart now**. Restarting clears **Undo Close** history in
+all workspaces. Choose **Cancel** to keep it. A new close can stop the
+restart even after you confirm. A check can expire after five minutes.
+If it does, check again and confirm the version you want.
 
 If **Restart Rex Ox** is unavailable, the line under it says why. Wait for
 transfers and pane or tab moves to finish. This includes **Float Tab**

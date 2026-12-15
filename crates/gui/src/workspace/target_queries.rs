@@ -71,6 +71,7 @@ impl Workspace {
         if let Some(block) = self.attachments.as_ref().and_then(|a| a.undo_block(consent)) {
             return Err(match block {
                 crate::attachments::UndoBlock::Unconfirmed => Blocked::UnconfirmedClose,
+                crate::attachments::UndoBlock::Lost => Blocked::LostClose,
                 crate::attachments::UndoBlock::Held => Blocked::UndoClose,
             });
         }

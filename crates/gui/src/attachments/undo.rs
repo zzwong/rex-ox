@@ -20,21 +20,29 @@ pub(super) struct History {
     until: Option<Instant>,
     latest: u64,
     unconfirmed: bool,
+    lost: HashMap<String, Instant>,
 }
 
 pub(crate) enum UndoBlock {
     Unconfirmed,
+    Lost,
     Held,
 }
 
 impl Attachments {
     pub(crate) fn undo_block(&self, consent: UndoConsent) -> Option<UndoBlock> {
         let history = self.0.undo.lock().unwrap();
+        if history.latest <= consent.0 {
+            return None;
+        }
         if history.unconfirmed {
             return Some(UndoBlock::Unconfirmed);
         }
-        (history.latest > consent.0 && history.until.is_some_and(|until| until > Instant::now()))
-            .then_some(UndoBlock::Held)
+        let now = Instant::now();
+        if history.lost.values().any(|until| *until > now) {
+            return Some(UndoBlock::Lost);
+        }
+        history.until.is_some_and(|until| until > now).then_some(UndoBlock::Held)
     }
 }
 
@@ -64,16 +72,22 @@ impl Transaction<'_> {
         lease: Duration,
         late: Option<control::LateClose>,
     ) {
+        {
+            let mut history = self.gate.0.undo.lock().unwrap();
+            history.latest = LAST_CLOSE.fetch_add(1, Ordering::SeqCst) + 1;
+            history.unconfirmed = true;
+        }
+        let Some(late) = late else {
+            self.lost_close(session, Instant::now());
+            return;
+        };
         *self.leases.unconfirmed.entry(session.to_owned()).or_default() += 1;
-        self.gate.0.undo.lock().unwrap().unconfirmed = true;
-        // Losing the socket also loses the only proof. A resumed client can
-        // still own this history, so only a fresh client can forget it.
-        let Some(late) = late else { return };
         let weak = Arc::downgrade(&self.gate.0);
         let connection = self.socket.connection;
         let (method, session) = (method.to_owned(), session.to_owned());
         tokio::spawn(async move {
-            let Some(accepted) = late.accepted().await else { return };
+            let accepted = late.accepted().await;
+            let observed = Instant::now();
             let Some(gate) = weak.upgrade().map(Attachments) else { return };
             let leases = gate.0.leases.lock().await;
             if !gate.0.control.same_client_on_event(connection, leases.connection) {
@@ -85,6 +99,10 @@ impl Transaction<'_> {
             if *count == 0 {
                 tx.leases.unconfirmed.remove(&session);
             }
+            let Some(accepted) = accepted else {
+                tx.lost_close(&session, observed);
+                return;
+            };
             if accepted {
                 tx.record_close(&method, &session, lease);
             }
@@ -95,8 +113,27 @@ impl Transaction<'_> {
         });
     }
 
-    pub(super) fn clear_confirmed_history(&self) {
+    fn lost_close(&mut self, session: &str, observed: Instant) {
+        // No reply can arrive on the replacement socket. Allow the server's
+        // longest hold, even if the request asked for less.
+        let until = observed + Duration::from_secs(rex_core::session::close::MAX_UNDO_SECS);
+        // An empty Undo can clear a longer confirmed hold before this one ends.
+        self.leases.extend_hold(session, until);
+        self.gate.schedule(self.socket.connection, session, until);
+        let mut history = self.gate.0.undo.lock().unwrap();
+        history.unconfirmed = !self.leases.unconfirmed.is_empty();
+        history.lost.retain(|_, deadline| *deadline > observed);
+        let deadline = history.lost.entry(session.to_owned()).or_insert(until);
+        *deadline = (*deadline).max(until);
+    }
+
+    pub(super) fn clear_confirmed_history(&mut self) {
         // An empty Undo reply need not follow an outstanding session.destroy.
-        self.gate.0.undo.lock().unwrap().until = None;
+        let mut history = self.gate.0.undo.lock().unwrap();
+        history.until = None;
+        let now = Instant::now();
+        for (session, deadline) in &mut self.leases.deadlines {
+            *deadline = history.lost.get(session).copied().unwrap_or(now);
+        }
     }
 }

@@ -1,5 +1,6 @@
 pub(super) mod drag_resize;
 mod link_status;
+mod lost_close;
 mod script_question_routing;
 mod stage_scope;
 mod tab_transition;
@@ -141,7 +142,10 @@ fn restart_waits_for_queued_close_but_not_a_refusal() {
             peer
         })
         .unwrap();
-    let blocked = || app.update(restart::blocked).is_some_and(|reason| reason.reason().contains("Undo Close"));
+    let blocked = || {
+        app.update(|cx| restart::blocked_with(crate::attachments::UndoConsent::through_now(), cx))
+            .is_some_and(|reason| reason.reason().contains("Undo Close"))
+    };
     assert!(blocked());
     rt.block_on(async {
         let attach = request(&mut peer).await;
@@ -198,11 +202,12 @@ fn late_close_blocks_restart_for_the_full_hold_after_its_reply() {
         assert!(matches!(timeout(wait, replies.recv()).await.unwrap(), Some(Msg::Status(_))));
         advance(Duration::from_secs(18)).await;
         let before_reply = UndoConsent::through_now();
-        assert_eq!(app.update(|cx| restart::blocked_with(before_reply, cx)), Some(Blocked::UnconfirmedClose));
+        assert_eq!(app.update(restart::blocked), Some(Blocked::UnconfirmedClose));
+        assert_eq!(app.update(|cx| restart::blocked_with(before_reply, cx)), None);
         resume();
         answer(&mut peer, &close, json!({"payload":{"revision":5}})).await;
         timeout(wait, async {
-            while app.update(|cx| restart::blocked_with(UndoConsent::through_now(), cx)).is_some() {
+            while app.update(restart::blocked) == Some(Blocked::UnconfirmedClose) {
                 tokio::task::yield_now().await;
             }
         })

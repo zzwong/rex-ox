@@ -525,10 +525,8 @@ impl Transaction<'_> {
 
     pub(crate) async fn clear_history(&mut self) {
         self.clear_confirmed_history();
-        let now = Instant::now();
         let sessions: Vec<_> = self.leases.deadlines.keys().cloned().collect();
         for session in sessions {
-            self.leases.deadlines.insert(session.clone(), now);
             self.release_idle(&session).await;
         }
     }

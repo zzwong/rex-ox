@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::control::{self, Control};
 
 pub const UNDO_METHOD: &str = "client.undo_close";
+pub const MAX_UNDO_SECS: u64 = 600;
 
 pub struct Restored {
     pub session: String,
@@ -36,7 +37,7 @@ fn undoable_at(revision: u64, mut payload: Value, hold: UndoHold) -> Result<Valu
         33..=41 => {
             let seconds = match hold {
                 UndoHold::Standard => 60,
-                UndoHold::Extended => 600,
+                UndoHold::Extended => MAX_UNDO_SECS,
             };
             payload["undoable_for_secs"] = json!(seconds);
         }
