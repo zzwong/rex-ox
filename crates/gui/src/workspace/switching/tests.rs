@@ -203,3 +203,71 @@ fn successor_attempts_are_bounded_and_back_does_not_reset_replacement_creation()
     assert_eq!(switches.next_after_destroy("shown", None), None);
     assert_eq!(switches.next_after_destroy("shown", Some("next")), Some(DestroyedSuccessor::Switch("next".into())));
 }
+
+#[::core::prelude::v1::test]
+fn switch_notice_expires_only_its_own_action() {
+    use crate::workspace::tests::with_test_clipboard_workspace;
+    use std::time::Duration;
+
+    with_test_clipboard_workspace(module_path!(), "switch_notice_expires_only_its_own_action", |handle, app| {
+        let show = |app: &mut gpui_kit::TestApp, active: bool| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |ws, _, cx| {
+                        let seq = ws.switches.begin_session(ws.navigation).unwrap();
+                        ws.switches.cancel_session();
+                        ws.report_switch("Session switch cancelled");
+                        let notice = active.then_some((seq, "Session switch cancelled"));
+                        assert_eq!(ws.switch_result_notice(active, cx), notice);
+                        assert_eq!(ws.switches.result_timer.is_some(), active);
+                        assert_eq!(ws.switch_result_notice(true, cx), notice);
+                        notice
+                    })
+                    .unwrap()
+            })
+        };
+        let read = |app: &mut gpui_kit::TestApp| {
+            app.update(|cx| handle.update(cx, |ws, _, cx| ws.switch_result_notice(true, cx)).unwrap())
+        };
+        assert_eq!(show(app, false), None);
+        let first = show(app, true);
+        app.run_until_parked();
+        app.advance_clock(Duration::from_secs(2));
+        let second = show(app, true);
+        assert_ne!(first, second);
+        app.run_until_parked();
+        app.advance_clock(Duration::from_secs(2));
+        assert_eq!(read(app), second);
+        app.advance_clock(Duration::from_secs(2));
+        assert_eq!(read(app), None);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn recent_progress_holds_the_result_until_the_reader_can_process_it() {
+    use crate::workspace::tests::with_test_clipboard_workspace;
+    use std::time::{Duration, Instant};
+
+    let name = "recent_progress_holds_the_result_until_the_reader_can_process_it";
+    with_test_clipboard_workspace(module_path!(), name, |handle, app| {
+        app.update(|cx| {
+            handle
+                .update(cx, |ws, _, cx| {
+                    let seq = ws.switches.begin_session(ws.navigation).unwrap();
+                    let now = Instant::now();
+                    let pause = Duration::from_secs(1);
+                    ws.switches.result_after = Some(now + pause);
+                    ws.switches.cancel_session();
+                    ws.report_switch("Session switch cancelled");
+                    assert_eq!(ws.switch_result_delay(seq, now), pause);
+                    assert_eq!(ws.switch_result_delay(seq + 1, now), Duration::ZERO);
+                    assert_eq!(ws.switch_result_delay(seq, now + pause), Duration::ZERO);
+                    assert_eq!(ws.switch_result_notice(true, cx), None);
+                    assert!(ws.switches.result_timer.is_some());
+                    ws.switches.result_after = Some(now);
+                    assert_eq!(ws.switch_result_notice(true, cx), Some((seq, "Session switch cancelled")));
+                })
+                .unwrap()
+        });
+    });
+}

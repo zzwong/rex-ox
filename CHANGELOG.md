@@ -6,6 +6,10 @@ development before that launch.
 
 ## [Unreleased]
 
+### Added
+
+- Screen readers can announce session switch and file transfer results in `rex-gui` without reading private error details. **Dismiss Notice** can also close a finished file transfer card.
+
 ## [1.5.0] - 2026-12-15
 
 ### Added

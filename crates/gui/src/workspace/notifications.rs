@@ -14,7 +14,8 @@ use super::{NotificationRaise, Workspace, script_questions, workspace_windows};
 #[derive(Clone)]
 pub struct Toast {
     pub text: SharedString,
-    pub(crate) accessible_message: Option<&'static str>,
+    /// A new action can replace a notice with the same spoken label.
+    pub(crate) accessible_message: Option<(u64, &'static str)>,
     pub start: Instant,
     pub danger: bool,
     pub(crate) wrap: bool,
@@ -397,13 +398,15 @@ impl Workspace {
         } else if self.toast.take().is_some() {
             self.plain_http_warning = None;
             cx.notify();
+        } else if self.file_transfer.dismiss_ended() {
+            cx.notify();
         }
     }
 
     pub(crate) fn copied_report_toast(&mut self, message: &'static str, detail: impl Into<SharedString>) {
         self.copied_toast(message, detail);
         if let Some(toast) = &mut self.toast {
-            toast.accessible_message = Some(message);
+            toast.accessible_message = Some((0, message));
         }
     }
 

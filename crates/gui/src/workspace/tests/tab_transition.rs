@@ -481,8 +481,16 @@ fn picker_switch_resets_tab_motion_only_after_attach() {
                 );
             }
             deliver(handle, app, msg);
-            if target != "destination" {
+            let result = handle.update(app, |ws, _, cx| ws.switch_result_notice(true, cx)).unwrap();
+            if target == "destination" {
+                assert_eq!(result, Some((3, "Session switched")));
+            } else {
                 let ws = handle.read(app).unwrap();
+                assert_eq!(result, None);
+                assert_eq!(
+                    ws.toast.as_ref().unwrap().accessible_message,
+                    Some((i as u64 + 1, "Session switch failed"))
+                );
                 assert!(!ws.is_switching());
                 assert!(!ws.was_destroyed());
                 assert_next_source_frame(handle, app, old_motion, old_targets);
@@ -600,6 +608,7 @@ fn slow_session_choice_rejects_a_stale_cancel_and_escape_retires_the_queue() {
                     assert_eq!(name, "destination");
                     ws.switch_to("another".into());
                     assert!(!ws.cancel_session_choice(old, cx));
+                    assert_eq!(ws.switch_result_notice(true, cx), None);
                     assert!(ws.session_input_paused());
                     assert!(ws.session_switch_progress(cx).is_none());
                     ws.switches.defer_tab(switching::TabTarget::Last);
@@ -615,10 +624,13 @@ fn slow_session_choice_rejects_a_stale_cancel_and_escape_retires_the_queue() {
                     ws.on_msg(reply, cx);
                     assert!(matches!(handoff.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
                     assert_eq!(ws.shown_id(), "source");
+                    assert_eq!(ws.switch_result_notice(true, cx), Some((seq, "Session switch cancelled")));
                 })
                 .unwrap();
         });
-        app.advance_clock(Duration::from_secs(1));
+        app.run_until_parked();
+        app.advance_clock(Duration::from_secs(4));
+        app.update(|app| handle.update(app, |ws, _, cx| assert_eq!(ws.switch_result_notice(true, cx), None)).unwrap());
         app.update(|app| handle.update(app, |ws, _, cx| assert!(ws.session_switch_progress(cx).is_none())).unwrap());
         ctl.close();
     });

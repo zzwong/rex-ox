@@ -1,5 +1,12 @@
 use gpui_kit::*;
 
+/// A notice can display private details. Announce only a fixed label.
+pub(crate) fn notice_status(row: Stateful<Div>, message: &'static str) -> Stateful<Div> {
+    row.role(Role::Status)
+        .aria_label(message)
+        .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
+}
+
 /// GPUI's Div builder has no disabled accessibility property. Keep the same
 /// layout node and interaction handlers when writing the AccessKit flag.
 pub(crate) struct Control {

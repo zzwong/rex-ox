@@ -2,7 +2,11 @@
 //! Workspace supplies the current control, navigation and view evidence, then carries out
 //! the decision. Displayed evidence and attachment leases have separate owners.
 
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{Context, Modifiers, Task};
 use rex_core::{
@@ -88,7 +92,10 @@ struct SwitchProgress {
 #[derive(Default)]
 pub(super) struct SwitchState {
     // A sequence also fences creations that switch to the new session.
-    session_seq: u64,
+    pub(super) session_seq: u64,
+    result_notice: Option<&'static str>,
+    result_after: Option<Instant>,
+    result_timer: Option<Task<()>>,
     pub(super) attempt: Option<u64>,
     // Creations also use the attachment lane. Only a known destination
     // in another session makes the shown pane ambiguous for typing.
@@ -190,7 +197,7 @@ impl Workspace {
         if let Some(progress) = &self.switches.progress
             && progress.choice == choice
         {
-            return progress.visible.then(|| {
+            let notice = progress.visible.then(|| {
                 let label = if choice.attempt.is_some() {
                     self.session_name(id)
                 } else if matches!(id, "next tab" | "previous tab") {
@@ -214,6 +221,11 @@ impl Workspace {
                 };
                 (choice, label)
             });
+            if notice.is_some() && choice.attempt.is_some() {
+                // Orca can discard a result immediately following the progress announcement.
+                self.switches.result_after.get_or_insert_with(|| Instant::now() + Duration::from_millis(150));
+            }
+            return notice;
         }
         // The worker can take a queued tab or finish after the view arrives without another paint.
         let delay = cx.spawn(async move |this, cx| {
@@ -236,6 +248,7 @@ impl Workspace {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
             }
         });
+        self.switches.result_after = None;
         self.switches.progress = Some(SwitchProgress { choice, visible: false, _delay: delay });
         None
     }
@@ -258,9 +271,54 @@ impl Workspace {
         // and releases an unused attachment when its reply arrives.
         self.choose_switch_target();
         self.switches.cancel_session();
+        self.report_switch("Session switch cancelled");
         self.check_shown();
         cx.notify();
         true
+    }
+
+    // Successful and cancelled switches have no visible toast. Keep the status
+    // separate so they cannot replace an unrelated warning.
+    pub(super) fn report_switch(&mut self, message: &'static str) {
+        self.switches.result_notice = Some(message);
+    }
+
+    pub(crate) fn switch_result_delay(&self, seq: u64, now: Instant) -> Duration {
+        self.switches
+            .result_after
+            .filter(|_| self.switches.session_seq == seq)
+            .map_or(Duration::ZERO, |after| after.saturating_duration_since(now))
+    }
+
+    pub(crate) fn switch_result_notice(&mut self, active: bool, cx: &mut Context<Self>) -> Option<(u64, &'static str)> {
+        let message = self.switches.result_notice?;
+        if !active {
+            self.switches.clear_result();
+            return None;
+        }
+        let seq = self.switches.session_seq;
+        let delay = self.switch_result_delay(seq, Instant::now());
+        self.switches.result_timer.get_or_insert_with(|| {
+            cx.spawn(async move |this, cx| {
+                if !delay.is_zero() {
+                    cx.background_executor().timer(delay).await;
+                    let _ = this.update(cx, |ws, cx| {
+                        if ws.switches.session_seq == seq {
+                            ws.switches.result_after = None;
+                            cx.notify();
+                        }
+                    });
+                }
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = this.update(cx, |ws, cx| {
+                    if ws.switches.session_seq == seq {
+                        ws.switches.clear_result();
+                        cx.notify();
+                    }
+                });
+            })
+        });
+        delay.is_zero().then_some((seq, message))
     }
 
     pub(super) fn escape_session_switch(&mut self, cx: &mut Context<Self>) -> bool {
@@ -338,11 +396,18 @@ impl SwitchState {
         move || intent.upgrade().is_some()
     }
 
+    fn clear_result(&mut self) {
+        self.result_notice = None;
+        self.result_after = None;
+        self.result_timer = None;
+    }
+
     pub(super) fn begin_session(&mut self, navigation: u64) -> Option<u64> {
         if self.session_pending() {
             return None;
         }
         self.destination = None;
+        self.clear_result();
         self.session_seq += 1;
         self.navigation = navigation;
         self.attempt = Some(self.session_seq);

@@ -25,6 +25,12 @@ pub(super) fn phase_label(direction: Direction, p: Progress) -> String {
 }
 
 impl Workspace {
+    fn dismiss_transfer_card(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.file_transfer.job.as_ref().is_some_and(|job| job.id == id) && self.file_transfer.dismiss_ended() {
+            cx.notify();
+        }
+    }
+
     fn reveal_download<F: Future<Output = bool> + 'static>(
         &mut self,
         id: u64,
@@ -106,11 +112,14 @@ impl Workspace {
                     (lead, ended.text.clone(), ended.detail.clone(), tone, shown, false)
                 }
             };
-        let skipped_note = match &job.state {
-            State::Ended { ended, .. } => ended.skipped_note.clone(),
-            _ => None,
-        };
         let id = job.id;
+        let title = div().id(("transfer-status", id as usize)).truncate().child(text);
+        let (title, skipped_note) = match &job.state {
+            State::Ended { ended, .. } => {
+                (crate::a11y::notice_status(title, ended.accessible_message), ended.skipped_note.clone())
+            }
+            _ => (title, None),
+        };
         let download_button = |key: &'static str, label: &'static str| {
             div()
                 .id((key, id as usize))
@@ -161,6 +170,14 @@ impl Workspace {
         } else if !running {
             let button = div()
                 .id("transfer-close")
+                .role(Role::Button)
+                .aria_label("Dismiss Notice")
+                .on_a11y_action(accesskit::Action::Click, {
+                    let workspace = cx.weak_entity();
+                    move |_, _, cx| {
+                        let _ = workspace.update(cx, |ws, cx| ws.dismiss_transfer_card(id, cx));
+                    }
+                })
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -169,10 +186,7 @@ impl Workspace {
                 .rounded(px(5.0))
                 .cursor_pointer()
                 .hover(|d| d.bg(alpha(theme.muted, 0.16 * shown)))
-                .on_click(cx.listener(|ws, _, _, cx| {
-                    ws.file_transfer.job = None;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |ws, _, _, cx| ws.dismiss_transfer_card(id, cx)))
                 .child(compact(IconName::X).text_color(alpha(theme.muted, shown)));
             Some(crate::bounds::watching(button, "transfer-close"))
         } else {
@@ -201,22 +215,20 @@ impl Workspace {
                     inset: false,
                 }])
                 .child(div().flex_shrink_0().child(lead))
-                .child(div().min_w_0().flex().flex_col().gap(px(1.0)).child(div().truncate().child(text)).children(
-                    detail.map(|detail| {
-                        let line = div().text_size(px(11.5)).text_color(alpha(theme.muted, shown));
-                        if let Some(note) = skipped_note {
-                            // Clamping a long destination must not hide the count.
-                            line.flex()
-                                .flex_wrap()
-                                .gap_x(px(3.0))
-                                .child(div().min_w_0().line_clamp(2).child(detail))
-                                .child(div().child(note))
-                        } else {
-                            // A failure's reason is worth more than one line.
-                            line.map(|d| if running { d.truncate() } else { d.line_clamp(3) }).child(detail)
-                        }
-                    }),
-                ))
+                .child(div().min_w_0().flex().flex_col().gap(px(1.0)).child(title).children(detail.map(|detail| {
+                    let line = div().text_size(px(11.5)).text_color(alpha(theme.muted, shown));
+                    if let Some(note) = skipped_note {
+                        // Clamping a long destination must not hide the count.
+                        line.flex()
+                            .flex_wrap()
+                            .gap_x(px(3.0))
+                            .child(div().min_w_0().line_clamp(2).child(detail))
+                            .child(div().child(note))
+                    } else {
+                        // A failure's reason is worth more than one line.
+                        line.map(|d| if running { d.truncate() } else { d.line_clamp(3) }).child(detail)
+                    }
+                })))
                 .children(reveal)
                 .children(copy)
                 .children(button)

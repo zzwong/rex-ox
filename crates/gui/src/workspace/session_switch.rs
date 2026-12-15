@@ -141,7 +141,11 @@ impl Workspace {
             self.retire_session_composition();
         }
         if let Some(error) = error {
-            self.toast(error, true);
+            let mut toast = super::Toast::message(error, true);
+            if self.switches.destination.as_deref().is_some_and(|id| id != self.shown_id()) {
+                toast.accessible_message = Some((self.switches.session_seq, "Session switch failed"));
+            }
+            self.toast = Some(toast);
         }
         self.continue_session_switch(false);
         self.check_shown();
