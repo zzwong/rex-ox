@@ -295,11 +295,43 @@ impl Workspace {
         }
     }
 
-    pub(super) fn clear_shortcut_sequence(&mut self) {
+    fn clear_shortcut_prefix(&mut self) {
         self.leader = None;
         self.key_hints = None;
         self.key_state.pending.clear();
+    }
+
+    pub(super) fn clear_shortcut_sequence(&mut self) {
+        self.clear_shortcut_prefix();
         self.clear_key_repeat();
+    }
+
+    pub(super) fn finish_session_shortcuts(&mut self) {
+        self.clear_shortcut_prefix();
+        // Following a moved tab belongs to the same key press. Never
+        // carry a terminal repeat or an unfinished prefix into the pane.
+        if !matches!(
+            self.key_repeat.as_ref().and_then(|(_, repeat)| self.repeated_command(repeat)),
+            Some(Command::MoveTabToSession(_))
+        ) {
+            self.clear_key_repeat();
+        }
+    }
+
+    fn repeated_command(&self, repeat: &KeyRepeat) -> Option<Command> {
+        match repeat {
+            KeyRepeat::Shortcut(cmd) => Some(cmd.clone()),
+            KeyRepeat::Server => {
+                let map = self.server_keymap.as_ref()?;
+                let crate::server_keymap::Outcome::Run { action, args, .. } =
+                    map.held(&self.key_state, |name| self.actions.repeats(name))
+                else {
+                    return None;
+                };
+                self.actions.command(&action, args.as_ref())
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn clear_key_repeat(&mut self) {
@@ -351,22 +383,8 @@ impl Workspace {
         }
         let Some(repeat) = self.repeat_for(&ev.keystroke.key, keys::current_physical()) else { return false };
         if self.surface.find.is_some() {
-            use crate::server_keymap::Outcome;
-
             // Find Next and Previous can open the field themselves on the first press.
-            let cmd = match repeat {
-                KeyRepeat::Shortcut(Command::FindNext(next)) => Some(Command::FindNext(*next)),
-                KeyRepeat::Server => self.server_keymap.as_ref().and_then(|map| {
-                    let Outcome::Run { action, args, .. } =
-                        map.held(&self.key_state, |name| self.actions.repeats(name))
-                    else {
-                        return None;
-                    };
-                    self.actions.command(&action, args.as_ref())
-                }),
-                _ => None,
-            };
-            if let Some(Command::FindNext(next)) = cmd {
+            if let Some(Command::FindNext(next)) = self.repeated_command(repeat) {
                 self.find_step(FindDirection::from_next(next), cx);
             }
         }

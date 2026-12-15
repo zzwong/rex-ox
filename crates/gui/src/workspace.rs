@@ -3367,7 +3367,7 @@ impl Workspace {
         }
         self.palette_snapshot = None;
         self.tab_menu.take_if(|menu| menu.session.is_some() || menu.reveal.closing);
-        self.clear_shortcut_sequence();
+        self.finish_session_shortcuts();
         self.terminals.clear_size_candidates();
         self.tab_reorder.cancel();
         self.armed_close = None;
