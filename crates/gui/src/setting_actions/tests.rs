@@ -368,6 +368,7 @@ const MAC: &[(&str, &str)] = &[
 const OWN: &[&str] = &[
     "client.setting.interface.tabs.numbers",
     "client.setting.terminal.typography.weight",
+    "client.setting.terminal.advanced_fonts.bold_weight",
     "client.setting.terminal.advanced_fonts.character_spacing_px",
     "client.setting.notifications.activity.animate_blocked",
     "client.setting.interface.window.back_forward_buttons",
@@ -1011,6 +1012,19 @@ fn values_are_checked_before_they_are_set() {
     // The default size is kept as no size at all, as Settings keeps it.
     size.apply(&mut s, Some(&json!(crate::stage::FONT_SIZE))).unwrap();
     assert_eq!(s.font_size, None);
+}
+
+#[::core::prelude::v1::test]
+fn bold_weight_action_leaves_the_base_and_color_alone() {
+    let d = find("client.setting.terminal.advanced_fonts.bold_weight").unwrap();
+    let mut s = Settings::default();
+    assert_eq!(d.state(&s), "Automatic");
+    for (value, expected) in [(json!(650), 650), (json!("semibold"), 600)] {
+        d.apply(&mut s, Some(&value)).unwrap();
+        assert_eq!(s, Settings { bold_weight: Some(expected), ..Settings::default() });
+    }
+    d.apply(&mut s, Some(&json!("auto"))).unwrap();
+    assert_eq!(s, Settings::default());
 }
 
 /// A weight saved or sent by name keeps working after weight became a

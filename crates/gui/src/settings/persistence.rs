@@ -578,6 +578,7 @@ impl Settings {
             self.character_spacing_unit != def.character_spacing_unit,
             json!(self.character_spacing_unit.key()),
         );
+        set_or_remove(map, "bold_weight", self.bold_weight.is_some(), json!(self.bold_weight));
         set_or_remove(map, "font_weight", self.font_weight != def.font_weight, json!(self.font_weight));
         set_or_remove(map, "ligatures", self.ligatures != def.ligatures, json!(self.ligatures));
         set_or_remove(

@@ -765,6 +765,18 @@ fn a_chosen_face_round_trips_beside_the_font_style() {
 }
 
 #[test]
+fn bold_weight_is_sparse_and_only_accepts_a_valid_weight() {
+    for profile in ["{}", r#"{"bold_weight":-1}"#, r#"{"bold_weight":901}"#, r#"{"bold_weight":"heavy"}"#] {
+        assert_eq!(Settings::parse(profile).bold_weight, None);
+    }
+    assert!(Settings::default().to_json().get("bold_weight").is_none());
+    for weight in [100, 350, 650, 900] {
+        let settings = Settings { bold_weight: Some(weight), ..Settings::default() };
+        assert_eq!(Settings::parse(&settings.to_json().to_string()), settings);
+    }
+}
+
+#[test]
 fn font_weights_climb_by_hundreds_and_bold_and_italic_split_as_named() {
     let values: Vec<u16> = TerminalFontWeight::ALL.iter().map(|w| w.number()).collect();
     assert_eq!(values, (1..=9).map(|n| n * 100).collect::<Vec<_>>());

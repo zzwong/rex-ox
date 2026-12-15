@@ -391,6 +391,7 @@ pub const ROWS: &[Row] = &[
         .with_keywords(&["working directory", "cwd"]),
     row(Page::AdvancedFont, None, "Character spacing", "Extra space between characters, in pixels or as a percentage"),
     row(Page::AdvancedFont, None, "Ligatures", "Join characters like -> and != into single symbols"),
+    row(Page::AdvancedFont, None, "Bold weight", "Automatic or a specific weight for bold and bold italic text"),
     row(Page::AdvancedFont, None, "Render bold and italic", "Draw bold and italic text, only one of them, or neither"),
     row(
         Page::AdvancedFont,

@@ -189,6 +189,10 @@ pub struct Preset {
     sets: Option<(&'static str, &'static str)>,
 }
 
+fn weight_presets() -> Vec<(String, String)> {
+    FONT_WEIGHTS.step_by(100).map(|n| (n.to_string(), n.to_string())).collect()
+}
+
 macro_rules! toggle {
     ($name:literal, $title:literal, $field:ident) => {
         Decl {
@@ -1128,6 +1132,37 @@ pub static DECLS: &[Decl] = &[
         "font style face variant italic regular light medium semibold book setting preference",
     ),
     Decl {
+        name: "client.setting.terminal.advanced_fonts.bold_weight",
+        title: "Bold Weight",
+        keywords: None,
+        category: None,
+        row: None,
+        shown: None,
+        listed: true,
+        field: "bold_weight",
+        kind: Kind::Choice(Choice {
+            values: || std::iter::once(("auto".into(), "Automatic".into())).chain(weight_presets()).collect(),
+            grouped: false,
+            fixed: true,
+            faces: false,
+            key_list: None,
+            mac_values: &[],
+            get: |s| s.bold_weight.map_or_else(|| "auto".to_owned(), |n| n.to_string()),
+            set: |s, key| {
+                s.bold_weight = match key {
+                    "auto" => None,
+                    _ => match key.parse::<u16>().ok().filter(|n| FONT_WEIGHTS.contains(n)) {
+                        Some(weight) => Some(weight),
+                        None => return false,
+                    },
+                };
+                true
+            },
+            step: None,
+            nearest: None,
+        }),
+    }.with_search_metadata("Settings", "terminal bold italic font weight automatic"),
+    Decl {
         name: "client.setting.terminal.typography.weight",
         title: "Terminal Font Weight",
         keywords: None,
@@ -1139,12 +1174,7 @@ pub static DECLS: &[Decl] = &[
         // A choice rather than a typed number, so a key binding can name one
         // of the nine weights.
         kind: Kind::Choice(Choice {
-            values: || {
-                (*FONT_WEIGHTS.start()..=*FONT_WEIGHTS.end())
-                    .step_by(100)
-                    .map(|n| (n.to_string(), n.to_string()))
-                    .collect()
-            },
+            values: weight_presets,
             grouped: false,
             fixed: true,
             faces: false,

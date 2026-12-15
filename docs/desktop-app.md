@@ -2191,13 +2191,22 @@ untouched. Back up the file, then reduce it to valid JSON within the limit
 and restart `rex-gui`. A save or migration that would exceed the limit is
 refused, and the current file stays in place.
 
-Terminal text has four more settings under **Settings > Terminal**. For
+Under **Settings > Terminal**, you can adjust how the terminal draws text. For
 variable-weight fonts, **Weight** (`font_weight`, Thin to Black, Regular by
 default) adjusts the `wght` axis within its supported range. For static font
 families, the **Weight** stepper is disabled and **Font style** selects from
 the family's installed faces; when no named face is selected, the saved
-`font_weight` matches the nearest installed face. Bold text goes one step
-heavier, as CSS's `bolder` does. Under **Advanced font settings**,
+`font_weight` matches the nearest installed face.
+
+In **Advanced font settings**, **Bold weight** defaults to **Automatic**.
+This uses the CSS `bolder` step. Choose a weight to change bold and bold
+italic text without changing the base face, cell width or ANSI colors.
+The menu lists installed weights for a static font and steps within a
+variable font's weight range. If a saved weight (`bold_weight`, 100 to 900)
+is unavailable, the renderer uses the closest weight for that style.
+Choose **Automatic** to clear the override.
+
+Under **Advanced font settings**,
 **Ligatures** (`ligatures`, on by default) joins characters like `->` and
 `!=` into the font's single symbols. Every glyph still starts on its own
 cell, so the columns after a ligature don't move. A ligature never crosses a

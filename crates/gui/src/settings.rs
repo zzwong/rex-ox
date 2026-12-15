@@ -1437,6 +1437,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "blink_speed",
     "blocked_rule",
     "bold_bright",
+    "bold_weight",
     "character_spacing_pct",
     "character_spacing_px",
     "character_spacing_unit",
@@ -1705,6 +1706,8 @@ pub struct Settings {
     pub font_face: Option<FontFace>,
     /// The OpenType weight class, 100 to 900.
     pub font_weight: u16,
+    /// A program’s bold attribute can select a weight independently of the base face.
+    pub bold_weight: Option<u16>,
     pub line_height_pct: i16,
     pub character_spacing_pct: i16,
     pub character_spacing_px: i16,
@@ -1854,6 +1857,7 @@ impl Default for Settings {
             font_style: FontStyle::default(),
             font_face: None,
             font_weight: TerminalFontWeight::Regular.number(),
+            bold_weight: None,
             line_height_pct: 0,
             character_spacing_pct: 0,
             character_spacing_px: 0,
@@ -2062,6 +2066,8 @@ impl Settings {
             || v["font_weight"].as_str().and_then(TerminalFontWeight::parse_any).map_or(400, |w| w.number()),
             |n| n.clamp(u64::from(*FONT_WEIGHTS.start()), u64::from(*FONT_WEIGHTS.end())) as u16,
         );
+        s.bold_weight =
+            v["bold_weight"].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| FONT_WEIGHTS.contains(n));
         s.ligatures = v["ligatures"].as_bool().unwrap_or(s.ligatures);
         s.render_bold_italic = v["render_bold_italic"].as_str().and_then(RenderBoldItalic::parse).unwrap_or_default();
         s.improve_text_contrast = v["improve_text_contrast"].as_bool().unwrap_or(s.improve_text_contrast);

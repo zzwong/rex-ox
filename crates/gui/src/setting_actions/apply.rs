@@ -89,7 +89,7 @@ impl Decl {
         // Font style is text on the Mac and weight is a number, so neither
         // has a list to step through.
         matches!(&self.kind, Kind::Choice(c) if c.fixed && c.step.is_none())
-            && !matches!(self.field, "font_style" | "font_weight")
+            && !matches!(self.field, "font_style" | "font_weight" | "bold_weight")
     }
 
     pub fn needs_value(&self) -> bool {
@@ -155,7 +155,7 @@ impl Decl {
             (Kind::Status { kind }, Some(v)) => self.apply_status(s, *kind, v)?,
             (Kind::Choice(c), Some(v)) if v.is_object() => self.apply_choice_steps(s, c, v)?,
             (Kind::Choice(c), Some(v)) => {
-                let key = if self.field == "font_weight" {
+                let key = if matches!(self.field, "font_weight" | "bold_weight") {
                     self.weight_key(v).unwrap_or_default()
                 } else if let Some(points) = v.as_f64() {
                     c.nearest.map(|nearest| nearest(points)).unwrap_or_default()

@@ -223,7 +223,7 @@ pub(crate) const TOOLBAR_LAYOUT_SEGMENTS: [(&str, IconName, ToolbarLayout); 4] =
     ("Below", IconName::PanelBottom, ToolbarLayout::Below),
 ];
 
-const FONT_PREVIEW_ROWS: u16 = 3;
+const FONT_PREVIEW_ROWS: u16 = 4;
 
 fn preview_metrics(cache: &mut Option<Rc<Metrics>>, ts: &TextSystem, settings: &Settings) -> Rc<Metrics> {
     let family = settings.font_family.as_deref().unwrap_or(FONT_FAMILY);
@@ -241,6 +241,10 @@ fn preview_spans(terminal: &Theme) -> impl Iterator<Item = (u16, Span)> + use<> 
         (1, 0, "src/main.rs:4: warning: 'run() -> bool' is deprecated", terminal.muted, false, false),
         (2, 0, COMPLETE, terminal.ok, true, false),
         (2, COMPLETE.chars().count() as u16 + 1, "(1.24 sec)", terminal.fg, false, true),
+        (3, 0, "Normal", terminal.fg, false, false),
+        (3, 7, "Bold", terminal.fg, true, false),
+        (3, 12, "Italic", terminal.fg, false, true),
+        (3, 19, "Bold italic", terminal.fg, true, true),
     ]
     .into_iter()
     .flat_map(|(row, mut col, text, fg, bold, italic)| {
@@ -2508,7 +2512,7 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// The terminal's three-line sample, set as the terminal draws it.
+    /// The terminal sample, set as the terminal draws it.
     fn font_preview(&self, terminal: &Theme, cx: &App) -> AnyElement {
         let metrics = preview_metrics(&mut self.font_preview_metrics.borrow_mut(), cx.text_system(), &self.data);
         let height = metrics.line_h * f32::from(FONT_PREVIEW_ROWS);
@@ -2685,6 +2689,18 @@ impl SettingsWindow {
     }
 
     fn text_style_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let weight = self.data.bold_weight;
+        let weight_menu = self.menu_is_open("adv-bold-weight").then(|| {
+            let weights = super::model::bold_weights(self.font_weight_axis, self.font_faces.as_deref(), weight);
+            let labels: Vec<_> = weights.iter().copied().map(super::model::bold_weight_label).collect();
+            let items: Vec<_> = labels.iter().zip(&weights).map(|(label, w)| (label.as_str(), *w == weight)).collect();
+            self.render_option_menu("adv-bold-weight-menu", &items, theme, cx, move |sw, idx, _, cx| {
+                if let Some(&next) = weights.get(idx) {
+                    sw.data.bold_weight = next;
+                    sw.save_and_notify(cx);
+                }
+            })
+        });
         let bold_italic_open = self.menu_is_open("adv-bold-italic");
         let bold_italic_menu = bold_italic_open.then(|| {
             enum_dropdown(
@@ -2714,6 +2730,23 @@ impl SettingsWindow {
                         sw.data.ligatures = !sw.data.ligatures;
                         sw.save_and_notify(cx);
                     }),
+                ),
+                theme,
+            )
+            .into_any_element(),
+            self.row(
+                "Bold weight",
+                Some("Automatic follows the base weight. Missing weights use the closest face."),
+                kit::dropdown(
+                    self.popup_trigger(
+                        "adv-bold-weight-btn",
+                        "Bold weight",
+                        &super::model::bold_weight_label(weight),
+                        "adv-bold-weight",
+                        theme,
+                        cx,
+                    ),
+                    weight_menu,
                 ),
                 theme,
             )
@@ -3160,6 +3193,9 @@ mod tests {
         let elapsed = find("(1.24");
         assert_eq!(elapsed.col, complete.col + complete.cells + 1);
         assert!(complete.look.bold && elapsed.look.italic);
+        let styles: Vec<_> =
+            spans.iter().filter(|(row, _)| *row == 3).map(|(_, span)| (span.look.bold, span.look.italic)).collect();
+        assert_eq!(styles, [(false, false), (true, false), (false, true), (true, true), (true, true)]);
     }
 
     #[test]
@@ -3179,5 +3215,13 @@ mod tests {
         let updated = preview_metrics(&mut cache, &ts, &settings);
         assert!(!Rc::ptr_eq(&large, &updated));
         assert_eq!(updated.fallbacks, settings.font_fallbacks);
+        settings.bold_weight = Some(650);
+        let changed = preview_metrics(&mut cache, &ts, &settings);
+        assert_eq!(changed.bold_weight, Some(650));
+        assert_eq!(updated.font, changed.font);
+        for scale in [1., 1.25, 1.5, 2.] {
+            assert_eq!(updated.device_cell(scale), changed.device_cell(scale));
+        }
+        assert_eq!(preview_cell_offset(&updated, 17, 4), preview_cell_offset(&changed, 17, 4));
     }
 }
