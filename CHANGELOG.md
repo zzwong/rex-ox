@@ -6,13 +6,14 @@ development before that launch.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-15
+
 ### Added
 
 - On x86-64 Arch Linux, build a local `rex-ox-bin` package to manage both clients with pacman.
 - The installer page shows how to open a session on the desktop, switch hosts and return to the same work in `rex-tui`.
 - In **Settings > Interface > Closing tabs**, **Ask if busy** checks the foreground program before closing a pane or tab. It can miss background jobs and shell built-ins.
 - Slow tab switches show the destination and pause terminal input. Use **Cancel** or Escape while the switch is still queued.
-
 - One-line tarball installs have **Install updates automatically** in **Settings > General > App Version**, off by default. Turn it on to install verified updates and reopen workspaces after all windows stay hidden for ten seconds.
 - Use `rex-gui --hold -e COMMAND` or `xdg-terminal-exec --hold COMMAND` to keep the output available for copying after the command exits.
 - Use `rex-gui --app-id=ID` to match a new terminal window by its Wayland app ID or X11 window class. `xdg-terminal-exec` accepts the same option.
@@ -27,9 +28,9 @@ development before that launch.
 - `rex-gui` and `rex-tui` ask before pasting line breaks or control characters other than tabs when the program hasn't turned on bracketed paste.
 - A **Settings** button with a gear icon, at the end of the toolbar or of the sidebar's bottom row, opens **Settings**.
 - **Focus Toolbar Tabs** moves keyboard focus from the terminal to the selected toolbar tab. Copy confirmations expose a dismiss button to screen readers.
-- Choose the Quick Terminal's **Host** and whether it hides when it loses focus in **Settings > Interface**. If that host is offline, paused, disconnected, or doesn't answer a short check, Quick Terminal opens on **This Computer**. If the saved choice is no longer valid, it opens there and asks you to choose **Host** again.
+- Choose the Quick Terminal's **Host** and whether it hides when it loses focus in **Settings > Interface**. If that host is offline, paused or disconnected, or doesn't answer a short check, Quick Terminal opens on **This Computer**. If the saved choice is no longer valid, it opens there and asks you to choose **Host** again.
 - **Toggle Quick Terminal** opens a floating window on the listed `quick-terminal` session. Its programs and split panes survive closing the window.
-- **Settings > Remote Hosts** marks saved and synced `http://` and `ws://` addresses as **Not encrypted**. Loopback addresses, `localhost`, `*.localhost`, `*.ts.net`, and Tailscale ranges (except 4via6) are exempt. On the first workspace attachment to a marked address or a bare host's plain HTTP fallback, `rex-gui` schedules a notice. After delivery, a successful settings save normally prevents another notice for the same canonical address across launches.
+- **Settings > Remote Hosts** marks saved and synced `http://` and `ws://` addresses as **Not encrypted**. Loopback addresses, `localhost`, `*.localhost`, `*.ts.net` and Tailscale ranges (except 4via6) are exempt. On the first workspace attachment to a marked address or a bare host's plain HTTP fallback, `rex-gui` schedules a notice. After delivery, a successful settings save normally prevents another notice for the same canonical address across launches.
 
 ### Changed
 
@@ -63,7 +64,7 @@ development before that launch.
 - While a session switch waits for a reply on a live connection, `rex-gui` warns you if you type or paste into the old terminal. It discards that input. Wait for the session to open before trying again.
 - **What's new** in **About Rex Ox** and **Settings** opens the changelog at the running version.
 - Ctrl+Home and Ctrl+End select the first and last results in the **Command Palette** while the search field has focus. Home and End still move the caret.
-- `rex-tui` escapes `&`, `<`, and `>` in the summary and body of terminal notifications (OSC 9 and OSC 777) before calling `notify-send`. On direct D-Bus delivery, `rex-gui` escapes both fields when the notification daemon advertises `body-markup` or its capabilities are unknown. `rex-tui` drops further notifications from the same pane for two seconds after accepting one.
+- `rex-tui` escapes `&`, `<` and `>` in the summary and body of terminal notifications (OSC 9 and OSC 777) before calling `notify-send`. On direct D-Bus delivery, `rex-gui` escapes both fields when the notification daemon advertises `body-markup` or its capabilities are unknown. `rex-tui` drops further notifications from the same pane for two seconds after accepting one.
 - `rex-gui` ignores Unix socket addresses in host lists and save replies received over TCP or SSH. It reserves **This Computer** on every synced list. **Settings** rejects that name for shared hosts. When you change a host's address, the GUI keeps unrelated addresses and removes duplicates of the new one.
 - **Remote Control** and actions from a server's scripts can no longer change **SSH Agent** or **SSH Agent Socket**. A server's key binding can set a value only when **Settings > Shortcuts** binds the same key and value. Change both settings in **Settings > Remote Hosts**, the **Command Palette** or **Settings > Shortcuts**.
 - A bracketed paste can no longer end early. Pasted text that hid one end marker inside another could close the paste and run the rest as typed commands. The fix covers `rex-gui` and `rex-tui`.
