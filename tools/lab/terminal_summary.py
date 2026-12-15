@@ -107,6 +107,8 @@ def measurements(run, trial):
     if case in KEY_CASES:
         keys = trial["key_samples"]
         check(len(keys) == run["key_samples"], "incomplete key samples")
+        check(all(("condition" in k) == bool(run.get("key_controls")) for k in keys),
+              "missing or unexpected key control metadata")
         groups = (("all", keys), ("first", keys[:1]), ("later", keys[1:]))
         if run.get("key_controls"):
             check(tuple(s["condition"] for s in keys) == PROBES, "wrong key control order")
@@ -121,6 +123,7 @@ def measurements(run, trial):
         if "target_rtt_ms" in trial:
             add("relay_rtt_ms", (s["relay_rtt_ms"] for s in keys))
     elif case == "startup":
+        check(len(trial["samples"]) == 2 * run["startup_pairs"], "incomplete startup launches")
         for cache in ("cold", "warm"):
             launches = [s for s in trial["samples"] if s["cache"] == cache]
             check([s["pair"] for s in launches] == list(range(1, len(launches) + 1))
@@ -286,8 +289,9 @@ def summarize(lines):
             label += " " + link
         print(label)
         groups = defaultdict(list)
-        if len(repeats) != (expected or max(repeats)):
-            print(f"  Missing complete repeats, observed {len(repeats)} of {expected or max(repeats)}.")
+        planned = expected or max(repeats, default=1)
+        if len(repeats) != planned:
+            print(f"  Missing complete repeats, observed {len(repeats)} of {planned}.")
             valid = False
         for rep, rows in repeats.items():
             roles = [t["role"] for t in rows]

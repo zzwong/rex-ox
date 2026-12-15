@@ -75,6 +75,11 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("Missing complete repeats, observed 2 of 3", text)
         self.assertIn("Pairs=1", text)
 
+    def test_truncated_header_only_report_without_planned_repeats(self):
+        header = run()
+        del header["repeat"]
+        self.assertIn("Missing complete repeats", self.render(header, valid=False))
+
     def test_duplicate_and_unknown_metadata(self):
         self.assertIn("duplicate baseline", self.render(run(), trial("baseline", 1), trial("baseline", 1),
                                                        trial("candidate", 1), valid=False))
@@ -161,3 +166,4 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("after_motion pre_handler_frames", text)
         self.assertIn("after_focus inject_to_paint_ms", text)
         self.assertNotIn("later inject_to_paint_ms", text)
+        self.assertIn("key control metadata", self.render(run(key_samples=7), *rows, valid=False))
