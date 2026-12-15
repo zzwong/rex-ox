@@ -47,9 +47,11 @@ without a prompt. To skip the prompt, set
 In a legacy terminal, a paste marker starts with the same bytes as Escape
 or Alt+[. After startup, a pause of 10 ms after the first byte can send
 Escape to the pane before the paste prompt appears. **Cancel** cannot
-recall that key. The client still recognizes the paste if the next bytes
-arrive less than 150 ms apart. A longer pause after Escape or Alt+[ can
-make the remaining bytes look like typing.
+recall that key. A pause of 150 ms or more before the first digit of
+the marker can make the remaining bytes look like typing. Once the
+client recognizes the numeric prefix, it waits for another byte to
+distinguish the paste from ordinary keys. This can delay a literal
+`2` typed immediately after Alt+[.
 
 Deliberate closes enter this client's **Undo close** history. Press Ctrl+],
 then uppercase `U` to restore the latest item. When the GUI restores a pane,

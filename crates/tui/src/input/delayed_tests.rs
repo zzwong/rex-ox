@@ -84,6 +84,14 @@ fn slow_utf8_keeps_the_scalar_and_recovers_at_an_invalid_continuation() {
             let expected: Vec<_> = bytes.chars().map(|c| key(KeyCode::Char(c), KeyModifiers::NONE)).collect();
             assert_eq!(delayed(&reads, gap, poll), expected);
         }
+        assert_eq!(
+            delayed(&[b"\x1b]\xe4", b"\xbd\xa0Z"], Duration::from_millis(75), poll),
+            [
+                key(KeyCode::Char(']'), KeyModifiers::ALT),
+                key(KeyCode::Char('你'), KeyModifiers::NONE),
+                key(KeyCode::Char('Z'), KeyModifiers::NONE),
+            ]
+        );
         assert_eq!(delayed(&[b"\x1b\xc3", b"\xa9"], gap, poll), [key(KeyCode::Char('é'), KeyModifiers::ALT)]);
         assert_eq!(
             delayed(&[b"\xe4", b"\xbd", b"x\xff\xc0\xf4\x90", b"y"], gap, poll),

@@ -498,6 +498,10 @@ impl Parser {
         self.opening.as_ref().is_some_and(|prefix| prefix.matched + self.buf.len() >= 3)
     }
 
+    fn utf8_prefix(bytes: &[u8]) -> bool {
+        matches!(bytes, [0x80..=0xff, ..] | [0x1b, 0x80..=0xff, ..])
+    }
+
     fn escape_timeout(&self) -> Option<Duration> {
         if self.paste.is_some() || self.opening_has_digit() {
             return None;
@@ -508,7 +512,7 @@ impl Parser {
             (None, [0x1b]) => Some(LONE_ESC_TIMEOUT),
             // An unfinished UTF-8 scalar needs at most three more bytes.
             // Invalid continuations leave the next key for plain_key.
-            (None, [0x80..=0xff, ..] | [0x1b, 0x80..=0xff, ..]) => None,
+            (None, bytes) if Self::utf8_prefix(bytes) => None,
             _ => Some(ESC_TIMEOUT),
         }
     }
@@ -723,6 +727,9 @@ impl Parser {
                     self.waiting_reply = true;
                     return;
                 }
+                // Resolving an ambiguous Alt key can expose the start of a
+                // character from the same read. Only the key timed out.
+                Step::Incomplete if at_end && Self::utf8_prefix(bytes) => return,
                 Step::Incomplete if at_end => self.finish_prefix(bytes.len(), out),
                 Step::Incomplete => return,
             }
