@@ -16,6 +16,10 @@ development before that launch.
 - In **Settings > Terminal > Advanced font settings**, choose **Bold weight** to adjust bold and bold italic text independently of the regular face. **Automatic** keeps the existing appearance.
 - In **Settings > Interface > Customize tabs**, turn on **Show tab numbers** to see each tab’s position in the current session, even while filtering the sidebar.
 
+### Changed
+
+- On Wayland, `rex-gui` waits 16 ms before hiding the pointer as you type in the window under it. This can show the first reply sooner on GNOME.
+
 ## [1.5.0] - 2026-12-15
 
 ### Added
