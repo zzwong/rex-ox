@@ -187,6 +187,9 @@ impl Workspace {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        if cmd == Command::Paste && target.is_none() && self.reject_unpainted_presenter_input(token, cx) {
+            return;
+        }
         let view = self.snapshot();
         let Some(scope) = self.presenters.scope(token).and_then(|scope| scope.resolve_in(view)) else { return };
         let (tab, loan) = match scope {

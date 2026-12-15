@@ -16,6 +16,7 @@ development before that launch.
 - In `rex-tui`, delayed paste markers keep multiline text behind the paste prompt, and split UTF-8 characters reach the pane intact.
 - If you switch sessions or hosts during a paste, `rex-tui` discards the whole paste.
 - Ctrl+F3 and Shift+F3 reach programs in `rex-tui` when the host uses legacy key sequences.
+- When another client changes focus, both clients keep typing on the visible pane or pause input until the new pane appears. They retry failed session view reads and discard keys and pastes entered during the pause.
 
 ## [1.5.0] - 2026-12-15
 

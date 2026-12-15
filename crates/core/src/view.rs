@@ -9,6 +9,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
+pub mod refresh;
+
 /// A session's view: `session.view`'s result, or the `view` in
 /// `session.attach`'s, once unwrapped with `session::unwrap_view`.
 #[derive(Clone, Copy, Debug)]

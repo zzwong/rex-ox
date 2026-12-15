@@ -308,7 +308,7 @@ impl Fixture {
         let id = self.view_announcement(app, view["revision"].as_u64().unwrap());
         self.reply(id, view);
         let msg = self.next();
-        assert!(matches!(msg, Msg::View { .. }));
+        assert!(matches!(msg, Msg::Refreshed { .. }));
         self.apply(app, msg);
     }
 
@@ -910,7 +910,7 @@ fn observed_peer_conflicts_between_each_read_and_write_stop_the_job() {
                     if let Some(id) = outstanding {
                         f.reply(id, changed);
                         let msg = f.next();
-                        assert!(matches!(msg, Msg::View { .. }));
+                        assert!(matches!(msg, Msg::Refreshed { .. }));
                         f.apply(app, msg);
                     }
                     f.close(app);

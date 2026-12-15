@@ -587,6 +587,9 @@ impl App {
     }
 
     pub(super) fn paste(&mut self, text: String, connection: Option<u64>) {
+        if self.reject_refresh_input() {
+            return;
+        }
         let Some(connection) = connection.filter(|&c| self.display.displayed() == Some(c) && self.accepts(c)) else {
             self.status = Some(if self.current_input_view().is_none() {
                 "Paste was dropped while the Rex server was disconnected".into()

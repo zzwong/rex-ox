@@ -429,7 +429,7 @@ pub struct Parser {
     workspace: u64,
     buf: Vec<u8>,
     start: usize,
-    stamps: VecDeque<(usize, InputTarget)>,
+    stamps: VecDeque<(usize, u64, InputTarget)>,
     paste: Option<Paste>,
     discarding: Option<Control>,
     waiting_reply: bool,
@@ -474,24 +474,16 @@ impl Parser {
         if workspace == self.workspace {
             return;
         }
+        // Keep framing so a split arrow, mouse report or key release cannot
+        // turn into literal typing on the new pane. Each event keeps the
+        // generation of its first byte. Paste payloads never cross generations.
+        self.workspace = workspace;
         if let Some(paste) = &mut self.paste {
-            // Keep a split end marker and discard everything through it,
-            // even if both workspaces have the same connection number.
             paste.bytes = None;
-            self.workspace = workspace;
-            return;
         }
-        let matched = self.opening.as_ref().map_or(0, |prefix| prefix.matched) + self.buf.len();
-        let partial = self.opening.is_some()
-            || (self.discarding.is_none() && !self.buf.is_empty() && PASTE_START.starts_with(&self.buf));
-        let opening = partial.then_some(Opening { matched, target: InputTarget::Discard });
-        *self = Self {
-            workspace,
-            negotiation_until: self.negotiation_until,
-            read_at: self.read_at,
-            opening,
-            ..Self::default()
-        };
+        if let Some(prefix) = &mut self.opening {
+            prefix.target = InputTarget::Discard;
+        }
     }
 
     fn opening_has_digit(&self) -> bool {
@@ -607,10 +599,14 @@ impl Parser {
         out: &mut Vec<Received>,
     ) {
         for chunk in bytes.chunks(READ_BYTES) {
-            if let Some((len, _)) = self.stamps.back_mut().filter(|(_, stamp)| *stamp == target) {
+            if let Some((len, _, _)) = self
+                .stamps
+                .back_mut()
+                .filter(|(_, generation, stamp)| *generation == self.workspace && *stamp == target)
+            {
                 *len += chunk.len();
             } else {
-                self.stamps.push_back((chunk.len(), target));
+                self.stamps.push_back((chunk.len(), self.workspace, target));
             }
             self.buf.extend_from_slice(chunk);
             self.drain(out, false, &mut intercept);
@@ -637,9 +633,10 @@ impl Parser {
     fn finish_prefix(&mut self, len: usize, out: &mut Vec<Received>) {
         match &self.buf[self.start..self.start + len] {
             [0x1b] => {
-                let target = self.consume(1);
-                out.push(Received { input: key(KeyCode::Esc, KeyModifiers::NONE), workspace: self.workspace, target });
+                let (workspace, target) = self.consume(1);
+                out.push(Received { input: key(KeyCode::Esc, KeyModifiers::NONE), workspace, target });
                 if self.start == self.buf.len() {
+                    let target = if workspace == self.workspace { target } else { InputTarget::Discard };
                     self.opening = Some(Opening { matched: 1, target });
                 }
             }
@@ -658,13 +655,13 @@ impl Parser {
         self.start = 0;
     }
 
-    fn consume(&mut self, used: usize) -> InputTarget {
+    fn consume(&mut self, used: usize) -> (u64, InputTarget) {
         self.start += used;
         self.waiting_reply = false;
         let mut left = used;
-        let mut target = self.stamps.front().map_or(InputTarget::default(), |(_, stamp)| *stamp);
+        let &(_, workspace, mut target) = self.stamps.front().expect("every byte has a receipt stamp");
         while left > 0 {
-            let (len, stamp) = self.stamps.front_mut().expect("every byte has a receipt stamp");
+            let (len, _, stamp) = self.stamps.front_mut().expect("every byte has a receipt stamp");
             target = target.shared(*stamp);
             let take = left.min(*len);
             *len -= take;
@@ -673,12 +670,12 @@ impl Parser {
                 self.stamps.pop_front();
             }
         }
-        target
+        (workspace, target)
     }
 
     fn emit(&mut self, out: &mut Vec<Received>, used: usize, input: Input) {
-        let target = self.consume(used);
-        out.push(Received { input, workspace: self.workspace, target });
+        let (workspace, target) = self.consume(used);
+        out.push(Received { input, workspace, target });
     }
 
     fn drain(&mut self, out: &mut Vec<Received>, at_end: bool, intercept: &mut impl FnMut(&[u8]) -> bool) {
@@ -699,7 +696,7 @@ impl Parser {
             if let Some(prefix) = self.opening.take() {
                 let suffix = &PASTE_START[prefix.matched..];
                 if bytes.starts_with(suffix) {
-                    let target = prefix.target.shared(self.consume(suffix.len()));
+                    let target = prefix.target.shared(self.consume(suffix.len()).1);
                     self.paste = Some(Paste { bytes: (target != InputTarget::Discard).then(Vec::new), target });
                     continue;
                 }
@@ -711,13 +708,14 @@ impl Parser {
             match step(&bytes[..bytes.len().min(MAX_CONTROL_BYTES)]) {
                 Step::Done(used, ev) => {
                     let intercepted = bytes[0] == 0x1b && intercept(&bytes[..used]);
-                    let target = self.consume(used);
+                    let (workspace, target) = self.consume(used);
                     if !intercepted {
-                        out.extend(ev.map(|input| Received { input, workspace: self.workspace, target }));
+                        out.extend(ev.map(|input| Received { input, workspace, target }));
                     }
                 }
                 Step::PasteStart(used) => {
-                    self.paste = Some(Paste { bytes: Some(Vec::new()), target: self.consume(used) });
+                    let (workspace, target) = self.consume(used);
+                    self.paste = Some(Paste { bytes: (workspace == self.workspace).then(Vec::new), target });
                 }
                 Step::Incomplete if bytes.len() >= MAX_CONTROL_BYTES => {
                     self.discarding = Some(if bytes[1] == b'[' { Control::Csi } else { Control::String });
@@ -766,7 +764,7 @@ impl Parser {
         }
         let used = payload + end.map_or(0, |_| PASTE_END.len());
         if used > 0 {
-            paste.target = paste.target.shared(self.consume(used));
+            paste.target = paste.target.shared(self.consume(used).1);
         }
         out.extend(event.map(|input| Received { input, workspace: self.workspace, target: paste.target }));
         if end.is_none() {
@@ -1972,7 +1970,11 @@ mod tests {
                 cuts.push(end);
                 p.push(&bytes[offset..end], InputTarget::default(), &mut out);
                 assert!(p.buf.len() < MAX_CONTROL_BYTES, "seed {seed}, cuts {cuts:?}");
-                assert_eq!(p.buf.len(), p.stamps.iter().map(|(n, _)| n).sum::<usize>(), "seed {seed}, cuts {cuts:?}");
+                assert_eq!(
+                    p.buf.len(),
+                    p.stamps.iter().map(|(n, _, _)| n).sum::<usize>(),
+                    "seed {seed}, cuts {cuts:?}"
+                );
                 offset = end;
             }
             check("host input pending", seed, &cuts, incomplete.as_slice(), p.buf.as_slice());

@@ -27,7 +27,8 @@ impl StartupInput {
     pub(crate) fn into_reader(self, workspace: u64, target: InputTarget) -> (Parser, Vec<Received>) {
         let Self { mut parser, mut events } = self;
         parser.workspace = workspace;
-        for (_, stamp) in &mut parser.stamps {
+        for (_, generation, stamp) in &mut parser.stamps {
+            *generation = workspace;
             *stamp = target;
         }
         if let Some(paste) = &mut parser.paste {

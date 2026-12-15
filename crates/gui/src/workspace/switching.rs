@@ -19,7 +19,7 @@ use rex_core::{
 use serde_json::Value;
 
 use super::connection_receipt::AttemptKind;
-use super::displayed::Displayed;
+use super::displayed::{Displayed, REFRESH_NOTICE_DELAY};
 use super::{Command, ExactOpening, ExactSwitch, RestoreFallback, Workspace};
 
 pub(super) struct SwitchReply<'a> {
@@ -127,6 +127,7 @@ pub(super) struct SwitchState {
     // focus request once the user has abandoned the selection.
     focus_intent: Option<Arc<()>>,
     progress: Option<SwitchProgress>,
+    refreshing: Option<(bool, Task<()>)>,
     pub(super) navigation: u64,
     /// The next target while a switch is in flight. Background requests fill
     /// an empty slot; an explicit selection clears it first.
@@ -217,7 +218,11 @@ impl Workspace {
     }
 
     pub(crate) fn session_switch_progress(&mut self, cx: &mut Context<Self>) -> Option<(SessionChoice, String)> {
-        let Some((choice, id)) = self.cancellable_session().or_else(|| self.pending_tab_choice()) else {
+        // A confirmed tab change can still be waiting for its view. Leave
+        // room for Retry once the read budget is exhausted.
+        let Some((choice, id)) = self.cancellable_session().or_else(|| {
+            self.pending_tab_choice().filter(|(choice, _)| !self.refresh_stalled() || self.can_cancel_choice(*choice))
+        }) else {
             self.switches.progress = None;
             return None;
         };
@@ -350,10 +355,55 @@ impl Workspace {
         self.cancel_session_choice(choice, cx)
     }
 
+    pub(crate) fn refresh_stalled(&self) -> bool {
+        self.displayed.refresh_stalled()
+    }
+
+    pub(crate) fn retry_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.current_control(self.accepted_epoch())
+            && self.announced_after(self.shown_id(), self.view_floor())
+            && self.displayed.retry_stalled_refresh()
+        {
+            self.refresh_announced_view();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn refresh_notice(&mut self, cx: &mut Context<Self>) -> Option<&'static str> {
+        if !self.current_control(self.accepted_epoch()) || !self.announced_after(self.shown_id(), self.view_floor()) {
+            self.switches.refreshing = None;
+            return None;
+        }
+        if self.displayed.refresh_stalled() {
+            return Some("Couldn’t refresh the session.");
+        }
+        if let Some((visible, _)) = self.switches.refreshing {
+            return visible.then_some("Refreshing the session…");
+        }
+        // A routine update should finish before the notice appears.
+        let delay = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REFRESH_NOTICE_DELAY).await;
+            let _ = this.update(cx, |ws, cx| {
+                if let Some((visible, _)) = &mut ws.switches.refreshing {
+                    *visible = true;
+                    cx.notify();
+                }
+            });
+        });
+        self.switches.refreshing = Some((false, delay));
+        None
+    }
+
     /// While a live session choice is pending, the old pane is still on
     /// screen. Sending there or buffering for the new session would guess
     /// where the user meant to type. Reconnect has its own input lifetime.
     pub(super) fn reject_pending_session_input(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.displayed.awaiting_view_paint() {
+            self.clear_key_repeat();
+            self.toast_wrapped("Input wasn’t sent while refreshing the session.", true);
+            cx.notify();
+            return true;
+        }
         if !self.session_input_paused() {
             return false;
         }

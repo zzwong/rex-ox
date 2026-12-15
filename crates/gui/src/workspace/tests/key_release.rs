@@ -100,6 +100,109 @@ async fn expect_focus(peer: &mut TestPeer, block: &str) -> Value {
 }
 
 #[::core::prelude::v1::test]
+fn announced_view_keeps_the_release_for_a_confirmed_press() {
+    held_across_refresh("announced_view_keeps_the_release_for_a_confirmed_press", false, false);
+}
+
+#[::core::prelude::v1::test]
+fn announced_view_keeps_a_release_waiting_for_its_press() {
+    held_across_refresh("announced_view_keeps_a_release_waiting_for_its_press", true, false);
+}
+
+#[::core::prelude::v1::test]
+fn announced_view_does_not_release_a_server_binding() {
+    held_across_refresh("announced_view_does_not_release_a_server_binding", true, true);
+}
+
+fn held_across_refresh(name: &str, pending: bool, handled: bool) {
+    with_test_workspace(module_path!(), name, move |ws, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        ws.update(cx, |ws, _, _| {
+            ws.rt = rt.handle().clone();
+            show_test_session(ws, "fixture-session");
+        })
+        .unwrap();
+        install_input(ws, cx, &ctl, rt.handle());
+        key(ws, cx, "f5", 71, "press");
+        let press = rt.block_on(expect_key(&mut peer, "f5", "press"));
+        if pending {
+            key(ws, cx, "f5", 71, "release");
+        } else {
+            rt.block_on(async {
+                answer(&mut peer, &press, json!({"handled":false})).await;
+                quiet(&mut peer).await;
+            });
+        }
+        ws.update(cx, |ws, _, _| {
+            ws.displayed.announce("fixture-session", 2);
+            ws.refresh_announced_view();
+        })
+        .unwrap();
+        let read = rt.block_on(request(&mut peer));
+        assert_eq!(read["method"], "session.view");
+        if pending {
+            rt.block_on(answer(&mut peer, &press, json!({"handled":handled})));
+        } else {
+            key(ws, cx, "f5", 71, "release");
+        }
+        rt.block_on(async {
+            if !handled {
+                let release = request(&mut peer).await;
+                assert_eq!(release["method"], "client.key");
+                assert_eq!(release["payload"]["block_id"], "b1");
+                assert_eq!(release["payload"]["key"]["key"], "f5");
+                assert_eq!(release["payload"]["key"]["action"], "release");
+                answer(&mut peer, &release, json!({})).await;
+            }
+            quiet(&mut peer).await;
+        });
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn announced_view_does_not_start_a_repeat_in_another_pane() {
+    let name = "announced_view_does_not_start_a_repeat_in_another_pane";
+    with_test_workspace(module_path!(), name, |ws, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        ws.update(cx, |ws, _, _| {
+            ws.rt = rt.handle().clone();
+            show_test_session(ws, "fixture-session");
+        })
+        .unwrap();
+        install_input(ws, cx, &ctl, rt.handle());
+        ws.update(cx, |ws, _, _| {
+            feed_test_terminal(ws, "b1", b"\x1b[<u");
+            assert!(!ws.reports_key_releases("b1"));
+        })
+        .unwrap();
+        key(ws, cx, "f5", 71, "press");
+        rt.block_on(async {
+            let press = expect_key(&mut peer, "f5", "press").await;
+            answer(&mut peer, &press, json!({"handled":false})).await;
+        });
+        ws.update(cx, |ws, _, _| {
+            ws.displayed.announce("fixture-session", 2);
+            ws.refresh_announced_view();
+            let mut view = ws.snapshot().raw().clone();
+            view["revision"] = json!(2);
+            view["windows"][0]["focused_block_id"] = json!("b2");
+            ws.theme_delivery.suspend();
+            seed_test_terminal_follower(ws, "b2");
+            ws.on_view(view);
+            assert_eq!(ws.stage_focused_block(), Some("b2"));
+        })
+        .unwrap();
+        key(ws, cx, "f5", 71, "repeat");
+        key(ws, cx, "f5", 71, "release");
+        rt.block_on(quiet(&mut peer));
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn quick_held_and_released_keys_cross_attachment_in_order() {
     quick_attach_keys("quick_held_and_released_keys_cross_attachment_in_order", "shown", "original", false);
 }

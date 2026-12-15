@@ -877,7 +877,10 @@ impl Workspace {
             self.animate_stage_window(window);
         }
         if interactive {
+            self.note_view_painted(focused);
             self.trim_after_initial_paint(window, drawn, !moving);
+        } else {
+            self.surface.presenter_painted_focus = focused;
         }
         #[cfg(feature = "terminal-bench")]
         crate::terminal_bench::finish_frame(window.window_handle().window_id());

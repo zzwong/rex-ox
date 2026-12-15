@@ -133,7 +133,10 @@ impl Workspace {
         if !self.main_stage_requires_address() {
             return self.send_key_with_prefix_ordinary(key, prefix, physical, cx);
         }
-        if self.main_window_input_pending() || !self.server_focus_matches_main() {
+        if self.reject_pending_session_input(cx)
+            || self.main_window_input_pending()
+            || !self.server_focus_matches_main()
+        {
             return;
         }
         let Some(target) = captured.unwrap_or_else(|| self.main_surface_target(cx)).filter(|t| t.is_current(self))
@@ -183,6 +186,23 @@ impl Workspace {
         self.send_main_surface_key(target, key, prefix, physical, cx);
     }
 
+    // A title update need not interrupt typing. While a prompt read is in
+    // flight, send only to the still-visible pane by name, never by focus.
+    fn can_address_painted_key(&self, block: &str) -> bool {
+        self.displayed.refreshing_painted_focus() == Some(block)
+            && self.chosen_pane() == Some(block)
+            && self.pending_pane_focus().is_none()
+            && !self.focus_order.pending(self.accepted_epoch())
+            && !self.is_switching()
+            && !self.has_chosen_host_switch()
+            && !self.session_input_paused()
+            && !self.switch_input_waiting()
+            && self.terminals.follows(block)
+            && !self.terminals.is_suppressed(block)
+            && self.term_error(block).is_none()
+            && self.surface_target(self.entered_presenter(), block).is_some()
+    }
+
     fn send_key_with_prefix_ordinary(
         &mut self,
         key: rex_core::keys::RexKey,
@@ -190,6 +210,11 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        if self.displayed.awaiting_view_paint() {
+            let target = self.main_surface_target(cx);
+            self.send_main_surface_key(target, key, prefix, physical, cx);
+            return;
+        }
         if self.reject_pending_session_input(cx) {
             return;
         }
@@ -269,7 +294,7 @@ impl Workspace {
         prefix: &[String],
         physical: Option<PhysicalKey>,
     ) {
-        if !self.has_presenter_windows() {
+        if !self.has_presenter_windows() && !self.displayed.awaiting_view_paint() {
             self.send_key_after_focus_on(self.terminal_key_connection(), key, prefix, physical);
         }
     }
@@ -294,6 +319,12 @@ impl Workspace {
                     && physical.is_some_and(|key| QuickKey::holds(&pending.quick_keys, key.code))))
         {
             pending.quick_keys.push(QuickKey::Down(key, physical));
+            return;
+        }
+        if self.displayed.awaiting_view_paint()
+            && (!prefix.is_empty() || !target.as_ref().is_some_and(|t| self.can_address_painted_key(&t.block)))
+        {
+            self.reject_pending_session_input(cx);
             return;
         }
         if self.main_window_input_pending() {

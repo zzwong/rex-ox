@@ -3,9 +3,11 @@
 //! Back and switch landings carry proof between their steps so the root can order its effects
 //! without resetting view admission on its own.
 
+use std::time::{Duration, Instant};
+
 use rex_core::{
     session,
-    view::{Announced, SessionView},
+    view::{Announced, SessionView, refresh},
 };
 use serde_json::Value;
 use tokio::sync::watch;
@@ -19,12 +21,24 @@ use crate::{
     sidebar::SidebarState,
 };
 
+pub(super) const REFRESH_NOTICE_DELAY: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefreshPaint {
+    Current,
+    Waiting(Instant),
+    Ready(Instant),
+}
+
 pub(super) struct Displayed {
     session_id: String,
     attachment_connection: u64,
     view: Value,
     revision: u64,
     view_revisions: Announced,
+    refresh: refresh::Refresh,
+    paint: RefreshPaint,
+    painted_focus: Option<String>,
     paste_view: watch::Sender<u64>,
     destroyed: bool,
     restore: RestoreAttach,
@@ -42,6 +56,9 @@ impl Default for Displayed {
             view: Value::Null,
             revision: 0,
             view_revisions: Announced::default(),
+            refresh: Default::default(),
+            paint: RefreshPaint::Current,
+            painted_focus: None,
             paste_view: watch::Sender::new(0),
             destroyed: false,
             restore: RestoreAttach::Idle,
@@ -136,6 +153,55 @@ impl Displayed {
         &self.view_revisions
     }
 
+    pub(super) fn begin_refresh(&mut self) -> Option<refresh::Read> {
+        let read = self.refresh.begin(&self.session_id, &self.view_revisions)?;
+        let since = match self.paint {
+            RefreshPaint::Current => Instant::now(),
+            RefreshPaint::Waiting(since) | RefreshPaint::Ready(since) => since,
+        };
+        self.paint = RefreshPaint::Waiting(since);
+        Some(read)
+    }
+
+    pub(super) fn finish_refresh(&mut self, reply: refresh::Reply) -> refresh::Outcome {
+        self.refresh.finish(reply, &self.session_id, &self.view_revisions)
+    }
+
+    pub(super) fn awaiting_view_paint(&self) -> bool {
+        self.paint != RefreshPaint::Current
+    }
+
+    pub(super) fn fence_changed_focus(&mut self, arriving: Option<&str>) -> bool {
+        if self.awaiting_view_paint() || self.painted_focus.is_none() || self.painted_focus.as_deref() == arriving {
+            return false;
+        }
+        self.paint = RefreshPaint::Ready(Instant::now());
+        true
+    }
+
+    pub(super) fn painted(&mut self, focus: Option<String>) {
+        self.painted_focus = focus;
+        if matches!(self.paint, RefreshPaint::Ready(_)) {
+            self.paint = RefreshPaint::Current;
+        }
+    }
+
+    pub(super) fn refreshing_painted_focus(&self) -> Option<&str> {
+        let (RefreshPaint::Waiting(since) | RefreshPaint::Ready(since)) = self.paint else { return None };
+        if self.refresh.stalled() || since.elapsed() >= REFRESH_NOTICE_DELAY {
+            return None;
+        }
+        self.painted_focus.as_deref()
+    }
+
+    pub(super) fn retry_stalled_refresh(&mut self) -> bool {
+        self.refresh.retry_stalled()
+    }
+
+    pub(super) fn refresh_stalled(&self) -> bool {
+        self.refresh.stalled()
+    }
+
     pub(super) fn view_progress(&self) -> watch::Receiver<u64> {
         self.paste_view.subscribe()
     }
@@ -148,6 +214,9 @@ impl Displayed {
     }
 
     pub(super) fn finish_bootstrap(&mut self, landing: BootstrapDisplay, prepare_view: impl FnOnce()) {
+        self.refresh = Default::default();
+        self.paint = RefreshPaint::Current;
+        self.painted_focus = None;
         self.session_id = landing.0;
         prepare_view();
         self.paste_view = watch::Sender::new(0);
@@ -155,6 +224,8 @@ impl Displayed {
     }
 
     pub(super) fn begin_back(&mut self, back: AcceptedBack) -> Option<FreshDisplayBack> {
+        self.refresh = Default::default();
+        self.painted_focus = None;
         let continuous = back.continuous();
         self.paste_view = watch::Sender::new(if continuous { self.revision } else { 0 });
         (!continuous).then_some(FreshDisplayBack(()))
@@ -203,6 +274,7 @@ impl Displayed {
         if self.shown_id() != session {
             return false;
         }
+        self.refresh = Default::default();
         self.destroyed = true;
         if self.restore != RestoreAttach::Idle {
             self.restore = RestoreAttach::Cancelled;
@@ -333,6 +405,9 @@ impl Displayed {
     }
 
     pub(super) fn show_switch(&mut self, landing: SwitchDisplay) -> ShownSwitch {
+        self.refresh = Default::default();
+        self.paint = RefreshPaint::Current;
+        self.painted_focus = None;
         self.session_id = landing.0;
         ShownSwitch(())
     }
@@ -356,6 +431,12 @@ impl Displayed {
 
     pub(super) fn install(&mut self, admitted: AdmittedView, before_snapshot: impl FnOnce(&str)) {
         self.revision = admitted.snapshot().revision();
+        if !self.view_revisions.newer_than(&self.session_id, self.revision) {
+            self.refresh = Default::default();
+            if let RefreshPaint::Waiting(since) = self.paint {
+                self.paint = RefreshPaint::Ready(since);
+            }
+        }
         self.paste_view.send_replace(self.revision);
         before_snapshot(self.shown_id());
         self.view = admitted.0;

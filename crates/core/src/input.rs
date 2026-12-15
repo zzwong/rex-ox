@@ -207,7 +207,10 @@ struct InputOrder {
 impl InputOrder {
     fn enqueue(&mut self, connection: u64, key: &mut QueuedKey) {
         if key.payload["block_id"].is_null() {
-            key.focus_epoch.get_or_insert(self.focus_epoch);
+            let epoch = key.focus_epoch.get_or_insert(self.focus_epoch);
+            if let KeyPair::Press(press) = &key.pair {
+                let _ = press.0.focus_epoch.set(*epoch);
+            }
         }
         if let Some(position) = &mut key.physical
             && position.before.is_none()
@@ -253,6 +256,7 @@ enum KeyPair {
 }
 
 struct PressState {
+    focus_epoch: OnceLock<u64>,
     reached_terminal: OnceLock<bool>,
     block: Option<String>,
 }
@@ -288,8 +292,7 @@ pub struct PhysicalKey {
 }
 
 /// Repeats and a one-shot release on the press's lane and connection.
-/// They use the same addressing as the press: by focus unless the press
-/// explicitly named a pane.
+/// A release that outlives server focus must name the original pane.
 pub struct KeyHold {
     input: TerminalInput,
     lane: LaneId,
@@ -362,7 +365,11 @@ impl KeyHold {
         if let Some(block) = &self.press.block {
             payload["block_id"] = json!(block);
         }
-        QueuedKey::new(payload, pair, Some(self.code), ready)
+        let mut key = QueuedKey::new(payload, pair, Some(self.code), ready);
+        if matches!(key.pair, KeyPair::Release(_)) {
+            key.focus_epoch = self.press.focus_epoch.get().copied();
+        }
+        key
     }
 
     fn submit(&self, key: QueuedKey) -> bool {
@@ -645,7 +652,25 @@ impl TerminalInput {
 
     /// Fence unsent keys that relied on server focus. Addressed input keeps its place.
     pub fn invalidate_unaddressed_keys(&self) {
-        self.shared.state.lock().unwrap().order.focus_epoch += 1;
+        let connection = self.shared.ctl.connection();
+        let mut state = self.shared.state.lock().unwrap();
+        let epoch = state.order.focus_epoch;
+        state.order.focus_epoch += 1;
+        // Report once at invalidation. Pump may reach the discarded keys
+        // much later, after an in-flight paste has finished.
+        let discarded = state.lanes.iter().any(|(id, lane)| {
+            id.connection == connection
+                && lane.queue.iter().any(|item| {
+                    matches!(item, Item::Key(key) if key.focus_epoch == Some(epoch)
+                    && item.is_waiting_input()
+                    && !key.ready.as_ref().is_some_and(|ready| ready.get() == Some(&false)))
+                })
+        });
+        drop(state);
+        if discarded {
+            self.shared.note_failure(connection, InputFailure::WaitingDiscarded);
+            (self.shared.report)("Queued input was dropped because the session view changed.".into());
+        }
     }
 
     /// Reports input that the frontend discarded from its own ordering queue.
@@ -961,7 +986,7 @@ impl TerminalInput {
     ) -> Option<KeyHold> {
         let press = physical.filter(|physical| physical.pair_release).map(|p| {
             let block = payload["block_id"].as_str().map(str::to_owned);
-            (p.code, Arc::new(PressState { reached_terminal: OnceLock::new(), block }))
+            (p.code, Arc::new(PressState { focus_epoch: OnceLock::new(), reached_terminal: OnceLock::new(), block }))
         });
         let pair = press.as_ref().map_or(KeyPair::None, |(_, press)| KeyPair::Press(PendingPress(press.clone())));
         let mut key = QueuedKey::new(payload, pair, physical.map(|p| p.code), ready.clone());
@@ -1196,8 +1221,17 @@ impl Shared {
                     // Ordered keys also pass here when the worker releases them. A key
                     // can still be waiting on a physical release at that point.
                     let stale = key.focus_epoch.is_some_and(|epoch| epoch != order.focus_epoch);
-                    let ready =
-                        if stale { Some(false) } else { key.ready.as_ref().map_or(Some(true), |r| r.get().copied()) };
+                    // A confirmed key-down still needs its key-up, even if focus
+                    // changed while the press was in flight. Never guess a pane.
+                    let release_block = match (&key.pair, &id.target) {
+                        (KeyPair::Release(_), LaneTarget::Block(block)) if stale => Some(block),
+                        _ => None,
+                    };
+                    let ready = if stale && release_block.is_none() {
+                        Some(false)
+                    } else {
+                        key.ready.as_ref().map_or(Some(true), |r| r.get().copied())
+                    };
                     match ready {
                         None => return,
                         Some(false) => {
@@ -1215,7 +1249,10 @@ impl Shared {
                     if matches!(&key.pair, KeyPair::Release(press) if press.reached_terminal.get().is_none()) {
                         return;
                     }
-                    let Some(Item::Key(key)) = lane.queue.pop_front() else { unreachable!() };
+                    let Some(Item::Key(mut key)) = lane.queue.pop_front() else { unreachable!() };
+                    if let Some(block) = release_block {
+                        key.payload["block_id"] = json!(block);
+                    }
                     lane.queued -= KEY_SIZE;
                     order.finish_key(connection, &key);
                     let kind = key.kind();
@@ -2446,6 +2483,32 @@ mod tests {
         settled(&input).await;
         ctl.close();
         peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_view_change_reports_waiting_keys_once_and_keeps_the_addressed_paste() {
+        let (endpoint, peer) = serve_one(|mut ws| async move {
+            let write = next_request(&mut ws).await;
+            assert_eq!(data(&write), "paste");
+            answer(&mut ws, &write, json!({})).await;
+            assert!(matches!(ws.next().await.unwrap().unwrap(), Message::Close(_)));
+        })
+        .await;
+        let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
+        let (input, mut reports, failures) = input_with_failures(&ctl, true);
+        let paste = input.reserve_paste("s", "b", false).unwrap();
+        for c in ['x', 'y'] {
+            input.key("s", Some("b"), typed(c), &[]);
+        }
+        input.invalidate_unaddressed_keys();
+        input.invalidate_unaddressed_keys();
+        assert!(reports.try_recv().unwrap().contains("Queued input"));
+        paste.fill("paste");
+        settled(&input).await;
+        failures.check(&[InputFailure::WaitingDiscarded]);
+        assert!(reports.try_recv().is_err());
+        ctl.close();
+        tokio::time::timeout(Duration::from_secs(5), peer).await.unwrap().unwrap();
     }
 
     #[tokio::test]

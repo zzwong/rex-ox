@@ -1902,9 +1902,17 @@ fn named_lua_without_presenter_does_not_hold_the_next_key_for_its_reply() {
 
 fn queued_focus_across_presenter_open(open: bool, name: &str) {
     with_test_workspace(module_path!(), name, move |owner, cx| {
+        let (tx, mut reports) = tokio::sync::mpsc::unbounded_channel();
         let (rt, mut peer, _replies) = owner
             .update(cx, |ws, _, cx| {
                 let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                ws.input = Some(rex_core::input::TerminalInput::new(
+                    ws.installed_control().unwrap().clone(),
+                    rt.handle().clone(),
+                    move |msg| {
+                        tx.send(msg).unwrap();
+                    },
+                ));
                 show_test_snapshot(ws, main_tab_view(1, "main", &["main", "presented", "other"]));
                 let replies = start_ordered_worker(ws, &rt);
                 ws.command(Command::NewFloat, cx);
@@ -1944,6 +1952,10 @@ fn queued_focus_across_presenter_open(open: bool, name: &str) {
             }
             let next = next_routing_request(&mut peer).await;
             assert_eq!(next["method"], "fixture.barrier", "stale intent went to Rex: {next}");
+            if open {
+                assert!(reports.try_recv().unwrap().contains("Queued input"));
+            }
+            assert!(reports.try_recv().is_err());
         });
     });
 }
