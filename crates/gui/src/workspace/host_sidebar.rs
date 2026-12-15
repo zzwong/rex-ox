@@ -553,6 +553,10 @@ impl Workspace {
     }
 
     fn cycle_rows(&self) -> Vec<(SidebarHost, String)> {
+        // Reconnection retains the old labels until a new list arrives.
+        if !self.sessions.is_loaded() {
+            return Vec::new();
+        }
         // A row can outlive the subscription that supplied it. Never connect
         // to a host just because its last known sessions still appear.
         let live: HashSet<_> = self

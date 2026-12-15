@@ -120,7 +120,15 @@ fn cycle_skips_cached_offline_paused_hidden_and_leaving_rows_without_dialing() {
         let local = ws.host_sidebar.listed[0].canonical.clone();
         ws.leaving.push((0, SessionEntry { id: "closing".into(), label: "closing".into() }));
         assert_eq!(ws.visible_sidebar_sessions().count(), 4);
+        let fresh = |ws: &mut super::Workspace| {
+            assert!(ws.sessions.load(ws.sessions.entries.clone(), 1, ws.sessions.epoch()));
+        };
+        fresh(ws);
         assert_eq!(ws.cycle_rows().len(), 2);
+        ws.sessions.reset();
+        assert_eq!(ws.visible_sidebar_sessions().count(), 4, "cached rows remain on screen");
+        assert!(ws.cycle_rows().is_empty(), "do not select stale sessions during recovery");
+        fresh(ws);
         ws.sidebar_state.collapse("spare");
         assert_eq!(ws.cycle_rows().len(), 2, "the session label remains visible");
         ws.sidebar_state.toggle_host_collapsed(&host);
