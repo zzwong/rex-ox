@@ -2573,7 +2573,7 @@ to check the speech log.
 
 ```sh
 /usr/bin/python3 -I -B tools/lab/atspi_toolbar.py activity-r31 --activity \
-    --layout above --backend x11 --orca --revision 31 \
+    --layout above --backend x11 --orca --expect-revision 31 \
     --bin target/debug/rex-gui --rex /absolute/path/to/1.0.1/rex \
     --out /path/to/evidence
 ```

@@ -1232,9 +1232,9 @@ in the filter as you move through the results. Screen readers can follow
 the selection in both the popover and the sidebar.
 
 Clicking a program also focuses its pane. The sidebar list stays open.
-While it has focus,
-Ctrl+Enter toggles its height and Escape hides it and returns focus to
-the terminal. Use **Focus Tab Filter** to search the tree above the list.
+While it has focus, Ctrl+Enter toggles its height and Escape hides it
+and returns focus to the terminal. Use **Focus Tab Filter** to search
+the tree above the list.
 
 ### Notifications
 
