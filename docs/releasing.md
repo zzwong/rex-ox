@@ -19,12 +19,19 @@ The workspace shares one version across `rex-gui`, `rex-tui` and
 
 Use the numeric `X.Y.Z` in `Cargo.toml` and `Cargo.lock` and the exact tag
 `vX.Y.Z`, or `vX.Y.Z-rc.N` for a release candidate. If `Unreleased` in
-`CHANGELOG.md` has an Added or Changed entry, bump at least the minor
-version. In the release change, rename
-`Unreleased` to the version and date and add a fresh empty
-`## [Unreleased]` section above it. The release workflow uses the dated
-section for **What's new** and stops if that section is missing or empty.
-Merge that change before tagging.
+`CHANGELOG.md` has an `Added` or `Changed` entry, bump at least the minor
+version. Check for additions even when they accompany a fix. A new
+keyboard shortcut or installer option still requires a minor release.
+
+When the Arch and Nix recipes only move to a published stable tarball,
+record the refresh under [Stable recipe pins](#stable-recipe-pins).
+Keep it out of `Unreleased`. Include new recipes and changes to what
+they install in `Unreleased` and apply the version rules above.
+
+In the release change, rename `Unreleased` to the version and date and
+add a fresh empty `## [Unreleased]` section above it. The release workflow
+uses the dated section for **What's new** and stops if that section is
+missing or empty. Merge that change before tagging.
 
 ## Maintainer setup
 
@@ -366,7 +373,9 @@ and packages can differ, so the release gets its own install checks.
 
    Confirm that both recipes fetch the same archive. Check `rex-gui --version`
    and `rex-tui --version` from each installation against the stable tag.
-   Record any checks you could not run.
+   In the same change, add the stable tag and archive name to
+   [Stable recipe pins](#stable-recipe-pins). Record any checks you
+   could not run.
 
 9. Move the amd64 and arm64 Debian upgrade baselines to the same
    published release in a separate pull request. Work on a branch whose
@@ -433,6 +442,12 @@ and packages can differ, so the release gets its own install checks.
    `rm -rf -- "$scratch"`. The next release candidate needs a commit with
    the updated pins, a newer workspace version and the required
    `CHANGELOG.md` section for that version.
+
+### Stable recipe pins
+
+- For [`v1.5.0`](https://github.com/zzwong/rex-ox/releases/tag/v1.5.0),
+  the Arch and Nix recipes pin `rex-ox-1.5.0-linux-x86_64.tar.gz` using
+  the SHA-256 from the signed x86-64 manifest.
 
 ### If draft creation fails
 

@@ -1765,6 +1765,43 @@ def load_draft():
     return module
 
 
+class PatchNotesTests(HandoffTest, ApprovalFixture):
+    fixes = "### Fixed\n\n- Keep the selected match when you resize a pane."
+    changelog = f"""# Changelog
+
+See [stable recipe pins][pins].
+
+[pins]: https://github.com/zzwong/rex-ox/blob/main/docs/releasing.md#stable-recipe-pins
+
+## [Unreleased]
+
+### Added
+
+- Press the Menu key to open the pane menu.
+
+## [1.2.3] - 2026-01-02
+
+{fixes}
+
+## [1.2.2] - 2026-01-01
+
+### Added
+
+- Install both clients with the Arch recipe.
+"""
+
+    def test_patch_and_candidate_show_only_the_dated_fixes(self):
+        draft = load_draft()
+        with chdir(self.cwd):
+            changes = draft.release_changes("1.2.3", self.approved, self.env)
+        x86, arm = (dict(arch=arch, glibc="2.39", qualification=receipt.qualification(arch))
+                    for arch in ("x86_64", "aarch64"))
+        for tag, boundary in (("v1.2.3", "## Install"), ("v1.2.3-rc.7", "Source commit: ")):
+            with self.subTest(tag=tag):
+                notes = draft.notes(tag, "1.2.3", self.approved, x86, arm, changes)
+                self.assertIn(f"\n## What's new\n\n{self.fixes}\n\n{boundary}", notes)
+
+
 class DraftFixture(HandoffTest, ApprovalFixture):
     changes = """### Added
 
