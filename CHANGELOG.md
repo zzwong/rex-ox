@@ -13,6 +13,7 @@ development before that launch.
 ### Fixed
 
 - In `rex-tui`, **Name session** and **Name window** reject a rename if you switched sessions or reconnected while editing the name.
+- In `rex-tui`, delayed paste markers keep multiline text behind the paste prompt, and split UTF-8 characters reach the pane intact.
 
 ## [1.5.0] - 2026-12-15
 

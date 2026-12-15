@@ -42,6 +42,12 @@ without a prompt. To skip the prompt, set
 `"confirm_multiline_paste": false` at the top level of
 [`keys.json`](#customize-prefix-keys) and restart `rex-tui`.
 
+In a legacy terminal, a paste marker starts with the same bytes as Escape
+or Alt+[. After startup, a lone Escape reaches the client after 10 ms.
+If the rest of the marker follows within 150 ms, the client still treats
+the text as a paste. A longer pause after Escape or Alt+[ can make the
+remaining bytes look like typing.
+
 Deliberate closes enter this client's **Undo close** history. Press Ctrl+],
 then uppercase `U` to restore the latest item. When the GUI restores a pane,
 an attached TUI can show its live output without reattaching. See the

@@ -437,6 +437,8 @@ pub struct Parser {
     negotiation_until: Option<Instant>,
     // The original key boundary, if a slow continuation could still be a frame.
     paused_at: Option<usize>,
+    // Escape can already have fired when the rest of a paste marker arrives.
+    late_escape: Option<InputTarget>,
     /// Replies to a query may still be arriving.
     pub expecting: bool,
 }
@@ -479,13 +481,22 @@ impl Parser {
         }
         match (self.discarding, self.buf.as_slice()) {
             (None, []) => None,
+            (None, _) if self.late_escape.is_some() => Some(FRAME_IDLE),
             (None, [0x1b]) => Some(LONE_ESC_TIMEOUT),
+            // An unfinished UTF-8 scalar needs at most three more bytes.
+            // Invalid continuations leave the next key for plain_key.
+            (None, [0x80..=0xff, ..] | [0x1b, 0x80..=0xff, ..]) => None,
             _ => Some(ESC_TIMEOUT),
         }
     }
 
+    fn paste_prefix(&self) -> bool {
+        self.discarding.is_none() && self.buf.len() >= 3 && PASTE_START.starts_with(&self.buf)
+    }
+
     fn frame_grace(&self, at: Instant) -> bool {
         self.paused_at.is_some()
+            || self.buf == b"\x1b["
             || (self.negotiation_until.is_some_and(|until| at <= until)
                 && self.discarding.is_none()
                 && frame(&self.buf) == Frame::Pending)
@@ -493,6 +504,12 @@ impl Parser {
 
     fn idle_deadline(&self) -> Option<Instant> {
         let at = self.read_at?;
+        // A digit arriving with CSI rules out standalone Alt+[. Keep at
+        // most five bytes until another read confirms or rules out paste.
+        // A pause before the digit still needs a deadline for the key.
+        if self.paste_prefix() && !matches!(self.paused_at, Some(1 | 2)) {
+            return None;
+        }
         let short = self.escape_timeout()?;
         let deadline = at + if self.frame_grace(at) { FRAME_IDLE } else { short };
         // A partial string from a live query is discarded when that query's
@@ -524,7 +541,7 @@ impl Parser {
             let gap = at.duration_since(previous);
             let key_pause = self.escape_timeout().is_some_and(|timeout| gap >= timeout);
             if key_pause || self.paused_at.is_some() {
-                let next = if gap < FRAME_IDLE && self.frame_grace(previous) {
+                let next = if self.paste_prefix() || (gap < FRAME_IDLE && self.frame_grace(previous)) {
                     let limit = bytes.len().min(MAX_CONTROL_BYTES - self.buf.len());
                     frame(&[&self.buf, &bytes[..limit]].concat())
                 } else {
@@ -542,6 +559,9 @@ impl Parser {
                         }
                     }
                 }
+            }
+            if gap >= FRAME_IDLE {
+                self.late_escape = None;
             }
         }
         self.read_at = Some(at);
@@ -590,7 +610,13 @@ impl Parser {
 
     fn finish_prefix(&mut self, len: usize, out: &mut Vec<Received>) {
         match &self.buf[self.start..self.start + len] {
-            [0x1b] => self.emit(out, 1, key(KeyCode::Esc, KeyModifiers::NONE)),
+            [0x1b] => {
+                let target = self.consume(1);
+                out.push(Received { input: key(KeyCode::Esc, KeyModifiers::NONE), workspace: self.workspace, target });
+                if self.start == self.buf.len() {
+                    self.late_escape = Some(target);
+                }
+            }
             [0x1b, b'['] => self.emit(out, 2, key(KeyCode::Char('['), KeyModifiers::ALT)),
             [0x1b, c @ (b']' | b'P' | b'_' | b'^' | b'X'), ..] if !self.waiting_reply => {
                 self.emit(out, 2, key(KeyCode::Char(*c as char), KeyModifiers::ALT));
@@ -644,6 +670,18 @@ impl Parser {
                 continue;
             }
             let bytes = &self.buf[self.start..];
+            if let Some(escape_target) = self.late_escape.take() {
+                let suffix = &PASTE_START[1..];
+                if bytes.starts_with(suffix) {
+                    let target = escape_target.shared(self.consume(suffix.len()));
+                    self.paste = Some(Paste { bytes: Some(Vec::new()), target });
+                    continue;
+                }
+                if !at_end && suffix.starts_with(bytes) {
+                    self.late_escape = Some(escape_target);
+                    return;
+                }
+            }
             match step(&bytes[..bytes.len().min(MAX_CONTROL_BYTES)]) {
                 Step::Done(used, ev) => {
                     let intercepted = bytes[0] == 0x1b && intercept(&bytes[..used]);
@@ -1063,6 +1101,10 @@ fn mouse(params: &str, press: bool) -> Option<Event> {
     };
     Some(Event::Mouse(MouseEvent { kind, column: x.saturating_sub(1), row: y.saturating_sub(1), modifiers }))
 }
+
+#[cfg(test)]
+#[path = "input/delayed_tests.rs"]
+mod delayed_tests;
 
 #[cfg(test)]
 #[path = "input/handoff_tests.rs"]

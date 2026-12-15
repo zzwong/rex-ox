@@ -41,8 +41,8 @@ impl StartupInput {
     }
 }
 
-/// The extra idle time only applies to possible paste and reply frames near
-/// negotiation. An ordinary legacy key still uses the short gap if the next
+/// Give a possible paste marker or startup reply time to arrive. An
+/// ordinary legacy key still uses the short gap if the next
 /// read rules out framing (for example Alt+[ followed by `x`).
 pub(super) const FRAME_IDLE: Duration = Duration::from_millis(150);
 
