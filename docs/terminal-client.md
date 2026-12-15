@@ -794,6 +794,29 @@ background changed from `#252932` to `#eeeeee` with no focus report. foot
 Alacritty, WezTerm and xterm were not retested. Paste, mouse, clipboard,
 wide cells and suspend were not checked on these paths.
 
+#### Ghostty with nested tmux on X11
+
+On Xvfb, Ghostty 1.4.0-1.fc44 delivered the same bytes to a raw pane
+directly and through one or two tmux 3.8 servers with empty configs.
+Each path used a fresh isolated Rex Server 1.0.1 and a relay that
+recorded r31. A PTY recorder queried the active Kitty flags while
+`rex-tui` was attached.
+
+| Host path | `TERM` | Kitty flags | Pane grid before and after resize |
+| --- | --- | --- | --- |
+| Ghostty | `xterm-ghostty` | `31` | 102×33 to 78×20 |
+| Ghostty → tmux | `tmux-256color` | No reply | 102×32 to 78×19 |
+| Ghostty → tmux → tmux | `tmux-256color` | No reply | 102×31 to 78×18 |
+
+XTEST typed `atlas` and pasted `界🙂` from the private clipboard with
+Ctrl+Shift+V. The outer window shrank from 1040×780 to 800×520.
+With the client still attached, `setxkbmap` switched to `us(intl)`
+for dead acute then E and AltGr+5, then to `de` for AltGr+Q and dead
+acute then E. The pane received exactly `atlas界🙂é€@é`. Back on `us`,
+Ctrl+] then D detached with exit status zero. These runs checked bytes
+and grid dimensions. They did not check physical input, glyph placement,
+SSH or an input method.
+
 ### Kitty graphics
 
 `rex-tui` draws the pane's text, not its graphics. A pane program can get a
