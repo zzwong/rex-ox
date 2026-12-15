@@ -17,8 +17,8 @@ LAB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB / "hardware"))
 
 import cancel  # noqa: E402
-from desktop import Display  # noqa: E402
-from results import Results, horizontal_reports, ime_events, monitor_move, pty_bytes, scale_events, sidebar_events  # noqa: E402
+from desktop import Desktop, Display, inotify_threshold  # noqa: E402
+from results import Results, horizontal_reports, ime_events, monitor_move, pty_bytes, scale_events, sidebar_events, wayland_outputs  # noqa: E402
 from swipe import Capture, FULL_SWIPE_PX, drain, saw_scroll, scroll_trace, wayland_capture, xi2_capture  # noqa: E402
 from run import Check, FixtureTheme, OwnedLab, Skip, kit_directories  # noqa: E402
 from socket_fixture import socket_directory  # noqa: E402
@@ -106,6 +106,26 @@ class ObservationTests(unittest.TestCase):
         alt = (b"wl_keyboard#13.key(2, 1005, 56, 1)", b"wl_keyboard#13.modifiers(2, 8, 0, 0, 0)")
         self.assertTrue(full(*alt, *self.frame(), alt=True))
 
+    def test_hide_control_requires_motion_towards_the_selected_edge(self):
+        for direction in (-1, 1):
+            events = self.wayland(*self.frame(delta=-30 * direction)).scroll
+            self.assertTrue(saw_scroll(events, "finger", direction=direction, minimum_px=80))
+            self.assertFalse(saw_scroll(events, "finger", direction=-direction, minimum_px=80))
+
+    def test_focus_observer_cannot_replace_the_pointer_seat_keyboard(self):
+        events = (b"wl_seat#5.get_keyboard(new id wl_keyboard#13)",
+                  b"wl_seat#5.get_pointer(new id wl_pointer#12)",
+                  b"wl_seat#42.get_keyboard(new id wl_keyboard#34)",
+                  b"wl_keyboard#34.enter(1, wl_surface#23, array[0])",
+                  b"wl_keyboard#34.modifiers(1, 0, 0, 0, 0)")
+        alt = (b"wl_keyboard#13.key(2, 1005, 56, 1)", b"wl_keyboard#13.modifiers(2, 8, 0, 0, 0)")
+        state = self.wayland(*events, *alt, *self.frame())
+        self.assertTrue(saw_scroll(state.scroll, "finger", alt=True))
+        self.assertFalse(saw_scroll(state.scroll, "finger"))
+        lost = self.wayland(*events, b"wl_keyboard#13.leave(2, wl_surface#23)", *events, *self.frame())
+        self.assertFalse(lost.focus)
+        self.assertFalse(lost.scroll)
+
     def test_trace_preserves_focus_and_pointer_context_and_rejected_axes_not_other_keys(self):
         cross = (b"wl_pointer#12.leave(2, wl_surface#23)", b"wl_pointer#12.enter(3, wl_surface#42, 0, 0)")
         other_key = b"wl_keyboard#13.key(2, 1008, 30, 1)"
@@ -186,7 +206,7 @@ class ObservationTests(unittest.TestCase):
 
     def test_hyprland_relaunch_accepts_new_address_for_new_pid(self):
         window = {"pid": 2, "address": "new", "mapped": True, "xwayland": False}
-        display = Display(SimpleNamespace(dry=False, hypr=lambda _: [window]), None, "swipe-wayland")
+        display = Display(SimpleNamespace(dry=False, name="hyprland", hypr=lambda _: [window]), None, "swipe-wayland")
         display.pid, display.window = 1, "old"
         display.map(2)
         self.assertEqual(display.window, "new")
@@ -247,6 +267,102 @@ class ObservationTests(unittest.TestCase):
         resumed.flush()
         with self.assertRaisesRegex(ValueError, "another kit"):
             Results(self.path, {"mode": "synthetic"})
+
+
+class GnomeHardwareTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(scratch()))
+        self.enterContext(patch.dict(os.environ, {"XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "wayland-1",
+                                                 "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}, clear=True))
+        self.desktop = Desktop(False, self.root)
+        self.check = Check(None, self.desktop, "mixed-dpi", Mock(path=self.root / "results.json"), {"steps": {}})
+        self.check.lab = SimpleNamespace(dir=self.root)
+        self.check.log.parent.mkdir()
+        self.check.sample = Mock(return_value={"grid": [80, 24]})
+
+    def trace(self, *events):
+        self.check.log.write_bytes(b"\n".join((*SURFACES, b'wl_output#3.name("A")', b'wl_output@5.name("B")',
+                                             b"wl_surface#23.enter(wl_output#3)", b"wl_surface#23.set_buffer_scale(1)",
+                                             *events, b"")))
+
+    def test_wayland_identity_and_skips(self):
+        self.assertEqual(self.desktop.name, "gnome")
+        self.assertFalse(self.desktop.native_x11)
+        with patch.object(self.desktop, "hypr", side_effect=AssertionError):
+            for name in ("keyboard", "swipe-wayland", "mixed-dpi", "palette"):
+                self.check.name = name
+                self.check.preflight()
+            for name in ("theme", "swipe-x11"):
+                self.check.name = name
+                with self.assertRaises(Skip):
+                    self.check.preflight()
+            self.check.picture("start")
+            self.assertEqual(self.check.record["steps"]["start"]["screenshot_status"], "skipped")
+        for desktop in ("KDE", "notgnome"):
+            os.environ["XDG_CURRENT_DESKTOP"] = desktop
+            self.assertFalse(Desktop(False, self.root).native_wayland)
+
+    def test_ignores_other_surfaces_released_outputs_and_partial_events(self):
+        self.trace(b"wl_surface#33.enter(wl_output#5)", b"wl_surface#23.enter(wl_output#5)")
+        self.assertIsNone(self.check.dpi_state())
+        with self.check.log.open("ab") as log:
+            log.write(b"wl_output#5.release()\nwl_surface#23.leave(wl_output#3)")
+        self.assertEqual(wayland_outputs(self.check.log), ({3: "A"}, {3}))
+        self.assertIsNone(self.check.output_pair()[1])
+
+    def test_move_requires_output_change_and_fresh_scale(self):
+        self.trace()
+        self.check.ask = Mock(side_effect=["125", "125", "100", "200"])
+        self.assertIsNone(self.check.output_pair()[1])
+        start, end = self.check.output_pair()[1]
+
+        def move(*args, armed):
+            armed()
+            with self.check.log.open("ab") as log:
+                log.write(events)
+
+        self.check.action = move
+        events = b"wl_surface#33.set_buffer_scale(2)\n"
+        self.assertFalse(self.check.move_fixture(end, "", None)[0])
+        events = b"wl_surface#23.leave(wl_output#3)\nwl_surface#23.enter(wl_output#5)\n"
+        self.assertFalse(self.check.move_fixture(end, "", None)[0])
+        self.trace()
+        events += b"wl_surface#23.set_buffer_scale(2)\n"
+        self.assertTrue(self.check.move_fixture(end, "", None)[0])
+        self.assertEqual(end, {"name": "B", "id": 5, "scale": 2})
+        events = b"wl_surface#23.leave(wl_output#5)\nwl_surface#23.enter(wl_output#3)\n"
+        self.assertFalse(self.check.move_fixture(start, "", None)[0])
+
+    def test_keyboard_works_without_ime_and_rejects_extra_input(self):
+        self.check.name = "keyboard"
+        self.check.launch = Mock()
+        self.check.action = Mock()
+        self.check.ask = Mock(side_effect=["Test", "@", "é"])
+        self.check.sample = Mock(side_effect=[{"count": 1, "hex": "40"}, {"count": 3, "hex": "c3a90d"}])
+        self.assertFalse(self.check.keyboard())
+        self.assertEqual(self.check.record["steps"]["AltGr"]["status"], "pass")
+        self.assertEqual(self.check.record["steps"]["a dead-key composition"]["status"], "fail")
+        self.check.ask = Mock(side_effect=["Test", "", ""])
+        with self.assertRaises(Skip):
+            self.check.keyboard()
+
+    def test_private_palette_rejects_a_delivery_for_invalid_colors(self):
+        (self.root / "config").mkdir()
+        self.check.launch = Mock()
+        self.check.watch_colors = Mock(return_value=True)
+        self.check.colors = Mock(return_value={"background": "#402732", "foreground": "#d5eab8"})
+        def delivery(_):
+            (self.root / "logs/relay.log").write_text("block.method/set_theme\n")
+        with patch("run.pause", side_effect=delivery):
+            self.assertFalse(self.check.palette())
+        self.assertEqual(self.check.record["steps"]["invalid"]["set_theme_requests"], 1)
+
+    def test_inotify_preflight_reserves_capacity(self):
+        for limit, expected in ((128, 80), (1024, 640), (60, 12)):
+            with patch.object(Path, "read_text", return_value=str(limit)):
+                self.assertEqual(inotify_threshold(), expected)
+        with patch.object(Path, "read_text", side_effect=OSError):
+            self.assertEqual(inotify_threshold(), 80)
 
 
 class ThemeSafetyTests(unittest.TestCase):

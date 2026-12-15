@@ -26,13 +26,12 @@ from lab import (API_MAX_REVISION, API_MIN_REVISION, ROLES_IN_STOP_ORDER, endpoi
                  rex_command, server_start)
 from paths import CHECK_PREFIX, DEFAULT_SCRATCH, LAB_NAME, require_socket_room  # noqa: E402
 from results import (CHECKS, Results, complete_lines, horizontal_reports, ime_events, monitor_move,  # noqa: E402
-                     pty_bytes, sample_path, scale_events, sidebar_events)
+                     pty_bytes, sample_path, scale_events, sidebar_events, wayland_outputs)
 from swipe import Capture, FULL_SWIPE_PX, drain, now_ms, saw_scroll, scroll_trace, wayland_capture, xi2_capture  # noqa: E402
 from theme import Source, changes, same_source  # noqa: E402
 
 SESSION = "hardware-fixture"
 SCRATCH = HERE / DEFAULT_SCRATCH
-CONTROLS = {"toolbar_layout": "left", "sidebar_swipe": "swipe", "trackpad_gestures": True}
 ERRORS = (OSError, RuntimeError, SystemExit, ValueError, KeyError, subprocess.SubprocessError)
 
 
@@ -91,6 +90,7 @@ class Check:
         self.dry = desktop.dry
         self.out = results.path.parent
         self.serial = 0
+        self.side = "left"
 
     def step(self, name, **values):
         self.record["steps"].setdefault(name, {}).update(values)
@@ -128,6 +128,9 @@ class Check:
         return True
 
     def picture(self, name):
+        if not self.dry and self.desktop.name == "gnome":
+            self.step(name, screenshot_status="skipped", screenshot_reason="no private GNOME window capture")
+            return
         path = sample_path(self.out / self.name, self.record["attempt"], name)
         prepare_private_directory(path.parent)
         try:
@@ -173,7 +176,7 @@ class Check:
             relay_start(lab, audit_resume=True)
         env = lab.env(**self.env, REX_GUI_BOUNDS=lab.dir / "bounds.jsonl", REX_GUI_MOTION="natural",
                       GSETTINGS_BACKEND="keyfile", REX_GUI_OPEN_LOG=lab.dir / "logs/open.log")
-        if self.name in ("ime", "mixed-dpi", "swipe-wayland"):
+        if self.name in ("ime", "mixed-dpi", "swipe-wayland") or self.desktop.name == "gnome":
             env["WAYLAND_DEBUG"] = "client"
         if self.args.revision:
             env["REX_OX_API_REVISION"] = str(self.args.revision)
@@ -208,28 +211,41 @@ class Check:
         if not self.dry and self.name == "swipe-x11":
             self.record["xi2_devices"] = (command("xinput", "list", "--long", env=self.display.xenv())
                                           if shutil.which("xinput") else "xinput unavailable")
+        elif not self.dry and self.desktop.name == "gnome":
+            self.step("natural-scroll", status="skipped", reason="desktop settings are outside the fixture")
         elif not self.dry:
             self.record["natural_scroll"] = self.desktop.hypr("getoption", "input:touchpad:natural_scroll")
+        passed = self.swipe_layout("left")
+        if not (self.dry and self.display.x11):
+            self.gui_stop()
+            passed &= self.swipe_layout("right")
+        return passed
+
+    def swipe_layout(self, side):
+        print(f"Testing the {side} sidebar.", flush=True)
+        self.side = side
+        controls = {"toolbar_layout": side, "sidebar_swipe": "swipe", "trackpad_gestures": True}
+        hide, show, sign = ("left", "right", 1) if side == "left" else ("right", "left", -1)
         plan = [
-            ("hide", "Put two fingers on the touchpad over the terminal and swipe left briskly. Lift both fingers.",
-             ("swipe-x:5x36@12",), [False]),
-            ("show", "Put two fingers on the touchpad over the terminal and swipe right. "
+            ("hide", f"Put two fingers on the touchpad over the terminal and swipe {hide} briskly. Lift both fingers.",
+             (f"swipe-x:{5*sign}x36@12",), [False]),
+            ("show", f"Put two fingers on the touchpad over the terminal and swipe {show}. "
              "Move steadily, then lift both fingers.",
-             ("swipe-x:-5x36@12",), [True]),
+             (f"swipe-x:{-5*sign}x36@12",), [True]),
             ("diagonal", "Over the terminal, start a mostly vertical two-finger diagonal swipe. Lift both fingers.",
              ("diagonal-finger",), []),
-            ("short", "Over the terminal, make a short left swipe with two fingers (move only a few millimeters). Lift.",
-             ("swipe-x:4x6@8",), []),
-            ("alt-bypass", "Hold left Alt. Over the terminal, swipe left with two fingers. Lift, then release Alt.",
-             ("keydown:Alt_L", "swipe-x:4x28@8", "keyup:Alt_L"), []),
+            ("short", f"Over the terminal, make a short {hide} swipe with two fingers (move only a few millimeters). Lift.",
+             (f"swipe-x:{4*sign}x6@8",), []),
+            ("alt-bypass", f"Hold left Alt. Over the terminal, swipe {hide} with two fingers. Lift, then release Alt.",
+             ("keydown:Alt_L", f"swipe-x:{4*sign}x28@8", "keyup:Alt_L"), []),
         ]
         if self.dry and self.display.x11:
             plan = []
             self.step("native-finger", status="skipped", reason="Xvfb has no native Xorg touchpad")
         passed = True
-        self.launch(CONTROLS)
+        self.launch(controls)
         wait_for(lambda: self.sidebar() == [True], "sidebar bounds never appeared")
-        self.picture("start")
+        self.picture(f"{side}-start")
         self.sample("idle")
         for label, prompt, tokens, expected in plan:
             passed &= self.swipe_step(label, prompt, tokens, expected)
@@ -240,33 +256,40 @@ class Check:
             passed &= self.swipe_step("tilt-wheel", wheel, ("tilt-wheel",), [], optional=True)
         if plan:
             self.gui_stop()
-            self.launch({**CONTROLS, "sidebar_swipe": "option_swipe"})
+            self.launch({**controls, "sidebar_swipe": "option_swipe"})
             self.sample("idle")
             for label, prompt, tokens, expected in (
                 ("alt-required", plan[0][1], plan[0][2], []),
                 ("alt-hide", plan[4][1], plan[4][2], [False]),
-                ("alt-show", "Hold left Alt. Put two fingers on the touchpad over the terminal and swipe right. "
-                 "Lift, then release Alt.", ("keydown:Alt_L", "swipe-x:-4x28@8", "keyup:Alt_L"), [True]),
+                ("alt-show", f"Hold left Alt. Put two fingers on the touchpad over the terminal and swipe {show}. "
+                 "Lift, then release Alt.", ("keydown:Alt_L", f"swipe-x:{-4*sign}x28@8", "keyup:Alt_L"), [True]),
             ):
                 passed &= self.swipe_step(label, prompt, tokens, expected)
             for setting, settings in (("off", {"sidebar_swipe": "off"}),
                                       ("master-off", {"trackpad_gestures": False})):
                 self.gui_stop()
-                self.launch({**CONTROLS, **settings})
+                self.launch({**controls, **settings})
                 self.sample("idle")
                 passed &= self.swipe_step(setting, plan[0][1], plan[0][2], [])
             self.gui_stop()
-            self.launch(CONTROLS)
+            self.launch(controls)
         self.sample("report")
         pause(0.5)
         prompt = ("The terminal now requests mouse reports. Focus it without clicking the terminal area. "
-                  "Swipe left with two fingers over the terminal, then lift."
+                  f"Swipe {hide} with two fingers over the terminal, then lift."
                   if plan else "Xvfb control: send a horizontal wheel click to the reporting fixture.")
-        tokens = ("swipe-x:4x28@8",) if plan else ("click:6",)
+        tokens = (f"swipe-x:{4*sign}x28@8",) if plan else ("click:6",)
         passed &= self.swipe_step("reporting-pane", prompt, tokens, [], reporting=True)
+        if plan:
+            self.gui_stop()
+            self.launch({**controls, "trackpad_gestures": False})
+            self.sample("report")
+            pause(0.5)
+            passed &= self.swipe_step("reporting-off", prompt, tokens, [], reporting=True)
         return passed
 
     def swipe_step(self, label, text, tokens, expected, *, reporting=False, optional=False):
+        key = f"right-{label}" if self.side == "right" else label
         with self.display.xi2_capture() as xi2:
             synthetic_x11 = self.dry and self.display.x11
             if xi2:
@@ -307,14 +330,14 @@ class Check:
             try:
                 action = self.action(text, lambda: self.display.swipe_input(*tokens), optional=optional, armed=armed)
             except (KeyboardInterrupt, Skip, *ERRORS):
-                self.step(label, swipe_trace=trace(read()))
+                self.step(key, swipe_trace=trace(read()))
                 raise
             if action is not True:
                 reason = ("tilt wheel unavailable" if action is False else
                           "XI2 focus and pointer capture unavailable" if self.display.x11 and not xi2 else
                           "fixture focus, pointer entry or quiet input not acknowledged")
                 status = "skipped" if action is False else "unobserved"
-                self.step(label, status=status, reason=reason, swipe_trace=trace(read()))
+                self.step(key, status=status, reason=reason, swipe_trace=trace(read()))
                 print(f"  {status.upper()}: {reason}", flush=True)
                 return True
             state, start, (states, before) = arm
@@ -324,31 +347,78 @@ class Check:
             transitions = self.sidebar()[len(states):]
             data = pty_bytes(self.sample())[len(before):]
             capture = read(start, end)
-        full = {"alt-bypass", "alt-required", "off", "master-off", "reporting-pane"}
-        minimum = FULL_SWIPE_PX if label in full else 0
+        full = {"alt-bypass", "alt-required", "off", "master-off", "reporting-pane", "reporting-off"}
+        minimum = FULL_SWIPE_PX if label in full or expected else 0
+        # A show gesture against an already visible sidebar proves nothing about Off.
+        outward = 1 if self.side == "right" else -1
+        direction = 0 if label in ("diagonal", "tilt-wheel") else -outward if expected == [True] else outward
         observed = saw_scroll(capture.scroll, "wheel" if label == "tilt-wheel" else "finger",
                               alt=label in ("alt-bypass", "alt-hide", "alt-show"), diagonal=label == "diagonal",
-                              short=label == "short", both=label == "tilt-wheel", minimum_px=minimum)
+                              short=label == "short", both=label == "tilt-wheel", minimum_px=minimum,
+                              direction=direction)
         if synthetic_x11:
             # Xvfb provides no physical XI2 device. Only its nonempty PTY report is measurable.
             observed = reporting and horizontal_reports(data)
-        ok = transitions == expected and (horizontal_reports(data) if reporting else not data)
+        ok = states[-1] == (expected != [True]) and transitions == expected
+        ok &= horizontal_reports(data) if reporting else not data
         status = "unobserved" if not observed else "pass" if ok else "fail"
         axes_logged = any(row["event"] in ("axis", "pointer.axis", "pointer.axis_discrete", "pointer.axis_value120")
                           for row in capture.trace[len(state.trace):])
         observation = "matched" if observed else "input did not qualify" if axes_logged else "no axes logged after arming"
-        self.step(label, status=status, transition_expected=expected, scroll=capture.scroll, observation=observation,
+        self.step(key, status=status, transition_expected=expected, scroll=capture.scroll, observation=observation,
+                  expected_direction=direction,
                   sidebar_before=states[-1], transitions=transitions, pty_hex=data.hex(), minimum_swipe_px=minimum,
                   swipe_trace={**trace(capture), "arm_event_index": len(state.trace) - len(initial.trace),
                                "start_ms": start, "end_ms": end, "focus_at_arm": state.focus,
                                "pointer_at_arm": state.inside, "source": "xi2" if xi2 else "wayland"})
-        self.picture(label)
+        self.picture(key)
         print(f"  {status.upper()}: sidebar {transitions}, PTY {len(data)} bytes", flush=True)
         return ok or not observed
 
     def colors(self):
         sample = self.sample("colors")
         return {key: sample[key] for key in ("background", "foreground")}
+
+    def palette(self):
+        """Replace only the disposable profile's Ghostty include directory."""
+        self.record["scope"] = "terminal defaults only (OSC 10 and 11)"
+        root = self.lab.dir / "config/ghostty"
+        root.mkdir()
+        (root / "config.ghostty").write_text("config-file = live/colors.conf\n")
+        first = {"background": "#172a39", "foreground": "#edcfb3"}
+        second = {"background": "#402732", "foreground": "#d5eab8"}
+
+        def replace(label, colors):
+            pending = root / "pending"
+            pending.mkdir()
+            (pending / "colors.conf").write_text("".join(f"{k} = {v}\n" for k, v in colors.items()))
+            if (root / "live").exists():
+                (root / "live").rename(root / label)
+            pending.rename(root / "live")
+
+        replace("start", first)
+        self.launch()
+        audit = self.lab.dir / "logs/relay.log"
+        if not self.watch_colors("start", first, audit, 0, time.monotonic()):
+            return False
+        for label, colors in (("alternate", second), ("invalid", dict(second, background="invalid")),
+                              ("recovered", first)):
+            offset = len(complete_lines(audit))
+            start = time.monotonic()
+            replace(label, colors)
+            if label == "invalid":
+                # An immediate sample could precede the file watcher's first observation.
+                pause(2)
+                actual = self.colors()
+                requests = sum(b"block.method/set_theme" in line for line in complete_lines(audit)[offset:])
+                ok = actual == second and requests == 0
+                self.step(label, status="pass" if ok else "fail", expected=second, pty=actual,
+                          set_theme_requests=requests)
+            else:
+                ok = self.watch_colors(label, colors, audit, offset, start)
+            if not ok:
+                return False
+        return True
 
     def theme(self):
         before = self.source.snapshot()
@@ -441,7 +511,47 @@ class Check:
     def dpi_state(self):
         if self.dry:
             return self.display.gnome.result("let w = global.display.focus_window; JSON.stringify({monitor:w.get_monitor()})")
+        if self.desktop.name == "gnome":
+            _, entered = wayland_outputs(self.log)
+            return {"monitor": next(iter(entered))} if len(entered) == 1 else None
         return self.display.hypr_window()
+
+    def output_pair(self):
+        if self.dry:
+            from desktop import configure_virtual_monitors
+            return monitor_move(configure_virtual_monitors(self.display), self.dpi_state())
+        if self.desktop.name != "gnome":
+            return monitor_move(self.desktop.monitors(), self.dpi_state())
+        # wl_output.scale rounds fractional scales. Compare the surface's
+        # preferred scale with the independent values in GNOME Displays.
+        names, entered = wayland_outputs(self.log)
+        self.step("wayland-outputs", names=list(names.values()), scales=scale_events(self.log))
+        if len(names) < 2:
+            return "fewer than two named Wayland outputs", None
+        if len(entered) > 1:
+            self.ask("Move the fixture entirely onto one display, then press Enter here.")
+            names, entered = wayland_outputs(self.log)
+        if len(entered) != 1 or not entered.issubset(names):
+            return "start with the window entirely on one named output", None
+        origin = next(iter(entered))
+        others = [key for key in names if key != origin]
+        if not others:
+            return "one monitor", None
+        destination = others[0]
+        if len(others) > 1:
+            choices = ", ".join(names[key] for key in others)
+            name = self.ask(f"Which display has a different scale? Choose from {choices}.")
+            destination = next((key for key in others if names[key] == name), None)
+            if destination is None:
+                return "no destination selected", None
+
+        def monitor(key):
+            value = self.ask(f"Enter the configured scale percentage for {names[key]} (for example 125).")
+            if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 1000:
+                raise ValueError("expected a positive display scale percentage")
+            return {"id": key, "name": names[key], "scale": int(value) / 100}
+
+        return monitor_move([monitor(origin), monitor(destination)], {"monitor": origin})
 
     def dpi_sample(self, since=0):
         return {"window": self.dpi_state(), "window_scale_events": scale_events(self.log, since),
@@ -463,12 +573,7 @@ class Check:
 
     def dpi(self):
         self.launch()
-        if self.dry:
-            from desktop import configure_virtual_monitors
-            monitors = configure_virtual_monitors(self.display)
-        else:
-            monitors = self.desktop.monitors()
-        reason, pair = monitor_move(monitors, self.dpi_state())
+        reason, pair = self.output_pair()
         if reason:
             raise Skip(reason)
         start, end = pair
@@ -547,7 +652,7 @@ class Check:
                     lambda: None, 6)
         self.picture("before")
         if not self.dry:
-            reason, pair = monitor_move(self.desktop.monitors(), self.display.hypr_window())
+            reason, pair = self.output_pair()
             if reason:
                 self.step("move-before-composition", status="skipped", reason=reason)
             else:
@@ -590,10 +695,17 @@ class Check:
         self.step("commit", status="pass" if ok else "fail", expected=expected, pty_hex=data.hex(),
                   pty_text=data.decode(errors="replace"), protocol=commit,
                   input="synthetic compositor text-input" if self.dry else "real IME")
+        self.step("notification-activation", status="skipped", reason="desktop session bus is not shared with the fixture")
+        return ok
+
+    def keyboard(self):
+        self.launch()
+        layout = self.ask("Which keyboard layout will you switch to in the fixture?")
+        if not layout:
+            raise Skip("no keyboard layout selected")
+        self.record["layout"] = layout
+        ok, attempted = True, False
         for key in ("AltGr", "a dead-key composition"):
-            if self.dry:
-                self.step(key, status="skipped", reason="no physical layout/IME")
-                continue
             desired = self.ask(f"Type the single synthetic character you can enter with {key} for comparison, "
                                "or press Enter if not configured.")
             if not desired:
@@ -601,26 +713,34 @@ class Check:
                 continue
             if len(desired) != 1 or not desired.isprintable():
                 raise ValueError("enter one printable character for the key check")
-            self.action(f"Over the fixture terminal produce {desired!r} using {key}. Do not press Enter.", lambda: None,
+            attempted = True
+            self.action(f"Switch to {layout} in the fixture and produce {desired!r} using {key}. Do not press Enter.", lambda: None,
                         armed=lambda: self.sample("input"))
             data = pty_bytes(self.sample())
             self.step(key, status="pass" if data == desired.encode() else "fail", expected=desired, pty_hex=data.hex())
             self.picture(key.replace(" ", "-"))
             ok &= data == desired.encode()
-        self.step("notification-activation", status="skipped", reason="desktop session bus is not shared with the fixture")
+        if not attempted:
+            raise Skip("no configured layout keys")
         return ok
 
     def preflight(self):
+        if self.name == "keyboard" and self.dry:
+            raise Skip("requires hand-typed input on a physical keyboard")
         if not self.dry and self.name == "swipe-x11" and not self.desktop.native_x11:
-            raise Skip("#910 requires native Xorg and a real XI2 touchpad/mouse; Xwayland is separate")
+            raise Skip("requires native Xorg and a real XI2 touchpad/mouse, not Xwayland")
         if not self.dry and self.name != "swipe-x11" and not self.desktop.native_wayland:
-            raise Skip("native Hyprland Wayland desktop not detected")
-        if not self.dry and self.name == "mixed-dpi":
+            raise Skip("requires native GNOME or Hyprland on Wayland")
+        if not self.dry and self.desktop.name == "gnome" and self.name == "theme":
+            raise Skip("the desktop theme check requires Omarchy on Hyprland")
+        if not self.dry and self.name == "mixed-dpi" and self.desktop.name != "gnome":
             monitors = self.desktop.monitors()
             reason, _ = monitor_move(monitors, {"monitor": monitors[0]["id"] if monitors else -1})
             if reason in ("one monitor", "no second monitor at a different scale"):
                 raise Skip(reason)
         if not self.dry and self.name == "ime":
+            if not shutil.which("pgrep"):
+                raise Skip("pgrep is required to detect the input method")
             if not (framework := self.desktop.ime()):
                 raise Skip("no running fcitx5, fcitx or IBus framework")
             self.record["framework"] = framework
@@ -658,7 +778,8 @@ class Check:
                                            sys.executable, "-I", "-B",
                                            str(HERE / "pane.py"), str(lab.dir), "pane"]), env=lab.env(), timeout=15)
                 operation = {"swipe-wayland": self.swipe, "swipe-x11": self.swipe, "theme": self.theme,
-                             "mixed-dpi": self.dpi, "ime": self.ime}
+                             "mixed-dpi": self.dpi, "ime": self.ime, "palette": self.palette,
+                             "keyboard": self.keyboard}
                 passed = operation[self.name]()
             finally:
                 lab.close()
@@ -773,8 +894,8 @@ def main():
                         "gui": command(args.gui, "--version", env=version_env), "gui_sha256": digest(args.gui),
                         "rex": command(args.rex, "version", env=version_env), "rex_sha256": digest(args.rex), "api_cap": args.revision}
         results = Results(args.out / "results.json", identity)
-        print("Rex Ox hardware qualification (20–30 minutes). Five checks: Wayland swipe, native X11 swipe, "
-              "desktop theme, mixed DPI and IME. Type s to skip a check. Ctrl-C stops safely; "
+        print("Rex Ox hardware qualification (guided checks). Seven checks: Wayland swipe, native X11 swipe, "
+              "desktop theme, private terminal palette, mixed DPI, IME and keyboard layouts. Type s to skip a check. Ctrl-C stops safely; "
               "rerun the same command to resume. The theme check asks you to switch and switch back yourself.", flush=True)
         print(f"Results and screenshots: {args.out}", flush=True)
         for name in CHECKS:

@@ -79,6 +79,12 @@ def drain(read, baseline, *, position=None, timeout=8, quiet=QUIET_SECONDS):
 def wayland_capture(path, start=None, end=None):
     lines = complete_lines(path)
     workspace = workspace_surface(lines)
+    # The focus observer binds a second seat and dispatches its keyboard
+    # independently. Only the pointer's seat orders modifiers with scroll.
+    devices = [m.groups() for line in lines if (m := re.search(
+        rb"\bwl_seat[@#](\d+)\.get_(keyboard|pointer)\(new id wl_\w+[@#](\d+)\)", line))]
+    pointer_seats = {seat for seat, kind, _ in devices if kind == b"pointer"}
+    keyboards = {obj for seat, kind, obj in devices if kind == b"keyboard" and seat in pointer_seats}
     state = Capture()
     keyboard, mods, alt = None, None, False
     inside = set()
@@ -86,6 +92,8 @@ def wayland_capture(path, start=None, end=None):
     for i, line in enumerate(lines):
         if m := KEYBOARD.search(line):
             obj, kind, args = m.groups()
+            if pointer_seats and obj not in keyboards:
+                continue
             if kind in (b"enter", b"leave", b"release"):
                 target = SURFACE.search(args)
                 keyboard = obj if kind == b"enter" and target and target[1] == workspace else None
@@ -208,7 +216,7 @@ def scroll_trace(state, since):
     return {"before_step": context, "events": state.trace[since:]}
 
 
-def saw_scroll(events, source, *, alt=False, diagonal=False, short=False, both=False, minimum_px=0):
+def saw_scroll(events, source, *, alt=False, diagonal=False, short=False, both=False, minimum_px=0, direction=0):
     mods = 8 if alt else 0
     if both:
         horizontal = [row["delta"] for row in events if row["axis"] == 1 and row["source"] == source and row["mods"] == mods]
@@ -221,6 +229,8 @@ def saw_scroll(events, source, *, alt=False, diagonal=False, short=False, both=F
             continue
         horizontal = [row["px"] for row in rows if row["axis"] == 1]
         vertical = sum(abs(row["px"]) for row in rows if row["axis"] == 0)
+        if direction and direction * sum(horizontal) <= 0:
+            continue
         net = abs(sum(horizontal))
         if diagonal and net >= MIN_SHAPE_PX and vertical > sum(map(abs, horizontal)):
             return True

@@ -1028,7 +1028,7 @@ Do not treat a headless lab as a physical desktop check.
 ## Run the guided laptop hardware checks
 
 The kit opens a disposable Rex Ox fixture window on the laptop's desktop.
-Allow 20–30 minutes with a two-finger touchpad, a wheel mouse if available,
+For the full run, use a two-finger touchpad, a wheel mouse if available,
 a second monitor at a different scale and an already-running input method.
 Connect the monitor and configure the IME before starting. Keep the launcher
 visible next to the fixture for the timed prompts; focus the fixture while
@@ -1088,22 +1088,51 @@ staging. If the runner reports a long scratch path, move the kit to a shorter
 path or pass a shorter `--scratch` directory inside the kit. Remove the kit
 directory when you no longer need it or its results.
 
-The test computer needs Python 3.11+, `hyprctl`, `grim`, `pgrep` and the
-normal `rex-gui` runtime libraries. Native Xorg uses `xdotool`, ImageMagick
-`import` and the bundled XI2 probe. Stage builds the probe when a C compiler
-and the libXi and libX11 development files are available. `xinput` is
-optional for listing devices. The fixture has its own HOME, XDG profile,
-runtime and Rex socket. Only the GUI and display tools connect to the
-selected display; the lab does not join the real desktop D-Bus session.
-Running `run.sh` does not use the installed Rex server or `~/.config/rex-gui`.
+Use Python 3.11+ and the normal `rex-gui` runtime libraries. The fixture
+has its own HOME, XDG profile, runtime and Rex socket. Only the GUI and
+display tools connect to the selected display. The lab does not join the
+desktop D-Bus session or use the installed Rex server or client settings.
 
-| Check | Records automatically | Asks you |
-| --- | --- | --- |
-| Native Wayland swipe | Sidebar transitions, scroll source, axes and modifiers after arming, exact PTY bytes and stills | Perform each swipe, modifier and optional mouse-tilt step |
-| Native Xorg swipe | Sidebar transitions, PTY bytes, per-window XI2 scroll and modifiers, and stills | Perform the gestures and mouse tests on a real Xorg session. Xwayland does not count and is skipped. |
-| Omarchy theme | Starting, alternate and returned theme name and source, PTY colors, relay requests and stills | Approve the check, switch to a different theme and back with Omarchy's menu, and report whether the workspace chrome changed live |
-| Mixed DPI | Monitor and new scale events for the fixture on both moves, PTY grid before and after resize, clipboard-step PTY bytes and stills | Move the window there and back, resize it, and judge grid and cursor alignment, menu and pane drag |
-| IME | New Wayland preedit and commit events for the fixture, exact PTY delivery and stills | Judge preedit placement and candidate UI, commit the displayed example, and try AltGr and dead keys if configured |
+| Desktop | Checks and tools |
+| --- | --- |
+| GNOME Wayland | `swipe-wayland`, `palette`, `mixed-dpi`, `keyboard` and `ime`. Use `pgrep` for IME detection. The kit records the version if `gnome-shell` is on PATH. |
+| Hyprland | The same five checks with `hyprctl` and `grim`. The additional `theme` check requires Omarchy and `bwrap`. |
+| Native Xorg | `swipe-x11` uses `xdotool`, ImageMagick `import` and the bundled XI2 probe. Stage builds the probe with a C compiler and the libXi and libX11 development files. `xinput` adds a device list. Xwayland skips this check. |
+
+On GNOME, the kit reads output names, surface entry and exit, scale and
+input events from the fixture's own Wayland log. It skips screenshots and
+the natural-scroll preference. It never asks GNOME Shell to run commands
+on your desktop. For a move, put the entire window on one monitor and
+enter the configured scale percentages from **Settings > Displays**.
+Use a different scale on the second display. The kit compares the new
+surface scale with the value you entered on each move. Leave the window
+fully inside the destination. A window that still spans both displays
+cannot confirm the move, even if its scale changed. A missing event
+on a move between differently scaled displays fails the check.
+
+| Check | What to expect |
+| --- | --- |
+| `swipe-wayland` or `swipe-x11` | Try **Swipe**, **Alt-swipe** and **Off** on both sides. Swipe toward the sidebar edge to hide it. Test the reporting pane with **Use trackpad gestures** on and off. The kit records sidebar changes, modifier and axis events and pane bytes. |
+| `theme` | Approve an Omarchy theme switch, change it back yourself and judge whether workspace colors followed. |
+| `palette` | The kit replaces an included Ghostty palette directory inside the fixture, writes an invalid color and restores valid colors. It compares terminal foreground and background replies and counts theme requests. |
+| `mixed-dpi` | Move to another monitor and back. Resize, check the ruler, cursor, menu and pane drag, then copy and paste the displayed digits. The kit records the grid and pasted bytes. |
+| `ime` | Judge preedit placement and the candidate UI. Commit the displayed example. The kit compares Wayland composition events with the exact pane bytes. |
+| `keyboard` | Name the layout and switch to it. Type an AltGr character and a dead-key combination. The kit compares the exact pane bytes with your examples. This check works without an IME. |
+
+On native GNOME 50.6 at 125%, the `palette` check passed with direct
+hex colors in a `config-file` include on Rex Server 1.0.1 at r31 and
+1.0.2-snapshot.3133 at r41.
+The invalid write left the terminal colors unchanged and sent no theme
+request during the two-second observation. This check covers terminal
+defaults only. Workspace and **Settings** appearance, previews, explicit
+overrides and desktop **Auto** switching need separate checks. The single
+display run skipped the physical monitor move.
+
+On Xvfb with Rex Server 1.0.1 at r31, `display-demo` received the
+[Ghostty layout sequence](terminal-client.md#ghostty-with-nested-tmux-on-x11)
+through `rex-gui`. The grid went from 125×34 to 95×21. The pane received
+exactly `atlas界🙂é€@é` across the paste, resize and layout switches.
+XTEST supplied the keys. This leaves physical keyboard input unverified.
 
 If there is only one independent monitor or the scales are equal, the
 mixed-DPI check skips. IME skips if no supported framework is running; use
@@ -1144,17 +1173,21 @@ Type `s` at a prompt to skip a check. Ctrl-C, SIGTERM and terminal close
 processes before exiting. Rerun the same command to resume; use `--retry CHECK`
 to rerun a completed, unobserved or skipped check, and `--only CHECK` for a
 subset. Results are written atomically to `results/results.json` under the
-kit, with numbered PNGs alongside. Use a new results directory if the kit
-refuses an older results schema. `--out` and `--scratch` must be separate
-private subdirectories of the kit, outside any installed profile. The lab
+kit, with numbered PNGs where capture is available. Use a new results
+directory if the kit refuses an older results schema. `--out` and `--scratch`
+must be separate private subdirectories of the kit, outside any installed
+profile. The lab
 uses a private renderer cache. Review screenshots, paths and the input trace
 before sharing.
 
 For synthetic verification, use a staged or copied kit in a short private
 path outside `/tmp`. The dry run uses headless GNOME and Xvfb with synthetic
 input and theme files. It does not count as physical qualification. It
-requires GJS for virtual mixed-DPI outputs. The inotify count must be under
-80; do not run it while another headless GNOME Shell is starting or running.
+requires GJS for virtual mixed-DPI outputs. The kit checks the
+inotify descriptor count before starting a shell. It must be below both
+five eighths of the per-user instance limit and that limit minus 48
+(80 for a limit of 128). If the limit is unreadable, the cutoff is 80.
+Run only one headless GNOME Shell at a time.
 Xvfb uses the standard X socket and lock under `/tmp`. To keep those off the
 host `/tmp`, run the dry kit with a private `/tmp` mount.
 

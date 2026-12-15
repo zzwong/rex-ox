@@ -6,8 +6,8 @@ import re
 import tempfile
 from pathlib import Path
 
-CHECKS = ("swipe-wayland", "swipe-x11", "theme", "mixed-dpi", "ime")
-SCHEMA = 3
+CHECKS = ("swipe-wayland", "swipe-x11", "theme", "palette", "mixed-dpi", "ime", "keyboard")
+SCHEMA = 4
 SIDEBAR = "sidebar-new-session"
 
 
@@ -75,6 +75,27 @@ def workspace_surface(lines):
         if m := re.search(rb"\bxdg_surface[@#](\d+)\.get_toplevel\(", line):
             return surfaces.get(m[1])
     return None
+
+
+def wayland_outputs(path):
+    """Use only the fixture's own connection. A spanning surface has no unique output."""
+    lines = complete_lines(path)
+    surface = workspace_surface(lines)
+    names, entered = {}, set()
+    for line in lines:
+        if m := re.search(rb'\bwl_output[@#](\d+)\.name\("([^"]+)"\)', line):
+            names[int(m[1])] = m[2].decode(errors="replace")
+        elif m := re.search(rb"\bwl_surface[@#](\d+)\.(enter|leave)\(wl_output[@#](\d+)\)", line):
+            if m[1] == surface:
+                output = int(m[3])
+                if m[2] == b"enter":
+                    entered.add(output)
+                else:
+                    entered.discard(output)
+        elif m := re.search(rb"\bwl_output[@#](\d+)\.release\(", line):
+            names.pop(int(m[1]), None)
+            entered.discard(int(m[1]))
+    return names, entered
 
 
 def scale_events(path, since=0):

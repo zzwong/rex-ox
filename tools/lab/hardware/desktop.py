@@ -14,6 +14,7 @@ from cancel import checkpoint, pause
 from core import WORKSPACE_TITLE
 from gnome import Gnome
 from lab import display_env, shot, x11_start
+from results import wayland_outputs
 
 
 def command(*args, env=None, timeout=5):
@@ -41,6 +42,15 @@ def inotify_count():
     return count
 
 
+def inotify_threshold():
+    # Keep the original 48-instance reserve on hosts with a limit of 128.
+    try:
+        limit = int(Path("/proc/sys/fs/inotify/max_user_instances").read_text())
+    except (OSError, ValueError):
+        return 80
+    return min(limit - 48, limit * 5 // 8)
+
+
 def headless_gnome_running():
     for proc in Path("/proc").glob("[0-9]*"):
         with contextlib.suppress(OSError):
@@ -59,7 +69,10 @@ class Desktop:
         if not dry and self.kind == "wayland" and shutil.which("hyprctl"):
             if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
                 self.name = "hyprland"
-        self.native_wayland = self.name == "hyprland"
+        desktops = os.environ.get("XDG_CURRENT_DESKTOP", "").lower().split(":")
+        if not dry and self.name == "wayland" and "gnome" in desktops and os.environ.get("WAYLAND_DISPLAY"):
+            self.name = "gnome"
+        self.native_wayland = self.name in ("hyprland", "gnome")
         self.native_x11 = self.kind == "x11" and not os.environ.get("WAYLAND_DISPLAY")
         self.home = Path.home()
         self.config = Path(os.environ.get("XDG_CONFIG_HOME") or self.home / ".config")
@@ -71,6 +84,9 @@ class Desktop:
     def identity(self):
         if self.dry:
             return {"backend": "headless GNOME / Xvfb", "gnome": command("gnome-shell", "--version")}
+        if self.name == "gnome":
+            return {"backend": "native Wayland", "compositor": "GNOME",
+                    "version": command("gnome-shell", "--version") if shutil.which("gnome-shell") else "unknown"}
         if self.native_wayland:
             hypr = self.hypr("version")
             return {"backend": "native Wayland", "compositor": "Hyprland",
@@ -95,11 +111,12 @@ class Desktop:
     def display(self, lab, check):
         if self.dry and check != "swipe-x11":
             count = inotify_count()
-            if count >= 80:
-                raise RuntimeError(f"inotify fd count {count} >= 80; not starting headless GNOME")
+            threshold = inotify_threshold()
+            if count >= threshold:
+                raise RuntimeError(f"inotify fd count {count} >= {threshold}; not starting headless GNOME")
             if headless_gnome_running():
                 raise RuntimeError("another headless GNOME Shell is already running")
-            print(f"Headless GNOME preflight: {count} inotify fds (<80).", flush=True)
+            print(f"Headless GNOME preflight: {count} inotify fds (<{threshold}).", flush=True)
         return Display(self, lab, check)
 
 
@@ -152,6 +169,8 @@ class Display:
         socket = runtime / os.environ["WAYLAND_DISPLAY"]
         if not socket.is_absolute() or not stat.S_ISSOCK(socket.stat().st_mode):
             raise ValueError("the running desktop's Wayland socket was not found")
+        if self.desktop.name == "gnome":
+            return {"WAYLAND_DISPLAY": socket, "XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "GNOME"}
         if not shutil.which("grim"):
             raise ValueError("grim is required to save cropped Hyprland screenshots")
         return {"WAYLAND_DISPLAY": socket, "XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "Hyprland"}
@@ -196,6 +215,9 @@ class Display:
                 self.window = display.wait_for_window(WORKSPACE_TITLE, pid)
         elif self.x11:
             self.window = wait_for(self.xwindow, "fixture window did not map on native X11")
+        elif self.desktop.name == "gnome":
+            log = self.lab.dir / "logs/gui.log"
+            wait_for(lambda: wayland_outputs(log)[1], "fixture did not enter a Wayland output")
         else:
             self.window = wait_for(self.hypr_window, "fixture window did not map on native Wayland")["address"]
 
