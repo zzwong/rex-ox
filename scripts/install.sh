@@ -1734,7 +1734,6 @@ inspect_selection() {
     need cmp
     prepare_tarball_roots
     installed_tarball_ok "$old" || die 'The selected release changed.'
-    current_output=$(versions "$store/$old/bin")
     current_id=$(base_identity)
     previous=- previous_version=- previous_id=-
     if exists "$store/$old/.previous"; then
@@ -1742,17 +1741,35 @@ inspect_selection() {
         literal_link "$store/$old/.previous" "$previous" || die 'Invalid previous release.'
         user_dir "$store/$previous"
         installed_tarball_ok "$previous" || die 'The saved release changed.'
-        previous_output=$(versions "$store/$previous/bin")
-        previous_version=$(reported_version "$previous_output")
         previous_id=$(base=$previous base_identity)
     fi
-    if [ -n "$saved" ]; then
-        [ "$previous" = "$saved" ] || die 'The saved release changed.'
+    # A supervised switch starts with a strict identity. It can establish a
+    # missing receipt for a fresh predecessor only while that identity matches.
+    remember='' saved_version=''
+    if [ -n "$saved" ] && [ "$previous" = "$saved" ]; then
         dir=$data/.rex-ox-update-v1
-        verify_receipt "$old" "$(reported_version "$current_output")" || die 'The installed receipt changed.'
-        # A fresh install has no update receipts. An earlier upgrade can have both.
-        if exists "$dir/verified-$previous.json" || exists "$dir/source-$previous.json"; then
-            verify_receipt "$previous" "$previous_version" || die 'The saved receipt changed.'
+        [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] ||
+            die 'Invalid update directory.'
+        verify_receipt "$old" "$expected_version" || die 'The installed receipt changed.'
+        verified=$dir/verified-$previous.json
+        if exists "$verified" || exists "$dir/source-$previous.json"; then
+            private_record "$verified" 600 || die 'Missing saved receipt.'
+            saved_version=$(jq -er '.version' "$verified") || die 'Invalid saved receipt.'
+            valid_version "$saved_version" && verify_receipt "$previous" "$saved_version" ||
+                die 'The saved receipt changed.'
+        elif [ "$previous_id" = "$saved_id" ]; then
+            remember=yes
+        else
+            die 'Cannot verify the saved release.'
+        fi
+    fi
+    current_output=$(versions "$store/$old/bin")
+    if [ "$previous" != - ]; then
+        previous_output=$(versions "$store/$previous/bin" "${saved_version:-}")
+        previous_version=$(reported_version "$previous_output")
+        if [ -n "$remember" ]; then
+            (umask 077; set -C; verified_release "$previous" "$previous_version" > "$verified") ||
+                die 'Could not save the predecessor receipt.'
         fi
     fi
     printf 'selected-v1 %s %s %s %s %s %s\n' "$old" "$(reported_version "$current_output")" "$current_id" \
@@ -1811,14 +1828,14 @@ main() {
             fi
             [ "$#" = 0 ] || die 'Unexpected supervised update arguments.' ;;
         --inspect-tarball)
+            if [ "$#" = 5 ]; then
+                release_name "$3" && hex_id "$4" 64 && valid_version "$5" || die 'Invalid proposal.'
+                saved=$3 saved_id=$4 expected_version=$5
+                set -- "$1" "$2"
+            fi
             [ "$#" = 2 ] && release_name "$2" || die 'Expected the selected release name.'
             mode=inspect kind=tar base=$2
             shift 2 ;;
-        --revalidate-pair)
-            [ "$#" = 3 ] && release_name "$2" && release_name "$3" && [ "$2" != "$3" ] ||
-                die 'Expected the selected and saved release names.'
-            mode=inspect kind=tar base=$2 saved=$3
-            shift 3 ;;
         --rollback-pair)
             if [ "$#" = 5 ]; then
                 hex_id "$4" 64 && hex_id "$5" 64 || die 'Expected both release identities.'

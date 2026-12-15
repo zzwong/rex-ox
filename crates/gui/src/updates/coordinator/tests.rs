@@ -641,3 +641,48 @@ fn renumber_does_not_settle_an_interrupted_switch_or_accept_a_changed_release() 
         assert_eq!(journal.inspect(&current).unwrap().version, "9.0.2");
     });
 }
+
+#[test]
+fn renumber_requires_both_original_inventories_even_after_a_successful_recheck() {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    offline_with(&["--renumber"], |base, _| {
+        assert!(matches!(install(&base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        let current = base.reread().unwrap();
+        let journal = Journal::open(&base.data).unwrap();
+        let device = Path::new(&env::var_os("HOME").unwrap()).join("device");
+        let saved = journal.0.path().join(format!("verified-{}.json", base.selected.to_str().unwrap()));
+        // An older first upgrade has no independent predecessor receipt.
+        fs::remove_file(&saved).unwrap();
+        fs::write(&device, "62").unwrap();
+        assert!(journal.inspect(&current).is_err());
+        assert!(!saved.exists());
+        fs::write(&device, "51").unwrap();
+        let original = journal.inspect(&current).unwrap();
+        assert!(saved.exists());
+        fs::write(&device, "62").unwrap();
+        let mut running_old = current.clone();
+        running_old.release.clone_from(&base.selected);
+        assert!(journal.installed_pair(&running_old).is_err());
+        let store = base.data.join(".rex-ox-installer-v1");
+        for release in [&base.selected, &current.selected] {
+            let file = store.join(release).join("bin/rex-tui");
+            let inventory = store.join(release).join(".payload.sha256");
+            let content = fs::read_to_string(&file).unwrap();
+            let hashes = fs::read_to_string(&inventory).unwrap();
+            let replacement = format!("#!/bin/sh\necho ran > \"$HOME/probed\"\n{content}");
+            let hash = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
+            let changed = hashes.replace(&hash(&content), &hash(&replacement));
+            assert_ne!(changed, hashes);
+            fs::write(&file, replacement).unwrap();
+            fs::write(&inventory, changed).unwrap();
+            assert!(journal.inspect(&current).is_err());
+            assert!(!device.with_file_name("probed").exists());
+            fs::write(&file, content).unwrap();
+            fs::write(&inventory, hashes).unwrap();
+            let checked = journal.inspect(&current).unwrap();
+            assert_ne!(checked.identity, original.identity);
+            assert!(journal.0.path().join("transaction.json").is_file());
+        }
+    });
+}
