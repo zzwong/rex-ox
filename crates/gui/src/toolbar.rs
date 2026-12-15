@@ -3332,6 +3332,14 @@ mod tests {
             let (x_end, q_end) = (close_end(rest_xs[armed], rest[armed]), close_end(xs[armed], w[armed]));
             assert!(q_end - CLOSE_ARMED <= x_end - CLOSE && x_end <= q_end, "{armed}");
         }
+        let column = 14.0 + PILL_INNER_GAP;
+        let mut numbered = [PILL_MIN + column; 12];
+        numbered[9] = ARMED_MIN + column;
+        let (widths, overflow) = fit_with_armed(&natural, &numbered, Some(9), room + 12.0 * column, PILL_GAP);
+        assert!(!overflow);
+        assert_eq!(widths[9], ARMED_MIN + column);
+        assert!(widths.iter().all(|&width| width >= PILL_MIN + column - MIN_TITLE));
+
         // Past the floor the strip scrolls as before, and too few tabs to lend
         // the room leave the armed one to scroll too.
         let mut floors = [PILL_MIN; 15];

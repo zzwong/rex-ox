@@ -259,7 +259,13 @@ fn advertised_chord_reaches_the_same_tab_through_workspace_dispatch() {
                     assert!(ws.is_connected());
                     assert_ne!(ws.accepted_epoch(), ctl.connection());
                     assert!(ws.tab_hints_for_keys(&presses).is_empty());
+                    ws.settings.show_tab_numbers = true;
                     accept_test_terminal_generation(ws, false);
+                    // The binding can choose any index. Numbers still identify
+                    // the positions used by the server's index argument.
+                    let numbers = crate::toolbar::TabNumbers::new(ws, window);
+                    assert_eq!(numbers.position("new-second"), Some((2, 3)));
+                    assert_eq!(numbers.position("old-second"), Some((3, 3)));
                     assert_eq!(ws.tab_hints_for_keys(&presses), expected(&[("new-second", "1"), ("old-second", "9")]));
 
                     let event = |key: &str| KeyDownEvent {
