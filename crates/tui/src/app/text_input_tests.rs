@@ -111,8 +111,8 @@ async fn name_fields() {
     let (mut app, mut peer) = fixture().await;
     let picker = app.picker_request;
     for kind in [
-        PromptKind::WindowLabel("w".into()),
-        PromptKind::SessionLabel,
+        PromptKind::rename(&app, 1, Some("w".into())),
+        PromptKind::rename(&app, 1, None),
         PromptKind::NewSession { picker, connection: 1 },
     ] {
         app.show_overlay(Overlay::Prompt { kind, text: String::new() });

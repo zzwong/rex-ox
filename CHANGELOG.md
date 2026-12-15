@@ -10,6 +10,10 @@ development before that launch.
 
 - The x86-64 Arch and Nix recipes now install Rex Ox 1.5.0.
 
+### Fixed
+
+- In `rex-tui`, **Name session** and **Name window** reject a rename if you switched sessions or reconnected while editing the name.
+
 ## [1.5.0] - 2026-12-15
 
 ### Added
