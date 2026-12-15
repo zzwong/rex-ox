@@ -92,7 +92,7 @@ impl Snapshot {
     }
 }
 
-pub(super) fn capture(cx: &mut App, current: Option<&Settings>) -> Result<Snapshot, Blocked> {
+pub(super) fn capture(cx: &mut App, current: Option<&Settings>, consent: UndoConsent) -> Result<Snapshot, Blocked> {
     if !cx.try_global::<RestartContext>().is_some_and(|context| context.allowed) {
         return Err(Blocked::Unmanaged);
     }
@@ -114,7 +114,7 @@ pub(super) fn capture(cx: &mut App, current: Option<&Settings>) -> Result<Snapsh
     for handle in handles {
         let target = handle
             .update(cx, |ws, window, cx| {
-                let host = ws.restart_host(window, cx)?;
+                let host = ws.restart_host(window, consent, cx)?;
                 if let Some(settings) = current
                     && (settings.remote_control_source(&ws.local_server, ws.endpoint()).as_ref() != Some(host)
                         || settings.is_host_paused(ws.endpoint()))

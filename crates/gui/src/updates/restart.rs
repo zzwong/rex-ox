@@ -30,7 +30,9 @@ use super::{
     presence::{Presence, Reservation},
     runner::Ended,
     transaction::Selection,
+    writer::Relaunch,
 };
+use crate::attachments::UndoConsent;
 
 mod commit;
 mod fallback;
@@ -143,6 +145,7 @@ pub(crate) enum Blocked {
     Dialog,
     Input,
     UndoClose,
+    UnconfirmedClose,
     Attachment,
     Host,
     Limit,
@@ -163,6 +166,7 @@ impl Blocked {
             Self::Dialog => "Finish editing and close dialogs in your workspaces before restarting.",
             Self::Input => "Wait for terminal input and pastes to finish.",
             Self::UndoClose => "Wait for the Undo Close period to end before restarting.",
+            Self::UnconfirmedClose => "Rex Ox is waiting for the server to confirm a close.",
             Self::Attachment => "Wait for each workspace to connect and finish switching sessions or hosts.",
             Self::Host => "Choose a saved host or This Computer in each workspace before restarting.",
             Self::Limit => "Close some workspaces before restarting. Rex Ox can reopen up to 32 windows.",
@@ -185,6 +189,7 @@ impl Blocked {
             Self::Dialog => "Finish edits and close dialogs",
             Self::Input => "Wait for terminal input",
             Self::UndoClose => "Wait for Undo Close to expire",
+            Self::UnconfirmedClose => "Waiting for a close reply",
             Self::Attachment => "Wait for workspaces to connect",
             Self::Host => "Choose a saved host first",
             Self::Limit => "Close some workspaces first",
@@ -195,7 +200,11 @@ impl Blocked {
 }
 
 pub(crate) fn blocked(cx: &mut App) -> Option<Blocked> {
-    restore::capture(cx, None).and_then(|snapshot| snapshot.encode()).err()
+    blocked_with(Default::default(), cx)
+}
+
+pub(crate) fn blocked_with(consent: UndoConsent, cx: &mut App) -> Option<Blocked> {
+    restore::capture(cx, None, consent).and_then(|snapshot| snapshot.encode()).err()
 }
 
 pub(crate) struct Plan {
@@ -225,10 +234,18 @@ pub(crate) fn start(
     tarball: &Tarball,
     plan: impl Into<Plan>,
     reservation: Reservation,
+    consent: UndoConsent,
     cx: &mut App,
 ) -> Result<(), &'static str> {
     let plan = plan.into();
-    start_reserved(tarball, plan.protocol, Guards { reservation, startup: reserve_startup()? }, plan.pair, false, cx)
+    start_reserved(
+        tarball,
+        plan.protocol,
+        Guards { reservation, startup: reserve_startup()? },
+        plan.pair,
+        Relaunch::Now(consent),
+        cx,
+    )
 }
 
 fn reserve_startup() -> Result<Option<OwnedFd>, &'static str> {
@@ -238,11 +255,11 @@ fn reserve_startup() -> Result<Option<OwnedFd>, &'static str> {
         .map_err(|_| "Rex Ox is already opening. Wait for it to finish before restarting.")
 }
 
-fn capture(cx: &mut App) -> Result<restore::Snapshot, &'static str> {
+fn capture(mode: Relaunch, cx: &mut App) -> Result<restore::Snapshot, &'static str> {
     let settings = crate::settings::Settings::settings_path()
         .and_then(|path| crate::settings::Settings::load_from_path_checked(&path).ok())
         .ok_or("Could not read the saved hosts. Check your settings before restarting.")?;
-    let snapshot = restore::capture(cx, Some(&settings)).map_err(Blocked::reason)?;
+    let snapshot = restore::capture(cx, Some(&settings), mode.undo()).map_err(Blocked::reason)?;
     snapshot.encode().map_err(Blocked::reason)?;
     Ok(snapshot)
 }
@@ -252,12 +269,13 @@ fn start_reserved(
     protocol: Protocol,
     guards: Guards,
     pair: Option<Selection>,
-    quiet: bool,
+    mode: Relaunch,
     cx: &mut App,
 ) -> Result<(), &'static str> {
     const FAILED: &str = "Couldn't restart Rex Ox. Close and reopen it to use the installed version.";
     let Guards { reservation, startup } = guards;
-    let snapshot = capture(cx)?;
+    let snapshot = capture(mode, cx)?;
+    let quiet = matches!(mode, Relaunch::Idle(_));
     let payload = protocol.payload(&snapshot).map_err(Blocked::reason)?;
     let restart = cx.global::<RestartContext>().gate.clone();
     if restart.0.borrow().is_some() {

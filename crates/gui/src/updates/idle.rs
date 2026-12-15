@@ -183,7 +183,9 @@ pub(crate) fn interrupt(cx: &mut App) {
 pub(crate) fn workspace_changed(ws: &Workspace, window: &Window, cx: &mut App) {
     // A dialog or other short-lived blocker can come and go between polls.
     // Ordinary redraws and output must not restart the wait.
-    if cx.try_global::<Idle>().is_some_and(|idle| idle.clock.since.is_some()) && ws.restart_host(window, cx).is_err() {
+    if cx.try_global::<Idle>().is_some_and(|idle| idle.clock.since.is_some())
+        && ws.restart_host(window, Default::default(), cx).is_err()
+    {
         interrupt(cx);
     }
 }
@@ -530,7 +532,7 @@ async fn monitor(generation: u64, presence: Presence, cx: &mut AsyncApp) {
                     Err(reason) if reason == Blocked::Peer.reason() => interrupt(cx),
                     Err(reason) => fail(reason, cx),
                     Ok(pending) => {
-                        if let Err(reason) = pending.restart(&copy, true, cx) {
+                        if let Err(reason) = pending.restart(&copy, writer::Relaunch::Idle(ticket), cx) {
                             fail(reason, cx);
                         }
                     }
@@ -633,7 +635,7 @@ pub(super) fn finish(
                 interrupt(cx);
             } else if authorize(ticket, cx) {
                 cancel(cx);
-                pending.restart(copy, true, cx)?;
+                pending.restart(copy, writer::Relaunch::Idle(ticket), cx)?;
             }
             return Ok(true);
         }

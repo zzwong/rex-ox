@@ -344,7 +344,8 @@ fn idle_peer_veto_can_wait_again_but_lost_results_and_old_generations_cannot() {
         arm("9.0.2", cx);
         writer::writer(cx)
     });
-    let (mut commit, result) = writer.update(&mut app, |_, cx| restart::Commit::new(Some(ticket), cx));
+    let (mut commit, result) =
+        writer.update(&mut app, |_, cx| restart::Commit::new(writer::Relaunch::Idle(ticket), cx));
     let veto = commit.reserve(tarball).unwrap_err();
     drop(peer);
     let result = futures::executor::block_on(result).unwrap();

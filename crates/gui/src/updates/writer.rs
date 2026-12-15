@@ -49,8 +49,17 @@ pub(crate) struct Running {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Relaunch {
-    Now,
+    Now(crate::attachments::UndoConsent),
     Idle(idle::Ticket),
+}
+
+impl Relaunch {
+    pub(super) fn undo(self) -> crate::attachments::UndoConsent {
+        match self {
+            Self::Now(consent) => consent,
+            Self::Idle(_) => Default::default(),
+        }
+    }
 }
 
 enum Work {
@@ -181,11 +190,7 @@ impl Writer {
         let work = Work::Install { offered: offered.clone(), phase };
         let (commit, pending) = relaunch
             .map(|mode| {
-                let ticket = match mode {
-                    Relaunch::Now => None,
-                    Relaunch::Idle(ticket) => Some(ticket),
-                };
-                let (commit, pending) = restart::Commit::new(ticket, cx);
+                let (commit, pending) = restart::Commit::new(mode, cx);
                 (commit, (mode, pending))
             })
             .unzip();
@@ -293,11 +298,11 @@ impl Writer {
                 let decision = receiver.try_recv().ok().flatten();
                 let result = match mode {
                     Relaunch::Idle(ticket) => idle::finish(ticket, &ended, &copy, decision, cx),
-                    Relaunch::Now if matches!(ended, Ended::Done { unchanged: false, .. }) => match decision {
-                        Some(restart::Decision::Switched(pending)) => pending.restart(&copy, false, cx).map(|_| true),
+                    Relaunch::Now(_) if matches!(ended, Ended::Done { unchanged: false, .. }) => match decision {
+                        Some(restart::Decision::Switched(pending)) => pending.restart(&copy, mode, cx).map(|_| true),
                         _ => Err("The selection changed. Reopen About Rex Ox to check."),
                     },
-                    Relaunch::Now => Ok(false),
+                    Relaunch::Now(_) => Ok(false),
                 };
                 match result {
                     Ok(handled) => restarting = handled,

@@ -689,6 +689,20 @@ pub struct SshAttachment {
     pub generation: u64,
 }
 
+/// Only the original response proves when an undoable close finished. An
+/// unrelated read can overtake it, even on the same control connection.
+pub struct LateClose {
+    _waiter: Waiter,
+    reply: oneshot::Receiver<Result<Reply>>,
+}
+
+impl LateClose {
+    /// A disconnect leaves the outcome unknown, not refused.
+    pub async fn accepted(self) -> Option<bool> {
+        self.reply.await.ok().map(|result| result.is_ok())
+    }
+}
+
 struct Waiter {
     id: String,
     pending: Pending,
@@ -1182,6 +1196,33 @@ impl Control {
         payload: Value,
     ) -> impl Future<Output = Result<Value>> + Send + use<> {
         self.request_on_connection_with_dispatch(connection, method, payload, None)
+    }
+
+    /// Report the ordinary deadline to the caller, but let it keep observing
+    /// the same close for undo expiry without blocking other workspace work.
+    pub fn request_undoable_close(
+        &self,
+        connection: u64,
+        method: &str,
+        payload: Value,
+    ) -> impl Future<Output = (Result<Value>, Option<LateClose>)> + Send + use<> {
+        let (tx, mut rx) = oneshot::channel();
+        let waiter = self
+            .start(method, payload, Some(PendingAnswer::Generic(tx)), Some(connection), None)
+            .map(|id| Waiter { id, pending: self.pending.clone() });
+        let method = method.to_owned();
+        let within = self.deadline(&method);
+        async move {
+            let waiter = match waiter {
+                Ok(waiter) => waiter,
+                Err(error) => return (Err(error), None),
+            };
+            match tokio::time::timeout(within, &mut rx).await {
+                Ok(Ok(reply)) => (reply.map(|(value, _)| value), None),
+                Ok(Err(_)) => (Err(ReplyLost { method }.into()), None),
+                Err(_) => (Err(Unanswered { waited: within }.into()), Some(LateClose { _waiter: waiter, reply: rx })),
+            }
+        }
     }
 
     /// Notify the caller only after the request has been written to the socket.

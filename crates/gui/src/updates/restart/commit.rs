@@ -34,14 +34,18 @@ pub(in crate::updates) struct Pending {
 }
 
 impl Commit {
-    pub fn new(idle: Option<idle::Ticket>, cx: &mut Context<Writer>) -> (Self, oneshot::Receiver<Decision>) {
+    pub fn new(mode: Relaunch, cx: &mut Context<Writer>) -> (Self, oneshot::Receiver<Decision>) {
+        let idle = match mode {
+            Relaunch::Idle(ticket) => Some(ticket),
+            Relaunch::Now(_) => None,
+        };
         let (ask, vote) = oneshot::channel::<Reply>();
         let (deliver, pending) = oneshot::channel();
         let presence = cx.try_global::<Presence>().cloned().unwrap_or_default();
         cx.spawn(async move |writer, cx| {
             if let Ok(reply) = vote.await {
                 let _ = writer.update(cx, |_, cx| {
-                    let result = capture(cx).map(drop).and_then(|_| {
+                    let result = capture(mode, cx).map(drop).and_then(|_| {
                         if idle.is_some_and(|ticket| !idle::authorize(ticket, cx)) {
                             return Err("Rex Ox is waiting for all windows to be hidden.");
                         }
@@ -150,7 +154,7 @@ fn guarded_commit_denied_at_the_stage_keeps_the_download_and_selection() {
             cx.set_global(Presence::enter(&base.data, None).unwrap());
             writer::writer(cx)
         });
-        let (commit, pending) = writer.update(&mut app, |_, cx| Commit::new(None, cx));
+        let (commit, pending) = writer.update(&mut app, |_, cx| Commit::new(Relaunch::Now(Default::default()), cx));
         // The test process is not the selected GUI, even with valid assets and leases.
         let result = coordinator::install(&base, "9.0.2", None, Some(commit), |_| {});
         assert!(matches!(result, Ended::Blocked(_)), "{result:?}");
@@ -187,13 +191,13 @@ impl Pending {
         self.guards.reservation.recheck().is_ok()
     }
 
-    pub fn restart(self, copy: &RunningCopy, quiet: bool, cx: &mut App) -> Result<(), &'static str> {
+    pub fn restart(self, copy: &RunningCopy, mode: Relaunch, cx: &mut App) -> Result<(), &'static str> {
         let RunningCopy::EarlierTarball(tarball) = copy else { return Err(PREVIOUS_CHANGED) };
         if tarball.selected != self.pair.name.as_str()
             || !self.pair.previous.as_ref().is_some_and(|old| tarball.release == old.name.as_str())
         {
             return Err(PREVIOUS_CHANGED);
         }
-        start_reserved(tarball, Protocol::Workspaces, self.guards, Some(self.pair), quiet, cx)
+        start_reserved(tarball, Protocol::Workspaces, self.guards, Some(self.pair), mode, cx)
     }
 }

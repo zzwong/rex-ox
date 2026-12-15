@@ -825,12 +825,12 @@ impl UndoableClose {
             if let Some(payload) = destroy_payload
                 && let Some(answer) = implicit_end.submit(|| {
                     let _ = notices.send(Msg::SessionEnding { connection, session: session_id });
-                    socket.request("session.destroy", payload)
+                    socket.request_close("session.destroy", payload)
                 })
             {
                 return ("session.destroy", answer);
             }
-            (self.method, socket.request(self.method, self.payload))
+            (self.method, socket.request_close(self.method, self.payload))
         };
         let answer = if let Some(origin) = self.surface {
             let current = fresh.unwrap_or(view);

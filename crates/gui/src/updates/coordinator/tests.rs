@@ -128,7 +128,7 @@ fn veto_relaunch(base: &Tarball) -> Tarball {
         cx.set_global(Presence::enter(&base.data, None).unwrap());
         writer::writer(cx)
     });
-    let (commit, _) = writer.update(&mut app, |_, cx| Commit::new(None, cx));
+    let (commit, _) = writer.update(&mut app, |_, cx| Commit::new(writer::Relaunch::Now(Default::default()), cx));
     assert!(matches!(install(&installed, "9.0.3", None, Some(commit), |_| {}), Ended::Blocked(_)));
     let record = Journal::open(&base.data).unwrap().0.read::<serde_json::Value>("transaction.json").unwrap().unwrap();
     assert_eq!(record["phase"], "Unchanged");

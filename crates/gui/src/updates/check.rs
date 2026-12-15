@@ -21,7 +21,7 @@ const OFFER_LIFETIME: Duration = Duration::from_secs(5 * 60);
 /// How long to wait for another process's check before asking separately.
 const LOCK_WAIT: Duration = Duration::from_secs(15);
 const RUNNING_VERSION: &str = env!("CARGO_PKG_VERSION");
-const EXPIRED: &str = "This check has expired. Check again for a newer release.";
+const EXPIRED: &str = "This check has expired. Check again and confirm the version before installing.";
 const UNAVAILABLE: &str = "Couldn't check for updates. Check your connection and try again.";
 const CURRENT: &str = "You have the current version.";
 

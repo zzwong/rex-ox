@@ -427,7 +427,7 @@ async fn enabling_keep_session_revokes_cleanup_waiting_for_the_undo_hold() {
     let wait = Duration::from_secs(2);
     let arm = async {
         let mut tx = leases.begin(connection).await.unwrap();
-        tx.finish_close("session.close_window", SESSION, Duration::from_secs(61), Ok(json!({"revision":5})))
+        tx.finish_close("session.close_window", SESSION, Duration::from_secs(61), (Ok(json!({"revision":5})), None))
             .await
             .unwrap();
         tx.cleanup_after_hold(SESSION, super::EmptyCleanup::new(6, replies, permit.clone())).await;

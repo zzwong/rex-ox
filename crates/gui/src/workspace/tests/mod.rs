@@ -160,6 +160,78 @@ fn restart_waits_for_queued_close_but_not_a_refusal() {
 }
 
 #[::core::prelude::v1::test]
+fn late_close_blocks_restart_for_the_full_hold_after_its_reply() {
+    use super::creation_tests::{answer, request};
+    use crate::{
+        attachments::UndoConsent,
+        updates::restart::{self, Blocked},
+    };
+    use tokio::time::{advance, pause, resume, timeout};
+
+    let mut app = gpui_kit::TestAppContext::single();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    app.update(|cx| restart::Restart::default().install(true, cx));
+    let window = app.add_window(|w, cx| test_workspace_root_at(rt.handle(), "/lab/server.sock", w, cx));
+    let (rt, mut peer, mut replies) = window
+        .update(&mut app, |ws, _, _| {
+            let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+            let replies = start_ordered_worker(ws, &rt);
+            ws.queue_undoable_close(
+                ws.accepted_epoch(),
+                "session.close_window",
+                json!({"session_id":"fixture", "window_id":"other"}),
+            );
+            (rt, peer, replies)
+        })
+        .unwrap();
+    let wait = Duration::from_secs(5);
+    rt.block_on(async {
+        let attach = timeout(wait, request(&mut peer)).await.unwrap();
+        assert_eq!(attach["method"], "session.attach");
+        let view = json!({"session_id":"fixture", "revision":4, "windows":[{"window_id":"w1"},{"window_id":"other"}]});
+        answer(&mut peer, &attach, json!({"payload":{"view":view}})).await;
+        let close = timeout(wait, request(&mut peer)).await.unwrap();
+        assert_eq!(close["method"], "session.close_window");
+        assert_eq!(close["payload"]["undoable_for_secs"], 60);
+        pause();
+        advance(Duration::from_secs(16)).await;
+        assert!(matches!(timeout(wait, replies.recv()).await.unwrap(), Some(Msg::Status(_))));
+        advance(Duration::from_secs(18)).await;
+        let before_reply = UndoConsent::through_now();
+        assert_eq!(app.update(|cx| restart::blocked_with(before_reply, cx)), Some(Blocked::UnconfirmedClose));
+        resume();
+        answer(&mut peer, &close, json!({"payload":{"revision":5}})).await;
+        timeout(wait, async {
+            while app.update(|cx| restart::blocked_with(UndoConsent::through_now(), cx)).is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(app.update(|cx| restart::blocked_with(before_reply, cx)), Some(Blocked::UndoClose));
+        pause();
+        advance(Duration::from_secs(45)).await;
+        assert_eq!(
+            app.update(restart::blocked),
+            Some(Blocked::UndoClose),
+            "the local timeout is not evidence of processing"
+        );
+        // Keep the mock socket live across the control's 50-second silence
+        // limit and check that the worker did not send the close again.
+        resume();
+        let ctl = window.update(&mut app, |ws, _, _| ws.installed_control().unwrap().clone()).unwrap();
+        let read = ctl.request("session.view", json!({"session_id":"fixture"}));
+        let next = timeout(wait, request(&mut peer)).await.unwrap();
+        assert_eq!(next["method"], "session.view");
+        answer(&mut peer, &next, json!({"payload":{"revision":5}})).await;
+        timeout(wait, read).await.unwrap().unwrap();
+        pause();
+        advance(Duration::from_secs(17)).await;
+        assert_eq!(app.update(restart::blocked), None);
+    });
+}
+
+#[::core::prelude::v1::test]
 fn restart_waits_for_boolean_undo_at_r31() {
     check_undo_blocker(31, "session.close_window", 60);
 }
@@ -208,7 +280,7 @@ fn check_undo_blocker(revision: u64, method: &str, seconds: u64) {
         let mut tx = attachments.begin(connection).await.unwrap();
         let payload = tx.socket.undoable_with_hold(json!({"session_id":session}), UndoHold::Extended).unwrap();
         let hold = crate::attachments::close_lease(&payload);
-        tx.finish_close(method, session, hold, Ok(json!({}))).await.unwrap();
+        tx.finish_close(method, session, hold, (Ok(json!({})), None)).await.unwrap();
         drop(tx);
         assert!(blocker().is_some_and(|reason| reason.contains("Undo Close")));
         tokio::time::advance(Duration::from_secs(seconds)).await;
