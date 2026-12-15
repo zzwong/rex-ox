@@ -1224,7 +1224,11 @@ the corresponding scale changes.
 | 125% | 251×59 | 120×28 |
 | 200% | 155×35 | 120×28 |
 
-The ruler, cursor and context menu stayed aligned in the screenshots.
+The ruler and cursor stayed aligned. The pane context menu opened near
+the click at all three scales. At 200%, the first screenshot did not
+show the menu. Two repeat moves with a check of the pointer position
+showed the menu both times.
+
 Dragging the split divider at 100% grew the pane from 58 to 68 columns.
 Dragging it back at 200% restored 58 columns.
 

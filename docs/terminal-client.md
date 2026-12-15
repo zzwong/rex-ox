@@ -884,8 +884,8 @@ Kitty reply. On both paths, IBus 1.5.34 with libpinyin 1.16.5 showed
 candidates below the preedit for `nihao`. The pane received no bytes
 until Space committed `你好` once. Both clients detached with status zero.
 
-These runs did not check a separate SSH machine, physical typing, wide
-glyph placement or live desktop theme notifications.
+These runs did not check a separate SSH machine, physical typing, copying
+a selection, wide glyph placement or live desktop theme notifications.
 
 #### xterm with nested tmux and loopback SSH
 
