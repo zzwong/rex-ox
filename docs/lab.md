@@ -2944,6 +2944,9 @@ disconnect, not an RPC deadline while the connection stays open.
 
 ## Two hosts
 
+See [Two hosts side by side](lab-host-views.md) for the comparison of
+tiled windows and a single window with two workspaces.
+
 `multi-host --case baseline` checks one `rex-gui` window against two
 dedicated Rex builds. The lab opens the local server as **This Computer**
 and the second server as a saved Unix host behind a relay. Both servers have

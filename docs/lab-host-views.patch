@@ -1,0 +1,766 @@
+diff --git a/crates/gui/src/chrome.rs b/crates/gui/src/chrome.rs
+index 9492f0cd..0a0cb963 100644
+--- a/crates/gui/src/chrome.rs
++++ b/crates/gui/src/chrome.rs
+@@ -59,6 +59,53 @@ const AMBIENT_FRAME: Duration = Duration::from_millis(66);
+
+ impl Render for Workspace {
+     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
++        let full = self.lab_body(window, cx);
++        if self.lab_right || self.lab_peer.is_none() {
++            return full;
++        }
++        let peer = self.lab_peer.clone().unwrap();
++        let mut row = div().id("compare").size_full().flex().flex_row().bg(rgb(0x162137)).capture_key_down(
++            cx.listener(|ws, e: &KeyDownEvent, window, cx| {
++                let Some(peer) = ws.lab_peer.clone() else { return };
++                match e.keystroke.key.as_str() {
++                    "f5" => ws.surface.focus.focus(window, cx),
++                    "f6" => peer.read(cx).surface.focus.clone().focus(window, cx),
++                    "f7" => ws.lab_width = if ws.lab_width == 50 { 60 } else { 50 },
++                    "f8" => ws.lab_swap = !ws.lab_swap,
++                    "f9" => {
++                        ws.lab_peer = None;
++                        ws.surface.focus.focus(window, cx);
++                    }
++                    _ => return,
++                }
++                cx.stop_propagation();
++                cx.notify();
++            }),
++        );
++        let left = div().id("side-a").w(relative(ws_fraction(self.lab_width))).h_full().overflow_hidden().child(full);
++        let right = div().id("side-b").flex_1().min_w_0().h_full().overflow_hidden().child(peer);
++        if self.lab_swap {
++            row = row.child(right).child(left)
++        } else {
++            row = row.child(left).child(right)
++        }
++        row.into_any_element()
++    }
++}
++fn ws_fraction(n: i32) -> f32 {
++    n as f32 / 100.0
++}
++impl Workspace {
++    fn lab_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
++        if self.lab_gone {
++            return div()
++                .size_full()
++                .bg(rgb(0x192032))
++                .text_color(rgb(0xffddaa))
++                .child("Source tab closed · View unavailable")
++                .track_focus(&self.surface.focus)
++                .into_any_element();
++        }
+         self.run_pending(window, cx);
+         self.settle_ssh_ask(window, cx);
+         self.settle_terminal_link(window, cx);
+@@ -555,15 +602,75 @@ impl Render for Workspace {
+         self.session_folds.retain(|_, (frame, _)| *frame >= now);
+         #[cfg(feature = "terminal-bench")]
+         crate::terminal_bench::finish_ui();
+-        frame::window_frame_with_top_resize(
+-            crate::bounds::frames(root),
+-            normal,
+-            decorations,
+-            insets,
+-            top_resize,
+-            window,
+-            None,
+-        )
++        let root = root.capture_key_down(cx.listener(|ws, ev: &KeyDownEvent, window, cx| {
++            match ev.keystroke.key.as_str() {
++                "f10" => {
++                    ws.replace_and_mark_text_in_range(None, "ka", None, window, cx);
++                    ws.replace_text_in_range(None, "界", window, cx);
++                }
++                "f11" => {
++                    let position = window.mouse_position();
++                    window.defer(cx, move |window, cx| {
++                        for e in [
++                            FileDropEvent::Entered {
++                                position,
++                                paths: ExternalPaths(
++                                    [std::path::PathBuf::from(std::env::var("PAIR_FILE").unwrap())]
++                                        .into_iter()
++                                        .collect(),
++                                ),
++                            },
++                            FileDropEvent::Released { id: FileDropId::allocate(), position },
++                            FileDropEvent::Submit { position },
++                        ] {
++                            window.dispatch_event(PlatformInput::FileDrop(e), cx);
++                        }
++                    });
++                }
++                _ => return,
++            }
++            cx.stop_propagation();
++        }));
++        let focus = self.surface.focus.is_focused(window);
++        let color = if focus { 0x206162 } else { 0x293347 };
++        let host = if self.lab_right { "Beta" } else { "Alpha" };
++        let state = if self.is_connected() { "Online" } else { "Offline" };
++        if std::env::var("PAIR_TILED").is_ok() {
++            return frame::window_frame_with_top_resize(
++                crate::bounds::frames(root),
++                normal,
++                decorations,
++                insets,
++                top_resize,
++                window,
++                None,
++            );
++        }
++        let wrap = div()
++            .id(if self.lab_right { "beta" } else { "alpha" })
++            .size_full()
++            .flex()
++            .flex_col()
++            .child(
++                div()
++                    .h(px(28.))
++                    .flex_none()
++                    .bg(rgb(color))
++                    .text_color(rgb(0xffffff))
++                    .child(format!("{host} · Atlas · Edit · {state}")),
++            )
++            .child(div().flex_1().min_h_0().child(root));
++        return div()
++            .size_full()
++            .flex()
++            .flex_col()
++            .child(div().flex_1().min_h_0().child(wrap))
++            .child(div().flex_none().h(px(28.)).bg(rgb(0x151d30)).text_color(rgb(0xffffff)).child(if self.lab_right {
++                "F9 Remove Beta view · Keep programs running"
++            } else {
++                "F5 Alpha   F6 Beta   F7 Resize   F8 Swap"
++            }))
++            .into_any_element();
+     }
+ }
+
+diff --git a/crates/gui/src/workspace.rs b/crates/gui/src/workspace.rs
+index 69116589..92470066 100644
+--- a/crates/gui/src/workspace.rs
++++ b/crates/gui/src/workspace.rs
+@@ -456,6 +456,11 @@ pub enum Link {
+ }
+
+ pub struct Workspace {
++    pub(crate) lab_peer: Option<Entity<Workspace>>,
++    pub(crate) lab_swap: bool,
++    pub(crate) lab_width: i32,
++    pub(crate) lab_gone: bool,
++    pub(crate) lab_right: bool,
+     role: WorkspaceRole,
+     quick_generation: Option<u64>,
+     pub rt: Handle,
+@@ -973,7 +978,54 @@ pub fn open_workspace(
+     {
+         options.app_id = Some(id.clone());
+     }
+-    open_window(rt, local_server, server, opening, started_via_cli_server, options, Some((launch, publication)), cx)?;
++    let outside = rt.clone();
++    let local = local_server.clone();
++    let handle = open_window(
++        rt,
++        local_server,
++        server,
++        opening,
++        started_via_cli_server,
++        options,
++        Some((launch, publication)),
++        cx,
++    )?;
++    if let Ok(remote) = std::env::var("PAIR_REMOTE") {
++        let target = Opening::Pick(Some(std::env::var("PAIR_SESSION").unwrap()));
++        if std::env::var("PAIR_TILED").is_ok() {
++            let (options, launch) = ordinary_options(cx, None);
++            open_window(
++                outside,
++                local,
++                remote,
++                target,
++                true,
++                options,
++                Some((launch, crate::activation::Publication::BestEffort)),
++                cx,
++            )?;
++        } else {
++            handle.update(cx, |ws, window, cx| {
++                let peer = cx.new(|cx| {
++                    let mut p = Workspace::build_base(
++                        outside,
++                        local,
++                        remote,
++                        Default::default(),
++                        Some(&target),
++                        true,
++                        window,
++                        cx,
++                    );
++                    p.start_opening(target);
++                    p
++                });
++                ws.lab_peer = Some(peer);
++                ws.surface.focus.focus(window, cx);
++                cx.notify();
++            })?;
++        }
++    }
+     Ok(())
+ }
+
+@@ -1425,6 +1477,7 @@ impl Workspace {
+         let _sidebar_filter_sub = Self::subscribe_sidebar_filter(&sidebar_filter, window, cx);
+         let attention = crate::attention::Store::open(&server);
+         let remote_control = remote_control::State::new(&settings, &local_server, &server);
++        let lab_right = std::env::var("PAIR_REMOTE").ok().as_ref() == Some(&server);
+         Self {
+             rt,
+             local_server,
+@@ -1463,6 +1516,11 @@ impl Workspace {
+             implicit_end: crate::closing::ImplicitEnd::new(settings.last_tab_closing),
+             #[cfg(test)]
+             test_writes: Default::default(),
++            lab_peer: None,
++            lab_swap: false,
++            lab_width: 50,
++            lab_gone: false,
++            lab_right,
+             terminals,
+             theme_delivery: ThemeDelivery::default(),
+             msg_tx,
+@@ -1639,8 +1697,8 @@ impl Workspace {
+                     }
+                 };
+                 let handled = if is_keymap {
+-                    cx.update_window(window, |_, window, cx| {
+-                        if let Some(root) = window.root::<Self>().flatten().filter(|root| root.entity_id() == origin) {
++                    cx.update_window(window, |_, _window, cx| {
++                        if let Some(root) = this.upgrade().filter(|root| root.entity_id() == origin) {
+                             root.update(cx, apply);
+                         }
+                     })
+@@ -1710,14 +1768,13 @@ impl Workspace {
+         let window = self.surface.window_handle;
+         let origin = cx.entity_id();
+         let incarnation = self.incarnation();
+-        cx.spawn(async move |_, cx| {
++        cx.spawn(async move |this, cx| {
+             while let Some(ev) = events.recv().await {
+                 let gone = matches!(ev, control::Event::Gone(_));
+                 if !matches!(
+                     cx.update_window(window, |_, window, cx| {
+                         // A host swap replaces the root in this window. Its connection numbers can repeat.
+-                        let Some(root) = window.root::<Self>().flatten().filter(|root| root.entity_id() == origin)
+-                        else {
++                        let Some(root) = this.upgrade().filter(|root| root.entity_id() == origin) else {
+                             return false;
+                         };
+                         root.update(cx, |ws, cx| {
+@@ -3012,6 +3069,12 @@ impl Workspace {
+     fn apply_view(&mut self, v: Value) -> bool {
+         let Some(admitted) = self.displayed.admit(v, &self.sidebar_state) else { return false };
+         let arriving = admitted.snapshot();
++        if let Ok(expected) = std::env::var(if self.lab_right { "PAIR_B_TAB" } else { "PAIR_A_TAB" }) {
++            if arriving.window(&expected).is_none() {
++                self.lab_gone = true;
++                return false;
++            }
++        }
+         if matches!(arriving.raw().get("windows"), Some(Value::Array(_) | Value::Null)) {
+             self.remote_control.accepted_view();
+             if self.role == WorkspaceRole::Quick {
+--- a/tools/lab/multi_host_pty.py
++++ b/tools/lab/multi_host_pty.py
+@@ -29,11 +29,13 @@
+     next_key = None
+
+     def report():
++        publish(directory / "grid", list(os.get_terminal_size(1)))
+         publish(receipt, {"nonce": nonce, "sequence": sequence, "received": received, "received_ns": received_ns,
+                           "digest": digest.hexdigest()})
+
+     report()
+     while True:
++        if not (directory / "grid").exists() or json.loads((directory / "grid").read_text()) != list(os.get_terminal_size(1)): publish(directory / "grid",list(os.get_terminal_size(1)))
+         if select.select([fd], [], [], 0.05)[0]:
+             data = os.read(fd, 4096)
+             if not data:
+--- /dev/null
++++ b/tools/lab/host_views.py
+@@ -0,0 +1,471 @@
++"""Compare two host views in disposable labs. Run from the repository root."""
++
++import contextlib
++import hashlib
++import itertools
++import json
++import re
++import shutil
++import signal
++import sys
++import time
++from pathlib import Path
++
++sys.path.insert(0, str(Path("tools/lab").resolve()))
++import argparse
++
++import gnome
++import lab as k
++import multi_host as mh
++import multi_host_handoff as hand
++import terminal_bench as bench
++from core import is_installed_rex
++from ownership_probe import ControlPeer, View, block_method
++from smoke import tailscale_fixture
++from terminal_link import BenchRelay
++from terminal_metrics import idle_process_sample
++
++parser = argparse.ArgumentParser(description=__doc__)
++parser.add_argument("backend", choices=("x11", "gnome"))
++parser.add_argument("style", choices=("tile", "split"))
++parser.add_argument("mode", choices=("metrics", "exercise", "remove", "drops"))
++parser.add_argument("--rex", type=Path, required=True)
++parser.add_argument("--out", type=Path, required=True)
++parser.add_argument("--revision", type=int, choices=(31, 41), default=31)
++opts = parser.parse_args()
++if not opts.rex.is_file() or is_installed_rex(opts.rex):
++    parser.error("Use a dedicated server build.")
++if opts.mode == "remove" and opts.style == "tile":
++    parser.error("Removal applies to the split only.")
++root = opts.out.resolve()
++root.mkdir(mode=0o700, parents=True, exist_ok=False)
++backend, style = opts.backend, opts.style
++tiled = style == "tile"
++name = backend + style
++exe = str(Path("target/release/rex-gui").resolve())
++rev = opts.revision
++rex = str(opts.rex.resolve())
++signal.signal(signal.SIGCHLD, signal.SIG_DFL)
++a, b = [bench.private_lab() for i in range(2)]
++labs = [a, b]
++extra = {}
++old = a.spawn
++
++
++def spawn(role, argv, env, *args, **kw):
++    if role == "gui":
++        env.pop("PAIR_TILED", None)
++        env.update(extra)
++    return old(role, argv, env, *args, **kw)
++
++
++a.spawn = spawn
++tokens = itertools.count(1900)
++
++
++def wait(fn, what, timeout=10):
++    return a.wait(fn, timeout, what, a.children.get("gui"))
++
++
++def api(lab, method, **kw):
++    return json.loads(lab.rex("api", "call", method, json.dumps(kw)))
++
++
++def shot(tag):
++    time.sleep(0.5)
++    shutil.copyfile(k.shot(a, tag), root / (name + tag + ".png"))
++
++
++def setup(lab, i):
++    lab.make()
++    (lab.dir / "init.lua").write_text(hand.question_config("AB"[i]))
++    k._server_start(lab, rex)
++    lab.f = []
++    windows = []
++    for label in ["Edit", "Spare"]:
++        folder = lab.dir / label
++        folder.mkdir()
++        layout = mh.fixture_layout(folder, lab.home)
++        windows.append(dict(window_label=label, layout=layout))
++    data = api(lab, "session.create", label="Atlas", initial_windows=windows)
++    lab.sid = data["session_id"]
++    lab.tab = data["initial_windows"][0]["window_id"]
++    lab.block = data["initial_windows"][0]["block_ids"][0]
++    api(lab, "session.focus_block", session_id=lab.sid, block_id=lab.block)
++    for w in windows:
++        folder = Path(w["layout"]["block"]["options"]["command"][-1])
++        receipt = wait(lambda: mh.read_receipt(folder), "receipt")
++        lab.f.append(mh.Fixture(folder, receipt["nonce"]))
++    lab.relay = BenchRelay(lab, audit=True)
++    lab.relay.start()
++
++
++def paint(lab, key=None):
++    f = lab.f[0]
++    token = next(tokens)
++    start = time.monotonic_ns()
++    f.paint(token, on_key=key is not None)
++    wait(lambda: f.receipt()["sequence"] == f.sequence, "ready")
++    if key:
++        start = d.tap(key)
++    end = wait(lambda: events.painted_after([token], start), "paint " + str(token))[0]
++    return round((end - start) / 1e6, 2)
++
++
++def counts():
++    return [f.receipt()["received"] for lab in labs for f in lab.f]
++
++
++def grids():
++    return [json.loads((lab.f[0].directory / "grid").read_text()) for lab in labs]
++
++
++def streams():
++    result = []
++    for lab in labs:
++        txt = (lab.dir / "logs/relay.log").read_text()
++        result.append(sum(1 if x == "opened" else -1 for x in re.findall("data (opened|closed)", txt)))
++    return result
++
++
++def focus(i):
++    if tiled:
++        d.activate(ids[i])
++    else:
++        d.tap("F" + str(5 + i))
++    time.sleep(0.28)
++
++
++def size(wid, x, y, w, h):
++    if backend == "x11":
++        d.resize_window(wid, x, y, w, h)
++    else:
++        d.result(
++            "let w=global.get_window_actors().map(a=>a.meta_window).find(w=>w.get_id()==="
++            + str(wid)
++            + ");w.unmaximize(3);w.move_resize_frame(true,"
++            + ",".join(map(str, [x, y, w, h]))
++            + ");JSON.stringify(true)"
++        )
++
++
++def drive():
++    global ids, d, events
++    for i, lab in enumerate(labs):
++        setup(lab, i)
++    if backend == "x11":
++        k.x11_start(a, None, "1760x1040")
++    else:
++        gnome.Gnome(a, eval_timeout=10).start("1760x1040")
++    file = a.home / "note.txt"
++    file.write_text("Atlas\n")
++    remote = k.endpoint(b, True)
++    extra.update(
++        PAIR_REMOTE=remote, PAIR_SESSION=b.sid, PAIR_A_TAB=a.tab, PAIR_B_TAB=b.tab, PAIR_FILE=str(file)
++    )
++    if tiled:
++        extra["PAIR_TILED"] = "1"
++    trace = a.dir / "logs/events"
++    trace.touch()
++    events = bench.Events(trace)
++    config = {
++        "toolbar_layout": "above",
++        "remote_hosts": [{"name": "Beta", "id": "lab-beta", "address": remote}],
++        "script_questions_version": 1,
++        "local_allow_script_questions": True,
++    }
++    if tiled and backend == "x11":
++        from xtest import X11
++
++        def two(self, title, pid):
++            wins = wait(
++                lambda: (
++                    m
++                    if len(m := [w for w, t in self.windows(pid=pid) if t.startswith("Rex Ox")]) == 2
++                    else None
++                ),
++                "both windows",
++            )
++            self.activate(min(wins))
++            return min(wins)
++
++        # The default X11 waiter requires exactly one matching window.
++        X11.wait_for_window = two
++    k.gui_start(
++        a,
++        exe,
++        a.sid,
++        True,
++        json.dumps(config),
++        False,
++        "off",
++        api_revision=rev,
++        terminal_trace=trace,
++        gui_path=tailscale_fixture(a.dir),
++        relay_as_local=True,
++    )
++    d = stack.enter_context(k.backend(a))
++    print("windows", d.windows())
++    ids = sorted([w for w, title in d.windows() if title and title.startswith("Rex Ox")])
++    assert len(ids) == 1 + tiled
++    for j, w in enumerate(ids):
++        size(w, 20 + 860 * j, 60, 860 if tiled else 1720, 900)
++    time.sleep(1)
++    d.activate(ids[0])
++    shot("start")
++    print("initial", counts(), grids(), streams())
++    for lab in labs:
++        print("paint", paint(lab))
++    for i, lab in enumerate(labs):
++        focus(i)
++        d.tap("x")
++        time.sleep(0.38)
++        print("target", i, counts())
++    assert counts() == [1, 0, 1, 0]
++    shot("keys")
++    if opts.mode == "metrics":
++        metrics()
++    elif opts.mode == "drops":
++        native()
++    else:
++        exercise()
++
++
++from xtest import X11
++
++native_wait = X11.wait_for_window
++
++
++def metrics():
++    focus(0)
++    for i in range(2):
++        focus(i)
++        paint(labs[i], "x")
++    time.sleep(1)
++    data = {
++        "rss": idle_process_sample(a.children["gui"].pid)[2] / 1024,
++        "grids": grids(),
++        "streams": streams(),
++        "latency": [],
++    }
++    assert data["streams"] == [2, 2]
++    before = counts()
++    for i, lab in enumerate(labs):
++        focus(i)
++        row = []
++        for j in range(10):
++            time.sleep(0.08)
++            row.append(paint(lab, "x"))
++        data["latency"].append(row)
++    assert [y - x for x, y in zip(before, counts())] == [10, 0, 10, 0]
++    print("METRICS", json.dumps(data))
++
++
++def test_question(i):
++    lab = labs[i]
++    focus(i)
++    time.sleep(1.25)
++    clients = json.loads(lab.rex("client", "list", "--json"))["clients"]
++    (who,) = [
++        c["client_id"]
++        for c in clients
++        if c["connection_state"] == "connected"
++        and c["info"]["name"] == "rex-gui"
++        and lab.sid in c.get("session_ids", [])
++    ]
++    argv = [
++        rex,
++        "-S",
++        k.endpoint(lab, False),
++        "--autostart=false",
++        "-C",
++        who,
++        "--timeout",
++        "12s",
++        "do",
++        hand.QUESTION,
++        "-s",
++        lab.sid,
++        "--json",
++    ]
++    q = lab.spawn("question", argv, lab.env())
++    time.sleep(1)
++    shot("question" + str(i))
++    if bench.child_exit(q) is None and not i:
++        d.run(["text:fixtureanswer", "sleep:0.4", "enter"])
++    time.sleep(0.8)
++    status = wait(lambda: bench.child_exit(q), "script result")
++    print("question", i, status.si_status, counts())
++    assert status.si_status == i
++    lab.reap("question")
++
++
++def exercise():
++    for i in [0, 1]:
++        focus(i)
++        d.tap("F10")
++        time.sleep(0.4)
++        print("ime", i, counts())
++        if backend == "gnome":
++            d.set_clipboard_text("paste")
++        else:
++            with (a.dir / "clip").open("w") as fp:
++                fp.write("paste")
++            with (a.dir / "clip").open("r") as fp:
++                a.spawn(
++                    "clipboard",
++                    ["xsel", "--clipboard", "--input", "--nodetach"],
++                    a.env(**k.display_env(a)),
++                    stdin=fp,
++                )
++        time.sleep(0.25)
++        d.run(["ctrl+shift+v", "sleep:0.55"])
++        if backend == "x11":
++            a.reap("clipboard")
++        print(
++            "paste",
++            i,
++            counts(),
++            labs[i].f[0].receipt()["digest"] == hashlib.sha256("x界paste".encode()).hexdigest(),
++        )
++        d.run(["ctrl+shift+f", "sleep:0.5"])
++        shot("find" + str(i))
++        d.run(["esc", "sleep:0.3"])
++    for i in [1, 0]:
++        test_question(i)
++    assert counts() == [9, 0, 9, 0]
++    if not tiled:
++        focus(0)
++        d.run(["F7", "sleep:0.7", "F8", "sleep:0.6"])
++        print("resized", grids(), streams())
++        shot("swap")
++        d.tap("j")
++        time.sleep(0.4)
++        print("swapped", counts())
++        assert counts() == [10, 0, 9, 0]
++        d.run(["F8", "F7", "sleep:0.5"])
++    with ControlPeer(b.sock, rev, "witness") as peer:
++        peer.call("session.attach", session_id=b.sid)
++        peer.call("session.own_block", session_id=b.sid, mode="take", block_ids=[b.block])
++        block_method(peer, b.sid, b.block, "resize", columns=77, rows=25, cell_width_px=8, cell_height_px=16)
++        peer.finish_request()
++        time.sleep(0.4)
++        print("other", grids(), View.read(peer, b.sid).owners[b.block] == peer.client_id)
++        focus(0)
++        if tiled:
++            size(ids[1], 960, 60, 780, 850)
++        else:
++            d.tap("F7")
++        time.sleep(0.9)
++        print("other-resize", grids(), View.read(peer, b.sid).owners[b.block] == peer.client_id)
++    focus(0)
++    b.relay.stop()
++    time.sleep(1.4)
++    print("offline", paint(a, "x"), counts())
++    shot("offline")
++    b.relay.start()
++    time.sleep(2)
++    print("restore", paint(b), counts())
++    focus(1)
++    print("type-after", paint(b, "x"), counts())
++    before = counts()
++    if opts.mode == "remove":
++        d.tap("F9")
++        time.sleep(0.8)
++        old = b.f[0].receipt()
++        b.f[0].paint(next(tokens))
++        wait(lambda: b.f[0].receipt()["sequence"] > old["sequence"], "worker alive")
++        print("removed", grids(), counts())
++        shot("removed")
++    else:
++        api(b, "session.close_window", session_id=b.sid, window_id=b.tab)
++        time.sleep(1.2)
++        d.tap("z")
++        time.sleep(0.4)
++        print("closed", counts())
++        assert counts() == before
++        shot("closed")
++
++
++def native():
++    from types import SimpleNamespace
++
++    import file_drop as fd
++
++    if backend == "x11":
++        from xtest import X11
++
++        X11.wait_for_window = native_wait
++    adapter = SimpleNamespace(
++        lab=a,
++        backend=backend,
++        display=d,
++        keys=lambda *args: d.run(list(args)),
++        wait_for=lambda what, pred: wait(pred, what),
++    )
++    fixture = fd.Drops(adapter, None, None)
++    env = a.env(
++        **k.display_env(a),
++        GDK_BACKEND="wayland" if backend == "gnome" else "x11",
++        GTK_A11Y="none",
++        GSETTINGS_BACKEND="memory",
++    )
++    p = a.spawn("drag-source", ["gjs", str(fd.HERE / "file_drop_source.js"), str(fixture.selection)], env)
++    fixture.source = d.wait_for_window(fd.SOURCE_TITLE, p.pid)
++    for j, wid in enumerate(ids):
++        size(wid, 20 + 860 * j, 225, 860 if tiled else 1720, 760)
++    if backend == "gnome":
++        d.eval(
++            "global.get_window_actors().map(a => a.meta_window)"
++            f".find(w => w.get_id() === {fixture.source}).move_frame(true, 30, 65); true"
++        )
++    else:
++        size(fixture.source, 30, 65, 200, 100)
++    d.activate(fixture.source)
++    time.sleep(0.6)
++    for i in [0, 1]:
++        focus(1 - i)
++        # Restore pointer hover in both windows after the keyboard focus check.
++        d.run(["move:370,500", "sleep:0.25", "move:400,550", "sleep:0.25", "move:1200,550", "sleep:0.25"])
++        d.activate(fixture.source)
++        time.sleep(0.4)
++        x, y, w, h = fixture.rect(fixture.source)
++        fixture.start = (x + w // 2, y + h // 2)
++        fixture.entry = (330, 400)
++        fixture.finish = (430 + i * 860, 500)
++        fixture.drag([a.home / "note.txt"])
++        time.sleep(1)
++        print(
++            "native",
++            i,
++            counts(),
++            [
++                [
++                    (
++                        f.name,
++                        f.read_bytes() == b"Atlas\n",
++                        lab.f[0].receipt()["digest"]
++                        == hashlib.sha256(("x" + str(f) + " ").encode()).hexdigest(),
++                    )
++                    for f in (lab.dir / "server-state/uploads").rglob("note.txt")
++                ]
++                for lab in labs
++            ],
++        )
++        shot("native" + str(i))
++
++
++with contextlib.ExitStack() as stack:
++    try:
++        for sig in [signal.SIGINT, signal.SIGTERM]:
++            signal.signal(sig, a.interrupt)
++        drive()
++    finally:
++        stack.close()
++        results = [lab.cleanup() for lab in labs]
++        for i, lab in enumerate(labs):
++            if results[i] == 0:
++                shutil.copytree(lab.dir / "logs", root / (name + str(i)))
++                shutil.rmtree(lab.dir)
++        if any(results):
++            raise RuntimeError("lab cleanup failed")
