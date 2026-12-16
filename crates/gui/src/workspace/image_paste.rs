@@ -76,7 +76,7 @@ pub(super) struct QueuedPaste {
 enum PasteChoice {
     Pane(String),
     Pending { focus: FocusReply, block: Option<String> },
-    Refresh(FocusReply),
+    Refresh,
 }
 
 enum PasteDestination {
@@ -109,7 +109,10 @@ impl QueuedPaste {
         }
         let destination = match self.choice {
             PasteChoice::Pane(block) => PasteDestination::Pane(block),
-            PasteChoice::Refresh(focus) => {
+            PasteChoice::Refresh => {
+                // Several pastes may check one unanswered choice. Only the latest
+                // paste's own receipt can clear its check for subsequent keys.
+                let focus = self.key_focus.as_ref()?.subscribe();
                 // Check where focus landed without repeating the unanswered mutation.
                 let result = worker
                     .call_on_connection(self.connection, "session.view", json!({"session_id": self.session}))
@@ -215,7 +218,12 @@ impl PasteDestination {
                 }
                 ws.badge_front_changed(cx);
                 let block = ws.focused_block()?;
-                if ws.local_pane_focus.as_ref().is_some_and(|pending| pending.revision.same_channel(&focus)) {
+                if ws
+                    .local_pane_focus
+                    .as_ref()
+                    .and_then(|pending| pending.paste_focus.as_ref())
+                    .is_some_and(|paste| paste.same_channel(&focus))
+                {
                     ws.local_pane_focus = None;
                 }
                 Some(block)
@@ -370,7 +378,7 @@ impl Workspace {
             return;
         };
         let choice = match self.local_pane_focus.as_ref().filter(|_| block.is_none()) {
-            Some(focus) if focus.unanswered() => PasteChoice::Refresh(focus.revision.clone()),
+            Some(focus) if focus.unanswered() => PasteChoice::Refresh,
             Some(focus) if focus.unseen_at(self.view_floor()) => {
                 PasteChoice::Pending { focus: focus.revision.clone(), block: focus.block.clone() }
             }
