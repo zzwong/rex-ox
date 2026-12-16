@@ -488,8 +488,10 @@ pub struct Workspace {
     control_state: ControlState,
     /// Keys, mouse reports and pastes for the terminals, in order.
     input: Option<TerminalInput>,
-    _close_window_sub: Subscription,
-    _quit_sub: Subscription,
+    // The window and global event sources outlive this root on a host switch.
+    _subscriptions: Vec<Subscription>,
+    _message_pump: gpui_kit::Task<()>,
+    _host_links: gpui_kit::Task<()>,
     tab_transfers: transfer_tab::Transfers,
     local_pane_focus: Option<LocalPaneFocus>,
     badge_list_at: Option<Instant>,
@@ -536,8 +538,6 @@ pub struct Workspace {
     saved_defaults: TerminalDefaults,
     display_defaults: TerminalDefaults,
     picker_theme: Option<Theme>,
-    _editor_theme_sub: Subscription,
-    _desktop_text_sub: Subscription,
     pub motion: Style,
     pub surface: crate::stage::Surface,
     pub clock: Instant,
@@ -1234,27 +1234,26 @@ impl Workspace {
         let (msg_tx, msg_rx) = mpsc::unbounded_channel();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        cx.on_blur(&focus, window, |ws, _, _| {
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.on_blur(&focus, window, |ws, _, _| {
             ws.surface.typed_by = None;
             ws.surface.empty_preedit = EmptyPreedit::Idle;
-        })
-        .detach();
+        }));
         let toolbar_focus = cx.focus_handle();
-        cx.on_focus_lost(window, |ws, window, cx| {
+        subscriptions.push(cx.on_focus_lost(window, |ws, window, cx| {
             if window.focus_lost_restore_target(cx).as_ref() == Some(&ws.toolbar.focus) {
                 ws.surface.focus.focus(window, cx);
             }
-        })
-        .detach();
+        }));
 
-        let quit_sub = cx.on_app_quit(|ws, _| {
+        subscriptions.push(cx.on_app_quit(|ws, _| {
             ws.cancel_tiled_drag();
             ws.cancel_geometry_capture();
             std::future::ready(())
-        });
+        }));
 
         // A platform resize can be followed by mouse-up before another layout.
-        cx.observe_window_bounds(window, |ws, window, cx| {
+        subscriptions.push(cx.observe_window_bounds(window, |ws, window, cx| {
             if !ws.is_quick_terminal() {
                 window_state::observe(window, cx, false);
             }
@@ -1262,17 +1261,15 @@ impl Workspace {
             if ws.geometry_bounds_changed(window) {
                 cx.notify();
             }
-        })
-        .detach();
+        }));
 
         // Kept current here, not only when drawing: a compositor can hide the
         // window without letting it draw again.
         crate::updates::idle::visibility(window, window.is_visible(), cx);
-        cx.observe_in(&cx.entity(), window, |ws, _, window, cx| {
+        subscriptions.push(cx.observe_in(&cx.entity(), window, |ws, _, window, cx| {
             crate::updates::idle::workspace_changed(ws, window, cx);
-        })
-        .detach();
-        cx.observe_window_activation(window, |ws, window, cx| {
+        }));
+        subscriptions.push(cx.observe_window_activation(window, |ws, window, cx| {
             crate::updates::idle::interrupt(cx);
             ws.surface.window_active = window.is_window_active();
             ws.reset_cursor_blink_at(Instant::now());
@@ -1316,9 +1313,8 @@ impl Workspace {
                 ws.tab_reorder.cancel();
             }
             cx.notify();
-        })
-        .detach();
-        cx.observe_window_visibility(window, |ws, visibility, window, cx| {
+        }));
+        subscriptions.push(cx.observe_window_visibility(window, |ws, visibility, window, cx| {
             crate::updates::idle::visibility(window, visibility.is_visible(), cx);
             // Wayland starts visible until the compositor reports suspension.
             if visibility.is_visible()
@@ -1331,35 +1327,33 @@ impl Workspace {
             ws.reset_cursor_blink_at(Instant::now());
             ws.reconcile_sidebar_hosts();
             cx.notify();
-        })
-        .detach();
-        cx.observe_window_appearance(window, |ws, window, cx| {
+        }));
+        subscriptions.push(cx.observe_window_appearance(window, |ws, window, cx| {
             ws.system_appearance_changed(is_dark(window.appearance()), cx);
-        })
-        .detach();
+        }));
 
         let settings = crate::settings::Settings::load();
         use_ssh_agent(&settings);
         Self::read_terminal_faces(terminal_family(&settings), cx);
-        Self::pump_msgs(window.window_handle(), msg_rx, cx);
+        let message_pump = Self::pump_msgs(window.window_handle(), msg_rx, cx);
         Self::pump_data(inbox, data_rx, cx);
         // Settings > Remote Hosts connects to and disconnects from hosts the
         // window observes or shows, so a change there reaches every window.
-        {
+        let host_links = {
             let mut links = crate::host_link::changes();
             let tx = msg_tx.clone();
-            rt.spawn(async move {
+            cx.spawn(async move |_, _| {
                 while links.changed().await.is_ok() {
                     if tx.send(Msg::HostLinks).is_err() {
                         return;
                     }
                 }
-            });
-        }
+            })
+        };
         cx.on_release(|ws, cx| ws.retire_presenters(cx)).detach();
         let window_id = window.window_handle().window_id();
         let workspace = cx.weak_entity();
-        let close_window_sub = cx.on_window_closed(move |cx, closed| {
+        subscriptions.push(cx.on_window_closed(move |cx, closed| {
             if closed == window_id {
                 if role == WorkspaceRole::Quick {
                     crate::quick_terminal::closed(closed, cx);
@@ -1375,7 +1369,7 @@ impl Workspace {
                     ws.surface.held_terminal_keys.clear();
                 });
             }
-        });
+        }));
 
         // Port forwards belong to the window. A configured SSH transport may
         // still be serving sidebars in other windows.
@@ -1396,21 +1390,19 @@ impl Workspace {
         crate::settings_window::kit::set_icon_style(settings.icon_style, cx);
         let motion = motion::configured(settings.animation_style, cx);
         crate::scrollbars::follow_motion(settings.animation_style, cx);
-        cx.observe_global::<SystemMotion>(|ws, cx| {
+        subscriptions.push(cx.observe_global::<SystemMotion>(|ws, cx| {
             if ws.refresh_motion(cx) {
                 cx.notify();
             }
-        })
-        .detach();
+        }));
         match settings.host_name(&server) {
             None => window.set_window_title(crate::DESKTOP_APP_NAME),
             Some(name) => window.set_window_title(&format!("{} — {name}", crate::DESKTOP_APP_NAME)),
         }
-        cx.observe_global::<SystemContrast>(|ws, cx| {
+        subscriptions.push(cx.observe_global::<SystemContrast>(|ws, cx| {
             ws.high_contrast = SystemContrast::enabled(cx);
             cx.notify();
-        })
-        .detach();
+        }));
         let appearance = settings.color_scheme.as_appearance();
         let dark = settings.effective_dark(is_dark(window.appearance()));
         let slot = settings.extended_palette_enabled(dark);
@@ -1418,15 +1410,15 @@ impl Workspace {
         let theme = EditorThemePreview::get(cx).unwrap_or(&saved_theme).clone();
         let saved_defaults = TerminalDefaults::new(&saved_theme, slot);
         let display_defaults = TerminalDefaults::new(&theme, slot);
-        cx.observe_global::<crate::desktop_theme::DesktopTheme>(Self::desktop_theme_changed).detach();
-        let editor_theme_sub = cx.observe_global::<EditorThemePreview>(Self::refresh_display_theme);
-        let desktop_text_sub = cx.observe_global::<crate::desktop_text::DesktopTextSize>(|ws, cx| {
+        subscriptions.push(cx.observe_global::<crate::desktop_theme::DesktopTheme>(Self::desktop_theme_changed));
+        subscriptions.push(cx.observe_global::<EditorThemePreview>(Self::refresh_display_theme));
+        subscriptions.push(cx.observe_global::<crate::desktop_text::DesktopTextSize>(|ws, cx| {
             if ws.settings.toolbar_layout.has_sidebar()
                 && ws.settings.sidebar_text_size == crate::settings::SidebarTextSize::System
             {
                 cx.notify();
             }
-        });
+        }));
         let weak = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = weak.update(cx, Self::sync_window_theme);
@@ -1482,15 +1474,14 @@ impl Workspace {
             presenter_focus_order: FocusOrder::default(),
             post_restore: None,
             input: None,
-            _close_window_sub: close_window_sub,
-            _quit_sub: quit_sub,
+            _subscriptions: subscriptions,
+            _message_pump: message_pump,
+            _host_links: host_links,
             theme,
             saved_theme,
             saved_defaults,
             display_defaults,
             picker_theme: None,
-            _editor_theme_sub: editor_theme_sub,
-            _desktop_text_sub: desktop_text_sub,
             motion,
             clock: Instant::now(),
             surface: crate::stage::Surface::new(focus, window),
@@ -1624,7 +1615,11 @@ impl Workspace {
         }
     }
 
-    fn pump_msgs(window: AnyWindowHandle, mut rx: mpsc::UnboundedReceiver<Msg>, cx: &mut Context<Self>) {
+    fn pump_msgs(
+        window: AnyWindowHandle,
+        mut rx: mpsc::UnboundedReceiver<Msg>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Task<()> {
         let origin = cx.entity_id();
         cx.spawn(async move |this, cx| {
             while let Some(msg) = rx.recv().await {
@@ -1665,7 +1660,6 @@ impl Workspace {
                 }
             }
         })
-        .detach();
     }
 
     /// Output can arrive faster than frames, so whatever is waiting is fed

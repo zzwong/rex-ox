@@ -603,7 +603,11 @@ mod preference_tests {
             assert!(press(quick, app).is_none());
             let local = press(main, app).unwrap();
             assert_fallback(main, local, false, app);
+            app.update(|cx| assert!(matches!(main.read(cx).unwrap().status(), Link::Disconnected { .. })));
             crate::host_link::reconnect(REMOTE);
+            app.run_until_parked();
+            // A fresh open skips discovery only once a workspace is connected again.
+            let _restored = app.update(|cx| main.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap());
             let recovered = press(main, app).unwrap();
             app.update(|cx| assert_eq!(recovered.read(cx).unwrap().endpoint(), REMOTE));
         });
