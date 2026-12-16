@@ -806,14 +806,16 @@ impl RepeatKey {
         Self { identity, focus: None }
     }
 
+    // A shell without release reports has no KeyHold. Until the press is accepted,
+    // an OS repeat can only wait on the same choice, even if the user clicks again.
+    pub(super) fn can_repeat_after(&self, reply: Option<&super::pane_focus::FocusReply>) -> bool {
+        self.focus.as_ref().is_none_or(|press| {
+            reply.is_some_and(|pending| pending.same_channel(press))
+                || matches!(*press.borrow(), Some(super::FocusView::Confirmed(_)))
+        })
+    }
+
     fn matches(&self, logical: &str, physical: Option<Physical>) -> bool {
-        // A shell without release reports has no KeyHold to suppress a cancelled press's repeats.
-        if let Some(focus) = &self.focus
-            && focus.has_changed().is_err()
-            && !matches!(*focus.borrow(), Some(super::FocusView::Confirmed(_)))
-        {
-            return false;
-        }
         match &self.identity {
             RepeatIdentity::Physical(name) => physical.is_some_and(|p| p.name == Some(*name)),
             RepeatIdentity::Logical(name) => logical == name,

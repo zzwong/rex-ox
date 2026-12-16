@@ -1768,6 +1768,9 @@ fn enter_while_a_paste_waits_cannot_outlive_an_already_refused_click() {
                     assert!(ws.pending_pane_focus().is_none());
                     assert!(ws.focus_order.pane_input_pending(ws.accepted_epoch()));
                     ws.send_key(RexKey::named("enter"), cx);
+                    show_focus(ws, A, 2, cx);
+                    assert!(ws.pending_pane_focus().is_none());
+                    ws.send_key(RexKey::named("enter"), cx);
                     ws.call_ordered("fixture.after-paste", json!({}));
                 })
                 .unwrap()

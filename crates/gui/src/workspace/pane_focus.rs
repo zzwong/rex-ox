@@ -169,11 +169,13 @@ impl PresenterPaneFocus {
 }
 
 impl LocalPaneFocus {
+    fn pending_paste(&self) -> Option<&FocusReply> {
+        self.paste_focus.as_ref().filter(|reply| reply.has_changed().is_ok())
+    }
+
     pub(super) fn pending_reply(&self) -> Option<FocusReply> {
         // A paste can still be checking this choice after the focus request has finished.
-        if let Some(reply) = &self.paste_focus
-            && reply.has_changed().is_ok()
-        {
+        if let Some(reply) = self.pending_paste() {
             return Some(reply.clone());
         }
         // A settled choice can still be waiting for a view. Fresh keys don't depend on its reply.
@@ -454,7 +456,10 @@ impl Workspace {
 
     pub(super) fn reconcile_ordinary_pane_focus(&mut self, revision: u64) {
         if self.local_pane_focus.as_ref().is_some_and(|focus| {
-            focus.main.is_none() && !focus.unanswered() && !self.pane_focus_pending_at(focus, revision)
+            focus.main.is_none()
+                && !focus.unanswered()
+                && focus.pending_paste().is_none()
+                && !self.pane_focus_pending_at(focus, revision)
         }) {
             self.local_pane_focus = None;
         }

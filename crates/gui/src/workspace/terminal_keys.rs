@@ -213,6 +213,12 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        let reply = self.local_pane_focus.as_ref().and_then(|focus| focus.pending_reply());
+        if key.action == "repeat"
+            && self.key_repeat.as_ref().is_some_and(|(held, _)| !held.can_repeat_after(reply.as_ref()))
+        {
+            return;
+        }
         if self.displayed.awaiting_view_paint() {
             let target = self.main_surface_target(cx);
             self.send_main_surface_key(target, key, prefix, physical, cx);
@@ -237,7 +243,6 @@ impl Workspace {
             return;
         }
         let connection = self.terminal_key_connection();
-        let reply = self.local_pane_focus.as_ref().and_then(|focus| focus.pending_reply());
         let focus = self.pending_pane_focus();
         let focus_queued = self.focus_order.pending(self.accepted_epoch());
         if focus.is_some_and(|focus| focus.block.is_none())

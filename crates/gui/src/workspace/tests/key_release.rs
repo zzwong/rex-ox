@@ -836,30 +836,62 @@ fn clicked_press_across_refresh(name: &str, early: bool) {
 
 #[::core::prelude::v1::test]
 fn refused_click_stops_enter_auto_repeat_without_key_release_reports() {
-    let name = "refused_click_stops_enter_auto_repeat_without_key_release_reports";
-    with_click_peer(name, false, |workspace, cx, rt, mut peer| {
+    refused_held_enter("refused_click_stops_enter_auto_repeat_without_key_release_reports", false, false);
+}
+
+#[::core::prelude::v1::test]
+fn clicking_back_does_not_retarget_held_enter_before_refusal() {
+    refused_held_enter("clicking_back_does_not_retarget_held_enter_before_refusal", true, false);
+}
+
+#[::core::prelude::v1::test]
+fn clicking_back_does_not_revive_a_cancelled_kitty_press() {
+    refused_held_enter("clicking_back_does_not_revive_a_cancelled_kitty_press", true, true);
+}
+
+fn refused_held_enter(name: &str, click_back: bool, reports_releases: bool) {
+    with_click_peer(name, false, move |workspace, cx, rt, mut peer| {
         workspace
             .update(cx, |ws, _, cx| {
-                for pane in ["b1", "b2"] {
-                    feed_test_terminal(ws, pane, b"\x1b[<u");
-                    assert!(!ws.reports_key_releases(pane));
+                if !reports_releases {
+                    for pane in ["b1", "b2"] {
+                        feed_test_terminal(ws, pane, b"\x1b[<u");
+                        assert!(!ws.reports_key_releases(pane));
+                    }
                 }
                 ws.focus_pane("b2", cx);
             })
             .unwrap();
         key(workspace, cx, "enter", 36, "press");
+        if click_back {
+            workspace.update(cx, |ws, _, cx| ws.focus_pane("b1", cx)).unwrap();
+            key(workspace, cx, "enter", 36, "repeat");
+        }
         workspace.update(cx, |ws, _, _| ws.call_ordered("fixture.after-press", json!({}))).unwrap();
         rt.block_on(async {
             let focus = expect_focus(&mut peer, "b2").await;
             creation_tests::answer(&mut peer, &focus, json!({"error":{"code":"refused","message":"fixture"}})).await;
+            if click_back {
+                let back = expect_focus(&mut peer, "b1").await;
+                answer(&mut peer, &back, json!({"revision":2})).await;
+            }
             let barrier = request(&mut peer).await;
-            assert_eq!(barrier["method"], "fixture.after-press");
+            assert_eq!(barrier["method"], "fixture.after-press", "{barrier}");
             answer(&mut peer, &barrier, json!({})).await;
         });
         key(workspace, cx, "enter", 36, "repeat");
         key(workspace, cx, "enter", 36, "release");
         rt.block_on(quiet(&mut peer));
         key(workspace, cx, "enter", 36, "press");
-        rt.block_on(expect_key(&mut peer, "enter", "press"));
+        key(workspace, cx, "enter", 36, "release");
+        rt.block_on(async {
+            let fresh = expect_key(&mut peer, "enter", "press").await;
+            answer(&mut peer, &fresh, json!({"handled":false})).await;
+            if reports_releases {
+                let release = expect_key(&mut peer, "enter", "release").await;
+                answer(&mut peer, &release, json!({})).await;
+            }
+            quiet(&mut peer).await;
+        });
     });
 }
