@@ -516,7 +516,7 @@ pub const CONTROL_SUBPROTOCOL: &str = "rex.control.v1";
 /// `rex.ui` call and waits for `client.reply`, so a client that offers r17
 /// or newer has to answer every one of them. See [`crate::prompt`].
 pub const API_MIN_REVISION: u64 = 20;
-pub const API_REVISION: u64 = 41;
+pub const API_REVISION: u64 = 47;
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The message limit every server allows, for a welcome that doesn't say.
@@ -2148,7 +2148,7 @@ pub(crate) mod tests {
             let w = welcome(selected, 0, 31, "fixture", false);
             assert_eq!(parse_welcome(&w.to_string(), offer).unwrap().info.revision, selected, "cap {cap:?}");
         }
-        for cap in ["32", "39", "41"] {
+        for cap in ["32", "39", "41", "47"] {
             let stable = welcome(31, 0, 31, "fixture", false);
             assert_eq!(parse_welcome(&stable.to_string(), offered_revision(Some(cap))).unwrap().info.revision, 31);
         }
@@ -2161,6 +2161,11 @@ pub(crate) mod tests {
     #[test]
     fn newer_servers_select_the_highest_qualified_revision() {
         for (server_max, cap, selected) in [
+            (48, None, 47),
+            (47, None, 47),
+            (47, Some("46"), 46),
+            (47, Some("42"), 42),
+            (47, Some("41"), 41),
             (41, None, 41),
             (40, None, 40),
             (39, None, 39),
@@ -2177,12 +2182,12 @@ pub(crate) mod tests {
             let w = welcome(selected, 0, server_max, "fixture", false);
             assert_eq!(parse_welcome(&w.to_string(), offer).unwrap().info.revision, selected, "cap {cap:?}");
         }
-        for cap in ["19", "42", "1000", "invalid"] {
-            assert_eq!(offered_revision(Some(cap)), 41);
+        for cap in ["19", "48", "1000", "invalid"] {
+            assert_eq!(offered_revision(Some(cap)), 47);
         }
-        let wrong = welcome(42, 0, 42, "fixture", false);
+        let wrong = welcome(48, 0, 48, "fixture", false);
         assert!(parse_welcome(&wrong.to_string(), offered_revision(None)).err().unwrap().is::<CompatibilityError>());
-        let below = welcome(40, 0, 42, "fixture", false);
+        let below = welcome(46, 0, 48, "fixture", false);
         assert!(parse_welcome(&below.to_string(), offered_revision(None)).err().unwrap().is::<CompatibilityError>());
     }
 
@@ -2226,7 +2231,7 @@ pub(crate) mod tests {
         assert_eq!(unqualified_server_revision(&err), Some(19));
         let message = err.to_string();
         assert!(message.contains("server advertises r19–r19 and selected r19"));
-        assert!(message.contains("supports r20–r41"));
+        assert!(message.contains("supports r20–r47"));
         assert!(message.contains("Use a compatible Rex client or server build"));
     }
 

@@ -33,7 +33,7 @@ fn undoable_at(revision: u64, mut payload: Value, hold: UndoHold) -> Result<Valu
     match revision {
         20..=32 => payload["undoable"] = json!(true),
         // From r33 the server ignores the boolean without an error and closes at once.
-        33..=41 => {
+        33..=47 => {
             let seconds = match hold {
                 UndoHold::Standard => 60,
                 UndoHold::Extended => 600,
@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn revisions_from_r33_use_only_the_timed_undo_argument() {
-        for revision in [33, 36, 39, 40, crate::control::API_REVISION] {
+        for revision in 33..=crate::control::API_REVISION {
             let payload = json!({"session_id": "lab", "window_id": "tab"});
             assert_eq!(
                 undoable_at(revision, payload, UndoHold::Standard).unwrap(),
