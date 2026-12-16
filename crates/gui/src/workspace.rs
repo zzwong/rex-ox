@@ -2325,6 +2325,8 @@ impl Workspace {
                 let sidebar_close = pending.sidebar_close.take();
                 let fallback = self.switches.finish_host_fallback(|f| f.seq == seq);
                 let paused = self.settings.is_host_paused(&attached.server);
+                // A disconnect during preflight reaches the current workspace before the new one subscribes.
+                let disconnected = crate::host_link::is_disconnected(&attached.server);
                 let remote_control_host = pending.remote_control_host.take();
                 let same_host_identity = remote_control::read_settings().is_some_and(|settings| {
                     settings.remote_control_source(&self.local_server, &attached.server) == remote_control_host
@@ -2340,6 +2342,7 @@ impl Workspace {
                     || stale_cycle
                     || !same_host_identity
                     || paused
+                    || disconnected
                     || (notification_raise.is_some() && self.file_transfer.needs_host_change_confirmation())
                 {
                     self.connection_receipt.fail_attempt(AttemptKey::Host(seq), attach_outcome, false);
@@ -2350,6 +2353,8 @@ impl Workspace {
                         None => self.toast(
                             if paused {
                                 format!("Host “{host_name}” is paused")
+                            } else if disconnected {
+                                format!("Host “{host_name}” is disconnected")
                             } else if !same_host_identity {
                                 format!("Host “{host_name}” changed while connecting")
                             } else if stale_cycle {

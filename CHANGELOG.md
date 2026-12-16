@@ -23,6 +23,7 @@ releases, see [stable recipe pins][pins].
 - The pane menu exposes its highlighted item to screen readers.
 - **About Rex Ox** can check for updates and offer **Use previous version** after a reboot changes the filesystem device number for a verified tarball pair.
 - On one-line tarball installs, background downloads and **Install update** in **About Rex Ox** work when your home directory is a symlink.
+- If you disconnect a host while `rex-gui` is switching to it, the current workspace stays open.
 - In `rex-tui`, **Name session** and **Name window** reject a rename if you switched sessions or reconnected while editing the name.
 - On X11, `rex-gui` can show a program’s reply sooner as you type. Enter also clears the selection even if the program prints nothing.
 - **Find…** keeps the query, match count and buttons visible in narrow split panes.
