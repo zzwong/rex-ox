@@ -225,6 +225,9 @@ fn assert_host_switch_last_session(name: &str, case: SwitchCase) {
         let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let (ctl, events, _peer) = rt.block_on(connect_test_peer(&listener));
+        let source = (case == SwitchCase::DisconnectDuringSwitch)
+            .then(|| rt.block_on(crate::workspace::tests::test_control_peer()));
+        let incoming = ctl.clone();
         let path = Settings::settings_path().unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
@@ -242,7 +245,11 @@ fn assert_host_switch_last_session(name: &str, case: SwitchCase) {
                 ws.rt = rt.handle().clone();
                 ws.settings = Settings::load_from_path(&path);
                 // Session IDs can match across hosts without carrying over the close rule.
-                bootstrap_test_display(ws, session_id, 0);
+                if let Some((source, _, _)) = &source {
+                    crate::workspace::tests::bootstrap_test_control(ws, source.clone(), source.connection());
+                    crate::workspace::tests::mark_test_attached(ws);
+                }
+                bootstrap_test_display(ws, session_id, ws.accepted_epoch());
                 if launch_window {
                     ws.launch_window = true;
                     ws.closes_with_session = ClosesWith::Session { id: session_id.into(), block: Some("pane".into()) };
@@ -286,10 +293,15 @@ fn assert_host_switch_last_session(name: &str, case: SwitchCase) {
             })
             .unwrap();
         let switched = handle.entity(cx).unwrap().entity_id();
-        if case == SwitchCase::DisconnectDuringSwitch {
+        if let Some((source, _events, _peer)) = source {
             assert_eq!(switched, old);
+            rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), incoming.wait_closed()).await.unwrap();
+            });
+            assert!(source.is_up());
             let ws = handle.read(cx).unwrap();
             assert_ne!(ws.endpoint(), endpoint);
+            assert!(ws.current_control(source.connection()));
             assert!(ws.switches.host.is_none());
             assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Host “Lab Beta” is disconnected");
             assert!(crate::host_link::is_disconnected(&endpoint));
