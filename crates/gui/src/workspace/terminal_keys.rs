@@ -3,7 +3,7 @@ use std::{collections::HashMap, time::Instant};
 use ghostty_vt::key::KittyKeyFlags;
 use gpui_kit::{Context, Modifiers};
 use rex_core::{
-    input::{DeferredFocusKey, KeyHold, PhysicalKey},
+    input::{DeferredFocusKey, KeyHold, PhysicalKey, QueuedKeyTarget},
     keys::RexKey,
 };
 
@@ -406,6 +406,17 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         focus: Option<FocusReply>,
     ) {
+        if key.action == "press"
+            && let Some(reply) = &focus
+            && let Some((repeat, _)) = &mut self.key_repeat
+        {
+            repeat.focus = Some(reply.clone());
+        }
+        let block = self
+            .local_pane_focus
+            .as_ref()
+            .filter(|choice| focus.is_some() && !choice.unanswered())
+            .and_then(|choice| choice.block.as_deref());
         if key.action == "repeat"
             && let Some(held) = physical.and_then(|physical| self.surface.held_terminal_keys.get(&physical.code))
         {
@@ -414,6 +425,10 @@ impl Workspace {
                 prefix,
                 focus.is_some() || self.focus_order.pane_input_pending(self.accepted_epoch()),
             );
+            let focus = match deferred.as_ref().and_then(|key| key.target(connection, self.shown_id())) {
+                Some(QueuedKeyTarget::Pane(target)) if Some(target) != block => None,
+                _ => focus,
+            };
             self.queue_key_after_focus(deferred, focus);
             return;
         }
@@ -422,14 +437,20 @@ impl Workspace {
             && connection == self.accepted_epoch()
             && (focus.is_some() || self.focus_order.pending(connection));
         let physical = physical.map(|mut physical| {
-            // We don't know which pane will receive the press. Keep the pair if a possible receiver reports releases.
+            // For a relative choice any pane could receive the press.
             physical.pair_release &= key.action == "press"
                 && prefix.is_empty()
-                && self.terminals.iter().any(|(_, term)| reports_key_releases(term));
+                && block.map_or_else(
+                    || self.terminals.iter().any(|(_, term)| reports_key_releases(term)),
+                    |pane| self.reports_key_releases(pane),
+                );
             physical
         });
-        let (deferred, hold) =
-            input.key_after_focus(connection, self.shown_id(), key.to_json(), prefix, physical, defer);
+        let (deferred, hold) = if let Some(block) = block.filter(|_| defer) {
+            input.key_to_block_after_focus(connection, self.shown_id(), block, key.to_json(), prefix, physical)
+        } else {
+            input.key_after_focus(connection, self.shown_id(), key.to_json(), prefix, physical, defer)
+        };
         self.queue_key_after_focus(deferred, focus);
         if let Some((hold, physical)) = hold.zip(physical) {
             self.hold_terminal_key(physical.code, key, hold);
@@ -442,12 +463,6 @@ impl Workspace {
 
     fn queue_key_after_focus(&mut self, key: Option<DeferredFocusKey>, focus: Option<FocusReply>) {
         if let Some((key, worker)) = key.zip(self.ordered_tx.as_ref()) {
-            let focus = focus.filter(|_| {
-                matches!(
-                    key.target(self.accepted_epoch(), self.shown_id()),
-                    Some(rex_core::input::QueuedKeyTarget::Focus)
-                )
-            });
             // Later keys must stay behind this choice even when its pane is already named.
             let sent = if focus.is_some() {
                 self.focus_order.track_pane_input(self.accepted_epoch())

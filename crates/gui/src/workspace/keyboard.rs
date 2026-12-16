@@ -788,20 +788,35 @@ fn is_modifier(key: &str) -> bool {
 
 /// X11 can resume an older key's repeat after a newer key is released.
 /// Match by position when possible so modifier changes cannot change the owner.
-pub(super) enum RepeatKey {
+pub(super) struct RepeatKey {
+    identity: RepeatIdentity,
+    pub(super) focus: Option<super::pane_focus::FocusReply>,
+}
+
+enum RepeatIdentity {
     Physical(&'static str),
     Logical(String),
 }
 
 impl RepeatKey {
     fn new(k: &Keystroke, physical: Option<Physical>) -> Self {
-        physical.and_then(|p| p.name).map_or_else(|| Self::Logical(k.key.clone()), Self::Physical)
+        let identity = physical
+            .and_then(|p| p.name)
+            .map_or_else(|| RepeatIdentity::Logical(k.key.clone()), RepeatIdentity::Physical);
+        Self { identity, focus: None }
     }
 
     fn matches(&self, logical: &str, physical: Option<Physical>) -> bool {
-        match self {
-            Self::Physical(name) => physical.is_some_and(|p| p.name == Some(*name)),
-            Self::Logical(name) => logical == name,
+        // A shell without release reports has no KeyHold to suppress a cancelled press's repeats.
+        if let Some(focus) = &self.focus
+            && focus.has_changed().is_err()
+            && !matches!(*focus.borrow(), Some(super::FocusView::Confirmed(_)))
+        {
+            return false;
+        }
+        match &self.identity {
+            RepeatIdentity::Physical(name) => physical.is_some_and(|p| p.name == Some(*name)),
+            RepeatIdentity::Logical(name) => logical == name,
         }
     }
 }

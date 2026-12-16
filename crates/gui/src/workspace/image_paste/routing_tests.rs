@@ -1674,6 +1674,7 @@ fn paste_after_click(test: &'static str, close: bool) {
                     start_three_panes(ws, &peer);
                     ws.focus_pane(B, cx);
                     ws.command_in(Command::Paste, window, cx);
+                    ws.send_key(RexKey::named("enter"), cx);
                     ws.call_ordered("fixture.after-paste", json!({}));
                 })
                 .unwrap();
@@ -1699,6 +1700,10 @@ fn paste_after_click(test: &'static str, close: bool) {
         drive(app, &peer);
         if !close {
             peer.expect_text(B, "only for B");
+            let enter = peer.request("client.key");
+            assert_eq!(enter["payload"]["block_id"], B);
+            assert_eq!(enter["payload"]["key"], RexKey::named("enter").to_json());
+            peer.reply(&enter, json!({"payload": {}}));
         }
         let barrier = peer.request("fixture.after-paste");
         peer.reply(&barrier, json!({"payload": {}}));
@@ -1737,6 +1742,45 @@ fn a_peer_cannot_redirect_a_paste_after_relative_focus() {
 }
 
 #[::core::prelude::v1::test]
+fn enter_while_a_paste_waits_cannot_outlive_an_already_refused_click() {
+    let test = "enter_while_a_paste_waits_cannot_outlive_an_already_refused_click";
+    with_test_clipboard_workspace(module_path!(), test, |workspace, app| {
+        let mut peer = Peer::new();
+        app.update(|cx| {
+            fake_reader(cx, [Selection::CapturedText(Ok("only for B".into()))]);
+            workspace
+                .update(cx, |ws, window, cx| {
+                    peer.install(ws);
+                    start_ordered(ws, &peer.ctl);
+                    ws.focus_pane(B, cx);
+                    ws.call_ordered("fixture.hold", json!({}));
+                    ws.command_in(Command::Paste, window, cx);
+                })
+                .unwrap();
+        });
+        let click = peer.request("session.focus_block");
+        let hold = peer.request("fixture.hold");
+        peer.reply(&click, json!({"error": {"code": "fixture_refusal", "message": "fixture"}}));
+        drive(app, &peer);
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    assert!(ws.pending_pane_focus().is_none());
+                    assert!(ws.focus_order.pane_input_pending(ws.accepted_epoch()));
+                    ws.send_key(RexKey::named("enter"), cx);
+                    ws.call_ordered("fixture.after-paste", json!({}));
+                })
+                .unwrap()
+        });
+        peer.reply(&hold, json!({"payload": {}}));
+        drive(app, &peer);
+        let barrier = peer.request("fixture.after-paste");
+        peer.reply(&barrier, json!({"payload": {}}));
+        peer.expect_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn refused_focus_cancels_only_the_waiting_paste() {
     let test = "refused_focus_cancels_only_the_waiting_paste";
     with_test_clipboard_workspace(module_path!(), test, |workspace, app| {
@@ -1749,6 +1793,7 @@ fn refused_focus_cancels_only_the_waiting_paste() {
                     start_ordered(ws, &peer.ctl);
                     ws.focus_pane(B, cx);
                     ws.command_in(Command::Paste, window, cx);
+                    ws.send_key(RexKey::named("enter"), cx);
                     ws.call_ordered("fixture.after-paste", json!({}));
                 })
                 .unwrap();
@@ -2353,6 +2398,7 @@ fn a_rejected_focus_check_leaves_the_next_paste_to_recover() {
                 workspace
                     .update(cx, |ws, window, cx| {
                         ws.command_in(Command::Paste, window, cx);
+                        ws.send_key(RexKey::named("enter"), cx);
                         ws.call_ordered("fixture.after-paste", json!({}));
                     })
                     .unwrap();
@@ -2366,13 +2412,21 @@ fn a_rejected_focus_check_leaves_the_next_paste_to_recover() {
         }
         app.update(|cx| {
             cx.write_to_clipboard(ClipboardItem::new_string("fresh".into()));
-            workspace.update(cx, |ws, window, cx| ws.command_in(Command::Paste, window, cx)).unwrap();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.command_in(Command::Paste, window, cx);
+                    ws.send_key(RexKey::named("enter"), cx);
+                })
+                .unwrap();
         });
         let read = peer.request("session.view");
         view["revision"] = json!(4);
         peer.reply(&read, json!({"payload": {"view": view}}));
         drive(app, &peer);
         peer.expect_text(B, "fresh");
+        let enter = peer.request("client.key");
+        assert_eq!(enter["payload"]["key"], RexKey::named("enter").to_json());
+        peer.reply(&enter, json!({"payload": {}}));
         peer.expect_quiet();
     });
 }

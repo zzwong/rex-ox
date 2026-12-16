@@ -13,8 +13,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
     Command, FocusView, Msg, Ordered, SurfaceKey, SwitchIntent, Workspace, connection_receipt::InputBinding,
-    pane_write::FailedPaneInput, presenter_window::surface_target::SurfaceTarget, presenters::Presenter,
-    shortcut_for_press,
+    pane_focus::FocusReply, pane_write::FailedPaneInput, presenter_window::surface_target::SurfaceTarget,
+    presenters::Presenter, shortcut_for_press,
 };
 use crate::keybind::{KeyPress, Keymap};
 
@@ -64,6 +64,7 @@ pub(super) struct QueuedPaste {
     connection: u64,
     session: String,
     choice: PasteChoice,
+    key_focus: Option<watch::Sender<Option<FocusView>>>,
     content: PasteContent,
     view: watch::Receiver<u64>,
     earlier_keys: oneshot::Receiver<()>,
@@ -72,18 +73,16 @@ pub(super) struct QueuedPaste {
     _ordered: oneshot::Sender<()>,
 }
 
-type FocusReceipt = watch::Receiver<Option<FocusView>>;
-
 enum PasteChoice {
     Pane(String),
-    Pending { focus: FocusReceipt, block: Option<String> },
-    Refresh(FocusReceipt),
+    Pending { focus: FocusReply, block: Option<String> },
+    Refresh(FocusReply),
 }
 
 enum PasteDestination {
     Pane(String),
     FocusedAt(u64),
-    Refreshed(FocusReceipt, Value),
+    Refreshed(FocusReply, Value),
 }
 
 impl QueuedPaste {
@@ -158,6 +157,7 @@ impl QueuedPaste {
                 connection: self.connection,
                 session: self.session.clone(),
                 destination,
+                key_focus: self.key_focus,
                 content: self.content,
                 skip_text_in: self.skip_text_in,
                 started,
@@ -191,6 +191,7 @@ pub struct PanePaste {
     connection: u64,
     session: String,
     destination: PasteDestination,
+    key_focus: Option<watch::Sender<Option<FocusView>>>,
     content: PasteContent,
     skip_text_in: Vec<String>,
     started: PasteStarted,
@@ -238,7 +239,11 @@ impl PanePaste {
                 return;
             };
             ws.with_surface(self.key, |ws| {
-                ws.start_pane_paste(Some(block), self.content, Some(self.started), &self.skip_text_in, cx);
+                if ws.start_pane_paste(Some(block), self.content, Some(self.started), &self.skip_text_in, cx)
+                    && let Some(focus) = self.key_focus
+                {
+                    let _ = focus.send(Some(FocusView::Confirmed(ws.view_floor())));
+                }
             });
         }
     }
@@ -383,11 +388,20 @@ impl Workspace {
             Err(message) => return self.show_clipboard_error(Err(message), cx),
         };
         crate::updates::idle::interrupt(cx);
+        // Keys behind a pending paste depend on the same destination check, including
+        // a recovery read. Dropping the sender rejects them if the check fails.
+        let key_focus =
+            self.local_pane_focus.as_mut().filter(|_| !matches!(choice, PasteChoice::Pane(_))).map(|focus| {
+                let (confirmed, reply) = watch::channel(None);
+                focus.paste_focus = Some(reply);
+                confirmed
+            });
         let paste = QueuedPaste {
             key: self.surface.key,
             connection,
             session: self.shown_id().to_owned(),
             choice,
+            key_focus,
             view: self.view_progress(),
             earlier_keys: input.focus_fence(connection, self.shown_id()),
             input_receipt: self.connection_receipt.input.clone(),
@@ -424,13 +438,14 @@ impl Workspace {
         started: Option<PasteStarted>,
         skip_text_in: &[String],
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(target) = self.pane_paste_target(block).filter(|t| t.is_current(self)) else {
             self.toast(NEEDS_TERMINAL, true);
             cx.notify();
-            return;
+            return false;
         };
         self.start_target_paste(target, content, started, skip_text_in, cx);
+        true
     }
 
     fn start_target_paste(

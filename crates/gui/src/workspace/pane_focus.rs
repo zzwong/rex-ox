@@ -20,6 +20,7 @@ pub(super) type FocusReply = watch::Receiver<Option<FocusView>>;
 pub(super) struct LocalPaneFocus {
     pub(super) block: Option<String>,
     pub(super) revision: FocusReply,
+    pub(super) paste_focus: Option<FocusReply>,
     pub(super) tab_choice: Option<(u64, String, String)>,
     main: Option<MainFocus>,
 }
@@ -169,6 +170,12 @@ impl PresenterPaneFocus {
 
 impl LocalPaneFocus {
     pub(super) fn pending_reply(&self) -> Option<FocusReply> {
+        // A paste can still be checking this choice after the focus request has finished.
+        if let Some(reply) = &self.paste_focus
+            && reply.has_changed().is_ok()
+        {
+            return Some(reply.clone());
+        }
         // A settled choice can still be waiting for a view. Fresh keys don't depend on its reply.
         (self.revision.borrow().is_none() && self.revision.has_changed().is_ok()).then(|| self.revision.clone())
     }
@@ -898,8 +905,13 @@ impl Workspace {
         let mut completed = self.focus_completion();
         completed.read = main.as_ref().map(|_| (self.incarnation(), self.accepted_epoch(), self.shown_id().to_owned()));
         completed.may_focus = may_focus;
-        self.local_pane_focus =
-            Some(LocalPaneFocus { block, tab_choice: None, revision: completed.reply.subscribe(), main });
+        self.local_pane_focus = Some(LocalPaneFocus {
+            block,
+            tab_choice: None,
+            revision: completed.reply.subscribe(),
+            paste_focus: None,
+            main,
+        });
         completed
     }
 
