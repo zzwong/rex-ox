@@ -1747,7 +1747,7 @@ fn enter_while_a_paste_waits_cannot_outlive_an_already_refused_click() {
     with_test_clipboard_workspace(module_path!(), test, |workspace, app| {
         let mut peer = Peer::new();
         app.update(|cx| {
-            fake_reader(cx, [Selection::CapturedText(Ok("only for B".into()))]);
+            fake_reader(cx, ["only for B", "fresh for A"].map(|text| Selection::CapturedText(Ok(text.into()))));
             workspace
                 .update(cx, |ws, window, cx| {
                     peer.install(ws);
@@ -1764,7 +1764,7 @@ fn enter_while_a_paste_waits_cannot_outlive_an_already_refused_click() {
         drive(app, &peer);
         app.update(|cx| {
             workspace
-                .update(cx, |ws, _, cx| {
+                .update(cx, |ws, window, cx| {
                     assert!(ws.pending_pane_focus().is_none());
                     assert!(ws.focus_order.pane_input_pending(ws.accepted_epoch()));
                     ws.send_key(RexKey::named("enter"), cx);
@@ -1772,12 +1772,23 @@ fn enter_while_a_paste_waits_cannot_outlive_an_already_refused_click() {
                     assert!(ws.pending_pane_focus().is_none());
                     ws.send_key(RexKey::named("enter"), cx);
                     ws.call_ordered("fixture.after-paste", json!({}));
+                    ws.command_in(Command::Paste, window, cx);
+                    ws.send_key(RexKey::named("enter"), cx);
+                    ws.call_ordered("fixture.after-fresh", json!({}));
                 })
                 .unwrap()
         });
         peer.reply(&hold, json!({"payload": {}}));
         drive(app, &peer);
         let barrier = peer.request("fixture.after-paste");
+        peer.reply(&barrier, json!({"payload": {}}));
+        drive(app, &peer);
+        peer.expect_text(A, "fresh for A");
+        let enter = peer.request("client.key");
+        assert!(enter["payload"]["block_id"].as_str().is_none_or(|target| target == A));
+        assert_eq!(enter["payload"]["key"], RexKey::named("enter").to_json());
+        peer.reply(&enter, json!({"payload": {}}));
+        let barrier = peer.request("fixture.after-fresh");
         peer.reply(&barrier, json!({"payload": {}}));
         peer.expect_quiet();
     });

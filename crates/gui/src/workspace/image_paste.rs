@@ -377,7 +377,8 @@ impl Workspace {
             self.start_pane_paste(block.or_else(|| self.chosen_pane().map(str::to_owned)), content, None, &[], cx);
             return;
         };
-        let choice = match self.local_pane_focus.as_ref().filter(|_| block.is_none()) {
+        let follows_focus = block.is_none();
+        let choice = match self.local_pane_focus.as_ref().filter(|_| follows_focus) {
             Some(focus) if focus.unanswered() => PasteChoice::Refresh,
             Some(focus) if focus.unseen_at(self.view_floor()) => {
                 PasteChoice::Pending { focus: focus.revision.clone(), block: focus.block.clone() }
@@ -398,12 +399,16 @@ impl Workspace {
         crate::updates::idle::interrupt(cx);
         // Keys behind a pending paste depend on the same destination check, including
         // a recovery read. Dropping the sender rejects them if the check fails.
-        let key_focus =
-            self.local_pane_focus.as_mut().filter(|_| !matches!(choice, PasteChoice::Pane(_))).map(|focus| {
-                let (confirmed, reply) = watch::channel(None);
-                focus.paste_focus = Some(reply);
-                confirmed
-            });
+        let key_focus = self.local_pane_focus.as_mut().filter(|_| follows_focus).and_then(|focus| {
+            if matches!(choice, PasteChoice::Pane(_)) {
+                // A fresh paste on the settled pane supersedes the earlier check.
+                focus.paste_focus = None;
+                return None;
+            }
+            let (confirmed, reply) = watch::channel(None);
+            focus.paste_focus = Some(reply);
+            Some(confirmed)
+        });
         let paste = QueuedPaste {
             key: self.surface.key,
             connection,
