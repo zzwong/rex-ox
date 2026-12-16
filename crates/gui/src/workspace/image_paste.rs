@@ -13,8 +13,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
     Command, FocusView, Msg, Ordered, SurfaceKey, SwitchIntent, Workspace, connection_receipt::InputBinding,
-    pane_write::FailedPaneInput, presenter_window::surface_target::SurfaceTarget, presenters::Presenter,
-    shortcut_for_press,
+    pane_focus::FocusReply, pane_write::FailedPaneInput, presenter_window::surface_target::SurfaceTarget,
+    presenters::Presenter, shortcut_for_press,
 };
 use crate::keybind::{KeyPress, Keymap};
 
@@ -64,6 +64,7 @@ pub(super) struct QueuedPaste {
     connection: u64,
     session: String,
     choice: PasteChoice,
+    key_focus: Option<watch::Sender<Option<FocusView>>>,
     content: PasteContent,
     view: watch::Receiver<u64>,
     earlier_keys: oneshot::Receiver<()>,
@@ -72,18 +73,16 @@ pub(super) struct QueuedPaste {
     _ordered: oneshot::Sender<()>,
 }
 
-type FocusReceipt = watch::Receiver<Option<FocusView>>;
-
 enum PasteChoice {
     Pane(String),
-    Pending { focus: FocusReceipt, block: Option<String> },
-    Refresh(FocusReceipt),
+    Pending { focus: FocusReply, block: Option<String> },
+    Refresh,
 }
 
 enum PasteDestination {
     Pane(String),
     FocusedAt(u64),
-    Refreshed(FocusReceipt, Value),
+    Refreshed(FocusReply, Value),
 }
 
 impl QueuedPaste {
@@ -110,7 +109,10 @@ impl QueuedPaste {
         }
         let destination = match self.choice {
             PasteChoice::Pane(block) => PasteDestination::Pane(block),
-            PasteChoice::Refresh(focus) => {
+            PasteChoice::Refresh => {
+                // Several pastes may check one unanswered choice. Only the latest
+                // paste's own receipt can clear its check for subsequent keys.
+                let focus = self.key_focus.as_ref()?.subscribe();
                 // Check where focus landed without repeating the unanswered mutation.
                 let result = worker
                     .call_on_connection(self.connection, "session.view", json!({"session_id": self.session}))
@@ -158,6 +160,7 @@ impl QueuedPaste {
                 connection: self.connection,
                 session: self.session.clone(),
                 destination,
+                key_focus: self.key_focus,
                 content: self.content,
                 skip_text_in: self.skip_text_in,
                 started,
@@ -191,6 +194,7 @@ pub struct PanePaste {
     connection: u64,
     session: String,
     destination: PasteDestination,
+    key_focus: Option<watch::Sender<Option<FocusView>>>,
     content: PasteContent,
     skip_text_in: Vec<String>,
     started: PasteStarted,
@@ -214,7 +218,12 @@ impl PasteDestination {
                 }
                 ws.badge_front_changed(cx);
                 let block = ws.focused_block()?;
-                if ws.local_pane_focus.as_ref().is_some_and(|pending| pending.revision.same_channel(&focus)) {
+                if ws
+                    .local_pane_focus
+                    .as_ref()
+                    .and_then(|pending| pending.paste_focus.as_ref())
+                    .is_some_and(|paste| paste.same_channel(&focus))
+                {
                     ws.local_pane_focus = None;
                 }
                 Some(block)
@@ -238,7 +247,11 @@ impl PanePaste {
                 return;
             };
             ws.with_surface(self.key, |ws| {
-                ws.start_pane_paste(Some(block), self.content, Some(self.started), &self.skip_text_in, cx);
+                if ws.start_pane_paste(Some(block), self.content, Some(self.started), &self.skip_text_in, cx)
+                    && let Some(focus) = self.key_focus
+                {
+                    let _ = focus.send(Some(FocusView::Confirmed(ws.view_floor())));
+                }
             });
         }
     }
@@ -364,8 +377,9 @@ impl Workspace {
             self.start_pane_paste(block.or_else(|| self.chosen_pane().map(str::to_owned)), content, None, &[], cx);
             return;
         };
-        let choice = match self.local_pane_focus.as_ref().filter(|_| block.is_none()) {
-            Some(focus) if focus.unanswered() => PasteChoice::Refresh(focus.revision.clone()),
+        let follows_focus = block.is_none();
+        let choice = match self.local_pane_focus.as_ref().filter(|_| follows_focus) {
+            Some(focus) if focus.unanswered() => PasteChoice::Refresh,
             Some(focus) if focus.unseen_at(self.view_floor()) => {
                 PasteChoice::Pending { focus: focus.revision.clone(), block: focus.block.clone() }
             }
@@ -383,11 +397,24 @@ impl Workspace {
             Err(message) => return self.show_clipboard_error(Err(message), cx),
         };
         crate::updates::idle::interrupt(cx);
+        // Keys behind a pending paste depend on the same destination check, including
+        // a recovery read. Dropping the sender rejects them if the check fails.
+        let key_focus = self.local_pane_focus.as_mut().filter(|_| follows_focus).and_then(|focus| {
+            if matches!(choice, PasteChoice::Pane(_)) {
+                // A fresh paste on the settled pane supersedes the earlier check.
+                focus.paste_focus = None;
+                return None;
+            }
+            let (confirmed, reply) = watch::channel(None);
+            focus.paste_focus = Some(reply);
+            Some(confirmed)
+        });
         let paste = QueuedPaste {
             key: self.surface.key,
             connection,
             session: self.shown_id().to_owned(),
             choice,
+            key_focus,
             view: self.view_progress(),
             earlier_keys: input.focus_fence(connection, self.shown_id()),
             input_receipt: self.connection_receipt.input.clone(),
@@ -424,13 +451,14 @@ impl Workspace {
         started: Option<PasteStarted>,
         skip_text_in: &[String],
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(target) = self.pane_paste_target(block).filter(|t| t.is_current(self)) else {
             self.toast(NEEDS_TERMINAL, true);
             cx.notify();
-            return;
+            return false;
         };
         self.start_target_paste(target, content, started, skip_text_in, cx);
+        true
     }
 
     fn start_target_paste(

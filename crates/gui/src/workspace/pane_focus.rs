@@ -15,9 +15,12 @@ use super::{
     switching::{TAB_PICK_FAILED, tab_focus_missing, tab_pick_error, tab_pick_view},
 };
 
+pub(super) type FocusReply = watch::Receiver<Option<FocusView>>;
+
 pub(super) struct LocalPaneFocus {
     pub(super) block: Option<String>,
-    pub(super) revision: watch::Receiver<Option<FocusView>>,
+    pub(super) revision: FocusReply,
+    pub(super) paste_focus: Option<FocusReply>,
     pub(super) tab_choice: Option<(u64, String, String)>,
     main: Option<MainFocus>,
 }
@@ -166,6 +169,19 @@ impl PresenterPaneFocus {
 }
 
 impl LocalPaneFocus {
+    fn pending_paste(&self) -> Option<&FocusReply> {
+        self.paste_focus.as_ref().filter(|reply| reply.has_changed().is_ok())
+    }
+
+    pub(super) fn pending_reply(&self) -> Option<FocusReply> {
+        // A paste can still be checking this choice after the focus request has finished.
+        if let Some(reply) = self.pending_paste() {
+            return Some(reply.clone());
+        }
+        // A settled choice can still be waiting for a view. Fresh keys don't depend on its reply.
+        (self.revision.borrow().is_none() && self.revision.has_changed().is_ok()).then(|| self.revision.clone())
+    }
+
     pub(super) fn confirmed_at(&self, view: SessionView<'_>, block: Option<&str>) -> bool {
         // A later revision can already include a peer's choice. When the
         // main tab is pinned, a separate read can only prove a named pane.
@@ -440,7 +456,10 @@ impl Workspace {
 
     pub(super) fn reconcile_ordinary_pane_focus(&mut self, revision: u64) {
         if self.local_pane_focus.as_ref().is_some_and(|focus| {
-            focus.main.is_none() && !focus.unanswered() && !self.pane_focus_pending_at(focus, revision)
+            focus.main.is_none()
+                && !focus.unanswered()
+                && focus.pending_paste().is_none()
+                && !self.pane_focus_pending_at(focus, revision)
         }) {
             self.local_pane_focus = None;
         }
@@ -891,8 +910,13 @@ impl Workspace {
         let mut completed = self.focus_completion();
         completed.read = main.as_ref().map(|_| (self.incarnation(), self.accepted_epoch(), self.shown_id().to_owned()));
         completed.may_focus = may_focus;
-        self.local_pane_focus =
-            Some(LocalPaneFocus { block, tab_choice: None, revision: completed.reply.subscribe(), main });
+        self.local_pane_focus = Some(LocalPaneFocus {
+            block,
+            tab_choice: None,
+            revision: completed.reply.subscribe(),
+            paste_focus: None,
+            main,
+        });
         completed
     }
 

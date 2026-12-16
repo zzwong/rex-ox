@@ -865,9 +865,23 @@ impl TerminalInput {
         block: &str,
         key: Value,
     ) -> Option<DeferredFocusKey> {
-        let mut payload = focus_key_payload(session_id, key, &[]);
+        self.key_to_block_after_focus(connection, session_id, block, key, &[], None).0
+    }
+
+    /// Keep the named pane through a deferred press, its repeats and release.
+    /// The focus lane leaves the block lane free for an earlier queued paste.
+    pub fn key_to_block_after_focus(
+        &self,
+        connection: u64,
+        session_id: &str,
+        block: &str,
+        key: Value,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+    ) -> (Option<DeferredFocusKey>, Option<KeyHold>) {
+        let mut payload = focus_key_payload(session_id, key, prefix);
         payload["block_id"] = json!(block);
-        self.ordered_key(connection, session_id, payload, None, true).0
+        self.ordered_key(connection, session_id, payload, physical, true)
     }
 
     /// A forwarded binding can run server code. Its caller can wait for the reply,

@@ -62,6 +62,7 @@ pub(super) enum Ordered {
     },
     KeyAfterFocus {
         key: rex_core::input::DeferredFocusKey,
+        focus: Option<super::pane_focus::FocusReply>,
         sent: oneshot::Sender<()>,
         discard: PasteKeyDiscard,
     },
@@ -727,9 +728,16 @@ pub(super) async fn run_ordered(
                 focus.observe(&worker, &replies, answered.await == Ok(false)).await;
                 continue;
             }
-            Ordered::KeyAfterFocus { key, sent, discard, .. } => {
+            Ordered::KeyAfterFocus { key, focus, sent, discard } => {
+                // The focus request may have gone directly to Rex, outside this queue.
+                let confirmed = match focus {
+                    Some(mut reply) => {
+                        reply.wait_for(|view| matches!(view, Some(super::FocusView::Confirmed(_)))).await.is_ok()
+                    }
+                    None => true,
+                };
                 // Keep a discarded key's receipt in order so later focus cannot pass surviving input.
-                if discard.should_discard(&worker).await {
+                if !confirmed || discard.should_discard(&worker).await {
                     key.discard();
                 } else {
                     key.send().await;
