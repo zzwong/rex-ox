@@ -987,6 +987,11 @@ prefix) is not archive data.
   destination directory received both roots. A single file sent to a named
   file replaced its contents. Closing the stream after 4,096 bytes and
   before EOF instead left the existing file unchanged in the lab.
+  `upload_begin` has no option to keep existing files, and it ignores
+  arguments its schema doesn't list. A
+  [study of conflicts](lab-upload-conflicts.md) on Rex 1.0.1 and two
+  1.0.2 snapshots found that it replaces a file created after any
+  preflight listing.
 - **Errors and limits:** an empty path list, a bad ref prefix, a directory
   without recursion, two roots with the same basename, fewer entries than
   roots, or multiple roots sent to a non-directory returned `bad_request`
