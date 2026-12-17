@@ -9,20 +9,21 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-17
+
 ### Added
 
 - In the main window or a separate pane window, press the Menu key in a focused terminal to open the pane menu. Existing key bindings take priority.
 - Use `sh install.sh --update --package` to update only the installed Debian or RPM package. A separate tarball install keeps its current and previous versions.
-- If a session still fails to refresh after automatic retries, choose **Retry** in `rex-gui` or reopen the current session in `rex-tui`.
+- If a session still fails to refresh after automatic retries, choose **Retry** in `rex-gui` or reopen the current session in `rex-tui`. After **Retry**, you can type in the refreshed terminal without clicking it first.
 
 ### Fixed
 
-- After you click **Retry** in `rex-gui`, you can type in the refreshed terminal without clicking it first.
 - In `rex-gui`, a queued paste stays with the pane you clicked even if another client changes focus. If `rex-gui` can’t confirm the destination, it cancels the paste.
 - Screen readers can follow the selected program in **Activity** above or below the panes while you type in the filter.
 - The pane menu exposes its highlighted item to screen readers.
 - **About Rex Ox** can check for updates and offer **Use previous version** after a reboot changes the filesystem device number for a verified tarball pair.
-- Switching hosts in `rex-gui` releases the previous workspace’s message queue and host notifications.
+- Switching hosts repeatedly in `rex-gui` no longer leaves memory from each earlier workspace in use.
 - On one-line tarball installs, background downloads and **Install update** in **About Rex Ox** work when your home directory is a symlink.
 - If you disconnect a host while `rex-gui` is switching to it, the current workspace stays open.
 - In `rex-tui`, **Name session** and **Name window** reject a rename if you switched sessions or reconnected while editing the name.
@@ -35,10 +36,9 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, **Snappy** tab switches skip extra redraws after the slide and fade finish on tabs without floating panes.
 - Ctrl+F3 and Shift+F3 reach programs in `rex-tui` when the host uses legacy key sequences.
 - In `rex-gui`, notices and copy confirmations stay still and selections no longer flash when animations are off or the desktop requests **Reduced Motion**.
-- When another client changes focus, both clients keep typing on the visible pane or pause input until the new pane appears. They retry failed session view reads and discard keys and pastes entered during the pause.
+- When another client changes focus, both clients keep typing on the visible pane or pause input until the new pane appears. `rex-gui` keeps input paused through the new pane’s first frame. Both clients retry failed session view reads and discard keys and pastes entered during the pause.
 - For a Debian or RPM package, **Copy update command** and **About Rex Ox** now target the package even when you also have a tarball install.
 - In **Settings > Terminal**, the font controls wrap in narrow windows so both **Line height** buttons and the percentage stay visible.
-- In `rex-gui`, a focus change from another client keeps input paused through the first frame of the new pane. The app discards keys and pastes during that pause.
 
 ## [1.5.0] - 2026-12-15
 
