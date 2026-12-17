@@ -622,6 +622,9 @@ const SLOW_METHODS: &[(&str, Duration)] = &[
     // rex.ui question it asks waits for its answer, which is up to an hour.
     // This allows one question, and the default's margin on top.
     ("client.action", Duration::from_secs(30 + 3600 + ANSWER_WITHIN.as_secs())),
+    // server.pairing.open can spend up to 30 s bringing pairing online, so it
+    // gets that time plus the default's margin.
+    ("server.pairing.open", Duration::from_secs(30 + ANSWER_WITHIN.as_secs())),
 ];
 
 pub enum Event {

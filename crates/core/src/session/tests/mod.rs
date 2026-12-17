@@ -5,6 +5,7 @@ use crate::control;
 
 mod attachment;
 mod list;
+mod pairing;
 mod server;
 
 /// Runs Move Pane to New Tab against canned answers, by method.
