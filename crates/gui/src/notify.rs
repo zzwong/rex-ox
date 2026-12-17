@@ -1,7 +1,10 @@
 //! Desktop notifications, rule gating, and non-blocking sound playback for `rex-gui`.
 
+mod claims;
 mod portal;
 mod tailscale;
+
+use claims::SharedClaims;
 
 use std::{
     borrow::Cow,
@@ -34,6 +37,9 @@ const SOUND_DESCRIPTION: &str = "Rex Ox notification";
 const SOUND_COOLDOWN_MS: u64 = 150;
 const MAX_PENDING_ACTIONS: usize = 128;
 const MAX_RECENT_REPORTS: usize = 4096;
+/// How far apart two processes can see one terminal alert, which carries no
+/// identifier, and still count as one event.
+const TERMINAL_PEER_WINDOW: Duration = Duration::from_secs(1);
 
 static LAST_SOUND_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -103,19 +109,54 @@ struct ActivityDelivery {
     inferred: bool,
 }
 
+/// Which alert an event claims. Windows and processes claim the desktop
+/// notification and the sound separately, since one can be quiet where the
+/// other is not.
+#[derive(Clone, Copy)]
+enum Channel {
+    Desktop,
+    Sound,
+}
+
+impl ActivityDelivery {
+    fn digest(&self, channel: Channel) -> u64 {
+        let at = self.at.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes();
+        claims::digest(&[
+            &[channel as u8, self.state as u8, u8::from(self.inferred)],
+            self.host.as_bytes(),
+            self.session.as_bytes(),
+            self.block.as_bytes(),
+            self.id.as_bytes(),
+            &at,
+        ])
+    }
+}
+
 #[derive(Default)]
 struct RecentReports {
     order: VecDeque<ActivityDelivery>,
-    claimed: HashMap<ActivityDelivery, WindowId>,
+    /// The window that claimed a report, or `None` when another process did.
+    claimed: HashMap<ActivityDelivery, Option<WindowId>>,
+    shared: Option<(Channel, SharedClaims)>,
 }
 
 impl RecentReports {
+    fn shared(channel: Channel) -> Self {
+        Self { shared: SharedClaims::from_env().map(|claims| (channel, claims)), ..Self::default() }
+    }
+
+    #[cfg(test)]
+    fn sharing(channel: Channel, claims: SharedClaims) -> Self {
+        Self { shared: Some((channel, claims)), ..Self::default() }
+    }
+
     fn claim(&mut self, key: ActivityDelivery, window: WindowId) -> bool {
         if let Some(&claimed_by) = self.claimed.get(&key) {
             // Distinct transitions in one window can share a server timestamp.
-            return claimed_by == window;
+            return claimed_by == Some(window);
         }
-        self.claimed.insert(key.clone(), window);
+        let won = self.shared.as_ref().is_none_or(|(channel, claims)| claims.claim(key.digest(*channel), None));
+        self.claimed.insert(key.clone(), won.then_some(window));
         // Only recent fan-out needs remembering; the app can run indefinitely.
         self.order.push_back(key);
         if self.order.len() > MAX_RECENT_REPORTS
@@ -123,11 +164,33 @@ impl RecentReports {
         {
             self.claimed.remove(&old);
         }
-        true
+        won
     }
 }
 
-/// Claims desktop delivery only, after a workspace has found the report eligible.
+fn activity_delivery(
+    server: &str,
+    session: &str,
+    block: &str,
+    id: &str,
+    record: &crate::activity::Record,
+) -> Option<ActivityDelivery> {
+    // Inferred finishes have window-local timestamps. Key them by the
+    // server report that ended, in a namespace separate from explicit Done.
+    let at = if record.inferred { record.inferred_from } else { record.at }?;
+    Some(ActivityDelivery {
+        host: rex_core::server::canonical_address(server),
+        session: session.to_owned(),
+        block: block.to_owned(),
+        id: id.to_owned(),
+        state: record.state,
+        at,
+        inferred: record.inferred,
+    })
+}
+
+/// Claims desktop delivery only, after a workspace has found the report
+/// eligible. One window in one process wins each report.
 pub fn claim_activity_delivery(
     server: &str,
     session: &str,
@@ -137,22 +200,47 @@ pub fn claim_activity_delivery(
     window: WindowId,
     cx: &mut App,
 ) -> bool {
-    // Inferred finishes have window-local timestamps. Key them by the
-    // server report that ended, in a namespace separate from explicit Done.
-    let at = if record.inferred { record.inferred_from } else { record.at };
-    let Some(at) = at else { return true };
-    cx.global_mut::<Notifier>().recent.claim(
-        ActivityDelivery {
-            host: rex_core::server::canonical_address(server),
-            session: session.to_owned(),
-            block: block.to_owned(),
-            id: id.to_owned(),
-            state: record.state,
-            at,
-            inferred: record.inferred,
-        },
-        window,
-    )
+    let Some(key) = activity_delivery(server, session, block, id, record) else { return true };
+    cx.global_mut::<Notifier>().recent.claim(key, window)
+}
+
+/// Claims the sound for a report, the way [`claim_activity_delivery`] claims
+/// the notification, so the windows and processes that see it play it once.
+pub fn claim_activity_sound(
+    server: &str,
+    session: &str,
+    block: &str,
+    id: &str,
+    record: &crate::activity::Record,
+    window: WindowId,
+    cx: &mut App,
+) -> bool {
+    let Some(key) = activity_delivery(server, session, block, id, record) else { return true };
+    cx.global_mut::<Notifier>().sounds.claim(key, window)
+}
+
+/// Claims a terminal alert (OSC 9 or 777) for this process. It has no
+/// occurrence ID, so another process's claim of the same text in the same
+/// pane only counts for a moment.
+pub fn claim_terminal_delivery(
+    server: &str,
+    session: &str,
+    block: Option<&str>,
+    title: &str,
+    body: &str,
+    cx: &mut App,
+) -> bool {
+    let Some(claims) = &cx.global::<Notifier>().terminal else { return true };
+    let host = rex_core::server::canonical_address(server);
+    let key = claims::digest(&[
+        b"terminal",
+        host.as_bytes(),
+        session.as_bytes(),
+        block.unwrap_or_default().as_bytes(),
+        title.as_bytes(),
+        body.as_bytes(),
+    ]);
+    claims.claim(key, Some(TERMINAL_PEER_WINDOW))
 }
 
 #[derive(Clone, Copy)]
@@ -451,6 +539,8 @@ fn play_sound_blocking(spec: SoundSpec, volume_pct: u8) {
 pub struct Notifier {
     tx: mpsc::UnboundedSender<NotificationRequest>,
     recent: RecentReports,
+    sounds: RecentReports,
+    terminal: Option<SharedClaims>,
     tailscale_preferences: watch::Sender<tailscale::Preferences>,
 }
 
@@ -465,7 +555,13 @@ impl Notifier {
         // A single stream elects one sender, without handoffs or comparing
         // per-connection sequence numbers across workspace windows.
         rt.spawn(tailscale::watch_local(local_server, prefs, tx.clone()));
-        cx.set_global(Self { tx, recent: RecentReports::default(), tailscale_preferences });
+        cx.set_global(Self {
+            tx,
+            recent: RecentReports::shared(Channel::Desktop),
+            sounds: RecentReports::shared(Channel::Sound),
+            terminal: SharedClaims::from_env(),
+            tailscale_preferences,
+        });
         cx.spawn(async move |cx| {
             while let Some(activation) = activated_rx.recv().await {
                 cx.update(|cx| crate::workspace::activate_notification(activation, cx));
@@ -914,6 +1010,55 @@ mod tests {
         assert!(!reports.claim(key.clone(), WindowId::from(2)));
         assert!(reports.claim(key.clone(), WindowId::from(1)));
         assert!(!reports.claim(key, WindowId::from(2)));
+    }
+
+    fn delivery(at_nanos: u64) -> ActivityDelivery {
+        ActivityDelivery {
+            host: "host-a".into(),
+            session: "session-a".into(),
+            block: "block-a".into(),
+            id: String::new(),
+            state: State::Done,
+            at: UNIX_EPOCH + Duration::from_nanos(at_nanos),
+            inferred: false,
+        }
+    }
+
+    fn peer_reports(dir: &Path, pid: u32, channel: Channel) -> RecentReports {
+        RecentReports::sharing(channel, SharedClaims::in_runtime_dir(dir, "unix:path=/lab/bus", pid).unwrap())
+    }
+
+    #[test]
+    fn one_report_is_claimed_by_one_process() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let mut first = peer_reports(dir.path(), 1, Channel::Desktop);
+        let mut second = peer_reports(dir.path(), 2, Channel::Desktop);
+        assert!(first.claim(delivery(1), WindowId::from(1)));
+        assert!(!second.claim(delivery(1), WindowId::from(1)));
+        // The loser stays out for the same report, even from its own window.
+        assert!(!second.claim(delivery(1), WindowId::from(1)));
+        // A later event with the same text is another report.
+        assert!(second.claim(delivery(2), WindowId::from(1)));
+        assert!(!first.claim(delivery(2), WindowId::from(1)));
+    }
+
+    #[test]
+    fn the_sound_and_the_notification_are_claimed_separately() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let mut quiet_process_sound = peer_reports(dir.path(), 1, Channel::Sound);
+        let mut other_process_desktop = peer_reports(dir.path(), 2, Channel::Desktop);
+        assert!(quiet_process_sound.claim(delivery(1), WindowId::from(1)));
+        assert!(other_process_desktop.claim(delivery(1), WindowId::from(1)));
+    }
+
+    #[test]
+    fn windows_in_one_process_play_a_report_once() {
+        let mut sounds = RecentReports::default();
+        assert!(sounds.claim(delivery(1), WindowId::from(1)));
+        assert!(!sounds.claim(delivery(1), WindowId::from(2)));
+        assert!(sounds.claim(delivery(2), WindowId::from(2)));
     }
 
     #[test]

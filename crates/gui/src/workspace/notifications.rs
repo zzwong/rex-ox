@@ -165,22 +165,17 @@ impl Workspace {
             ),
             self.block_muted(session, block),
         );
+        let window = self.surface.window_handle.window_id();
         if let Some(choice) = decision.sound
             && let Some(kind) = crate::notify::state_kind(record.state)
+            && crate::notify::claim_activity_sound(self.endpoint(), session, block, id, record, window, cx)
         {
             crate::notify::play_sound_on(&self.rt, kind, choice, self.settings.sound_volume);
         }
         let Some((summary, body)) = crate::notify::format_notification(&record.summary(), "", place) else { return };
         if decision.desktop {
-            decision.desktop = crate::notify::claim_activity_delivery(
-                self.endpoint(),
-                session,
-                block,
-                id,
-                record,
-                self.surface.window_handle.window_id(),
-                cx,
-            );
+            decision.desktop =
+                crate::notify::claim_activity_delivery(self.endpoint(), session, block, id, record, window, cx);
         }
         self.dispatch_notification(&decision, Some(record.state), session, Some(block.to_owned()), (summary, body), cx);
     }
@@ -233,7 +228,9 @@ impl Workspace {
             block.as_deref().is_some_and(|b| self.block_muted(session, b)),
         );
         let Some((summary, detail)) = crate::notify::format_notification(title, body, place) else { return };
-        decision.desktop = decision.desktop && self.owns_terminal_desktop(session, cx);
+        decision.desktop = decision.desktop
+            && self.owns_terminal_desktop(session, cx)
+            && crate::notify::claim_terminal_delivery(self.endpoint(), session, block.as_deref(), title, body, cx);
         self.dispatch_notification(&decision, None, session, block, (summary, detail), cx);
     }
 
