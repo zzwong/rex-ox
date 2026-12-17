@@ -4,7 +4,9 @@ Keep the Linux tarball for portable installs. The x86-64 AppImage
 candidate reduced the download by 3,132,425 bytes (8.2%) and put both
 clients in one file. It still needed the host graphics stack. Without
 FUSE it required extraction on every launch and took longer to show
-the session in the comparison below. There is no published AppImage.
+the session in the comparison below. There is no published AppImage. The
+follow-up study on [immutable Linux desktops](lab-immutable-desktops.md)
+compares the mounted image with the per-user tarball.
 
 ## What ran
 
