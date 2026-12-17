@@ -70,7 +70,7 @@ from frame_changes import parse_crop  # noqa: E402
 from recording import output_name, positive_fps, positive_seconds, record, stop_recording  # noqa: E402
 
 ROLES_IN_STOP_ORDER = (
-    "save-watch", "clipboard", "tui", "gui", "gui-A", "gui-B", "registry", "accessibility",
+    "save-watch", "clipboard", "tui", "gui", "gui-A", "gui-B", "alerts", "registry", "accessibility",
     "relay", "relay-A", "relay-B", "gnome-shell", "dbus", "xvfb", "server",
 )
 
@@ -329,7 +329,7 @@ def gui_start(lab: Lab, binary: str, session: str | None, relay: bool, settings:
               x11_session_bus: bool = False, terminal_trace: Path | None = None, actor: str | None = None,
               gnome_timeout: float | None = None, font_timeout: float | None = None,
               relay_as_local: bool = False, vulkan_driver: Path | None = None, tab_drag_trace: bool = False,
-              legacy_title: bool = False):
+              legacy_title: bool = False, server: str | None = None):
     binary = str(Path(binary).resolve())
     if terminal_trace is not None and not terminal_trace.resolve().is_relative_to(lab.dir):
         raise SystemExit("the terminal trace must stay inside the lab")
@@ -382,7 +382,7 @@ def gui_start(lab: Lab, binary: str, session: str | None, relay: bool, settings:
         if gui_path is not None:
             # PATH lookup can skip an unexecutable fixture (including on noexec mounts).
             env["PATH"] = str(gui_path)
-        server = f"unix://{profile}/rex/server.sock" if actor else endpoint(lab, relay)
+        server = server or (f"unix://{profile}/rex/server.sock" if actor else endpoint(lab, relay))
         if relay_as_local:
             if not relay or actor:
                 raise ValueError("the local relay must be the workspace's starting endpoint")

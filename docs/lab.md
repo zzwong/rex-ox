@@ -19,6 +19,7 @@ NAME picks a lab, and several can run side by side.
 | `file_drop.py` | native file drops into an unfocused pane, on This Computer and a second lab server |
 | `relay`, `lost-reply` | transport faults and a check for recovery after a lost create reply |
 | `multi-host` | one window, two lab servers, host switching, stalled connections, background recovery, pending actions, and a recovery soak |
+| `alert_count.py` | desktop notifications, sounds and badge updates for one event across windows, processes and hosts |
 | `ownership_probe.py` | headless check of shared PTY size, focus and Undo Close with two control clients |
 | `ownership_close.py` | headless reproduction of the last-tab close interleavings with two control clients |
 | `float_tab_probe.py` | headless check of what a second client sees while a tab's panes move into a float |
@@ -974,6 +975,49 @@ and that each recovery resumed the same client. The shell measures its size
 with `stty size` and counts `WINCH` signals. The driver checks a resize made
 while offline, an unchanged resume (no signal), and a connected resize
 (one request and a signal). It detaches `rex-tui` and takes the lab down.
+
+## Count desktop alerts
+
+`alert_count.py` counts what one event in a shared session sends to the
+desktop: notifications, sounds and launcher badge updates. It starts a
+private session bus, a recorder on it, and rex-gui with its `PATH` limited to
+stand-ins for `canberra-gtk-play` and `pw-play` that only log a line. On
+Xvfb the recorder also answers `org.freedesktop.Notifications`. Headless
+GNOME has its own daemon, so there the recorder only watches the bus.
+Nothing reaches a real daemon or speaker. It uses the system Python for
+GLib's D-Bus bindings, and its `NAME` is a new lab name.
+
+```sh
+REX=$REX_FIXTURES/1.0.1/rex
+tools/lab/alert_count.py alerts-x11 --rex "$REX" --gui target/debug/rex-gui \
+    --out "$TMPDIR/alerts-x11" matrix
+tools/lab/alert_count.py alerts-gnome --rex "$REX" --gui target/debug/rex-gui \
+    --backend gnome --out "$TMPDIR/alerts-gnome" matrix reconnect close
+```
+
+Each case prints one `RESULT` line with the counts. `matrix` runs four
+topologies, each with the keyboard inside and outside rex-gui, two events
+with the same text, an OSC 9 alert and a muted tab:
+
+| Topology | What it starts |
+| --- | --- |
+| `single` | one window |
+| `windows` | two windows of one process on the same session |
+| `processes` | two rex-gui processes on the same session |
+| `hosts` | two processes, each on its own lab server with a session of the same name |
+
+`reconnect` restarts the server and checks that no old alert is sent again.
+`close` closes one window, or one process, and checks the other still alerts
+once. `activate` has the stand-in click the notification for a pane in a tab
+that is not shown, and prints whether that tab and pane are selected. On
+headless GNOME it is skipped, since there is no stand-in to click. A
+case fails when it counts more notifications or sounds than events, or fewer
+than an unfocused, unmuted client should send. `--out` keeps every record in
+`results.jsonl`. Add `--api-revision` to pin the client's revision.
+
+The count is of what rex-gui sends. Headless GNOME's shell forwards each
+notification to a second daemon, and the script counts only calls from the
+rex-gui processes.
 
 ## Check live desktop theme following
 
