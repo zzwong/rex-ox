@@ -1,9 +1,9 @@
 # Rex server API compatibility
 
-rex-ox offers **r20–r41** by default; `REX_OX_API_REVISION` can lower the
+rex-ox offers **r20–r47** by default; `REX_OX_API_REVISION` can lower the
 maximum. The client checks that the server selects the highest shared
 revision. The floor is r20 so every supported server can undo an undoable
-close. If the server's range excludes r20–r41, use a compatible client or
+close. If the server's range excludes r20–r47, use a compatible client or
 server build; if it only misses a lowered `REX_OX_API_REVISION` offer, raise
 or remove the cap. rex-ox does not update or restart the server
 automatically. Version Info lists the negotiated revision separately from
@@ -12,11 +12,13 @@ the client range and says when the server did not report its range. If
 panel](desktop-app.md#startup-recovery) shows the server's range when it
 reports one below the client floor. Stable Rex Server
 1.0.1 advertises r0–r31 and selects r31 with both clients. A client capped
-at r30 selects r30. Rex 1.0.2-preview.3 and 1.0.2-snapshot.3133 advertise
-r0–r41 and select r41; 1.0.2-snapshot.3126 advertises r0–r40 and selects
-r40; 1.0.2-snapshot.3099 advertises r0–r39 and selects r39; 1.0.2-preview.2
-advertises r0–r37 and selects r37. A server that offers more than r41
-selects r41. Snapshot.2742 selects r27, and **Settings**
+at r30 selects r30. Rex 1.0.2-snapshot.3317 advertises r0–r47 and selects
+r47. Rex 1.0.2-preview.3 and 1.0.2-snapshot.3133 advertise r0–r41 and
+select r41; 1.0.2-snapshot.3126 advertises r0–r40 and selects r40;
+1.0.2-snapshot.3099 advertises r0–r39 and selects r39; 1.0.2-preview.2
+advertises r0–r37 and selects r37. A server that offers more than r47
+selects r47: 1.0.2-snapshot.3416 advertises r0–r50 and selects r47.
+Snapshot.2742 selects r27, and **Settings**
 reports it as compatible with fewer features.
 **Settings** reports r31 and newer as fully compatible, because neither
 client uses anything added after r31.
@@ -225,6 +227,37 @@ open an audio stream. According to the server's help, r41 replaces the
 24 kHz mono speaker stream with 48 kHz stereo, and the server no longer
 accepts the old one.
 
+A fourth paired Unix replay compared r41 with each of r42 through r47 on
+1.0.2-snapshot.3317 (`78afbd3a`), on a fresh server per pin, once in
+descending and once in ascending order. It covered the operations of the
+r39–r41 replay, plus a terminal stream checked record by record: the
+snapshot, a resize, output before, during and after a cut data connection,
+and a resume without a second snapshot. It also ran a terminal download
+and upload, a filesystem tar upload and download, and a TCP dial with a
+half-close. A separate pair of peers at r46 and r47 attached an existing
+session through `session.bootstrap`.
+
+| Per pin | r41 | r42–r46 | r47 |
+| --- | ---: | ---: | ---: |
+| Requests and matching replies (app / observer) | 99 / 4 | 99 / 4 | 99 / 4 |
+| Success / `not_found` / `session_not_found` / `method_not_found` | 97 / 3 / 1 / 2 | 97 / 3 / 1 / 2 | 97 / 3 / 1 / 2 |
+| Events (app / observer) | 109 / 117–120 | 108–109 / 117–120 | 108–109 / 117 |
+| Pane, tab and session restored by Undo Close | 3 | 3 | 3 |
+| Terminal resume offset (bytes) | 1,580 | 1,578–1,582 | 1,580–1,582 |
+
+The only reply difference was `ui: ["terminal"]` on terminal blocks and on
+the terminal shell flavor at r47, in `session.view`, `session.attach`,
+`session.bootstrap`, `session.list_blocks`, `session.describe_block`,
+`block_creator.list` and `block_created`. The speaker, filesystem, TCP dial
+and onboarding blocks had no `ui`. After removing `ui`, every reply shape,
+error code and event shape, the WELCOME fields apart from the revision, and
+the `help.all`, `session.help`, `block_creator.list`, `server.status` and
+`client.keymap` values matched at every pin. Event counts differed only in
+`process_changed`, which also varied between the two passes at the same
+pin. Control resume kept the client ID and rotated the token at every pin.
+The fixture has no block plugins, so none of the r42–r46 additions appear
+in it; [Block plugins from r42](#block-plugins-from-r42) covers them.
+
 | Revision | What changes for this client |
 | --- | --- |
 | r10 | Optional Tailscale `control_url`. Ignored; no new calls or capability gates are needed. |
@@ -259,6 +292,12 @@ accepts the old one.
 | r39 | Nothing in those calls and events. |
 | r40 | `com.superlogical.audio.status` stops returning `revision_too_low`. Neither client calls it. Nothing else in those calls and events. See the audio block note above the table. |
 | r41 | According to the server's help, the speaker data stream uses `rex.data.audio.speaker.pcm48k.stereo.v1` in place of `rex.data.audio.speaker.pcm24k.v1`. On snapshot.3133, `data.connect` still issued tickets for both; no stream was opened. Neither client opens audio streams. Nothing else in those calls and events. |
+| r42 | Blocks can carry `availability` (`state`, `reason`, `message`, `retry_at`) in views, `session.list_blocks` and `session.describe_block`, and the session event `block_availability_changed` reports changes. Only blocks from a server's block plugins, or blocks it keeps because nothing offers their flavor, use it. Neither client reads it. See [Block plugins from r42](#block-plugins-from-r42). |
+| r43 | `block_creator.list` lists the creators that block plugins offer, with `plugin` and, while unavailable, `availability`, and adds `generation`. The server event `block_creators_changed` announces a new generation. The clients read the list only for the built-in filesystem and tunnel flavors. |
+| r44 | `server.status` adds `plugins` and `plugins_generation`, the server event `plugins_changed` follows them, and `server.plugin_restart` stops returning `revision_too_low`. Neither client reads or calls them. |
+| r45 | The five creates accept `host` on a block to run it on another server from `hosts.list`. Below r45 the server ignores `host` and creates the block itself. Neither client sends it. |
+| r46 | According to the server's notes, requests accept `forwarded_for` and `data.connect` accepts `channel_nonce`. An invalid `channel_nonce` fails with `bad_request` from r46; an invalid `forwarded_for` failed only at r47. Neither client sends either. |
+| r47 | Blocks and flavors carry `ui`, the kinds of user interface a block presents, in order of preference. Terminal blocks list `["terminal"]`. Neither client reads it; both still decide by flavor. |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -275,11 +314,12 @@ the generated name, including for sessions named at creation. The attached
 window refreshes its view when Rex announces the change. One selection sends
 one request; the app does not retry if Rex does not confirm it.
 
-The reset is qualified on r20–r41. It was checked on preview.25 at r24,
+The reset is qualified on r20–r47. It was checked on preview.25 at r24,
 snapshot.2683 at r20 and r25, snapshot.2742 at r21–r23, r26 and r27, 1.0.1
 at r28 through r31, 1.0.2-preview.2 at r31, r32, r33 and r37,
 1.0.2-snapshot.3099 at r31 through r39, 1.0.2-snapshot.3126 at r39 and r40,
-and 1.0.2-preview.3 and 1.0.2-snapshot.3133 at r39, r40 and r41. A reset
+1.0.2-preview.3 and 1.0.2-snapshot.3133 at r39, r40 and r41, and
+1.0.2-snapshot.3317 at r41 through r47. A reset
 chosen before the connection changes is discarded. Reopen **Rename Session**
 on the current connection to choose it again.
 
@@ -385,6 +425,61 @@ The snapshot.2742 comparison included clipboard and notification events,
 configuration reload, and an onboarding block. It did not cover every kind
 of program status event or Tailscale sign-in and approval.
 
+## Block plugins from r42
+
+A server's configuration file can declare block plugins with `rex.plugin`.
+A plugin is a separate program that offers block creators, and its blocks
+sit in panes like any other. Revisions r42, r43 and r44 report what those
+plugins and their blocks are doing. A lab on 1.0.2-snapshot.3317 ran a
+synthetic plugin with one creator and placed one of its blocks beside a
+terminal. Peers at r20, r31 and r41 through r47 were connected to the same
+server at once, attached to the session, and read the views, the block
+inventory, `block_creator.list` and `server.status` after each step:
+
+| Step | Block `availability` at r42–r47 |
+| --- | --- |
+| Plugin exits with an error | `unavailable`, `plugin_crashed`, then the same with `retry_at` |
+| Plugin starts again on its own | `unavailable`, `restoring`, then available |
+| `server.plugin_restart` | `unavailable`, `plugin_restarting`, then `restoring`, then available |
+| Plugin removed from the configuration and reloaded | `unavailable`, `plugin_removed` |
+| Plugin added back | `restoring`, then available |
+| Server restarted without the plugin | `unavailable`, `creator_missing` |
+| Plugin added back after that restart | `starting`, `restoring`, then available |
+
+Each change sent `block_availability_changed` to the r42–r47 peers. At r20
+through r41 the block looked available throughout and no event arrived.
+Creator `availability`, `block_creator.list` `generation` and
+`block_creators_changed` appeared from r43; the creator list at r20–r42
+omits plugin creators altogether. `plugins`, `plugins_generation` and
+`plugins_changed` appeared from r44, and `server.plugin_restart` returned
+`revision_too_low` below r44. Both generations started again after a
+server restart.
+
+Calling a plugin block's method while its plugin was down failed with
+`block_unavailable` (status 409) at every pin from r20 to r47, as did
+creating a block from the stopped creator. The server's notes say a peer
+older than r42 gets `conflict` (409) instead. At r41, an undoable
+`block.close` of the unavailable block and `client.undo_close` both
+succeeded, and the block came back still unavailable.
+
+Neither client creates plugin blocks. Both show a placed plugin block with
+the existing "This client cannot display … yet." placeholder at every pin,
+and neither reads `availability`, `ui`, the creator or plugin generations,
+or the new events. Unknown members and events are ignored, so a plugin
+block's state changes do not affect terminals, input or ownership in the
+same session. The placeholder does not say why a plugin block is
+unavailable. A plugin block that lists `ui: ["terminal"]` would still get
+the placeholder, because the clients choose a renderer by flavor; the lab
+plugin could not declare a `ui`, so this was not observed.
+
+On 1.0.2-snapshot.3317, `config.hash` in `client.keymap` and
+`server.status`, and in `keymap_changed`, identifies the keymap the
+configuration produced, not the file: adding a `rex.plugin` line kept the
+hash, and adding a binding changed it. It was the same at every pin and
+survived a server restart, while `config.generation` restarted at 1 and
+`instance_id` changed. 1.0.2-snapshot.3133 still documents the hash as the
+file's SHA-256. This is a change of the build, not of a revision.
+
 ## Undo Close arguments
 
 Both clients send `undoable: true` for deliberate pane, tab and session
@@ -396,7 +491,7 @@ programs running and can keep an attachment to the session open.
 From r33 the server ignores `undoable: true` without an error. The close
 succeeds, the program ends at once and `client.undo_close` returns
 `not_found`. Stable 1.0.1 ignores `undoable_for_secs` the same way.
-The clients refuse a deliberate close at any revision outside r20–r41,
+The clients refuse a deliberate close at any revision outside r20–r47,
 so an unqualified offer can't make it permanent. If you offer a new
 revision, qualify its close argument before enabling deliberate closes
 at that revision.
@@ -413,6 +508,7 @@ at that revision.
 | `1.0.2-snapshot.3126` | r40 | `undoable_for_secs` |
 | `1.0.2-preview.3` | r40, r41 | `undoable_for_secs` |
 | `1.0.2-snapshot.3133` | r39, r40, r41 | `undoable_for_secs` |
+| `1.0.2-snapshot.3317` | r41–r47 | `undoable_for_secs` |
 
 The isolated servers listed `block.close`, `session.close_window`,
 `session.destroy` and `client.undo_close` in `rex api list`. On the five
@@ -451,8 +547,12 @@ fresh server for each pin, and stable 1.0.1 at r31 was the control.
 Every close succeeded and removed its target before the undo. The same
 probe on 1.0.2-snapshot.3126 at r40, 1.0.2-preview.3 at r40 and r41, and
 1.0.2-snapshot.3133 at r39, r40 and r41 matched the "from r33" column for
-both arguments it sent. The 60-second hold was not timed to expiry on the
-1.0.2 builds.
+both arguments it sent. On 1.0.2-snapshot.3317, a fresh server per pin ran
+all three arguments for a pane, a tab and a session at each of r41 through
+r47 and matched the "from r33" column in all 63 closes; stable 1.0.1 at r31
+matched its column again in 9. Each restored target's program was still
+running. On snapshot.3317 at r47, a session closed with
+`undoable_for_secs: 60` returned `not_found` 66 seconds later.
 
 Stable 1.0.1 uses the same close argument at r31 as at r30. The paired
 replay restored a pane, tab and session at both pins. An undoable close of
@@ -490,6 +590,7 @@ once and checked for the original ID.
 | 1.0.2-preview.2 r33 | `undoable_for_secs: 600` | 70 s | 606 s |
 | 1.0.2-snapshot.3099 r39 | `undoable_for_secs: 600` | 70 s | Unchecked |
 | 1.0.2-snapshot.3133 r41 | `undoable_for_secs: 600` | 2, 70 and 592 s | 606 s |
+| 1.0.2-snapshot.3317 r47 | `undoable_for_secs: 600` | 70 s | 606 s |
 
 Each program still updated its file when undo succeeded. After expiry the
 updates stopped and undo returned `not_found`. The samples bracket expiry.
@@ -536,7 +637,9 @@ r20 and r25, preview.25 at r24, and snapshot.2742 at r27. The
 [ownership probe](lab.md#check-shared-terminal-ownership) matched server-issued
 identities and read the size from inside each pane's PTY, not from a resize
 request or a client viewport. All four pins gave the same results. The probe
-also reproduced them on snapshot.2819 at r20, r25 and r27:
+also reproduced them on snapshot.2819 at r20, r25 and r27, and on
+1.0.2-snapshot.3317 at each of r41 through r47, where every phase matched
+r41 apart from the PTY sample counters:
 
 | Operation | Observed result |
 | --- | --- |
@@ -588,9 +691,12 @@ shared session focus: it switched from T to D and focused F rather than A.
 On stable 1.0.1 at r31, the same probe passed all five key-routing cases. It
 also passed them on 1.0.2-snapshot.3099 at each of r32 through r39, on
 1.0.2-preview.2 at r32, r33 and r37, on 1.0.2-snapshot.3126 at r40, and on
-1.0.2-preview.3 and 1.0.2-snapshot.3133 at r40 and r41. **Show Pane in Its
-Own Window** accepts r20, r24 and r30 through r41. Other pins still need
-their own addressed-key check.
+1.0.2-preview.3 and 1.0.2-snapshot.3133 at r40 and r41, and on
+1.0.2-snapshot.3317 at each of r41 through r47, where every phase of the
+probe's output matched r41 apart from the server name. It also passed on
+1.0.2-snapshot.3416 at r47. **Show Pane in Its Own Window** accepts r20,
+r24 and r30 through r47. Other pins still need their own addressed-key
+check.
 
 The non-owner's resize was remembered: after the first detach the reader
 could explicitly take F and get its original 72 × 19 without another
@@ -696,7 +802,7 @@ With **Close session** (default), `rex-gui` reads `session.list_blocks`
 addressed close with `session.destroy`. It closes only the requested tab
 or pane if it sees other work, the view revision changes, or a check fails.
 
-No Rex API revision from r20 to r41 can check the target and all live
+No Rex API revision from r20 to r47 can check the target and all live
 blocks atomically with session removal. A narrow race remains in **Close
 session**, including when cleaning up an empty session after a program
 exits. Another client can add a tab after the view read, or a detached
@@ -1418,7 +1524,9 @@ authorizes a release, and an unanswered mouse release is never retried.
 
 ## Verification
 
-For current behavior checks, use 1.0.2-preview.3 at the default r41,
+For current behavior checks, use 1.0.2-snapshot.3317 at the default r47
+and pinned r41 through r46, 1.0.2-snapshot.3416 at the default r47 (it
+advertises r0–r50), 1.0.2-preview.3 at the default r41,
 1.0.2-snapshot.3126 at the default r40, 1.0.2-snapshot.3099 at the default
 r39 and pinned r32 and r33, stable 1.0.1 at the default r31 and pinned r28,
 r29 and r30, preview.25 at r24, snapshot.2683 at r25 and r20, and
@@ -1440,6 +1548,8 @@ lists tested server builds, including builds below the r20 client floor.
 | `1.0.2-snapshot.3126` | `f6d2c5e3` | 0–40 | 39, 40 |
 | `1.0.2-preview.3` | `b74a3a36` | 0–41 | 39, 40, 41 |
 | `1.0.2-snapshot.3133` | `b745aef6` | 0–41 | 39, 40, 41 |
+| `1.0.2-snapshot.3317` | `78afbd3a` | 0–47 | 20, 41, 42, 43, 44, 45, 46, 47 |
+| `1.0.2-snapshot.3416` | `f0eaa2ae` | 0–50 | 47 (client maximum) |
 
 `snapshot.2819` is recorded here for two narrower scopes rather than a
 separate full client qualification: substitution probes at r20, r25, and r27
@@ -1542,6 +1652,8 @@ server binary to probe and a fixture shell, then choose the expected revision.
 
 | Server | Default selection | Additional pins to check |
 | --- | ---: | --- |
+| snapshot.3416 | 47 | — |
+| snapshot.3317 | 47 | 41, 42, 43, 44, 45, 46 |
 | preview.3 | 41 | 40 |
 | snapshot.3133 | 41 | 40 |
 | snapshot.3126 | 40 | 39 |
@@ -1595,7 +1707,8 @@ The same file holds more opt-in probes, run the same way by name:
   and no relay. Expect `off` and inactive-device `not_found` on stable r31,
   capped r30, snapshot.3099 at r33 and r39, preview.2 at r37,
   snapshot.3126 at r30, r33, r36, r39 and r40, snapshot.3133 at r40 and
-  r41, and preview.3 at r41. For the stable refusal controls, cap at r29 or
+  r41, preview.3 at r41, snapshot.3317 at r41 through r47 and
+  snapshot.3416 at r47. For the stable refusal controls, cap at r29 or
   r27. For servers without these methods, use snapshot.2742 at r27 or
   snapshot.2683 capped at r20. Never run it on a server with a pairing
   window or paired devices.

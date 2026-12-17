@@ -28,6 +28,10 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, a click on a tab's × selects the tab until 150 ms after the × starts to appear under the pointer, and the second click of a double-click also goes to the tab. A click aimed at the end of a tab's title no longer starts a close when the × comes out under it. Enter on a focused × and screen reader clicks still act at once.
 - With **Toolbar layout** set to **Left** or **Right**, a sidebar tab's title runs to the end of its row. The close button appears over the end of the title while the pointer is over the row, so the title no longer stops short at rest.
 
+### Changed
+
+- Both clients now offer Rex API revisions r20 to r47, up from r20 to r41. With Rex 1.0.2-snapshot.3317 and 1.0.2-snapshot.3416 they use r47. Stable Rex Server 1.0.1 still uses r31. **Copy Version Info** shows "API r20–r47".
+
 ### Fixed
 
 - In `rex-gui`, a queued paste stays with the pane you clicked even if another client changes focus. If `rex-gui` can’t confirm the destination, it cancels the paste.

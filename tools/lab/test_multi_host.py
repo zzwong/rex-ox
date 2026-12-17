@@ -31,7 +31,7 @@ class MultiHostCliTests(unittest.TestCase):
                     pair.validate_options(parser, parser.parse_args([*base, "--case", case]))
                 error.assert_called_with("--expect-path-wake requires an outage case")
 
-    def test_multi_host_cap_accepts_r41_but_not_r42(self):
+    def test_multi_host_cap_accepts_r47_but_not_r48(self):
         parser = lab.parser()
         base = ["pair", "multi-host", "--bin", "gui", "--local-rex", "a", "--remote-rex", "b",
                 "--out", "evidence", "--expect-revisions", "31,27", "--api-revision"]
