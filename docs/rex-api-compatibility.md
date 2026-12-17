@@ -462,9 +462,16 @@ older than r42 gets `conflict` (409) instead. At r41, an undoable
 `block.close` of the unavailable block and `client.undo_close` both
 succeeded, and the block came back still unavailable.
 
-Neither client creates plugin blocks. Both show a placed plugin block with
-the existing "This client cannot display … yet." placeholder at every pin,
-and neither reads `availability`, `ui`, the creator or plugin generations,
+With `rex-gui` on X11 and `rex-tui` in a PTY attached to that session at
+r47 and capped at r41, typing in the terminal beside the plugin block
+reached the shell before the plugin stopped, while it was unavailable and
+after it came back. `rex-gui` showed the existing "This client cannot
+display … yet." placeholder for the plugin block throughout. With
+`rex-gui` attached, the block first became unavailable with
+`block_unresponsive` ("the block stopped responding") rather than
+`plugin_crashed`.
+
+Neither client creates plugin blocks, and neither reads `availability`, `ui`, the creator or plugin generations,
 or the new events. Unknown members and events are ignored, so a plugin
 block's state changes do not affect terminals, input or ownership in the
 same session. The placeholder does not say why a plugin block is
@@ -1627,6 +1634,26 @@ snapshot.3133 at r41 and capped at r40, and on snapshot.3126 at r40, where
 the file transfer probe passed too. On snapshot.3126 the pairing probe
 passed at r30, r33, r36, r39 and r40. These checks did not cover GNOME
 Wayland, TLS, SSH, port forwards or Program Resume at r40 or r41.
+
+On 1.0.2-snapshot.3317, the control and terminal probe, the file transfer
+probe and the pairing probe passed at the default r47 and capped at each of
+r41 through r46. The control and terminal probe and the file transfer
+probe also passed capped at r20. On 1.0.2-snapshot.3416, which advertises
+r0–r50, all three passed and selected r47 without a cap. Unit tests check
+that a cap above r47 falls back to r47. In X11 labs and PTYs, a two-session input check
+switched sessions while keys, pastes and renames were in flight and
+counted every byte each pane received. At r47 on snapshot.3317 it passed
+9 `rex-gui` cases and 14 `rex-tui` cases, covering delayed and stalled
+switches, a cut control connection with resume, and session and tab
+renames across a reconnect. The split case passed in both clients at each
+of r41 through r46 and r20 on snapshot.3317, at r47 on snapshot.3416, at
+r31 on stable 1.0.1, at r41 on snapshot.3133 and at r20 on snapshot.2683.
+The resume cases also passed on snapshot.3317 at r41 and on snapshot.3416
+at r47. `rex-gui` passed the lab smoke test (32 of 32 steps) on
+snapshot.3317 without a cap on X11 and headless GNOME Wayland, capped at
+r42 on X11, and on snapshot.3416 on X11. These checks did not cover TLS,
+SSH, port forwards or Program Resume at r42 through r47, and **Show Pane in Its Own Window** was not run
+in a lab at those pins.
 
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
 r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
