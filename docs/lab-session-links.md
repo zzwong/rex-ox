@@ -102,6 +102,18 @@ lab alpha down
 lab beta down
 ```
 
+### Current simultaneous launches
+
+As an observation of the current client, not a test of a handler, an
+isolated Xvfb lab ran Rex Server 1.0.1 at API r31 and created one session
+with the label `Lab Shared`. Two `rex-gui` processes were started back to
+back with `-S` naming the lab's Unix socket and the same full session ID.
+Each opened one **Rex Ox** window, and both processes stayed alive. The
+server listed two `rex-gui` clients attached to that session.
+`rex session ls --json` still listed one session with the same ID and
+label. Named launches do not coalesce today. The two-launch rule below
+applies to a future link handler.
+
 ## Specified behaviour
 
 These rules apply to any future session link handler in either client.
