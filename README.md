@@ -108,7 +108,7 @@ A per-user install puts both clients in `~/.local/bin`. If your shell cannot fin
 curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --tarball
 ```
 
-`rex-tui` itself links only glibc 2.39 or newer.
+`rex-tui` itself needs only glibc 2.39 or newer and libgcc.
 
 ### Update or roll back
 
@@ -210,7 +210,7 @@ rex server start
 rex version
 ```
 
-`rex version` prints the server's version, commit and API revision. `rex-gui` and `rex-tui` never start a server. With none running, both report that the server socket is missing and tell you to run `rex server start`.
+`rex version` prints the server's version, commit and API revision. `rex-gui` and `rex-tui` never start a server. With none running, both report that they could not connect and tell you to run `rex server start`.
 
 ### Open a first session
 
