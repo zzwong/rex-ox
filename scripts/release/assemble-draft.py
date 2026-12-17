@@ -141,7 +141,10 @@ The candidate reports the same version as its final release. Run `sh install.sh 
 {changes}
 
 {details}"""
-    return f"""## Update
+    readme = f"https://github.com/{REPO}/blob/{tag}/README.md"
+    return f"""New here? Read **Install** below, then the [Quick start]({readme}#quick-start) to start Rex Server, open a first session and check which versions are running. Updating? Read **Update**.
+
+## Update
 
 Close `rex-gui` and `rex-tui`. In a private directory, download the installer from the `{tag}` tag. If you have both a system package and a tarball, use `--update --package` to update only the package. Plain `--update` gives priority to the tarball at your install roots.
 
@@ -167,7 +170,7 @@ The installer needs `curl` and `jq`. It checks SHA-256, and checks the manifest 
 
 ## Install
 
-These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
+These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server. Install it separately, then follow the [Quick start]({readme}#quick-start). To remove the clients later, see [Remove]({readme}#remove).
 
 For a fresh install of this release, download `install.sh` as above and run `sh install.sh --version {tag}`. It installs the native package on Ubuntu, Debian and Fedora, or a per-user tarball elsewhere and with `--tarball`. The one-line command installs the latest release, which may differ from this one:
 

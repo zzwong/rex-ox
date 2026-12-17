@@ -123,10 +123,22 @@ pub async fn run(args: &[String]) -> ExitCode {
                 eprintln!("Error: {error}");
             } else {
                 eprintln!("Error: {error:?}");
+                if let Some(hint) = no_server_hint(&error) {
+                    eprintln!("\n{hint}");
+                }
             }
             ExitCode::FAILURE
         }
     }
+}
+
+/// A missing or unused Unix socket is the usual state before a first
+/// session, and the bare error names no next step.
+fn no_server_hint(error: &anyhow::Error) -> Option<&'static str> {
+    matches!(server::unix_connect_error_kind(error), Some(io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused))
+        .then_some(
+            "No Rex server is listening on that socket. Start one with `rex server start`, or choose another with -S.",
+        )
 }
 
 async fn list_json(endpoint: &str) -> Result<()> {
@@ -150,5 +162,26 @@ fn launch_error(error: anyhow::Error) -> anyhow::Error {
         anyhow!("Session not confirmed. Check the session list before trying again.")
     } else {
         error
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_missing_local_socket_says_how_to_start_a_server() {
+        let missing =
+            std::env::temp_dir().join(format!("rex-tui-no-server-{}", std::process::id())).join("server.sock");
+        let error =
+            Control::connect_as(missing.to_str().unwrap(), "rex-tui").await.err().expect("no server is listening");
+        let hint = no_server_hint(&error.context("connecting to the Rex server")).expect("a hint for a missing socket");
+        assert!(hint.contains("rex server start"));
+    }
+
+    #[test]
+    fn other_failures_get_no_start_hint() {
+        assert_eq!(no_server_hint(&anyhow!("the Rex server closed the connection")), None);
+        assert_eq!(no_server_hint(&anyhow::Error::new(io::Error::from(io::ErrorKind::NotFound))), None);
     }
 }

@@ -26,10 +26,10 @@
 
 [Rex](https://www.superlogical.com/rex) is a terminal multiplexer and workspace whose official client is a Mac app. rex-ox includes two Linux clients in a single Rust workspace:
 
-- **Rex Ox** (`rex-gui`): a desktop app built with GPUI for Wayland and X11.
-- `rex-tui`: a terminal client in the style of `tmux attach`.
+- **Rex Ox** (`rex-gui`): a desktop app built with GPUI for Wayland and X11. Use it at a desktop.
+- `rex-tui`: a terminal client in the style of `tmux attach`. Use it over SSH or on a machine with no desktop.
 
-Both use Ghostty's terminal emulation library (`libghostty-vt`). You need a separately obtained Rex server to use either client, but not to build them or check their versions. The clients connect to a server on this machine or over the network.
+Both use Ghostty's terminal emulation library (`libghostty-vt`). You need a separately installed [Rex Server](https://www.superlogical.com/rex/docs/linux/installation) to use either client, but not to build them or check their versions. The clients connect to a server on this machine or over the network.
 
 ## Features
 
@@ -96,7 +96,19 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
 ```
 
-The installer needs `curl` and `jq`. It uses a system package on Ubuntu, Debian, and Fedora on x86-64 and AArch64. It uses a per-user tarball on Fedora Atomic, on other glibc systems, and for older AArch64 releases without a native package. Replace `sh` in the command with `sh -s -- --tarball` to choose a per-user install. The installer checks SHA-256 and verifies the release manifest signature if Cosign 3.1.6 or newer is on `PATH`. It prints the versions of `rex-gui` and `rex-tui` after installation. You also need a Rex server.
+The installer needs `curl` and `jq`. It uses a system package on Ubuntu, Debian, and Fedora on x86-64 and AArch64. It uses a per-user tarball on Fedora Atomic, on other glibc systems, and for older AArch64 releases without a native package. Replace `sh` in the command with `sh -s -- --tarball` to choose a per-user install. The installer checks SHA-256 and verifies the release manifest signature if Cosign 3.1.6 or newer is on `PATH`. It prints the versions of `rex-gui` and `rex-tui` after installation.
+
+A per-user install puts both clients in `~/.local/bin`. If your shell cannot find them, add that directory to `PATH`. Rex Server is a separate install: the [Quick start](#quick-start) shows how to start one, open a first session and check the versions. To update or remove Rex Ox later, see [Update or roll back](#update-or-roll-back) and [Remove](#remove). Steps that differ by distribution are under [Terminal client only](#terminal-client-only), [Arch Linux](#arch-linux) and [Manual install](#manual-install).
+
+### Terminal client only
+
+`rex-tui` needs no desktop, but the installer has no terminal-only option. It runs `--version` on both clients before it installs either, and `rex-gui` links libxcb, libxkbcommon and libxkbcommon-x11 at startup. Without them the installer stops with `Could not run rex-gui --version`. Install `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0` on Debian and Ubuntu, or `libxcb`, `libxkbcommon` and `libxkbcommon-x11` on Fedora, and ask for a tarball so the installer does not pull in the desktop graphics stack:
+
+```sh
+curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --tarball
+```
+
+`rex-tui` itself links only glibc 2.39 or newer.
 
 ### Update or roll back
 
@@ -113,7 +125,18 @@ curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
 
 For tarball installs, keep `install.sh` and run `sh install.sh --rollback` with the same install roots to switch back offline. Updating a `v1.1.0` or `v1.2.0` exact-tag tarball install moves it to the one-line installer without a previous release to roll back to.
 
-To remove a one-line tarball install offline, close both clients and run `sh install.sh --uninstall` with the same install roots. See [Remove a one-line tarball install](docs/releasing.md#remove-a-one-line-tarball-install) if you set custom settings or state paths, or if the installer does not list that option in `--help`.
+### Remove
+
+Close both clients first. Removal keeps your settings and state, in `~/.config` and `~/.local/state` by default, and leaves a Rex server and its sessions running.
+
+To remove a one-line tarball install, run the installer with `--uninstall` and the same install roots as before. Removal needs no network, but you must download the installer first if you no longer have it:
+
+```sh
+curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
+    sh install.sh --uninstall
+```
+
+See [Remove a one-line tarball install](docs/releasing.md#remove-a-one-line-tarball-install) if you set custom settings or state paths, or if the installer does not list `--uninstall` in `--help`. To remove a system package, run `sudo apt remove rex-ox` on Ubuntu and Debian or `sudo dnf remove rex-ox` on Fedora.
 
 ### Arch Linux
 
@@ -178,16 +201,58 @@ On x86-64, the [Nix recipe](packaging/nix/README.md) packages a pinned release t
 
 ## Quick start
 
-Once your Rex server is ready, run the clients from the checkout as shown below. If you installed the clients on your `PATH`, omit `./target/debug/`.
+### Start a server
+
+Install Rex Server on the machine that runs your sessions, as [Rex's Linux guide](https://www.superlogical.com/rex/docs/linux/installation) shows, then start it and check it answers:
 
 ```sh
-./target/debug/rex-gui                       # raise an eligible workspace, or try the last session
-./target/debug/rex-gui work                  # a session by label, ID, or ID suffix
-./target/debug/rex-gui -S rex.example.test   # replace with your server's address
-./target/debug/rex-tui                       # the first session, or a new one named main
-./target/debug/rex-tui work                   # a session by label, ID, or ID suffix
-./target/debug/rex-tui ls                     # list sessions
-./target/debug/rex-tui -S rex.example.test    # replace with your server's address
+rex server start
+rex version
+```
+
+`rex version` prints the server's version, commit and API revision. `rex-gui` and `rex-tui` never start a server. With none running, both report that the server socket is missing and tell you to run `rex server start`.
+
+### Open a first session
+
+```sh
+rex-tui    # the first session, or a new one named main
+rex-gui    # a window on This Computer's server
+```
+
+Type `echo ready` and press Enter. In `rex-tui`, press Ctrl+] then `d` to detach and leave the session running. Run `rex-tui ls` to list sessions, then `rex-tui main` to return to one. On a fresh profile, `rex-gui` first opens a **Get started with Rex Ox** walkthrough in an **Onboarding** session. Choose **Continue** to set up, or **Skip for now**.
+
+### Connect to another machine
+
+```sh
+rex-gui -S rex.example.test    # replace with your server's address
+rex-tui -S rex.example.test
+```
+
+A bare host name tries HTTPS on port 443, then HTTPS on port 7297, then plain HTTP on port 7297 if both ends are on loopback or Tailscale addresses. `ssh://user@host` reaches the server through SSH, and `http://HOST:PORT` selects plain HTTP on a network you trust. See [Rex's remote access guide](https://www.superlogical.com/rex/docs/linux/remote-access) for the server side and [Launching and connecting](docs/terminal-client.md#launching-and-connecting) for every address form. On a fresh profile, `rex-gui -S HOST` opens its walkthrough in an **Onboarding** session on that server.
+
+### Check the versions
+
+```sh
+rex-gui --version    # client version, build commit, libghostty-vt
+rex-tui --version
+rex version          # server version, commit and API revision
+```
+
+Run `rex version` on the server. From another machine that has the `rex` command, add the address: `rex -S rex.example.test version`.
+
+In `rex-gui`, **About Rex Ox** shows the Rex Server version of the host on screen. **Copy Version Info** copies the client and server API ranges and the negotiated revision, such as `Negotiated API r41 (server supports r0–r47)`. `rex-tui` does not show the server version. Compare the `api:` line of `rex version` with the range under [Compatibility](#compatibility): both clients use the highest revision they share with the server.
+
+### More ways to launch
+
+Run the clients from a source checkout as `./target/debug/rex-gui` and `./target/debug/rex-tui`. Omit the prefix if you installed them on your `PATH`.
+
+```sh
+rex-gui                  # raise an eligible workspace, or try the last session
+rex-gui work             # a session by label, ID, or ID suffix
+rex-gui -S rex.example.test
+rex-tui work             # a session by label, ID, or ID suffix
+rex-tui ls               # list sessions
+rex-tui -S rex.example.test
 ```
 
 With no arguments or server override, `rex-gui` raises an eligible open workspace on this desktop and profile, or tries the last eligible host and session by default (pass `--new-process` to start a separate process). See [Launching and session restore](docs/desktop-app.md#launching-and-session-restore) for fallback rules and how to turn reopening off. `rex-tui` attaches to a session in the terminal you run it from.

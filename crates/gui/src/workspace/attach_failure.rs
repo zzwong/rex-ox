@@ -322,6 +322,18 @@ impl StartupFailure {
                 detail.push(' ');
                 detail.push_str(&reason);
             }
+            // The usual cause on a first launch, and the card gives no other way to learn the fix.
+            if matches!(phase, Phase::Connect)
+                && matches!(
+                    rex_core::server::unix_connect_error_kind(e),
+                    Some(io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
+                )
+            {
+                append_paragraph(
+                    &mut detail,
+                    "If Rex is not running on this computer, start it with rex server start, then choose Retry.",
+                );
+            }
             (Kind::Other, detail)
         };
         match &retry {

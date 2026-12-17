@@ -33,6 +33,11 @@ without Git metadata or a valid archive revision reports `unknown`.
 client and server API ranges, the negotiated revision and connected server
 details. `rex-tui` takes the same flag.
 
+`rex-gui` never starts a server. With none running on This Computer, the
+window shows **Could not connect to This Computer** with **Retry**,
+**Edit Host** and **Change Host**. Start the server with `rex server start`,
+then choose **Retry**.
+
 When you name a session, `rex-gui` checks for a full session ID first, then
 an exact, case-sensitive label, then a literal ID suffix. The first match
 type must identify a single session. If several sessions match, get a full
