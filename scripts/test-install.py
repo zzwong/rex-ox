@@ -209,10 +209,10 @@ def run_group(command, *, input=None, timeout, **options):
                           start_new_session=True, **options) as process:
         try:
             stdout, stderr = process.communicate(input, timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except BaseException:
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
+            process.wait()
             raise
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
@@ -384,6 +384,9 @@ class InstallTests(unittest.TestCase):
             result = run_group(command, input=self.installer, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                env=env, cwd=self.work, timeout=30, umask=umask)
         self.events = [json.loads(line) for line in events.read_text().splitlines()]
+        # A refused interruption only looks like a failed command to the installer.
+        for refusal in (b"The parent is not the installer under test", b"The installer exited before the interruption"):
+            self.assertNotIn(refusal, result.stderr)
         self.assertTrue(all(event[0] in ("curl", "cosign", "mv", "rm", "sudo", "apt", "dnf") for event in self.events),
                         self.events)
         self.requests = [event[1] for event in self.events if event[0] == "curl"]
