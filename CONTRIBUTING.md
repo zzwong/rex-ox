@@ -41,6 +41,8 @@ Use a short title such as "Fix …" or "Add …". The description becomes the sq
 
 For UI changes, attach reviewed lab screenshots to a comment, not the description. Add a short lab clip in a comment if the change involves motion or interaction. With the GitHub CLI, `gh pr comment <number> --attach <file>` uploads an image or a clip.
 
+You can also publish a verification report as a pull request artifact. Install the `github/gh-pr-artifact` extension for the GitHub CLI, then run `gh pr-artifact publish <number> 'verification.md#Verification' --attach <file>`. The report appears on the pull request's **Artifacts** tab for the head commit. Artifacts are public, so the rules for attachments apply to them.
+
 ## Reference docs
 
 - [Design and scope](docs/design.md) and [Client architecture](docs/architecture.md)
