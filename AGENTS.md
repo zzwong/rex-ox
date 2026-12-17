@@ -62,7 +62,7 @@ Follow these rules in markdown files, pull request descriptions, issues and UI c
 
 - Use a short, conventional title ("Fix …", "Add …").
 - Describe what changed, why, how it was tested, and known limits. Use a closing issue reference only if the change fully addresses the issue.
-- For UI changes, attach reviewed lab screenshots to a pull request comment rather than the description. Add a short lab clip for motion or interaction.
+- For UI changes, attach reviewed lab screenshots to a pull request comment rather than the description. Add a short lab clip for motion or interaction. `gh pr comment <number> --attach <file>` uploads an image or a clip, and `gh issue comment` takes the same flag for study evidence.
 - A user-visible change adds a line under `Unreleased` in `CHANGELOG.md`.
 
 ## Releases

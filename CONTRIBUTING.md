@@ -39,7 +39,7 @@ Before you add or change third-party code, assets, fonts, generated data or othe
 
 Use a short title such as "Fix …" or "Add …". The description becomes the squash commit message. Say what changed, why, how you tested it, and what you did not cover. Use a closing issue reference only if the change fully addresses the issue. Add an `Unreleased` entry in [the changelog](CHANGELOG.md) for user-visible changes.
 
-For UI changes, attach reviewed lab screenshots to a comment, not the description. Add a short lab clip in a comment if the change involves motion or interaction.
+For UI changes, attach reviewed lab screenshots to a comment, not the description. Add a short lab clip in a comment if the change involves motion or interaction. With the GitHub CLI, `gh pr comment <number> --attach <file>` uploads an image or a clip.
 
 ## Reference docs
 
