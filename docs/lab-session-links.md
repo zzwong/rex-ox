@@ -1,10 +1,10 @@
 # Session links
 
 Wait for Rex server support before adding a session link handler. No
-documented Rex session link format exists today. This change adds no
-client behaviour, no URL scheme registration and no prototype patch. It
-specifies the behaviour a later handler must provide and records what a
-copied link may contain.
+documented Rex session link format exists. The clients have no session
+link handler and register no URL scheme, and this study produced no
+prototype. It specifies the behaviour a later handler must provide and
+records what a copied link may contain.
 
 ## What a link would identify
 
@@ -175,7 +175,7 @@ session link requests.
 
 ## Platform and protocol limits
 
-No desktop registration is changed here. The shipped desktop entry has
+The clients register no URL scheme. The shipped desktop entry has
 `Exec=rex-gui` and no `MimeType`, no `x-scheme-handler/rex` declaration
 and no `%u` or `%U` field. The tarball installer rewrites only the
 `Exec` path. Current packages therefore register no URL scheme handler.
@@ -185,7 +185,7 @@ and no `%u` or `%U` field. The tarball installer rewrites only the
   the launcher. The application also needs a new command-line URL
   argument: `rex-gui` currently treats its first positional argument as a
   session query, and `--dir`, `--title`, `--app-id` and `-e` open a new
-  session on This Computer. Descending activation differs by backend.
+  session on This Computer. Activation differs by backend.
   The existing activation scope is keyed by display and profile, is used
   only for a bare launch, and is unavailable when `WAYLAND_SOCKET` is
   set. Named session launches currently bypass it and open another
@@ -213,8 +213,8 @@ and no `%u` or `%U` field. The tarball installer rewrites only the
 
 Wait for server support. The format is undocumented, no server command or
 copy action emits one, and the host identity a link should carry is not
-defined across devices. This change is documentation only: `links.rs`,
-`trusted_links.rs`, open requests and desktop entries stay untouched.
+defined across devices. `links.rs`, `trusted_links.rs`, open requests
+and desktop entries stay as they are.
 Inventing a client-only scheme would create a second format beside the
 Rex clients and would still leave the host ID undefined on machines that
 have not synced the same host list. The behaviour above is ready for a
