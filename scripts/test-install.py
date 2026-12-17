@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the public installer from stdin with offline release fixtures."""
 
+from contextlib import suppress
 import fcntl
 from hashlib import sha256
 from io import BytesIO
@@ -8,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -45,6 +47,24 @@ def run_tool(*args):
 def log(*fields):
     with open(os.environ["EVENTS"], "a") as stream:
         print(json.dumps([name, *fields]), file=stream)
+
+def interrupt_installer(sig):
+    # Once the installer is gone, getppid() names the session's subreaper,
+    # often the user's systemd manager, which ends the whole login session on
+    # SIGTERM. Only the installer's environment names this test's event log.
+    parent = os.getppid()
+    try:
+        pidfd = os.pidfd_open(parent)
+    except ProcessLookupError:
+        sys.exit("The installer exited before the interruption")
+    try:
+        environ = Path(f"/proc/{parent}/environ").read_bytes().split(b"\\0")
+        if os.fsencode("EVENTS=" + os.environ["EVENTS"]) not in environ:
+            sys.exit("The parent is not the installer under test")
+        # The pidfd fails if the checked PID was reused after the read.
+        signal.pidfd_send_signal(pidfd, sig)
+    finally:
+        os.close(pidfd)
 
 if name == "curl":
     url = args[-1]
@@ -97,7 +117,7 @@ elif name == "mv":
                  "after-retarget": str(Path(os.environ.get("REX_OX_BIN", "")) / "rex-gui")}
     if args[-1] == interrupt.get(os.environ["LATE_COLLISION"]):
         run_tool(os.environ["MV"], *args)
-        os.kill(os.getppid(), signal.SIGTERM)
+        interrupt_installer(signal.SIGTERM)
         sys.exit(0)
     os.execv(os.environ["MV"], [name, *args])
 elif name == "stat":
@@ -124,7 +144,7 @@ elif name == "find":
 elif name == "tar":
     if os.environ["LATE_COLLISION"] == "after-extract" and args[0] == "-xzf":
         run_tool(os.environ["TAR"], *args)
-        os.kill(os.getppid(), signal.SIGKILL)
+        interrupt_installer(signal.SIGKILL)
         sys.exit(0)
     os.execv(os.environ["TAR"], [name, *args])
 elif name == "rm":
@@ -137,7 +157,7 @@ elif name == "rm":
         sys.exit("Synthetic refusal to start recursive deletion")
     if os.environ["LATE_COLLISION"] == "after-first-marker" and args[-2].endswith("/.rex-ox-install-v1.json"):
         run_tool(os.environ["RM"], *args[:-1])
-        os.kill(os.getppid(), signal.SIGTERM)
+        interrupt_installer(signal.SIGTERM)
         sys.exit(0)
     if os.environ["LATE_COLLISION"] == "during-store-remove" and "--one-file-system" in args:
         store = Path(args[-1])
@@ -177,6 +197,24 @@ else:
     log(args)
     sys.exit(f"Unexpected command: {name}")
 '''
+
+
+def run_group(command, *, input=None, timeout, **options):
+    """Like subprocess.run, but a timeout kills the whole process group.
+
+    Killing only the shell would orphan a running mock command, whose
+    interruption would then target the session's subreaper.
+    """
+    with subprocess.Popen(command, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                          start_new_session=True, **options) as process:
+        try:
+            stdout, stderr = process.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
 def asset_url(tag, name):
@@ -238,7 +276,9 @@ class InstallTests(unittest.TestCase):
         self.home.symlink_to(home, target_is_directory=True)
 
     def tool(self, name):
-        path = shutil.which(name)
+        # A wrapper earlier on the user's PATH may run "the next rm on PATH",
+        # which inside the fixture is the mock, and the two exec each other forever.
+        path = shutil.which(name, path=os.confstr("CS_PATH")) or shutil.which(name)
         self.assertIsNotNone(path, f"Missing test prerequisite: {name}")
         return path
 
@@ -341,8 +381,8 @@ class InstallTests(unittest.TestCase):
             env["PROBES"] = str(self.work / "probes")
             result = self.supervise(args, env, vote)
         else:
-            result = subprocess.run(command, input=self.installer, capture_output=True, env=env,
-                                    cwd=self.work, timeout=30, umask=umask)
+            result = run_group(command, input=self.installer, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=env, cwd=self.work, timeout=30, umask=umask)
         self.events = [json.loads(line) for line in events.read_text().splitlines()]
         self.assertTrue(all(event[0] in ("curl", "cosign", "mv", "rm", "sudo", "apt", "dnf") for event in self.events),
                         self.events)
@@ -372,24 +412,30 @@ class InstallTests(unittest.TestCase):
                    "fixture", self.entry, self.tool("sh"), script, *args]
         caller, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
         with caller, child, subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=child,
-                                             stderr=subprocess.PIPE, cwd=self.work, env=env) as process:
-            child.close()
-            caller.settimeout(30)
-            self.packet = caller.recv(256).decode()
-            if self.packet.startswith("ready-v1 "):
-                self.assertRegex(self.packet, r"^ready-v1 release\.[A-Za-z0-9]{8} release\.[A-Za-z0-9]{8}\n\Z")
-                _, base, staged = self.packet.split()
-                self.assertEqual(os.readlink(self.current), base)
-                self.assertEqual(os.readlink(self.store / staged / ".previous"), base)
-                if callable(vote):
-                    vote = vote(self.store / base, self.store / staged)
-                if vote == "stale":
-                    caller.sendall(f"commit-v1 {base} release.aaaaaaaa\n".encode())
-                elif vote != "eof":
-                    caller.sendall(f"{vote}-v1 {base} {staged}\n".encode())
-            caller.close()
-            _, stderr = process.communicate(timeout=30)
-            return subprocess.CompletedProcess(command, process.returncode, b"", stderr)
+                                             stderr=subprocess.PIPE, cwd=self.work, env=env,
+                                             start_new_session=True) as process:
+            try:
+                child.close()
+                caller.settimeout(30)
+                self.packet = caller.recv(256).decode()
+                if self.packet.startswith("ready-v1 "):
+                    self.assertRegex(self.packet, r"^ready-v1 release\.[A-Za-z0-9]{8} release\.[A-Za-z0-9]{8}\n\Z")
+                    _, base, staged = self.packet.split()
+                    self.assertEqual(os.readlink(self.current), base)
+                    self.assertEqual(os.readlink(self.store / staged / ".previous"), base)
+                    if callable(vote):
+                        vote = vote(self.store / base, self.store / staged)
+                    if vote == "stale":
+                        caller.sendall(f"commit-v1 {base} release.aaaaaaaa\n".encode())
+                    elif vote != "eof":
+                        caller.sendall(f"{vote}-v1 {base} {staged}\n".encode())
+                caller.close()
+                _, stderr = process.communicate(timeout=30)
+                return subprocess.CompletedProcess(command, process.returncode, b"", stderr)
+            except BaseException:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                raise
 
     def prepare(self, *, tag=NEW_TAG, arch="x86_64", **options):
         self.base = os.readlink(self.current)
@@ -452,6 +498,22 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(list(self.store.glob(".switch.*")), [])
         self.assert_public(tag)
         return target
+
+    def test_interruption_signals_only_the_installer(self):
+        events, source = self.work / "events", self.work / "source"
+        source.write_text("")
+        shim_env = dict(EVENTS=str(events), CURRENT=str(self.current), LATE_COLLISION="after-switch",
+                        MV=self.tool("mv"))
+        assignments = " ".join(f"{key}='{value}'" for key, value in shim_env.items())
+        self.current.parent.mkdir(parents=True)
+        # The parent's environment doesn't name this event log, like an
+        # unrelated process that adopted an orphaned shim.
+        result = run_group([self.tool("sh"), "-c", f'{assignments} "$0" "$1" "$2"; echo survived',
+                            self.tools / "mv", source, self.current],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=self.work, timeout=30,
+                           env=dict(PATH=os.environ["PATH"]))
+        self.assertEqual(result.stdout, b"survived\n")
+        self.assertIn(b"The parent is not the installer under test", result.stderr)
 
     def test_platform_selection(self):
         for os_id, arch, forced, kind in (
