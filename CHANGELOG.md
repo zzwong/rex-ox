@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Fixed
+
+- While Tailscale is starting, `rex-gui` no longer sends a failure notification or labels an `error` from the server as "Tailscale error:" in **Settings > Server**.
+
 ## [1.6.0] - 2026-12-17
 
 ### Added

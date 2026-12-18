@@ -751,8 +751,10 @@ alerts are sent. Unknown state values don't count as recovery or failure.
 
 After the baseline, `tailscale_status_changed` can alert on entry into
 `needs_login`, `needs_machine_approval`, or a known state with a nonempty
-`error`. The desktop gets fixed text and no event details. Repeated reports,
-including a rotated auth link or changed error text, don't repeat the alert.
+`error` except `starting`, because the server can report `starting` with an
+`error` notice that is not a failure. The desktop gets fixed text and no
+event details. Repeated reports, including a rotated auth link or changed
+error text, don't repeat the alert.
 
 On preview.25 (r24), snapshot.2683 (r25 and pinned r20) and snapshot.2742
 (r27), an isolated server returned `instance_id` and `tailscale.state:

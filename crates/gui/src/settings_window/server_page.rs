@@ -238,6 +238,21 @@ async fn read_live_info(ctl: &Control, background: &BackgroundExecutor) -> anyho
     Ok(ServerLiveInfo { status, version, negotiated_revision, whoami, installed })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct TailscaleErrorFootnote {
+    text: String,
+    danger: bool,
+}
+
+fn tailscale_error_footnote(status: &TailscaleStatus) -> Option<TailscaleErrorFootnote> {
+    let err = status.error.as_deref()?;
+    Some(if status.state == TailscaleState::Starting {
+        TailscaleErrorFootnote { text: err.to_owned(), danger: false }
+    } else {
+        TailscaleErrorFootnote { text: format!("Tailscale error: {err}"), danger: true }
+    })
+}
+
 fn ts_state_pill(state: TailscaleState, theme: &Theme) -> Div {
     let (bg, border, fg) = match state {
         TailscaleState::Running => (alpha(theme.ok, 0.14), alpha(theme.ok, 0.35), color(theme.ok)),
@@ -1457,8 +1472,10 @@ impl SettingsWindow {
         }
 
         col = col.child(kit::section_heading("Tailscale", true, theme)).child(kit::card(theme, ts_rows)).children(
-            ts.and_then(|t| t.error.as_deref())
-                .map(|err| kit::footnote(&format!("Tailscale error: {err}"), theme).text_color(color(theme.danger))),
+            ts.and_then(tailscale_error_footnote).map(|note| {
+                let footnote = kit::footnote(&note.text, theme);
+                if note.danger { footnote.text_color(color(theme.danger)) } else { footnote }
+            }),
         );
 
         col.into_any_element()
@@ -1769,6 +1786,24 @@ mod listener_render_tests {
             assert_eq!(ServerLiveLoad::from_error(&err).label(), "Status unknown");
         }
         assert!(checked_status(&json!({"pid": 42, "instance_id": "fixture", "session_count": 0})).is_ok());
+    }
+
+    #[::core::prelude::v1::test]
+    fn tailscale_starting_error_is_a_muted_notice_and_other_states_are_failures() {
+        let status = |value: serde_json::Value| TailscaleStatus::parse(&value);
+        assert_eq!(
+            tailscale_error_footnote(&status(json!({"state": "starting", "error": "fixture notice"}))),
+            Some(TailscaleErrorFootnote { text: "fixture notice".into(), danger: false })
+        );
+        assert_eq!(
+            tailscale_error_footnote(&status(json!({"state": "disabled", "error": "fixture error detail"}))),
+            Some(TailscaleErrorFootnote { text: "Tailscale error: fixture error detail".into(), danger: true })
+        );
+        assert_eq!(
+            tailscale_error_footnote(&status(json!({"state": "needs_login", "error": "fixture error detail"}))),
+            Some(TailscaleErrorFootnote { text: "Tailscale error: fixture error detail".into(), danger: true })
+        );
+        assert_eq!(tailscale_error_footnote(&status(json!({"state": "starting"}))), None);
     }
 
     #[::core::prelude::v1::test]

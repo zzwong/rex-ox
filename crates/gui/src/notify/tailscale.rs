@@ -44,6 +44,7 @@ enum Attention {
 impl Attention {
     fn classify(status: &TailscaleStatus) -> Option<Self> {
         Some(match status.reported_state()? {
+            TailscaleState::Starting => Self::Clear,
             _ if status.error.is_some() => Self::Failure,
             TailscaleState::NeedsLogin => Self::SignIn,
             TailscaleState::NeedsMachineApproval => Self::Approval,
@@ -189,6 +190,17 @@ mod tests {
         assert_eq!(t.event(12, &change(json!({"state": "disabled", "error": "different detail"}))), None);
         assert_eq!(t.event(13, &change(json!({"state": "disabled", "error": "  "}))), None);
         assert_eq!(t.event(14, &failure), Some(Attention::Failure));
+    }
+
+    #[test]
+    fn starting_with_a_notice_is_clear_until_a_later_failure_or_sign_in() {
+        let mut t = snapshot("fixture", json!({"state": "disabled"}), 0).unwrap();
+        let notice = change(json!({"state": "starting", "error": "fixture notice"}));
+        let failure = change(json!({"state": "disabled", "error": "fixture error detail"}));
+        let login = change(json!({"state": "needs_login"}));
+        assert_eq!(t.event(1, &notice), None);
+        assert_eq!(t.event(2, &failure), Some(Attention::Failure));
+        assert_eq!(t.event(3, &login), Some(Attention::SignIn));
     }
 
     #[test]
