@@ -2458,12 +2458,14 @@ one speech request per **Copy Version Info** action. It checks terminal
 input after dismissal and expiry. The toolbar probe checks that Right
 names the focused tab before Enter selects it.
 
-The probe also checks the sidebar's named **Filter Tabs** entry and tab rows.
-While the entry holds keyboard focus, the highlighted result reports Selected
-and selection events follow Up and Down. After focus leaves the entry, the
-open tab reports Selected if it appears in the list. Enter opens the
-highlighted result. The saved `sidebar-filter-tree.txt` includes the entry
-and synthetic tab rows at each checkpoint.
+The probe also checks the sidebar's named **Filter Tabs** entry and tab
+rows. Each tab row must export a **Close Tab** button named after the tab.
+With no row drawing its close button, an AT-SPI Click on the second row's
+button must arm it. While the entry holds keyboard focus, the highlighted
+result reports Selected and selection events follow Up and Down. After focus
+leaves the entry, the open tab reports Selected if it appears in the list.
+Enter opens the highlighted result. The saved `sidebar-filter-tree.txt`
+includes the entry and synthetic tab rows at each checkpoint.
 
 Use `--pane-menu` to check the focused pane's menu in isolation. Open it
 with a right-click and with the Menu key. The probe checks which item

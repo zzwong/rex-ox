@@ -39,6 +39,31 @@ pub(super) fn row_key(host: &SidebarHost, multi_host: bool, key: &str) -> String
     if multi_host { format!("host:{}:{}:{key}", host.canonical.len(), host.canonical) } else { key.to_owned() }
 }
 
+/// What brings a close button out: hover or selection in **Filter Tabs**; `a11y` builds it unseen.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct CloseReach {
+    pub hover: f32,
+    pub selected: bool,
+    pub a11y: bool,
+}
+
+/// The tab a sidebar close button closes, and the title its accessible name uses.
+#[derive(Clone, Copy)]
+pub(super) struct CloseTarget<'a> {
+    pub host: &'a SidebarHost,
+    pub session: &'a str,
+    pub tab: &'a str,
+    pub title: &'a str,
+}
+
+pub(super) struct SidebarClose {
+    pub element: AnyElement,
+    /// Wider while it asks to confirm.
+    pub width: f32,
+    /// How far the button and its scrim have faded in, 0 to 1.
+    pub shown: f32,
+}
+
 /// The host groups the sidebar draws: the shown host always, and the others
 /// the choice names. Online comes from the caller so this stays a pure list.
 pub(super) fn listed_hosts(hosts: &[SidebarHost], filter: &HostFilter, online: &HashSet<String>) -> Vec<SidebarHost> {
@@ -341,62 +366,78 @@ impl Workspace {
         rows
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn sidebar_tab_control(
-        &mut self,
+    /// A presented tab's restore button, which keeps its place at the end of the row.
+    pub(super) fn sidebar_restore_button(
+        &self,
         host: &SidebarHost,
         session: &str,
         tab: &str,
-        hover: f32,
         theme: &Theme,
-        now: Instant,
         cx: &mut Context<Self>,
-    ) -> (AnyElement, f32, bool) {
-        if host.is_current
-            && session == self.shown_id()
-            && let Some(token) = self.presented_tab(tab)
-        {
-            let restore = self.tab_restore_button(tab, token, TAB_CLOSE_SIDE, theme, cx);
-            (restore.into_any_element(), TAB_CLOSE_SIDE, true)
-        } else {
-            let (close, width) = self.sidebar_close_button(host, session, tab, hover, theme, now, cx);
-            (close, width, false)
+    ) -> Option<AnyElement> {
+        if !host.is_current || session != self.shown_id() {
+            return None;
         }
+        let token = self.presented_tab(tab)?;
+        Some(self.tab_restore_button(tab, token, TAB_CLOSE_SIDE, theme, cx).into_any_element())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// A tab row's close button over the end of its title, built unseen for assistive technology.
     pub(super) fn sidebar_close_button(
         &mut self,
-        host: &SidebarHost,
-        session: &str,
-        tab: &str,
-        hover: f32,
+        target: CloseTarget,
+        reach: CloseReach,
         theme: &Theme,
         now: Instant,
         cx: &mut Context<Self>,
-    ) -> (AnyElement, f32) {
+    ) -> Option<SidebarClose> {
+        let CloseTarget { host, session, tab, title } = target;
         let key = row_key(host, true, &format!("close:{session}:{tab}"));
         let armed = self.close_armed(&key);
+        let shown = if armed || reach.selected { 1.0 } else { reach.hover };
+        self.close_guard.note(&key, shown, now);
+        if shown == 0.0 && !reach.a11y {
+            return None;
+        }
         let width = if armed { 48.0 } else { TAB_CLOSE_SIDE };
-        let slot = div().h(px(TAB_CLOSE_SIDE)).w(px(width)).flex_shrink_0();
-        self.close_guard.note(&key, hover, now);
-        if hover == 0.0 {
-            return (slot.into_any_element(), width);
+        let name = if armed { "Confirm Close Tab" } else { crate::toolbar::CLOSE_TAB };
+        let press = {
+            let (host, session, tab, key) = (host.clone(), session.to_owned(), tab.to_owned(), key.clone());
+            move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                ws.press_sidebar_close(&host, &session, &tab, &key, window, cx)
+            }
+        };
+        let slot = div()
+            .id(SharedString::from(key.clone()))
+            .role(Role::Button)
+            .aria_label(format!("{name}: {title}"))
+            .h(px(TAB_CLOSE_SIDE))
+            .w(px(width))
+            .flex_shrink_0()
+            .on_a11y_action(accesskit::Action::Click, {
+                let ws = cx.weak_entity();
+                let press = press.clone();
+                move |_, window, cx| {
+                    let _ = ws.update(cx, |ws, cx| {
+                        if ws.toolbar_tab_action_available(window) {
+                            press(ws, window, cx);
+                        }
+                    });
+                }
+            });
+        if shown == 0.0 {
+            // Unseen, it has no pointer handlers, so a click there lands on the row.
+            return Some(SidebarClose { element: slot.into_any_element(), width, shown });
         }
         let drop_target = (self.pane_drag_captures_pointer() && host.is_current && session == self.shown_id())
             .then(|| tab.to_owned());
-        let (host, session, tab) = (host.clone(), session.to_owned(), tab.to_owned());
-        let tip_key = key.clone();
-        let probed = SharedString::from(key.clone());
+        let (tip_key, guard_key) = (key.clone(), key.clone());
+        let probed = SharedString::from(key);
         let button = slot
-            .id(SharedString::from(key.clone()))
-            .role(Role::Button)
-            .aria_label(crate::toolbar::CLOSE_TAB)
             .flex()
             .items_center()
             .justify_center()
             .rounded_full()
-            .opacity(hover)
             .text_color(color(theme.muted))
             .hover(|d| d.bg(alpha(theme.danger, crate::header::CLOSE_HOVER_WASH)).text_color(color(theme.danger)))
             .when(armed, |d| {
@@ -405,36 +446,22 @@ impl Workspace {
             .when(!armed, |d| d.child(compact(IconName::X)))
             .when_some(drop_target, |d, tab| self.watch_pane_drop_close(d, tab))
             .on_mouse_down(MouseButton::Left, {
-                let key = key.clone();
+                let key = guard_key.clone();
                 cx.listener(move |ws, _, window, cx| {
-                    // A press before the button has settled under the pointer
-                    // goes on to the row, which selects the tab or starts a drag.
+                    // A press before the button has settled goes on to the row, which selects the tab.
                     if ws.close_guard.press(&key, Instant::now(), ws.close_armed(&key)) {
                         cx.stop_propagation();
                         ws.settle_open(window, cx);
                     }
                 })
             })
-            .on_click({
-                let (key, host, session, tab) = (key.clone(), host.clone(), session.clone(), tab.clone());
-                cx.listener(move |ws, ev: &ClickEvent, window, cx| {
-                    if matches!(ev, ClickEvent::Mouse(_)) && !ws.close_guard.take_press(&key) {
-                        return;
-                    }
-                    cx.stop_propagation();
-                    ws.sidebar_close_clicked(&key, &host, &session, &tab, window, cx);
-                })
-            })
-            .on_a11y_action(accesskit::Action::Click, {
-                let workspace = cx.weak_entity();
-                move |_, window, cx| {
-                    let _ = workspace.update(cx, |ws, cx| {
-                        if ws.toolbar_tab_action_available(window) {
-                            ws.sidebar_close_clicked(&key, &host, &session, &tab, window, cx);
-                        }
-                    });
+            .on_click(cx.listener(move |ws, ev: &ClickEvent, window, cx| {
+                if matches!(ev, ClickEvent::Mouse(_)) && !ws.close_guard.take_press(&guard_key) {
+                    return;
                 }
-            });
+                cx.stop_propagation();
+                press(ws, window, cx);
+            }));
         // The same tooltip the toolbar's tab carries, with the user's key.
         let button = command_tip(
             button,
@@ -447,15 +474,16 @@ impl Workspace {
         )
         .map(|d| crate::bounds::watching(d, probed))
         .into_any_element();
-        (button, width)
+        Some(SidebarClose { element: button, width, shown })
     }
 
-    fn sidebar_close_clicked(
+    /// Closes the row's tab, or arms its close button when the close policy asks first.
+    fn press_sidebar_close(
         &mut self,
-        key: &str,
         host: &SidebarHost,
         session: &str,
         tab: &str,
+        key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -464,6 +492,19 @@ impl Workspace {
             self.sidebar_row_action(host, session.to_owned(), Some(tab.to_owned()), window, cx);
             self.close_click_confirmed = false;
         }
+    }
+
+    /// Shift+Delete in **Filter Tabs**; a presented tab has no close button, so it is left alone.
+    pub(crate) fn close_selected_sidebar_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let targets = self.sidebar_navigable();
+        let Some(ix) = self.sidebar_state.clamped_selection(targets.len()) else { return };
+        let Some((host, session, tab)) = targets.into_iter().nth(ix) else { return };
+        if host.is_current && session == self.shown_id() && self.presented_tab(&tab).is_some() {
+            return;
+        }
+        let key = row_key(&host, true, &format!("close:{session}:{tab}"));
+        self.press_sidebar_close(&host, &session, &tab, &key, window, cx);
+        cx.notify();
     }
 
     pub(super) fn sidebar_groups(&self) -> Vec<SidebarGroup> {

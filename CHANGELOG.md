@@ -9,9 +9,14 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Added
+
+- In **Filter Tabs**, Shift+Delete closes the selected tab, or asks first, as **Closing work** says. Screen readers can find each sidebar tab's close button, named after the tab, without the pointer over the row.
+
 ### Changed
 
 - In `rex-gui`, a click on a tab's × selects the tab until 150 ms after the × starts to appear under the pointer. A click aimed at the end of a tab's title no longer starts a close when the × comes out under it. Enter on a focused × and screen reader clicks still act at once.
+- With **Toolbar layout** set to **Left** or **Right**, a sidebar tab's title runs to the end of its row. The close button appears over the end of the title while the pointer is over the row, so the title no longer stops short at rest.
 
 ### Fixed
 

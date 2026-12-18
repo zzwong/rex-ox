@@ -61,9 +61,7 @@ impl EmptyPreedit {
 }
 
 impl Workspace {
-    /// GPUI runs a focused field's own bindings, such as Enter accepting the
-    /// highlighted row, before any key listener, so a list row binding in the
-    /// palette or the Activity filter is resolved here first.
+    /// Field bindings such as Enter run before key listeners, so list row keys and Shift+Delete in **Filter Tabs** go here.
     pub(super) fn intercept_list_row_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
         let id = window.window_handle().window_id();
         let this = cx.entity().downgrade();
@@ -73,6 +71,17 @@ impl Workspace {
             }
             let _ = this.update(cx, |ws, cx| {
                 if ws.switcher_is_open() {
+                    return;
+                }
+                let key = &ev.keystroke;
+                // The field binds Shift+Delete to deleting forward, and bindings run before key listeners.
+                if key.key == "delete" && key.modifiers == Modifiers::shift() && ws.sidebar_filter_focused(window, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    // A held key must not arm and then confirm the close.
+                    if !gpui_linux::last_key_held() {
+                        ws.close_selected_sidebar_tab(window, cx);
+                    }
                     return;
                 }
                 let field = match (&ws.palette, &ws.activity_panel) {
@@ -86,7 +95,6 @@ impl Workspace {
                 if !field.is_some_and(|field| field.is_focused(window)) {
                     return;
                 }
-                let key = &ev.keystroke;
                 let command = shortcut_with_physical(key, keys::current_physical(), &ws.keys);
                 if let Some(Command::HighlightListRow(down)) = command {
                     window.prevent_default();

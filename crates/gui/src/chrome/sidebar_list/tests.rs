@@ -345,6 +345,177 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
     );
 }
 
+#[::core::prelude::v1::test]
+fn a_tab_titles_column_runs_to_the_row_padding_and_keeps_its_width_under_the_pointer() {
+    use super::{ROW_GAP, ROW_PAD, TAB_CLOSE_SIDE, tab_row_end};
+    let rest = tab_row_end(None, TAB_CLOSE_SIDE, 0.0, 0.0);
+    assert_eq!(rest.column, ROW_PAD, "at rest nothing is reserved for the close button");
+    assert_eq!(rest.badge, ROW_PAD);
+    for shown in [0.4, 1.0] {
+        let hovered = tab_row_end(None, TAB_CLOSE_SIDE, shown, 0.0);
+        assert_eq!(hovered.column, rest.column, "the pointer must not move the column's end");
+    }
+    // A trail moves left past the button and the scrim gap; a badge stays left of the trail.
+    let trail = 18.0;
+    for close_w in [TAB_CLOSE_SIDE, 48.0] {
+        let hovered = tab_row_end(None, close_w, 1.0, trail);
+        assert!(hovered.column + hovered.trail_shift >= ROW_PAD + close_w);
+        assert!(hovered.badge >= hovered.column + hovered.trail_shift + trail);
+    }
+    // A presented tab's restore button keeps its place, and the title stops before it.
+    let presented = tab_row_end(Some(TAB_CLOSE_SIDE), TAB_CLOSE_SIDE, 1.0, trail);
+    assert_eq!(presented.column, ROW_PAD + TAB_CLOSE_SIDE + ROW_GAP);
+    assert_eq!(presented.trail_shift, 0.0);
+    assert_eq!(presented.badge, presented.column + trail);
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_readers() {
+    use gpui_kit::VisualTestContext;
+    use serde_json::Map;
+
+    fn descendants<'a>(nodes: &'a Map<String, Value>, node: &'a Value, out: &mut Vec<&'a Value>) {
+        for child in node["children"].as_array().into_iter().flatten() {
+            if let Some(child) = child.as_str().and_then(|id| nodes.get(id)) {
+                out.push(child);
+                descendants(nodes, child, out);
+            }
+        }
+    }
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_readers",
+        |workspace, cx| {
+            cx.simulate_resize(size(px(1280.0), px(800.0)));
+            cx.simulate_accessibility_activation();
+            cx.update(|_, cx| crate::workspace::bind_keys(cx));
+            let (scroll, fill) = workspace
+                .update(cx, |ws, _, cx| {
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    ws.sidebar_open = true;
+                    ws.motion = Style::Off;
+                    assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 3, 1), cx));
+                    ws.sessions.load(
+                        vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                    (ws.sidebar_scroll.clone(), super::row_fill(&ws.interface_theme(), 1.0))
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let read_tree = |cx: &mut VisualTestContext| -> Value {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap()
+                })
+            };
+            let tree = read_tree(cx);
+            let nodes = tree["nodes"].as_object().unwrap();
+            for i in 0..3 {
+                let title = format!("Tab {i}");
+                let row = nodes
+                    .values()
+                    .find(|n| n["aria"]["role"] == "TreeItem" && n["aria"]["label"] == title.as_str())
+                    .unwrap_or_else(|| panic!("a row for {title}"));
+                let mut under = Vec::new();
+                descendants(nodes, row, &mut under);
+                let name = format!("Close Tab: {title}");
+                assert_eq!(
+                    under
+                        .iter()
+                        .filter(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == name.as_str())
+                        .count(),
+                    1,
+                    "{title} has its close button in the tree without the pointer"
+                );
+            }
+
+            // Under the pointer the button sits on a scrim that ends at the row's padding.
+            let row = tab_slot(&scroll, 1);
+            let scrim = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let scale = window.scale_factor();
+                    window
+                        .painted_quads()
+                        .into_iter()
+                        .filter(|q| q.background.as_solid() == Some(crate::theme::color(fill)))
+                        .map(|q| q.bounds.map(|p| px(p.0 / scale)))
+                        .find(|b| b.top() >= row.top() && b.bottom() <= row.bottom())
+                })
+            };
+            let title =
+                |cx: &mut VisualTestContext| cx.debug_bounds("sidebar-title:w:fixture-tab-1").expect("Tab 1's title");
+            assert_eq!(scrim(cx), None, "no scrim at rest");
+            let at_rest = title(cx);
+            assert!((at_rest.right() - (row.right() - px(super::ROW_PAD))).abs() < px(0.5), "{at_rest:?} in {row:?}");
+            cx.simulate_mouse_move(row.center(), None, Default::default());
+            let covered = scrim(cx).expect("a scrim under the pointer");
+            assert!((covered.right() - (row.right() - px(super::ROW_PAD))).abs() < px(0.5), "{covered:?} in {row:?}");
+            assert!(covered.left() > row.left() + px(super::ROW_PAD));
+            assert_eq!(title(cx), at_rest, "the pointer must not move the title column");
+            cx.simulate_mouse_move(point(px(1000.0), px(700.0)), None, Default::default());
+
+            // Selection in Filter Tabs brings the row's button out, and the guard counts it from that frame.
+            let close_key = |tab: &str| format!("close:fixture:{tab}");
+            let selected_at = std::time::Instant::now();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.focus_sidebar_filter(window, cx);
+                    ws.sidebar_filter_move(1, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let _ = read_tree(cx);
+            workspace
+                .update(cx, |ws, _, _| {
+                    let (host, session, tab) = ws.sidebar_navigable().swap_remove(1);
+                    let key = crate::chrome::sidebar_ui::row_key(&host, true, &format!("close:{session}:{tab}"));
+                    let ready = selected_at + crate::chrome::CLOSE_READY;
+                    assert!(!ws.close_guard.press(&key, ready - std::time::Duration::from_millis(1), false));
+                    assert!(ws.close_guard.press(&key, std::time::Instant::now() + crate::chrome::CLOSE_READY, false));
+                    assert!(ws.close_guard.take_press(&key));
+                })
+                .unwrap();
+
+            // Tab and Shift+Tab move the selection and leave the keys in the filter.
+            for (keys, selected) in [("tab", 2), ("shift-tab", 1)] {
+                cx.simulate_keystrokes(keys);
+                cx.run_until_parked();
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        assert!(ws.sidebar_filter_focused(window, cx), "{keys} keeps the filter focused");
+                        assert_eq!(ws.sidebar_state.clamped_selection(3), Some(selected), "{keys}");
+                    })
+                    .unwrap();
+            }
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.sidebar_filter.update(cx, |input, cx| input.set_value("Tab", window, cx));
+                    ws.sidebar_state.set_filter_query("Tab".into());
+                })
+                .unwrap();
+            cx.run_until_parked();
+
+            // Shift+Delete presses the selected row's button without editing the filter.
+            cx.simulate_keystrokes("home shift-delete");
+            cx.run_until_parked();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    assert_eq!(ws.sidebar_filter.read(cx).value().to_string(), "Tab", "the field keeps its text");
+                    assert!(ws.sidebar_filter_focused(window, cx));
+                    let targets = ws.sidebar_navigable();
+                    let ix = ws.sidebar_state.clamped_selection(targets.len()).unwrap();
+                    let (armed, _) = ws.armed_close.as_ref().expect("Shift+Delete presses the selected button");
+                    assert!(armed.ends_with(&close_key(&targets[ix].2)), "{armed}");
+                })
+                .unwrap();
+        },
+    );
+}
+
 fn fixture_view(session: &str, active: usize, count: usize, revision: u64) -> Value {
     let windows: Vec<_> =
         (0..count).map(|i| json!({"window_id": format!("{session}-tab-{i}"), "label": format!("Tab {i}")})).collect();

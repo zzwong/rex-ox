@@ -336,6 +336,27 @@ def probe(s, out, revision, baseline=False, speech=None, *, pane_menu=False):
         leaf = find(TAB_MARKERS[0], "tree item")
         assert not states(leaf) & DISCLOSURE, states(leaf)
         print(f"PASS leaf {TAB_MARKERS[0]!r}: no disclosure states")
+        def close_button(name):
+            return next((n for role in ("push button", "button") if (n := find_now(name, role))), None)
+
+        # The close button is exported for every row, including rows the pointer is not over.
+        for marker in TAB_MARKERS:
+            close = s.wait_for(f"close button for {marker!r}", lambda marker=marker: close_button(f"Close Tab: {marker}"))
+            ancestors = []
+            node = close.get_parent()
+            while node is not None and len(ancestors) < 8:
+                ancestors.append((node.get_role_name(), node.get_name()))
+                node = node.get_parent()
+            assert ("tree item", marker) in ancestors, ancestors
+            print(f"PASS {marker!r} row names its close button")
+        # No row has its close button drawn, so the Click below goes to an unseen button.
+        s.bounds.wait("no drawn sidebar close button",
+                      lambda state: not any(re.search(r"(^|:)close:[^:]+:[^:]+$", name) for name in state))
+        # The default close policy arms on the first press, so the tab survives for the steps below.
+        click(close_button(f"Close Tab: {TAB_MARKERS[1]}"))
+        s.wait_for("an armed close button", lambda: close_button(f"Confirm Close Tab: {TAB_MARKERS[1]}"))
+        s.wait_for("the armed close button to lapse", lambda: close_button(f"Close Tab: {TAB_MARKERS[1]}"))
+        print(f"PASS AT-SPI Click armed the unseen close button of {TAB_MARKERS[1]!r}")
         drain_events()
         expanded_events.clear()
         s.click(suffix=bounds_id)
