@@ -132,15 +132,15 @@ pixel was the glyph core. Ratios use WCAG relative luminance.
 
 All 216 samples per cell run stayed above 4.5:1. The minimum fell from
 13.883 at 100% to 8.947 at 85% and 5.170 at 70% over the light
-wallpaper. Dark wallpaper stayed above 12.4:1 because the light theme
-foreground has more contrast against it. The cursor block measured
+wallpaper. Dark wallpaper stayed above 12.4:1 because the dark theme's
+light foreground has more contrast against it. The cursor block measured
 10.415:1 at 100%, 6.712–7.161:1 at 85% over light, and 3.842–4.399:1
 at 70% over light; cursor pixels were the exact theme color `#ffb454`
 (148 pixels) in every capture. Theme-tinted selection text measured
-6.909–6.940:1, and its opaque highlight was `#5c4424` at 100% and
-`#5d4424` below 100%, unchanged across wallpapers. Only the default
-terminal foreground was measured; muted and faint palette colors and
-inactive-pane opacities were not.
+6.909–6.940:1, and its opaque highlight was `#5c4424` at 100% on X11;
+Wayland at 100% over the dark wallpaper measured `#5d4424`, as did both
+backends below 100%. Only the default terminal foreground was measured;
+muted and faint palette colors and inactive-pane opacities were not.
 
 | Feature | X11 compositor | X11 no compositor | Wayland |
 | --- | --- | --- | --- |
@@ -148,7 +148,7 @@ inactive-pane opacities were not.
 | Cursor exact `#ffb454` pixels | 148 every run | 148 every run | 148 every run |
 | Image exact quadrant pixels each | 2773 every run | 2773 every run | 2773 every run |
 | Menu exact `#221e18` pixels | 104542 (84.2%) | 104542 (84.2%) | 104558 (84.2%) |
-| Palette exact `#221e18` pixels | 200991 (27.8%) | 200991 (27.8%) | 200991 (28.8%) |
+| Palette exact expected color pixels | 200991 (27.8%) | 200991 (27.8%) | 200991 (28.8%) |
 | Floating card exact `#17140f` pixels | 419773 (91.6%) | 419773 (91.6%) | 379535 (91.0%) |
 | Separate pane background samples | 6 of 6 `#17140f` | 6 of 6 `#17140f` | 6 of 6 `#17140f` |
 
@@ -312,5 +312,19 @@ were not. The X11 compositor check tests selection ownership once at
 startup. The reduced-motion check used GNOME's animations key; the
 reduced-motion key alone still animated in the lab and a private portal
 fixture was not completed.
+All performance numbers came from one Xvfb display with lavapipe, and
+no Wayland performance run was made.
+
+With `REX_LAB_BACKGROUND_OPACITY` below 100, the prototype paints one
+root fill in the theme background color and skips each pane's own
+default background (`Paper::Surface`). A program that changes its
+pane's default background with OSC 11 therefore shows the theme color
+through the translucency, not its own. The opaque selection is mixed
+over the pane's own background, so in that case the selection and the
+area under it do not match. Skipping that background also drops the
+part of **Surface opacity** fading beyond the shared veil when
+**Surface opacity** is below **Content opacity**; nothing is lost at
+the 70/70 defaults.
+
 The prototype removes the window drop shadow while active, which is a
 visible change at the edges.

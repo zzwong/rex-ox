@@ -1023,6 +1023,9 @@ saved Unix host and [The relay](#the-relay) for audit limitations.
    short recording with `record` on X11. Run `down` and `check` before
    removing each lab directory.
 
+See the [window transparency study](lab-window-transparency.md) for the
+background-only transparency prototype, its numbers and its limits.
+
 Do not treat a headless lab as a physical desktop check.
 
 ## Run the guided laptop hardware checks
