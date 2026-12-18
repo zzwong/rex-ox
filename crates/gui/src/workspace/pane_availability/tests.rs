@@ -454,6 +454,80 @@ fn a_reported_failure_stays_while_the_control_is_down_at_r42() {
 }
 
 #[::core::prelude::v1::test]
+fn a_new_control_at_an_older_revision_drops_the_old_controls_report() {
+    with_test_workspace(
+        module_path!(),
+        "a_new_control_at_an_older_revision_drops_the_old_controls_report",
+        |owner, cx| {
+            let _old = attach(owner, cx, view(1, None, None));
+            deliver(owner, cx, None, availability_event("pane", Some(crashed())));
+            assert!(owner.update(cx, |ws, _, _| ws.pane_availability("pane").is_some()).unwrap());
+            let (rt, mut peer) = owner
+                .update(cx, |ws, _, _| {
+                    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                    let listener = rt.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
+                    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                    let (connected, peer) = rt.block_on(async {
+                        tokio::join!(
+                            rex_core::control::Control::connect(&endpoint),
+                            crate::workspace::tests::accept_test_peer_with_revision(&listener, false, 41)
+                        )
+                    });
+                    let (ctl, _events) = connected.unwrap();
+                    assert_eq!(ctl.connection(), 1);
+                    crate::workspace::tests::install_test_terminal_control(ws, ctl, rt.handle().clone(), |error| {
+                        panic!("{error}")
+                    });
+                    assert!(ws.apply_view(view(1, None, None)));
+                    assert!(ws.pane_availability("pane").is_none());
+                    (rt, peer)
+                })
+                .unwrap();
+            type_key(owner, cx, 'a');
+            assert_eq!(typed_key(&next(&rt, &mut peer)), "a");
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn an_available_main_window_pane_has_one_accessible_node() {
+    use crate::motion::Style;
+    use crate::workspace::tests::{install_test_terminal_peer, show_test_snapshot, with_test_native_input_workspace};
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "an_available_main_window_pane_has_one_accessible_node",
+        |workspace, cx| {
+            cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.0), gpui_kit::px(600.0)));
+            let _fixture = workspace
+                .update(cx, |ws, _, _| {
+                    let (rt, peer) = install_test_terminal_peer(ws);
+                    ws.motion = Style::Off;
+                    let mut first = two_pane_view(1, "pane", None);
+                    first["windows"][0]["layers"][0]["blocks"][0]["title"] = json!("Lab Alpha");
+                    show_test_snapshot(ws, first);
+                    (rt, peer)
+                })
+                .unwrap();
+            cx.simulate_accessibility_activation();
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let labelled = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .map(|node| &node["aria"])
+                    .filter(|aria| aria["label"] == "Lab Alpha")
+                    .count();
+                assert_eq!(labelled, 1, "expected one node for an available pane in {tree}");
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_main_window_unavailable_pane_describes_its_state_without_a_visible_header() {
     use crate::motion::Style;
     use crate::settings::HeaderMode;

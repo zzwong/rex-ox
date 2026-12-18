@@ -484,10 +484,14 @@ With `rex-gui` attached, the block first became unavailable with
 `plugin_crashed`. `rex-gui` shows the pane in its own window with the same
 state and input rules as the main window.
 
+In isolated X11 and PTY labs at r47 and capped at r41, typing in the
+terminal beside the plugin block reached the shell before the plugin stopped,
+while it was unavailable and after it came back. The lab plugin could not
+declare a `ui`, so at r47 it showed the placeholder for a block without one;
+see [Block interfaces from r47](#block-interfaces-from-r47).
+
 Neither client creates plugin blocks, and neither reads the plugin
-generation or `plugins_changed`. The lab plugin could not declare a `ui`;
-see [Block interfaces from r47](#block-interfaces-from-r47) for how the
-clients treat blocks that do.
+generation or `plugins_changed`.
 
 ## Block interfaces from r47
 

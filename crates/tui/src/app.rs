@@ -158,6 +158,7 @@ enum AppMsg {
     FocusFailed {
         connection: u64,
         session_id: String,
+        request: u64,
     },
     PointerPasteFinished(u64),
     MouseMode(pointer::ModeReply),
@@ -318,6 +319,13 @@ enum Drag {
     Select { block: String, at: PanePoint },
 }
 
+struct PendingFocus {
+    request: u64,
+    connection: u64,
+    session: String,
+    block: String,
+}
+
 struct App {
     launch_server: String,
     host_name: Option<String>,
@@ -338,7 +346,8 @@ struct App {
     navigation: navigation::Navigation,
     terminals: Terminals,
     pane_availability: rex_core::availability::Reported,
-    pending_focus: Option<(u64, String, String)>,
+    pending_focus: Option<PendingFocus>,
+    focus_requests: u64,
     pane_sizing: session::PaneSizing,
     /// The host terminal's colors, which programs in the session's
     /// terminals see as theirs while this client owns them.
@@ -855,6 +864,7 @@ impl App {
             terminals: Terminals::default(),
             pane_availability: Default::default(),
             pending_focus: None,
+            focus_requests: 0,
             pane_sizing,
             theme: None,
             startup_background_until: None,
@@ -1473,13 +1483,14 @@ impl App {
                 }
                 // An empty label restores the name Rex generated.
                 if let Some(window) = window {
-                    self.call_on(
+                    let _ = self.call_on(
                         connection,
                         "session.set_window_label",
                         json!({"session_id": session, "window_id": window, "label": text}),
                     );
                 } else {
-                    self.call_on(connection, "session.set_label", json!({"session_id": session, "label": text}));
+                    let _ =
+                        self.call_on(connection, "session.set_label", json!({"session_id": session, "label": text}));
                 }
             }
             PromptKind::NewSession { picker, connection } => {
@@ -1605,25 +1616,30 @@ impl App {
     /// Calls a method in the background. Its effect comes back as events,
     /// and a failure shows in the status line.
     fn call(&mut self, method: &str, payload: Value) {
-        self.call_on(self.attachment.control().connection(), method, payload);
+        let _ = self.call_on(self.attachment.control().connection(), method, payload);
     }
 
-    fn call_on(&mut self, connection: u64, method: &str, payload: Value) {
-        if method.starts_with("session.focus_") {
+    fn call_on(&mut self, connection: u64, method: &str, payload: Value) -> Option<u64> {
+        let focus = method.starts_with("session.focus_");
+        if focus {
             self.reset_navigation();
         }
+        let request = focus.then(|| {
+            self.focus_requests = self.focus_requests.wrapping_add(1);
+            self.focus_requests
+        });
         let response = self.attachment.control().request_on_connection(connection, method, payload);
-        let focus = method.starts_with("session.focus_");
         let session_id = focus.then(|| self.attachment.session().to_owned());
         let (tx, method) = (self.msg_tx.clone(), method.to_owned());
         self.tasks.spawn(async move {
             if let Err(e) = response.await {
                 let _ = tx.send(AppMsg::Status(format!("{method}: {e:#}")));
-                if let Some(session_id) = session_id.filter(|_| !rex_core::control::is_outcome_unknown(&e)) {
-                    let _ = tx.send(AppMsg::FocusFailed { connection, session_id });
+                if let (Some(session_id), Some(request)) = (session_id, request) {
+                    let _ = tx.send(AppMsg::FocusFailed { connection, session_id, request });
                 }
             }
         });
+        request
     }
 
     fn copy(&mut self, text: &str) {
@@ -1965,11 +1981,14 @@ impl App {
         if let Some(connection) = context.connection.filter(|&connection| self.accepts(connection)) {
             if method.starts_with("session.focus_") {
                 self.supersede_pointer_focus();
-                self.pending_focus = self
-                    .relative_focus_target(method, &payload)
-                    .map(|block| (connection, self.attachment.session().to_owned(), block));
+                let target = self.relative_focus_target(method, &payload);
+                let session = self.attachment.session().to_owned();
+                let request = self.call_on(connection, method, payload);
+                self.pending_focus =
+                    target.zip(request).map(|(block, request)| PendingFocus { request, connection, session, block });
+            } else {
+                let _ = self.call_on(connection, method, payload);
             }
-            self.call_on(connection, method, payload);
         } else {
             self.connection_changed();
         }
@@ -2430,10 +2449,14 @@ impl App {
                 }
             }
             AppMsg::PointerFocus(reply) => self.pointer_focus_replied(reply),
-            AppMsg::FocusFailed { connection, session_id } => {
+            AppMsg::FocusFailed { connection, session_id, request } => {
                 if self.accepts(connection)
                     && self.attachment.session() == session_id
-                    && self.pending_focus.as_ref().is_some_and(|(c, s, _)| *c == connection && *s == session_id)
+                    && self.pending_focus.as_ref().is_some_and(|pending| {
+                        pending.request == request
+                            && pending.connection == connection
+                            && pending.session == session_id
+                    })
                 {
                     self.pending_focus = None;
                 }

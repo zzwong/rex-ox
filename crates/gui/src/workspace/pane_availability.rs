@@ -23,9 +23,30 @@ impl Workspace {
     }
 
     fn connection_revision(&self, connection: u64) -> Option<u64> {
-        self.pane_availability
-            .revision(connection)
-            .or_else(|| self.installed_control().and_then(|ctl| ctl.connection_info()).map(|info| info.revision))
+        if let Some(ctl) = self.installed_control().filter(|ctl| ctl.is_up())
+            && let Some(info) = ctl.connection_info()
+        {
+            return Some(info.revision);
+        }
+        if self.pane_availability_incarnation != self.incarnation() {
+            return None;
+        }
+        self.pane_availability.revision(connection)
+    }
+
+    /// Drops reports kept for a control this root has since replaced.
+    pub(super) fn sync_pane_availability_control(&mut self) {
+        let incarnation = self.incarnation();
+        if self.pane_availability_incarnation == incarnation {
+            return;
+        }
+        self.pane_availability_incarnation = incarnation;
+        self.clear_pane_availability();
+    }
+
+    fn clear_pane_availability(&mut self) {
+        self.pane_availability.clear();
+        self.sync_unavailable_input();
     }
 
     fn availability_enabled(&self, connection: u64) -> bool {
@@ -34,6 +55,7 @@ impl Workspace {
 
     /// The admitted view is the authority over what events reported.
     pub(super) fn settle_pane_availability(&mut self) {
+        self.sync_pane_availability_control();
         let connection = self.accepted_epoch();
         match self.connection_revision(connection).filter(|&r| r >= rex_core::availability::REVISION) {
             Some(revision) => {
@@ -50,6 +72,7 @@ impl Workspace {
     }
 
     pub(super) fn forget_pane_availability(&mut self, block: &str) {
+        self.sync_pane_availability_control();
         self.pane_availability.forget(block);
         self.sync_unavailable_input();
     }
@@ -66,6 +89,7 @@ impl Workspace {
     /// the accepted live socket's events count, so a late one from a
     /// replaced connection changes nothing.
     pub(super) fn on_block_availability(&mut self, connection: u64, payload: &Value, cx: &mut Context<Self>) {
+        self.sync_pane_availability_control();
         if !self.current_control(connection) || !self.availability_enabled(connection) {
             return;
         }

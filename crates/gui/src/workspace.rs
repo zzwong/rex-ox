@@ -533,6 +533,7 @@ pub struct Workspace {
     pub(crate) terminals: TerminalStreams,
     theme_delivery: ThemeDelivery,
     pane_availability: rex_core::availability::Reported,
+    pane_availability_incarnation: u64,
     pub(crate) msg_tx: mpsc::UnboundedSender<Msg>,
     /// Calls whose order matters, such as theme changes and a divider
     /// being dragged, go through one task: the server may run requests sent
@@ -1484,6 +1485,7 @@ impl Workspace {
             terminals,
             theme_delivery: ThemeDelivery::default(),
             pane_availability: Default::default(),
+            pane_availability_incarnation: 0,
             msg_tx,
             ordered_tx: None,
             focus_order: FocusOrder::default(),
@@ -1795,6 +1797,7 @@ impl Workspace {
         ));
         crate::sidebar_ssh::note_attachment(self.endpoint(), ctl.ssh_attachment(connection));
         self.control_state.install(bootstrap, ctl);
+        self.sync_pane_availability_control();
         self.bind_clipboard(instance_id.as_deref().unwrap_or_default(), connection, cx);
         self.fetch_pane_drop_methods();
         self.observe_creators();
