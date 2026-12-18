@@ -1001,6 +1001,170 @@ mod report_dispatch {
         );
     }
 
+    fn pixel_scroll(cx: &mut VisualTestContext, position: Point<Pixels>, phase: TouchPhase, dy: f32, finger: bool) {
+        let event = ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
+            modifiers: Modifiers::default(),
+            touch_phase: phase,
+            source: ScrollSource::Pointer,
+        };
+        if finger {
+            gpui_kit::with_finger_pointer_scroll(|| cx.simulate_event(event));
+        } else {
+            cx.simulate_event(event);
+        }
+    }
+
+    /// The scrollback offset and held fraction of "b1", and every byte the
+    /// pane's program has been sent.
+    fn view_and_bytes(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> ((u64, u32), Vec<u8>) {
+        cx.read(|app| {
+            let ws = workspace.read(app).unwrap();
+            let term = ws.terminals.get("b1").unwrap();
+            let offset = term.pane.terminal().unwrap().scrollbar().unwrap().offset;
+            let bytes = ws.test_writes.borrow().iter().flat_map(|(_, bytes)| bytes.clone()).collect();
+            ((offset, term.fraction_bits()), bytes)
+        })
+    }
+
+    /// Lets every timer a lift could have started run out, then checks that
+    /// the view and the program's input stayed where the last event left them.
+    fn assert_lift_is_inert(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext, position: Point<Pixels>) {
+        let before = view_and_bytes(workspace, cx);
+        pixel_scroll(cx, position, TouchPhase::Ended, 0.0, true);
+        for _ in 0..40 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(16));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert!(view_and_bytes(workspace, cx) == before, "a finger lift must not move the view or reach the program");
+    }
+
+    fn lift_workspace(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext, content: &[u8]) -> Point<Pixels> {
+        workspace
+            .update(cx, |ws, _, _| {
+                tracking_panes(ws, content, false);
+                ws.settings.smooth_scrolling = true;
+                ws.settings.smooth_terminal_resizing = false;
+            })
+            .unwrap();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        at(cx.read(|app| workspace.read(app).unwrap().surface.painted_grids["b1"]), 2.5)
+    }
+
+    #[test]
+    fn a_finger_lift_on_the_primary_screen_ends_the_scroll_where_the_finger_left_it() {
+        with_test_native_input_workspace(
+            module_path!(),
+            "a_finger_lift_on_the_primary_screen_ends_the_scroll_where_the_finger_left_it",
+            |workspace, cx| {
+                let position = lift_workspace(workspace, cx, &b"Lab line\r\n".repeat(400));
+                assert!(
+                    cx.read(|app| workspace.read(app).unwrap().scroll_route_for("b1")) == Some(ScrollRoute::Precise)
+                );
+                let start = view_and_bytes(workspace, cx).0;
+                for (phase, dy) in [(TouchPhase::Started, 21.0), (TouchPhase::Moved, 23.0), (TouchPhase::Moved, 27.0)] {
+                    pixel_scroll(cx, position, phase, dy, true);
+                }
+                let moved = view_and_bytes(workspace, cx);
+                assert!(moved.0 != start, "the finger's own motion scrolls");
+                assert!(moved.1.is_empty());
+                assert_lift_is_inert(workspace, cx, position);
+                // A second lift, as from a cancelled stream, is just as inert.
+                assert_lift_is_inert(workspace, cx, position);
+            },
+        );
+    }
+
+    fn lift_after_reports(name: &'static str, mode: &'static [u8]) {
+        with_test_native_input_workspace(module_path!(), name, move |workspace, cx| {
+            let position = lift_workspace(workspace, cx, mode);
+            assert!(cx.read(|app| workspace.read(app).unwrap().scroll_route_for("b1")) != Some(ScrollRoute::Precise));
+            for (phase, dy) in [(TouchPhase::Started, 60.0), (TouchPhase::Moved, 60.0), (TouchPhase::Moved, 60.0)] {
+                pixel_scroll(cx, position, phase, dy, true);
+            }
+            assert!(!view_and_bytes(workspace, cx).1.is_empty(), "the program that asked for the wheel receives it");
+            assert_lift_is_inert(workspace, cx, position);
+        });
+    }
+
+    #[test]
+    fn a_finger_lift_leaves_alternate_screen_arrows_to_the_finger() {
+        lift_after_reports("a_finger_lift_leaves_alternate_screen_arrows_to_the_finger", b"\x1b[?1049h\x1b[?1007h");
+    }
+
+    #[test]
+    fn a_finger_lift_leaves_mouse_reports_to_the_finger() {
+        lift_after_reports("a_finger_lift_leaves_mouse_reports_to_the_finger", b"\x1b[?1000h\x1b[?1006h");
+    }
+
+    #[test]
+    fn a_discrete_wheel_stops_with_its_last_notch() {
+        with_test_native_input_workspace(
+            module_path!(),
+            "a_discrete_wheel_stops_with_its_last_notch",
+            |workspace, cx| {
+                let position = lift_workspace(workspace, cx, &b"Lab line\r\n".repeat(400));
+                let start = view_and_bytes(workspace, cx).0;
+                for _ in 0..3 {
+                    cx.simulate_event(ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Lines(point(0.0, 1.0)),
+                        modifiers: Modifiers::default(),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Pointer,
+                    });
+                }
+                let landed = view_and_bytes(workspace, cx);
+                assert!(landed.0 != start);
+                for _ in 0..40 {
+                    cx.executor().advance_clock(std::time::Duration::from_millis(16));
+                    cx.run_until_parked();
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
+                assert!(view_and_bytes(workspace, cx) == landed);
+            },
+        );
+    }
+
+    #[test]
+    fn a_horizontal_swipe_and_its_lift_leave_the_view_and_the_program_alone() {
+        with_test_native_input_workspace(
+            module_path!(),
+            "a_horizontal_swipe_and_its_lift_leave_the_view_and_the_program_alone",
+            |workspace, cx| {
+                use TouchPhase::{Ended, Moved, Started};
+                lift_workspace(workspace, cx, &b"Lab line\r\n".repeat(400));
+                workspace
+                    .update(cx, |ws, _, _| {
+                        ws.settings.toolbar_layout = ToolbarLayout::Left;
+                        ws.settings.sidebar_swipe = SidebarSwipeMode::Swipe;
+                        ws.settings.trackpad_gestures = true;
+                        ws.sidebar_open = true;
+                    })
+                    .unwrap();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                // The sidebar moved the pane.
+                let position = at(cx.read(|app| workspace.read(app).unwrap().surface.painted_grids["b1"]), 2.5);
+                let plain = Modifiers::default();
+                let start = view_and_bytes(workspace, cx);
+                finger_scroll(cx, position, plain, Started, -4.75, 0.0);
+                finger_scroll(cx, position, plain, Moved, -0.25, 0.0);
+                assert!(!cx.read(|app| workspace.read(app).unwrap().sidebar_open));
+                finger_scroll(cx, position, plain, Moved, -20.0, 0.0);
+                finger_scroll(cx, position, plain, Ended, 0.0, 0.0);
+                for _ in 0..40 {
+                    cx.executor().advance_clock(std::time::Duration::from_millis(16));
+                    cx.run_until_parked();
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
+                assert!(view_and_bytes(workspace, cx) == start);
+                assert!(!cx.read(|app| workspace.read(app).unwrap().sidebar_open));
+            },
+        );
+    }
+
     fn assert_reports<const N: usize>(ws: &Workspace, reports: [&str; N]) {
         assert_eq!(ws.test_writes.take(), reports.map(|s| ("b1".to_owned(), s.as_bytes().to_vec())));
     }
