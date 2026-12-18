@@ -9,8 +9,13 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-18
+
 ### Added
 
+- In the main window or a separate pane window, press the Menu key in a focused terminal to open the pane menu. Existing key bindings take priority.
+- Use `sh install.sh --update --package` to update only the installed Debian or RPM package. A separate tarball install keeps its current and previous versions.
+- If a session still fails to refresh after automatic retries, choose **Retry** in `rex-gui` or reopen the current session in `rex-tui`. After **Retry**, you can type in the refreshed terminal without clicking it first.
 - In **Filter Tabs**, Shift+Delete closes the selected tab, or asks first, as **Closing work** says. Screen readers can find each sidebar tab's close button, named after the tab, without the pointer over the row.
 
 ### Changed
@@ -18,18 +23,6 @@ releases, see [stable recipe pins][pins].
 - A tab's close button now closes the tab on the first click. **Undo Close** restores it. **Existing safeguards** in **Closing work** is now **Standard undo**; **Ask if busy** and **Always ask** still ask.
 - In `rex-gui`, a click on a tab's × selects the tab until 150 ms after the × starts to appear under the pointer, and the second click of a double-click also goes to the tab. A click aimed at the end of a tab's title no longer starts a close when the × comes out under it. Enter on a focused × and screen reader clicks still act at once.
 - With **Toolbar layout** set to **Left** or **Right**, a sidebar tab's title runs to the end of its row. The close button appears over the end of the title while the pointer is over the row, so the title no longer stops short at rest.
-
-### Fixed
-
-- While Tailscale is starting, `rex-gui` no longer sends a failure notification or labels an `error` from the server as "Tailscale error:" in **Settings > Server**.
-
-## [1.6.0] - 2026-12-17
-
-### Added
-
-- In the main window or a separate pane window, press the Menu key in a focused terminal to open the pane menu. Existing key bindings take priority.
-- Use `sh install.sh --update --package` to update only the installed Debian or RPM package. A separate tarball install keeps its current and previous versions.
-- If a session still fails to refresh after automatic retries, choose **Retry** in `rex-gui` or reopen the current session in `rex-tui`. After **Retry**, you can type in the refreshed terminal without clicking it first.
 
 ### Fixed
 
@@ -53,6 +46,7 @@ releases, see [stable recipe pins][pins].
 - When another client changes focus, both clients keep typing on the visible pane or pause input until the new pane appears. `rex-gui` keeps input paused through the new pane’s first frame. Both clients retry failed session view reads and discard keys and pastes entered during the pause.
 - For a Debian or RPM package, **Copy update command** and **About Rex Ox** now target the package even when you also have a tarball install.
 - In **Settings > Terminal**, the font controls wrap in narrow windows so both **Line height** buttons and the percentage stay visible.
+- While Tailscale is starting, `rex-gui` no longer sends a failure notification or labels an `error` from the server as "Tailscale error:" in **Settings > Server**.
 
 ## [1.5.0] - 2026-12-15
 
