@@ -221,7 +221,6 @@ fn keymap_notifications_coalesce_and_keep_active_mode_and_local_override() {
                 });
             });
 
-            // The same identity changed nothing.
             f.deliver_event(app, 5, keymap_event("h2"));
             f.expect_quiet();
             app.update(|cx| {
@@ -332,12 +331,10 @@ fn creator_notifications_refresh_the_list_and_block_a_missing_creator() {
                 });
             });
 
-            // An unchanged generation makes no request and changes nothing.
             f.deliver_event(app, 4, creators_event(1));
             f.expect_quiet();
 
-            // A changed generation makes one request; removing the fs creator
-            // blocks the transfer action with a plain sentence.
+            // A changed generation reads once and then blocks transfers with a plain sentence.
             f.deliver_event(app, 5, creators_event(2));
             let second = f.next_request();
             assert_eq!(second["method"], "block_creator.list");
@@ -356,7 +353,6 @@ fn creator_notifications_refresh_the_list_and_block_a_missing_creator() {
                     .unwrap();
             });
 
-            // A detected gap refreshes the list even when nothing else says it changed.
             f.deliver_event(
                 app,
                 6,

@@ -741,8 +741,7 @@ pub struct Workspace {
     keymap_stamp: Option<(u64, u64)>,
     /// The newest keymap request still waiting for its reply.
     keymap_in_flight: Option<u64>,
-    /// The hash and optional instance from a `keymap_changed` event that
-    /// arrived while a read was in flight.
+    /// The `keymap_changed` identity that arrived while a read was in flight.
     keymap_changed_pending: Option<(String, Option<String>)>,
     /// The block creators the server last listed on the current connection.
     creators: rex_core::refresh::CreatorCache,

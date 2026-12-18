@@ -132,8 +132,7 @@ impl Workspace {
         self.ensure_creator_list();
     }
 
-    /// Notes the connection the window is using and re-reads a creator list
-    /// it held before a reconnect.
+    /// Records the window's connection and re-reads a list it held before a reconnect.
     pub(crate) fn observe_creators(&mut self) {
         let (connection, revision) = (self.accepted_epoch(), self.current_control_revision());
         let Some(revision) = revision else { return };
@@ -145,8 +144,7 @@ impl Workspace {
         }
     }
 
-    /// Requests the shared creator list when the current connection has no
-    /// fresh one.
+    /// Requests the shared creator list when the current connection has no fresh one.
     pub(crate) fn ensure_creator_list(&mut self) {
         let (connection, revision) = (self.accepted_epoch(), self.current_control_revision());
         let Some(revision) = revision else { return };

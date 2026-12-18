@@ -307,8 +307,7 @@ impl Workspace {
         self.refresh_mode_step(cx);
     }
 
-    /// A newer notification arrived while a read was in flight. If the reply
-    /// did not already carry that keymap, ask once more.
+    /// Asks once more when a notice arrived mid-read and the reply did not carry that keymap.
     pub(super) fn finish_keymap_pending(&mut self, pending: Option<(String, Option<String>)>, connection: u64) {
         let Some((hash, instance_id)) = pending else { return };
         let covered = connection == self.accepted_epoch()

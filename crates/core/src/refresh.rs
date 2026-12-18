@@ -1,15 +1,8 @@
-//! Keeps a server list fresh without polling.
-//!
-//! A list is read again only when an event says it changed, after a
-//! reconnect, after a gap in events, or just before an action depends on it.
-//! Notifications are coalesced so a burst causes one read, and one notice
-//! that arrives while a read is in flight causes at most one more. Replies
-//! from another connection or from an older request are dropped.
+//! Caches a server list without polling, coalescing change notices and dropping stale replies.
 
 use serde_json::Value;
 
-/// The first revision that reports a creator `generation` and
-/// `block_creators_changed`.
+/// The first revision to report creator `generation` with `block_creators_changed`.
 pub const CREATOR_GENERATION_REVISION: u64 = 43;
 
 /// One `block_creator.list` read to send.
@@ -24,8 +17,7 @@ pub struct CreatorFetch {
 pub struct CreatorFinished {
     /// Whether the reply was accepted and became the applied list.
     pub applied: bool,
-    /// One read to send after this one because a newer notice arrived while
-    /// this read was in flight.
+    /// A newer notice arrived while this read was in flight, so read once more.
     pub follow_up: Option<CreatorFetch>,
 }
 
@@ -59,9 +51,7 @@ impl CreatorCache {
         Self::default()
     }
 
-    /// Notes the connection the client is using now. A reconnect drops any
-    /// reply from the previous connection and, once a list has been read,
-    /// starts the read that replaces it.
+    /// Switches connection, dropping stale replies and re-reading once a list was applied.
     pub fn observe_connection(&mut self, connection: u64, revision: u64) -> Option<CreatorFetch> {
         if self.connection == Some(connection) && self.revision == revision {
             return None;
@@ -75,8 +65,7 @@ impl CreatorCache {
         had_applied.then(|| self.start_fetch(None))
     }
 
-    /// Starts a read if no current list is applied and none is already in
-    /// flight. Used when a consumer asks for the list.
+    /// Reads when the current connection has no applied list and none is in flight.
     pub fn ensure_fetch(&mut self, connection: u64, revision: u64) -> Option<CreatorFetch> {
         if self.connection != Some(connection) || self.revision != revision {
             self.connection = Some(connection);
@@ -107,8 +96,7 @@ impl CreatorCache {
         }
         let notice = Notice { generation: Some(generation), seq };
         if self.in_flight.is_some() {
-            // Keep the newest notice; the reply decides whether a follow-up
-            // is still needed.
+            // Newest notice wins; the reply decides whether it still needs a follow-up.
             self.pending = Some(notice);
             return None;
         }
@@ -123,8 +111,7 @@ impl CreatorCache {
         Some(self.start_fetch(Some(notice)))
     }
 
-    /// Handles the per-session `creator_changed` event below r43, where the
-    /// list has no generation to compare.
+    /// Handles `creator_changed` below r43, where the list has no generation to compare.
     pub fn note_creator_changed(&mut self, connection: u64, revision: u64, seq: Option<u64>) -> Option<CreatorFetch> {
         if revision >= CREATOR_GENERATION_REVISION || self.connection != Some(connection) {
             return None;
@@ -159,8 +146,7 @@ impl CreatorCache {
         Some(self.start_fetch(Some(notice)))
     }
 
-    /// Applies a reply only when it is for the current connection and the
-    /// newest request. Anything else is dropped.
+    /// Applies a reply only for the current connection and newest request; others are dropped.
     pub fn finish(
         &mut self,
         fetch: CreatorFetch,
@@ -332,8 +318,7 @@ mod tests {
     #[test]
     fn an_out_of_order_reply_is_dropped() {
         let mut cache = applied_cache(1);
-        // Two reads only occur across a new connection with the same counter
-        // path; exercise the ordering rule directly with two requests.
+        // Two live reads only occur across a reconnect, so exercise the ordering rule directly.
         let first = cache.note_block_creators_changed(1, 47, 2, Some(2)).expect("first");
         let second = cache.start_fetch(None);
         assert_ne!(first, second);

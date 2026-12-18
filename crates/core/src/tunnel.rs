@@ -76,8 +76,7 @@ fn out_of_descriptors(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
 }
 
-/// Whether a creator's availability lets it run. A null or absent
-/// `availability` is available; otherwise its `state` must be `available`.
+/// A null or absent `availability` means available; otherwise `state` must be `available`.
 fn creator_available(creator: &Value) -> bool {
     match creator.get("availability") {
         None => true,
@@ -86,8 +85,7 @@ fn creator_available(creator: &Value) -> bool {
     }
 }
 
-/// Whether a `block_creator.list` result offers `flavor` from an available
-/// creator.
+/// Whether a `block_creator.list` result offers `flavor` from an available creator.
 pub fn lists_flavor(list: &Value, flavor: &str) -> bool {
     list["creators"].as_array().into_iter().flatten().any(|creator| {
         creator_available(creator) && creator["flavors"].as_array().into_iter().flatten().any(|f| f["flavor"] == flavor)
