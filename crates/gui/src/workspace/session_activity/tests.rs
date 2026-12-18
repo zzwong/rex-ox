@@ -100,7 +100,7 @@ fn a_restored_session_in_the_sidebar_reads_its_terminal_names_again() {
                     json!({"type": "session_created", "payload": {"session": {"session_id": "other", "label": "other"}}});
                 ws.on_server_event(3, &created, (connection, Instant::now(), window), cx);
 
-                let pane = json!({"block_id": "b2", "flavor": "com.superlogical.terminal.shell"});
+                let pane = json!({"block_id": "b2", "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"]});
                 let tab = json!({"window_id": "tab", "focused_block_id": "b2",
                     "layers": [{"kind": "tiled", "layout": {"block_id": "b2"}, "blocks": [pane]}]});
                 let view = json!({"session_id": "other", "revision": 4, "active_window_id": "tab", "windows": [tab]});

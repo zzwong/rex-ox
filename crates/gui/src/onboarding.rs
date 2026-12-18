@@ -63,7 +63,7 @@ supports. Rex Ox keeps its font, theme and shortcut settings in ~/.config/rex-gu
 
 /// Whether a block is the walkthrough's.
 pub fn is_onboarding(block: &Value) -> bool {
-    rex_core::block_view::View::for_kind(block["flavor"].as_str()) == rex_core::block_view::View::Onboarding
+    rex_core::block_view::Interface::of_row(block).view() == rex_core::block_view::View::Onboarding
 }
 
 /// The user's first name, from their GECOS field in /etc/passwd.

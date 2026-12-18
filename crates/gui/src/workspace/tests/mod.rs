@@ -504,9 +504,13 @@ pub(crate) fn pin_test_quick_tab(ws: &mut Workspace) {
 }
 
 pub(crate) fn focused_pane_view(flavor: &str) -> Value {
+    let mut block = json!({"block_id":"b1", "flavor":flavor});
+    if flavor == session::SHELL_FLAVOR || flavor.starts_with(session::TERMINAL_CREATOR) {
+        block["ui"] = json!(["terminal"]);
+    }
     json!({"active_window_id":"w1", "windows":[{
         "window_id":"w1", "focused_block_id":"b1",
-        "layers":[{"blocks":[{"block_id":"b1", "flavor":flavor}]}],
+        "layers":[{"blocks":[block]}],
     }]})
 }
 
@@ -2491,4 +2495,79 @@ fn palette_commands_show_their_keys() {
     ] {
         assert!(items.iter().any(|i| i.action == crate::palette::Action::Run(cmd.clone())), "{cmd:?}");
     }
+}
+
+fn view_at(revision: u64, flavor: &str, ui: Option<serde_json::Value>) -> Value {
+    let mut view = focused_pane_view(flavor);
+    let block = view["windows"][0]["layers"][0]["blocks"][0].as_object_mut().unwrap();
+    match ui {
+        Some(ui) => block.insert("ui".into(), ui),
+        None => block.remove("ui"),
+    };
+    rex_core::block_view::stamp_rows(&mut view, revision);
+    view
+}
+
+#[::core::prelude::v1::test]
+fn a_pane_is_a_terminal_when_its_ui_list_says_so() {
+    with_activity_workspace("a_pane_is_a_terminal_when_its_ui_list_says_so", |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                let cases = [
+                    (47, "org.example.pane", Some(json!(["terminal"])), true),
+                    (47, "org.example.pane", Some(json!(["example-canvas", "terminal"])), true),
+                    (47, "org.example.pane", Some(json!(["example-canvas"])), false),
+                    (47, "com.superlogical.terminal.shell", None, false),
+                    (47, "com.superlogical.terminal.shell", Some(json!([])), false),
+                    (41, "com.superlogical.terminal.shell", None, true),
+                    (41, "org.example.pane", Some(json!(["terminal"])), false),
+                ];
+                for (revision, flavor, ui, terminal) in cases {
+                    show_test_snapshot(ws, view_at(revision, flavor, ui.clone()));
+                    assert_eq!(ws.is_terminal_block("b1"), terminal, "r{revision} {flavor} {ui:?}");
+                    let presentation = ws.block_presentation("b1");
+                    assert_eq!(presentation.view == rex_core::block_view::View::Terminal, terminal);
+                    assert_eq!(presentation.placeholder.is_none(), terminal);
+                    assert_eq!(ws.check_remote_send_key(None).is_ok(), terminal, "r{revision} {flavor} {ui:?}");
+                }
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_refreshed_view_changes_what_a_pane_presents() {
+    with_activity_workspace("a_refreshed_view_changes_what_a_pane_presents", |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                show_test_snapshot(ws, view_at(47, "org.example.pane", Some(json!(["terminal"]))));
+                assert!(ws.is_terminal_block("b1"));
+                show_test_snapshot(ws, view_at(47, "org.example.pane", Some(json!(["example-canvas"]))));
+                assert!(!ws.is_terminal_block("b1"));
+                let text = ws.block_presentation("b1").placeholder.unwrap();
+                assert_eq!(
+                    text,
+                    "This client cannot display org.example.pane yet. It offers the interface example-canvas."
+                );
+                show_test_snapshot(ws, view_at(47, "org.example.pane", Some(json!(["terminal"]))));
+                assert!(ws.is_terminal_block("b1"));
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn onboarding_is_unchanged_by_the_ui_list() {
+    with_activity_workspace("onboarding_is_unchanged_by_the_ui_list", |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                for revision in [41, 47] {
+                    show_test_snapshot(ws, view_at(revision, "com.superlogical.onboarding.onboarding", None));
+                    assert!(!ws.is_terminal_block("b1"));
+                    assert_eq!(ws.block_presentation("b1").view, rex_core::block_view::View::Onboarding);
+                    assert!(crate::onboarding::is_onboarding(ws.snapshot().block("b1").unwrap().raw()));
+                }
+            })
+            .unwrap();
+    });
 }

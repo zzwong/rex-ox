@@ -15,6 +15,7 @@ releases, see [stable recipe pins][pins].
 
 ### Changed
 
+- With Rex API r47 or newer, both clients show a pane as a terminal when the server lists `terminal` among the interfaces it offers, whatever the pane's creator calls itself. A pane that offers only interfaces the clients cannot show gets a placeholder that names them. Older servers keep the flavor rule.
 - Both clients now offer Rex API revisions r20 to r47, up from r20 to r41. With Rex 1.0.2-snapshot.3317 and 1.0.2-snapshot.3416 they use r47. Stable Rex Server 1.0.1 still uses r31. **Copy Version Info** shows "API r20–r47".
 
 ### Fixed

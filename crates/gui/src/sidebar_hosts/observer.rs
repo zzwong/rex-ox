@@ -9,7 +9,6 @@ use std::{
 
 use futures::{StreamExt, stream};
 use rex_core::{
-    block_view::View,
     control::{self, Control, Event, ProbeError, classify_probe_error},
     program::Process,
     prompt,
@@ -1190,7 +1189,7 @@ fn hydrate_view(
 }
 
 fn is_terminal(tab: &CachedTab, block: &str) -> bool {
-    View::for_kind(tab.flavors.get(block).map(String::as_str)) == View::Terminal
+    tab.is_terminal(block)
 }
 
 fn wants_title(tab: &CachedTab, block: &str) -> bool {

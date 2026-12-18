@@ -346,11 +346,11 @@ fn spawn_mock_server(
                                             matches!(script.ownership, MockOwnership::ClosedSibling).then_some("peer")
                                         );
                                         let mut blocks = vec![
-                                            json!({"block_id": "dest-terminal", "flavor": SHELL_FLAVOR, "owner": owner}),
+                                            json!({"block_id": "dest-terminal", "flavor": SHELL_FLAVOR, "ui": ["terminal"], "owner": owner}),
                                             json!({"block_id": "peer-listener", "flavor": "com.superlogical.tunnel.listen", "owner": "peer"}),
                                         ];
                                         if attaching && matches!(script.ownership, MockOwnership::ClosedSibling) {
-                                            blocks.push(json!({"block_id": "closed", "flavor": SHELL_FLAVOR, "owner": "peer"}));
+                                            blocks.push(json!({"block_id": "closed", "flavor": SHELL_FLAVOR, "ui": ["terminal"], "owner": "peer"}));
                                         }
                                         json!({"window_id": w, "focused_block_id": "dest-terminal", "layers": [{"blocks": blocks}]})
                                     } else {
@@ -925,6 +925,40 @@ async fn a_pane_closed_after_the_attach_snapshot_cannot_block_its_siblings_take(
     assert_eq!(log.calls[1].1["block_ids"], json!(["closed"]));
     assert_eq!(log.calls[3].1["block_ids"], json!(["dest-terminal"]));
     assert_eq!(log.calls[4].1["block_id"], "dest-terminal");
+}
+
+#[test]
+fn the_ui_list_decides_which_panes_can_be_claimed() {
+    let row = |id: &str, flavor: &str, ui: Option<Value>| {
+        let mut block = json!({"block_id": id, "flavor": flavor, "owner": Value::Null});
+        if let Some(ui) = ui {
+            block["ui"] = ui;
+        }
+        block
+    };
+    let rows = || {
+        json!([
+            row("terminal", "org.example.pane", Some(json!(["example-canvas", "terminal"]))),
+            row("canvas", "org.example.pane", Some(json!(["example-canvas"]))),
+            row("shell", SHELL_FLAVOR, None),
+        ])
+    };
+    let client = Some("c-mock");
+    let check = |revision, claimed: [&str; 3]| {
+        let mut view = json!({
+            "session_id": "s2", "active_window_id": "w1",
+            "windows": [{"window_id": "w1", "layers": [{"blocks": rows()}]}]
+        });
+        crate::block_view::stamp_rows(&mut view, revision);
+        let sizing = PaneSizing::default();
+        let view = SessionView::of(&view);
+        let ids = ["terminal", "canvas", "shell"];
+        for (id, claimed) in ids.into_iter().zip(claimed) {
+            assert_eq!(sizing.needs_claim(client, view, id), claimed == "yes", "r{revision} {id}");
+        }
+    };
+    check(47, ["yes", "no", "no"]);
+    check(41, ["no", "no", "yes"]);
 }
 
 #[test]

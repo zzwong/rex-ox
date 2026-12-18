@@ -495,7 +495,11 @@ impl DiagnosticsWindow {
         let reply = live.call(&method, payload);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = reply.await;
+            // The log shows the server's reply, without the revision the connection adds to block rows.
+            let result = reply.await.map(|mut reply| {
+                rex_core::block_view::unstamp_rows(&mut reply);
+                reply
+            });
             let _ = this.update_in(cx, |diag, window, cx| {
                 if diag.selection.pending_call() != Some(id) {
                     return;
@@ -1782,6 +1786,120 @@ mod tests {
             assert!(transcript.iter().all(|request| request["method"] != "fixture.offline"));
             responder.abort();
         });
+    }
+
+    #[::core::prelude::v1::test]
+    fn api_log_omits_the_revision_the_connection_adds_to_block_rows() {
+        use crate::workspace::tests::{
+            accept_test_peer_with_revision, install_test_terminal_control, with_test_clipboard_workspace,
+        };
+        use futures::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::Message;
+
+        with_test_clipboard_workspace(
+            module_path!(),
+            "api_log_omits_the_revision_the_connection_adds_to_block_rows",
+            |ws, app| {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                let (control, mut peer) = rt.block_on(async {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                    let (control, peer) = tokio::join!(
+                        rex_core::control::Control::connect(&endpoint),
+                        accept_test_peer_with_revision(&listener, false, 47),
+                    );
+                    (control.unwrap().0, peer)
+                });
+                app.update(|cx| {
+                    ws.update(cx, |ws, _, _| {
+                        install_test_terminal_control(ws, control.clone(), rt.handle().clone(), |err| panic!("{err}"));
+                    })
+                    .unwrap()
+                });
+                assert_eq!(control.connection_info().unwrap().revision, 47);
+                let reply = json!({
+                    "session_id": "fixture", "revision": 1, "windows": [{
+                        "window_id": "one", "layers": [{"kind": "tiled", "blocks": [{
+                            "block_id": "pane", "flavor": "org.example.pane", "ui": ["example-canvas"]
+                        }]}]
+                    }]
+                });
+                let reply_for_peer = reply.clone();
+                let responder = rt.spawn(async move {
+                    let mut seq = 2;
+                    while let Some(Ok(message)) = peer.next().await {
+                        let Ok(request) = serde_json::from_str::<Value>(message.to_text().unwrap_or_default()) else {
+                            continue;
+                        };
+                        let Some(method) = request["method"].as_str() else { continue };
+                        let payload = match method {
+                            "help.all" => json!({"methods": [{"name": "session.view"}]}),
+                            "session.view" => reply_for_peer.clone(),
+                            _ => json!({}),
+                        };
+                        seq += 1;
+                        peer.send(Message::text(
+                            json!({
+                                "type": "response", "seq": seq, "id": request["id"], "payload": payload
+                            })
+                            .to_string(),
+                        ))
+                        .await
+                        .unwrap();
+                    }
+                });
+                let diag = app.update(|cx| {
+                    ws.update(cx, |ws, window, cx| ws.command_in(crate::workspace::Command::Diagnostics, window, cx))
+                        .unwrap();
+                    let diag = cx.windows().iter().find_map(|w| w.downcast::<DiagnosticsWindow>()).unwrap();
+                    diag.update(cx, |diag, window, cx| diag.navigate(Page::Api, window, cx)).unwrap();
+                    diag
+                });
+                let settle = |app: &mut gpui_kit::TestApp| {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        app.run_until_parked();
+                        rt.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+                        app.run_until_parked();
+                        if app.update(|cx| {
+                            let diag = diag.read(cx).unwrap();
+                            matches!(diag.api.methods, Methods::Ready(_)) && diag.selection.pending_call().is_none()
+                        }) {
+                            break;
+                        }
+                        assert!(Instant::now() < deadline, "console did not finish its ordinary calls");
+                    }
+                };
+                settle(app);
+                let ticket = app.update(|cx| {
+                    diag.update(cx, |diag, window, cx| {
+                        let ticket = diag.selection.ticket().expect("live fixture workspace");
+                        diag.api.method_input.update(cx, |input, cx| input.set_value("session.view", window, cx));
+                        diag.api
+                            .payload_input
+                            .update(cx, |input, cx| input.set_value(r#"{"session_id":"fixture"}"#, window, cx));
+                        diag.send(ticket, window, cx);
+                        assert!(diag.selection.pending_call().is_some());
+                        ticket
+                    })
+                    .unwrap()
+                });
+                let _ = ticket;
+                settle(app);
+                app.update(|cx| {
+                    let call = &diag.read(cx).unwrap().selection.log.calls[0];
+                    assert_eq!(call.method, "session.view");
+                    assert_eq!(call.outcome, Outcome::Reply);
+                    assert_eq!(serde_json::from_str::<Value>(&call.text).unwrap(), reply);
+                    assert!(!call.text.contains("client_api_revision"), "{}", call.text);
+                });
+                control.close();
+                rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(5), control.wait_closed()).await.unwrap()
+                });
+                responder.abort();
+            },
+        );
     }
 
     #[::core::prelude::v1::test]

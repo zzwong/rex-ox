@@ -1547,13 +1547,13 @@ impl Workspace {
             .collect()
     }
 
-    /// Live tabs already have the pane flavors. Only a stale focus needs
+    /// Live tabs already have the pane rows. Only a stale focus needs
     /// the session and sidebar lookup used for cached tabs.
     pub(crate) fn window_tab_icons(&self, w: &Value, limit: u8) -> Vec<Option<TabMark>> {
         let window = rex_core::view::Window::of(w);
         let focused = window.focused_block_id();
         let mark = |id, b: rex_core::view::Block<'_>| {
-            self.tab_mark_for_view(id, rex_core::block_view::View::for_kind(b.flavor()))
+            self.tab_mark_for_view(id, rex_core::block_view::Interface::of_row(b.raw()).view())
         };
         let first = focused.into_iter().map(|id| match window.block(id) {
             Some(b) => mark(id, b),

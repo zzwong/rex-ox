@@ -102,8 +102,8 @@ impl Peer {
             json!({"active_window_id": "w1", "windows": [{
                 "window_id": "w1", "focused_block_id": A,
                 "layers": [{"blocks": [
-                    {"block_id": A, "flavor": "com.superlogical.terminal.shell", "owner": "fixture"},
-                    {"block_id": B, "flavor": "com.superlogical.terminal.shell", "owner": "fixture"},
+                    {"block_id": A, "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"], "owner": "fixture"},
+                    {"block_id": B, "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"], "owner": "fixture"},
                 ]}],
             }]}),
         );
@@ -1648,7 +1648,7 @@ fn start_three_panes(ws: &mut Workspace, peer: &Peer) {
     let mut view = ws.snapshot().raw().clone();
     view["revision"] = json!(1);
     view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
-        "block_id": C, "flavor": "com.superlogical.terminal.shell", "owner": "fixture",
+        "block_id": C, "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"], "owner": "fixture",
     }));
     crate::workspace::tests::show_test_snapshot(ws, view);
     ws.terminals.install_test_follower(C);

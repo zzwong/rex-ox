@@ -297,7 +297,7 @@ in it; [Block plugins from r42](#block-plugins-from-r42) covers them.
 | r44 | `server.status` adds `plugins` and `plugins_generation`, the server event `plugins_changed` follows them, and `server.plugin_restart` stops returning `revision_too_low`. Neither client reads or calls them. |
 | r45 | The five creates accept `host` on a block to run it on another server from `hosts.list`. Below r45 the server ignores `host` and creates the block itself. Neither client sends it. |
 | r46 | According to the server's notes, requests accept `forwarded_for` and `data.connect` accepts `channel_nonce`. An invalid `channel_nonce` fails with `bad_request` from r46; an invalid `forwarded_for` failed only at r47. Neither client sends either. |
-| r47 | Blocks and flavors carry `ui`, the kinds of user interface a block presents, in order of preference. Terminal blocks list `["terminal"]`. Neither client reads it; both still decide by flavor. |
+| r47 | Blocks and flavors carry `ui`, the kinds of user interface a block presents, in order of preference. Terminal blocks list `["terminal"]`. Both clients follow it from r47; see [Block interfaces from r47](#block-interfaces-from-r47). |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -472,13 +472,62 @@ display … yet." placeholder for the plugin block throughout. With
 `plugin_crashed`.
 
 Neither client creates plugin blocks, and neither reads `availability`,
-`ui`, the plugin generation or `plugins_changed`, or the other new events.
+the plugin generation or `plugins_changed`, or the other new events.
 Unknown members and events are ignored, so a plugin block's state changes
 do not affect terminals, input or ownership in the same session. The
-placeholder does not say why a plugin block is unavailable. A plugin block
-that lists `ui: ["terminal"]` would still get the placeholder, because the
-clients choose a renderer by flavor; the lab plugin could not declare a
-`ui`, so this was not observed.
+placeholder does not say why a plugin block is unavailable. The lab plugin
+could not declare a `ui`, so the placeholder above is what a plugin block
+without one gets at r47; see
+[Block interfaces from r47](#block-interfaces-from-r47) for blocks that do.
+
+## Block interfaces from r47
+
+From r47 the server lists the interfaces a block offers in `ui`, preferred
+first, on every block row: in `session.view`, the views in `session.attach`
+and `session.bootstrap`, `session.list_blocks`, `session.describe_block` and
+the `block_created` event. A server omits `ui` for a block that offers
+nothing, so the clients treat a missing list and an empty one alike.
+
+What each client does with a block depends on the revision it negotiated:
+
+| Negotiated | `ui` on the row | The client treats the block as |
+| --- | --- | --- |
+| r47 or newer | lists `terminal` | a terminal, whatever its flavor and wherever `terminal` sits in the list |
+| r47 or newer | lists only entries the client does not know | a placeholder that names the entries, with no terminal input, stream or ownership claim |
+| r47 or newer | missing or empty | the onboarding card if the flavor is the onboarding block's, otherwise a placeholder |
+| below r47 | never sent | a terminal if its flavor is a terminal flavor or it has none, the flavor rule that applied before r47 |
+
+`terminal` is the only entry the clients support. They skip entries they do
+not know and use the first one they do, so `["example-canvas", "terminal"]`
+is a terminal. The placeholder for a list with no known entry reads "This
+client cannot display `flavor` yet. It offers the interface `name`." A row at
+r47 or newer with a missing or empty list instead reads "This client cannot
+display `flavor` yet.", or "This client cannot display this pane yet." when
+the row has no flavor. Below r47 a flavorless row is a terminal and shows no
+such placeholder.
+
+The decision is made again every time a view or a block row is read, so a
+block whose `ui` changes between two views, as one can after its creator
+returns, changes with them. The same decision serves the visible pane,
+cached tabs in the sidebar, ownership claims, stream requests, terminal
+input and separate pane windows, in both clients. The clients draw no
+interface other than a terminal and load no plugin code to draw one.
+
+The lab server cannot produce a list without `terminal`, one with several
+entries or an empty one: 1.0.2-snapshot.3317 drops `ui` from a plugin's
+welcome and from its `block.create` reply, so a plugin block has none. Those
+cases rest on fixture tests that feed synthetic rows through each client.
+
+In isolated X11 and PTY labs, `rex-gui` and `rex-tui` typed into a shell at
+r47 on 1.0.2-snapshot.3317, at r41 with the client capped, and at r31 on
+stable 1.0.1. Each run confirmed the shell markers with `terminal.format`:
+one before a view refresh, one after it, and one after a relay dropped
+`session.view` and the client reconnected. The shell was owned by the typing
+client at each check. On 1.0.2-snapshot.3317 at r47 and r41, the synthetic
+plugin block without `ui` showed "This client cannot display
+example.lab.pane yet." in both clients, and text typed while it had focus
+reached neither the shell nor the plugin. Stable 1.0.1 has no block plugin
+support.
 
 On 1.0.2-snapshot.3317, `config.hash` in `client.keymap` and
 `server.status`, and in `keymap_changed`, was the same at every pin. With

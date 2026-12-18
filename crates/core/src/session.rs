@@ -319,7 +319,7 @@ pub fn move_targets(view: &Value, block: &str) -> Vec<(usize, String)> {
 }
 
 pub fn is_terminal(block: &Value) -> bool {
-    crate::block_view::View::for_kind(block["flavor"].as_str()) == crate::block_view::View::Terminal
+    crate::block_view::is_terminal(block)
 }
 
 /// A block's label when the user set one. A new block is labeled with its

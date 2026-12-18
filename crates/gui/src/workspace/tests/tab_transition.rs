@@ -930,7 +930,9 @@ fn queued_tab_can_be_cancelled_only_until_the_worker_takes_it() {
 fn terminal_tabs(tab: &str, revision: u64) -> Value {
     let mut view = source(tab, revision);
     for window in view["windows"].as_array_mut().unwrap() {
-        window["layers"][0]["blocks"][0]["flavor"] = json!("com.superlogical.terminal.shell");
+        let block = &mut window["layers"][0]["blocks"][0];
+        block["flavor"] = json!("com.superlogical.terminal.shell");
+        block["ui"] = json!(["terminal"]);
     }
     view
 }

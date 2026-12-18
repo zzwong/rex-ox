@@ -47,10 +47,11 @@ fn view(case: DropCase) -> Value {
     } else {
         json!({"block_id":"card-pane"})
     };
-    let mut blocks =
-        vec![json!({"block_id":"card-pane", "flavor":"com.superlogical.terminal.shell", "owner":"fixture"})];
+    let mut blocks = vec![
+        json!({"block_id":"card-pane", "flavor":"com.superlogical.terminal.shell", "ui":["terminal"], "owner":"fixture"}),
+    ];
     if split {
-        blocks.push(json!({"block_id":"second-pane", "flavor":"com.superlogical.terminal.shell"}));
+        blocks.push(json!({"block_id":"second-pane", "flavor":"com.superlogical.terminal.shell", "ui":["terminal"]}));
     }
     json!({"session_id":SESSION, "revision":2, "active_window_id":"w", "windows":[{
         "window_id":"w", "focused_block_id":if split { "card-pane" } else { "base-pane" }, "layers":[

@@ -215,7 +215,7 @@ async fn tab_in_another_session_with_reply(reply: Value) {
         assert_eq!(view_req["payload"], json!({"session_id": "other"}));
         answer(&mut ws, &view_req, json!({"view": {
             "session_id": "other", "active_window_id": "w", "windows": [{
-                "window_id": "w", "focused_block_id": "b", "layers": [{"blocks": [{"block_id":"b", "flavor": SHELL_FLAVOR}]}]
+                "window_id": "w", "focused_block_id": "b", "layers": [{"blocks": [{"block_id":"b", "flavor": SHELL_FLAVOR, "ui": ["terminal"]}]}]
             }]
         }})).await;
         let cwd_req = next_request(&mut ws).await;

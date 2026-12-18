@@ -102,7 +102,7 @@ fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
                     view["windows"].as_array_mut().unwrap().push(json!({
                     "window_id": tab, "focused_block_id": pane,
                     "layers": [{"kind":"tiled", "layout":{"block_id":pane},
-                        "blocks": [{"block_id": pane, "flavor": "com.superlogical.terminal.shell", "owner": "peer"}]}],
+                        "blocks": [{"block_id": pane, "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"], "owner": "peer"}]}],
                 }));
                     ws.terminals.install_test_follower(pane);
                     let mirror = Pane::new(0).unwrap();
@@ -460,7 +460,7 @@ fn deliver(ws: &mut Workspace, from: &TestFollower, message: DataMsg) {
 }
 
 fn shell(id: &str) -> serde_json::Value {
-    json!({"block_id": id, "flavor": "com.superlogical.terminal.shell"})
+    json!({"block_id": id, "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"]})
 }
 
 /// Two tabs, the second hidden, with a terminal each and a non-terminal pane.
