@@ -33,26 +33,44 @@ struct Entry {
     at_ms: u64,
 }
 
+fn private_runtime_dir(runtime: &Path) -> bool {
+    runtime.metadata().is_ok_and(|meta| meta.is_dir() && meta.uid() == geteuid().as_raw() && meta.mode() & 0o077 == 0)
+}
+
+fn state_name(prefix: &str, bus: &str) -> String {
+    format!("rex-ox-{prefix}-{:016x}", digest(&[bus.as_bytes()]))
+}
+
+/// The state file path for `prefix`, keyed on the session bus that delivers
+/// desktop updates. Returns `None` without a private runtime directory.
+pub(crate) fn bus_state_path(prefix: &str) -> Option<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute())?;
+    if !private_runtime_dir(&runtime) {
+        return None;
+    }
+    let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+        .ok()
+        .filter(|address| !address.is_empty())
+        .unwrap_or_else(|| format!("unix:path={}/bus", runtime.display()));
+    Some(runtime.join(state_name(prefix, &bus)))
+}
+
 impl SharedClaims {
     /// Processes share claims when they use the same notification bus, which
     /// is also what decides whether two alerts would reach one daemon. Returns
     /// `None` without a private runtime directory; delivery then stays
     /// per-process.
     pub(super) fn from_env() -> Option<Self> {
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute())?;
-        let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS")
-            .ok()
-            .filter(|address| !address.is_empty())
-            .unwrap_or_else(|| format!("unix:path={}/bus", runtime.display()));
-        Self::in_runtime_dir(&runtime, &bus, std::process::id())
+        let path = bus_state_path("alerts")?;
+        Some(Self { path, pid: std::process::id() })
     }
 
+    #[cfg(test)]
     pub(super) fn in_runtime_dir(runtime: &Path, bus: &str, pid: u32) -> Option<Self> {
-        let meta = runtime.metadata().ok()?;
-        if !meta.is_dir() || meta.uid() != geteuid().as_raw() || meta.mode() & 0o077 != 0 {
+        if !private_runtime_dir(runtime) {
             return None;
         }
-        Some(Self { path: runtime.join(format!("rex-ox-alerts-{:016x}", digest(&[bus.as_bytes()]))), pid })
+        Some(Self { path: runtime.join(state_name("alerts", bus)), pid })
     }
 
     /// Whether this process may deliver the event `key` names. Another

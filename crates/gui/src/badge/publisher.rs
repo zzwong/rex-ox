@@ -58,27 +58,16 @@ trait Transport {
     async fn publish_changed(&self, count: i64) -> zbus::Result<()> {
         self.publish(count).await
     }
+    async fn publish_forced(&self, count: i64) -> zbus::Result<()> {
+        self.publish(count).await
+    }
     async fn closed(&self);
     async fn launcher_started(&self);
     async fn flush(&self) -> zbus::Result<()>;
 }
 
-fn runtime_dir() -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute())?;
-    let meta = fs::metadata(&runtime).ok()?;
-    if !meta.is_dir() || meta.uid() != geteuid().as_raw() || meta.mode() & 0o077 != 0 {
-        return None;
-    }
-    Some(runtime)
-}
-
 fn published_path() -> Option<PathBuf> {
-    let runtime = runtime_dir()?;
-    let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS")
-        .ok()
-        .filter(|address| !address.is_empty())
-        .unwrap_or_else(|| format!("unix:path={}/bus", runtime.display()));
-    Some(runtime.join(format!("rex-ox-badge-{:016x}", crate::notify::claims::digest(&[bus.as_bytes()]))))
+    crate::notify::claims::bus_state_path("badge")
 }
 
 fn process_start(pid: u32) -> Option<u64> {
@@ -139,13 +128,13 @@ fn write_published(file: &mut File, count: i64) -> io::Result<()> {
     file.flush()
 }
 
-fn lock_published(file: &File) -> io::Result<()> {
+async fn lock_published(file: &File) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_millis(100);
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(()),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(2));
+                tokio::time::sleep(Duration::from_millis(2)).await;
             }
             Err(TryLockError::WouldBlock) => {
                 return Err(io::Error::new(io::ErrorKind::WouldBlock, "badge state is busy"));
@@ -156,27 +145,35 @@ fn lock_published(file: &File) -> io::Result<()> {
 }
 
 impl Bus {
-    async fn publish_changed_at(&self, path: Option<&Path>, count: i64) -> zbus::Result<()> {
+    async fn publish_recorded_at(&self, path: Option<&Path>, count: i64, skip_duplicate: bool) -> zbus::Result<()> {
         let Some(path) = path else { return self.publish(count).await };
         let Ok(mut file) = open_published(path) else { return self.publish(count).await };
-        if lock_published(&file).is_err() {
+        if lock_published(&file).await.is_err() {
             return self.publish(count).await;
         }
-        let mut text = String::new();
-        if file.read_to_string(&mut text).is_err() {
-            return self.publish(count).await;
-        }
-        if let Some(published) = parse_published(&text)
-            && published.count == count
-            && published.owner_alive()
-        {
-            return Ok(());
+        if skip_duplicate {
+            let mut text = String::new();
+            if file.read_to_string(&mut text).is_ok()
+                && let Some(published) = parse_published(&text)
+                && published.count == count
+                && published.owner_alive()
+            {
+                return Ok(());
+            }
         }
         let result = self.publish(count).await;
         if result.is_ok() {
             let _ = write_published(&mut file, count);
         }
         result
+    }
+
+    async fn publish_changed_at(&self, path: Option<&Path>, count: i64) -> zbus::Result<()> {
+        self.publish_recorded_at(path, count, true).await
+    }
+
+    async fn publish_forced_at(&self, path: Option<&Path>, count: i64) -> zbus::Result<()> {
+        self.publish_recorded_at(path, count, false).await
     }
 }
 
@@ -189,6 +186,10 @@ impl Transport for Bus {
 
     async fn publish_changed(&self, count: i64) -> zbus::Result<()> {
         self.publish_changed_at(published_path().as_deref(), count).await
+    }
+
+    async fn publish_forced(&self, count: i64) -> zbus::Result<()> {
+        self.publish_forced_at(published_path().as_deref(), count).await
     }
 
     async fn closed(&self) {
@@ -275,7 +276,7 @@ async fn run_with<T: Transport, C: Future<Output = zbus::Result<T>>, S: Future<O
                     if needs_clear || published.is_some() {
                         let _ = timeout(QUIT_TIMEOUT, async {
                             if needs_clear {
-                                bus.publish(0).await?;
+                                bus.publish_forced(0).await?;
                             }
                             bus.flush().await
                         })
@@ -286,7 +287,11 @@ async fn run_with<T: Transport, C: Future<Output = zbus::Result<T>>, S: Future<O
                 // Finish the write before honoring shutdown: canceling it could leave a partial message.
                 let sent = {
                     let publish = async {
-                        if force || republish { bus.publish(count).await } else { bus.publish_changed(count).await }
+                        if force || republish {
+                            bus.publish_forced(count).await
+                        } else {
+                            bus.publish_changed(count).await
+                        }
                     };
                     timeout(SEND_TIMEOUT, publish).await
                 };
@@ -679,13 +684,65 @@ mod tests {
             second.publish_changed_at(Some(&path), 4).await.unwrap();
             assert_eq!(count_of(&mut updates, Duration::from_secs(2)).await, Some(4));
 
-            // A dead owner lets the same count publish again.
+            // A forced publish skips the duplicate check even with a live owner.
+            second.publish_forced_at(Some(&path), 4).await.unwrap();
+            assert_eq!(count_of(&mut updates, Duration::from_secs(2)).await, Some(4));
+
+            // A dead owner lets the same count publish again and replaces its entry.
             std::fs::write(&path, b"{\"count\":4,\"pid\":4294967295,\"started\":0}\n").unwrap();
             second.publish_changed_at(Some(&path), 4).await.unwrap();
             assert_eq!(count_of(&mut updates, Duration::from_secs(2)).await, Some(4));
+            let published = parse_published(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert!(published.owner_alive(), "the dead owner's entry is replaced");
         })
         .await
         .expect("private-bus badge dedup round trip timed out");
+        daemon.kill().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_forced_refresh_records_the_count_for_the_next_change() {
+        let (_dir, mut daemon) = crate::test_bus::private_bus();
+        timeout(Duration::from_secs(5), async {
+            async fn count_of(updates: &mut zbus::MessageStream, within: Duration) -> Option<i64> {
+                let msg = timeout(within, updates.next()).await.ok()??.ok()?;
+                let body = msg.body();
+                let (_, properties): (&str, HashMap<&str, Variant<'_>>) = body.deserialize().ok()?;
+                properties.get("count")?.downcast_ref::<i64>().ok()
+            }
+
+            let mut address = String::new();
+            BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut address).await.unwrap();
+            let address = address.trim().to_owned();
+            let receiver = zbus::connection::Builder::address(address.as_str()).build().await.unwrap();
+            let mut updates =
+                zbus::MessageStream::for_match_rule("type='signal',member='Update'", &receiver, None).await.unwrap();
+            let connect = || {
+                let address = address.clone();
+                async move {
+                    let connection = zbus::connection::Builder::address(address.as_str()).build().await?;
+                    Bus::from_connection(connection).await
+                }
+            };
+            let first = connect().await.unwrap();
+            let second = connect().await.unwrap();
+            let state_dir = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(state_dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+            let path = state_dir.path().join("badge-state");
+
+            first.publish_changed_at(Some(&path), 1).await.unwrap();
+            assert_eq!(count_of(&mut updates, Duration::from_secs(2)).await, Some(1));
+            second.publish_changed_at(Some(&path), 2).await.unwrap();
+            assert_eq!(count_of(&mut updates, Duration::from_secs(2)).await, Some(2));
+
+            // A forced refresh takes the badge back to 1 and records that count.
+            first.publish_forced_at(Some(&path), 1).await.unwrap();
+            assert_eq!(count_of(&mut updates, Duration::from_secs(2)).await, Some(1));
+            first.publish_changed_at(Some(&path), 2).await.unwrap();
+            assert_eq!(count_of(&mut updates, Duration::from_secs(2)).await, Some(2));
+        })
+        .await
+        .expect("private-bus badge forced refresh round trip timed out");
         daemon.kill().await.unwrap();
     }
 
