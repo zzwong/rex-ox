@@ -51,7 +51,7 @@ impl PairingStatus {
 }
 
 /// A device asking to pair, waiting for the owner's answer.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairingRequest {
     pub device_id: DeviceId,
     pub code: PairingCode,
@@ -66,17 +66,6 @@ impl PairingRequest {
         let code = PairingCode::parse(object.get("code")?.as_str()?)?;
         let requested_at = non_empty(object.get("requested_at")?)?;
         Some(Self { device_id, code, name: non_empty(&v["name"]), requested_at })
-    }
-}
-
-impl std::fmt::Debug for PairingRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PairingRequest")
-            .field("device_id", &self.device_id)
-            .field("code", &self.code)
-            .field("name", &self.name)
-            .field("requested_at", &self.requested_at)
-            .finish()
     }
 }
 

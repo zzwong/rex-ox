@@ -13,8 +13,9 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
 use crate::control::{
+    API_REVISION,
     test_support::{SHORT_REPLY_DEADLINE, with_short_reply_deadlines},
-    tests::{answer, next_request, serve_one, until_closed},
+    tests::{answer, next_request, select_protocol, serve_one, until_closed, welcome},
 };
 
 const REQUEST_ID: &str = "nodekey:abababababababababababababababababababababababababababababababab";
@@ -309,31 +310,77 @@ enum UnknownMode {
 async fn unknown_failure(mode: UnknownMode) -> (PairingFailure, usize) {
     let count = Arc::new(AtomicUsize::new(0));
     let peer_count = count.clone();
-    let (endpoint, peer) = serve_one(move |mut ws| async move {
-        let first = next_request(&mut ws).await;
-        assert_eq!(first["method"], "server.pairing.confirm");
-        assert_eq!(first["payload"], json!({"device_id": REQUEST_ID}));
-        let mut requests = 1usize;
-        if matches!(mode, UnknownMode::Lost) {
-            peer_count.store(requests, Ordering::SeqCst);
-            drop(ws);
-            return;
-        }
-        while let Some(frame) = ws.next().await {
-            match frame.unwrap() {
-                Message::Text(text) => {
-                    let request: Value = serde_json::from_str(text.as_str()).unwrap();
-                    if request.get("method").is_some() {
-                        requests += 1;
+    let (endpoint, peer) = match mode {
+        UnknownMode::Lost => {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let peer = tokio::spawn(async move {
+                let mut requests = 0usize;
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_hdr_async(stream, select_protocol).await.unwrap();
+                ws.next().await.unwrap().unwrap();
+                ws.send(Message::text(welcome(API_REVISION, 0, API_REVISION, "token", false).to_string()))
+                    .await
+                    .unwrap();
+                let first = next_request(&mut ws).await;
+                assert_eq!(first["method"], "server.pairing.confirm");
+                assert_eq!(first["payload"], json!({"device_id": REQUEST_ID}));
+                requests += 1;
+                drop(ws);
+                // Count requests on any connection the client opens after the loss too.
+                while let Ok(Ok((stream, _))) =
+                    tokio::time::timeout(Duration::from_millis(600), listener.accept()).await
+                {
+                    let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(stream, select_protocol).await else {
+                        break;
+                    };
+                    if ws.next().await.is_none() {
+                        break;
+                    }
+                    let _ = ws
+                        .send(Message::text(welcome(API_REVISION, 0, API_REVISION, "token", false).to_string()))
+                        .await;
+                    while let Ok(Some(Ok(frame))) = tokio::time::timeout(Duration::from_millis(600), ws.next()).await {
+                        match frame {
+                            Message::Text(text) => {
+                                let request: Value = serde_json::from_str(text.as_str()).unwrap();
+                                if request.get("method").is_some() {
+                                    requests += 1;
+                                }
+                            }
+                            Message::Close(_) => break,
+                            _ => {}
+                        }
                     }
                 }
-                Message::Close(_) => break,
-                _ => {}
-            }
+                peer_count.store(requests, Ordering::SeqCst);
+            });
+            (endpoint, peer)
         }
-        peer_count.store(requests, Ordering::SeqCst);
-    })
-    .await;
+        UnknownMode::Unanswered => {
+            let (endpoint, peer) = serve_one(move |mut ws| async move {
+                let first = next_request(&mut ws).await;
+                assert_eq!(first["method"], "server.pairing.confirm");
+                assert_eq!(first["payload"], json!({"device_id": REQUEST_ID}));
+                let mut requests = 1usize;
+                while let Some(frame) = ws.next().await {
+                    match frame.unwrap() {
+                        Message::Text(text) => {
+                            let request: Value = serde_json::from_str(text.as_str()).unwrap();
+                            if request.get("method").is_some() {
+                                requests += 1;
+                            }
+                        }
+                        Message::Close(_) => break,
+                        _ => {}
+                    }
+                }
+                peer_count.store(requests, Ordering::SeqCst);
+            })
+            .await;
+            (endpoint, peer)
+        }
+    };
     let err = with_short_reply_deadlines(async {
         let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
         let device_id = DeviceId::parse(REQUEST_ID).unwrap();
