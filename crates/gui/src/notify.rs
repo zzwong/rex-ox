@@ -1,6 +1,6 @@
 //! Desktop notifications, rule gating, and non-blocking sound playback for `rex-gui`.
 
-mod claims;
+pub(crate) mod claims;
 mod portal;
 mod tailscale;
 
@@ -143,6 +143,14 @@ struct RecentReports {
 impl RecentReports {
     fn shared(channel: Channel) -> Self {
         Self { shared: SharedClaims::from_env().map(|claims| (channel, claims)), ..Self::default() }
+    }
+
+    #[cfg(test)]
+    fn from_claims(channel: Channel, runtime: &Path, bus: &str, pid: u32) -> Self {
+        Self {
+            shared: SharedClaims::in_runtime_dir(runtime, bus, pid).map(|claims| (channel, claims)),
+            ..Self::default()
+        }
     }
 
     #[cfg(test)]
@@ -458,6 +466,8 @@ fn claim_sound_slot() -> bool {
 
 /// Plays a sound asynchronously on the Tokio runtime with brief burst rate-limiting.
 pub fn play_sound_on(rt: &Handle, kind: ActivityKind, choice: SoundChoice, volume_pct: u8) {
+    #[cfg(test)]
+    SOUND_PLAYS.fetch_add(1, Ordering::Relaxed);
     if volume_pct == 0 {
         return;
     }
@@ -572,6 +582,33 @@ impl Notifier {
 
     pub fn send(&self, req: NotificationRequest) {
         let _ = self.tx.send(req);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_for_test(
+        runtime: &Path,
+        bus: &str,
+        pid: u32,
+        cx: &mut App,
+    ) -> mpsc::UnboundedReceiver<NotificationRequest> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (tailscale_preferences, _) = watch::channel(tailscale::Preferences::from(&Settings::default()));
+        cx.set_global(Self {
+            tx,
+            recent: RecentReports::from_claims(Channel::Desktop, runtime, bus, pid),
+            sounds: RecentReports::from_claims(Channel::Sound, runtime, bus, pid),
+            terminal: SharedClaims::in_runtime_dir(runtime, bus, pid),
+            tailscale_preferences,
+        });
+        rx
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_test_process(runtime: &Path, bus: &str, pid: u32, cx: &mut App) {
+        let notifier = cx.global_mut::<Self>();
+        notifier.recent = RecentReports::from_claims(Channel::Desktop, runtime, bus, pid);
+        notifier.sounds = RecentReports::from_claims(Channel::Sound, runtime, bus, pid);
+        notifier.terminal = SharedClaims::in_runtime_dir(runtime, bus, pid);
     }
 
     pub fn update_tailscale_preferences(settings: &Settings, cx: &App) {
@@ -893,6 +930,19 @@ async fn run_notifier(
             NotifyOutcome::ResetConnection => session = None,
         }
     }
+}
+
+#[cfg(test)]
+static SOUND_PLAYS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn reset_test_sound_plays() {
+    SOUND_PLAYS.store(0, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn test_sound_plays() -> usize {
+    SOUND_PLAYS.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]

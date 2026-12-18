@@ -138,7 +138,7 @@ fn now_ms() -> u64 {
 /// function has to stay the same across Rust releases; `DefaultHasher` makes
 /// no such promise. The file holds only these digests, never an address or a
 /// session name.
-pub(super) fn digest(parts: &[&[u8]]) -> u64 {
+pub(crate) fn digest(parts: &[&[u8]]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for part in parts {
         for byte in (part.len() as u64).to_le_bytes().iter().chain(part.iter()) {

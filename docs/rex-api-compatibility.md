@@ -1106,13 +1106,15 @@ identical OSC 9 alerts produced two desktop notifications.
 
 Separate `rex-gui` processes on one notification bus share a claim file in
 the login runtime directory. A finished program's status record carries
-`updated_at`, so the process that claims that record sends the notification
-and plays the sound, and the others do not. An OSC 9 or 777 alert has no
-such field. A process stays quiet only if another process claimed the same
+`updated_at`, so processes claim its notification and its sound separately:
+one process sends the notification, one plays the sound, and those can
+differ. Other processes do not repeat either one. An OSC 9 or 777 alert has
+no such field. A process stays quiet only if another process claimed the same
 text in the same pane less than a second earlier, so a later alert with the
 same text is delivered. A process that sees an alert more than a second after
-its peer sends a second notification. Without a private `XDG_RUNTIME_DIR`
-each process delivers for itself.
+its peer sends a second notification. A separate, identical terminal alert
+within one second that only the other process may deliver is suppressed.
+Without a private `XDG_RUNTIME_DIR` each process delivers for itself.
 
 Within one `rex-gui` process, the lowest-numbered open workspace with a current
 control connection showing the reporting session sends its desktop alerts.

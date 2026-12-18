@@ -2,9 +2,15 @@
 
 use std::{
     collections::HashMap,
+    fs::{self, File, OpenOptions, TryLockError},
     future::{Future, pending},
-    time::Duration,
+    io::{self, Read, Seek, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
+
+use rustix::process::geteuid;
 
 use futures::StreamExt as _;
 use tokio::{
@@ -49,9 +55,129 @@ impl Bus {
 
 trait Transport {
     async fn publish(&self, count: i64) -> zbus::Result<()>;
+    async fn publish_changed(&self, count: i64) -> zbus::Result<()> {
+        self.publish(count).await
+    }
     async fn closed(&self);
     async fn launcher_started(&self);
     async fn flush(&self) -> zbus::Result<()>;
+}
+
+fn runtime_dir() -> Option<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute())?;
+    let meta = fs::metadata(&runtime).ok()?;
+    if !meta.is_dir() || meta.uid() != geteuid().as_raw() || meta.mode() & 0o077 != 0 {
+        return None;
+    }
+    Some(runtime)
+}
+
+fn published_path() -> Option<PathBuf> {
+    let runtime = runtime_dir()?;
+    let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+        .ok()
+        .filter(|address| !address.is_empty())
+        .unwrap_or_else(|| format!("unix:path={}/bus", runtime.display()));
+    Some(runtime.join(format!("rex-ox-badge-{:016x}", crate::notify::claims::digest(&[bus.as_bytes()]))))
+}
+
+fn process_start(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = stat.rsplit_once(')')?.1;
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+struct Published {
+    count: i64,
+    pid: u32,
+    started: u64,
+}
+
+impl Published {
+    fn owner_alive(&self) -> bool {
+        process_start(self.pid) == Some(self.started)
+    }
+}
+
+fn parse_published(text: &str) -> Option<Published> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    Some(Published {
+        count: value.get("count").and_then(serde_json::Value::as_i64).unwrap_or(i64::MIN),
+        pid: value.get("pid").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32,
+        started: value.get("started").and_then(serde_json::Value::as_u64).unwrap_or(u64::MAX),
+    })
+}
+
+fn open_published(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.uid() != geteuid().as_raw() || meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
+}
+
+fn write_published(file: &mut File, count: i64) -> io::Result<()> {
+    let pid = std::process::id();
+    let started = process_start(pid).unwrap_or(0);
+    let mut text = serde_json::to_string(&serde_json::json!({"count": count, "pid": pid, "started": started}))
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    text.push('\n');
+    file.set_len(0)?;
+    file.rewind()?;
+    file.write_all(text.as_bytes())?;
+    file.flush()
+}
+
+fn lock_published(file: &File) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_millis(100);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "badge state is busy"));
+            }
+            Err(TryLockError::Error(err)) => return Err(err),
+        }
+    }
+}
+
+impl Bus {
+    async fn publish_changed_at(&self, path: Option<&Path>, count: i64) -> zbus::Result<()> {
+        let Some(path) = path else { return self.publish(count).await };
+        let Ok(mut file) = open_published(path) else { return self.publish(count).await };
+        if lock_published(&file).is_err() {
+            return self.publish(count).await;
+        }
+        let mut text = String::new();
+        if file.read_to_string(&mut text).is_err() {
+            return self.publish(count).await;
+        }
+        if let Some(published) = parse_published(&text)
+            && published.count == count
+            && published.owner_alive()
+        {
+            return Ok(());
+        }
+        let result = self.publish(count).await;
+        if result.is_ok() {
+            let _ = write_published(&mut file, count);
+        }
+        result
+    }
 }
 
 impl Transport for Bus {
@@ -59,6 +185,10 @@ impl Transport for Bus {
         let uri = format!("application://{}.desktop", crate::DESKTOP_APP_ID);
         let properties = HashMap::from([("count", Variant::I64(count)), ("count-visible", Variant::Bool(count > 0))]);
         self.connection.emit_signal(None::<&str>, PATH, INTERFACE, "Update", &(uri, properties)).await
+    }
+
+    async fn publish_changed(&self, count: i64) -> zbus::Result<()> {
+        self.publish_changed_at(published_path().as_deref(), count).await
     }
 
     async fn closed(&self) {
@@ -106,6 +236,7 @@ async fn run_with<T: Transport, C: Future<Output = zbus::Result<T>>, S: Future<O
     }
 
     let mut needs_clear = false;
+    let mut republish = false;
     while desired.has_changed().is_ok() {
         let connected = tokio::select! {
             biased;
@@ -135,12 +266,12 @@ async fn run_with<T: Transport, C: Future<Output = zbus::Result<T>>, S: Future<O
                         if !published.is_some_and(|count| count > 0) {
                             continue;
                         }
-                        Some(*desired.borrow_and_update())
+                        Some((*desired.borrow_and_update(), true))
                     }
-                    _ = refresh => Some(*desired.borrow_and_update()),
-                    current = changed => current,
+                    _ = refresh => Some((*desired.borrow_and_update(), true)),
+                    current = changed => current.map(|count| (count, false)),
                 };
-                let Some(count) = next else {
+                let Some((count, force)) = next else {
                     if needs_clear || published.is_some() {
                         let _ = timeout(QUIT_TIMEOUT, async {
                             if needs_clear {
@@ -153,12 +284,20 @@ async fn run_with<T: Transport, C: Future<Output = zbus::Result<T>>, S: Future<O
                     return;
                 };
                 // Finish the write before honoring shutdown: canceling it could leave a partial message.
-                if !timeout(SEND_TIMEOUT, bus.publish(count)).await.is_ok_and(|result| result.is_ok()) {
+                let sent = {
+                    let publish = async {
+                        if force || republish { bus.publish(count).await } else { bus.publish_changed(count).await }
+                    };
+                    timeout(SEND_TIMEOUT, publish).await
+                };
+                if !sent.is_ok_and(|result| result.is_ok()) {
                     break;
                 }
+                republish = false;
                 needs_clear = count > 0;
                 published = Some(count);
             }
+            republish = true;
         }
         // A terminal event must not rush a retry when the bus is unavailable.
         tokio::select! {
@@ -497,5 +636,76 @@ mod tests {
         .await
         .expect("private-bus launcher round trip timed out");
         daemon.kill().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn skips_a_duplicate_count_from_a_second_publisher_with_a_live_owner() {
+        let (_dir, mut daemon) = crate::test_bus::private_bus();
+        timeout(Duration::from_secs(5), async {
+            async fn count_of(updates: &mut zbus::MessageStream, within: Duration) -> Option<i64> {
+                let msg = timeout(within, updates.next()).await.ok()??.ok()?;
+                let body = msg.body();
+                let (_, properties): (&str, HashMap<&str, Variant<'_>>) = body.deserialize().ok()?;
+                properties.get("count")?.downcast_ref::<i64>().ok()
+            }
+
+            let mut address = String::new();
+            BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut address).await.unwrap();
+            let address = address.trim().to_owned();
+            let receiver = zbus::connection::Builder::address(address.as_str()).build().await.unwrap();
+            let mut updates =
+                zbus::MessageStream::for_match_rule("type='signal',member='Update'", &receiver, None).await.unwrap();
+            let connect = || {
+                let address = address.clone();
+                async move {
+                    let connection = zbus::connection::Builder::address(address.as_str()).build().await?;
+                    Bus::from_connection(connection).await
+                }
+            };
+            let first = connect().await.unwrap();
+            let second = connect().await.unwrap();
+            let state_dir = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(state_dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+            let path = state_dir.path().join("badge-state");
+
+            first.publish_changed_at(Some(&path), 3).await.unwrap();
+            assert_eq!(count_of(&mut updates, Duration::from_secs(2)).await, Some(3));
+            assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+
+            // A second process with the same count stays quiet while the first owns it.
+            second.publish_changed_at(Some(&path), 3).await.unwrap();
+            assert!(timeout(Duration::from_millis(200), updates.next()).await.is_err());
+
+            second.publish_changed_at(Some(&path), 4).await.unwrap();
+            assert_eq!(count_of(&mut updates, Duration::from_secs(2)).await, Some(4));
+
+            // A dead owner lets the same count publish again.
+            std::fs::write(&path, b"{\"count\":4,\"pid\":4294967295,\"started\":0}\n").unwrap();
+            second.publish_changed_at(Some(&path), 4).await.unwrap();
+            assert_eq!(count_of(&mut updates, Duration::from_secs(2)).await, Some(4));
+        })
+        .await
+        .expect("private-bus badge dedup round trip timed out");
+        daemon.kill().await.unwrap();
+    }
+
+    #[test]
+    fn the_badge_state_file_refuses_symlinks_and_open_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, b"{}").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(open_published(&link).is_err());
+
+        let loose = dir.path().join("loose");
+        fs::write(&loose, b"").unwrap();
+        std::fs::set_permissions(&loose, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        assert!(open_published(&loose).is_err());
+
+        let good = dir.path().join("good");
+        let file = open_published(&good).unwrap();
+        assert_eq!(std::fs::metadata(&good).unwrap().mode() & 0o777, 0o600);
+        drop(file);
     }
 }

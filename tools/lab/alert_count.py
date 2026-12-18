@@ -406,8 +406,37 @@ def run_activate(bench, topology="windows"):
         bench.control.write_text(bench.control.read_text() + f"activate {sent}\n")
         time.sleep(3)
         active, windows = window_state(bench)
+        selected = active == other and windows[other]["focused_block_id"] == target
         print(f"ACTIVATION active tab is the notifying tab: {active == other}; "
               f"focused pane is the notifying pane: {windows[other]['focused_block_id'] == target}")
+        if not selected:
+            bench.failures.append(name + "/activation")
+    finally:
+        bench.stop_clients()
+
+
+def run_focused(bench, topology="processes"):
+    """A focused window's own tab and another tab, with two processes."""
+    name = f"{topology}/focused"
+    bench.rex(["window", "new", "-s", SESSION])
+    active, windows = window_state(bench)
+    other = next(wid for wid in sorted(windows) if wid != active)
+
+    def first_block(wid):
+        return next(b["block_id"] for layer in windows[wid]["layers"] for b in layer.get("blocks", []))
+
+    active_block, other_block = first_block(active), first_block(other)
+    rig = Rig(bench, topology)
+    try:
+        rig.build()
+        rig.focus("inside")
+        time.sleep(1)
+        for case_name, block in (("focused_in_view", active_block), ("focused_other_tab", other_block)):
+            rig.focus("inside")
+            mark = bench.mark()
+            bench.emit("done", block=block[-6:])
+            counts, records = bench.since(mark)
+            bench.result(f"{name}/{case_name}", counts, records, 1, dict(notifications=1, sounds=1))
     finally:
         bench.stop_clients()
 
@@ -432,7 +461,8 @@ def each(fn, *topologies):
 SCENARIOS = {"matrix": run_matrix, "probe": run_probe,
              "reconnect": each(run_reconnect, "single", "windows", "processes"),
              "close": each(run_close, "windows", "processes"),
-             "activate": each(run_activate, "single")}
+             "activate": each(run_activate, "single", "windows", "processes"),
+             "focused": each(run_focused, "processes")}
 
 
 def parser():

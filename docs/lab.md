@@ -1009,11 +1009,13 @@ with the same text, an OSC 9 alert and a muted tab:
 `reconnect` restarts the server and checks that no old alert is sent again.
 `close` closes one window, or one process, and checks the other still alerts
 once. `activate` has the stand-in click the notification for a pane in a tab
-that is not shown, and prints whether that tab and pane are selected. On
-headless GNOME it is skipped, since there is no stand-in to click. A
-case fails when it counts more notifications or sounds than events, or fewer
-than an unfocused, unmuted client should send. `--out` keeps every record in
-`results.jsonl`. Add `--api-revision` to pin the client's revision.
+that is not shown, and checks that the tab and pane are selected. On
+headless GNOME it is skipped, since there is no stand-in to click. `focused`
+gives one of two processes the keyboard and raises an event in its shown tab
+and in its other tab. A case fails when it counts more notifications or
+sounds than events, fewer than an unfocused, unmuted client should send, or
+a click selects another pane. `--out` keeps every record in `results.jsonl`.
+Add `--api-revision` to pin the client's revision.
 
 The count is of what rex-gui sends. Headless GNOME's shell forwards each
 notification to a second daemon, and the script counts only calls from the
