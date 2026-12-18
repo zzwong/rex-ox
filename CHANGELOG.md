@@ -11,7 +11,7 @@ releases, see [stable recipe pins][pins].
 
 ### Added
 
-- In **Filter Tabs**, Tab moves to the selected tab's close button and Shift+Delete closes the selected tab. Screen readers can find each sidebar tab's close button, named after the tab, without the pointer over the row.
+- In **Filter Tabs**, Shift+Delete closes the selected tab, or asks first, as **Closing work** says. Screen readers can find each sidebar tab's close button, named after the tab, without the pointer over the row.
 
 ### Changed
 

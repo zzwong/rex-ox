@@ -159,9 +159,6 @@ impl Workspace {
         let in_sidebar = self.settings.toolbar_layout.has_sidebar();
         let insets @ (left, right) = sidebar_row_insets(self.settings.toolbar_layout);
         let filter_focused = self.sidebar_filter_focused(window, cx);
-        // With the keys on a row's close button, the filter stays open and keeps its selection.
-        let close_focused = self.sidebar_close_focus.is_focused(window);
-        let keys_in_list = filter_focused || close_focused;
         let a11y = window.is_a11y_active();
         let has_query = !self.sidebar_state.filter_query().is_empty();
         let host_filter = self.sidebar_state.host_filter().clone();
@@ -367,14 +364,14 @@ impl Workspace {
             .items_center()
             .justify_between()
             .gap(px(6.0))
-            .child(if keys_in_list || has_query || self.host_filter_menu {
+            .child(if filter_focused || has_query || self.host_filter_menu {
                 filter_field.into_any_element()
             } else {
                 filter_button.into_any_element()
             })
             .child(bottom_buttons);
 
-        use sidebar_ui::{CloseReach, SidebarGroup, TabLane, row_key};
+        use sidebar_ui::{CloseReach, CloseTarget, SidebarGroup, TabLane, row_key};
         let mut active_reordering = false;
         let mut lifted_tab = None;
 
@@ -385,7 +382,7 @@ impl Workspace {
         let mut groups = if activity_full { Vec::new() } else { self.sidebar_groups() };
         let multi_host = groups.len() > 1;
         let tab_count: usize = groups.iter().map(|g| g.tree.navigable.len()).sum();
-        let selected_key = if keys_in_list {
+        let selected_key = if filter_focused {
             self.sidebar_state.clamped_selection(tab_count).and_then(|ix| {
                 groups
                     .iter()
@@ -409,7 +406,7 @@ impl Workspace {
         let offset_y = LIST_TOP + self.sidebar_scroll.offset().y.as_f32();
         let sidebar_shown = in_sidebar && self.sidebar_open && width > 1.0;
         let changed = sidebar_shown && !activity_full && self.sidebar_active_tab_changed();
-        let keep_all = a11y || keys_in_list || self.rename.is_some() || pane_drag || view_h == 0.0;
+        let keep_all = a11y || filter_focused || self.rename.is_some() || pane_drag || view_h == 0.0;
         let screen = frame_viewport(window).height.as_f32() * scale + row_step;
         let revealing = changed || self.sidebar_reveal_pending;
         // GPUI can clamp the offset in prepaint if the list shrinks. Full-height
@@ -529,7 +526,6 @@ impl Workspace {
                 .text_color(chevron_color)
                 .child(glyph);
             let renaming = host.is_current && self.rename.as_ref().is_some_and(|r| r.target.row_key() == key);
-            // The + and the chevron come out under the pointer, over the end of the label.
             let controls = if hover > 0.0 && !leaving && !renaming {
                 let new_tab = self.new_tab_button(host.clone(), s.id.clone(), theme, cx);
                 let chevron = (!filtering).then(|| chevron.into_any_element());
@@ -683,7 +679,7 @@ impl Workspace {
                     } else {
                         let step = row_step / scale;
                         let lane =
-                            TabLane::new(self, host, &s.id, filtering || keys_in_list, &matched_tabs, step, row_h);
+                            TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
                         for (i, m) in matched_tabs.into_iter().enumerate() {
                             let wid = m.tab.window_id.clone();
                             let (position, lifted, moving) =
@@ -710,16 +706,8 @@ impl Workspace {
                                 color(theme.muted)
                             };
                             let close = self.sidebar_close_button(
-                                host,
-                                &s.id,
-                                &wid,
-                                &m.tab.name,
-                                CloseReach {
-                                    hover: thover,
-                                    selected: is_kbd_selected,
-                                    keyboard: is_kbd_selected && close_focused,
-                                    a11y,
-                                },
+                                CloseTarget { host, session: &s.id, tab: &wid, title: &m.tab.name },
+                                CloseReach { hover: thover, selected: is_kbd_selected, a11y },
                                 theme,
                                 now,
                                 cx,
@@ -876,7 +864,7 @@ impl Workspace {
                 }
                 crate::sidebar::FilteredSessionStatus::Loaded(matched_tabs) => {
                     let step = row_step / scale;
-                    let lane = TabLane::new(self, host, &s.id, filtering || keys_in_list, &matched_tabs, step, row_h);
+                    let lane = TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
                     for (i, m) in matched_tabs.into_iter().enumerate() {
                         let wid = m.tab.window_id.clone();
                         let (position, lifted, moving) =
@@ -918,14 +906,10 @@ impl Workspace {
                             None
                         } else {
                             self.sidebar_close_button(
-                                host,
-                                &s.id,
-                                &wid,
-                                &m.tab.name,
+                                CloseTarget { host, session: &s.id, tab: &wid, title: &m.tab.name },
                                 CloseReach {
                                     hover: if renaming { 0.0 } else { hover },
                                     selected: is_kbd_selected,
-                                    keyboard: is_kbd_selected && close_focused,
                                     a11y,
                                 },
                                 theme,
@@ -1021,7 +1005,7 @@ impl Workspace {
                                     None => row,
                                 })
                                 // While the filter owns the keys, selection describes what Enter will open.
-                                .aria_selected(if keys_in_list { is_kbd_selected } else { is_active })
+                                .aria_selected(if filter_focused { is_kbd_selected } else { is_active })
                                 .aria_level(if multi_host { 3 } else { 2 })
                                 .when(presented, |d| d.aria_description(crate::toolbar::PRESENTED_TAB))
                                 .when(is_active && folding.is_some(), |d| d.rounded_full().bg(color(theme.raised)))
@@ -1040,11 +1024,14 @@ impl Workspace {
                                     if presented { 0.55 } else { 1.0 },
                                     true,
                                 ))
-                                .child(if presented {
-                                    div().flex_1().min_w_0().opacity(0.55).child(label).into_any_element()
-                                } else {
-                                    label
-                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .when(presented, |d| d.opacity(0.55))
+                                        .debug_selector(|| format!("sidebar-title:{tkey}"))
+                                        .child(label),
+                                )
                                 .children(restore)
                                 .children(close)
                                 .children(hint)
@@ -1458,8 +1445,6 @@ fn row_fill(theme: &Theme, hover: f32) -> u32 {
 pub(super) struct TabRowEnd {
     /// Where the title column ends. The pointer doesn't move it.
     pub column: f32,
-    /// The close button's span while it is out, laid over the column's end.
-    pub close: Option<(f32, f32)>,
     /// How far a trail moves left to clear the close button.
     pub trail_shift: f32,
     /// Where a shortcut badge's right edge goes, left of the trail.
@@ -1470,13 +1455,12 @@ pub(super) struct TabRowEnd {
 pub(super) fn tab_row_end(restore: Option<f32>, close_w: f32, shown: f32, trail_space: f32) -> TabRowEnd {
     if let Some(restore) = restore {
         let column = ROW_PAD + restore + ROW_GAP;
-        return TabRowEnd { column, close: None, trail_shift: 0.0, badge: column + trail_space };
+        return TabRowEnd { column, trail_shift: 0.0, badge: column + trail_space };
     }
     let out = shown > 0.0;
     let cover = close_w + SCRIM_GAP;
     TabRowEnd {
         column: ROW_PAD,
-        close: out.then_some((ROW_PAD, ROW_PAD + close_w)),
         trail_shift: cover * shown,
         badge: ROW_PAD + if out { cover } else { 0.0 } + trail_space,
     }

@@ -348,35 +348,29 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
 #[::core::prelude::v1::test]
 fn a_tab_titles_column_runs_to_the_row_padding_and_keeps_its_width_under_the_pointer() {
     use super::{ROW_GAP, ROW_PAD, TAB_CLOSE_SIDE, tab_row_end};
-    let (row, lead) = (220.0, 2.0 * ROW_PAD + 16.0);
     let rest = tab_row_end(None, TAB_CLOSE_SIDE, 0.0, 0.0);
     assert_eq!(rest.column, ROW_PAD, "at rest nothing is reserved for the close button");
-    assert_eq!(rest.close, None);
     assert_eq!(rest.badge, ROW_PAD);
     for shown in [0.4, 1.0] {
         let hovered = tab_row_end(None, TAB_CLOSE_SIDE, shown, 0.0);
         assert_eq!(hovered.column, rest.column, "the pointer must not move the column's end");
-        let (right, left) = hovered.close.expect("the close button is out");
-        assert!(row - left >= lead && row - right <= row - hovered.column, "the button lies over the column");
-        assert_eq!(left - right, TAB_CLOSE_SIDE);
     }
-    // A trail moves left by the button and the scrim gap; a badge stays left of the trail.
+    // A trail moves left past the button and the scrim gap; a badge stays left of the trail.
     let trail = 18.0;
-    let hovered = tab_row_end(None, TAB_CLOSE_SIDE, 1.0, trail);
-    let (_, button_left) = hovered.close.unwrap();
-    assert!(hovered.column + hovered.trail_shift >= button_left);
-    assert!(hovered.badge >= hovered.column + hovered.trail_shift + trail);
-    assert_eq!(tab_row_end(None, 48.0, 1.0, 0.0).close, Some((ROW_PAD, ROW_PAD + 48.0)), "an armed button widens");
+    for close_w in [TAB_CLOSE_SIDE, 48.0] {
+        let hovered = tab_row_end(None, close_w, 1.0, trail);
+        assert!(hovered.column + hovered.trail_shift >= ROW_PAD + close_w);
+        assert!(hovered.badge >= hovered.column + hovered.trail_shift + trail);
+    }
     // A presented tab's restore button keeps its place, and the title stops before it.
     let presented = tab_row_end(Some(TAB_CLOSE_SIDE), TAB_CLOSE_SIDE, 1.0, trail);
     assert_eq!(presented.column, ROW_PAD + TAB_CLOSE_SIDE + ROW_GAP);
-    assert_eq!(presented.close, None);
     assert_eq!(presented.trail_shift, 0.0);
     assert_eq!(presented.badge, presented.column + trail);
 }
 
 #[::core::prelude::v1::test]
-fn sidebar_close_buttons_cover_the_title_end_and_reach_keys_and_screen_readers() {
+fn sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_readers() {
     use gpui_kit::VisualTestContext;
     use serde_json::Map;
 
@@ -391,7 +385,7 @@ fn sidebar_close_buttons_cover_the_title_end_and_reach_keys_and_screen_readers()
 
     with_test_native_input_workspace(
         module_path!(),
-        "sidebar_close_buttons_cover_the_title_end_and_reach_keys_and_screen_readers",
+        "sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_readers",
         |workspace, cx| {
             cx.simulate_resize(size(px(1280.0), px(800.0)));
             cx.simulate_accessibility_activation();
@@ -452,14 +446,19 @@ fn sidebar_close_buttons_cover_the_title_end_and_reach_keys_and_screen_readers()
                         .find(|b| b.top() >= row.top() && b.bottom() <= row.bottom())
                 })
             };
+            let title =
+                |cx: &mut VisualTestContext| cx.debug_bounds("sidebar-title:w:fixture-tab-1").expect("Tab 1's title");
             assert_eq!(scrim(cx), None, "no scrim at rest");
+            let at_rest = title(cx);
+            assert!((at_rest.right() - (row.right() - px(super::ROW_PAD))).abs() < px(0.5), "{at_rest:?} in {row:?}");
             cx.simulate_mouse_move(row.center(), None, Default::default());
             let covered = scrim(cx).expect("a scrim under the pointer");
             assert!((covered.right() - (row.right() - px(super::ROW_PAD))).abs() < px(0.5), "{covered:?} in {row:?}");
             assert!(covered.left() > row.left() + px(super::ROW_PAD));
+            assert_eq!(title(cx), at_rest, "the pointer must not move the title column");
             cx.simulate_mouse_move(point(px(1000.0), px(700.0)), None, Default::default());
 
-            // Tab moves the keys from Filter Tabs to the selected row's button.
+            // Selection in Filter Tabs brings the row's button out, and the guard counts it from that frame.
             let close_key = |tab: &str| format!("close:fixture:{tab}");
             let selected_at = std::time::Instant::now();
             workspace
@@ -469,34 +468,31 @@ fn sidebar_close_buttons_cover_the_title_end_and_reach_keys_and_screen_readers()
                 })
                 .unwrap();
             cx.run_until_parked();
-            cx.simulate_keystrokes("tab");
-            workspace
-                .update(cx, |ws, window, cx| {
-                    assert!(ws.sidebar_close_focus.is_focused(window), "Tab reaches the close button");
-                    assert!(!ws.sidebar_filter_focused(window, cx));
-                })
-                .unwrap();
             let _ = read_tree(cx);
-            cx.simulate_keystrokes("enter");
-            cx.run_until_parked();
             workspace
-                .update(cx, |ws, window, _| {
-                    let (armed, _) = ws.armed_close.as_ref().expect("Enter presses the focused button");
-                    assert!(armed.ends_with(&close_key("fixture-tab-1")), "{armed}");
-                    assert!(ws.sidebar_close_focus.is_focused(window), "an armed button keeps the keys");
-                    // A pointer press waits out CLOSE_READY from the frame selection brought the button out.
+                .update(cx, |ws, _, _| {
+                    let (host, session, tab) = ws.sidebar_navigable().swap_remove(1);
+                    let key = crate::chrome::sidebar_ui::row_key(&host, true, &format!("close:{session}:{tab}"));
                     let ready = selected_at + crate::chrome::CLOSE_READY;
-                    assert!(!ws.close_guard.press(armed, ready - std::time::Duration::from_millis(1), false));
-                    assert!(ws.close_guard.press(armed, std::time::Instant::now() + crate::chrome::CLOSE_READY, false));
-                    assert!(ws.close_guard.take_press(armed));
+                    assert!(!ws.close_guard.press(&key, ready - std::time::Duration::from_millis(1), false));
+                    assert!(ws.close_guard.press(&key, std::time::Instant::now() + crate::chrome::CLOSE_READY, false));
+                    assert!(ws.close_guard.take_press(&key));
                 })
                 .unwrap();
-            cx.simulate_keystrokes("escape");
+
+            // Tab and Shift+Tab move the selection and leave the keys in the filter.
+            for (keys, selected) in [("tab", 2), ("shift-tab", 1)] {
+                cx.simulate_keystrokes(keys);
+                cx.run_until_parked();
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        assert!(ws.sidebar_filter_focused(window, cx), "{keys} keeps the filter focused");
+                        assert_eq!(ws.sidebar_state.clamped_selection(3), Some(selected), "{keys}");
+                    })
+                    .unwrap();
+            }
             workspace
                 .update(cx, |ws, window, cx| {
-                    assert!(ws.sidebar_filter_focused(window, cx), "Escape returns to the filter");
-                    assert_eq!(ws.sidebar_state.clamped_selection(3), Some(1), "and keeps the selection");
-                    ws.armed_close = None;
                     ws.sidebar_filter.update(cx, |input, cx| input.set_value("Tab", window, cx));
                     ws.sidebar_state.set_filter_query("Tab".into());
                 })

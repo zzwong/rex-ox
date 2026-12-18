@@ -784,12 +784,11 @@ Esc or clearing the field dismisses it. Drag the sidebar's inner edge to set
 its width. Both side layouts use the same saved width.
 
 In **Filter Tabs**, Up and Down select a tab, which shows its close button.
-Press Tab to move to that button, then Enter or Space to press it, or Esc,
-Tab or Shift+Tab to return to the filter. Shift+Delete presses the selected
-tab's close button from the filter; Delete still edits the filter text. With
-**Existing safeguards** or **Longer undo** chosen for **Closing work**, the
-first press asks **Close?** and a second press closes the tab, as with a
-click.
+Shift+Delete presses the selected tab's close button; Delete still edits the
+filter text. With **Existing safeguards** or **Longer undo** chosen for
+**Closing work**, the first press asks **Close?** and a second press closes
+the tab, as with a click. A tab shown in its own window has no close button,
+so Shift+Delete leaves it open.
 
 **Next Session** and **Previous Session** stay on the current host by
 default. To follow the session labels in the open sidebar, turn on **Cycle
@@ -2365,7 +2364,7 @@ screen reader.
   that result.
 - Each sidebar tab row has a **Close Tab** button named after the tab,
   such as "Close Tab: Lab Alpha", whether or not the pointer is over the
-  row. In **Filter Tabs**, Tab moves to the selected tab's close button.
+  row.
 - The **Command Palette** names its search field and results. The field
   keeps focus as you move through the results. A disabled result such as
   **Move Tab to New Window** in a one-tab session gives a reason and does

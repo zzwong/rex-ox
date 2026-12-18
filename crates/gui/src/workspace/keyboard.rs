@@ -61,9 +61,7 @@ impl EmptyPreedit {
 }
 
 impl Workspace {
-    /// GPUI runs a focused field's own bindings, such as Enter accepting the
-    /// highlighted row, before any key listener, so a list row binding in the
-    /// palette or the Activity filter is resolved here first.
+    /// Field bindings such as Enter run before key listeners, so list row keys and Shift+Delete in **Filter Tabs** go here.
     pub(super) fn intercept_list_row_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
         let id = window.window_handle().window_id();
         let this = cx.entity().downgrade();
@@ -386,7 +384,6 @@ impl Workspace {
             || self.popover_has_keys()
             || self.sidebar_filter_focused(window, cx)
             || self.sidebar_filter_button.is_focused(window)
-            || self.sidebar_close_focus.is_focused(window)
             || self.ssh_ask.is_some()
     }
 
@@ -1056,15 +1053,8 @@ impl Workspace {
         if self.surface.find.is_some() || self.sidebar_filter_button.is_focused(window) {
             return;
         }
-        // From the selected row's close button, either way leads back to the filter.
-        if self.sidebar_close_focus.is_focused(window) {
-            self.refocus_sidebar_filter(window, cx);
-            return;
-        }
         if self.sidebar_filter_focused(window, cx) {
-            if back || !self.focus_sidebar_close(window, cx) {
-                self.sidebar_filter_move(if back { -1 } else { 1 }, cx);
-            }
+            self.sidebar_filter_move(if back { -1 } else { 1 }, cx);
             return;
         }
         // Tab bound to a list row action moves the way the binding says,

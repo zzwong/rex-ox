@@ -39,13 +39,21 @@ pub(super) fn row_key(host: &SidebarHost, multi_host: bool, key: &str) -> String
     if multi_host { format!("host:{}:{}:{key}", host.canonical.len(), host.canonical) } else { key.to_owned() }
 }
 
-/// What brings a close button out: hover, selection in **Filter Tabs** or key focus; `a11y` builds it unseen.
+/// What brings a close button out: hover or selection in **Filter Tabs**; `a11y` builds it unseen.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct CloseReach {
     pub hover: f32,
     pub selected: bool,
-    pub keyboard: bool,
     pub a11y: bool,
+}
+
+/// The tab a sidebar close button closes, and the title its accessible name uses.
+#[derive(Clone, Copy)]
+pub(super) struct CloseTarget<'a> {
+    pub host: &'a SidebarHost,
+    pub session: &'a str,
+    pub tab: &'a str,
+    pub title: &'a str,
 }
 
 pub(super) struct SidebarClose {
@@ -375,21 +383,18 @@ impl Workspace {
     }
 
     /// A tab row's close button over the end of its title, built unseen for assistive technology.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn sidebar_close_button(
         &mut self,
-        host: &SidebarHost,
-        session: &str,
-        tab: &str,
-        title: &str,
+        target: CloseTarget,
         reach: CloseReach,
         theme: &Theme,
         now: Instant,
         cx: &mut Context<Self>,
     ) -> Option<SidebarClose> {
+        let CloseTarget { host, session, tab, title } = target;
         let key = row_key(host, true, &format!("close:{session}:{tab}"));
         let armed = self.close_armed(&key);
-        let shown = if armed || reach.selected || reach.keyboard { 1.0 } else { reach.hover };
+        let shown = if armed || reach.selected { 1.0 } else { reach.hover };
         self.close_guard.note(&key, shown, now);
         if shown == 0.0 && !reach.a11y {
             return None;
@@ -440,11 +445,6 @@ impl Workspace {
             })
             .when(!armed, |d| d.child(compact(IconName::X)))
             .when_some(drop_target, |d, tab| self.watch_pane_drop_close(d, tab))
-            .when(reach.keyboard, |d| {
-                d.track_focus(&self.sidebar_close_focus)
-                    .focus(|s| s.shadow(vec![crate::toolbar::focus_inset(theme)]))
-                    .on_key_down(cx.listener(Self::sidebar_close_key))
-            })
             .on_mouse_down(MouseButton::Left, {
                 let key = guard_key.clone();
                 cx.listener(move |ws, _, window, cx| {
@@ -455,28 +455,12 @@ impl Workspace {
                     }
                 })
             })
-            .when(reach.keyboard, |d| {
-                let press = press.clone();
-                d.on_key_down(cx.listener(move |ws, ev: &KeyDownEvent, window, cx| {
-                    let k = &ev.keystroke;
-                    if matches!(k.key.as_str(), "enter" | "space") && !k.modifiers.modified() {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        if !ev.is_held && press(ws, window, cx) {
-                            ws.refocus_sidebar_filter(window, cx);
-                        }
-                    }
-                }))
-            })
             .on_click(cx.listener(move |ws, ev: &ClickEvent, window, cx| {
                 if matches!(ev, ClickEvent::Mouse(_)) && !ws.close_guard.take_press(&guard_key) {
                     return;
                 }
                 cx.stop_propagation();
-                // The key-down listener has already pressed it.
-                if !matches!(ev, ClickEvent::Keyboard(_)) {
-                    press(ws, window, cx);
-                }
+                press(ws, window, cx);
             }));
         // The same tooltip the toolbar's tab carries, with the user's key.
         let button = command_tip(
@@ -493,8 +477,8 @@ impl Workspace {
         Some(SidebarClose { element: button, width, shown })
     }
 
-    /// Closes the row's tab, or arms its close button under a confirming policy; true when it closes.
-    pub(crate) fn press_sidebar_close(
+    /// Closes the row's tab, or arms its close button when the close policy asks first.
+    fn press_sidebar_close(
         &mut self,
         host: &SidebarHost,
         session: &str,
@@ -502,67 +486,25 @@ impl Workspace {
         key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.confirm_tab_close(key, cx) {
-            return false;
+    ) {
+        if self.confirm_tab_close(key, cx) {
+            self.close_click_confirmed = !self.settings.close_policy.checks_work();
+            self.sidebar_row_action(host, session.to_owned(), Some(tab.to_owned()), window, cx);
+            self.close_click_confirmed = false;
         }
-        self.close_click_confirmed = !self.settings.close_policy.checks_work();
-        self.sidebar_row_action(host, session.to_owned(), Some(tab.to_owned()), window, cx);
-        self.close_click_confirmed = false;
-        true
     }
 
-    /// The tab selected in **Filter Tabs**, unless it is presented and so has no close button.
-    fn sidebar_selection_with_close(&self) -> Option<(SidebarHost, String, String)> {
-        let targets = self.sidebar_navigable();
-        let ix = self.sidebar_state.clamped_selection(targets.len())?;
-        let (host, session, tab) = targets.into_iter().nth(ix)?;
-        let presented = host.is_current && session == self.shown_id() && self.presented_tab(&tab).is_some();
-        (!presented).then_some((host, session, tab))
-    }
-
-    /// Moves the keys to the selected row's close button; false when that row has none.
-    pub(crate) fn focus_sidebar_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.sidebar_selection_with_close().is_none() {
-            return false;
-        }
-        self.sidebar_close_focus.focus(window, cx);
-        cx.notify();
-        true
-    }
-
-    /// Shift+Delete in **Filter Tabs**: presses the selected row's close button.
+    /// Shift+Delete in **Filter Tabs**; a presented tab has no close button, so it is left alone.
     pub(crate) fn close_selected_sidebar_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((host, session, tab)) = self.sidebar_selection_with_close() {
-            let key = row_key(&host, true, &format!("close:{session}:{tab}"));
-            self.press_sidebar_close(&host, &session, &tab, &key, window, cx);
-            cx.notify();
-        }
-    }
-
-    /// Gives the keys back to **Filter Tabs** without selecting its text.
-    pub(crate) fn refocus_sidebar_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_filter.update(cx, |input, cx| input.focus(window, cx));
-        self.sidebar_state.filter_focused = true;
-        cx.notify();
-    }
-
-    fn sidebar_close_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let k = &ev.keystroke;
-        if k.modifiers.modified() {
+        let targets = self.sidebar_navigable();
+        let Some(ix) = self.sidebar_state.clamped_selection(targets.len()) else { return };
+        let Some((host, session, tab)) = targets.into_iter().nth(ix) else { return };
+        if host.is_current && session == self.shown_id() && self.presented_tab(&tab).is_some() {
             return;
         }
-        let by = match k.key.as_str() {
-            "escape" => 0,
-            "up" => -1,
-            "down" => 1,
-            _ => return,
-        };
-        self.refocus_sidebar_filter(window, cx);
-        if by != 0 {
-            self.sidebar_filter_move(by, cx);
-        }
-        cx.stop_propagation();
+        let key = row_key(&host, true, &format!("close:{session}:{tab}"));
+        self.press_sidebar_close(&host, &session, &tab, &key, window, cx);
+        cx.notify();
     }
 
     pub(super) fn sidebar_groups(&self) -> Vec<SidebarGroup> {

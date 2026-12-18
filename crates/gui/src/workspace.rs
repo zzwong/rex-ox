@@ -572,8 +572,6 @@ pub struct Workspace {
     pub(crate) sidebar_reveal_layout: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
     pub sidebar_filter: Entity<InputState>,
     pub sidebar_filter_button: FocusHandle,
-    /// The close button of the row selected in **Filter Tabs**, once Tab moves the keys to it.
-    pub(crate) sidebar_close_focus: FocusHandle,
     _sidebar_filter_sub: Subscription,
     pub shine: Option<Shine>,
     pub chip: Option<Chip>,
@@ -1510,7 +1508,6 @@ impl Workspace {
             sidebar_reveal_layout: None,
             sidebar_filter,
             sidebar_filter_button: cx.focus_handle(),
-            sidebar_close_focus: cx.focus_handle(),
             _sidebar_filter_sub,
             shine: None,
             chip: None,
