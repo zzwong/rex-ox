@@ -78,6 +78,8 @@ pub struct ServerKeymap {
     /// The configuration file's hash, to tell a `keymap_changed` event
     /// that changes nothing.
     pub hash: String,
+    /// Server process that produced this keymap; with `hash`, identifies it across restarts.
+    pub instance_id: String,
     /// Where `init.lua` is, on the server's machine.
     pub config_path: Option<String>,
 }
@@ -155,8 +157,14 @@ impl ServerKeymap {
             repeating_actions,
             problems,
             hash: v["config"]["hash"].as_str().unwrap_or_default().to_owned(),
+            instance_id: v["config"]["instance_id"].as_str().unwrap_or_default().to_owned(),
             config_path: v["config"]["path"].as_str().filter(|p| !p.is_empty()).map(str::to_owned),
         }
+    }
+
+    /// Whether this keymap is the one with `hash`, and `instance_id` when known.
+    pub fn identifies(&self, hash: &str, instance_id: Option<&str>) -> bool {
+        self.hash == hash && instance_id.is_none_or(|id| self.instance_id == id)
     }
 
     pub(crate) fn available(&self, binding: &Binding, performs: &impl Fn(&str) -> bool) -> bool {

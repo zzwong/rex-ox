@@ -647,16 +647,16 @@ fn transfer_availability_reads_the_shown_connection_session_and_pane() {
 
                     // Only an answer on the accepted connection says whether the fs block exists.
                     let epoch = ws.accepted_epoch();
-                    ws.file_transfer.creator = Some((epoch + 1, false));
+                    ws.file_transfer.creator = Some((epoch + 1, CreatorState::Missing));
                     assert_eq!(ws.transfer_unavailable(Some("b1")), None);
-                    ws.file_transfer.creator = Some((epoch, false));
+                    ws.file_transfer.creator = Some((epoch, CreatorState::Missing));
                     assert_eq!(ws.transfer_unavailable(Some("b1")), Some(Unavailable::NoCreator));
 
                     ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.shown_id().to_owned()));
                     ws.switch_to("destination".into());
                     assert!(ws.is_switching());
                     assert_eq!(ws.transfer_unavailable(Some("b1")), Some(Unavailable::NoCreator));
-                    ws.file_transfer.creator = Some((epoch, true));
+                    ws.file_transfer.creator = Some((epoch, CreatorState::Offered));
                     assert_eq!(ws.transfer_unavailable(Some("b1")), Some(Unavailable::NoSession));
                     assert_eq!(ws.transfer_unavailable(Some("b2")), Some(Unavailable::NoSession));
                 })

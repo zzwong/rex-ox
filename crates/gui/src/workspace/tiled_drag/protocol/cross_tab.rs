@@ -5,6 +5,18 @@ use super::{super::presentation::only_block, *};
 
 const HORIZONTAL: &str = "horizontal";
 const AFTER: &str = "after";
+const TERMINAL_MISSING: &str = "This Rex server doesn't offer terminal panes.";
+
+async fn check_shell_creator(ctl: &Control, connection: u64) -> Result<()> {
+    let creators = ctl
+        .call_on_connection(connection, "block_creator.list", json!({}))
+        .await
+        .context("checking the terminal creator")?;
+    if !lists_flavor(&creators, session::SHELL_FLAVOR) {
+        return Err(anyhow!(TERMINAL_MISSING));
+    }
+    Ok(())
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Placement {
@@ -47,8 +59,10 @@ impl Placement {
                 split.anchor_id = Some(root.clone());
                 split.ratio = Some(0.5);
                 split.focus = Some(false);
-                let reply = ctl.prepare_creation(connection).map(|action| action.with(split).request_placeholder());
+                let ctl = ctl.clone();
                 Box::pin(async move {
+                    check_shell_creator(&ctl, connection).await?;
+                    let reply = ctl.prepare_creation(connection).map(|action| action.with(split).request_placeholder());
                     let (blocks, _) = reply?.await?;
                     Ok(CrossFirst::Created { blocks, window: None })
                 })
@@ -56,8 +70,11 @@ impl Placement {
             Self::NewTab => {
                 let mut window = NewWindow::new(&job.session, session::shell_layout(None));
                 window.focus = Some(false);
-                let reply = ctl.prepare_creation(connection).map(|action| action.with(window).request_placeholder());
+                let ctl = ctl.clone();
                 Box::pin(async move {
+                    check_shell_creator(&ctl, connection).await?;
+                    let reply =
+                        ctl.prepare_creation(connection).map(|action| action.with(window).request_placeholder());
                     let (blocks, window) = reply?.await?;
                     Ok(CrossFirst::Created { blocks, window })
                 })

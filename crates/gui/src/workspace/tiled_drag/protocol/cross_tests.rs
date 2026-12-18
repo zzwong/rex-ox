@@ -95,6 +95,10 @@ fn landed(mut raw: Value, active: &str, destination: &str, focus: &str) -> Value
 
 async fn create_request(peer: &mut TestPeer, method: &str, payload: Value) -> Value {
     let mut msg = next_request(peer).await;
+    if msg["method"] == "block_creator.list" {
+        reply(peer, msg["id"].clone(), json!({"creators": [{"flavors": [{"flavor": session::SHELL_FLAVOR}]}]})).await;
+        msg = next_request(peer).await;
+    }
     assert_eq!(msg["method"], method);
     let key = msg["payload"].as_object_mut().unwrap().remove("idempotency_key");
     assert!(key.as_ref().and_then(Value::as_str).is_some_and(|key| !key.is_empty()));
@@ -376,15 +380,14 @@ async fn an_unanswered_move_closes_only_the_holder_without_retrying_or_focusing(
 #[tokio::test]
 async fn shell_creator_and_each_method_are_required_only_on_routes_that_use_them() {
     let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-    let methods = [VIEW, MOVE, FOCUS, CREATORS, NEW_WINDOW, NEW_SPLIT, CLOSE];
+    let methods = [VIEW, MOVE, FOCUS, NEW_WINDOW, NEW_SPLIT, CLOSE];
     for shell in [false, true] {
         let mut cache = MethodCache::pending(ID, ctl.connection());
         tokio::join!(cache.fetch(&ctl), async {
             let advertised = methods.map(|name| json!({"name": name}));
             answered(&mut peer, "help.all", json!({}), json!({"methods": advertised})).await;
-            let flavor = if shell { session::SHELL_FLAVOR } else { "fixture.placeholder" };
-            answered(&mut peer, CREATORS, json!({}), json!({"creators": [{"flavors": [{"flavor": flavor}]}]})).await;
         });
+        cache.set_shell(shell);
         let one = split("tab", false);
         let wrapped = split("tab", true);
         let one = Placement::on_tab(SessionView::of(&one), "destination").unwrap();
@@ -392,7 +395,7 @@ async fn shell_creator_and_each_method_are_required_only_on_routes_that_use_them
         assert!(cache.supports(&one));
         assert_eq!(cache.supports(&wrapped), shell);
         assert_eq!(cache.supports(&Placement::NewTab), shell);
-        for method in methods.into_iter().filter(|&m| m != CREATORS) {
+        for method in methods {
             cache.methods.remove(method);
             assert_eq!(cache.supports(&one), ![VIEW, MOVE, FOCUS].contains(&method));
             assert_eq!(cache.supports(&wrapped), shell && ![VIEW, MOVE, FOCUS, NEW_SPLIT, CLOSE].contains(&method));
@@ -402,6 +405,27 @@ async fn shell_creator_and_each_method_are_required_only_on_routes_that_use_them
             );
             cache.methods.insert(method.into());
         }
+    }
+    ctl.close();
+}
+
+#[tokio::test]
+async fn a_missing_shell_creator_blocks_a_wrap_or_new_tab_with_a_plain_message() {
+    let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
+    for route in [tab_route(), Route::NewTab] {
+        let raw = split("tab", true);
+        let job = job(&ctl, "tab", route);
+        let placement = match &job.route {
+            Route::Tab { .. } => Placement::on_tab(SessionView::of(&raw), "destination").unwrap(),
+            Route::NewTab => Placement::NewTab,
+            _ => unreachable!(),
+        };
+        let task = tokio::spawn(placement.first(&job, &ctl));
+        let id = request(&mut peer, "block_creator.list", json!({})).await;
+        reply(&mut peer, id, json!({"creators": [{"flavors": [{"flavor": "fixture.placeholder"}]}]})).await;
+        let answer = task.await.unwrap();
+        let error = answer.err().expect("a missing terminal creator must refuse the drop");
+        assert_eq!(error.to_string(), "This Rex server doesn't offer terminal panes.");
     }
     ctl.close();
 }

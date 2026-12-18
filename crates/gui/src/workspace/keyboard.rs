@@ -164,16 +164,27 @@ impl Workspace {
     /// Asks the server for this client's keymap: the built-in shortcuts and
     /// the Settings ones, layered with `init.lua`.
     pub fn fetch_keymap(&mut self) {
-        self.fetch_keymap_with_completion(None);
+        self.fetch_keymap_with_pending(None, None);
     }
 
     pub(super) fn fetch_keymap_with_completion(&mut self, ready: Option<tokio::sync::oneshot::Sender<()>>) {
+        self.fetch_keymap_with_pending(ready, None);
+    }
+
+    fn fetch_keymap_with_pending(
+        &mut self,
+        ready: Option<tokio::sync::oneshot::Sender<()>>,
+        pending: Option<(String, Option<String>)>,
+    ) {
         let (Some(ctl), Some(revision)) = (self.installed_control().cloned(), self.current_control_revision()) else {
+            self.keymap_in_flight = None;
+            self.keymap_changed_pending = pending;
             return;
         };
         let epoch = self.accepted_epoch();
         if ctl.is_unidentified_connection(epoch) {
             // With no client to register, keep the local shortcuts.
+            self.keymap_in_flight = None;
             if let Some(ready) = ready {
                 let _ = ready.send(());
             }
@@ -181,22 +192,22 @@ impl Workspace {
         }
         self.keymap_request += 1;
         let request = self.keymap_request;
+        self.keymap_in_flight = Some(request);
+        self.keymap_changed_pending = pending;
         let req = self.keymap_registration(revision);
         let tx = self.msg_tx.clone();
         let incarnation = self.incarnation();
         self.rt.spawn(async move {
-            // If keymap lookup fails, recovery still proceeds with built-in shortcuts.
+            // A failed lookup still clears readiness and may start one follow-up read.
             let value = ctl.call_on_connection(epoch, "client.keymap", req).await.ok();
-            if value.is_some() || ready.is_some() {
-                let _ = tx.send(Msg::Keymap {
-                    client: ctl.client_id.clone(),
-                    incarnation,
-                    connection: epoch,
-                    request,
-                    value,
-                    ready,
-                });
-            }
+            let _ = tx.send(Msg::Keymap {
+                client: ctl.client_id.clone(),
+                incarnation,
+                connection: epoch,
+                request,
+                value,
+                ready,
+            });
         });
     }
 
@@ -280,13 +291,31 @@ impl Workspace {
         }
     }
 
+    pub(super) fn finish_keymap_read(&mut self, request: u64) {
+        if self.keymap_in_flight == Some(request) {
+            self.keymap_in_flight = None;
+        }
+    }
+
     pub(super) fn apply_current_keymap(&mut self, request: u64, value: Value, cx: &mut Context<Self>) {
         self.take_keymap(&value);
         self.keymap_stamp = Some((self.accepted_epoch(), request));
+        self.finish_keymap_read(request);
         if let Some(palette) = &mut self.palette {
             palette.refresh_key_hints(&self.keys);
         }
         self.refresh_mode_step(cx);
+    }
+
+    /// Asks once more when a notice arrived mid-read and the reply did not carry that keymap.
+    pub(super) fn finish_keymap_pending(&mut self, pending: Option<(String, Option<String>)>, connection: u64) {
+        let Some((hash, instance_id)) = pending else { return };
+        let covered = connection == self.accepted_epoch()
+            && self.keymap_stamp == Some((self.accepted_epoch(), self.keymap_request))
+            && self.server_keymap.as_ref().is_some_and(|map| map.identifies(&hash, instance_id.as_deref()));
+        if !covered {
+            self.fetch_keymap_with_pending(None, None);
+        }
     }
 
     // A failed or delayed refresh leaves server_key dispatching the
@@ -301,13 +330,20 @@ impl Workspace {
         if self.repairing_keymap() {
             return;
         }
-        let hash = ev["payload"]["hash"].as_str();
-        // Returning to the displayed hash still supersedes any outstanding reply.
-        if self.keymap_stamp != Some((self.accepted_epoch(), self.keymap_request))
-            || self.server_keymap.as_ref().is_none_or(|m| Some(m.hash.as_str()) != hash)
-        {
-            self.fetch_keymap();
+        let payload = &ev["payload"];
+        let hash = payload["hash"].as_str().unwrap_or_default().to_owned();
+        let instance_id = payload["instance_id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+        let current = self.keymap_stamp == Some((self.accepted_epoch(), self.keymap_request))
+            && self.server_keymap.as_ref().is_some_and(|map| map.identifies(&hash, instance_id.as_deref()));
+        if current {
+            return;
         }
+        let pending = (hash, instance_id);
+        if self.keymap_in_flight.is_some() {
+            self.keymap_changed_pending = Some(pending);
+            return;
+        }
+        self.fetch_keymap_with_pending(None, Some(pending));
     }
 
     fn clear_shortcut_prefix(&mut self) {

@@ -76,14 +76,38 @@ fn out_of_descriptors(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
 }
 
-/// Whether a `block_creator.list` result offers `flavor`.
+/// A null or absent `availability` means available; otherwise `state` must be `available`.
+fn creator_available(creator: &Value) -> bool {
+    match creator.get("availability") {
+        None => true,
+        Some(availability) if availability.is_null() => true,
+        Some(availability) => availability["state"].as_str() == Some("available"),
+    }
+}
+
+/// Whether a `block_creator.list` result offers `flavor` from an available creator.
 pub fn lists_flavor(list: &Value, flavor: &str) -> bool {
+    list["creators"].as_array().into_iter().flatten().any(|creator| {
+        creator_available(creator) && creator["flavors"].as_array().into_iter().flatten().any(|f| f["flavor"] == flavor)
+    })
+}
+
+/// Whether a creator that offers `flavor` is listed as unavailable.
+pub fn lists_flavor_unavailable(list: &Value, flavor: &str) -> bool {
     list["creators"]
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|c| c["flavors"].as_array().into_iter().flatten())
-        .any(|f| f["flavor"] == flavor)
+        .filter(|creator| !creator_available(creator))
+        .any(|creator| creator["flavors"].as_array().into_iter().flatten().any(|f| f["flavor"] == flavor))
+}
+
+fn no_forwarding(creators: &Value) -> anyhow::Error {
+    if lists_flavor_unavailable(creators, DIAL) {
+        anyhow!("Port forwarding isn't available on this Rex server right now.")
+    } else {
+        anyhow!("this Rex server can't forward ports")
+    }
 }
 
 /// A port being forwarded, until [`Forward::stop`].
@@ -258,7 +282,7 @@ pub async fn prepare_sign_in(
     ensure!(port >= MIN_SIGN_IN_PORT, "Port {port} is below {MIN_SIGN_IN_PORT} and can't be forwarded.");
     let creators = ctl.call_on_connection(connection, "block_creator.list", json!({})).await?;
     if !lists_flavor(&creators, DIAL) {
-        return Err(anyhow!("this Rex server can't forward ports"));
+        return Err(no_forwarding(&creators));
     }
     let listener = match TcpListener::bind((address, port)).await {
         Ok(listener) => listener,
@@ -318,7 +342,7 @@ impl Lifetime {
 async fn prepare_listener(ctl: &Control, connection: u64, local_port: u16) -> Result<TcpListener> {
     let creators = ctl.call_on_connection(connection, "block_creator.list", json!({})).await?;
     if !lists_flavor(&creators, DIAL) {
-        return Err(anyhow!("this Rex server can't forward ports"));
+        return Err(no_forwarding(&creators));
     }
     match TcpListener::bind(("127.0.0.1", local_port)).await {
         Ok(l) => Ok(l),
@@ -1234,5 +1258,19 @@ mod tests {
         assert!(lists_flavor(&list, DIAL));
         assert!(!lists_flavor(&json!({"creators": []}), DIAL));
         assert!(!lists_flavor(&json!({}), DIAL));
+        let down = json!({"creators": [{"availability": {"state": "unavailable"}, "flavors": [{"flavor": DIAL}]}]});
+        assert!(!lists_flavor(&down, DIAL));
+        assert!(lists_flavor_unavailable(&down, DIAL));
+        assert_eq!(no_forwarding(&down).to_string(), "Port forwarding isn't available on this Rex server right now.");
+        assert!(!lists_flavor(
+            &json!({"creators": [{"availability": {"state": "starting"}, "flavors": [{"flavor": DIAL}]}]}),
+            DIAL
+        ));
+        let available = json!({
+            "creators": [{"availability": {"state": "available"}, "flavors": [{"flavor": DIAL}]}]
+        });
+        assert!(lists_flavor(&available, DIAL));
+        assert!(!lists_flavor_unavailable(&available, DIAL));
+        assert!(lists_flavor(&json!({"creators": [{"availability": null, "flavors": [{"flavor": DIAL}]}]}), DIAL));
     }
 }

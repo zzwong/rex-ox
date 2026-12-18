@@ -132,6 +132,11 @@ impl Workspace {
             }
             Some(DroppedState::Hosts) => self.invalidate_home_hosts(None, cx),
             Some(DroppedState::Keymap) => self.queue_repair(Projection::Keymap, seq),
+            Some(DroppedState::Creators) => {
+                if let Some(fetch) = self.creators.invalidate_gap(Some(seq)) {
+                    self.launch_creator_fetch(fetch);
+                }
+            }
             Some(DroppedState::Tailscale) if server::same_server(self.endpoint(), &self.local_server) => {
                 if let Some(settings) =
                     cx.windows().into_iter().find_map(|w| w.downcast::<crate::settings_window::SettingsWindow>())
@@ -171,6 +176,8 @@ impl Workspace {
                 return;
             }
             self.keymap_request += 1;
+            self.keymap_in_flight = Some(self.keymap_request);
+            self.keymap_changed_pending = None;
             Some((self.keymap_request, self.keymap_registration(self.current_control_revision().unwrap())))
         } else {
             None
@@ -207,15 +214,14 @@ impl Workspace {
 
     pub(super) fn finish_dropped_read(&mut self, repair: Repaired, cx: &mut Context<Self>) {
         let Repaired { scope, projection, requested_at, reply, keymap_request, forwards } = repair;
+        if let Some(request) = keymap_request {
+            self.finish_keymap_read(request);
+        }
         if scope != self.repair_scope() || !self.current_control(scope.1) {
             return;
         }
         let Some(read) = self.repairs.reads.get_mut(&projection) else { return };
-        let accepted = read.finish(reply.as_ref().map(|(_, seq)| *seq));
-        if keymap_request.is_some() && reply.is_none() {
-            // Registration may have applied even though the reply did not arrive.
-            return;
-        }
+        let accepted = read.finish(reply.as_ref().map(|r| r.1));
         if accepted && let Some((value, seq)) = reply {
             match &projection {
                 Projection::Sessions => {

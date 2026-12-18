@@ -293,7 +293,7 @@ in it; [Block plugins from r42](#block-plugins-from-r42) covers them.
 | r40 | `com.superlogical.audio.status` stops returning `revision_too_low`. Neither client calls it. Nothing else in those calls and events. See the audio block note above the table. |
 | r41 | According to the server's help, the speaker data stream uses `rex.data.audio.speaker.pcm48k.stereo.v1` in place of `rex.data.audio.speaker.pcm24k.v1`. On snapshot.3133, `data.connect` still issued tickets for both; no stream was opened. Neither client opens audio streams. Nothing else in those calls and events. |
 | r42 | Blocks can carry `availability` (`state`, `reason`, `message`, `retry_at`) in views, `session.list_blocks` and `session.describe_block`, and the session event `block_availability_changed` reports changes. Only blocks from a server's block plugins, or blocks it keeps because nothing offers their flavor, use it. Neither client reads it. See [Block plugins from r42](#block-plugins-from-r42). |
-| r43 | `block_creator.list` lists the creators that block plugins offer, with `plugin` and, while unavailable, `availability`, and adds `generation`. The server event `block_creators_changed` announces a new generation. The clients read the list only for the built-in filesystem and tunnel flavors. |
+| r43 | `block_creator.list` lists the creators that block plugins offer, with `plugin` and, while unavailable, `availability`, and adds `generation`. The server event `block_creators_changed` announces a new generation. `rex-gui` reads the list for the filesystem, tunnel and shell flavors; `rex-tui` reads it for the filesystem and tunnel flavors. `rex-gui` follows the creator generation and refreshes its cached list after a changed notification, a reconnect, an event gap or a panel request; below r43 it refreshes on `creator_changed`. `rex-tui` checks the list before each action that needs a creator. Neither client polls. See [Block plugins from r42](#block-plugins-from-r42). |
 | r44 | `server.status` adds `plugins` and `plugins_generation`, the server event `plugins_changed` follows them, and `server.plugin_restart` stops returning `revision_too_low`. Neither client reads or calls them. |
 | r45 | The five creates accept `host` on a block to run it on another server from `hosts.list`. Below r45 the server ignores `host` and creates the block itself. Neither client sends it. |
 | r46 | According to the server's notes, requests accept `forwarded_for` and `data.connect` accepts `channel_nonce`. An invalid `channel_nonce` fails with `bad_request` from r46; an invalid `forwarded_for` failed only at r47. Neither client sends either. |
@@ -472,13 +472,13 @@ display … yet." placeholder for the plugin block throughout. With
 `plugin_crashed`.
 
 Neither client creates plugin blocks, and neither reads `availability`,
-`ui`, the creator or plugin generations, or the new events. Unknown members
-and events are ignored, so a plugin block's state changes do not affect
-terminals, input or ownership in the same session. The placeholder does
-not say why a plugin block is unavailable. A plugin block that lists
-`ui: ["terminal"]` would still get the placeholder, because the clients
-choose a renderer by flavor; the lab plugin could not declare a `ui`, so
-this was not observed.
+`ui`, the plugin generation or `plugins_changed`, or the other new events.
+Unknown members and events are ignored, so a plugin block's state changes
+do not affect terminals, input or ownership in the same session. The
+placeholder does not say why a plugin block is unavailable. A plugin block
+that lists `ui: ["terminal"]` would still get the placeholder, because the
+clients choose a renderer by flavor; the lab plugin could not declare a
+`ui`, so this was not observed.
 
 On 1.0.2-snapshot.3317, `config.hash` in `client.keymap` and
 `server.status`, and in `keymap_changed`, was the same at every pin. With
@@ -490,6 +490,34 @@ while `config.generation` restarted at 1 and `instance_id` changed.
 Compare `hash` and `instance_id` together and do not assume what the hash
 covers. 1.0.2-snapshot.3133 still documents the hash as the file's
 SHA-256. This is a change of the build, not of a revision.
+
+### Creator and keymap refresh
+
+At r43 and newer `rex-gui` compares the `generation` in
+`block_creators_changed` and in `block_creator.list` replies with the
+applied one. A different generation, a reconnect, an `event_dropped` gap or
+a panel asking for the list starts one `block_creator.list` read. Several
+notices in a burst share one read, and a notice during a read causes at
+most one follow-up. A reply from another connection or an older request is
+dropped. Below r43 it refreshes the list on the per-session
+`creator_changed` event and ignores `block_creators_changed`. `rex-tui`
+keeps no creator list; it checks the list before each transfer or forward
+that needs a creator and reports when the creator is missing. Neither
+client polls.
+
+`rex-gui` identifies its `client.keymap` by `config.hash` and, when an
+event carries it, `config.instance_id`. A `keymap_changed` event with the
+applied hash, and the applied `instance_id` if it has one, causes no
+request when no read is in flight. A burst causes one read, and a notice
+during a read causes at most one follow-up. A reply from another connection
+or an older request is dropped. A refresh keeps an active mode the new
+keymap still defines and keeps Settings shortcuts. It removes a mode the
+new keymap no longer defines, as before. `rex-tui` uses its local key
+bindings and keeps no server keymap.
+
+A creator whose `availability` state is not `available` is not available.
+File transfers and port forwards check the list before they start and fail
+with a plain sentence when the creator is missing or stopped.
 
 ## Undo Close arguments
 
