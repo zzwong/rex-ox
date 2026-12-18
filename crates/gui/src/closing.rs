@@ -602,6 +602,16 @@ impl UndoableClose {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_request(&self) -> (&'static str, &Value) {
+        (self.method, &self.payload)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_hold(&self) -> UndoHold {
+        self.hold
+    }
+
     pub(crate) fn other(
         keep: CloseOthers,
         session: &str,

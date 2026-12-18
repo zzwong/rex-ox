@@ -585,8 +585,6 @@ class PresenterLab(Trial):
         tx, ty = self.bounds.wait_for(restore).center
         self.display.run([f"move:{x + tx},{y + ty}", "sleep:.8"])
         self.capture("restore-control")
-        self.click(self.workspace, close_button)  # Arm Close, then restore instead of confirming.
-        self.capture("confirm-close")
         self.click(self.workspace, restore)
         self.retired()
         self.stage_sample(label)
@@ -602,7 +600,6 @@ class PresenterLab(Trial):
         self.click(self.workspace, prefix + self.tab)
         self.wait(lambda: view()["active_window_id"] == self.tab, "presented tab to be selected")
         self.stage_sample(label, blank=True)
-        self.click(self.workspace, close_button)
         self.click(self.presenter, f"presenter:{self.surface}:close")
         self.retired()
         self.stage_sample(label)
@@ -612,8 +609,6 @@ class PresenterLab(Trial):
         open_alongside()
         self.stage_sample(label, blank=True)
         idle_width = self.bounds.wait_for(close_button).w
-        self.click(self.workspace, close_button)
-        require(self.close_requests() == close_before, "a previous assignment's confirmation carried over")
         # Keep the ordered close in preflight long enough to inspect its pending label.
         (self.lab.dir / "relay.json").write_text(json.dumps({"hold": {"method": "session.attach", "nth": 1, "ms": 4000}}))
         self.click(self.workspace, close_button)

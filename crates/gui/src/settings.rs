@@ -574,7 +574,7 @@ str_enum! {
 str_enum! {
     pub enum ClosePolicy {
         #[default]
-        Existing => ("existing", "Existing safeguards"),
+        Existing => ("existing", "Standard undo"),
         Extended => ("extended", "Longer undo"),
         Busy => ("busy", "Ask if busy"),
         Always => ("always", "Always ask"),

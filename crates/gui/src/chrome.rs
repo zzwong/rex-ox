@@ -57,8 +57,6 @@ use crate::{
 
 /// How close together two clicks on the same row make a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
-/// How long a close button waits for its second click.
-pub const ARMED_CLOSE: Duration = Duration::from_millis(2500);
 /// How often spinners and other long-running motion redraw.
 const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 
@@ -581,21 +579,14 @@ impl Render for Workspace {
 impl Workspace {
     fn presented_stage(&self, tab: &str, token: PresenterToken, theme: &Theme, cx: &Context<Self>) -> AnyElement {
         let tab = tab.to_owned();
-        let key = Self::presented_tab_close_key(token);
-        let armed = self.close_armed(&key);
         let pending = self.presented_tab_close_pending(token);
-        let label = if pending {
-            "Close requested"
-        } else if armed {
-            "Close?"
-        } else {
-            CLOSE_TAB
-        };
+        let label = if pending { "Close requested" } else { CLOSE_TAB };
         let focus = self.presented_close_focus().filter(|_| self.presented_tab_close_enabled(token));
         let button = div()
             .id("presented-close-tab")
+            .debug_selector(|| "presented-close-tab".into())
             .role(Role::Button)
-            .aria_label(if armed { "Confirm Close Tab" } else { label })
+            .aria_label(label)
             .flex_none()
             .px(px(12.0))
             .h(px(32.0))
@@ -607,7 +598,6 @@ impl Workspace {
             .bg(alpha(theme.text, 0.06))
             .text_color(color(if focus.is_some() { theme.text } else { theme.muted }))
             .font_weight(FontWeight::SEMIBOLD)
-            .when(armed, |d| d.bg(alpha(theme.danger, 0.16)).text_color(color(theme.danger)))
             .when_some(focus, |d, focus| {
                 d.track_focus(focus)
                     .tab_index(0)
@@ -771,53 +761,16 @@ impl Workspace {
         }
     }
 
-    /// A close button asks before it closes: the first click arms it, a
-    /// second within a moment closes the tab and the programs in it.
     pub fn close_tab_clicked(&mut self, window_id: &str, cx: &mut Context<Self>) {
-        if self.confirm_tab_close(window_id, cx) {
-            self.close_click_confirmed = !self.settings.close_policy.checks_work();
-            self.command(Command::CloseTab(window_id.to_owned()), cx);
-            self.close_click_confirmed = false;
-        }
-    }
-
-    /// Whether the close button armed under `key` is still waiting for its second click.
-    pub(crate) fn close_armed(&self, key: &str) -> bool {
-        matches!(&self.armed_close, Some((armed, at)) if armed == key && at.elapsed() < ARMED_CLOSE)
+        self.command(Command::CloseTab(window_id.to_owned()), cx);
     }
 
     pub(crate) fn tab_action_has_no_question(&self, window: &Window) -> bool {
         !window.has_active_prompt() && self.pending_terminal_link.is_none() && self.ssh_ask.is_none()
     }
 
-    pub(crate) fn confirm_tab_close(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        if self.settings.close_policy.checks_work() {
-            return true;
-        }
-        let now = Instant::now();
-        let armed = self.close_armed(key);
-        if armed {
-            self.armed_close = None;
-        } else {
-            self.armed_close = Some((key.to_owned(), now));
-            // Disarms by itself when the moment passes.
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(ARMED_CLOSE).await;
-                let _ = this.update(cx, |ws, cx| {
-                    if ws.armed_close.as_ref().is_some_and(|(_, at)| *at == now) {
-                        ws.armed_close = None;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
-        cx.notify();
-        armed
-    }
-
     /// A press anywhere that nothing else claimed: it settles what was left
-    /// open, a rename being typed, an armed tab close, or a leader waiting for its key.
+    /// open, a rename being typed, or a leader waiting for its key.
     pub fn press_elsewhere(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.chrome_press(ev, false, window, cx);
     }
@@ -853,9 +806,6 @@ impl Workspace {
         self.dismiss_chrome(claim, window, cx);
         if self.sidebar_filter_focused(window, cx) || self.sidebar_filter_button.is_focused(window) {
             self.surface.focus.focus(window, cx);
-        }
-        if self.armed_close.take().is_some() {
-            cx.notify();
         }
     }
 

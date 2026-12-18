@@ -748,9 +748,8 @@ impl Workspace {
                                 row_fill(theme, thover)
                             };
                             let shown = close.as_ref().map_or(0.0, |c| c.shown);
-                            let close_w = close.as_ref().map_or(TAB_CLOSE_SIDE, |c| c.width);
                             let trail = crate::tab_status::trail_width(&status, m.tab.icons.is_empty());
-                            let end = tab_row_end(None, close_w, shown, 0.0);
+                            let end = tab_row_end(None, shown, 0.0);
                             let label = sidebar_tab_label(&m.tab.name, &m.match_positions, base_color, theme);
                             let label = self.status_title(&m.tab.name, label, &status, clock).text_color(base_color);
                             let label = self.with_covering_status_trail(
@@ -959,10 +958,9 @@ impl Workspace {
                             cx,
                         );
                         let shown = close.as_ref().map_or(0.0, |c| c.shown);
-                        let close_w = close.as_ref().map_or(TAB_CLOSE_SIDE, |c| c.width);
                         let trail = crate::tab_status::trail_width(&status, m.tab.icons.is_empty());
                         let trail_space = if trail > 0.0 { trail + crate::tab_status::TRAIL_GAP } else { 0.0 };
-                        let end = tab_row_end(presented.then_some(TAB_CLOSE_SIDE), close_w, shown, trail_space);
+                        let end = tab_row_end(presented.then_some(TAB_CLOSE_SIDE), shown, trail_space);
                         let label = self.with_covering_status_trail(
                             label,
                             &status,
@@ -1450,13 +1448,13 @@ pub(super) struct TabRowEnd {
 }
 
 /// The end of a tab row's title column and what covers it; a restore button keeps its own room.
-pub(super) fn tab_row_end(restore: Option<f32>, close_w: f32, shown: f32, trail_space: f32) -> TabRowEnd {
+pub(super) fn tab_row_end(restore: Option<f32>, shown: f32, trail_space: f32) -> TabRowEnd {
     if let Some(restore) = restore {
         let column = ROW_PAD + restore + ROW_GAP;
         return TabRowEnd { column, trail_shift: 0.0, badge: column + trail_space };
     }
     let out = shown > 0.0;
-    let cover = close_w + SCRIM_GAP;
+    let cover = TAB_CLOSE_SIDE + SCRIM_GAP;
     TabRowEnd {
         column: ROW_PAD,
         trail_shift: cover * shown,

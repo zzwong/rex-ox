@@ -363,9 +363,9 @@ impl CloseGuard {
         self.out.retain(|_, button| button.frame >= now);
     }
 
-    /// Says whether a press on `key` closes; an armed button always does.
-    pub(crate) fn press(&mut self, key: &str, at: Instant, armed: bool) -> bool {
-        let ready = armed || self.out.get(key).is_some_and(|b| at.saturating_duration_since(b.since) >= b.wait);
+    /// Says whether a press on `key` closes.
+    pub(crate) fn press(&mut self, key: &str, at: Instant) -> bool {
+        let ready = self.out.get(key).is_some_and(|b| at.saturating_duration_since(b.since) >= b.wait);
         if !ready && let Some(button) = self.out.get_mut(key) {
             button.since = at;
             // The next press can be the second click of a double-click.
@@ -395,7 +395,7 @@ mod tests {
         let mut guard = CloseGuard::default();
         guard.begin_frame(start);
         guard.note("early", 0.2);
-        assert!(!guard.press("early", start + ms(100), false));
+        assert!(!guard.press("early", start + ms(100)));
         assert!(!guard.take_press("early"));
         guard.begin_frame(start + ms(10));
         guard.note("tab", 0.2);
@@ -403,11 +403,10 @@ mod tests {
         guard.note("tab", 0.8);
         guard.begin_frame(start + ms(120));
         guard.note("tab", 1.0);
-        assert!(guard.press("tab", start + ms(10) + CLOSE_READY, false), "the wait counts from the first frame out");
+        assert!(guard.press("tab", start + ms(10) + CLOSE_READY), "the wait counts from the first frame out");
         assert!(guard.take_press("tab"));
         assert!(!guard.take_press("tab"), "a press closes through one click only");
-        assert!(guard.press("other", start, true), "an armed button closes at once");
-        assert!(!guard.take_press("tab"));
+        assert!(!guard.take_press("other"));
     }
 
     #[::core::prelude::v1::test]
@@ -420,12 +419,12 @@ mod tests {
         guard.note("tab", 0.0);
         guard.begin_frame(start + ms(210));
         guard.note("tab", 0.3);
-        assert!(!guard.press("tab", start + ms(300), false));
+        assert!(!guard.press("tab", start + ms(300)));
         guard.begin_frame(start + ms(211));
         guard.retain_drawn();
         guard.begin_frame(start + ms(400));
         guard.note("tab", 0.3);
-        assert!(guard.press("tab", start + ms(400) + CLOSE_READY, false));
+        assert!(guard.press("tab", start + ms(400) + CLOSE_READY));
     }
 
     #[::core::prelude::v1::test]
@@ -434,11 +433,11 @@ mod tests {
         let mut guard = CloseGuard::default();
         guard.begin_frame(start);
         guard.note("tab", 1.0);
-        assert!(!guard.press("tab", start + ms(10), false));
+        assert!(!guard.press("tab", start + ms(10)));
         assert!(!guard.take_press("tab"));
-        assert!(!guard.press("tab", start + ms(210), false), "the next press is still part of a double-click");
+        assert!(!guard.press("tab", start + ms(210)), "the next press is still part of a double-click");
         assert!(!guard.take_press("tab"));
-        assert!(guard.press("tab", start + ms(210) + crate::chrome::DOUBLE_CLICK, false));
+        assert!(guard.press("tab", start + ms(210) + crate::chrome::DOUBLE_CLICK));
         assert!(guard.take_press("tab"));
     }
 }

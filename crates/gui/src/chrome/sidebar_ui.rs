@@ -58,8 +58,6 @@ pub(super) struct CloseTarget<'a> {
 
 pub(super) struct SidebarClose {
     pub element: AnyElement,
-    /// Wider while it asks to confirm.
-    pub width: f32,
     /// How far the button and its scrim have faded in, 0 to 1.
     pub shown: f32,
 }
@@ -392,39 +390,38 @@ impl Workspace {
     ) -> Option<SidebarClose> {
         let CloseTarget { host, session, tab, title } = target;
         let key = row_key(host, true, &format!("close:{session}:{tab}"));
-        let armed = self.close_armed(&key);
-        let shown = if armed || reach.selected { 1.0 } else { reach.hover };
+        let shown = if reach.selected { 1.0 } else { reach.hover };
         self.close_guard.note(&key, shown);
         if shown == 0.0 && !reach.a11y {
             return None;
         }
-        let width = if armed { 48.0 } else { TAB_CLOSE_SIDE };
-        let name = if armed { "Confirm Close Tab" } else { crate::toolbar::CLOSE_TAB };
         let press = {
-            let (host, session, tab, key) = (host.clone(), session.to_owned(), tab.to_owned(), key.clone());
+            let (host, session, tab) = (host.clone(), session.to_owned(), tab.to_owned());
             move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                ws.press_sidebar_close(&host, &session, &tab, &key, window, cx)
+                ws.press_sidebar_close(&host, &session, &tab, window, cx)
             }
         };
+        let debug_close = format!("debug-sidebar-close:{session}:{tab}");
         let slot = div()
             .id(SharedString::from(key.clone()))
+            .debug_selector(move || debug_close)
             .role(Role::Button)
-            .aria_label(format!("{name}: {title}"))
+            .aria_label(format!("{}: {title}", crate::toolbar::CLOSE_TAB))
             .h(px(TAB_CLOSE_SIDE))
-            .w(px(width))
+            .w(px(TAB_CLOSE_SIDE))
             .flex_shrink_0()
             .on_a11y_action(accesskit::Action::Click, {
-                let (host, session, tab, key) = (host.clone(), session.to_owned(), tab.to_owned(), key.clone());
+                let (host, session, tab) = (host.clone(), session.to_owned(), tab.to_owned());
                 let ws = cx.weak_entity();
                 move |_, window, cx| {
                     let _ = ws.update(cx, |ws, cx| {
-                        ws.sidebar_close_a11y_clicked(&key, &host, &session, &tab, window, cx);
+                        ws.sidebar_close_a11y_clicked(&host, &session, &tab, window, cx);
                     });
                 }
             });
         if shown == 0.0 {
             // Unseen, it has no pointer handlers, so a click there lands on the row.
-            return Some(SidebarClose { element: slot.into_any_element(), width, shown });
+            return Some(SidebarClose { element: slot.into_any_element(), shown });
         }
         let drop_target = (self.pane_drag_captures_pointer() && host.is_current && session == self.shown_id())
             .then(|| tab.to_owned());
@@ -437,16 +434,13 @@ impl Workspace {
             .rounded_full()
             .text_color(color(theme.muted))
             .hover(|d| d.bg(alpha(theme.danger, crate::header::CLOSE_HOVER_WASH)).text_color(color(theme.danger)))
-            .when(armed, |d| {
-                d.bg(alpha(theme.danger, 0.16)).text_color(color(theme.danger)).text_size(px(11.0)).child("Close?")
-            })
-            .when(!armed, |d| d.child(compact(IconName::X)))
+            .child(compact(IconName::X))
             .when_some(drop_target, |d, tab| self.watch_pane_drop_close(d, tab))
             .on_mouse_down(MouseButton::Left, {
                 let key = guard_key.clone();
                 cx.listener(move |ws, _, window, cx| {
                     // A press before the button settles goes to the row, selecting the tab.
-                    if ws.close_guard.press(&key, Instant::now(), ws.close_armed(&key)) {
+                    if ws.close_guard.press(&key, Instant::now()) {
                         cx.stop_propagation();
                         ws.settle_open(window, cx);
                     }
@@ -471,12 +465,11 @@ impl Workspace {
         )
         .map(|d| crate::bounds::watching(d, probed))
         .into_any_element();
-        Some(SidebarClose { element: button, width, shown })
+        Some(SidebarClose { element: button, shown })
     }
 
     pub(super) fn sidebar_close_a11y_clicked(
         &mut self,
-        key: &str,
         host: &SidebarHost,
         session: &str,
         tab: &str,
@@ -484,25 +477,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.tab_action_has_no_question(window) {
-            self.press_sidebar_close(host, session, tab, key, window, cx);
+            self.press_sidebar_close(host, session, tab, window, cx);
         }
     }
 
-    /// Closes the row's tab, or arms its close button when the close policy asks first.
+    /// Closes the row's tab, or asks first when the close policy checks work.
     fn press_sidebar_close(
         &mut self,
         host: &SidebarHost,
         session: &str,
         tab: &str,
-        key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.confirm_tab_close(key, cx) {
-            self.close_click_confirmed = !self.settings.close_policy.checks_work();
-            self.sidebar_row_action(host, session.to_owned(), Some(tab.to_owned()), window, cx);
-            self.close_click_confirmed = false;
-        }
+        self.sidebar_row_action(host, session.to_owned(), Some(tab.to_owned()), window, cx);
     }
 
     /// Shift+Delete in **Filter Tabs**; a presented tab has no close button, so it is left alone.
@@ -513,8 +501,7 @@ impl Workspace {
         if host.is_current && session == self.shown_id() && self.presented_tab(&tab).is_some() {
             return;
         }
-        let key = row_key(&host, true, &format!("close:{session}:{tab}"));
-        self.press_sidebar_close(&host, &session, &tab, &key, window, cx);
+        self.press_sidebar_close(&host, &session, &tab, window, cx);
         cx.notify();
     }
 

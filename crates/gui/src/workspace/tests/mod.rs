@@ -1,3 +1,4 @@
+mod close_click;
 pub(super) mod drag_resize;
 mod link_status;
 mod lost_close;
@@ -612,6 +613,33 @@ pub(crate) fn install_ordered_test_terminal_peer(ws: &mut Workspace) -> (tokio::
     let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
     start_ordered_worker(ws, &rt);
     (rt, peer)
+}
+
+pub(crate) struct TestOrderedQueue(super::ordered_queue::OrderedRx);
+
+impl TestOrderedQueue {
+    pub(crate) fn take_close(
+        &mut self,
+    ) -> Option<(&'static str, serde_json::Value, rex_core::session::close::UndoHold)> {
+        match self.0.try_recv() {
+            Ok(super::ordered_queue::Ordered::Close(close, _)) => {
+                let (method, payload) = close.test_request();
+                Some((method, payload.clone(), close.test_hold()))
+            }
+            Ok(_) => panic!("expected a close request"),
+            Err(_) => None,
+        }
+    }
+
+    pub(crate) fn is_empty(&mut self) -> bool {
+        self.0.try_recv().is_err()
+    }
+}
+
+pub(crate) fn install_test_ordered_queue(ws: &mut Workspace) -> TestOrderedQueue {
+    let (tx, rx) = super::ordered_queue::channel();
+    ws.ordered_tx = Some(tx);
+    TestOrderedQueue(rx)
 }
 
 pub(super) fn start_ordered_worker(ws: &mut Workspace, rt: &tokio::runtime::Runtime) -> mpsc::UnboundedReceiver<Msg> {
