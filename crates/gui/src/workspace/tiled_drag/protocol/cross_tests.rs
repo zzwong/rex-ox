@@ -62,6 +62,7 @@ fn split(active: &str, wrapped: bool) -> Value {
         tab("destination", json!({"block_id": "anchor"}), &["anchor"])
     };
     raw["windows"].as_array_mut().unwrap().extend([dest, tab("unrelated", json!({"block_id": "extra"}), &["extra"])]);
+    rex_core::block_view::stamp_rows(&mut raw, rex_core::block_view::UI_REVISION);
     raw
 }
 
@@ -90,6 +91,7 @@ fn landed(mut raw: Value, active: &str, destination: &str, focus: &str) -> Value
     } else {
         windows.push(tab(destination, json!({"block_id": "source"}), &["source"]));
     }
+    rex_core::block_view::stamp_rows(&mut raw, rex_core::block_view::UI_REVISION);
     raw
 }
 

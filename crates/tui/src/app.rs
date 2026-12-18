@@ -3165,10 +3165,8 @@ impl App {
             && !session::is_terminal(b.raw())
         {
             let kind = b.raw()["flavor"].as_str().unwrap_or_default();
-            let p = rex_core::block_view::presentation(
-                Some(kind),
-                session::custom_block_label(self.attachment.raw_view(), block),
-            );
+            let p = rex_core::block_view::Interface::of_row(b.raw())
+                .presentation(session::custom_block_label(self.attachment.raw_view(), block));
             let text = p.placeholder.unwrap_or_else(|| rex_core::block_view::unavailable(kind));
             ui::placeholder(f, rect, &p.title, &text);
             return;
@@ -3865,6 +3863,75 @@ mod tests {
         assert!(!app.terminals.matches("b", 1));
         assert!(!app.is_terminal("b"));
         no_request(&mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn the_ui_list_decides_which_panes_get_a_stream_and_input() {
+        let view = |revision, flavor: &str, ui: Option<Value>| {
+            let mut block = json!({"block_id":"b", "flavor":flavor, "owner":"fixture"});
+            if let Some(ui) = ui {
+                block["ui"] = ui;
+            }
+            let mut view = json!({"session_id":"s", "revision":1, "active_window_id":"w", "windows":[
+                {"window_id":"w", "focused_block_id":"b", "layers":[{"blocks":[block]}]}
+            ]});
+            rex_core::block_view::stamp_rows(&mut view, revision);
+            view
+        };
+        let cases = [
+            (47, "org.example.pane", Some(json!(["terminal"])), true),
+            (47, "org.example.pane", Some(json!(["example-canvas", "terminal"])), true),
+            (47, "org.example.pane", Some(json!(["example-canvas"])), false),
+            (47, session::SHELL_FLAVOR, None, false),
+            (47, session::SHELL_FLAVOR, Some(json!([])), false),
+            (41, session::SHELL_FLAVOR, None, true),
+            (41, "org.example.pane", Some(json!(["terminal"])), false),
+        ];
+        for (revision, flavor, ui, terminal) in cases {
+            let (mut app, _, mut peer, _, _) = recovery_fixture_with_view(view(revision, flavor, ui.clone())).await;
+            assert_eq!(app.is_terminal("b"), terminal, "r{revision} {flavor} {ui:?}");
+            assert_eq!(
+                app.terminal_input_block().as_deref(),
+                terminal.then_some("b"),
+                "input at r{revision} {flavor} {ui:?}"
+            );
+            app.ensure_stream("b");
+            if terminal {
+                let start = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+                assert_eq!(start["method"], "data.connect");
+                assert!(app.terminals.matches("b", 1));
+            } else {
+                assert!(!app.terminals.matches("b", 1));
+                no_request(&mut peer).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refreshed_view_retires_the_stream_of_a_pane_whose_ui_list_changed() {
+        let view = |revision, ui: Value| {
+            let mut view = json!({"session_id":"s", "revision":revision, "active_window_id":"w", "windows":[
+                {"window_id":"w", "focused_block_id":"b", "layers":[{"blocks":[
+                    {"block_id":"b", "flavor":"org.example.pane", "ui":ui, "owner":"fixture"}
+                ]}]}
+            ]});
+            rex_core::block_view::stamp_rows(&mut view, 47);
+            view
+        };
+        let (mut app, _, mut peer, _, _) = recovery_fixture_with_view(view(1, json!(["terminal"]))).await;
+        app.ensure_stream("b");
+        let start = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        assert_eq!(start["method"], "data.connect");
+        assert!(app.terminals.matches("b", 1));
+        assert_eq!(app.terminal_input_block().as_deref(), Some("b"));
+        app.on_view(1, view(2, json!(["example-canvas"])));
+        assert!(!app.terminals.matches("b", 1));
+        assert!(!app.is_terminal("b"));
+        assert_eq!(app.terminal_input_block(), None);
+        no_request(&mut peer).await;
+        app.on_view(1, view(3, json!(["terminal"])));
+        assert!(app.is_terminal("b"));
+        assert_eq!(app.terminal_input_block().as_deref(), Some("b"));
     }
 
     #[tokio::test]

@@ -495,7 +495,11 @@ impl DiagnosticsWindow {
         let reply = live.call(&method, payload);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = reply.await;
+            // The log shows the server's reply, without the revision the connection adds to block rows.
+            let result = reply.await.map(|mut reply| {
+                rex_core::block_view::unstamp_rows(&mut reply);
+                reply
+            });
             let _ = this.update_in(cx, |diag, window, cx| {
                 if diag.selection.pending_call() != Some(id) {
                     return;

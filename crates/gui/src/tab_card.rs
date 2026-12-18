@@ -7,7 +7,7 @@ use rex_core::{block_view::View, session};
 
 use crate::{
     activity::{Activity, Record, TabMark, Terminal},
-    block_view::{Presentation, presentation},
+    block_view::{Presentation, interface_presentation},
     dirs,
     sidebar::{CachedTab, SessionTabsState},
     theme::Theme,
@@ -184,9 +184,8 @@ impl Workspace {
         pane_order(focused, ids.iter().copied())
             .into_iter()
             .map(|block| {
-                let kind = tab.flavors.get(block).map(String::as_str);
                 let Presentation { view, mut title, .. } =
-                    presentation(kind, tab.labels.get(block).map(String::as_str));
+                    interface_presentation(&tab.interface(block), tab.labels.get(block).map(String::as_str));
                 let terminal = activity.terminals.get(block);
                 let mark = match view {
                     View::Terminal => {

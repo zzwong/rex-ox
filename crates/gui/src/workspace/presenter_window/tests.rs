@@ -876,7 +876,7 @@ fn main_key_cannot_reach_a_tab_presented_elsewhere() {
                     json!({"session_id": "fixture", "revision": 1, "active_window_id": "one",
                         "windows": [{"window_id": "one", "focused_block_id": "pane", "layers": [{
                             "kind": "tiled", "layout": {"block_id": "pane"}, "blocks": [
-                                {"block_id": "pane", "flavor": "com.superlogical.terminal.shell"}
+                                {"block_id": "pane", "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"]}
                             ]
                         }]}]
                     }),
@@ -925,7 +925,7 @@ fn presenter_key_pair(restore: bool, test: &str) {
                     "windows": ([("one", "pane"), ("two", "other")].map(|(tab, block)| json!({
                         "window_id": tab, "focused_block_id": block, "layers": [{
                             "kind": "tiled", "layout": {"block_id": block}, "blocks": [
-                                {"block_id": block, "flavor": "com.superlogical.terminal.shell"}
+                                {"block_id": block, "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"]}
                             ]
                         }]
                     })))
@@ -1021,7 +1021,7 @@ fn main_tab_view(revision: u64, active: &str, tabs: &[&str]) -> Value {
             let block = format!("{tab}-pane");
             json!({"window_id": tab, "focused_block_id": block, "layers": [{
                 "kind": "tiled", "layout": {"block_id": block}, "blocks": [
-                    {"block_id": block, "flavor": "com.superlogical.terminal.shell"}
+                    {"block_id": block, "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"]}
                 ]
             }]})
         }).collect::<Vec<_>>()
@@ -1062,7 +1062,7 @@ fn presenter_zoom_shortcut_names_its_pane() {
 fn split_main_tab(view: &mut Value) {
     let layer = &mut view["windows"][0]["layers"][0];
     layer["blocks"].as_array_mut().unwrap().push(json!({
-        "block_id":"next", "flavor":"com.superlogical.terminal.shell"
+        "block_id":"next", "flavor":"com.superlogical.terminal.shell", "ui":["terminal"]
     }));
     layer["layout"] = json!({"split": {
         "direction":"horizontal", "ratio":0.5,
@@ -1761,7 +1761,7 @@ fn binding_waits_for_view(name: &str, forwarded: bool) {
                 changed["windows"][0]["layers"][0]["blocks"]
                     .as_array_mut()
                     .unwrap()
-                    .push(json!({"block_id":"next", "flavor":"com.superlogical.terminal.shell"}));
+                    .push(json!({"block_id":"next", "flavor":"com.superlogical.terminal.shell", "ui":["terminal"]}));
                 changed["windows"][0]["layers"][0]["layout"] = json!({"split": {
                     "direction":"horizontal", "ratio":0.5,
                     "before":{"block_id":"main-pane"}, "after":{"block_id":"next"},

@@ -7,7 +7,7 @@ use std::{
     time::SystemTime,
 };
 
-use rex_core::{session, view::SessionView};
+use rex_core::{block_view::Interface, session, view::SessionView};
 use serde_json::Value;
 
 use crate::{
@@ -26,7 +26,8 @@ pub struct CachedTab {
     pub label: Option<String>,
     pub focused_block_id: Option<String>,
     pub blocks: Vec<String>,
-    pub flavors: BTreeMap<String, String>,
+    /// How each pane is presented, decided when the row was read.
+    pub interfaces: BTreeMap<String, Interface>,
     /// The labels the user gave its terminals, by block.
     pub labels: BTreeMap<String, String>,
     titles: BTreeMap<String, String>,
@@ -49,8 +50,13 @@ impl CachedTab {
     }
 
     pub(crate) fn is_terminal(&self, block: &str) -> bool {
-        rex_core::block_view::View::for_kind(self.flavors.get(block).map(String::as_str))
-            == rex_core::block_view::View::Terminal
+        self.interface(block).is_terminal()
+    }
+
+    /// A pane this tab holds no row for follows the flavor rule, as a view
+    /// row without a flavor always has.
+    pub(crate) fn interface(&self, block: &str) -> Interface {
+        self.interfaces.get(block).cloned().unwrap_or_else(|| Interface::from_flavor(None))
     }
 
     pub(crate) fn title_target(&self) -> Option<&str> {
@@ -121,13 +127,13 @@ pub fn parse_view_tabs(view: &Value) -> (u64, Option<String>, Vec<CachedTab>) {
                 .filter(|(_, l)| !l.is_empty())
                 .map(|(id, label)| (id.to_owned(), label.to_owned()))
                 .collect();
-            let flavors = session::window_blocks(w)
-                .filter_map(|b| Some((b["block_id"].as_str()?.to_owned(), b["flavor"].as_str()?.to_owned())))
+            let interfaces = session::window_blocks(w)
+                .filter_map(|b| Some((b["block_id"].as_str()?.to_owned(), Interface::of_row(b))))
                 .collect();
             let titles = session::window_blocks(w)
                 .filter_map(|b| Some((b["block_id"].as_str()?.to_owned(), clean_title_text(b["title"].as_str()?)?)))
                 .collect();
-            Some(CachedTab { id, label, focused_block_id, blocks, labels, flavors, titles })
+            Some(CachedTab { id, label, focused_block_id, blocks, labels, interfaces, titles })
         })
         .collect();
     (revision, active_window_id, tabs)
@@ -466,7 +472,7 @@ impl SidebarState {
                         blocks: focused_block_id.iter().cloned().collect(),
                         focused_block_id,
                         labels: BTreeMap::new(),
-                        flavors: BTreeMap::new(),
+                        interfaces: BTreeMap::new(),
                         titles: BTreeMap::new(),
                     });
                 }
@@ -495,7 +501,7 @@ impl SidebarState {
             } else {
                 tab.labels.get(block).cloned()
             };
-            Some(block_view::presentation(tab.flavors.get(block).map(String::as_str), title.as_deref()))
+            Some(block_view::interface_presentation(&tab.interface(block), title.as_deref()))
         })
     }
 
@@ -725,6 +731,32 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_tab_decides_each_pane_from_its_row() {
+        use rex_core::block_view::View;
+        let view = sample_view(
+            1,
+            "w",
+            json!([{"window_id": "w", "layers": [{"blocks": [
+                {"block_id": "new", "flavor": "org.example.pane", "ui": ["example-canvas", "terminal"]},
+                {"block_id": "shell", "flavor": "com.superlogical.terminal.shell"},
+                {"block_id": "canvas", "flavor": "org.example.canvas", "ui": ["example-canvas"]},
+                {"block_id": "welcome", "flavor": "com.superlogical.onboarding.onboarding"},
+            ]}]}]),
+        );
+        for (revision, terminals) in [(47, ["new"]), (41, ["shell"])] {
+            let mut view = view.clone();
+            rex_core::block_view::stamp_rows(&mut view, revision);
+            let tab = parse_view_tabs(&view).2.remove(0);
+            let found: Vec<_> =
+                ["new", "shell", "canvas", "welcome"].into_iter().filter(|b| tab.is_terminal(b)).collect();
+            assert_eq!(found, terminals, "r{revision}");
+            assert_eq!(tab.interface("welcome").view(), View::Onboarding);
+            let text = tab.interface("canvas").presentation(None).placeholder.unwrap();
+            assert_eq!(text.contains("It offers the interface example-canvas."), revision == 47, "{text}");
+        }
+    }
+
+    #[test]
     fn a_cached_tab_uses_only_its_own_blocks_for_status() {
         use crate::activity::TabStatusMark;
         let view = sample_view(
@@ -870,7 +902,7 @@ mod tests {
                     focused_block_id: None,
                     blocks: Vec::new(),
                     labels: BTreeMap::new(),
-                    flavors: BTreeMap::new(),
+                    interfaces: BTreeMap::new(),
                     titles: BTreeMap::new(),
                 }]
             })

@@ -1,7 +1,7 @@
 //! Block presentation shared by pane headers, content and navigation.
 
 use rex_core::{
-    block_view::{self, View},
+    block_view::{self, Interface, View},
     session,
 };
 
@@ -21,6 +21,10 @@ pub struct Presentation {
 pub fn presentation(kind: Option<&str>, title: Option<&str>) -> Presentation {
     let p = block_view::presentation(kind, title);
     from_core(p)
+}
+
+pub fn interface_presentation(interface: &Interface, title: Option<&str>) -> Presentation {
+    from_core(interface.presentation(title))
 }
 
 fn from_core(p: block_view::Presentation) -> Presentation {
@@ -97,7 +101,7 @@ impl Workspace {
             } else {
                 label.or_else(|| raw["title"].as_str()).map(str::to_owned)
             };
-            return presentation(raw["flavor"].as_str(), title.as_deref());
+            return interface_presentation(&Interface::of_row(raw), title.as_deref());
         }
         self.sidebar_state
             .block_presentation(block, &self.activity, &self.settings)

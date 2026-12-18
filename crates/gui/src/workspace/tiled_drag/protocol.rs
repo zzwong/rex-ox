@@ -655,7 +655,7 @@ mod tests {
     }
 
     pub(super) fn view() -> Value {
-        json!({
+        let mut view = json!({
             "session_id": SESSION, "active_window_id": "tab", "revision": 4,
             "windows": [{"window_id": "tab", "layers": [
                 {"kind": "tiled", "blocks": [
@@ -665,7 +665,9 @@ mod tests {
                         "before":{"block_id":"source"}, "after":{"block_id":"target"}}}},
                 {"kind": "floating", "blocks": [{"block_id": "float", "flavor": "fixture.placeholder"}]},
             ]}],
-        })
+        });
+        rex_core::block_view::stamp_rows(&mut view, rex_core::block_view::UI_REVISION);
+        view
     }
 
     pub(super) fn start(

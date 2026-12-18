@@ -1119,7 +1119,9 @@ wheel over a reflowed pane ends the reflow first. Turn it off under
 Blocks without a view in this client show their title or kind, a neutral
 icon, and a muted placeholder instead of a terminal error. Their panes still
 focus, move, resize, zoom and close; terminal input and actions do nothing
-there.
+there. With Rex API r47 or newer, a block is a terminal when the server
+lists `terminal` among the interfaces it offers; see
+[Block interfaces from r47](rex-api-compatibility.md#block-interfaces-from-r47).
 
 ### Images in a pane
 

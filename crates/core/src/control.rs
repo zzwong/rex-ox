@@ -1804,7 +1804,11 @@ impl Supervisor {
                         PendingAnswer::Generic(sender) => {
                             let reply = match error {
                                 Some(err) => Err(RpcFailure::parse(err).into()),
-                                None => Ok((v["payload"].clone(), v["seq"].as_u64().unwrap_or(0))),
+                                None => {
+                                    let mut payload = v["payload"].take();
+                                    crate::block_view::stamp_rows(&mut payload, self.info.borrow().revision);
+                                    Ok((payload, v["seq"].as_u64().unwrap_or(0)))
+                                }
                             };
                             let _ = sender.send(reply);
                         }
@@ -1825,7 +1829,8 @@ impl Supervisor {
             }
             Some("event") => {
                 let seq = v["seq"].as_u64();
-                let event = v["payload"].take();
+                let mut event = v["payload"].take();
+                crate::block_view::stamp_rows(&mut event, self.info.borrow().revision);
                 // Project at the shared ingress, before active-session and
                 // observer handling can diverge. Views and terminal bytes do
                 // not carry this state, even during attach or reconnect.
@@ -2413,6 +2418,45 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn block_rows_are_stamped_only_for_servers_that_report_their_interfaces() {
+        let view = || {
+            json!({"session_id": "s", "revision": 1, "windows": [{"window_id": "w", "layers": [{"kind": "tiled", "blocks": [
+                {"block_id": "new", "flavor": "org.example.pane", "ui": ["terminal"]},
+                {"block_id": "shell", "flavor": "com.superlogical.terminal.shell"},
+            ]}]}]})
+        };
+        for revision in [41, 47] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let peer = tokio::spawn(async move {
+                let mut ws = accept_revision(&listener, revision, revision).await;
+                let request = next_request(&mut ws).await;
+                answer(&mut ws, &request, view()).await;
+                let created = json!({"type": "event", "seq": 1, "payload": {"type": "session_event", "payload": {
+                    "session_id": "s", "event": {"type": "block_created", "payload": {
+                        "block_id": "late", "flavor": "com.superlogical.terminal.shell"
+                    }}
+                }}});
+                ws.send(Message::text(created.to_string())).await.unwrap();
+                until_closed(ws).await;
+            });
+            let (ctl, mut events) = Control::connect(&endpoint).await.unwrap();
+            let reply = ctl.call("session.view", json!({"session_id": "s"})).await.unwrap();
+            let terminals: Vec<_> = crate::session::blocks(&reply)
+                .filter(|row| crate::session::is_terminal(row))
+                .map(|row| row["block_id"].as_str().unwrap())
+                .collect();
+            // Below r47 the flavor decides. At r47 only what `ui` lists is a terminal.
+            assert_eq!(terminals, if revision == 47 { vec!["new"] } else { vec!["shell"] }, "r{revision}");
+            let Some(Event::Server { event, .. }) = events.recv().await else { panic!("no event") };
+            let row = &event["payload"]["event"]["payload"];
+            assert_eq!(crate::session::is_terminal(row), revision < 47, "r{revision} block_created");
+            ctl.close();
+            peer.await.unwrap();
+        }
     }
 
     #[tokio::test]
