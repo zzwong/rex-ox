@@ -1769,6 +1769,30 @@ list. If a removal's result is unknown, the row stays marked until
 **Refresh**, and the app reads the status once without sending the removal
 again.
 
+**Pair Device with QR Code…** opens the **Pair Device** sheet. When
+Tailscale is ready, the sheet shows the tailnet-address QR code and
+**Use a Pairing Link Instead**. Otherwise it shows the Tailscale guidance
+and the same button. **Use a Pairing Link Instead** asks the local server
+for a one-time `rex://pair` link and shows it as a QR code. The link works
+through a tunnel operated by Superlogical, works for one device, and expires
+after five minutes. **Copy Link** copies it, and the app clears that
+clipboard text when the sheet ends if it is still unchanged. The link is
+never written to settings, logs, toasts or the accessibility tree. The
+server's own log records a device's chosen name and short ID when it asks to
+pair and when it pairs, not the link or comparison code.
+
+While the sheet is open, it reads the server status once a second on one
+connection and stops on dismissal, a failed read, a server restart or
+expiry. When another device asks to pair, the sheet shows its chosen name
+and a six-digit code. **Approve** and **Reject** are explicit buttons, and
+only the focused button responds to Enter. Approving pairs the device.
+Rejecting leaves the window open for another device. **Done** and Escape
+turn a waiting device away and close the pairing window when the sheet
+opened it. **Use Tailscale Instead** returns to the tailnet-address QR
+code when Tailscale is ready. If another tool opened the pairing window,
+**Review…** on **Settings > Server** opens the sheet without a QR code or
+**Copy Link** and does not close that window.
+
 The address can be a Unix socket, an HTTP(S) or WS(S) address, a bare host,
 or `ssh://[user@]host[:port][/socket]`. Rex refuses web addresses with a
 user name or password, and web and SSH addresses with a query, a fragment,

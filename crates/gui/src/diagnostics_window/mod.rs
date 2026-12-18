@@ -437,7 +437,7 @@ impl DiagnosticsWindow {
                 &method,
                 at,
                 started.elapsed(),
-                "Device pairing isn't available here. Use the Rex command line on the server to manage devices.",
+                "Device pairing isn't available here. Manage paired devices in Settings > Server.",
             );
             cx.notify();
             return;

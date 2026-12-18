@@ -21,6 +21,7 @@ mod page_list;
 pub(crate) mod pages_core;
 pub(crate) mod pages_extra;
 mod pages_more;
+mod pairing_sheet;
 mod remote_control;
 #[cfg(test)]
 mod scrollbar_tests;
@@ -133,6 +134,7 @@ pub struct SettingsWindow {
 
     pub show_server_details: bool,
     pub server_state: model::ServerPageState,
+    pub(super) pair_sheet: Option<pairing_sheet::PairingSheet>,
     server_uptime_task: Option<Task<()>>,
     pub client_label_input: Entity<InputState>,
     pub client_label_error: Option<String>,
@@ -549,6 +551,7 @@ impl SettingsWindow {
         cx.on_focus_lost(window, |sw, window, cx| sw.focus.focus(window, cx)).detach();
         let bounds_window = window.window_handle().window_id().as_u64();
         cx.on_release(move |sw, cx| {
+            sw.end_pair_sheet_on_window_release(cx);
             crate::bounds::close_window(bounds_window);
             if sw.editing_theme().is_some() {
                 crate::workspace::set_editor_theme_preview(None, cx);
@@ -598,6 +601,7 @@ impl SettingsWindow {
             search_results_anchor,
             show_server_details: false,
             server_state: model::ServerPageState::new(),
+            pair_sheet: None,
             server_uptime_task: None,
             client_label_input,
             client_label_error: None,
@@ -973,12 +977,14 @@ impl SettingsWindow {
         if self.nav.current() != Page::Section(Section::Server) {
             self.navigate(Page::Section(Section::Server), cx);
         }
+        self.reset_pair_sheet_for_request(cx);
         self.enter_modal_focus(window, cx);
         if self.searching() {
             self.clear_search(window, cx);
         }
         self.open_modal(Modal::Pair, window, cx);
         self.maybe_refresh_server_status(cx);
+        self.sync_pair_sheet_after_status(cx);
     }
 
     fn enter_modal_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -994,6 +1000,9 @@ impl SettingsWindow {
     }
 
     pub fn open_modal(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal == Some(Modal::Pair) && modal != Modal::Pair {
+            self.end_pair_sheet_on_modal_close(cx);
+        }
         self.enter_modal_focus(window, cx);
         self.default_folder_listing = Default::default();
         self.open_menu = None;
@@ -1026,6 +1035,7 @@ impl SettingsWindow {
     }
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
+        self.end_pair_sheet_on_modal_close(cx);
         if matches!(self.modal, Some(Modal::ImportTheme { .. })) {
             self.theme_import_task = None;
         }
@@ -1306,9 +1316,13 @@ impl SettingsWindow {
     }
 
     fn set_server_context(&mut self, endpoint: &str, report: crate::diagnostics::Report, cx: &mut Context<Self>) {
+        let endpoint_changed = !rex_core::server::same_server(&self.server.local_endpoint, endpoint);
         if matches!(self.modal, Some(Modal::ConfirmRemoveDevice { .. })) {
             self.modal = None;
             self.server_modal_error = None;
+        }
+        if endpoint_changed {
+            self.end_pair_sheet_for_server_change(cx);
         }
         self.server = ServerSnapshot::detect(Some(endpoint));
         // Discard in-flight results from the previous endpoint.

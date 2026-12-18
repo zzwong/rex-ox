@@ -21,19 +21,27 @@ pub fn matrix(text: &str) -> Option<Matrix> {
 pub fn view(m: Matrix, module: f32, ink: Hsla, paper: Hsla) -> impl IntoElement {
     const QUIET: usize = 4;
     let side = (m.width + 2 * QUIET) as f32 * module;
-    div().size(px(side)).flex_shrink_0().rounded(px(module * 2.0)).bg(paper).child(
-        canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                for (i, _) in m.dark.iter().enumerate().filter(|(_, d)| **d) {
-                    let (x, y) = ((i % m.width + QUIET) as f32, (i / m.width + QUIET) as f32);
-                    let at = bounds.origin + point(px(x * module), px(y * module));
-                    window.paint_quad(fill(Bounds { origin: at, size: size(px(module), px(module)) }, ink));
-                }
-            },
+    div()
+        .id("pairing-qr")
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded(px(module * 2.0))
+        .bg(paper)
+        .role(Role::Image)
+        .aria_label("Pairing QR code")
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    for (i, _) in m.dark.iter().enumerate().filter(|(_, d)| **d) {
+                        let (x, y) = ((i % m.width + QUIET) as f32, (i / m.width + QUIET) as f32);
+                        let at = bounds.origin + point(px(x * module), px(y * module));
+                        window.paint_quad(fill(Bounds { origin: at, size: size(px(module), px(module)) }, ink));
+                    }
+                },
+            )
+            .size_full(),
         )
-        .size_full(),
-    )
 }
 
 #[cfg(test)]
