@@ -3908,6 +3908,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pane_offering_only_an_unknown_interface_names_it() {
+        let mut view = json!({"session_id":"s", "revision":1, "active_window_id":"w", "windows":[
+            {"window_id":"w", "focused_block_id":"b", "layers":[{"kind":"tiled","blocks":[
+                {"block_id":"b", "flavor":"org.example.pane", "ui":["example-canvas"], "owner":"fixture"}
+            ]}]}
+        ]});
+        rex_core::block_view::stamp_rows(&mut view, 47);
+        let (mut app, _, _peer, _, _) = recovery_fixture_at(47, view).await;
+        let mut frame = Frame::new(120, 10);
+        app.render_pane("b", Rect { x: 0, y: 0, w: 120, h: 9 }, &mut frame, false, false);
+        let shown = (0..frame.rows)
+            .map(|y| (0..frame.cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(shown.contains("It offers the interface example-canvas."), "{shown}");
+    }
+
+    #[tokio::test]
     async fn a_refreshed_view_retires_the_stream_of_a_pane_whose_ui_list_changed() {
         let view = |revision, ui: Value| {
             let mut view = json!({"session_id":"s", "revision":revision, "active_window_id":"w", "windows":[

@@ -500,8 +500,11 @@ What each client does with a block depends on the revision it negotiated:
 `terminal` is the only entry the clients support. They skip entries they do
 not know and use the first one they do, so `["example-canvas", "terminal"]`
 is a terminal. The placeholder for a list with no known entry reads "This
-client cannot display `flavor` yet. It offers the interface `name`." The one
-for a block without a list keeps the text it had before r47.
+client cannot display `flavor` yet. It offers the interface `name`." A row at
+r47 or newer with a missing or empty list instead reads "This client cannot
+display `flavor` yet.", or "This client cannot display this pane yet." when
+the row has no flavor. Below r47 a flavorless row is a terminal and shows no
+such placeholder.
 
 The decision is made again every time a view or a block row is read, so a
 block whose `ui` changes between two views, as one can after its creator

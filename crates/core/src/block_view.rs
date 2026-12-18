@@ -197,7 +197,13 @@ pub fn unavailable(kind: &str) -> String {
 /// client does not know.
 fn unavailable_offering(kind: &str, offered: &[String]) -> String {
     let mut text = unavailable(if kind.is_empty() { "this pane" } else { kind });
-    match offered {
+    let mut unique = Vec::new();
+    for entry in offered {
+        if !unique.contains(&entry.as_str()) {
+            unique.push(entry.as_str());
+        }
+    }
+    match unique.as_slice() {
         [] => {}
         [one] => text.push_str(&format!(" It offers the interface {one}.")),
         many => text.push_str(&format!(" It offers the interfaces {}.", many.join(", "))),
@@ -281,6 +287,18 @@ mod tests {
         );
         let one = Interface::of_row(&self::row("org.example.pane", Some(json!(["example-canvas"])), 47));
         assert!(one.presentation(None).placeholder.unwrap().ends_with("It offers the interface example-canvas."));
+        let repeated = Interface::of_row(&self::row(
+            "org.example.pane",
+            Some(json!(["example-canvas", "example-grid", "example-canvas"])),
+            47,
+        ));
+        assert!(
+            repeated
+                .presentation(None)
+                .placeholder
+                .unwrap()
+                .ends_with("It offers the interfaces example-canvas, example-grid.")
+        );
     }
 
     #[test]
