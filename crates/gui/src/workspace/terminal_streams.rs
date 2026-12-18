@@ -303,8 +303,7 @@ impl Workspace {
         immediate: bool,
         cx: &mut Context<Self>,
     ) {
-        // A resize is a call to the block, which can't take one while it is
-        // unavailable. The next layout after recovery offers the size again.
+        // A resize calls the block, which can't take one while unavailable; the next layout offers it again.
         if self.holds_drop_size() || self.pane_availability(block).is_some() {
             return;
         }

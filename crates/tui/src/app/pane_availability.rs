@@ -1,6 +1,4 @@
-//! Panes the server reports unavailable (Rex API r42+). The pane keeps its
-//! place, size and focus, says why it can't be used, and takes no terminal
-//! input until it is back. The client never restarts the plugin behind it.
+//! Unavailable panes (Rex API r42+): keep place and focus, discard input, never restart the plugin.
 
 use rex_core::availability::{Availability, Change};
 use serde_json::Value;
@@ -32,8 +30,7 @@ impl App {
             .then_some(pending.block.as_str())
     }
 
-    /// The pane a relative focus request should reach in the layout this
-    /// client shows. Used only to route input while the request is in flight.
+    /// Predicts a relative focus target to route input while the request is in flight.
     pub(super) fn relative_focus_target(&self, method: &str, payload: &Value) -> Option<String> {
         let view = self.attachment.raw_view();
         let window = self.active_window()?;
@@ -135,8 +132,7 @@ impl App {
         self.sync_unavailable_input(self.attachment.generation());
     }
 
-    /// A `block_availability_changed` event about the attached session, on
-    /// a connection the attachment accepts.
+    /// Handles a `block_availability_changed` event about the attached session.
     pub(super) fn on_block_availability(&mut self, connection: u64, payload: &Value) {
         let Some(revision) =
             self.connection_revision(connection).filter(|&revision| revision >= rex_core::availability::REVISION)
@@ -150,7 +146,6 @@ impl App {
         };
         self.sync_unavailable_input(connection);
         if let Change::Recovered(_) = change {
-            // The block's row, and anything that changed with it, is read again.
             self.refresh_view(connection);
         }
         self.dirty = true;
@@ -314,8 +309,7 @@ mod tests {
         }
     }
 
-    /// Requests other than input and view reads, such as terminal streams,
-    /// are answered and skipped.
+    /// Returns input and view requests, answering and skipping others such as terminal streams.
     async fn next_request(peer: &mut Peer) -> Value {
         loop {
             let request = peer.next().await;
@@ -397,7 +391,6 @@ mod tests {
         type_bytes(&mut app, b"x");
         nothing_sent(&mut peer).await;
 
-        // Removal clears it.
         app.on_server_event(
             1,
             2,
@@ -415,7 +408,6 @@ mod tests {
     #[tokio::test]
     async fn late_events_and_a_reconnect_change_nothing_the_view_does_not_say() {
         let (mut app, mut peer, mut msgs, listener, mut events) = connect_listening(47, view(1, None)).await;
-        // Another connection or session.
         assert!(app.on_server_event(2, 2, &event("s", "pane", Some(crashed()))).is_none());
         assert!(app.on_server_event(1, 3, &event("other", "pane", Some(crashed()))).is_none());
         assert!(app.pane_availability("pane").is_none());

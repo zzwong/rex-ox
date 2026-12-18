@@ -123,8 +123,7 @@ struct State {
     told: bool,
     /// Blocks the server reports unavailable, on one connection.
     unavailable: (u64, BTreeSet<String>),
-    /// The server's focused block on the shown connection and session, so a
-    /// key routed by server focus is discarded while that block is unavailable.
+    /// Server focus (connection, session, block), so key routing knows when it is unavailable.
     focus: Option<(u64, String, Option<String>)>,
 }
 
@@ -678,17 +677,7 @@ impl TerminalInput {
         }
     }
 
-    /// Takes no more input for `blocks` on `connection`, which the server
-    /// reports unavailable, and releases the rest. Input waiting for a block
-    /// that goes down is discarded rather than kept for its recovery: what
-    /// was typed at a pane that could not take it is stale once it can. A
-    /// request already sent can still reach the block. `focus` is the server's
-    /// focused block on the shown connection and session, so an unaddressed
-    /// key routed by server focus is discarded while it names an unavailable
-    /// block.
-    ///
-    /// The discard is quiet. The pane already says it is unavailable, and an
-    /// unavailable pane says nothing about the connection's health.
+    /// Drops input for unavailable blocks quietly, including server-focus keys, rather than replaying it after recovery.
     pub fn set_unavailable(&self, connection: u64, blocks: BTreeSet<String>, focus: Option<(u64, &str, Option<&str>)>) {
         let mut state = self.shared.state.lock().unwrap();
         let State { lanes, order, unavailable, focus: saved_focus, closed, .. } = &mut *state;
@@ -743,9 +732,7 @@ impl TerminalInput {
         self.shared.pump_waiting(lanes, order, finished);
     }
 
-    /// Records the pane the client now expects server focus to be on, before a
-    /// relative focus request is answered or a view arrives. If that pane is
-    /// unavailable, queued unaddressed keys are discarded with it.
+    /// Records expected server focus early so queued keys to an unavailable target are discarded.
     pub fn set_focus(&self, connection: u64, session: &str, focus: Option<&str>) {
         let mut state = self.shared.state.lock().unwrap();
         let State { lanes, order, unavailable, focus: saved_focus, closed, .. } = &mut *state;

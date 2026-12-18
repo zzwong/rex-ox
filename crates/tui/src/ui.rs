@@ -24,8 +24,7 @@ pub fn placeholder(f: &mut Frame, r: Rect, title: &str, text: &str) {
     centered(f, r, title, &[text]);
 }
 
-/// A pane the server reports unavailable: a heading, then each detail on
-/// its own line.
+/// Paints an unavailable pane's heading and each detail on its own line.
 pub fn unavailable(f: &mut Frame, r: Rect, title: &str, details: &[String]) {
     let mut paragraphs = vec![rex_core::availability::HEADING];
     paragraphs.extend(details.iter().map(String::as_str));

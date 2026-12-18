@@ -642,9 +642,7 @@ impl Workspace {
         });
     }
 
-    /// The pane a relative focus request should reach in the view this
-    /// client shows. Used only to keep availability checks current while the
-    /// request is in flight; the server still resolves the request.
+    /// Predicts a relative focus target for availability checks while the server resolves the request.
     fn relative_focus_block(&self, method: &'static str, payload: &Value) -> Option<String> {
         let wrap = payload["wrap"].as_bool().unwrap_or(false);
         let displayed = |pane: &str| self.surface_presents(super::presenters::Presenter::Main, pane);

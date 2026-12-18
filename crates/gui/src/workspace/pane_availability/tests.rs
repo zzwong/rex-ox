@@ -14,8 +14,7 @@ use super::super::{
     tests::{TestPeer, accept_test_later_handshake, bootstrap_test_terminal_peer, with_test_workspace},
 };
 
-/// Tab `one` holds `pane`, a terminal that a plugin can take down, beside
-/// `shell`. Tab `two` holds `plugin`, a pane this client cannot draw.
+/// Fixture: tab `one` has `pane` beside `shell`; tab `two` has `plugin`, which this client cannot draw.
 fn view(revision: u64, pane: Option<Value>, plugin: Option<Value>) -> Value {
     let row = |id: &str, flavor: &str, availability: Option<Value>| {
         let mut row = json!({"block_id": id, "flavor": flavor});
@@ -59,8 +58,7 @@ fn deliver(owner: WindowHandle<Workspace>, cx: &mut App, connection: Option<u64>
         .unwrap();
 }
 
-/// Requests other than input and view reads, such as terminal streams,
-/// are answered and skipped.
+/// Returns input and view requests, answering and skipping others such as terminal streams.
 async fn next_request(peer: &mut TestPeer) -> Value {
     loop {
         let frame = peer.next().await.unwrap().unwrap();
@@ -146,7 +144,6 @@ fn a_failure_while_visible_discards_typing_and_recovery_reads_the_row_again() {
                 .update(cx, |ws, _, _| {
                     let availability = ws.pane_availability("pane").expect("the event shows at once");
                     assert_eq!(availability.message.as_deref(), Some("the plugin crashed"));
-                    // The pane keeps its place and the focus.
                     assert_eq!(ws.stage_focused_block(), Some("pane"));
                     assert!(ws.snapshot().block("pane").is_some());
                     assert!(ws.pane_availability("shell").is_none());

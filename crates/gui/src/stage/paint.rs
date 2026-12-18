@@ -411,8 +411,7 @@ impl Workspace {
             }
         });
         if terminal_view && let Some(availability) = &unavailable {
-            // The last output stays visible under a veil, so the user can
-            // still read it while the pane can't take input.
+            // Keep the last output readable under a veil while the pane can't take input.
             window.with_content_mask(Some(ContentMask { bounds: content_mask }), |window| {
                 window.paint_quad(fill(content_mask, alpha(theme.bg, UNAVAILABLE_VEIL * opacity)));
                 paint_unavailable(availability, true, content_mask, theme, window, cx);

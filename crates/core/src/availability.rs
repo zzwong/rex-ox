@@ -1,15 +1,4 @@
-//! Whether a block can be used right now.
-//!
-//! From Rex API r42 a server keeps a block in its layout while the program
-//! that provides it starts, crashes or recovers. The block row then carries
-//! an `availability` object, and a `block_availability_changed` session
-//! event says when that changes: with `availability` when the block goes
-//! down, without it when the block is back. Older servers send neither, so
-//! every block reads as available.
-//!
-//! The session view is the authority. An event changes what a client shows
-//! at once, and the next view of the session settles it. Events count only
-//! for the connection and session they arrived on.
+//! Server-reported block availability from Rex API r42, settled by the session view.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -20,10 +9,7 @@ use crate::view::SessionView;
 /// The first revision whose servers report `availability`.
 pub const REVISION: u64 = 42;
 
-/// Why a block can't be used. Any `availability` object means the block is
-/// unavailable, whatever its `state` says: `unavailable`, `starting`, or a
-/// word this client has never seen. Its reason codes are open-ended, so
-/// only the server's `message` is shown to the user.
+/// Any `availability` object means unavailable, whatever its `state`; only `message` is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Availability {
     pub state: Option<String>,
@@ -39,8 +25,7 @@ const RETRYING: &str = "Rex will try again on its own.";
 const INPUT_DISCARDED: &str = "Typing here is discarded until the pane is back.";
 
 impl Availability {
-    /// Reads a block row's `availability`. Absent or `null` means the block
-    /// is available.
+    /// Reads a block row's `availability`; absent or `null` means available.
     pub fn of(row: &Value) -> Option<Self> {
         Self::from_field(row.get("availability")?)
     }
@@ -58,14 +43,12 @@ impl Availability {
         })
     }
 
-    /// The server's message as a sentence, or a generic one when it sent
-    /// none.
+    /// The server's `message` as a sentence, or a generic one when none was sent.
     pub fn reason_sentence(&self) -> String {
         self.message.as_deref().map_or_else(|| NO_REASON.to_owned(), sentence)
     }
 
-    /// What a pane shows below [`HEADING`], one sentence per line. A pane
-    /// that takes typing also says what happens to it.
+    /// Lines a pane shows below [`HEADING`], including the input note when it takes typing.
     pub fn details(&self, takes_input: bool) -> Vec<String> {
         let mut lines = vec![self.reason_sentence()];
         if self.retry_at.is_some() {
@@ -83,8 +66,7 @@ impl Availability {
     }
 }
 
-/// Capitalizes the first letter and ends with a full stop, so a server
-/// message such as "the plugin crashed" reads as a sentence.
+/// Turns a server message such as "the plugin crashed" into a sentence.
 fn sentence(message: &str) -> String {
     let mut chars = message.chars();
     let mut out: String = chars.next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
@@ -99,8 +81,7 @@ fn sentence(message: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     Unavailable(String),
-    /// The block is back. The client reads the session view again, so the
-    /// block's row and anything that changed with it are read again.
+    /// The block is back; reading the view again also picks up changes that came with it.
     Recovered(String),
 }
 
@@ -115,11 +96,9 @@ struct Scope {
 #[derive(Debug, Default)]
 pub struct Reported {
     scope: Option<Scope>,
-    /// The revision negotiated for the connection this copy came from, kept
-    /// so the card does not depend on the live control while a reconnect runs.
+    /// Negotiated revision of the connection this copy came from, kept across reconnects.
     revision: Option<(u64, u64)>,
-    /// Each block's last reported availability and the revision of the view
-    /// held when the event arrived. A view newer than that settles it.
+    /// Last reported availability per block and the view revision it was reported against.
     blocks: HashMap<String, (Option<Availability>, u64)>,
 }
 
@@ -128,15 +107,12 @@ impl Reported {
         self.scope.as_ref().is_some_and(|s| s.connection == connection && s.session == session)
     }
 
-    /// The negotiated revision kept for `connection`, if it is the one this
-    /// copy was last settled on.
+    /// The negotiated revision for `connection`, if this copy was last settled on it.
     pub fn revision(&self, connection: u64) -> Option<u64> {
         self.revision.filter(|(c, _)| *c == connection).map(|(_, revision)| revision)
     }
 
-    /// Takes a view the client has just shown. Reports from another
-    /// connection or session are dropped, and those older than `view`
-    /// give way to it.
+    /// Settles a shown view, dropping reports for other scopes or older views.
     pub fn settle(&mut self, connection: u64, session: &str, view: SessionView<'_>, revision: u64) {
         self.revision = Some((connection, revision));
         if !self.scoped(connection, session) {
@@ -158,9 +134,7 @@ impl Reported {
         self.blocks.remove(block);
     }
 
-    /// Notes a `block_availability_changed` event's payload. `view` is the
-    /// view the client holds. An event from another connection or session
-    /// than the one `view` was settled for changes nothing.
+    /// Notes a `block_availability_changed` payload if it matches the settled connection and session.
     pub fn note(
         &mut self,
         connection: u64,
@@ -183,8 +157,7 @@ impl Reported {
         Some(change)
     }
 
-    /// The block's availability as the client should show it: the latest
-    /// report on this connection and session, or else the view's row.
+    /// A block's latest report on this connection and session, else the view's row.
     pub fn current(&self, connection: u64, session: &str, view: SessionView<'_>, block: &str) -> Option<Availability> {
         if self.scoped(connection, session)
             && let Some((reported, _)) = self.blocks.get(block)
