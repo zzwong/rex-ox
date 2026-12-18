@@ -1,0 +1,1289 @@
+diff --git a/crates/gui/src/stage.rs b/crates/gui/src/stage.rs
+index 7e1ad12..80ee70a 100644
+--- a/crates/gui/src/stage.rs
++++ b/crates/gui/src/stage.rs
+@@ -33,6 +33,7 @@ pub use paint::Trail;
+ pub(crate) use paint::{PaneFade, Paper, program_header_bg, ready_terminal_frame, set_span};
+ pub(crate) use pinch::PinchZoom;
+ pub(crate) use pointer::LinkHoverCell;
++pub(crate) use pointer::coast::Coast;
+ pub use pointer::{HeldReports, ScrollRoute, ScrollRows, SelectionClick, terminal_entries};
+ pub(crate) use sidebar_swipe::SidebarSwipe;
+ 
+diff --git a/crates/gui/src/stage/paint.rs b/crates/gui/src/stage/paint.rs
+index f8498da..f620273 100644
+--- a/crates/gui/src/stage/paint.rs
++++ b/crates/gui/src/stage/paint.rs
+@@ -885,7 +885,19 @@ impl Workspace {
+             self.trim_after_initial_paint(window, drawn, !moving);
+         }
+         #[cfg(feature = "terminal-bench")]
+-        crate::terminal_bench::finish_frame(window.window_handle().window_id());
++        {
++            if let Some(line_h) = self.surface.metrics.as_ref().map(|m| m.line_h.as_f32()) {
++                for block in self.surface.painted_grids.keys() {
++                    if let Some(t) = self.terminals.get(block)
++                        && let Some(sb) = t.pane.terminal().and_then(|t| t.scrollbar().ok())
++                    {
++                        let fraction = f32::from_bits(t.fraction_bits());
++                        crate::terminal_bench::scroll_view(block, sb.offset, fraction, line_h);
++                    }
++                }
++            }
++            crate::terminal_bench::finish_frame(window.window_handle().window_id());
++        }
+     }
+ 
+     fn paint_float_shelf(&self, window: &mut Window, cx: &mut App) -> bool {
+diff --git a/crates/gui/src/stage/pointer.rs b/crates/gui/src/stage/pointer.rs
+index 710a301..c8556bc 100644
+--- a/crates/gui/src/stage/pointer.rs
++++ b/crates/gui/src/stage/pointer.rs
+@@ -327,6 +327,7 @@ impl Workspace {
+             move |ev: &MouseDownEvent, phase, window, cx| {
+                 if phase == DispatchPhase::Capture {
+                     let _ = key.update(&this, cx, |ws, cx| {
++                        ws.cancel_coast("click");
+                         if main {
+                             ws.sidebar_swipe.reset();
+                         }
+@@ -481,6 +482,11 @@ impl Workspace {
+             let finger = ev.source == ScrollSource::Pointer && gpui_linux::current_scroll_is_finger();
+             if phase == DispatchPhase::Capture {
+                 let _ = key.update(&this, cx, |ws, cx| {
++                    let lift = matches!(ev.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
++                        && ev.delta.pixel_delta(px(1.0)) == point(Pixels::ZERO, Pixels::ZERO);
++                    if !lift {
++                        ws.cancel_coast("scroll");
++                    }
+                     if ws.pane_drag_captures_pointer() {
+                         if main {
+                             ws.sidebar_swipe.reset();
+@@ -1653,13 +1659,25 @@ impl Workspace {
+     }
+ 
+     fn scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
++        let finger = ev.source == ScrollSource::Pointer && gpui_linux::current_scroll_is_finger();
++        #[cfg(feature = "terminal-bench")]
++        crate::terminal_bench::scroll_input(
++            &format!("{:?}{}", ev.touch_phase, if finger { "+finger" } else { "" }),
++            ev.delta.pixel_delta(px(1.0)).y.as_f32(),
++        );
+         // A lift carries no movement and must not retire a resize preview.
+         if ev.source == ScrollSource::Pointer
+             && matches!(ev.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
+             && ev.delta.pixel_delta(px(1.0)) == point(Pixels::ZERO, Pixels::ZERO)
+         {
++            if finger {
++                self.coast_lift(ev, Instant::now(), cx);
++            }
+             return;
+         }
++        if ev.touch_phase == TouchPhase::Started {
++            self.coast_begin_gesture();
++        }
+         if self.surface.key.allows_stage_input() && self.pending_terminal_link.is_some() {
+             return;
+         }
+@@ -1690,6 +1708,9 @@ impl Workspace {
+         if effect.repaint && !self.surface.key.allows_stage_input() {
+             t.refresh();
+         }
++        if finger && route == ScrollRoute::Precise {
++            self.coast_observe(&block, wheel_delta(ev.delta, line_h), Instant::now());
++        }
+         if self.clear_scroll_overlays(&block) || effect.repaint {
+             self.redraw_entered_stage(cx);
+         }
+@@ -1880,5 +1901,7 @@ fn mouse_button(b: MouseButton) -> Option<mouse::Button> {
+     }
+ }
+ 
++pub(super) mod coast;
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/gui/src/stage/pointer/coast.rs b/crates/gui/src/stage/pointer/coast.rs
+new file mode 100644
+index 0000000..96511b5
+--- /dev/null
++++ b/crates/gui/src/stage/pointer/coast.rs
+@@ -0,0 +1,253 @@
++//! Lab prototype: a short coast after a finger lift on the primary screen.
++//! It is off unless `REX_LAB_SCROLL_COAST=1`.
++//!
++//! The coast only moves the local view with `smooth_scroll`. It writes
++//! nothing to the pane's program.
++
++use std::{
++    collections::VecDeque,
++    time::{Duration, Instant},
++};
++
++use gpui_kit::{Context, ScrollEvent, TouchPhase};
++
++use super::{ScrollRoute, Workspace};
++use crate::motion::Style;
++
++const TICK: Duration = Duration::from_millis(16);
++/// Finger motion this recent decides the launch speed.
++const WINDOW: Duration = Duration::from_millis(50);
++/// A finger that rested this long before the lift launches nothing.
++const STALE: Duration = Duration::from_millis(40);
++/// Rows per second.
++const MIN_SPEED: f32 = 20.0;
++const MAX_SPEED: f32 = 60.0;
++const STOP_SPEED: f32 = 2.0;
++const TAU: f32 = 0.08;
++const MAX_SECONDS: f32 = 0.25;
++const MAX_ROWS: f32 = 6.0;
++
++pub(crate) struct Coast {
++    pub(crate) enabled: bool,
++    block: Option<String>,
++    samples: VecDeque<(Instant, f32)>,
++    run: Option<Run>,
++    issued: u64,
++}
++
++struct Run {
++    token: u64,
++    block: String,
++    tab: Option<String>,
++    focus: Option<String>,
++    speed: f32,
++    since: Instant,
++    last: Instant,
++    rows: f32,
++}
++
++impl Coast {
++    pub(crate) fn from_env() -> Self {
++        Self {
++            enabled: std::env::var_os("REX_LAB_SCROLL_COAST").is_some_and(|v| v == "1"),
++            block: None,
++            samples: VecDeque::new(),
++            run: None,
++            issued: 0,
++        }
++    }
++
++    pub(crate) fn observe(&mut self, block: &str, rows: f32, now: Instant) {
++        if self.block.as_deref() != Some(block) {
++            self.samples.clear();
++            self.block = Some(block.to_owned());
++        }
++        self.samples.push_back((now, rows));
++        while self.samples.front().is_some_and(|(at, _)| now.duration_since(*at) > WINDOW) {
++            self.samples.pop_front();
++        }
++    }
++
++    fn forget(&mut self) {
++        self.samples.clear();
++        self.block = None;
++    }
++
++    /// Rows per second at the lift, or `None` if the finger was too slow or
++    /// had stopped before it left.
++    pub(crate) fn launch_speed(&self, block: &str, now: Instant) -> Option<f32> {
++        if self.block.as_deref() != Some(block) {
++            return None;
++        }
++        let (last, _) = self.samples.back()?;
++        if now.duration_since(*last) > STALE {
++            return None;
++        }
++        let rows: f32 = self.samples.iter().filter(|(at, _)| now.duration_since(*at) <= WINDOW).map(|(_, r)| r).sum();
++        let speed = rows / WINDOW.as_secs_f32();
++        (speed.abs() >= MIN_SPEED).then_some(speed.clamp(-MAX_SPEED, MAX_SPEED))
++    }
++
++    pub(crate) fn running(&self) -> bool {
++        self.run.is_some()
++    }
++}
++
++fn trace(event: &str) {
++    #[cfg(feature = "terminal-bench")]
++    crate::terminal_bench::coast(event);
++    #[cfg(not(feature = "terminal-bench"))]
++    let _ = event;
++}
++
++impl Workspace {
++    /// Records finger motion that scrolled a precise pane.
++    pub(super) fn coast_observe(&mut self, block: &str, rows: f32, now: Instant) {
++        if self.surface.coast.enabled {
++            self.surface.coast.observe(block, rows, now);
++        }
++    }
++
++    pub(super) fn coast_begin_gesture(&mut self) {
++        self.surface.coast.forget();
++    }
++
++    pub(crate) fn cancel_coast(&mut self, why: &'static str) {
++        if self.surface.coast.run.take().is_some() {
++            trace(&format!("stop {why}"));
++        }
++    }
++
++    fn coast_blocked(&self, block: &str) -> Option<&'static str> {
++        if self.motion == Style::Off {
++            Some("reduced-motion")
++        } else if !self.surface.window_active {
++            Some("focus")
++        } else if self.projected(block) || self.pending_terminal_link.is_some() || self.surface.drag.is_some() {
++            Some("busy")
++        } else if self.scroll_route_for(block) != Some(ScrollRoute::Precise) {
++            Some("route")
++        } else {
++            None
++        }
++    }
++
++    /// Starts a coast when the finger leaves the pad fast enough.
++    pub(super) fn coast_lift(&mut self, ev: &ScrollEvent, now: Instant, cx: &mut Context<Self>) {
++        if !self.surface.coast.enabled || ev.touch_phase != TouchPhase::Ended {
++            return;
++        }
++        let Some(block) = self.pane_at(ev.position) else { return };
++        let Some(speed) = self.surface.coast.launch_speed(&block, now) else {
++            self.surface.coast.forget();
++            return;
++        };
++        self.surface.coast.forget();
++        if let Some(why) = self.coast_blocked(&block) {
++            trace(&format!("refuse {why}"));
++            return;
++        }
++        self.surface.coast.issued += 1;
++        let token = self.surface.coast.issued;
++        self.surface.coast.run = Some(Run {
++            token,
++            block,
++            tab: self.surface.stage_window.clone(),
++            focus: self.focused_block(),
++            speed,
++            since: now,
++            last: now,
++            rows: 0.0,
++        });
++        trace(&format!("start {speed:.1}"));
++        let key = self.surface.key;
++        cx.spawn(async move |this, cx| {
++            loop {
++                cx.background_executor().timer(TICK).await;
++                if key.update(&this, cx, |ws, cx| ws.coast_tick(token, Instant::now(), cx)) != Some(true) {
++                    break;
++                }
++            }
++        })
++        .detach();
++    }
++
++    fn view_position(&self, block: &str) -> Option<(u64, u32)> {
++        let t = self.terminals.get(block)?;
++        Some((t.pane.terminal()?.scrollbar().ok()?.offset, t.fraction_bits()))
++    }
++
++    /// Moves the view for the time since the last tick. Returns whether to
++    /// keep ticking.
++    pub(crate) fn coast_tick(&mut self, token: u64, now: Instant, cx: &mut Context<Self>) -> bool {
++        let Some(run) = self.surface.coast.run.as_ref().filter(|r| r.token == token) else { return false };
++        let (block, tab, focus, speed, since, last, travelled) =
++            (run.block.clone(), run.tab.clone(), run.focus.clone(), run.speed, run.since, run.last, run.rows);
++        let stop = |ws: &mut Self, why: &str| {
++            ws.surface.coast.run = None;
++            trace(&format!("stop {why}"));
++            false
++        };
++        if let Some(why) = self.coast_blocked(&block) {
++            return stop(self, why);
++        }
++        if self.surface.stage_window != tab || self.focused_block() != focus || self.terminals.get(&block).is_none() {
++            return stop(self, "pane");
++        }
++        let t1 = now.duration_since(since).as_secs_f32().min(MAX_SECONDS);
++        let t0 = last.duration_since(since).as_secs_f32().min(t1);
++        let step = speed.abs() * TAU * ((-t0 / TAU).exp() - (-t1 / TAU).exp());
++        let step = step.min(MAX_ROWS - travelled).max(0.0);
++        let before = self.view_position(&block);
++        if step > 0.0
++            && let Some(mut t) = self.terminals.present(&block)
++        {
++            t.smooth_scroll(f64::from(step.copysign(speed)));
++        }
++        if let Some(run) = self.surface.coast.run.as_mut() {
++            run.last = now;
++            run.rows += step;
++        }
++        if step > 0.0 {
++            if !self.surface.key.allows_stage_input()
++                && let Some(mut t) = self.terminals.present(&block)
++            {
++                t.refresh();
++            }
++            self.redraw_entered_stage(cx);
++        }
++        if step > 0.0 && self.view_position(&block) == before {
++            return stop(self, "limit");
++        }
++        if t1 >= MAX_SECONDS {
++            return stop(self, "time");
++        }
++        if travelled + step >= MAX_ROWS {
++            return stop(self, "distance");
++        }
++        if speed.abs() * (-t1 / TAU).exp() < STOP_SPEED {
++            return stop(self, "speed");
++        }
++        true
++    }
++}
++
++#[cfg(test)]
++impl Workspace {
++    /// Runs the tick `ms` after the coast began, without waiting.
++    pub(crate) fn coast_step(&mut self, ms: u64, cx: &mut Context<Self>) -> bool {
++        let Some(run) = self.surface.coast.run.as_ref() else { return false };
++        let (token, at) = (run.token, run.since + Duration::from_millis(ms));
++        self.coast_tick(token, at, cx)
++    }
++
++    pub(crate) fn coast_step_blocked(&self) -> Option<&'static str> {
++        self.surface.coast.run.as_ref().and_then(|run| self.coast_blocked(&run.block))
++    }
++
++    pub(crate) fn coast_clear_focus_for_test(&mut self) {
++        if let Some(run) = self.surface.coast.run.as_mut() {
++            run.focus = None;
++        }
++    }
++}
+diff --git a/crates/gui/src/stage/pointer/tests.rs b/crates/gui/src/stage/pointer/tests.rs
+index 2e89999..35e59ed 100644
+--- a/crates/gui/src/stage/pointer/tests.rs
++++ b/crates/gui/src/stage/pointer/tests.rs
+@@ -1047,6 +1047,7 @@ mod report_dispatch {
+                 tracking_panes(ws, content, false);
+                 ws.settings.smooth_scrolling = true;
+                 ws.settings.smooth_terminal_resizing = false;
++                ws.surface.coast.enabled = true;
+             })
+             .unwrap();
+         cx.update(|window, cx| window.draw(cx).clear(cx));
+@@ -1165,6 +1166,8 @@ mod report_dispatch {
+         );
+     }
+ 
++    mod coast_tests;
++
+     fn assert_reports<const N: usize>(ws: &Workspace, reports: [&str; N]) {
+         assert_eq!(ws.test_writes.take(), reports.map(|s| ("b1".to_owned(), s.as_bytes().to_vec())));
+     }
+diff --git a/crates/gui/src/stage/pointer/tests/report_dispatch/coast_tests.rs b/crates/gui/src/stage/pointer/tests/report_dispatch/coast_tests.rs
+new file mode 100644
+index 0000000..43aa426
+--- /dev/null
++++ b/crates/gui/src/stage/pointer/tests/report_dispatch/coast_tests.rs
+@@ -0,0 +1,277 @@
++//! Prototype tests: what the coast does, and every way it must stop.
++//! The pinned finger, wheel and swipe tests in `tests.rs` enable the coast
++//! too, but their test window is inactive, so the coast is refused there.
++
++use std::time::{Duration, Instant};
++
++use gpui_kit::{Context, Window};
++
++use super::*;
++use crate::motion::Style;
++
++fn flick(cx: &mut VisualTestContext, position: Point<Pixels>, dy: f32) {
++    for (phase, px) in
++        [(TouchPhase::Started, dy), (TouchPhase::Moved, dy), (TouchPhase::Moved, dy), (TouchPhase::Moved, dy)]
++    {
++        pixel_scroll(cx, position, phase, px, true);
++    }
++}
++
++fn lift(cx: &mut VisualTestContext, position: Point<Pixels>) {
++    pixel_scroll(cx, position, TouchPhase::Ended, 0.0, true);
++}
++
++fn coasting(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> bool {
++    cx.read(|app| workspace.read(app).unwrap().surface.coast.running())
++}
++
++fn step(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext, ms: u64) -> bool {
++    workspace.update(cx, |ws, _, cx| ws.coast_step(ms, cx)).unwrap()
++}
++
++fn primary(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Point<Pixels> {
++    let position = lift_workspace(workspace, cx, &b"Lab line\r\n".repeat(400));
++    workspace
++        .update(cx, |ws, _, _| {
++            ws.surface.window_active = true;
++            ws.motion = Style::Natural;
++        })
++        .unwrap();
++    position
++}
++
++fn offset(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> f64 {
++    cx.read(|app| {
++        let term = workspace.read(app).unwrap().terminals.get("b1").unwrap();
++        term.pane.terminal().unwrap().scrollbar().unwrap().offset as f64
++            + f64::from(f32::from_bits(term.fraction_bits()))
++    })
++}
++
++#[test]
++fn a_fast_flick_coasts_a_bounded_distance_and_writes_nothing() {
++    with_test_native_input_workspace(
++        module_path!(),
++        "a_fast_flick_coasts_a_bounded_distance_and_writes_nothing",
++        |workspace, cx| {
++            let position = primary(workspace, cx);
++            flick(cx, position, 40.0);
++            let at_lift = offset(workspace, cx);
++            lift(cx, position);
++            assert!(coasting(workspace, cx));
++            let mut ticks = 0;
++            while step(workspace, cx, 16 * (ticks + 1)) {
++                ticks += 1;
++                assert!(ticks < 40, "the coast must end");
++            }
++            let rows = (at_lift - offset(workspace, cx)).abs();
++            assert!(rows > 0.5 && rows <= 6.0 + 1e-3, "coasted {rows} rows");
++            assert!(ticks * 16 <= 256, "coasted for {} ms", ticks * 16);
++            assert!(!coasting(workspace, cx));
++            assert!(view_and_bytes(workspace, cx).1.is_empty());
++        },
++    );
++}
++
++#[test]
++fn a_slow_drag_and_a_rested_finger_do_not_coast() {
++    with_test_native_input_workspace(
++        module_path!(),
++        "a_slow_drag_and_a_rested_finger_do_not_coast",
++        |workspace, cx| {
++            let position = primary(workspace, cx);
++            flick(cx, position, 2.0);
++            lift(cx, position);
++            assert!(!coasting(workspace, cx));
++        },
++    );
++    let mut coast = crate::stage::Coast::from_env();
++    let now = Instant::now();
++    coast.observe("b1", 3.0, now);
++    assert!(coast.launch_speed("b1", now + Duration::from_millis(10)).is_some());
++    assert!(coast.launch_speed("b1", now + Duration::from_millis(60)).is_none(), "the finger rested before it lifted");
++    assert!(coast.launch_speed("b2", now + Duration::from_millis(10)).is_none(), "another pane's motion");
++}
++
++fn flick_stopped_by(name: &'static str, stop: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)) {
++    with_test_native_input_workspace(module_path!(), name, move |workspace, cx| {
++        let position = primary(workspace, cx);
++        flick(cx, position, 40.0);
++        lift(cx, position);
++        assert!(coasting(workspace, cx));
++        workspace.update(cx, |ws, window, cx| stop(ws, window, cx)).unwrap();
++        assert!(!coasting(workspace, cx));
++        let before = offset(workspace, cx);
++        assert!(!step(workspace, cx, 16));
++        assert_eq!(offset(workspace, cx), before);
++    });
++}
++
++#[test]
++fn a_key_stops_the_coast() {
++    flick_stopped_by("a_key_stops_the_coast", |ws, window, cx| {
++        let key = gpui_kit::KeyDownEvent {
++            keystroke: gpui_kit::Keystroke::parse("x").unwrap(),
++            is_held: false,
++            prefer_character_input: false,
++        };
++        ws.on_key_down(&key, window, cx);
++    });
++}
++
++#[test]
++fn a_click_stops_the_coast() {
++    with_test_native_input_workspace(module_path!(), "a_click_stops_the_coast", |workspace, cx| {
++        let position = primary(workspace, cx);
++        flick(cx, position, 40.0);
++        lift(cx, position);
++        assert!(coasting(workspace, cx));
++        cx.simulate_event(MouseDownEvent {
++            button: Left,
++            position,
++            modifiers: Modifiers::default(),
++            click_count: 1,
++            first_mouse: false,
++        });
++        assert!(!coasting(workspace, cx));
++    });
++}
++
++fn scroll_stops_coast(name: &'static str, finger: bool) {
++    with_test_native_input_workspace(module_path!(), name, move |workspace, cx| {
++        let position = primary(workspace, cx);
++        flick(cx, position, 40.0);
++        lift(cx, position);
++        assert!(coasting(workspace, cx));
++        pixel_scroll(cx, position, TouchPhase::Moved, 4.0, finger);
++        assert!(!coasting(workspace, cx));
++    });
++}
++
++#[test]
++fn a_new_finger_scroll_stops_the_coast() {
++    scroll_stops_coast("a_new_finger_scroll_stops_the_coast", true);
++}
++
++#[test]
++fn a_wheel_or_compositor_tail_stops_the_coast() {
++    scroll_stops_coast("a_wheel_or_compositor_tail_stops_the_coast", false);
++}
++
++#[test]
++fn losing_focus_stops_the_coast() {
++    with_test_native_input_workspace(module_path!(), "losing_focus_stops_the_coast", |workspace, cx| {
++        let position = primary(workspace, cx);
++        flick(cx, position, 40.0);
++        lift(cx, position);
++        assert!(coasting(workspace, cx));
++        workspace.update(cx, |ws, _, _| ws.surface.window_active = false).unwrap();
++        assert_eq!(cx.read(|app| workspace.read(app).unwrap().coast_step_blocked()), Some("focus"));
++        let before = offset(workspace, cx);
++        assert!(!step(workspace, cx, 16));
++        assert_eq!(offset(workspace, cx), before);
++        assert!(!coasting(workspace, cx));
++    });
++}
++
++#[test]
++fn a_tab_change_stops_the_coast() {
++    with_test_native_input_workspace(module_path!(), "a_tab_change_stops_the_coast", |workspace, cx| {
++        let position = primary(workspace, cx);
++        flick(cx, position, 40.0);
++        lift(cx, position);
++        assert!(coasting(workspace, cx));
++        workspace.update(cx, |ws, _, _| ws.surface.stage_window = Some("another tab".into())).unwrap();
++        let before = offset(workspace, cx);
++        assert!(!step(workspace, cx, 16));
++        assert_eq!(offset(workspace, cx), before);
++        assert!(!coasting(workspace, cx));
++    });
++}
++
++#[test]
++fn a_pane_focus_change_stops_the_coast() {
++    with_test_native_input_workspace(module_path!(), "a_pane_focus_change_stops_the_coast", |workspace, cx| {
++        let position = primary(workspace, cx);
++        flick(cx, position, 40.0);
++        lift(cx, position);
++        assert!(coasting(workspace, cx));
++        workspace.update(cx, |ws, _, _| ws.coast_clear_focus_for_test()).unwrap();
++        let before = offset(workspace, cx);
++        assert!(!step(workspace, cx, 16));
++        assert_eq!(offset(workspace, cx), before);
++        assert!(!coasting(workspace, cx));
++    });
++}
++
++#[test]
++fn reduced_motion_never_starts_a_coast() {
++    with_test_native_input_workspace(module_path!(), "reduced_motion_never_starts_a_coast", |workspace, cx| {
++        let position = primary(workspace, cx);
++        workspace.update(cx, |ws, _, _| ws.motion = Style::Off).unwrap();
++        flick(cx, position, 40.0);
++        lift(cx, position);
++        assert!(!coasting(workspace, cx));
++    });
++}
++
++#[test]
++fn switching_motion_off_mid_coast_stops_it() {
++    with_test_native_input_workspace(module_path!(), "switching_motion_off_mid_coast_stops_it", |workspace, cx| {
++        let position = primary(workspace, cx);
++        flick(cx, position, 40.0);
++        lift(cx, position);
++        assert!(coasting(workspace, cx));
++        workspace.update(cx, |ws, _, _| ws.motion = Style::Off).unwrap();
++        assert!(!step(workspace, cx, 16));
++    });
++}
++
++#[test]
++fn the_scrollback_limit_stops_the_coast() {
++    with_test_native_input_workspace(module_path!(), "the_scrollback_limit_stops_the_coast", |workspace, cx| {
++        let position = primary(workspace, cx);
++        // Leave one row of history above the finger's own travel.
++        let line_h = cx.read(|app| workspace.read(app).unwrap().surface.metrics.as_ref().unwrap().line_h.as_f32());
++        let travel = 4.0 * 40.0 / line_h;
++        workspace
++            .update(cx, |ws, _, _| {
++                let mut term = ws.terminals.present("b1").unwrap();
++                term.smooth_scroll(1.0e6);
++                term.smooth_scroll(-f64::from(travel + 1.0));
++            })
++            .unwrap();
++        flick(cx, position, 40.0);
++        lift(cx, position);
++        assert!(coasting(workspace, cx));
++        let mut ticks = 0;
++        while step(workspace, cx, 16 * (ticks + 1)) {
++            ticks += 1;
++            assert!(ticks < 40);
++        }
++        assert_eq!(offset(workspace, cx), 0.0, "the view stops at the oldest line");
++        assert!(ticks * 16 < 250, "the limit, not the clock, ended it");
++    });
++}
++
++fn no_coast_with_reports(name: &'static str, mode: &'static [u8]) {
++    with_test_native_input_workspace(module_path!(), name, move |workspace, cx| {
++        let position = lift_workspace(workspace, cx, mode);
++        workspace.update(cx, |ws, _, _| ws.surface.window_active = true).unwrap();
++        flick(cx, position, 60.0);
++        let sent = view_and_bytes(workspace, cx).1;
++        lift(cx, position);
++        assert!(!coasting(workspace, cx));
++        assert!(view_and_bytes(workspace, cx).1 == sent);
++    });
++}
++
++#[test]
++fn alternate_screen_never_starts_a_coast() {
++    no_coast_with_reports("alternate_screen_never_starts_a_coast", b"\x1b[?1049h\x1b[?1007h");
++}
++
++#[test]
++fn mouse_reporting_never_starts_a_coast() {
++    no_coast_with_reports("mouse_reporting_never_starts_a_coast", b"\x1b[?1000h\x1b[?1006h");
++}
+diff --git a/crates/gui/src/stage/surface.rs b/crates/gui/src/stage/surface.rs
+index 79f8678..416804c 100644
+--- a/crates/gui/src/stage/surface.rs
++++ b/crates/gui/src/stage/surface.rs
+@@ -97,6 +97,7 @@ pub struct Surface {
+     pub scroll_geometry: Option<(Pixels, Pixels, f32)>,
+     pub scroll_focus: Option<String>,
+     pub autoscrolling: bool,
++    pub(crate) coast: crate::stage::Coast,
+     pub(crate) pinch_zoom: crate::stage::PinchZoom,
+ 
+     // Pointer and gestures
+@@ -221,6 +222,7 @@ impl Surface {
+             painted_grids: HashMap::new(),
+             progress: HashMap::new(),
+             autoscrolling: false,
++            coast: crate::stage::Coast::from_env(),
+             header_press: None,
+             window_active: window.is_window_active(),
+             find: None,
+diff --git a/crates/gui/src/terminal_bench.rs b/crates/gui/src/terminal_bench.rs
+index 5b32cf3..3846f30 100644
+--- a/crates/gui/src/terminal_bench.rs
++++ b/crates/gui/src/terminal_bench.rs
+@@ -311,6 +311,34 @@ pub fn key(key: &str, window: WindowId) {
+     });
+ }
+ 
++/// Scroll deltas and view positions only; never keys.
++pub fn scroll_input(phase: &str, dy: f32) {
++    TRACE.with_borrow_mut(|trace| {
++        if let Some(t) = trace {
++            writeln!(t.file, "{} scroll-input {phase} {dy}", now_ns()).unwrap();
++            t.file.flush().unwrap();
++        }
++    });
++}
++
++pub fn scroll_view(block: &str, top: u64, fraction: f32, line_h: f32) {
++    TRACE.with_borrow_mut(|trace| {
++        if let Some(t) = trace {
++            writeln!(t.file, "{} scroll-view {block} {top} {fraction} {line_h}", now_ns()).unwrap();
++            t.file.flush().unwrap();
++        }
++    });
++}
++
++pub fn coast(event: &str) {
++    TRACE.with_borrow_mut(|trace| {
++        if let Some(t) = trace {
++            writeln!(t.file, "{} coast {event}", now_ns()).unwrap();
++            t.file.flush().unwrap();
++        }
++    });
++}
++
+ pub fn handoff_input(queue: &'static str, kind: &'static str) {
+     TRACE.with_borrow_mut(|trace| {
+         if let Some(t) = trace {
+diff --git a/crates/gui/src/workspace/keyboard.rs b/crates/gui/src/workspace/keyboard.rs
+index ed7a3f3..aea427b 100644
+--- a/crates/gui/src/workspace/keyboard.rs
++++ b/crates/gui/src/workspace/keyboard.rs
+@@ -571,6 +571,9 @@ impl Workspace {
+     }
+ 
+     pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
++        #[cfg(feature = "terminal-bench")]
++        crate::terminal_bench::coast("key-down");
++        self.cancel_coast("key");
+         if crate::quick_terminal::opening_from(window, cx) {
+             window.prevent_default();
+             cx.stop_propagation();
+diff --git a/tools/lab/scroll_momentum.py b/tools/lab/scroll_momentum.py
+new file mode 100644
+index 0000000..5f98ee4
+--- /dev/null
++++ b/tools/lab/scroll_momentum.py
+@@ -0,0 +1,473 @@
++#!/usr/bin/env -S python3 -I
++"""Compare direct finger scrolling with the lab-only coast. See docs/lab-scroll-momentum.md.
++
++Needs rex-gui built with `--features terminal-bench` and the coast prototype.
++Everything it sends is a virtual pointer on a private headless GNOME Wayland
++display, never a touchpad.
++"""
++
++import argparse
++import json
++import os
++import statistics
++import subprocess
++import sys
++import time
++from pathlib import Path
++
++HERE = Path(__file__).resolve().parent
++sys.dont_write_bytecode = True
++sys.path.insert(0, str(HERE))
++
++from core import Lab  # noqa: E402
++from gnome import Gnome  # noqa: E402
++from lab import backend, endpoint, gui_start, server_start  # noqa: E402
++
++TICKS = os.sysconf("SC_CLK_TCK")
++IDLE_SECONDS = 5.0
++SETTLE_SECONDS = 0.8
++
++FLICK = "swipe:-15x18@8"
++GESTURES = {
++    "slow drag": ["swipe:-2x18@16"],
++    "moderate flick": ["swipe:-6x18@8"],
++    "fast flick": [FLICK],
++    "reversal": [FLICK, "swipe:12x12@8"],
++    "flick then key": [FLICK, "text:x"],
++}
++UNCHANGED = {
++    "horizontal swipe": ["swipe-x:-15x18@8"],
++    "discrete wheel": ["scroll:-4"],
++}
++
++
++def rex(lab, *args):
++    argv = [lab.load()["rex"], "-S", endpoint(lab, False), "--autostart=false", *args]
++    done = subprocess.run(argv, env=lab.env(), capture_output=True, text=True, timeout=30)
++    if done.returncode:
++        raise SystemExit(f"rex {args[0]} failed: {done.stderr.strip()}")
++    return done.stdout
++
++
++def spread(values):
++    values = sorted(values)
++    return {"median": statistics.median(values), "min": values[0], "max": values[-1], "n": len(values)}
++
++
++class Trace:
++    def __init__(self, path):
++        self.path = path
++        self.rows = []
++        self.offset = 0
++
++    def read(self):
++        if not self.path.exists():
++            return self
++        with self.path.open("rb") as stream:
++            stream.seek(self.offset)
++            data = stream.read()
++        # Keep a partial last line for the next read.
++        end = data.rfind(b"\n") + 1
++        self.offset += end
++        for line in data[:end].decode().splitlines():
++            ts, event, *rest = line.split(" ")
++            self.rows.append((int(ts), event, rest))
++        return self
++
++    def between(self, start, end):
++        return [row for row in self.read().rows if start <= row[0] < end]
++
++
++def analyse(rows, start, end, idle_start, idle_end):
++    """Metrics for one run from the client's own trace."""
++    inputs = [(ts, a[0], float(a[1])) for ts, e, a in rows if e == "scroll-input"]
++    lifts = [ts for ts, phase, _ in inputs if phase.startswith("Ended")]
++    views = [(ts, (int(a[1]) + float(a[2])) * float(a[3])) for ts, e, a in rows if e == "scroll-view"]
++    frames = [ts for ts, e, _ in rows if e == "frame"]
++    coasts = [(ts, " ".join(a)) for ts, e, a in rows if e == "coast"]
++    result = {"inputs": len(inputs), "coast_events": [c for _, c in coasts]}
++    first_input = inputs[0][0] if inputs else None
++    before = [pos for ts, pos in views if first_input is None or ts <= first_input]
++    # The paint nearest before the first input is the starting view.
++    origin = before[-1] if before else (views[0][1] if views else 0.0)
++    after_gesture = [(ts, pos) for ts, pos in views if first_input is not None and ts > first_input]
++    changes = []
++    last = origin
++    path = 0.0
++    for ts, pos in after_gesture:
++        if pos != last:
++            changes.append((ts, pos))
++            path += abs(pos - last)
++            last = pos
++    final = last
++    result["distance_px"] = abs(final - origin)
++    result["net_px"] = final - origin
++    result["path_px"] = path
++    lift = lifts[-1] if lifts else None
++    last_change = changes[-1][0] if changes else None
++    if lift is not None:
++        at_lift = origin
++        for ts, pos in views:
++            if ts <= lift:
++                at_lift = pos
++        result["after_lift_px"] = abs(final - at_lift)
++        result["stop_ms"] = max(0.0, (last_change - lift) / 1e6) if last_change else 0.0
++        result["last_change_after_lift_ms"] = (last_change - lift) / 1e6 if last_change else None
++    if first_input is not None and last_change is not None:
++        window = [ts for ts in frames if first_input <= ts <= last_change]
++        gaps = [(b - a) / 1e6 for a, b in zip(window, window[1:])]
++        if gaps:
++            result["frame_gap_max_ms"] = max(gaps)
++            result["frame_gap_median_ms"] = statistics.median(gaps)
++        result["frames"] = len(window)
++    if len(lifts) > 1:
++        second_start = next(
++            (ts for ts, phase, _ in inputs if phase.startswith("Started") and ts > lifts[0]), None
++        )
++        if second_start is not None:
++            def position_at(at):
++                pos = origin
++                for ts, value in views:
++                    if ts <= at:
++                        pos = value
++                return pos
++            result["after_first_lift_before_reverse_px"] = abs(position_at(second_start) - position_at(lifts[0]))
++            result["reverse_delay_ms"] = (second_start - lifts[0]) / 1e6
++    key = next((ts for ts, e, a in rows if e == "key" and a and first_input is not None and ts > first_input), None)
++    if key is not None:
++        at_key = origin
++        for ts, pos in views:
++            if ts <= key:
++                at_key = pos
++        result["distance_at_key_px"] = abs(at_key - origin)
++        result["moves_after_key"] = sum(1 for ts, _ in changes if ts > key)
++        result["after_key_px"] = abs(final - at_key)
++        result["coast_events_after_key"] = sum(1 for ts, c in coasts if ts > key and c != "key-down")
++        if lift is not None:
++            result["key_ms"] = max(0.0, (key - lift) / 1e6)
++            before_key = [ts for ts, _ in changes if lift <= ts <= key]
++            result["stop_ms_before_key"] = max(0.0, (before_key[-1] - lift) / 1e6) if before_key else 0.0
++    result["settled"] = last_change is None or last_change < idle_start
++    idle_frames = [ts for ts in frames if idle_start <= ts <= idle_end]
++    result["idle_redraws_per_s"] = len(idle_frames) / ((idle_end - idle_start) / 1e9)
++    result["coast_events_during_idle"] = sum(1 for ts, _ in coasts if idle_start <= ts <= idle_end)
++    return result
++
++
++def read_bytes(path, start, end):
++    rows = []
++    if path.exists():
++        for line in path.read_text().splitlines():
++            row = json.loads(line)
++            if "hex" in row and start <= row["t"] < end:
++                rows.append((row["t"], bytes.fromhex(row["hex"])))
++    return rows
++
++
++def cpu_ticks(pid):
++    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
++    return int(fields[11]) + int(fields[12])
++
++
++class Session:
++    def __init__(self, lab, args):
++        self.lab, self.args = lab, args
++        self.control_serial = 0
++        self.root = Path(getattr(args, "out", "."))
++        self.received = lab.dir / "received.jsonl"
++        self.control = lab.dir / "control"
++        self.trace = None
++        self.sid = None
++
++    def create(self, history_lines):
++        pane = Path(__file__).resolve().parent / "scroll_momentum_pane.py"
++        home = self.lab.home
++        layout = {"block": {"flavor": "com.superlogical.terminal.shell", "options": {"cwd": str(home)}}}
++        response = json.loads(rex(self.lab, "api", "call", "session.create", json.dumps({
++            "label": "scroll-momentum", "initial_windows": [{"window_label": "study", "layout": layout}]})))
++        self.sid = response["session_id"]
++        block = response["initial_windows"][0]["block_ids"][0]
++        rex(self.lab, "api", "call", "session.focus_block", json.dumps({"session_id": self.sid, "block_id": block}))
++        worker = [sys.executable, "-I", "-B", str(pane), str(self.received), str(self.control), str(history_lines)]
++        rex(self.lab, "send", "-s", self.sid, "-b", block, "exec " + " ".join(f"'{a}'" for a in worker) + "\r")
++
++    def mode(self, name):
++        self.control_serial += 1
++        self.control.write_text(f"{self.control_serial} {name}\n")
++        deadline = time.monotonic() + 10
++        while time.monotonic() < deadline:
++            if self.received.exists() and f'"ack": {self.control_serial}' in self.received.read_text():
++                time.sleep(0.5)
++                return
++            time.sleep(0.05)
++        raise SystemExit(f"pane did not acknowledge mode {name}")
++
++    def launch(self, tag, coast, motion="natural"):
++        name = f"{tag}"
++        self.trace = Trace(self.lab.dir / "logs" / f"{name}.events")
++        os.environ["REX_LAB_SCROLL_COAST"] = "1" if coast else "0"
++        gui_start(self.lab, self.args.bin, self.sid, False,
++                  json.dumps({"reopen_last_session": False, "smooth_scrolling": True}), False, motion=motion,
++                  terminal_trace=self.trace.path)
++        del os.environ["REX_LAB_SCROLL_COAST"]
++        self.pid = self.lab.load()["procs"]["gui"]["pid"]
++        time.sleep(2.0)
++
++    def stop_gui(self):
++        self.lab.stop("gui")
++
++    def point(self):
++        width, height = (int(v) for v in self.args.size.split("x"))
++        return round(width * 0.22), round(height * 0.28)
++
++    def run_gesture(self, display, tokens, *, bytes_too=False):
++        """One gesture and the quiet period after it; returns its metrics."""
++        start = time.monotonic_ns()
++        display.run(tokens)
++        time.sleep(SETTLE_SECONDS)
++        idle_start = time.monotonic_ns()
++        ticks = cpu_ticks(self.pid)
++        time.sleep(IDLE_SECONDS)
++        idle_end = time.monotonic_ns()
++        cpu = (cpu_ticks(self.pid) - ticks) / TICKS / ((idle_end - idle_start) / 1e9) * 100
++        rows = self.trace.between(start, idle_end + 1)
++        result = analyse([r for r in rows if r[0] < idle_end], start, idle_end, idle_start, idle_end)
++        result["idle_cpu_pct"] = cpu
++        got = read_bytes(self.received, start, idle_end)
++        result["pty_bytes"] = sum(len(b) for _, b in got)
++        result["pty_hex"] = b"".join(b for _, b in got).hex()
++        inputs = [ts for ts, e, a in rows if e == "scroll-input"]
++        if inputs and got:
++            result["pty_bytes_after_last_input_200ms"] = sum(len(b) for t, b in got if t > inputs[-1] + 200_000_000)
++        return result
++
++
++def protocol_tail(lab):
++    """What the compositor sent after each finger lift, from the client's Wayland log."""
++    import re
++
++    pattern = re.compile(
++        r"\[(\d+):(\d+):([0-9.]+)\]\s+wl_pointer#\d+\.(axis_source|axis|axis_stop|frame)\((.*)\)"
++    )
++    logs = sorted((lab.dir / "logs").glob("gui*.log"))
++    events = []
++    for log in logs:
++        for line in log.read_text(errors="replace").splitlines():
++            if m := pattern.search(line):
++                seconds = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
++                events.append((seconds * 1000.0, m[4], m[5]))
++    stops = [i for i, e in enumerate(events) if e[1] == "axis_stop"]
++    tails = []
++    for index in stops:
++        stop_time = events[index][0]
++        later = []
++        for e in events[index + 1:]:
++            # A new source or stop starts another stream, not a tail of this one.
++            if e[1] in ("axis_source", "axis_stop") or e[0] - stop_time > 2000:
++                break
++            if e[1] == "axis" and float(e[2].rsplit(",", 1)[1]) != 0.0:
++                later.append(e[2])
++        tails.append({"axis_after_stop_within_2s": len(later)})
++    names = {0: "wheel", 1: "finger", 2: "continuous", 3: "wheel_tilt"}
++    sources = sorted({names.get(int(e[2]), e[2]) for e in events if e[1] == "axis_source"})
++    return {"log_files": [p.name for p in logs], "wl_pointer_events": len(events), "axis_stops": len(stops),
++            "axis_events_after_stop": tails, "sources": sources}
++
++
++def analyse_trace(path, gap_s=1.0):
++    """One line per finger gesture in a trace from a physical run."""
++    trace = Trace(Path(path)).read()
++    rows = trace.rows
++    starts = [i for i, (_, e, a) in enumerate(rows) if e == "scroll-input" and a[0] == "Started+finger"]
++    for n, begin in enumerate(starts):
++        end = starts[n + 1] if n + 1 < len(starts) else len(rows)
++        part = rows[begin:end]
++        t0, t1 = part[0][0], part[-1][0]
++        inputs = [(ts, a[0], float(a[1])) for ts, e, a in part if e == "scroll-input"]
++        lift = next((ts for ts, phase, _ in inputs if phase.startswith("Ended")), None)
++        tail = [i for i in inputs if lift is not None and i[0] > lift and i[2] != 0.0]
++        result = analyse(part, t0, t1, t1 - 1, t1) if t1 > t0 else {}
++        print(json.dumps({"gesture": n + 1, "inputs": len(inputs), "lift_seen": lift is not None,
++                          "inputs_after_lift": len(tail), **{k: (round(v, 1) if isinstance(v, float) else v)
++                                                              for k, v in result.items()
++                                                              if k in ("distance_px", "after_lift_px", "stop_ms",
++                                                                       "frame_gap_max_ms", "coast_events")}}))
++
++
++def physical(args):
++    """Run the prototype on a real Wayland display against a private lab server.
++
++    The GUI keeps the lab's own HOME and XDG directories and the lab's server.
++    Only the display socket comes from the desktop being tested.
++    """
++    from lab import configure_vulkan_driver
++
++    lab = Lab(args.lab)
++    lab.make()
++    try:
++        server_start(lab, args.rex)
++        session = Session(lab, args)
++        session.create(args.lines)
++        time.sleep(3.0)
++        settings = lab.dir / "config" / "rex-gui" / "settings.json"
++        settings.parent.mkdir(parents=True, exist_ok=True)
++        settings.write_text(json.dumps({"onboarded": True, "reopen_last_session": False, "smooth_scrolling": True}))
++        trace = lab.dir / "logs" / "physical.events"
++        env = lab.env(WAYLAND_DISPLAY=args.display, XDG_SESSION_TYPE="wayland", REX_GUI_MOTION="natural",
++                      GSETTINGS_BACKEND="memory", REX_LAB_SCROLL_COAST="1" if args.coast else "0",
++                      REX_TERM_BENCH_LOG=trace, WAYLAND_DEBUG="client")
++        configure_vulkan_driver(env, None)
++        lab.spawn("gui", [str(Path(args.bin).resolve()), "-S", endpoint(lab, False), session.sid], env)
++        session.pid = lab.load()["procs"]["gui"]["pid"]
++        print(f"The window is open. Coast is {'on' if args.coast else 'off'}. Put the pointer over the terminal and "
++              f"flick two fingers up {args.flicks} times, pausing 3 s between flicks. Press Enter when done.", flush=True)
++        sys.stdin.readline()
++        lab.stop("gui")
++        print("--- gestures")
++        analyse_trace(trace)
++        print("--- compositor events after each finger lift")
++        print(json.dumps(protocol_tail(lab), indent=1))
++        got = read_bytes(session.received, 0, 1 << 62)
++        print("--- bytes the pane's program received:", sum(len(b) for _, b in got))
++    finally:
++        subprocess.run([sys.executable, "-I", str(HERE / "lab.py"), args.lab, "down"], check=False)
++
++
++def summarise(results, keys):
++    out = {}
++    for key in keys:
++        values = [r[key] for r in results if r.get(key) is not None]
++        if values:
++            out[key] = spread(values)
++    return out
++
++
++METRICS = ("distance_px", "path_px", "after_first_lift_before_reverse_px", "reverse_delay_ms",
++           "distance_at_key_px", "moves_after_key", "after_key_px", "coast_events_after_key", "key_ms",
++           "stop_ms_before_key", "after_lift_px", "frame_gap_max_ms", "frame_gap_median_ms", "stop_ms",
++           "idle_redraws_per_s", "idle_cpu_pct", "pty_bytes", "frames")
++
++
++def main():
++    if sys.argv[1:2] == ["analyse"]:
++        return analyse_trace(sys.argv[2])
++    if sys.argv[1:2] == ["physical"]:
++        parser = argparse.ArgumentParser(prog="scroll_momentum.py physical", description=physical.__doc__)
++        parser.add_argument("--lab", required=True)
++        parser.add_argument("--rex", required=True)
++        parser.add_argument("--bin", required=True)
++        parser.add_argument("--display", required=True, help="absolute path of the Wayland socket to test")
++        parser.add_argument("--coast", type=int, choices=(0, 1), default=0)
++        parser.add_argument("--flicks", type=int, default=10)
++        parser.add_argument("--lines", type=int, default=20000)
++        parser.add_argument("--size", default="1400x900")
++        return physical(parser.parse_args(sys.argv[2:]))
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--lab", required=True)
++    parser.add_argument("--rex", required=True)
++    parser.add_argument("--bin", required=True)
++    parser.add_argument("--out", required=True)
++    parser.add_argument("--runs", type=int, default=12, help="runs per gesture and path; even, at least 10")
++    parser.add_argument("--unchanged-runs", type=int, default=10)
++    parser.add_argument("--size", default="1400x900")
++    parser.add_argument("--lines", type=int, default=20000)
++    parser.add_argument("--smoke", action="store_true", help="one run per round, for a quick look")
++    parser.add_argument("--only", default="", help="comma list: gestures,unchanged,limit,reduced,protocol")
++    args = parser.parse_args()
++    if args.smoke:
++        args.runs, args.unchanged_runs = 2, 2
++    elif args.runs < 10 or args.runs % 2:
++        parser.error("--runs must be even and at least 10")
++    only = set(filter(None, args.only.split(","))) or {"gestures", "unchanged", "limit", "reduced", "protocol"}
++    out = Path(args.out)
++    out.mkdir(parents=True, exist_ok=True)
++
++    lab = Lab(args.lab)
++    lab.make()
++    results = {"runs": args.runs, "bin": str(args.bin), "size": args.size}
++    try:
++        Gnome(lab).start(args.size, [])
++        server_start(lab, args.rex)
++        session = Session(lab, args)
++        session.create(args.lines)
++        time.sleep(3.0)
++        x, y = session.point()
++
++        def start_path(tag, coast, motion="natural"):
++            session.launch(tag, coast, motion)
++            with backend(lab) as display:
++                display.run([f"move:{x - 40},{y}", f"move:{x},{y}"])
++
++        def each(round_index, scenario, tokens_by_name, runs, store, *, order=None, motion="natural"):
++            order = order or ([False, True] if round_index == 0 else [True, False])
++            for coast in order:
++                tag = f"{scenario}-{'coast' if coast else 'direct'}-{round_index}"
++                start_path(tag, coast, motion)
++                with backend(lab) as display:
++                    for name, tokens in tokens_by_name.items():
++                        for _ in range(runs):
++                            r = session.run_gesture(display, tokens)
++                            store.setdefault((name, "coast" if coast else "direct"), []).append(r)
++                            print(scenario, name, "coast" if coast else "direct",
++                                  {k: round(v, 1) for k, v in r.items() if isinstance(v, (int, float)) and k in METRICS},
++                                  flush=True)
++                session.stop_gui()
++
++        raw = {}
++        if "gestures" in only:
++            for round_index in (0, 1):
++                each(round_index, "gestures", GESTURES, args.runs // 2, raw)
++            results["gestures"] = {f"{n}|{p}": {"summary": summarise(v, METRICS), "runs": v} for (n, p), v in raw.items()}
++        if "unchanged" in only:
++            raw = {}
++            for round_index in (0, 1):
++                each(round_index, "unchanged", UNCHANGED, args.unchanged_runs // 2, raw)
++            for mode, label in (("alt", "alternate screen"), ("mouse", "mouse reporting")):
++                session.mode(mode)
++                for round_index in (0, 1):
++                    each(round_index, mode, {label: [FLICK]}, args.unchanged_runs // 2, raw)
++                session.mode("primary")
++            results["unchanged"] = {f"{n}|{p}": {"summary": summarise(v, METRICS), "runs": v} for (n, p), v in raw.items()}
++        if "reduced" in only:
++            raw = {}
++            for round_index in (0, 1):
++                each(round_index, "reduced", {"fast flick": [FLICK]}, args.unchanged_runs // 2, raw, motion="off")
++            results["reduced motion"] = {f"{n}|{p}": {"summary": summarise(v, METRICS), "runs": v}
++                                         for (n, p), v in raw.items()}
++        if "limit" in only:
++            raw = {}
++            start_path("limit-coast", True)
++            with backend(lab) as display:
++                for history in range(50, 62):
++                    session.mode(f"history={history}")
++                    for _ in range(3):
++                        r = session.run_gesture(display, [FLICK])
++                        raw.setdefault((f"history {history}", "coast"), []).append(r)
++                        print("limit", history, r["coast_events"], flush=True)
++                        # Back to the live screen for the next run.
++                        display.run(["swipe:15x40@8"])
++                        time.sleep(1.0)
++            session.stop_gui()
++            results["limit"] = {f"{n}|{p}": {"runs": v} for (n, p), v in raw.items()}
++        if "protocol" in only:
++            # Read only this launch's Wayland log, not earlier gesture launches.
++            for path in (lab.dir / "logs").glob("gui*.log"):
++                path.unlink(missing_ok=True)
++            os.environ["WAYLAND_DEBUG"] = "client"
++            start_path("protocol", False)
++            del os.environ["WAYLAND_DEBUG"]
++            with backend(lab) as display:
++                for _ in range(3):
++                    display.run([FLICK])
++                    time.sleep(2.5)
++            session.stop_gui()
++            results["protocol"] = protocol_tail(lab)
++        (out / "results.json").write_text(json.dumps(results, indent=1))
++        print("wrote", out / "results.json")
++    finally:
++        # Take everything the lab started down, even after a failure.
++        subprocess.run([sys.executable, "-I", str(HERE / "lab.py"), args.lab, "down"], check=False)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/lab/scroll_momentum_pane.py b/tools/lab/scroll_momentum_pane.py
+new file mode 100644
+index 0000000..495f329
+--- /dev/null
++++ b/tools/lab/scroll_momentum_pane.py
+@@ -0,0 +1,63 @@
++"""Pane program for scroll_momentum.py.
++
++Prints numbered history, then stays in raw mode and logs every byte the
++terminal sends it, with a monotonic timestamp. The driver changes the pane's
++mode through a control file, so one program shows the primary screen, an
++alternate screen and a mouse-reporting program.
++"""
++
++import json
++import os
++import select
++import subprocess
++import sys
++import termios
++import time
++import tty
++from pathlib import Path
++
++received, control, lines = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
++
++
++def write(data: bytes):
++    os.write(1, data)
++
++
++def history(count: int):
++    # Clear the screen and its scrollback, then number the lines.
++    write(b"\x1b[0m\x1b[3J\x1b[H\x1b[2J")
++    subprocess.run(["seq", "1", str(count)], check=True)
++    write(b"\x1b[0m\r")
++
++
++MODES = {
++    "primary": b"\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?1007l",
++    "alt": b"\x1b[?1049h\x1b[?1007h\x1b[H\x1b[2J" + b"".join(b"alternate line %d\r\n" % i for i in range(1, 60)),
++    "mouse": b"\x1b[?1000h\x1b[?1006h",
++}
++
++history(lines)
++tty.setraw(0)
++# Raw input, but keep newline translation for the history command's output.
++attrs = termios.tcgetattr(0)
++attrs[1] |= termios.OPOST | termios.ONLCR
++termios.tcsetattr(0, termios.TCSANOW, attrs)
++log = received.open("ab", buffering=0)
++seen = 0
++while True:
++    if select.select([0], [], [], 0.01)[0]:
++        data = os.read(0, 4096)
++        if not data:
++            break
++        log.write(json.dumps({"t": time.monotonic_ns(), "hex": data.hex()}).encode() + b"\n")
++    try:
++        command = control.read_text().split()
++    except FileNotFoundError:
++        continue
++    if len(command) == 2 and int(command[0]) > seen:
++        seen = int(command[0])
++        if command[1] in MODES:
++            write(MODES[command[1]])
++        elif command[1].startswith("history="):
++            history(int(command[1].split("=")[1]))
++        log.write(json.dumps({"t": time.monotonic_ns(), "ack": seen}).encode() + b"\n")

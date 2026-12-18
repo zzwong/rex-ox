@@ -1508,6 +1508,9 @@ which are the coordinates of a screenshot:
 
 So a Shift+right-click is `keydown:Shift_L rclick keyup:Shift_L`.
 
+The [touchpad momentum study](lab-scroll-momentum.md) compares direct
+scrolling with a lab-only coast after a finger lift.
+
 ### Window focus
 
 `gui start` waits for the new workspace window to take focus on both displays.
