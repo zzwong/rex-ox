@@ -20,8 +20,8 @@ use super::{
     kit::{self, ButtonStyle, TileSize, text_field_box},
     listeners::{LISTENER_LIMIT, ListenerRow, display_address, reported_listeners},
     model::{
-        Modal, Page, PairingPolicy, Section, ServerAction, ServerCheckFailure, ServerCompatibility, ServerLiveInfo,
-        ServerLiveLoad, ServerSnapshot, StartOffer, format_server_uptime, next_server_uptime_update,
+        Modal, Page, PairingPolicy, RetainedPairing, Section, ServerAction, ServerCheckFailure, ServerCompatibility,
+        ServerLiveInfo, ServerLiveLoad, ServerSnapshot, StartOffer, format_server_uptime, next_server_uptime_update,
         server_confirm_copy, ssh_start_message, stop_server_target,
     },
     pages_core::detail_kv,
@@ -325,27 +325,50 @@ fn waiting_detail(requested_at: &str, now: SystemTime) -> String {
     }
 }
 
-fn paired_ineligible_copy(local: bool, live: Option<&ServerLiveInfo>) -> Option<&'static str> {
-    if !local {
-        return Some("Manage paired devices from the computer that runs the server.");
-    }
-    let Some(info) = live else {
-        return Some("Paired devices appear once this app connects to the server.");
-    };
-    if info.pairing.is_none() {
-        return Some("This Rex server can't pair devices. Rex Server 1.0.1 or later can.");
-    }
-    None
+const PAIRING_NOT_OFFERED: &str = "This Rex server can't pair devices.";
+const PAIRING_REMOTE: &str = "Manage paired devices from the computer that runs the server.";
+const PAIRING_NOT_CONNECTED: &str = "Paired devices appear once this app connects to the server.";
+
+enum PairedSection<'a> {
+    Ready { pairing: &'a PairingStatus, policy: Option<&'a PairingPolicy> },
+    Footnote(&'static str),
 }
 
-fn eligible_pairing_footnote(pairing: &PairingStatus, policy: Option<&PairingPolicy>) -> (String, bool) {
-    if let Some(error) = pairing.error.as_deref() {
-        return (error.to_owned(), true);
+fn paired_section<'a>(
+    local: bool,
+    live: Option<&'a ServerLiveInfo>,
+    retained: Option<&'a RetainedPairing>,
+    policy: Option<&'a PairingPolicy>,
+) -> PairedSection<'a> {
+    if !local {
+        return PairedSection::Footnote(PAIRING_REMOTE);
     }
+    if let Some(info) = live {
+        return match info.pairing.as_ref() {
+            Some(pairing) => PairedSection::Ready { pairing, policy },
+            None => PairedSection::Footnote(PAIRING_NOT_OFFERED),
+        };
+    }
+    if let Some(retained) = retained {
+        return match retained.pairing.as_ref() {
+            Some(pairing) => PairedSection::Ready { pairing, policy: retained.policy.as_ref() },
+            None => PairedSection::Footnote(PAIRING_NOT_OFFERED),
+        };
+    }
+    PairedSection::Footnote(PAIRING_NOT_CONNECTED)
+}
+
+fn eligible_pairing_footnotes(pairing: &PairingStatus, policy: Option<&PairingPolicy>) -> Vec<(String, bool)> {
+    let mut notes = Vec::new();
     if let Some(policy) = policy.filter(|policy| policy.turns_off_pairing()) {
-        return (policy.footnote().to_owned(), false);
+        notes.push((policy.footnote().to_owned(), false));
+    } else if pairing.error.is_none() {
+        notes.push(("Paired devices can reach this server. Remove one to stop it.".to_owned(), false));
     }
-    ("Paired devices can reach this server. Remove one to stop it.".to_owned(), false)
+    if let Some(error) = pairing.error.as_deref() {
+        notes.push((error.to_owned(), true));
+    }
+    notes
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -465,6 +488,15 @@ impl SettingsWindow {
         // Read before the check, so a start that finishes during it makes the
         // resulting offer stale.
         let flights = server_start::Flight::finished();
+        let retained = match &self.server_state.load {
+            ServerLiveLoad::Ready(info) => Some(RetainedPairing {
+                pairing: info.pairing.clone(),
+                policy: self.server_state.pairing_policy.clone(),
+            }),
+            ServerLiveLoad::Loading => self.server_state.retained_pairing.clone(),
+            _ => None,
+        };
+        self.server_state.retained_pairing = retained;
         self.server_state.busy = Some(CHECKING_SERVER_STATUS);
         self.server_state.load = ServerLiveLoad::Loading;
         self.server_uptime_task = None;
@@ -503,6 +535,7 @@ impl SettingsWindow {
             self.check_server_status(cx);
             return;
         }
+        self.server_state.retained_pairing = None;
         match result {
             Ok(read) => self.apply_live_server_info(read.info, read.pairing_policy, cx),
             Err(err) => self.apply_server_load_error(&err),
@@ -1036,10 +1069,17 @@ impl SettingsWindow {
             return;
         }
         let name = session::display_name(name.as_deref());
-        self.open_modal(Modal::ConfirmRemoveDevice { id, name }, window, cx);
+        let endpoint = self.server.local_endpoint.clone();
+        self.open_modal(Modal::ConfirmRemoveDevice { id, name, endpoint }, window, cx);
     }
 
-    pub fn commit_remove_device(&mut self, id: DeviceId, cx: &mut Context<Self>) {
+    pub fn commit_remove_device(&mut self, id: DeviceId, endpoint: &str, cx: &mut Context<Self>) {
+        if self.server.local_endpoint != endpoint {
+            self.modal = None;
+            self.server_modal_error = None;
+            cx.notify();
+            return;
+        }
         if self.server_state.busy.is_some() {
             return;
         }
@@ -1107,14 +1147,12 @@ impl SettingsWindow {
             .map(|pairing| pairing.devices.iter().map(|device| device.id.clone()).collect())
             .unwrap_or_default();
 
-        let mut focus_after = false;
         match outcome {
             RemoveOutcome::Removed(status) => {
                 self.set_pairing_status(Some(status));
                 self.server_state.unconfirmed_pairing_removals.retain(|other| other != id);
                 self.announce_pairing_notice("Removed device");
                 self.toast("Removed device", cx);
-                focus_after = true;
             }
             RemoveOutcome::Unconfirmed(read) => {
                 if let Ok(pairing) = read {
@@ -1124,7 +1162,6 @@ impl SettingsWindow {
                     self.server_state.unconfirmed_pairing_removals.push(id.clone());
                 }
                 self.toast("Rex didn't confirm the removal", cx);
-                focus_after = true;
             }
             RemoveOutcome::AlreadyRemoved(read) => {
                 match read {
@@ -1134,7 +1171,6 @@ impl SettingsWindow {
                 self.server_state.unconfirmed_pairing_removals.retain(|other| other != id);
                 self.announce_pairing_notice("Removed device");
                 self.toast("That device was already removed", cx);
-                focus_after = true;
             }
             RemoveOutcome::Conflict => {
                 self.toast("Rex couldn't save its list of paired devices", cx);
@@ -1143,11 +1179,9 @@ impl SettingsWindow {
                 self.toast("Rex couldn't remove the device", cx);
             }
         }
-        if focus_after {
-            let next = self.pairing_focus_after_removal(&previous_ids, id, cx);
-            self.modal_prior_focus = Some(next.clone());
-            next.focus(window, cx);
-        }
+        let next = self.pairing_focus_after_removal(&previous_ids, id, cx);
+        self.modal_prior_focus = Some(next.clone());
+        next.focus(window, cx);
         cx.notify();
     }
 
@@ -1521,7 +1555,20 @@ impl SettingsWindow {
             .tab_stop(false)
             .role(Role::Heading)
             .aria_label("Paired Devices");
-        col = col.child(self.render_paired_devices_section(local, live, paired_heading.into_any_element(), theme, cx));
+        let retained_pairing =
+            if busy == Some(CHECKING_SERVER_STATUS) && matches!(self.server_state.load, ServerLiveLoad::Loading) {
+                self.server_state.retained_pairing.as_ref()
+            } else {
+                None
+            };
+        col = col.child(self.render_paired_devices_section(
+            local,
+            live,
+            retained_pairing,
+            paired_heading.into_any_element(),
+            theme,
+            cx,
+        ));
 
         // Tailscale section
         let ts = live.and_then(|i| i.status.tailscale.as_ref());
@@ -1923,6 +1970,7 @@ impl SettingsWindow {
         &self,
         id: &DeviceId,
         name: Option<&str>,
+        endpoint: &str,
         theme: &Theme,
         decorations: Decorations,
         cx: &mut Context<Self>,
@@ -1955,13 +2003,14 @@ impl SettingsWindow {
         .map_element(|d| d.track_focus(&cancel_focus));
         let confirm_focus = self.control_focus("srv-remove-device-confirm", cx);
         let id = id.clone();
+        let endpoint = endpoint.to_owned();
         let confirm = kit::button(
             "srv-remove-device-confirm",
             "Remove Device",
             ButtonStyle::Danger,
             true,
             theme,
-            cx.listener(move |sw, _, _, cx| sw.commit_remove_device(id.clone(), cx)),
+            cx.listener(move |sw, _, _, cx| sw.commit_remove_device(id.clone(), &endpoint, cx)),
         )
         .map_element(|d| d.track_focus(&confirm_focus));
         let footer = div().flex().items_center().gap(px(8.0)).child(cancel).child(confirm).into_any_element();
@@ -1972,7 +2021,7 @@ impl SettingsWindow {
             0xe8705f,
             Glyph::Server,
             &title,
-            "Paired Device",
+            "",
             &self.modal_focus,
             body,
             footer,
@@ -1989,16 +2038,19 @@ impl SettingsWindow {
         &self,
         local: bool,
         live: Option<&ServerLiveInfo>,
+        retained: Option<&RetainedPairing>,
         heading: AnyElement,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut col = div().flex().flex_col().child(heading);
 
-        if let Some(copy) = paired_ineligible_copy(local, live) {
-            return col.child(kit::footnote(copy, theme)).into_any_element();
-        }
-        let pairing = live.and_then(|info| info.pairing.as_ref()).expect("eligible pairing status is present");
+        let (pairing, policy) = match paired_section(local, live, retained, self.server_state.pairing_policy.as_ref()) {
+            PairedSection::Ready { pairing, policy } => (pairing, policy),
+            PairedSection::Footnote(copy) => {
+                return col.child(kit::footnote(copy, theme)).into_any_element();
+            }
+        };
         let now = SystemTime::now();
         if let Some(request) = &pairing.request {
             let name = session::display_name(request.name.as_deref());
@@ -2047,10 +2099,11 @@ impl SettingsWindow {
         let list = kit::card(theme, rows).id("srv-paired-list").role(Role::List).aria_label("Paired devices");
         col = col.child(list);
 
-        let (footnote, is_error) = eligible_pairing_footnote(pairing, self.server_state.pairing_policy.as_ref());
-        let footnote = kit::footnote(&footnote, theme);
-        let footnote = if is_error { footnote.text_color(color(theme.danger)) } else { footnote };
-        col = col.child(footnote);
+        for (footnote, is_error) in eligible_pairing_footnotes(pairing, policy) {
+            let footnote = kit::footnote(&footnote, theme);
+            let footnote = if is_error { footnote.text_color(color(theme.danger)) } else { footnote };
+            col = col.child(footnote);
+        }
         if let Some((message, seq)) = self.server_state.pairing_notice {
             let status = div().id(("srv-paired-notice", seq as usize)).size(px(0.0));
             col = col.child(crate::a11y::notice_status(status, message));
@@ -2699,6 +2752,7 @@ mod paired_devices_tests {
     };
 
     use gpui_kit::{TestApp, TestAppWindow, WindowOptions};
+    use rex_core::session::PairingState;
     use serde_json::Value;
 
     use super::*;
@@ -2756,6 +2810,13 @@ mod paired_devices_tests {
         }
     }
 
+    fn ineligible_copy(local: bool, live: Option<&ServerLiveInfo>) -> Option<&'static str> {
+        match paired_section(local, live, None, None) {
+            PairedSection::Footnote(copy) => Some(copy),
+            PairedSection::Ready { .. } => None,
+        }
+    }
+
     fn open_settings(app: &mut TestApp, endpoint: &str) -> TestAppWindow<SettingsWindow> {
         app.open_window_with_options(WindowOptions::default(), |window, cx| {
             SettingsWindow::new(
@@ -2771,6 +2832,38 @@ mod paired_devices_tests {
                 cx,
             )
         })
+    }
+
+    fn with_settings_a11y(
+        module: &str,
+        name: &str,
+        test: impl FnOnce(gpui_kit::WindowHandle<SettingsWindow>, &mut gpui_kit::VisualTestContext),
+    ) {
+        if !crate::workspace::tests::test_workspace_child(module, name, |_, _| {}) {
+            return;
+        }
+        let platform = gpui_linux::linux_platform(gpui_kit::WindowingModes::HEADLESS);
+        let app = gpui_kit::TestAppContext::build_with_text_system(
+            gpui_kit::TestDispatcher::new(0),
+            None,
+            platform.text_system(),
+        );
+        let endpoint = "unix:///fixture/lab-alpha.sock";
+        let settings = app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::settings_window::open_window(
+                Section::General,
+                Settings::default(),
+                Some(endpoint.to_owned()),
+                endpoint.to_owned(),
+                crate::diagnostics::local(endpoint, false, false),
+                cx,
+            )
+            .unwrap()
+        });
+        let mut view = gpui_kit::VisualTestContext::from_window(settings.into(), &app);
+        view.simulate_accessibility_activation();
+        test(settings, &mut view);
     }
 
     fn load_ready(window: &mut TestAppWindow<SettingsWindow>, reply: Value) {
@@ -2952,19 +3045,48 @@ mod paired_devices_tests {
         assert_eq!(device_detail(&plain, now), "ID efefefefefef");
         assert_eq!(device_accessible_label("Unnamed device", &plain, now), "Unnamed device, ID efefefefefef");
 
-        with_test_clipboard_workspace(
-            module_path!(),
-            "paired_devices_render_rows_with_short_id_and_connected",
-            |_, app| {
-                let mut window = open_settings(app, "unix:///fixture/lab-alpha.sock");
-                load_ready(&mut window, status_reply(pairing_fixture()));
-                window.update(|sw, _window, cx| {
-                    let theme = sw.theme.clone();
-                    let _ = sw.render_server_page(&theme, cx);
-                });
-                window.draw();
-            },
-        );
+        with_settings_a11y(module_path!(), "paired_devices_render_rows_with_short_id_and_connected", |handle, view| {
+            handle
+                .update(view, |sw, window, cx| {
+                    window.activate_window();
+                    sw.server_state.load = ServerLiveLoad::Ready(Box::new(ready_info(status_reply(pairing_fixture()))));
+                    sw.nav.push(Page::Section(Section::Server));
+                    cx.notify();
+                })
+                .unwrap();
+            view.run_until_parked();
+            view.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree: Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let labels: Vec<(String, String)> = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .map(|node| {
+                        let aria = &node["aria"];
+                        (
+                            aria["role"].as_str().unwrap_or_default().to_owned(),
+                            aria["label"].as_str().unwrap_or_default().to_owned(),
+                        )
+                    })
+                    .collect();
+                assert!(
+                    labels.iter().any(|(role, label)| role == "List" && label == "Paired devices"),
+                    "missing paired list: {labels:?}"
+                );
+                let row = labels
+                    .iter()
+                    .find(|(role, label)| {
+                        role == "ListItem" && label.starts_with("lab-gamma, ID cdcdcdcdcdcd, paired ")
+                    })
+                    .unwrap_or_else(|| panic!("missing paired row: {labels:?}"));
+                assert!(row.1.ends_with(", connected"), "{}", row.1);
+                assert!(
+                    labels.iter().any(|(role, label)| role == "Button" && label == "Remove lab-gamma"),
+                    "missing remove button: {labels:?}"
+                );
+            });
+        });
     }
 
     #[::core::prelude::v1::test]
@@ -2973,55 +3095,77 @@ mod paired_devices_tests {
         let ssh = "ssh://lab-alpha@build-01.example.invalid";
         for endpoint in [remote, ssh] {
             let server = ServerSnapshot::detect(Some(endpoint));
+            let local = server::is_local(endpoint);
+            assert!(!local, "{endpoint} must be remote");
             assert_eq!(
-                paired_ineligible_copy(false, None),
+                ineligible_copy(local, None),
                 Some("Manage paired devices from the computer that runs the server."),
                 "{endpoint}"
             );
             assert_eq!(server.local_endpoint, endpoint);
         }
-        assert_eq!(
-            paired_ineligible_copy(true, None),
-            Some("Paired devices appear once this app connects to the server.")
-        );
+        assert_eq!(ineligible_copy(true, None), Some("Paired devices appear once this app connects to the server."));
         let missing = ready_info(status_reply(json!(null)));
         assert_eq!(missing.pairing, None);
-        assert_eq!(
-            paired_ineligible_copy(true, Some(&missing)),
-            Some("This Rex server can't pair devices. Rex Server 1.0.1 or later can.")
-        );
+        assert_eq!(ineligible_copy(true, Some(&missing)), Some("This Rex server can't pair devices."));
 
         let pairing = PairingStatus::parse(&json!({"state": "on"})).unwrap();
         let policy = PairingPolicy { allowed: false, reason: None };
-        assert_eq!(paired_ineligible_copy(true, Some(&ready_info(status_reply(json!({"state": "on"}))))), None);
+        assert_eq!(ineligible_copy(true, Some(&ready_info(status_reply(json!({"state": "on"}))))), None);
         assert_eq!(
-            eligible_pairing_footnote(&pairing, Some(&policy)),
-            ("Your device policy turns off pairing.".to_owned(), false)
+            eligible_pairing_footnotes(&pairing, Some(&policy)),
+            vec![("Your device policy turns off pairing.".to_owned(), false)]
         );
         let reason = PairingPolicy { allowed: false, reason: Some("Pairing is turned off by policy.".to_owned()) };
         assert_eq!(
-            eligible_pairing_footnote(&pairing, Some(&reason)),
-            ("Pairing is turned off by policy.".to_owned(), false)
+            eligible_pairing_footnotes(&pairing, Some(&reason)),
+            vec![("Pairing is turned off by policy.".to_owned(), false)]
         );
         let errored = PairingStatus::parse(&json!({"state": "starting", "error": "fixture pairing error"})).unwrap();
-        assert_eq!(eligible_pairing_footnote(&errored, None), ("fixture pairing error".to_owned(), true));
+        assert_eq!(eligible_pairing_footnotes(&errored, None), vec![("fixture pairing error".to_owned(), true)]);
         assert_eq!(
-            eligible_pairing_footnote(&pairing, None),
-            ("Paired devices can reach this server. Remove one to stop it.".to_owned(), false)
+            eligible_pairing_footnotes(&errored, Some(&policy)),
+            vec![
+                ("Your device policy turns off pairing.".to_owned(), false),
+                ("fixture pairing error".to_owned(), true),
+            ]
         );
+        assert_eq!(
+            eligible_pairing_footnotes(&pairing, None),
+            vec![("Paired devices can reach this server. Remove one to stop it.".to_owned(), false)]
+        );
+
+        let ready = ready_info(status_reply(pairing_fixture()));
+        let retained = RetainedPairing { pairing: ready.pairing.clone(), policy: Some(policy.clone()) };
+        match paired_section(true, None, Some(&retained), None) {
+            PairedSection::Ready { pairing, policy: shown_policy } => {
+                assert_eq!(pairing.state, PairingState::On);
+                assert_eq!(shown_policy, Some(&policy));
+            }
+            PairedSection::Footnote(copy) => panic!("refresh dropped the pairing section: {copy}"),
+        }
+        assert!(matches!(
+            paired_section(true, None, None, None),
+            PairedSection::Footnote("Paired devices appear once this app connects to the server.")
+        ));
     }
 
     #[::core::prelude::v1::test]
     fn remove_needs_confirmation_and_cancel_has_focus() {
         with_test_clipboard_workspace(module_path!(), "remove_needs_confirmation_and_cancel_has_focus", |_, app| {
-            let mut window = open_settings(app, "unix:///fixture/lab-alpha.sock");
+            let endpoint = "unix:///fixture/lab-alpha.sock";
+            let mut window = open_settings(app, endpoint);
             load_ready(&mut window, status_reply(pairing_fixture()));
             let id = DeviceId::parse(DEVICE_ID).unwrap();
             window.update(|sw, window, cx| {
                 sw.request_remove_device(id.clone(), Some("lab-gamma".into()), window, cx);
                 assert_eq!(
                     sw.modal,
-                    Some(Modal::ConfirmRemoveDevice { id: id.clone(), name: Some("lab-gamma".into()) })
+                    Some(Modal::ConfirmRemoveDevice {
+                        id: id.clone(),
+                        name: Some("lab-gamma".into()),
+                        endpoint: endpoint.to_owned(),
+                    })
                 );
                 cx.notify();
             });
@@ -3061,7 +3205,7 @@ mod paired_devices_tests {
                 let id = DeviceId::parse(DEVICE_ID).unwrap();
                 window.update(|sw, window, cx| {
                     sw.request_remove_device(id.clone(), Some("lab-gamma".into()), window, cx);
-                    sw.commit_remove_device(id.clone(), cx);
+                    sw.commit_remove_device(id.clone(), &endpoint, cx);
                     assert_eq!(sw.server_state.busy, Some("Removing…"));
                 });
                 wait_for(app, &mut window, |sw| {
@@ -3119,7 +3263,7 @@ mod paired_devices_tests {
             let second = DeviceId::parse(SECOND_ID).unwrap();
             window.update(|sw, window, cx| {
                 sw.request_remove_device(id.clone(), Some("lab-gamma".into()), window, cx);
-                sw.commit_remove_device(id.clone(), cx);
+                sw.commit_remove_device(id.clone(), &endpoint, cx);
             });
             wait_for(app, &mut window, |sw| sw.server_state.busy.is_none());
             {
@@ -3141,7 +3285,7 @@ mod paired_devices_tests {
             server.state.lock().unwrap().status_reply = status_reply(json!({"state": "off"}));
             window.update(|sw, window, cx| {
                 sw.request_remove_device(second.clone(), Some("lab-delta".into()), window, cx);
-                sw.commit_remove_device(second.clone(), cx);
+                sw.commit_remove_device(second.clone(), &endpoint, cx);
             });
             wait_for(app, &mut window, |sw| sw.server_state.busy.is_none());
             window.draw();
@@ -3149,6 +3293,96 @@ mod paired_devices_tests {
                 assert!(sw.server_state.ready_info().unwrap().pairing.as_ref().unwrap().devices.is_empty());
                 assert!(sw.control_focus("srv-paired-heading", cx).is_focused(window));
             });
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn remove_confirmation_closes_and_refuses_after_server_change() {
+        with_test_clipboard_workspace(
+            module_path!(),
+            "remove_confirmation_closes_and_refuses_after_server_change",
+            |_, app| {
+                let old_socket = Settings::settings_path().unwrap().with_file_name("switch-old.sock");
+                let new_socket = Settings::settings_path().unwrap().with_file_name("switch-new.sock");
+                let old_server = start_scripted_server(
+                    old_socket.clone(),
+                    status_reply(json!({"state": "off"})),
+                    RemoveBehavior::Reply(json!({"pairing": {"state": "off"}})),
+                );
+                let new_server = start_scripted_server(
+                    new_socket.clone(),
+                    status_reply(json!({"state": "off"})),
+                    RemoveBehavior::Reply(json!({"pairing": {"state": "off"}})),
+                );
+                let old_endpoint = format!("unix://{}", old_socket.display());
+                let new_endpoint = format!("unix://{}", new_socket.display());
+                let mut window = open_settings(app, &old_endpoint);
+                load_ready(&mut window, status_reply(pairing_fixture()));
+                let id = DeviceId::parse(DEVICE_ID).unwrap();
+                window.update(|sw, window, cx| {
+                    sw.request_remove_device(id.clone(), Some("lab-gamma".into()), window, cx);
+                    assert_eq!(
+                        sw.modal,
+                        Some(Modal::ConfirmRemoveDevice {
+                            id: id.clone(),
+                            name: Some("lab-gamma".into()),
+                            endpoint: old_endpoint.clone(),
+                        })
+                    );
+                    sw.nav.push(Page::Section(Section::General));
+                });
+                window.update(|sw, _, cx| {
+                    sw.set_server_context(&new_endpoint, crate::diagnostics::local(&new_endpoint, false, false), cx);
+                    assert_eq!(sw.modal, None);
+                    sw.commit_remove_device(id.clone(), &old_endpoint, cx);
+                    assert_eq!(sw.server_state.busy, None);
+                });
+                app.run_until_parked();
+                std::thread::sleep(Duration::from_millis(100));
+                app.run_until_parked();
+                let old = old_server.state.lock().unwrap();
+                let new = new_server.state.lock().unwrap();
+                assert_eq!(old.remove_calls, 0);
+                assert_eq!(new.remove_calls, 0);
+                assert_eq!(old.status_calls, 0);
+                assert_eq!(new.status_calls, 0);
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn definite_remove_failure_returns_focus_to_row() {
+        with_test_clipboard_workspace(module_path!(), "definite_remove_failure_returns_focus_to_row", |_, app| {
+            let socket = Settings::settings_path().unwrap().with_file_name("failed-remove.sock");
+            let server = start_scripted_server(
+                socket.clone(),
+                status_reply(pairing_fixture()),
+                RemoveBehavior::Error { code: "conflict", status: None },
+            );
+            let endpoint = format!("unix://{}", socket.display());
+            let mut window = open_settings(app, &endpoint);
+            load_ready(&mut window, status_reply(pairing_fixture()));
+            let id = DeviceId::parse(DEVICE_ID).unwrap();
+            for (behavior, toast) in [
+                (
+                    RemoveBehavior::Error { code: "conflict", status: None },
+                    "Rex couldn't save its list of paired devices",
+                ),
+                (RemoveBehavior::Error { code: "internal", status: Some(500) }, "Rex couldn't remove the device"),
+            ] {
+                server.state.lock().unwrap().remove_behavior = behavior;
+                window.update(|sw, window, cx| {
+                    sw.request_remove_device(id.clone(), Some("lab-gamma".into()), window, cx);
+                    sw.commit_remove_device(id.clone(), &endpoint, cx);
+                });
+                wait_for(app, &mut window, |sw| sw.server_state.busy.is_none());
+                window.draw();
+                window.update(|sw, window, cx| {
+                    assert_eq!(sw.toast.as_ref().map(|(m, _)| m.as_ref()), Some(toast));
+                    assert!(sw.control_focus(remove_device_button_id(&id), cx).is_focused(window));
+                });
+            }
+            assert_eq!(server.state.lock().unwrap().remove_calls, 2);
         });
     }
 
@@ -3167,7 +3401,7 @@ mod paired_devices_tests {
             let id = DeviceId::parse(DEVICE_ID).unwrap();
             window.update(|sw, window, cx| {
                 sw.request_remove_device(id.clone(), Some("lab-gamma".into()), window, cx);
-                sw.commit_remove_device(id.clone(), cx);
+                sw.commit_remove_device(id.clone(), &endpoint, cx);
             });
             for _ in 0..100 {
                 if server.state.lock().unwrap().remove_calls == 1 {
@@ -3222,7 +3456,7 @@ mod paired_devices_tests {
             let id = DeviceId::parse(DEVICE_ID).unwrap();
             window.update(|sw, window, cx| {
                 sw.request_remove_device(id.clone(), Some(name.into()), window, cx);
-                sw.commit_remove_device(id.clone(), cx);
+                sw.commit_remove_device(id.clone(), &endpoint, cx);
             });
             wait_for(app, &mut window, |sw| sw.server_state.busy.is_none());
             {

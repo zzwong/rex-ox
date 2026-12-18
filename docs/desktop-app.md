@@ -1764,9 +1764,10 @@ the rest of the page, so select **Refresh** to see changes made elsewhere.
 A remote or SSH host, an endpoint that is not connected, and a server that
 cannot pair show a footnote instead of controls. When a device policy turns
 off pairing, its reason replaces the footnote and **Pair** is disabled;
-**Remove…** still works. If a removal's result is unknown, the row stays
-marked until **Refresh**, and the app reads the status once without sending
-the removal again.
+**Remove…** still works. A server pairing error also appears below the
+list. If a removal's result is unknown, the row stays marked until
+**Refresh**, and the app reads the status once without sending the removal
+again.
 
 The address can be a Unix socket, an HTTP(S) or WS(S) address, a bare host,
 or `ssh://[user@]host[:port][/socket]`. Rex refuses web addresses with a

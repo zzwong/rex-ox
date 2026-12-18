@@ -258,6 +258,7 @@ pub enum Modal {
     ConfirmRemoveDevice {
         id: DeviceId,
         name: Option<String>,
+        endpoint: String,
     },
     /// The QR code another device scans to reach this server.
     Pair,
@@ -976,6 +977,13 @@ impl PairingPolicy {
     }
 }
 
+/// The last ready pairing section, kept on screen while a status check runs.
+#[derive(Clone, Debug)]
+pub struct RetainedPairing {
+    pub pairing: Option<PairingStatus>,
+    pub policy: Option<PairingPolicy>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ServerPageState {
     pub load: ServerLiveLoad,
@@ -985,6 +993,7 @@ pub struct ServerPageState {
     pub last_error: Option<String>,
     pub start: StartOffer,
     pub pairing_policy: Option<PairingPolicy>,
+    pub retained_pairing: Option<RetainedPairing>,
     pub unconfirmed_pairing_removals: Vec<DeviceId>,
     pub pairing_notice: Option<(&'static str, u64)>,
 }
@@ -999,6 +1008,7 @@ impl ServerPageState {
             last_error: None,
             start: StartOffer::DEFAULT,
             pairing_policy: None,
+            retained_pairing: None,
             unconfirmed_pairing_removals: Vec::new(),
             pairing_notice: None,
         }
