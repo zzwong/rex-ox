@@ -775,9 +775,21 @@ Palette**. The Quick Terminal has no **Settings** button.
 
 Click a session label to collapse or expand its tabs. Click a tab to show it
 in this window, or use the + on a hovered label to open a new tab in that
-session. The bottom-left filter button and **Focus Tab Filter** open the tab
-filter; Esc or clearing the field dismisses it. Drag the sidebar's inner
-edge to set its width. Both side layouts use the same saved width.
+session. A tab's title runs to the end of its row. While the pointer is over
+the row, the tab's close button covers the end of the title, and the title
+shows in full again when the pointer leaves. A tab shown in its own window
+keeps its **Restore to This Window** button at the end of its row instead.
+The bottom-left filter button and **Focus Tab Filter** open the tab filter;
+Esc or clearing the field dismisses it. Drag the sidebar's inner edge to set
+its width. Both side layouts use the same saved width.
+
+In **Filter Tabs**, Up and Down select a tab, which shows its close button.
+Press Tab to move to that button, then Enter or Space to press it, or Esc,
+Tab or Shift+Tab to return to the filter. Shift+Delete presses the selected
+tab's close button from the filter; Delete still edits the filter text. With
+**Existing safeguards** or **Longer undo** chosen for **Closing work**, the
+first press asks **Close?** and a second press closes the tab, as with a
+click.
 
 **Next Session** and **Previous Session** stay on the current host by
 default. To follow the session labels in the open sidebar, turn on **Cycle
@@ -2351,6 +2363,9 @@ screen reader.
   reports when it expands or collapses. In **Filter Tabs**, Up and Down
   change which result is selected without switching tabs. Enter opens
   that result.
+- Each sidebar tab row has a **Close Tab** button named after the tab,
+  such as "Close Tab: Lab Alpha", whether or not the pointer is over the
+  row. In **Filter Tabs**, Tab moves to the selected tab's close button.
 - The **Command Palette** names its search field and results. The field
   keeps focus as you move through the results. A disabled result such as
   **Move Tab to New Window** in a one-tab session gives a reason and does

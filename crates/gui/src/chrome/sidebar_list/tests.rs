@@ -345,6 +345,181 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
     );
 }
 
+#[::core::prelude::v1::test]
+fn a_tab_titles_column_runs_to_the_row_padding_and_keeps_its_width_under_the_pointer() {
+    use super::{ROW_GAP, ROW_PAD, TAB_CLOSE_SIDE, tab_row_end};
+    let (row, lead) = (220.0, 2.0 * ROW_PAD + 16.0);
+    let rest = tab_row_end(None, TAB_CLOSE_SIDE, 0.0, 0.0);
+    assert_eq!(rest.column, ROW_PAD, "at rest nothing is reserved for the close button");
+    assert_eq!(rest.close, None);
+    assert_eq!(rest.badge, ROW_PAD);
+    for shown in [0.4, 1.0] {
+        let hovered = tab_row_end(None, TAB_CLOSE_SIDE, shown, 0.0);
+        assert_eq!(hovered.column, rest.column, "the pointer must not move the column's end");
+        let (right, left) = hovered.close.expect("the close button is out");
+        assert!(row - left >= lead && row - right <= row - hovered.column, "the button lies over the column");
+        assert_eq!(left - right, TAB_CLOSE_SIDE);
+    }
+    // A trail moves left by the button and the scrim gap; a badge stays left of the trail.
+    let trail = 18.0;
+    let hovered = tab_row_end(None, TAB_CLOSE_SIDE, 1.0, trail);
+    let (_, button_left) = hovered.close.unwrap();
+    assert!(hovered.column + hovered.trail_shift >= button_left);
+    assert!(hovered.badge >= hovered.column + hovered.trail_shift + trail);
+    assert_eq!(tab_row_end(None, 48.0, 1.0, 0.0).close, Some((ROW_PAD, ROW_PAD + 48.0)), "an armed button widens");
+    // A presented tab's restore button keeps its place, and the title stops before it.
+    let presented = tab_row_end(Some(TAB_CLOSE_SIDE), TAB_CLOSE_SIDE, 1.0, trail);
+    assert_eq!(presented.column, ROW_PAD + TAB_CLOSE_SIDE + ROW_GAP);
+    assert_eq!(presented.close, None);
+    assert_eq!(presented.trail_shift, 0.0);
+    assert_eq!(presented.badge, presented.column + trail);
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_close_buttons_cover_the_title_end_and_reach_keys_and_screen_readers() {
+    use gpui_kit::VisualTestContext;
+    use serde_json::Map;
+
+    fn descendants<'a>(nodes: &'a Map<String, Value>, node: &'a Value, out: &mut Vec<&'a Value>) {
+        for child in node["children"].as_array().into_iter().flatten() {
+            if let Some(child) = child.as_str().and_then(|id| nodes.get(id)) {
+                out.push(child);
+                descendants(nodes, child, out);
+            }
+        }
+    }
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "sidebar_close_buttons_cover_the_title_end_and_reach_keys_and_screen_readers",
+        |workspace, cx| {
+            cx.simulate_resize(size(px(1280.0), px(800.0)));
+            cx.simulate_accessibility_activation();
+            cx.update(|_, cx| crate::workspace::bind_keys(cx));
+            let (scroll, fill) = workspace
+                .update(cx, |ws, _, cx| {
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    ws.sidebar_open = true;
+                    ws.motion = Style::Off;
+                    assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 3, 1), cx));
+                    ws.sessions.load(
+                        vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                    (ws.sidebar_scroll.clone(), super::row_fill(&ws.interface_theme(), 1.0))
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let read_tree = |cx: &mut VisualTestContext| -> Value {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap()
+                })
+            };
+            let tree = read_tree(cx);
+            let nodes = tree["nodes"].as_object().unwrap();
+            for i in 0..3 {
+                let title = format!("Tab {i}");
+                let row = nodes
+                    .values()
+                    .find(|n| n["aria"]["role"] == "TreeItem" && n["aria"]["label"] == title.as_str())
+                    .unwrap_or_else(|| panic!("a row for {title}"));
+                let mut under = Vec::new();
+                descendants(nodes, row, &mut under);
+                let name = format!("Close Tab: {title}");
+                assert_eq!(
+                    under
+                        .iter()
+                        .filter(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == name.as_str())
+                        .count(),
+                    1,
+                    "{title} has its close button in the tree without the pointer"
+                );
+            }
+
+            // Under the pointer the button sits on a scrim that ends at the row's padding.
+            let row = tab_slot(&scroll, 1);
+            let scrim = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let scale = window.scale_factor();
+                    window
+                        .painted_quads()
+                        .into_iter()
+                        .filter(|q| q.background.as_solid() == Some(crate::theme::color(fill)))
+                        .map(|q| q.bounds.map(|p| px(p.0 / scale)))
+                        .find(|b| b.top() >= row.top() && b.bottom() <= row.bottom())
+                })
+            };
+            assert_eq!(scrim(cx), None, "no scrim at rest");
+            cx.simulate_mouse_move(row.center(), None, Default::default());
+            let covered = scrim(cx).expect("a scrim under the pointer");
+            assert!((covered.right() - (row.right() - px(super::ROW_PAD))).abs() < px(0.5), "{covered:?} in {row:?}");
+            assert!(covered.left() > row.left() + px(super::ROW_PAD));
+            cx.simulate_mouse_move(point(px(1000.0), px(700.0)), None, Default::default());
+
+            // Tab moves the keys from Filter Tabs to the selected row's button.
+            let close_key = |tab: &str| format!("close:fixture:{tab}");
+            let selected_at = std::time::Instant::now();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.focus_sidebar_filter(window, cx);
+                    ws.sidebar_filter_move(1, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.simulate_keystrokes("tab");
+            workspace
+                .update(cx, |ws, window, cx| {
+                    assert!(ws.sidebar_close_focus.is_focused(window), "Tab reaches the close button");
+                    assert!(!ws.sidebar_filter_focused(window, cx));
+                })
+                .unwrap();
+            let _ = read_tree(cx);
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            workspace
+                .update(cx, |ws, window, _| {
+                    let (armed, _) = ws.armed_close.as_ref().expect("Enter presses the focused button");
+                    assert!(armed.ends_with(&close_key("fixture-tab-1")), "{armed}");
+                    assert!(ws.sidebar_close_focus.is_focused(window), "an armed button keeps the keys");
+                    // A pointer press waits out CLOSE_READY from the frame selection brought the button out.
+                    let ready = selected_at + crate::chrome::CLOSE_READY;
+                    assert!(!ws.close_guard.press(armed, ready - std::time::Duration::from_millis(1), false));
+                    assert!(ws.close_guard.press(armed, std::time::Instant::now() + crate::chrome::CLOSE_READY, false));
+                    assert!(ws.close_guard.take_press(armed));
+                })
+                .unwrap();
+            cx.simulate_keystrokes("escape");
+            workspace
+                .update(cx, |ws, window, cx| {
+                    assert!(ws.sidebar_filter_focused(window, cx), "Escape returns to the filter");
+                    assert_eq!(ws.sidebar_state.clamped_selection(3), Some(1), "and keeps the selection");
+                    ws.armed_close = None;
+                    ws.sidebar_filter.update(cx, |input, cx| input.set_value("Tab", window, cx));
+                    ws.sidebar_state.set_filter_query("Tab".into());
+                })
+                .unwrap();
+            cx.run_until_parked();
+
+            // Shift+Delete presses the selected row's button without editing the filter.
+            cx.simulate_keystrokes("home shift-delete");
+            cx.run_until_parked();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    assert_eq!(ws.sidebar_filter.read(cx).value().to_string(), "Tab", "the field keeps its text");
+                    assert!(ws.sidebar_filter_focused(window, cx));
+                    let targets = ws.sidebar_navigable();
+                    let ix = ws.sidebar_state.clamped_selection(targets.len()).unwrap();
+                    let (armed, _) = ws.armed_close.as_ref().expect("Shift+Delete presses the selected button");
+                    assert!(armed.ends_with(&close_key(&targets[ix].2)), "{armed}");
+                })
+                .unwrap();
+        },
+    );
+}
+
 fn fixture_view(session: &str, active: usize, count: usize, revision: u64) -> Value {
     let windows: Vec<_> =
         (0..count).map(|i| json!({"window_id": format!("{session}-tab-{i}"), "label": format!("Tab {i}")})).collect();

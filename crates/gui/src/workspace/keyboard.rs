@@ -75,6 +75,17 @@ impl Workspace {
                 if ws.switcher_is_open() {
                     return;
                 }
+                let key = &ev.keystroke;
+                // The field binds Shift+Delete to deleting forward, and bindings run before key listeners.
+                if key.key == "delete" && key.modifiers == Modifiers::shift() && ws.sidebar_filter_focused(window, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    // A held key must not arm and then confirm the close.
+                    if !gpui_linux::last_key_held() {
+                        ws.close_selected_sidebar_tab(window, cx);
+                    }
+                    return;
+                }
                 let field = match (&ws.palette, &ws.activity_panel) {
                     // The Change Keybinding step records the key instead.
                     (Some(p), _) if !matches!(p.mode, crate::palette::Mode::Keybinding { .. }) => {
@@ -86,7 +97,6 @@ impl Workspace {
                 if !field.is_some_and(|field| field.is_focused(window)) {
                     return;
                 }
-                let key = &ev.keystroke;
                 let command = shortcut_with_physical(key, keys::current_physical(), &ws.keys);
                 if let Some(Command::HighlightListRow(down)) = command {
                     window.prevent_default();
@@ -376,6 +386,7 @@ impl Workspace {
             || self.popover_has_keys()
             || self.sidebar_filter_focused(window, cx)
             || self.sidebar_filter_button.is_focused(window)
+            || self.sidebar_close_focus.is_focused(window)
             || self.ssh_ask.is_some()
     }
 
@@ -1045,8 +1056,15 @@ impl Workspace {
         if self.surface.find.is_some() || self.sidebar_filter_button.is_focused(window) {
             return;
         }
+        // From the selected row's close button, either way leads back to the filter.
+        if self.sidebar_close_focus.is_focused(window) {
+            self.refocus_sidebar_filter(window, cx);
+            return;
+        }
         if self.sidebar_filter_focused(window, cx) {
-            self.sidebar_filter_move(if back { -1 } else { 1 }, cx);
+            if back || !self.focus_sidebar_close(window, cx) {
+                self.sidebar_filter_move(if back { -1 } else { 1 }, cx);
+            }
             return;
         }
         // Tab bound to a list row action moves the way the binding says,

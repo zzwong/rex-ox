@@ -2459,7 +2459,7 @@ input after dismissal and expiry. The toolbar probe checks that Right
 names the focused tab before Enter selects it.
 
 The probe also checks the sidebar's named **Filter Tabs** entry and tab rows.
-While the entry holds keyboard focus, the highlighted result reports Selected
+Each tab row must export a **Close Tab** button named after the tab. While the entry holds keyboard focus, the highlighted result reports Selected
 and selection events follow Up and Down. After focus leaves the entry, the
 open tab reports Selected if it appears in the list. Enter opens the
 highlighted result. The saved `sidebar-filter-tree.txt` includes the entry

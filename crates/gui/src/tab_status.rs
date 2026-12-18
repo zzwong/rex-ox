@@ -10,7 +10,7 @@ use crate::{
     chrome::progress_pie,
     icons::{IconName, sized},
     motion::{Style, loop_seconds},
-    theme::{Theme, color},
+    theme::{Theme, alpha, color},
     workspace::Workspace,
 };
 
@@ -22,6 +22,10 @@ const SPEAKER_W: f32 = 13.0;
 const MARK_GAP: f32 = 3.0;
 /// What the trail keeps clear between itself and the title.
 pub(crate) const TRAIL_GAP: f32 = 4.0;
+/// How far a scrim over the end of a title fades in, matching the toolbar's title fade.
+pub(crate) const SCRIM_FADE: f32 = 14.0;
+/// Solid scrim between that fade and what sits on it.
+pub(crate) const SCRIM_GAP: f32 = 4.0;
 /// The working dots and the mute speaker together.
 pub(crate) const WIDEST_TRAIL: f32 = MARK_W + MARK_GAP + SPEAKER_W;
 
@@ -79,21 +83,7 @@ impl Workspace {
             .child(div().absolute().inset_0().truncate().opacity(blend).child(message.unwrap_or_default().to_owned()))
     }
 
-    /// Overlay the trailing marks inside the label column, not between the
-    /// column and the close button. Even a squeezed tab keeps its hit targets.
-    pub(crate) fn with_status_trail(
-        &mut self,
-        label: impl IntoElement,
-        status: &TabStatus,
-        status_in_trail: bool,
-        clock: Option<Instant>,
-        theme: &Theme,
-    ) -> AnyElement {
-        self.with_fading_status_trail(label, status, status_in_trail, clock, 1.0, theme)
-    }
-
-    /// The same, with the marks drawn at `shown` opacity. The title takes
-    /// back their room as they fade.
+    /// Trailing marks inside the label column at `shown` opacity, so a squeezed tab keeps its hit targets.
     pub(crate) fn with_fading_status_trail(
         &mut self,
         label: impl IntoElement,
@@ -103,6 +93,72 @@ impl Workspace {
         shown: f32,
         theme: &Theme,
     ) -> AnyElement {
+        let Some(marks) = self.trail_marks(status, status_in_trail, clock, theme) else {
+            return label.into_any_element();
+        };
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(div().flex().pr(px((trail_width(status, status_in_trail) + TRAIL_GAP) * shown)).child(label))
+            // Clip the status strip, not the label: the inline editor paints outside its box.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .flex()
+                    .justify_end()
+                    .items_center()
+                    .opacity(shown)
+                    .child(marks),
+            )
+            .into_any_element()
+    }
+
+    /// A sidebar row's trail, which moves left of the close button on its own scrim while the button is out.
+    pub(crate) fn with_covering_status_trail(
+        &mut self,
+        label: impl IntoElement,
+        status: &TabStatus,
+        status_in_trail: bool,
+        clock: Option<Instant>,
+        cover: TrailCover,
+        theme: &Theme,
+    ) -> AnyElement {
+        let Some(marks) = self.trail_marks(status, status_in_trail, clock, theme) else {
+            return label.into_any_element();
+        };
+        let TrailCover { shift, fill, shown } = cover;
+        let moved = shift > 0.0;
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(div().flex().pr(px(trail_width(status, status_in_trail) + TRAIL_GAP)).child(label))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .flex()
+                    .justify_end()
+                    .items_center()
+                    .when(moved, |d| d.child(scrim_fade(fill, shown)))
+                    .child(marks.h_full().when(moved, |d| d.bg(alpha(fill, shown))))
+                    .when(moved, |d| d.child(div().h_full().w(px(shift)).flex_shrink_0().bg(alpha(fill, shown)))),
+            )
+            .into_any_element()
+    }
+
+    /// The working dots, status mark and mute speaker, or `None` when the tab shows none.
+    fn trail_marks(
+        &mut self,
+        status: &TabStatus,
+        status_in_trail: bool,
+        clock: Option<Instant>,
+        theme: &Theme,
+    ) -> Option<Div> {
         let mark = if status.mark == Some(Mark::Working) {
             if clock.is_some() {
                 self.status_tick();
@@ -118,36 +174,41 @@ impl Workspace {
             None
         };
         if mark.is_none() && !status.muted {
-            return label.into_any_element();
+            return None;
         }
-        div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .child(div().flex().pr(px((trail_width(status, status_in_trail) + TRAIL_GAP) * shown)).child(label))
-            // Clip the status strip, not the label: the inline editor paints outside its box.
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .overflow_hidden()
-                    .flex()
-                    .justify_end()
-                    .items_center()
-                    .gap(px(MARK_GAP))
-                    .opacity(shown)
-                    // The Mac puts the speaker before the working dots; no capture shows its
-                    // order next to the other marks, so they keep it after.
-                    .when(status.muted && status.mark == Some(Mark::Working), |d| {
-                        d.child(sized(IconName::VolumeOff, SPEAKER_W).text_color(color(theme.muted)))
-                    })
-                    .children(mark)
-                    .when(status.muted && status.mark != Some(Mark::Working), |d| {
-                        d.child(sized(IconName::VolumeOff, SPEAKER_W).text_color(color(theme.muted)))
-                    }),
-            )
-            .into_any_element()
+        Some(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(MARK_GAP))
+                // No capture shows the Mac's speaker beside the other marks, so it stays after them.
+                .when(status.muted && status.mark == Some(Mark::Working), |d| {
+                    d.child(sized(IconName::VolumeOff, SPEAKER_W).text_color(color(theme.muted)))
+                })
+                .children(mark)
+                .when(status.muted && status.mark != Some(Mark::Working), |d| {
+                    d.child(sized(IconName::VolumeOff, SPEAKER_W).text_color(color(theme.muted)))
+                }),
+        )
     }
+}
+
+/// Where a trail moves while the close button is out: `shift` left, on `fill` at `shown` opacity.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TrailCover {
+    pub shift: f32,
+    pub fill: u32,
+    pub shown: f32,
+}
+
+/// The left edge of a scrim, so the letters under it fade out instead of stopping hard.
+pub(crate) fn scrim_fade(fill: u32, shown: f32) -> Div {
+    div().h_full().w(px(SCRIM_FADE)).flex_shrink_0().bg(linear_gradient(
+        90.0,
+        linear_color_stop(alpha(fill, 0.0), 0.0),
+        linear_color_stop(alpha(fill, shown), 1.0),
+    ))
 }
 
 pub(crate) fn icon_mark(mark: Option<Mark>, theme: &Theme) -> Option<AnyElement> {

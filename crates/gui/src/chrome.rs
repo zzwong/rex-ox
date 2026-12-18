@@ -155,6 +155,7 @@ impl Render for Workspace {
         if (!navigation || !self.sidebar_open || above)
             && (self.sidebar_filter_focused(window, cx)
                 || self.sidebar_filter_button.is_focused(window)
+                || self.sidebar_close_focus.is_focused(window)
                 || self.activity_focus.is_focused(window))
         {
             self.surface.focus.focus(window, cx);

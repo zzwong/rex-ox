@@ -12,6 +12,7 @@ use crate::{
     scrollbars,
     settings::ToolbarLayout,
     settings_window::kit,
+    tab_status::{SCRIM_GAP, TrailCover, scrim_fade},
     theme::{Theme, alpha, color},
     toolbar::{IconFocus, TAB_ICON, stack_step, tab_icon_group, tab_icons_width},
     workspace::{Command, Workspace},
@@ -158,6 +159,10 @@ impl Workspace {
         let in_sidebar = self.settings.toolbar_layout.has_sidebar();
         let insets @ (left, right) = sidebar_row_insets(self.settings.toolbar_layout);
         let filter_focused = self.sidebar_filter_focused(window, cx);
+        // With the keys on a row's close button, the filter stays open and keeps its selection.
+        let close_focused = self.sidebar_close_focus.is_focused(window);
+        let keys_in_list = filter_focused || close_focused;
+        let a11y = window.is_a11y_active();
         let has_query = !self.sidebar_state.filter_query().is_empty();
         let host_filter = self.sidebar_state.host_filter().clone();
         let host_filter_active = !host_filter.is_all();
@@ -362,14 +367,14 @@ impl Workspace {
             .items_center()
             .justify_between()
             .gap(px(6.0))
-            .child(if filter_focused || has_query || self.host_filter_menu {
+            .child(if keys_in_list || has_query || self.host_filter_menu {
                 filter_field.into_any_element()
             } else {
                 filter_button.into_any_element()
             })
             .child(bottom_buttons);
 
-        use sidebar_ui::{SidebarGroup, TabLane, row_key};
+        use sidebar_ui::{CloseReach, SidebarGroup, TabLane, row_key};
         let mut active_reordering = false;
         let mut lifted_tab = None;
 
@@ -380,7 +385,7 @@ impl Workspace {
         let mut groups = if activity_full { Vec::new() } else { self.sidebar_groups() };
         let multi_host = groups.len() > 1;
         let tab_count: usize = groups.iter().map(|g| g.tree.navigable.len()).sum();
-        let selected_key = if filter_focused {
+        let selected_key = if keys_in_list {
             self.sidebar_state.clamped_selection(tab_count).and_then(|ix| {
                 groups
                     .iter()
@@ -404,7 +409,7 @@ impl Workspace {
         let offset_y = LIST_TOP + self.sidebar_scroll.offset().y.as_f32();
         let sidebar_shown = in_sidebar && self.sidebar_open && width > 1.0;
         let changed = sidebar_shown && !activity_full && self.sidebar_active_tab_changed();
-        let keep_all = window.is_a11y_active() || filter_focused || self.rename.is_some() || pane_drag || view_h == 0.0;
+        let keep_all = a11y || keys_in_list || self.rename.is_some() || pane_drag || view_h == 0.0;
         let screen = frame_viewport(window).height.as_f32() * scale + row_step;
         let revealing = changed || self.sidebar_reveal_pending;
         // GPUI can clamp the offset in prepaint if the list shrinks. Full-height
@@ -522,11 +527,16 @@ impl Workspace {
                 .justify_center()
                 .rounded(px(4.0))
                 .text_color(chevron_color)
-                .opacity(hover)
                 .child(glyph);
             let renaming = host.is_current && self.rename.as_ref().is_some_and(|r| r.target.row_key() == key);
-            let new_tab =
-                (!leaving && !renaming).then(|| self.new_tab_button(host.clone(), s.id.clone(), theme, hover, cx));
+            // The + and the chevron come out under the pointer, over the end of the label.
+            let controls = if hover > 0.0 && !leaving && !renaming {
+                let new_tab = self.new_tab_button(host.clone(), s.id.clone(), theme, cx);
+                let chevron = (!filtering).then(|| chevron.into_any_element());
+                Some(row_end_overlay(std::iter::once(new_tab).chain(chevron), row_fill(theme, hover), hover, true))
+            } else {
+                None
+            };
             let context = (host.is_current && !leaving)
                 .then(|| self.session_context(&s.id, host.is_current, width < 220.0))
                 .flatten();
@@ -583,8 +593,7 @@ impl Workspace {
                 })
                 .gap(px(4.0))
                 .child(label)
-                .children(new_tab)
-                .when(!filtering && !leaving, |d| d.child(chevron))
+                .children(controls)
                 .when(!leaving, |row| {
                     // A session on another host opens the same menu, with the
                     // rows that host can't take shown disabled.
@@ -674,7 +683,7 @@ impl Workspace {
                     } else {
                         let step = row_step / scale;
                         let lane =
-                            TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
+                            TabLane::new(self, host, &s.id, filtering || keys_in_list, &matched_tabs, step, row_h);
                         for (i, m) in matched_tabs.into_iter().enumerate() {
                             let wid = m.tab.window_id.clone();
                             let (position, lifted, moving) =
@@ -700,7 +709,21 @@ impl Workspace {
                             } else {
                                 color(theme.muted)
                             };
-                            let (close, _) = self.sidebar_close_button(host, &s.id, &wid, thover, theme, now, cx);
+                            let close = self.sidebar_close_button(
+                                host,
+                                &s.id,
+                                &wid,
+                                &m.tab.name,
+                                CloseReach {
+                                    hover: thover,
+                                    selected: is_kbd_selected,
+                                    keyboard: is_kbd_selected && close_focused,
+                                    a11y,
+                                },
+                                theme,
+                                now,
+                                cx,
+                            );
                             let (sid, go_wid) = (s.id.clone(), wid.clone());
                             let (menu_sid, menu_wid) = (sid.clone(), go_wid.clone());
                             let other_host = (!host.is_current).then(|| host.clone());
@@ -730,9 +753,28 @@ impl Workspace {
                                 1.0,
                                 true,
                             );
+                            let surface = if is_kbd_selected {
+                                crate::themes::mix(theme.chrome, theme.accent, 0.16)
+                            } else if lifted {
+                                theme.raised
+                            } else {
+                                row_fill(theme, thover)
+                            };
+                            let shown = close.as_ref().map_or(0.0, |c| c.shown);
+                            let close_w = close.as_ref().map_or(TAB_CLOSE_SIDE, |c| c.width);
+                            let trail = crate::tab_status::trail_width(&status, m.tab.icons.is_empty());
+                            let end = tab_row_end(None, close_w, shown, 0.0);
                             let label = sidebar_tab_label(&m.tab.name, &m.match_positions, base_color, theme);
                             let label = self.status_title(&m.tab.name, label, &status, clock).text_color(base_color);
-                            let label = self.with_status_trail(label, &status, m.tab.icons.is_empty(), clock, theme);
+                            let label = self.with_covering_status_trail(
+                                label,
+                                &status,
+                                m.tab.icons.is_empty(),
+                                clock,
+                                TrailCover { shift: end.trail_shift, fill: surface, shown },
+                                theme,
+                            );
+                            let close = close.map(|c| row_end_overlay([c.element], surface, c.shown, trail == 0.0));
                             let card_source = if host.is_current {
                                 crate::tab_card::Source::Session {
                                     session: s.id.clone().into(),
@@ -759,7 +801,7 @@ impl Workspace {
                                     })
                                     .children(icon_group)
                                     .child(label)
-                                    .child(close)
+                                    .children(close)
                                     .when(host.is_current, |d| {
                                         d.on_mouse_down(
                                             MouseButton::Right,
@@ -834,7 +876,7 @@ impl Workspace {
                 }
                 crate::sidebar::FilteredSessionStatus::Loaded(matched_tabs) => {
                     let step = row_step / scale;
-                    let lane = TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
+                    let lane = TabLane::new(self, host, &s.id, filtering || keys_in_list, &matched_tabs, step, row_h);
                     for (i, m) in matched_tabs.into_iter().enumerate() {
                         let wid = m.tab.window_id.clone();
                         let (position, lifted, moving) =
@@ -867,8 +909,30 @@ impl Workspace {
                         let tkey = row_key(host, multi_host, &key);
                         let hover = self.hover_amount(&tkey, now, animating);
                         let go = wid.clone();
-                        let (control, close_width, presented) =
-                            self.sidebar_tab_control(host, &s.id, &wid, hover, theme, now, cx);
+                        let restore = self.sidebar_restore_button(host, &s.id, &wid, theme, cx);
+                        let presented = restore.is_some();
+                        // The inline editor takes the whole column; the close button stays off it.
+                        let renaming =
+                            in_sidebar && !filtering && self.rename.as_ref().is_some_and(|r| r.target.row_key() == key);
+                        let close = if presented {
+                            None
+                        } else {
+                            self.sidebar_close_button(
+                                host,
+                                &s.id,
+                                &wid,
+                                &m.tab.name,
+                                CloseReach {
+                                    hover: if renaming { 0.0 } else { hover },
+                                    selected: is_kbd_selected,
+                                    keyboard: is_kbd_selected && close_focused,
+                                    a11y,
+                                },
+                                theme,
+                                now,
+                                cx,
+                            )
+                        };
                         let clock = row_visible(y, row_h).then_some(now);
                         let snapshot = self.snapshot();
                         let tab = snapshot
@@ -912,12 +976,20 @@ impl Workspace {
                             animating,
                             cx,
                         );
-                        let label = self.with_status_trail(label, &status, m.tab.icons.is_empty(), clock, theme);
+                        let shown = close.as_ref().map_or(0.0, |c| c.shown);
+                        let close_w = close.as_ref().map_or(TAB_CLOSE_SIDE, |c| c.width);
+                        let trail = crate::tab_status::trail_width(&status, m.tab.icons.is_empty());
+                        let trail_space = if trail > 0.0 { trail + crate::tab_status::TRAIL_GAP } else { 0.0 };
+                        let end = tab_row_end(presented.then_some(TAB_CLOSE_SIDE), close_w, shown, trail_space);
+                        let label = self.with_covering_status_trail(
+                            label,
+                            &status,
+                            m.tab.icons.is_empty(),
+                            clock,
+                            TrailCover { shift: end.trail_shift, fill: surface, shown },
+                            theme,
+                        );
                         let hint = tab_shortcuts.get(&wid).and_then(|key| {
-                            let reserved = ROW_PAD + close_width + ROW_GAP;
-                            let trail = crate::tab_status::trail_width(&status, m.tab.icons.is_empty());
-                            let trail_space = if trail > 0.0 { trail + crate::tab_status::TRAIL_GAP } else { 0.0 };
-                            let badge_right = if hover > 0.0 { reserved + trail_space } else { ROW_PAD };
                             let title = tab_title_width(
                                 &m.tab.name,
                                 status.message.as_deref().filter(|_| self.settings.animate_blocked_tabs),
@@ -930,16 +1002,12 @@ impl Workspace {
                                 + tab_icons_width(m.tab.icons.len())
                                 + if m.tab.icons.is_empty() { 0.0 } else { ROW_GAP };
                             let title_column =
-                                (list_width - scrollbars::TRACK_WIDTH - left - right).as_f32() - lead - reserved;
-                            let slack = title_column - title - ROW_GAP;
-                            let free = if hover > 0.0 {
-                                slack - trail_space
-                            } else {
-                                // A trail sits at the end of the title column, next to the idle close slot.
-                                reserved - badge_right + if trail > 0.0 { 0.0 } else { slack.max(0.0) }
-                            };
-                            tab_shortcut_badge(key, free, badge_right, row_h, theme, window)
+                                (list_width - scrollbars::TRACK_WIDTH - left - right).as_f32() - lead - end.column;
+                            // Only room the title leaves, left of the trail and of a close button that is out.
+                            let free = title_column - title - ROW_GAP - (end.badge - end.column);
+                            tab_shortcut_badge(key, free, end.badge, row_h, theme, window)
                         });
+                        let close = close.map(|c| row_end_overlay([c.element], surface, c.shown, trail == 0.0));
                         rows.push(
                             self.row(&tkey, theme, if is_active { 0.0 } else { hover }, row_h)
                                 // Before the row's children, so its close button is on top of it.
@@ -953,7 +1021,7 @@ impl Workspace {
                                     None => row,
                                 })
                                 // While the filter owns the keys, selection describes what Enter will open.
-                                .aria_selected(if filter_focused { is_kbd_selected } else { is_active })
+                                .aria_selected(if keys_in_list { is_kbd_selected } else { is_active })
                                 .aria_level(if multi_host { 3 } else { 2 })
                                 .when(presented, |d| d.aria_description(crate::toolbar::PRESENTED_TAB))
                                 .when(is_active && folding.is_some(), |d| d.rounded_full().bg(color(theme.raised)))
@@ -977,6 +1045,8 @@ impl Workspace {
                                 } else {
                                     label
                                 })
+                                .children(restore)
+                                .children(close)
                                 .children(hint)
                                 .on_mouse_down(
                                     MouseButton::Right,
@@ -992,7 +1062,6 @@ impl Workspace {
                                         );
                                     }),
                                 )
-                                .child(control)
                                 .on_click(cx.listener(move |ws, ev: &ClickEvent, window, cx| {
                                     if ws.tab_reorder.suppress_click(ev) {
                                         return;
@@ -1319,12 +1388,8 @@ impl Workspace {
         host: crate::sidebar_hosts::SidebarHost,
         session: String,
         theme: &Theme,
-        row_hover: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if row_hover == 0.0 {
-            return div().size(px(18.0)).flex_shrink_0().into_any_element();
-        }
         let id = SharedString::from(format!("new-tab:{}:{session}", host.canonical));
         div()
             .id(id.clone())
@@ -1336,7 +1401,6 @@ impl Workspace {
             .items_center()
             .justify_center()
             .rounded(px(5.0))
-            .opacity(row_hover)
             .text_color(color(theme.muted))
             // The row under it is already lit with the raised colour, so the
             // button's own wash is ink, which shows on light themes too.
@@ -1387,6 +1451,58 @@ impl Workspace {
 
 fn row_fill(theme: &Theme, hover: f32) -> u32 {
     crate::themes::mix(theme.chrome, theme.raised, 0.7 * hover)
+}
+
+/// The end of a tab row, measured in from the row's right edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct TabRowEnd {
+    /// Where the title column ends. The pointer doesn't move it.
+    pub column: f32,
+    /// The close button's span while it is out, laid over the column's end.
+    pub close: Option<(f32, f32)>,
+    /// How far a trail moves left to clear the close button.
+    pub trail_shift: f32,
+    /// Where a shortcut badge's right edge goes, left of the trail.
+    pub badge: f32,
+}
+
+/// The end of a tab row's title column and what covers it; a restore button keeps its own room.
+pub(super) fn tab_row_end(restore: Option<f32>, close_w: f32, shown: f32, trail_space: f32) -> TabRowEnd {
+    if let Some(restore) = restore {
+        let column = ROW_PAD + restore + ROW_GAP;
+        return TabRowEnd { column, close: None, trail_shift: 0.0, badge: column + trail_space };
+    }
+    let out = shown > 0.0;
+    let cover = close_w + SCRIM_GAP;
+    TabRowEnd {
+        column: ROW_PAD,
+        close: out.then_some((ROW_PAD, ROW_PAD + close_w)),
+        trail_shift: cover * shown,
+        badge: ROW_PAD + if out { cover } else { 0.0 } + trail_space,
+    }
+}
+
+/// Controls over the end of a row's title; with `scrim` they sit on the row's fill, faded over the title.
+fn row_end_overlay(controls: impl IntoIterator<Item = AnyElement>, fill: u32, shown: f32, scrim: bool) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right(px(ROW_PAD))
+        .flex()
+        .items_center()
+        .opacity(shown)
+        .when(scrim, |d| d.child(scrim_fade(fill, 1.0)))
+        .child(
+            div()
+                .h_full()
+                .pl(px(SCRIM_GAP))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .when(scrim, |d| d.bg(color(fill)))
+                .children(controls),
+        )
 }
 
 fn quiet_sidebar_row(

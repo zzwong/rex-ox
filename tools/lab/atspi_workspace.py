@@ -336,6 +336,17 @@ def probe(s, out, revision, baseline=False, speech=None, *, pane_menu=False):
         leaf = find(TAB_MARKERS[0], "tree item")
         assert not states(leaf) & DISCLOSURE, states(leaf)
         print(f"PASS leaf {TAB_MARKERS[0]!r}: no disclosure states")
+        # The close button is exported for every row, including rows the pointer is not over.
+        for marker in TAB_MARKERS:
+            close = s.wait_for(f"close button for {marker!r}", lambda marker=marker: next(
+                (n for role in ("push button", "button") if (n := find_now(f"Close Tab: {marker}", role))), None))
+            ancestors = []
+            node = close.get_parent()
+            while node is not None and len(ancestors) < 8:
+                ancestors.append((node.get_role_name(), node.get_name()))
+                node = node.get_parent()
+            assert ("tree item", marker) in ancestors, ancestors
+            print(f"PASS {marker!r} row names its close button")
         drain_events()
         expanded_events.clear()
         s.click(suffix=bounds_id)
