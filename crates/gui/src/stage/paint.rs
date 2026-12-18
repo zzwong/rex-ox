@@ -1274,6 +1274,46 @@ fn bg_under(row: &RowPaint, col: u16) -> Option<u32> {
     row.bgs.iter().find(|(x, n, _)| (*x..x.saturating_add(*n)).contains(&col)).map(|&(_, _, c)| c)
 }
 
+/// Thickness of a bar or underline cursor, in logical pixels.
+const CURSOR_THICKNESS: f32 = 2.0;
+
+/// The bounds a cursor fills inside `cell`, and its corner radius. Only the
+/// block rounds its corners: a radius of 2 px on a shape 2 px thick leaves no
+/// full-strength pixel at the ends of an underline in a small cell.
+fn cursor_geometry(shape: CursorShape, cell: Bounds<Pixels>) -> (Bounds<Pixels>, Pixels) {
+    let thickness = px(CURSOR_THICKNESS);
+    match shape {
+        CursorShape::Block => (cell, px(2.0)),
+        CursorShape::Bar => (Bounds { size: size(thickness, cell.size.height), ..cell }, px(0.0)),
+        CursorShape::Underline => (
+            Bounds {
+                origin: cell.origin + point(px(0.0), cell.size.height - thickness),
+                size: size(cell.size.width, thickness),
+            },
+            px(0.0),
+        ),
+    }
+}
+
+/// The color of a one-pixel edge to draw around a cursor whose color is too
+/// close to what it sits on to stand out there, such as a bar inside a
+/// selection that uses the cursor's own color. `None` when it already stands out.
+fn cursor_edge(cursor: u32, behind: u32) -> Option<u32> {
+    use crate::contrast::{MIN_RATIO, ratio};
+    if ratio(cursor, behind) >= MIN_RATIO {
+        return None;
+    }
+    Some(if ratio(0xffffff, cursor) >= ratio(0x000000, cursor) { 0xffffff } else { 0x000000 })
+}
+
+/// The color of the character under a block cursor. Text keeps the theme's
+/// choice unless **Improve text contrast** is on and the character could not
+/// be read on the cursor's color, as with a program that sets a cursor color
+/// close to the terminal background.
+fn cursor_ink(preferred: u32, cursor: u32, improve_contrast: bool) -> u32 {
+    if improve_contrast { crate::contrast::readable(preferred, cursor) } else { preferred }
+}
+
 fn paint_sprite_cell(
     sp: &crate::term::SpriteCell,
     origin: Point<Pixels>,
@@ -1549,7 +1589,8 @@ fn paint_term(
     // image still shows where it goes.
     paint_images(t, textures, Layer::AboveText, origin, fractional, m, window);
     let Some(cur) = cursor else { return };
-    let cc = color(cur.color.unwrap_or(theme.cursor));
+    let cursor_rgb = cur.color.unwrap_or(theme.cursor);
+    let cc = color(cursor_rgb);
     let width = if cur.wide { cw * 2.0 } else { cw };
     let cell = Bounds { origin: at(cur.col, usize::from(cur.row)), size: size(width, lh) };
     if !focused {
@@ -1566,13 +1607,7 @@ fn paint_term(
     if !cursor_visible {
         return;
     }
-    let shape = match cursor_shape {
-        CursorShape::Block => cell,
-        CursorShape::Bar => Bounds { size: size(px(2.0), lh), ..cell },
-        CursorShape::Underline => {
-            Bounds { origin: cell.origin + point(px(0.0), lh - px(2.0)), size: size(width, px(2.0)) }
-        }
-    };
+    let (shape, radius) = cursor_geometry(cursor_shape, cell);
     let glow = BoxShadow {
         color: Hsla { a: 0.35, ..cc },
         offset: point(px(0.0), px(0.0)),
@@ -1580,15 +1615,31 @@ fn paint_term(
         spread_radius: px(0.0),
         inset: false,
     };
-    window.paint_drop_shadows(shape, Corners::all(px(2.0)), &[glow]);
-    window.paint_quad(fill(shape, cc).corner_radii(px(2.0)));
+    window.paint_drop_shadows(shape, Corners::all(radius), &[glow]);
+    window.paint_quad(fill(shape, cc).corner_radii(radius));
+    let cursor_row = if fractional && usize::from(cur.row) == f.rows.len() {
+        f.edge.as_ref()
+    } else {
+        f.rows.get(usize::from(cur.row))
+    };
+    let behind = selection_at(usize::from(cur.row)).and_then(|selection| {
+        let (_, paper) = selection.paper().find(|(cols, _)| cols.contains(&cur.col))?;
+        let under = cursor_row.and_then(|row| bg_under(row, cur.col)).unwrap_or(f.bg);
+        Some(crate::contrast::mix(under, paper, selection.opacity))
+    });
+    if let Some(edge) = behind.and_then(|behind| cursor_edge(cursor_rgb, behind)) {
+        window.paint_quad(quad(
+            shape.dilate(px(1.0)),
+            radius + px(1.0),
+            transparent_black(),
+            px(1.0),
+            color(edge),
+            BorderStyle::Solid,
+        ));
+    }
     if cursor_shape == CursorShape::Block {
-        let ink = color(theme.cursor_text_for(f.bg));
-        if let Some(row) = if fractional && usize::from(cur.row) == f.rows.len() {
-            f.edge.as_ref()
-        } else {
-            f.rows.get(usize::from(cur.row))
-        } {
+        let ink = color(cursor_ink(theme.cursor_text_for(f.bg), cursor_rgb, improve_contrast));
+        if let Some(row) = cursor_row {
             if let Some(span) = row.spans.iter().find(|s| s.col <= cur.col && cur.col < s.col + s.cells) {
                 let ch: String = if span.wide {
                     span.text.clone()
