@@ -14,6 +14,7 @@ use std::{
 use rex_core::{
     control::{self, API_MIN_REVISION, API_REVISION, ProbeError},
     server,
+    session::{DeviceId, PairingStatus},
     ssh::{SshError, SshProblem},
 };
 
@@ -253,6 +254,11 @@ pub enum Modal {
     },
     /// Confirmation dialog before running a state-changing server RPC.
     ConfirmServer(ServerAction),
+    /// Confirmation dialog before removing a paired device.
+    ConfirmRemoveDevice {
+        id: DeviceId,
+        name: Option<String>,
+    },
     /// The QR code another device scans to reach this server.
     Pair,
     /// Confirmation before every recorded shortcut goes back to its default.
@@ -773,6 +779,7 @@ pub struct ServerLiveInfo {
     pub negotiated_revision: Option<u64>,
     pub whoami: Option<rex_core::session::ServerWhoami>,
     pub(super) installed: Option<InstalledBinary>,
+    pub pairing: Option<PairingStatus>,
 }
 
 impl ServerLiveInfo {
@@ -940,6 +947,35 @@ impl StartOffer {
     pub const DEFAULT: Self = Self::Unavailable(server_start::Unavailable::NotStopped);
 }
 
+/// The machine policy's pairing entry, as the status reply reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingPolicy {
+    pub allowed: bool,
+    pub reason: Option<String>,
+}
+
+impl PairingPolicy {
+    pub fn parse(reply: &serde_json::Value) -> Option<Self> {
+        let pairing = reply.get("device_policy")?.get("pairing")?;
+        let allowed = pairing.get("allowed")?.as_bool()?;
+        let reason = pairing
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        Some(Self { allowed, reason })
+    }
+
+    pub fn turns_off_pairing(&self) -> bool {
+        !self.allowed
+    }
+
+    pub fn footnote(&self) -> &str {
+        self.reason.as_deref().unwrap_or("Your device policy turns off pairing.")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ServerPageState {
     pub load: ServerLiveLoad,
@@ -948,6 +984,9 @@ pub struct ServerPageState {
     pub tailscale_events: u64,
     pub last_error: Option<String>,
     pub start: StartOffer,
+    pub pairing_policy: Option<PairingPolicy>,
+    pub unconfirmed_pairing_removals: Vec<DeviceId>,
+    pub pairing_notice: Option<(&'static str, u64)>,
 }
 
 impl ServerPageState {
@@ -959,6 +998,9 @@ impl ServerPageState {
             tailscale_events: 0,
             last_error: None,
             start: StartOffer::DEFAULT,
+            pairing_policy: None,
+            unconfirmed_pairing_removals: Vec::new(),
+            pairing_notice: None,
         }
     }
 
@@ -2485,6 +2527,7 @@ mod tests {
             negotiated_revision: Some(24),
             whoami: None,
             installed,
+            pairing: None,
         }
     }
 
@@ -2517,6 +2560,7 @@ mod tests {
                 negotiated_revision,
                 whoami: None,
                 installed: None,
+                pairing: None,
             }))
             .compatibility()
         };

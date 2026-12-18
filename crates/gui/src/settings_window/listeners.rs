@@ -144,6 +144,7 @@ mod tests {
             negotiated_revision: Some(25),
             whoami: None,
             installed: None,
+            pairing: None,
         }))
     }
 

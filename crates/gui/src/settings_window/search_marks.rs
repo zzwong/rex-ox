@@ -1100,6 +1100,7 @@ mod mark_tests {
                                 negotiated_revision: Some(24),
                                 whoami: None,
                                 installed: None,
+                                pairing: None,
                             }));
                         })
                         .unwrap();

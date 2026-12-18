@@ -84,6 +84,7 @@ pub const ROWS: &[Row] = &[
         "Running and installed server versions, and compatibility with this app",
     ),
     row(SERVER, None, "Remote Address", "Copy the server's remote address when available, or pair another device"),
+    row(SERVER, None, "Paired Devices", "Review devices waiting to pair and remove paired devices"),
     row(SERVER, Some("Tailscale"), "Tailscale", "Serve over Tailscale, sign in or out, the device's tailnet name"),
     row(SERVER, Some("Tailscale"), "Signed in to Tailscale", "The account and tailnet the server signed in to"),
     row(SERVER, Some("Tailscale"), "Serve over Tailscale", "Expose this local Rex server over your tailnet"),
