@@ -651,6 +651,8 @@ of the staging directory before rerunning `--uninstall`.
 
 Install `curl`, `jq`, and the clients' system runtime libraries:
 Fontconfig, X11 and XCB, xkbcommon, Wayland, EGL and the Vulkan loader.
+A machine with no desktop needs fewer: see
+[Terminal client only](../README.md#terminal-client-only).
 In a private directory, download `install.sh` and run it as your user:
 
 ```sh

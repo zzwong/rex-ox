@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Added
+
+- When no Rex server is listening on a local socket, `rex-tui` says to start one with `rex server start`, and the **Could not connect** card in `rex-gui` says the same.
+
 ## [1.6.0] - 2026-12-18
 
 ### Added

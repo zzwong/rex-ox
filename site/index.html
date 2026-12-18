@@ -40,12 +40,14 @@
       <pre><code>@INSTALL@</code></pre>
       <p><a href="install.sh">Read the installer</a> or <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/releasing.md#verify-a-sigstore-release-offline">verify a release offline</a>. Check both client versions after installation.</p>
       <pre><code>rex-gui --version
-rex-tui --version</code></pre>
+rex-tui --version
+rex version</code></pre>
+      <p><code>rex version</code> comes with Rex Server and prints its version and API revision.</p>
     </div>
   </section>
   <section id="session">
     <h2>Start on the desktop</h2>
-    <p>With a local Rex server running, launch <code>rex-gui</code>. In the workspace press Ctrl+Shift+K for <strong>Change Session…</strong>, type <code>work</code> and press Enter. This creates the session if the name has no matches. Run a command there, such as <code>echo ready</code>.</p>
+    <p>Start a local Rex server with <code>rex server start</code>, then launch <code>rex-gui</code>. In the workspace press Ctrl+Shift+K for <strong>Change Session…</strong>, type <code>work</code> and press Enter. This creates the session if the name has no matches. Run a command there, such as <code>echo ready</code>.</p>
     <div class="pair">
       <figure>
         <a href="studio.png"><img loading="lazy" src="studio.png" width="970" height="550" alt="Enlarge the desktop search for Studio with the release session selected and work still listed on This Computer"></a>
@@ -67,7 +69,7 @@ rex-tui --version</code></pre>
   <section id="help" class="pair">
     <div>
       <h2>Connection help</h2>
-      <p>Run <code>rex-tui ls</code> to check the session name. If the list is empty, check that both clients use the same server. If the connection fails, see <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/desktop-app.md#local-connection-receipt">desktop diagnostics</a> and <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/terminal-client.md#launching-and-connecting">terminal connection options</a>.</p>
+      <p>Run <code>rex-tui ls</code> to check the session name. If the list is empty, check that both clients use the same server. If the window or terminal reports a missing server socket, no Rex server is running. Run <code>rex server start</code> and try again. For other failures, see <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/desktop-app.md#local-connection-receipt">desktop diagnostics</a> and <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/terminal-client.md#launching-and-connecting">terminal connection options</a>.</p>
     </div>
     <div>
       <h2>Manage your install</h2>

@@ -195,6 +195,25 @@ fn classifies_startup_failures_and_supplies_the_same_safe_text_to_the_tooltip() 
     );
 }
 
+#[tokio::test]
+async fn a_missing_local_socket_says_how_to_start_a_server() {
+    let dir = crate::test_socket::socket_dir(&["server.sock"]);
+    let socket = dir.path().join("server.sock");
+    let endpoint = socket.to_str().unwrap();
+    let error =
+        rex_core::control::Control::connect_as(endpoint, "fixture").await.err().expect("no server is listening");
+    let ui = StartupFailure::classify(&error, Phase::Connect, original()).presentation("This Computer", endpoint, true);
+    assert_eq!(
+        ui.detail,
+        "Could not establish a connection to the Rex server. The server socket does not exist.\n\n\
+         If Rex is not running on this computer, start it with rex server start, then choose Retry."
+    );
+    // Only the direct Unix connect says nothing is listening. A reset on an open socket does not.
+    let reset = anyhow::Error::new(io::Error::from(io::ErrorKind::ConnectionReset)).context("after connect");
+    let ui = StartupFailure::classify(&reset, Phase::Connect, original()).presentation("This Computer", endpoint, true);
+    assert!(!ui.detail.contains("rex server start"));
+}
+
 #[::core::prelude::v1::test]
 fn only_startup_failure_shows_the_panel_and_retry_is_claimed_once() {
     with_test_workspace(

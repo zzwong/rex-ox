@@ -3,8 +3,9 @@
 `rex-tui` attaches to a session on a Rex server and shows it in the terminal
 you run it from, the way `tmux attach` does. This page covers launching it,
 reconnecting, its keys and copy mode, the mouse, and the host terminal.
-[README.md](../README.md) covers the desktop app, and
-[building.md](building.md) covers installing and building.
+[The desktop app](desktop-app.md) covers the other client, and the
+[README](../README.md#install) covers installing both. For a first
+session, see the [Quick start](../README.md#quick-start).
 
 ## What the client shows
 
@@ -117,6 +118,12 @@ rex-tui --version       # versions and build commit
 
 `probe` creates a temporary `rex-tui-probe` session on the selected server,
 writes test output and attempts to clean it up. It is not a read-only check.
+
+`rex-tui` never starts a server. If nothing is listening on a local socket,
+it prints the socket path, then says to start one with `rex server start`
+or to choose another server with `-S`. It shows neither the server version
+nor the negotiated API revision. Run `rex version` on the server, with
+`-S` for a remote one, or open **About Rex Ox** in the desktop app.
 
 `attach` checks for a full ID first, then an exact label, then an ID suffix.
 If the first matching tier has more than one session, use a full ID to choose
