@@ -13,6 +13,10 @@ releases, see [stable recipe pins][pins].
 
 - When no Rex server is listening on a local socket, `rex-tui` says to start one with `rex server start`, and the **Could not connect** card in `rex-gui` says the same.
 
+### Changed
+
+- Both clients now offer Rex API revisions r20 to r47, up from r20 to r41. With Rex 1.0.2-snapshot.3317 and 1.0.2-snapshot.3416 they use r47. Stable Rex Server 1.0.1 still uses r31. **Copy Version Info** shows "API r20–r47".
+
 ## [1.6.0] - 2026-12-18
 
 ### Added

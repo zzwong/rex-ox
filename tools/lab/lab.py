@@ -272,7 +272,7 @@ def display_env(lab: Lab) -> dict:
 
 
 API_MIN_REVISION = 20
-API_MAX_REVISION = 41
+API_MAX_REVISION = 47
 # From r33 the server ignores the boolean `undoable` without an error and closes at once.
 TIMED_UNDO_REVISION = 33
 
