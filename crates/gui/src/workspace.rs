@@ -92,6 +92,7 @@ pub(crate) use notifications::activate_notification;
 use notifications::activate_notification_window;
 mod open_target;
 mod ordered_queue;
+mod pane_availability;
 mod pane_focus;
 pub(crate) mod pane_gestures;
 pub use pane_gestures::{Drag, SelectionDrag};
@@ -531,6 +532,7 @@ pub struct Workspace {
     pub(crate) test_writes: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
     pub(crate) terminals: TerminalStreams,
     theme_delivery: ThemeDelivery,
+    pane_availability: rex_core::availability::Reported,
     pub(crate) msg_tx: mpsc::UnboundedSender<Msg>,
     /// Calls whose order matters, such as theme changes and a divider
     /// being dragged, go through one task: the server may run requests sent
@@ -1481,6 +1483,7 @@ impl Workspace {
             test_writes: Default::default(),
             terminals,
             theme_delivery: ThemeDelivery::default(),
+            pane_availability: Default::default(),
             msg_tx,
             ordered_tx: None,
             focus_order: FocusOrder::default(),
@@ -2754,8 +2757,10 @@ impl Workspace {
                 }
             }
             Some("block_event") => self.on_block_event(seq, &ev["payload"], source, cx),
+            Some("block_availability_changed") => self.on_block_availability(source.0, &ev["payload"], cx),
             Some("block_closed") => {
                 if let Some(b) = ev["payload"]["block_id"].as_str() {
+                    self.forget_pane_availability(b);
                     self.terminals.control_closed(b);
                     self.retire_file_targets_if_moved();
                     self.retire_resume_if_moved();
@@ -2951,6 +2956,8 @@ impl Workspace {
         self.reset_navigation();
         let back = self.control_state.accept_back(admitted);
         let continuous = back.continuous();
+        // The view still on screen is the authority until another arrives.
+        self.settle_pane_availability();
         self.sidebar_control_since = Some(Instant::now());
         self.fetch_pane_drop_methods();
         self.observe_creators();
@@ -3198,6 +3205,7 @@ impl Workspace {
                 self.sidebar_swipe.reset();
             }
         });
+        self.settle_pane_availability();
         self.reconcile_post_restore();
         self.presenters_view_installed();
         self.reconcile_main_focus();

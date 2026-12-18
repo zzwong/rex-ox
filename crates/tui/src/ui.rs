@@ -21,9 +21,26 @@ pub fn truncate(s: &str, max: usize) -> String {
 }
 
 pub fn placeholder(f: &mut Frame, r: Rect, title: &str, text: &str) {
+    centered(f, r, title, &[text]);
+}
+
+/// A pane the server reports unavailable: a heading, then each detail on
+/// its own line.
+pub fn unavailable(f: &mut Frame, r: Rect, title: &str, details: &[String]) {
+    let mut paragraphs = vec![rex_core::availability::HEADING];
+    paragraphs.extend(details.iter().map(String::as_str));
+    centered(f, r, title, &paragraphs);
+}
+
+fn centered(f: &mut Frame, r: Rect, title: &str, paragraphs: &[&str]) {
     let width = usize::from(r.w.saturating_sub(4).max(1));
-    let chars: Vec<char> = text.chars().collect();
-    let lines: Vec<String> = chars.chunks(width).map(|c| c.iter().collect()).collect();
+    let lines: Vec<String> = paragraphs
+        .iter()
+        .flat_map(|text| {
+            let chars: Vec<char> = text.chars().collect();
+            chars.chunks(width).map(|c| c.iter().collect()).collect::<Vec<_>>()
+        })
+        .collect();
     let height = lines.len() as u16;
     let y = r.y + r.h.saturating_sub(height) / 2;
     let style = Cell { fg: Color::DarkGrey, ..Cell::default() };

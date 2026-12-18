@@ -246,6 +246,11 @@ impl<'v> Block<'v> {
     pub fn owner(self) -> Option<&'v str> {
         self.0["owner"].as_str()
     }
+
+    /// Why the block can't be used now, if the server says so (r42+).
+    pub fn availability(self) -> Option<crate::availability::Availability> {
+        crate::availability::Availability::of(self.0)
+    }
 }
 
 /// The newest revision each session's `session_view_changed` events have

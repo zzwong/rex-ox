@@ -201,6 +201,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let presentation = self.block_presentation(block);
+        let unavailable = self.pane_availability(block);
         let grid = self.surface.painted_grids.get(block).copied();
         let projected = grid.is_some_and(|g| g.projected);
         let terminal_view = presentation.view == rex_core::block_view::View::Terminal;
@@ -267,6 +268,7 @@ impl Workspace {
         let requested = shown_cursor.map_or(CursorShape::Block, |c| c.shape);
         let shape = cursor_shape(self.settings.cursor_style, requested, self.settings.force_cursor_style);
         let preedit = if is_focus
+            && unavailable.is_none()
             && window.is_window_active()
             && self.surface.focus.is_focused(window)
             && self.surface.copy.is_none()
@@ -299,7 +301,9 @@ impl Workspace {
         let terms = &self.terminals;
         window.with_content_mask(Some(ContentMask { bounds: content_mask }), |window| match terms.get(block) {
             _ if presentation.view != rex_core::block_view::View::Terminal => {
-                if let Some(text) = &presentation.placeholder {
+                if let Some(availability) = &unavailable {
+                    paint_unavailable(availability, false, content_mask, theme, window, cx);
+                } else if let Some(text) = &presentation.placeholder {
                     paint_placeholder(text, content_mask, theme, window, cx);
                 }
             }
@@ -334,6 +338,7 @@ impl Workspace {
                     let mut cursor_visible = preedit.is_none();
                     if cursor_visible
                         && is_focus
+                        && unavailable.is_none()
                         && self.surface.copy.is_none()
                         && window.is_window_active()
                         && window.is_visible()
@@ -394,6 +399,8 @@ impl Workspace {
                     paint_copy_cursor(copy, t, origin, r, top_inset, find_height, m, theme, window, cx);
                 }
             }
+            // The unavailable card below takes the place of the waiting spinner.
+            _ if unavailable.is_some() => {}
             _ => {
                 let interactive = self.surface.key.allows_stage_input();
                 let note = self
@@ -403,6 +410,14 @@ impl Workspace {
                 *moving |= interactive;
             }
         });
+        if terminal_view && let Some(availability) = &unavailable {
+            // The last output stays visible under a veil, so the user can
+            // still read it while the pane can't take input.
+            window.with_content_mask(Some(ContentMask { bounds: content_mask }), |window| {
+                window.paint_quad(fill(content_mask, alpha(theme.bg, UNAVAILABLE_VEIL * opacity)));
+                paint_unavailable(availability, true, content_mask, theme, window, cx);
+            });
+        }
         *moving |= self.paint_progress(block, r, top_inset, origin.y, decor.progress, now, window);
         let header_veil = fade.header_veil();
         let artwork = if tiled {
@@ -1773,6 +1788,9 @@ fn paint_divider(d: &Divider, theme: &crate::theme::Theme, window: &mut Window) 
     window.paint_quad(fill(line, alpha(theme.accent, 0.75)).corner_radii(px(1.0)));
 }
 
+/// How much of a terminal's last output an unavailable pane covers.
+const UNAVAILABLE_VEIL: f32 = 0.82;
+
 fn paint_placeholder(
     text: &str,
     bounds: Bounds<Pixels>,
@@ -1780,16 +1798,32 @@ fn paint_placeholder(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let run = TextRun {
-        len: text.len(),
-        font: font(".SystemUIFont"),
-        color: color(theme.muted),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
+    paint_centered(text, &[ui_run(text.len(), font(".SystemUIFont"), theme.muted)], bounds, window, cx);
+}
+
+/// A heading and the server's reason, centered like a placeholder.
+fn paint_unavailable(
+    availability: &rex_core::availability::Availability,
+    takes_input: bool,
+    bounds: Bounds<Pixels>,
+    theme: &crate::theme::Theme,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let heading = format!("{}\n", rex_core::availability::HEADING);
+    let details = availability.details(takes_input).join("\n");
+    let strong = Font { weight: FontWeight::SEMIBOLD, ..font(".SystemUIFont") };
+    let runs = [ui_run(heading.len(), strong, theme.text), ui_run(details.len(), font(".SystemUIFont"), theme.muted)];
+    paint_centered(&(heading + &details), &runs, bounds, window, cx);
+}
+
+fn ui_run(len: usize, font: Font, rgb: u32) -> TextRun {
+    TextRun { len, font, color: color(rgb), background_color: None, underline: None, strikethrough: None }
+}
+
+fn paint_centered(text: &str, runs: &[TextRun], bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     let width = (bounds.size.width - px(24.0)).max(px(1.0));
-    let Ok(lines) = window.text_system().shape_text(text.to_owned().into(), px(13.0), &[run], Some(width), None) else {
+    let Ok(lines) = window.text_system().shape_text(text.to_owned().into(), px(13.0), runs, Some(width), None) else {
         return;
     };
     let line_height = px(20.0);

@@ -121,6 +121,11 @@ struct State {
     /// failures is one trouble, such as a server that stopped answering, so
     /// only its first is reported.
     told: bool,
+    /// Blocks the server reports unavailable, on one connection.
+    unavailable: (u64, BTreeSet<String>),
+    /// The server's focused block on the shown connection and session, so a
+    /// key routed by server focus is discarded while that block is unavailable.
+    focus: Option<(u64, String, Option<String>)>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -673,6 +678,71 @@ impl TerminalInput {
         }
     }
 
+    /// Takes no more input for `blocks` on `connection`, which the server
+    /// reports unavailable, and releases the rest. Input waiting for a block
+    /// that goes down is discarded rather than kept for its recovery: what
+    /// was typed at a pane that could not take it is stale once it can. A
+    /// request already sent can still reach the block. `focus` is the server's
+    /// focused block on the shown connection and session, so an unaddressed
+    /// key routed by server focus is discarded while it names an unavailable
+    /// block.
+    ///
+    /// The discard is quiet. The pane already says it is unavailable, and an
+    /// unavailable pane says nothing about the connection's health.
+    pub fn set_unavailable(&self, connection: u64, blocks: BTreeSet<String>, focus: Option<(u64, &str, Option<&str>)>) {
+        let mut state = self.shared.state.lock().unwrap();
+        let State { lanes, order, unavailable, focus: saved_focus, closed, .. } = &mut *state;
+        if *closed {
+            return;
+        }
+        let focus = focus.map(|(c, session, block)| (c, session.to_owned(), block.map(str::to_owned)));
+        let newly: BTreeSet<String> =
+            blocks.iter().filter(|b| unavailable.0 != connection || !unavailable.1.contains(*b)).cloned().collect();
+        *unavailable = (connection, blocks);
+        *saved_focus = focus;
+        let focus_unavailable = saved_focus
+            .as_ref()
+            .is_some_and(|(c, _, block)| *c == connection && block.as_ref().is_some_and(|b| unavailable.1.contains(b)));
+        if newly.is_empty() && !focus_unavailable {
+            return;
+        }
+        let finished = order.finished;
+        for (id, lane) in lanes.iter_mut().filter(|(id, _)| id.connection == connection) {
+            match &id.target {
+                LaneTarget::Block(block) if newly.contains(block) => {
+                    lane.discard_queue(connection, order, true, None);
+                }
+                LaneTarget::Block(_) => {}
+                LaneTarget::Focus(session) => {
+                    let focused_unavailable = saved_focus.as_ref().is_some_and(|(c, s, block)| {
+                        *c == connection && s == session && block.as_ref().is_some_and(|b| unavailable.1.contains(b))
+                    });
+                    let addressed = |item: &Item| match item {
+                        Item::Key(key) => match key.payload["block_id"].as_str() {
+                            Some(block) => newly.contains(block),
+                            None => focused_unavailable,
+                        },
+                        _ => false,
+                    };
+                    if lane.queue.iter().any(addressed) {
+                        let (dropped, kept): (VecDeque<Item>, VecDeque<Item>) =
+                            std::mem::take(&mut lane.queue).into_iter().partition(addressed);
+                        lane.queue = kept;
+                        for item in Vec::from(dropped) {
+                            lane.queued -= item.size();
+                            if let Item::Key(key) = item {
+                                order.finish_key(connection, &key);
+                            }
+                        }
+                        self.shared.pump(id, lane, order);
+                    }
+                }
+            }
+        }
+        lanes.retain(|_, lane| !lane.idle());
+        self.shared.pump_waiting(lanes, order, finished);
+    }
+
     /// Reports input that the frontend discarded from its own ordering queue.
     pub fn note_waiting_discarded(&self, connection: u64) {
         self.shared.note_failure(connection, InputFailure::WaitingDiscarded);
@@ -1083,8 +1153,40 @@ impl Shared {
         let size = items.iter().map(Item::size).sum::<usize>();
         let (report, capture) = {
             let mut state = self.state.lock().unwrap();
-            let State { lanes, order, told, closed, submissions } = &mut *state;
+            let State { lanes, order, told, closed, submissions, unavailable, focus } = &mut *state;
             if *closed || (require_idle && lanes.get(&id).is_some_and(|lane| !lane.idle())) {
+                return false;
+            }
+            let blocked = unavailable.0 == id.connection
+                && match &id.target {
+                    LaneTarget::Block(block) => unavailable.1.contains(block),
+                    LaneTarget::Focus(session) => {
+                        let focused_unavailable = focus.as_ref().is_some_and(|(c, s, block)| {
+                            *c == id.connection
+                                && s == session
+                                && block.as_ref().is_some_and(|b| unavailable.1.contains(b))
+                        });
+                        items.iter().any(|item| match item {
+                            Item::Key(key) => key.payload["block_id"]
+                                .as_str()
+                                .map_or(focused_unavailable, |block| unavailable.1.contains(block)),
+                            _ => false,
+                        })
+                    }
+                };
+            if blocked {
+                let finished = order.finished;
+                for item in items {
+                    match item {
+                        Item::Key(key) => order.finish_key(id.connection, &key),
+                        Item::Mouse(MouseReport::Press { press, .. }) => finish_mouse_press(press, false, order),
+                        Item::Bytes { paste_end: Some(paste_end), .. } => {
+                            let _ = paste_end.send(PasteWrite::Failed);
+                        }
+                        _ => {}
+                    }
+                }
+                self.pump_waiting(lanes, order, finished);
                 return false;
             }
             // A key behind a paste or focus change might not reach pump until after reconnect.
@@ -1657,6 +1759,91 @@ mod tests {
 
     fn typed(c: char) -> Value {
         crate::keys::RexKey::typed(c).to_json()
+    }
+
+    #[tokio::test]
+    async fn input_for_an_unavailable_block_is_discarded_and_not_sent_on_its_recovery() {
+        let (endpoint, peer) = serve_one(|mut ws| async move {
+            let first = next_request(&mut ws).await;
+            assert_eq!((first["payload"]["block_id"].as_str(), data(&first)), (Some("b"), "a"));
+            let beside = next_request(&mut ws).await;
+            assert_eq!((beside["payload"]["block_id"].as_str(), data(&beside)), (Some("other"), "o"));
+            nothing_more(&mut ws).await;
+            answer(&mut ws, &first, json!({})).await;
+            answer(&mut ws, &beside, json!({})).await;
+            let after = next_request(&mut ws).await;
+            assert_eq!((after["payload"]["block_id"].as_str(), data(&after)), (Some("b"), "z"));
+            answer(&mut ws, &after, json!({})).await;
+            until_closed(ws).await;
+        })
+        .await;
+        let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
+        let (input, failures) = {
+            let (input, reports, failures) = input_with_failures(&ctl, true);
+            drop(reports);
+            (input, failures)
+        };
+        let connection = ctl.connection();
+        input.write("s", "b", b"a");
+        let mut waiting = input.write_on_connection(connection, "s", "b", b"x").unwrap();
+        let paste = input.reserve_paste("s", "b", false).unwrap();
+        input.set_unavailable(connection, BTreeSet::from(["b".to_owned()]), None);
+        assert!(matches!(waiting.try_recv(), Err(oneshot::error::TryRecvError::Closed)), "queued input is dropped");
+        input.write("s", "b", b"y");
+        input.key_to_block("s", "b", typed('k'));
+        assert!(input.addressed_key_after_focus(connection, "s", "b", typed('m')).is_none());
+        assert!(input.reserve_paste("s", "b", false).is_none());
+        input.write("s", "other", b"o");
+        settled(&input).await;
+        input.set_unavailable(connection, BTreeSet::new(), None);
+        assert!(!paste.fill("stale"));
+        input.write("s", "b", b"z");
+        settled(&input).await;
+        failures.check(&[]);
+        ctl.close();
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unaddressed_keys_to_an_unavailable_focused_block_are_discarded() {
+        let (endpoint, peer) = serve_one(|mut ws| async move {
+            let key = next_request(&mut ws).await;
+            assert_eq!(key["method"], "client.key");
+            assert!(key["payload"]["block_id"].is_null());
+            assert_eq!(key["payload"]["key"]["text"].as_str(), Some("o"));
+            answer(&mut ws, &key, json!({})).await;
+            until_closed(ws).await;
+        })
+        .await;
+        let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
+        let (input, _reports) = input(&ctl);
+        let connection = ctl.connection();
+        input.set_unavailable(connection, BTreeSet::from(["b".to_owned()]), Some((connection, "s", Some("b"))));
+        let _ = input.key_after_focus(connection, "s", typed('x'), &[], None, false);
+        // Moving server focus to an available block lets unaddressed keys through.
+        input.set_unavailable(connection, BTreeSet::from(["b".to_owned()]), Some((connection, "s", Some("o"))));
+        let _ = input.key_after_focus(connection, "s", typed('o'), &[], None, false);
+        settled(&input).await;
+        ctl.close();
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_block_on_another_connection_does_not_stop_input() {
+        let (endpoint, peer) = serve_one(|mut ws| async move {
+            let first = next_request(&mut ws).await;
+            assert_eq!(data(&first), "a");
+            answer(&mut ws, &first, json!({})).await;
+            until_closed(ws).await;
+        })
+        .await;
+        let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
+        let (input, _reports) = input(&ctl);
+        input.set_unavailable(ctl.connection() + 1, BTreeSet::from(["b".to_owned()]), None);
+        input.write("s", "b", b"a");
+        settled(&input).await;
+        ctl.close();
+        peer.await.unwrap();
     }
 
     #[tokio::test]

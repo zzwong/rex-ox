@@ -66,6 +66,7 @@ mod floats;
 mod forwarding;
 mod navigation;
 mod open_offer;
+mod pane_availability;
 mod pane_resize;
 mod pane_split;
 mod pane_surface;
@@ -332,6 +333,7 @@ struct App {
     closing: closing::Closing,
     navigation: navigation::Navigation,
     terminals: Terminals,
+    pane_availability: rex_core::availability::Reported,
     pane_sizing: session::PaneSizing,
     /// The host terminal's colors, which programs in the session's
     /// terminals see as theirs while this client owns them.
@@ -827,7 +829,7 @@ impl App {
         let client = attachment.control().client_on_connection(connection);
         let mut pane_sizing = session::PaneSizing::default();
         pane_sizing.observe_view(client.as_deref(), attachment.view());
-        Self {
+        let mut app = Self {
             launch_server: attachment.endpoint().to_owned(),
             host_name: None,
             host_picker: None,
@@ -846,6 +848,7 @@ impl App {
             closing: closing::Closing::default(),
             navigation: navigation::Navigation::default(),
             terminals: Terminals::default(),
+            pane_availability: Default::default(),
             pane_sizing,
             theme: None,
             startup_background_until: None,
@@ -887,7 +890,10 @@ impl App {
             size,
             prev: None,
             dirty: true,
-        }
+        };
+        // A pane can be unavailable from the first view on.
+        app.settle_pane_availability(connection);
+        app
     }
 
     fn pending_host(&self) -> Option<&str> {
@@ -2529,6 +2535,7 @@ impl App {
         }
         self.attach_attempts.showing(&session_id);
         let previous = self.attachment.show_opened(connection, session_id, view);
+        self.settle_pane_availability(connection);
         if previous.id != self.attachment.session() {
             self.pane_sizing.new_attachment();
             self.retire_active_forwards();
@@ -2643,8 +2650,10 @@ impl App {
                 let inner = &ev["payload"]["event"];
                 match inner["type"].as_str() {
                     Some("block_event") => self.on_block_event(connection, seq, &inner["payload"]),
+                    Some("block_availability_changed") => self.on_block_availability(connection, &inner["payload"]),
                     Some("block_closed") => {
                         if let Some(b) = inner["payload"]["block_id"].as_str() {
+                            self.forget_pane_availability(connection, b);
                             self.forget_pane(b);
                             self.activity.close(b);
                             self.forward_block_closed(b);
@@ -2737,6 +2746,8 @@ impl App {
     /// passed to other clients or none while it was gone.
     fn on_back(&mut self, connection: u64, resumed: bool) {
         let Some(recovery) = self.accept_control_back(connection, resumed) else { return };
+        // The view still on screen is the authority until another arrives.
+        self.settle_pane_availability(connection);
         if matches!(&self.overlay, Some(Overlay::Sessions(picker)) if picker.connection != connection) {
             self.overlay = None;
             if self.status.as_deref() != Some(COMMANDS_NOT_RUN) {
@@ -2820,6 +2831,7 @@ impl App {
         }
         self.forget_pointer_targets(|block| !terminals.contains(block));
         let effects = self.attachment.apply_view(update);
+        self.settle_pane_availability(connection);
         self.cancel_ineligible_clipboard();
         self.check_recovered_mouse_modes();
         self.check_resume();
@@ -3167,14 +3179,28 @@ impl App {
             let kind = b.raw()["flavor"].as_str().unwrap_or_default();
             let p = rex_core::block_view::Interface::of_row(b.raw())
                 .presentation(session::custom_block_label(self.attachment.raw_view(), block));
+            if let Some(availability) = self.pane_availability(block) {
+                ui::unavailable(f, rect, &p.title, &availability.details(false));
+                return;
+            }
             let text = p.placeholder.unwrap_or_else(|| rex_core::block_view::unavailable(kind));
             ui::placeholder(f, rect, &p.title, &text);
             return;
         }
+        let unavailable = self.pane_availability(block);
         self.ensure_stream(block);
-        self.request_size(block, rect);
+        // A resize is a call to the block, which can't take one now.
+        if unavailable.is_none() {
+            self.request_size(block, rect);
+        }
         let pending = Cell { fg: Color::DarkGrey, ..Cell::default() };
-        let Some(mut surface) = self.terminals.surface(block) else {
+        let surface = self.terminals.surface(block);
+        if let Some(availability) = unavailable.as_ref().filter(|_| surface.as_ref().is_none_or(|s| !s.pane().ready()))
+        {
+            ui::unavailable(f, rect, "", &availability.details(true));
+            return;
+        }
+        let Some(mut surface) = surface else {
             f.put_clipped(rect.x, rect.y, rect.w, "connecting…", &pending);
             return;
         };
@@ -3192,7 +3218,7 @@ impl App {
             // Pane badges must not cover a search hit or the copy cursor.
             return;
         }
-        if focused {
+        if focused && unavailable.is_none() {
             f.cursor = cursor;
         }
         let badge = |f: &mut Frame, y: u16, note: &str| {
@@ -3203,7 +3229,10 @@ impl App {
             f.put_clipped(badge.x, y, badge.w, note, &style);
         };
         let pane = surface.pane();
-        if let Some(code) = pane.exit_code {
+        if let Some(availability) = &unavailable {
+            let note = format!("{}: {}", rex_core::availability::HEADING, availability.reason_sentence());
+            badge(f, rect.y, &format!(" {} ", ui::truncate(&note, rect.w.saturating_sub(2) as usize)));
+        } else if let Some(code) = pane.exit_code {
             badge(f, rect.y, &format!(" exited {code} "));
         } else if let Some(why) = &pane.error {
             badge(f, rect.y, &format!(" {} ", ui::truncate(why, rect.w.saturating_sub(2) as usize)));
