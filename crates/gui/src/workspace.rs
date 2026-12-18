@@ -644,6 +644,7 @@ pub struct Workspace {
     parked_surfaces: HashMap<SurfaceKey, Surface>,
     /// A tab whose close button was clicked once, and when.
     pub armed_close: Option<(String, Instant)>,
+    pub(crate) close_guard: crate::chrome::CloseGuard,
     /// Explicit choices, including same-session tabs and cross-host preflights.
     navigation: u64,
     /// The desktop's appearance, which the app follows unless told otherwise.
@@ -1563,6 +1564,7 @@ impl Workspace {
             font_moving: false,
             parked_surfaces: HashMap::new(),
             armed_close: None,
+            close_guard: Default::default(),
             navigation: 0,
             system_dark: is_dark(window.appearance()),
             high_contrast: SystemContrast::enabled(cx),

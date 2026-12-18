@@ -29,6 +29,9 @@ TIMEOUT = 10.0
 # A tab's close button arms on the first click and closes on the second,
 # within this window (chrome::ARMED_CLOSE).
 ARMED_CLOSE = 2.5
+# A press on a tab's close button that has been out under the pointer for
+# less than chrome::CLOSE_READY (150 ms) goes to the tab. Rest well past it.
+CLOSE_REST = 0.4
 
 
 class Failed(Exception):
@@ -440,10 +443,14 @@ class Smoke:
     def click_close(self, suffix: str) -> str:
         """Clicks a close button twice: the first click arms it, the second closes.
 
-        A toolbar tab's close button takes a new name while armed; a sidebar
-        row's keeps its name and widens, so it is found again by its size.
+        The pointer rests on the button before the first click, which the app
+        would otherwise take as a press on the tab. A toolbar tab's close
+        button takes a new name while armed; a sidebar row's keeps its name
+        and widens, so it is found again by its size.
         """
         control_id, rect = self.bounds.find(suffix=suffix)
+        self.hover(rect)
+        time.sleep(CLOSE_REST)
         self.click_rect(rect)
         before = rect
         armed = control_id.replace("close:", "close-confirm:", 1)

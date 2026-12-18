@@ -30,6 +30,9 @@ pub(crate) use frame::{
 pub(crate) use frame::{GROUP_GAP, TestButtonLayout};
 pub use frame::{client_frame_insets, frame_corner_radii, frame_viewport, window_frame};
 pub(crate) use frame::{frame_content_radii, frame_resize_clearance, visible_frame};
+#[cfg(test)]
+pub(crate) use hover::CLOSE_READY;
+pub(crate) use hover::CloseGuard;
 pub use hover::hover_tracker;
 #[cfg(test)]
 pub(crate) use hover::tip_text;
@@ -558,6 +561,7 @@ impl Render for Workspace {
         // Session, tab and program IDs can disappear between polls. Keep animation
         // state only for rows drawn in this frame, not for every ID ever observed.
         self.row_springs.retain(|_, (frame, _)| *frame >= now);
+        self.close_guard.retain_drawn(now);
         self.session_folds.retain(|_, (frame, _)| *frame >= now);
         #[cfg(feature = "terminal-bench")]
         crate::terminal_bench::finish_ui();
@@ -774,6 +778,11 @@ impl Workspace {
             self.command(Command::CloseTab(window_id.to_owned()), cx);
             self.close_click_confirmed = false;
         }
+    }
+
+    /// Whether the close button armed under `key` is still waiting for its second click.
+    pub(crate) fn close_armed(&self, key: &str) -> bool {
+        matches!(&self.armed_close, Some((armed, at)) if armed == key && at.elapsed() < ARMED_CLOSE)
     }
 
     pub(crate) fn confirm_tab_close(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
