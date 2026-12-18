@@ -1,4 +1,7 @@
-use std::time::Instant;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{prelude::*, *};
 
@@ -313,6 +316,96 @@ fn sidebar_card_input(
         },
     )
     .into_any_element()
+}
+
+/// How long a tab's close button must have been coming out before a
+/// pointer press on it closes. The button comes out over the end of the
+/// title, so a press aimed at the title as the pointer arrives would
+/// otherwise land on it. By then the button's fade-in is well along.
+pub(crate) const CLOSE_READY: Duration = Duration::from_millis(150);
+
+/// Decides whether a pointer press on a tab's close button is a close or a
+/// press on the tab under it. Keys and assistive technology close without
+/// asking it.
+#[derive(Default)]
+pub(crate) struct CloseGuard {
+    /// Each button drawn in the last frame: that frame, and the frame in
+    /// which it started to come out.
+    out: HashMap<String, (Instant, Instant)>,
+    /// The button whose last press counted as a close.
+    pressed: Option<String>,
+}
+
+impl CloseGuard {
+    /// Records how far `key`'s button is out, 0 to 1, in the frame drawn at `now`.
+    pub(crate) fn note(&mut self, key: &str, shown: f32, now: Instant) {
+        if shown <= 0.0 {
+            self.out.remove(key);
+            return;
+        }
+        self.out.entry(key.to_owned()).or_insert((now, now)).0 = now;
+    }
+
+    /// Forgets the buttons the frame drawn at `now` left out. One drawn
+    /// again later starts its wait over.
+    pub(crate) fn retain_drawn(&mut self, now: Instant) {
+        self.out.retain(|_, (frame, _)| *frame >= now);
+    }
+
+    /// Takes a pointer press on `key`'s button at `at` and says whether it
+    /// closes. A press on an armed button always does: the guard is for the
+    /// press that starts a close.
+    pub(crate) fn press(&mut self, key: &str, at: Instant, armed: bool) -> bool {
+        let ready =
+            armed || self.out.get(key).is_some_and(|(_, since)| at.saturating_duration_since(*since) >= CLOSE_READY);
+        self.pressed = ready.then(|| key.to_owned());
+        ready
+    }
+
+    /// Whether the press behind a pointer click on `key`'s button closes.
+    pub(crate) fn take_press(&mut self, key: &str) -> bool {
+        self.pressed.take_if(|pressed| pressed == key).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_close_button_takes_a_press_once_it_has_been_coming_out_long_enough() {
+        let start = Instant::now();
+        let mut guard = CloseGuard::default();
+        guard.note("tab", 0.0, start);
+        guard.note("tab", 0.2, start + ms(10));
+        guard.note("tab", 0.8, start + ms(60));
+        assert!(!guard.press("tab", start + ms(100), false));
+        assert!(!guard.take_press("tab"));
+        guard.note("tab", 1.0, start + ms(120));
+        assert!(guard.press("tab", start + ms(10) + CLOSE_READY, false), "the wait counts from the first frame out");
+        assert!(guard.take_press("tab"));
+        assert!(!guard.take_press("tab"), "a press closes through one click only");
+        assert!(guard.press("other", start, true), "an armed button closes at once");
+        assert!(!guard.take_press("tab"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_close_button_that_goes_in_or_is_not_drawn_waits_again() {
+        let start = Instant::now();
+        let mut guard = CloseGuard::default();
+        guard.note("tab", 1.0, start);
+        guard.note("tab", 0.0, start + ms(200));
+        guard.note("tab", 0.3, start + ms(210));
+        assert!(!guard.press("tab", start + ms(300), false));
+        guard.retain_drawn(start + ms(211));
+        guard.note("tab", 0.3, start + ms(400));
+        assert!(!guard.press("tab", start + ms(450), false));
+        assert!(guard.press("tab", start + ms(400) + CLOSE_READY, false));
+    }
 }
 
 thread_local! {

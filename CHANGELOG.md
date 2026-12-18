@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Changed
+
+- In `rex-gui`, a click on a tab's × selects the tab until 150 ms after the × starts to appear under the pointer. A click aimed at the end of a tab's title no longer starts a close when the × comes out under it. Enter on a focused × and screen reader clicks still act at once.
+
 ### Fixed
 
 - While Tailscale is starting, `rex-gui` no longer sends a failure notification or labels an `error` from the server as "Tailscale error:" in **Settings > Server**.

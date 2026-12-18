@@ -1723,6 +1723,8 @@ impl Workspace {
             hover
         };
         let close_w = if p.armed && p.presenter.is_none() { CLOSE_ARMED } else { CLOSE };
+        let guard_key = format!("toolbar-close:{id}");
+        self.close_guard.note(&guard_key, if p.presenter.is_some() { 0.0 } else { close_shown }, now);
         let number_space = numbers.space(PILL_INNER_GAP);
         let icon_count = visible_icon_count(w - number_space, p.armed, p.icons.len());
         let icons = &p.icons[..icon_count];
@@ -1807,15 +1809,21 @@ impl Workspace {
             })
             .when(p.armed, |d| d.child("Close?"))
             .when(!p.armed, |d| d.child(compact(IconName::X)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|ws, _, window, cx| {
-                    // Not a press on the pill: no drag, no window move.
-                    cx.stop_propagation();
-                    ws.settle_open(window, cx);
-                }),
-            )
-            .on_click(cx.listener(move |ws, _, _, cx| {
+            .on_mouse_down(MouseButton::Left, {
+                let (guard_key, armed_key) = (guard_key.clone(), id.clone());
+                cx.listener(move |ws, _, window, cx| {
+                    // A press before the button has settled under the pointer
+                    // goes on to the pill, which selects the tab or starts a drag.
+                    if ws.close_guard.press(&guard_key, Instant::now(), ws.close_armed(&armed_key)) {
+                        cx.stop_propagation();
+                        ws.settle_open(window, cx);
+                    }
+                })
+            })
+            .on_click(cx.listener(move |ws, ev: &ClickEvent, _, cx| {
+                if matches!(ev, ClickEvent::Mouse(_)) && !ws.close_guard.take_press(&guard_key) {
+                    return;
+                }
                 cx.stop_propagation();
                 ws.close_tab_clicked(&close, cx);
             }))
@@ -2001,7 +2009,7 @@ impl Workspace {
             .map(|d| crate::bounds::watching(d, pill_id))
     }
 
-    fn toolbar_tab_action_available(&self, window: &Window) -> bool {
+    pub(crate) fn toolbar_tab_action_available(&self, window: &Window) -> bool {
         !window.has_active_prompt() && self.pending_terminal_link.is_none() && self.ssh_ask.is_none()
     }
 

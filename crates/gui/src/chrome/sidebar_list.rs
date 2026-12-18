@@ -700,7 +700,7 @@ impl Workspace {
                             } else {
                                 color(theme.muted)
                             };
-                            let (close, _) = self.sidebar_close_button(host, &s.id, &wid, thover, theme, cx);
+                            let (close, _) = self.sidebar_close_button(host, &s.id, &wid, thover, theme, now, cx);
                             let (sid, go_wid) = (s.id.clone(), wid.clone());
                             let (menu_sid, menu_wid) = (sid.clone(), go_wid.clone());
                             let other_host = (!host.is_current).then(|| host.clone());
@@ -868,7 +868,7 @@ impl Workspace {
                         let hover = self.hover_amount(&tkey, now, animating);
                         let go = wid.clone();
                         let (control, close_width, presented) =
-                            self.sidebar_tab_control(host, &s.id, &wid, hover, theme, cx);
+                            self.sidebar_tab_control(host, &s.id, &wid, hover, theme, now, cx);
                         let clock = row_visible(y, row_h).then_some(now);
                         let snapshot = self.snapshot();
                         let tab = snapshot

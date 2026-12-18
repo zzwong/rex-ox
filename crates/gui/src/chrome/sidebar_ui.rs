@@ -341,13 +341,15 @@ impl Workspace {
         rows
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn sidebar_tab_control(
-        &self,
+        &mut self,
         host: &SidebarHost,
         session: &str,
         tab: &str,
         hover: f32,
         theme: &Theme,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> (AnyElement, f32, bool) {
         if host.is_current
@@ -357,24 +359,27 @@ impl Workspace {
             let restore = self.tab_restore_button(tab, token, TAB_CLOSE_SIDE, theme, cx);
             (restore.into_any_element(), TAB_CLOSE_SIDE, true)
         } else {
-            let (close, width) = self.sidebar_close_button(host, session, tab, hover, theme, cx);
+            let (close, width) = self.sidebar_close_button(host, session, tab, hover, theme, now, cx);
             (close, width, false)
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn sidebar_close_button(
-        &self,
+        &mut self,
         host: &SidebarHost,
         session: &str,
         tab: &str,
         hover: f32,
         theme: &Theme,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> (AnyElement, f32) {
         let key = row_key(host, true, &format!("close:{session}:{tab}"));
-        let armed = matches!(&self.armed_close, Some((k, at)) if k == &key && at.elapsed() < ARMED_CLOSE);
+        let armed = self.close_armed(&key);
         let width = if armed { 48.0 } else { TAB_CLOSE_SIDE };
         let slot = div().h(px(TAB_CLOSE_SIDE)).w(px(width)).flex_shrink_0();
+        self.close_guard.note(&key, hover, now);
         if hover == 0.0 {
             return (slot.into_any_element(), width);
         }
@@ -399,21 +404,37 @@ impl Workspace {
             })
             .when(!armed, |d| d.child(compact(IconName::X)))
             .when_some(drop_target, |d, tab| self.watch_pane_drop_close(d, tab))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|ws, _, window, cx| {
+            .on_mouse_down(MouseButton::Left, {
+                let key = key.clone();
+                cx.listener(move |ws, _, window, cx| {
+                    // A press before the button has settled under the pointer
+                    // goes on to the row, which selects the tab or starts a drag.
+                    if ws.close_guard.press(&key, Instant::now(), ws.close_armed(&key)) {
+                        cx.stop_propagation();
+                        ws.settle_open(window, cx);
+                    }
+                })
+            })
+            .on_click({
+                let (key, host, session, tab) = (key.clone(), host.clone(), session.clone(), tab.clone());
+                cx.listener(move |ws, ev: &ClickEvent, window, cx| {
+                    if matches!(ev, ClickEvent::Mouse(_)) && !ws.close_guard.take_press(&key) {
+                        return;
+                    }
                     cx.stop_propagation();
-                    ws.settle_open(window, cx);
-                }),
-            )
-            .on_click(cx.listener(move |ws, _, window, cx| {
-                cx.stop_propagation();
-                if ws.confirm_tab_close(&key, cx) {
-                    ws.close_click_confirmed = !ws.settings.close_policy.checks_work();
-                    ws.sidebar_row_action(&host, session.clone(), Some(tab.clone()), window, cx);
-                    ws.close_click_confirmed = false;
+                    ws.sidebar_close_clicked(&key, &host, &session, &tab, window, cx);
+                })
+            })
+            .on_a11y_action(accesskit::Action::Click, {
+                let workspace = cx.weak_entity();
+                move |_, window, cx| {
+                    let _ = workspace.update(cx, |ws, cx| {
+                        if ws.toolbar_tab_action_available(window) {
+                            ws.sidebar_close_clicked(&key, &host, &session, &tab, window, cx);
+                        }
+                    });
                 }
-            }));
+            });
         // The same tooltip the toolbar's tab carries, with the user's key.
         let button = command_tip(
             button,
@@ -427,6 +448,22 @@ impl Workspace {
         .map(|d| crate::bounds::watching(d, probed))
         .into_any_element();
         (button, width)
+    }
+
+    fn sidebar_close_clicked(
+        &mut self,
+        key: &str,
+        host: &SidebarHost,
+        session: &str,
+        tab: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.confirm_tab_close(key, cx) {
+            self.close_click_confirmed = !self.settings.close_policy.checks_work();
+            self.sidebar_row_action(host, session.to_owned(), Some(tab.to_owned()), window, cx);
+            self.close_click_confirmed = false;
+        }
     }
 
     pub(super) fn sidebar_groups(&self) -> Vec<SidebarGroup> {

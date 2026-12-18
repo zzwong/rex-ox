@@ -871,6 +871,10 @@ palette's main search is unchanged.
 Double-click a tab in the current session to rename it; an empty tab name
 brings back the automatic one. By default, a tab's × asks before it closes
 the tab and the programs in it: click it once to arm it, and again to close.
+The × comes out when the pointer reaches the tab. A click on it in the first
+150 ms after it starts to appear selects the tab instead, so a click aimed
+at the end of a title doesn't start a close. Enter on a focused × and a
+screen reader's click act at once.
 With **Always ask** or **Ask if busy**, the × uses that policy instead. A
 right-click on a session's row in the sidebar, or in the session picker,
 opens its menu: **New Tab**, **Rename Session** and **Close Session**, for
