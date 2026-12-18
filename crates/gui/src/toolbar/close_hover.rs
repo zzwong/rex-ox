@@ -1,8 +1,8 @@
 //! The tab close buttons hover like the pane header's **Close**, and a
-//! press on one closes only once it has been out under the pointer for
-//! [`CLOSE_READY`].
+//! press on one closes only once it has been coming out under the pointer
+//! for [`CLOSE_READY`].
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
     App, AppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
@@ -229,6 +229,39 @@ fn toolbar_tab_close_ignores_a_press_as_it_comes_out() {
 #[::core::prelude::v1::test]
 fn sidebar_tab_close_ignores_a_press_as_it_comes_out() {
     press_on_arrival_then_after_rest("sidebar_tab_close_ignores_a_press_as_it_comes_out", ToolbarLayout::Left);
+}
+
+#[::core::prelude::v1::test]
+fn toolbar_tab_close_counts_its_wait_from_when_it_starts_to_come_out() {
+    with_test_workspace_using(
+        module_path!(),
+        "toolbar_tab_close_counts_its_wait_from_when_it_starts_to_come_out",
+        true,
+        |workspace, cx| {
+            open(workspace, cx, ToolbarLayout::Above, ColorScheme::Dark);
+            let at =
+                find_danger_wash(workspace, cx, strip(ToolbarLayout::Above)).expect("a tab's close button comes out");
+            move_to(workspace, cx, AWAY, false);
+            move_to(workspace, cx, at, false);
+            press(workspace, cx, at);
+            release(workspace, cx, at);
+            let tab = take_outcome(workspace, cx).1.expect("the press goes to the tab under the button");
+            move_to(workspace, cx, AWAY, false);
+
+            workspace.update(cx, |ws, _, _| ws.motion = Style::Natural).unwrap();
+            // One frame: the button has only started to fade in.
+            move_to(workspace, cx, at, false);
+            std::thread::sleep(CLOSE_READY + Duration::from_millis(50));
+            let (shown, closes) = workspace
+                .update(cx, |ws, _, _| {
+                    let shown = ws.row_springs.get(&format!("p:{tab}")).map(|(_, spring)| spring.value());
+                    (shown, ws.close_guard.press(&format!("toolbar-close:{tab}"), Instant::now(), false))
+                })
+                .unwrap();
+            assert!(shown.is_some_and(|shown| shown > 0.0 && shown < 1.0), "the button is still fading in: {shown:?}");
+            assert!(closes, "the wait runs from the first frame the button is out, not from full");
+        },
+    );
 }
 
 #[::core::prelude::v1::test]

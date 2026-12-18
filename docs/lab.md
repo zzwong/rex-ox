@@ -2356,8 +2356,8 @@ the pointer inside the terminal stage before using the reported bounds. It
 gives each pointer move time to draw a frame and waits at least 160 ms
 between pressing and releasing. A tab's close button still takes two clicks
 within 2.5 s: the first arms it. Before the first, the pointer rests on the
-button for 0.4 s, since the app takes a press on a close button that came
-out less than 150 ms earlier as a press on the tab. The second click is
+button for 0.4 s, since the app takes a press on a close button that
+started to come out less than 150 ms earlier as a press on the tab. The second click is
 looked up again, since an armed button is wider and may be named
 differently.
 

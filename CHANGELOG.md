@@ -11,7 +11,7 @@ releases, see [stable recipe pins][pins].
 
 ### Changed
 
-- In `rex-gui`, a click on a tab's × selects the tab until the × has been fully out under the pointer for 150 ms. A click aimed at the end of a tab's title no longer starts a close when the × comes out under it. Enter on a focused × and screen reader clicks still act at once.
+- In `rex-gui`, a click on a tab's × selects the tab until 150 ms after the × starts to appear under the pointer. A click aimed at the end of a tab's title no longer starts a close when the × comes out under it. Enter on a focused × and screen reader clicks still act at once.
 
 ### Fixed
 

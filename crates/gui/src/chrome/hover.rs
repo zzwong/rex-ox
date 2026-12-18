@@ -318,23 +318,19 @@ fn sidebar_card_input(
     .into_any_element()
 }
 
-/// How long a tab's close button must have been fully out before a
+/// How long a tab's close button must have been coming out before a
 /// pointer press on it closes. The button comes out over the end of the
 /// title, so a press aimed at the title as the pointer arrives would
-/// otherwise land on it.
+/// otherwise land on it. By then the button's fade-in is well along.
 pub(crate) const CLOSE_READY: Duration = Duration::from_millis(150);
-
-/// Above this, a close button that was already fully out still counts as
-/// out. A spring settles with a small wobble below 1 that is not a new arrival.
-const CLOSE_STILL_OUT: f32 = 0.99;
 
 /// Decides whether a pointer press on a tab's close button is a close or a
 /// press on the tab under it. Keys and assistive technology close without
 /// asking it.
 #[derive(Default)]
 pub(crate) struct CloseGuard {
-    /// Each button fully out in the last frame: that frame, and the frame
-    /// in which it came fully out.
+    /// Each button drawn in the last frame: that frame, and the frame in
+    /// which it started to come out.
     out: HashMap<String, (Instant, Instant)>,
     /// The button whose last press counted as a close.
     pressed: Option<String>,
@@ -343,17 +339,11 @@ pub(crate) struct CloseGuard {
 impl CloseGuard {
     /// Records how far `key`'s button is out, 0 to 1, in the frame drawn at `now`.
     pub(crate) fn note(&mut self, key: &str, shown: f32, now: Instant) {
-        if shown <= CLOSE_STILL_OUT {
+        if shown <= 0.0 {
             self.out.remove(key);
             return;
         }
-        match self.out.get_mut(key) {
-            Some((frame, _)) => *frame = now,
-            None if shown >= 1.0 => {
-                self.out.insert(key.to_owned(), (now, now));
-            }
-            None => {}
-        }
+        self.out.entry(key.to_owned()).or_insert((now, now)).0 = now;
     }
 
     /// Forgets the buttons the frame drawn at `now` left out. One drawn
@@ -387,16 +377,16 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn a_close_button_takes_a_press_once_it_has_been_fully_out_long_enough() {
+    fn a_close_button_takes_a_press_once_it_has_been_coming_out_long_enough() {
         let start = Instant::now();
         let mut guard = CloseGuard::default();
-        guard.note("tab", 0.5, start);
-        guard.note("tab", 1.0, start + ms(10));
+        guard.note("tab", 0.0, start);
+        guard.note("tab", 0.2, start + ms(10));
+        guard.note("tab", 0.8, start + ms(60));
         assert!(!guard.press("tab", start + ms(100), false));
         assert!(!guard.take_press("tab"));
-        // A spring settling just under full does not start the wait again.
-        guard.note("tab", 0.995, start + ms(20));
-        assert!(guard.press("tab", start + ms(10) + CLOSE_READY, false));
+        guard.note("tab", 1.0, start + ms(120));
+        assert!(guard.press("tab", start + ms(10) + CLOSE_READY, false), "the wait counts from the first frame out");
         assert!(guard.take_press("tab"));
         assert!(!guard.take_press("tab"), "a press closes through one click only");
         assert!(guard.press("other", start, true), "an armed button closes at once");
@@ -408,11 +398,11 @@ mod tests {
         let start = Instant::now();
         let mut guard = CloseGuard::default();
         guard.note("tab", 1.0, start);
-        guard.note("tab", 0.5, start + ms(200));
-        guard.note("tab", 1.0, start + ms(210));
+        guard.note("tab", 0.0, start + ms(200));
+        guard.note("tab", 0.3, start + ms(210));
         assert!(!guard.press("tab", start + ms(300), false));
         guard.retain_drawn(start + ms(211));
-        guard.note("tab", 1.0, start + ms(400));
+        guard.note("tab", 0.3, start + ms(400));
         assert!(!guard.press("tab", start + ms(450), false));
         assert!(guard.press("tab", start + ms(400) + CLOSE_READY, false));
     }
