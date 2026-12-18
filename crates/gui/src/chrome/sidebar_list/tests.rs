@@ -458,8 +458,9 @@ fn sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_
             assert_eq!(title(cx), at_rest, "the pointer must not move the title column");
             cx.simulate_mouse_move(point(px(1000.0), px(700.0)), None, Default::default());
 
-            // Selection in Filter Tabs brings the row's button out, so a press past the wait closes.
+            // Selection in Filter Tabs brings the row's button out, and the guard counts it from that frame.
             let close_key = |tab: &str| format!("close:fixture:{tab}");
+            let selected_at = std::time::Instant::now();
             workspace
                 .update(cx, |ws, window, cx| {
                     ws.focus_sidebar_filter(window, cx);
@@ -472,7 +473,10 @@ fn sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_
                 .update(cx, |ws, _, _| {
                     let (host, session, tab) = ws.sidebar_navigable().swap_remove(1);
                     let key = crate::chrome::sidebar_ui::row_key(&host, true, &format!("close:{session}:{tab}"));
-                    assert!(ws.close_guard.press(&key, std::time::Instant::now() + crate::chrome::CLOSE_READY, false));
+                    let ready = selected_at + crate::chrome::CLOSE_READY;
+                    let guarded = ready - std::time::Duration::from_millis(1);
+                    assert!(!ws.close_guard.press(&key, guarded, false));
+                    assert!(ws.close_guard.press(&key, guarded + crate::chrome::DOUBLE_CLICK, false));
                     assert!(ws.close_guard.take_press(&key));
                 })
                 .unwrap();
