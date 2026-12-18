@@ -784,11 +784,10 @@ Esc or clearing the field dismisses it. Drag the sidebar's inner edge to set
 its width. Both side layouts use the same saved width.
 
 In **Filter Tabs**, Up and Down select a tab, which shows its close button.
-Shift+Delete presses the selected tab's close button; Delete still edits the
-filter text. With **Existing safeguards** or **Longer undo** chosen for
-**Closing work**, the first press asks **Close?** and a second press closes
-the tab, as with a click. A tab shown in its own window has no close button,
-so Shift+Delete leaves it open.
+Shift+Delete closes the selected tab at once, or asks first with **Ask if
+busy** or **Always ask** chosen for **Closing work**. Delete still edits the
+filter text. A tab shown in its own window has no close button, so
+Shift+Delete leaves it open.
 
 **Next Session** and **Previous Session** stay on the current host by
 default. To follow the session labels in the open sidebar, turn on **Cycle
@@ -880,30 +879,35 @@ palette's main search is unchanged.
 ### Renaming, closing and undo close
 
 Double-click a tab in the current session to rename it; an empty tab name
-brings back the automatic one. By default, a tab's × asks before it closes
-the tab and the programs in it: click it once to arm it, and again to close.
-The × comes out when the pointer reaches the tab. A click on it in the first
-150 ms after it starts to appear selects the tab instead, and a second click
-within the double-click interval does the same, so a double-click aimed at
-the end of a title starts the rename. Enter on a focused × and a screen
-reader's click act at once.
-With **Always ask** or **Ask if busy**, the × uses that policy instead. A
-right-click on a session's row in the sidebar, or in the session picker,
+brings back the automatic one. A tab's × closes the tab and the programs in
+it. **Undo Close** brings it back. With **Always ask** or **Ask if busy**,
+the × asks first. The × comes out when the pointer reaches the tab. A click
+on it in the first 150 ms after it starts to appear selects the tab instead,
+and a second click within the double-click interval does the same, so a
+double-click aimed at the end of a title starts the rename. Enter on a
+focused × and a screen reader's click act at once.
+A right-click on a session's row in the sidebar, or in the session picker,
 opens its menu: **New Tab**, **Rename Session** and **Close Session**, for
 any session of the host, shown or not. **Undo Close** reopens the last pane,
 tab or session closed from this window, with its terminal contents. Use
 Ctrl+Alt+Shift+T, or Super+Shift+T (the Mac chord) if your desktop passes it
-through. Repeat to reopen an earlier close. Explicitly closing an empty
-session asks first: Rex cannot restore it or the panes it still holds.
+through. Repeat to reopen an earlier close.
+
+**Undo Close** cannot help in four cases. The hold expires after about a
+minute, or up to ten minutes with **Longer undo** on API r33 and newer. The
+undo history belongs to this client's connection and is lost if the client
+disconnects or restarts, or the server ends. A program that exits by itself
+adds no undo entry. An empty session's held panes are not restored, and
+closing it keeps its question.
 
 In **Settings > Interface > Closing tabs**, **Closing work** chooses how
 `rex-gui` protects your work when you close a pane, tab or session.
 
-- **Existing safeguards** keeps the usual prompts and an undo hold of about
-  a minute.
+- **Standard undo** closes at once, with an undo hold of about a minute; the
+  prompts listed below stay.
 - **Longer undo** requests a hold of up to ten minutes for closes that skip
   a prompt on API r33 and newer. Earlier revisions hold them for about a
-  minute. A close that already asked keeps the usual hold.
+  minute.
 - **Ask if busy** skips the prompt only for a pane or tab with one tiled
   shell. Rex must report a recognized login shell as the foreground
   process and no program status records. The app checks again before

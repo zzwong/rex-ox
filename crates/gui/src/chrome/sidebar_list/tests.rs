@@ -357,7 +357,7 @@ fn a_tab_titles_column_runs_to_the_row_padding_and_keeps_its_width_under_the_poi
     }
     // A trail moves left past the button and the scrim gap; a badge stays left of the trail.
     let trail = 18.0;
-    for close_w in [TAB_CLOSE_SIDE, 48.0] {
+    for close_w in [TAB_CLOSE_SIDE, TAB_CLOSE_SIDE + 12.0] {
         let hovered = tab_row_end(None, close_w, 1.0, trail);
         assert!(hovered.column + hovered.trail_shift >= ROW_PAD + close_w);
         assert!(hovered.badge >= hovered.column + hovered.trail_shift + trail);
@@ -459,7 +459,6 @@ fn sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_
             cx.simulate_mouse_move(point(px(1000.0), px(700.0)), None, Default::default());
 
             // Selection in Filter Tabs brings the row's button out, and the guard counts it from that frame.
-            let close_key = |tab: &str| format!("close:fixture:{tab}");
             let selected_at = std::time::Instant::now();
             workspace
                 .update(cx, |ws, window, cx| {
@@ -475,8 +474,8 @@ fn sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_
                     let key = crate::chrome::sidebar_ui::row_key(&host, true, &format!("close:{session}:{tab}"));
                     let ready = selected_at + crate::chrome::CLOSE_READY;
                     let guarded = ready - std::time::Duration::from_millis(1);
-                    assert!(!ws.close_guard.press(&key, guarded, false));
-                    assert!(ws.close_guard.press(&key, guarded + crate::chrome::DOUBLE_CLICK, false));
+                    assert!(!ws.close_guard.press(&key, guarded));
+                    assert!(ws.close_guard.press(&key, guarded + crate::chrome::DOUBLE_CLICK));
                     assert!(ws.close_guard.take_press(&key));
                 })
                 .unwrap();
@@ -500,62 +499,15 @@ fn sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_
                 .unwrap();
             cx.run_until_parked();
 
-            // Shift+Delete presses the selected row's button without editing the filter.
+            // Shift+Delete keeps the filter text and its focus.
             cx.simulate_keystrokes("home shift-delete");
             cx.run_until_parked();
             workspace
                 .update(cx, |ws, window, cx| {
                     assert_eq!(ws.sidebar_filter.read(cx).value().to_string(), "Tab", "the field keeps its text");
                     assert!(ws.sidebar_filter_focused(window, cx));
-                    let targets = ws.sidebar_navigable();
-                    let ix = ws.sidebar_state.clamped_selection(targets.len()).unwrap();
-                    let (armed, _) = ws.armed_close.as_ref().expect("Shift+Delete presses the selected button");
-                    assert!(armed.ends_with(&close_key(&targets[ix].2)), "{armed}");
                 })
                 .unwrap();
-        },
-    );
-}
-
-#[::core::prelude::v1::test]
-fn sidebar_close_a11y_click_arms_the_tab_without_the_pointer() {
-    with_test_workspace_using(
-        module_path!(),
-        "sidebar_close_a11y_click_arms_the_tab_without_the_pointer",
-        true,
-        |workspace, cx| {
-            cx.update_window(workspace.into(), |_, window, cx| {
-                window.resize(size(px(1280.0), px(800.0)));
-                window.bounds_changed(cx);
-            })
-            .unwrap();
-            workspace
-                .update(cx, |ws, _, cx| {
-                    ws.settings.toolbar_layout = ToolbarLayout::Left;
-                    ws.sidebar_open = true;
-                    ws.motion = Style::Off;
-                    assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 3, 1), cx));
-                    ws.sessions.load(
-                        vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
-                        0,
-                        ws.sessions.epoch(),
-                    );
-                })
-                .unwrap();
-            cx.update_window(workspace.into(), |_, window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            })
-            .unwrap();
-            let (host, session, tab) = workspace.update(cx, |ws, _, _| ws.sidebar_navigable().swap_remove(1)).unwrap();
-            let key = crate::chrome::sidebar_ui::row_key(&host, true, &format!("close:{session}:{tab}"));
-            workspace
-                .update(cx, |ws, window, cx| {
-                    assert_eq!(ws.armed_close, None);
-                    ws.sidebar_close_a11y_clicked(&key, &host, &session, &tab, window, cx);
-                })
-                .unwrap();
-            workspace.update(cx, |ws, _, _| assert!(ws.close_armed(&key))).unwrap();
         },
     );
 }

@@ -21,7 +21,6 @@ SECOND = "Second lab tab"
 TOOLBAR = "Workspace toolbar"
 SESSION = "Change Session"
 CLOSE = f"Close Tab: {SECOND}"
-CONFIRM = f"Confirm Close Tab: {SECOND}"
 
 
 class ToolbarProbe(Smoke):
@@ -465,19 +464,31 @@ class ToolbarProbe(Smoke):
         self.wait_active(self.second)
         self.selected(SECOND)
 
+        # Open a third tab so Space and an AT-SPI Click can each close one.
+        self.cli(["window", "new", "-s", self.SESSION])
+        third = next(tab for tab in self.wait_tabs(3) if tab not in (self.first, self.second))
+        third_label = "Third lab tab"
+        self.cli(["window", "rename", "-s", self.SESSION, third, third_label])
+        self.cli(["window", "focus", "-s", self.SESSION, self.first])
+        self.wait_active(self.first)
+        self.selected(FIRST)
+
         self.grab(SECOND)
         self.keys("tab")
-        close = self.wait_named(CLOSE, "FOCUSED")
+        self.wait_named(CLOSE, "FOCUSED")
         self.keys("space")
-        confirm = self.wait_named(CONFIRM, "FOCUSED")
-        assert confirm.path == close.path
-        assert self.tab_ids() == [self.first, self.second]
-        self.checkpoint("Space armed close and kept focus on the same button", "confirm")
-        self.click_a11y(confirm)
+        self.wait_tabs(2)
+        assert self.second not in self.tab_ids()
+        self.selected(FIRST)
+        self.checkpoint("Space closed the focused tab's close button", "closed")
+        self.grab(third_label)
+        self.keys("tab")
+        self.click_a11y(self.wait_named(f"Close Tab: {third_label}", "FOCUSED"))
         self.wait_tabs(1)
+        assert self.tab_ids() == [self.first]
         self.selected(FIRST)
         self.terminal_tab()
-        self.checkpoint("AT-SPI confirmed close and Tab reached the remaining pane as byte 9")
+        self.checkpoint("AT-SPI Click closed the other tab and Tab reached the remaining pane as byte 9", "closed")
 
         self.click_a11y(self.grab("New Tab"))
         self.wait_tabs(2)

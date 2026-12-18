@@ -504,8 +504,8 @@ same session cannot shorten an earlier one.
 
 In an isolated X11 lab, the desktop client closed a tab and switched
 sessions. On snapshot.3133 at r41, **Undo Close** restored the original
-tab and pane after 70 seconds with **Longer undo**. With **Existing
-safeguards**, the history was empty at 70 seconds. On 1.0.1 at r31,
+tab and pane after 70 seconds with **Longer undo**. With **Standard undo**,
+the history was empty at 70 seconds. On 1.0.1 at r31,
 **Longer undo** restored the tab at 4 seconds and returned an empty
 history at 70 seconds. Separate PTY checks on both builds used
 `rex-tui` to close and restore a pane, a window and a session. Each

@@ -90,9 +90,6 @@ pub(crate) const TAB_ICON: f32 = (TAB_ICON_HEIGHT * tile_paint::ASPECT + 0.5) as
 /// only a hair of every rear tile shows.
 const ICON_OFFSET: f32 = 2.0;
 const CLOSE: f32 = 20.0;
-const CLOSE_ARMED: f32 = 54.0;
-/// A tab asking whether to close keeps room for the question beside its icon.
-const ARMED_MIN: f32 = PILL_MIN + CLOSE_ARMED - CLOSE;
 
 /// A filtered sidebar and a strip hiding a temporary drop holder can both
 /// omit tabs. Only the full shortcut order gives their actual positions.
@@ -151,8 +148,8 @@ fn badge_trail_space(trail: f32, shown: f32) -> f32 {
 
 /// A stacked icon takes title room only once the widest trail fits beside
 /// the title and the close button as well.
-fn visible_icon_count(width: f32, armed: bool, available: usize) -> usize {
-    let floor = if armed { ARMED_MIN } else { PILL_MIN } + WIDEST_TRAIL + TRAIL_GAP;
+fn visible_icon_count(width: f32, available: usize) -> usize {
+    let floor = PILL_MIN + WIDEST_TRAIL + TRAIL_GAP;
     let extra = ((width - floor).max(0.0) / ICON_OFFSET) as usize;
     available.min(1 + extra)
 }
@@ -356,28 +353,6 @@ pub fn fit_pills(natural: &[f32], floors: &[f32], avail: f32, gap: f32) -> (Vec<
         }
     }
     (capped(lo).collect(), false)
-}
-
-/// [`fit_pills`], except that a tab asking whether to close doesn't switch
-/// the strip to scrolling by itself. The question is up for a moment, so the
-/// tabs at the ordinary floor lend it its extra room, down to their icon and
-/// close target. Its left edge moves left by no more than it grows, so the ×
-/// under the pointer stays inside the wider "Close?".
-fn fit_with_armed(natural: &[f32], floors: &[f32], armed: Option<usize>, avail: f32, gap: f32) -> (Vec<f32>, bool) {
-    let fit = fit_pills(natural, floors, avail, gap);
-    let Some(armed) = armed.filter(|_| fit.1) else {
-        return fit;
-    };
-    let ordinary = floors[armed] - (ARMED_MIN - PILL_MIN);
-    let lenders = floors.iter().enumerate().filter(|&(i, &f)| i != armed && f == ordinary).count();
-    let lend = (ARMED_MIN - PILL_MIN) / lenders.max(1) as f32;
-    if lenders == 0 || lend > MIN_TITLE {
-        return fit;
-    }
-    let lent: Vec<f32> =
-        floors.iter().enumerate().map(|(i, &f)| if i != armed && f == ordinary { f - lend } else { f }).collect();
-    let refit = fit_pills(natural, &lent, avail, gap);
-    if refit.1 { fit } else { refit }
 }
 
 fn chip_natural_width(session_w: f32, host_w: f32) -> f32 {
@@ -643,7 +618,6 @@ struct PillInfo {
     status: TabStatus,
     icons: Vec<Option<TabMark>>,
     has_focused_pane: bool,
-    armed: bool,
     renaming: bool,
     presenter: Option<PresenterToken>,
 }
@@ -943,21 +917,9 @@ impl Workspace {
             }
         }
         let number_space = numbers.space(PILL_INNER_GAP);
-        let floors: Vec<f32> = pills
-            .iter()
-            .map(|p| {
-                number_space
-                    + if p.renaming {
-                        RENAME_MIN
-                    } else if p.armed {
-                        ARMED_MIN
-                    } else {
-                        PILL_MIN
-                    }
-            })
-            .collect();
-        let armed = pills.iter().position(|p| p.armed);
-        let (widths, overflow) = fit_with_armed(&natural, &floors, armed, room, PILL_GAP);
+        let floors: Vec<f32> =
+            pills.iter().map(|p| number_space + if p.renaming { RENAME_MIN } else { PILL_MIN }).collect();
+        let (widths, overflow) = fit_pills(&natural, &floors, room, PILL_GAP);
         let xs = offsets(&widths, PILL_GAP);
         let content_w = xs.last().zip(widths.last()).map_or(0.0, |(x, w)| x + w);
         let track_w = if pills.is_empty() { 0.0 } else { (content_w + 2.0 * TRACK_INSET).min(track_avail).max(0.0) };
@@ -1335,9 +1297,6 @@ impl Workspace {
                     }
                 }
                 if ev.keystroke.key == "escape" && ev.keystroke.modifiers == Modifiers::default() {
-                    if ws.armed_close.take().is_some() {
-                        cx.notify();
-                    }
                     ws.surface.focus.focus(window, cx);
                 }
                 // The focused control has had the press. The terminal must not get it as well.
@@ -1571,7 +1530,6 @@ impl Workspace {
             .filter(|(_, w)| !self.is_pane_drop_holder_tab(rex_core::view::Window::of(w)))
             .map(|(i, w)| {
                 let id = w["window_id"].as_str().unwrap_or_default().to_owned();
-                let armed = self.close_armed(&id);
                 let renaming = matches!(self.rename.as_ref().map(|r| &r.target), Some(Target::Tab(t)) if *t == id);
                 PillInfo {
                     title: self.window_name(w, i),
@@ -1581,7 +1539,6 @@ impl Workspace {
                     has_focused_pane: w["focused_block_id"].as_str().is_some_and(|id| {
                         !id.is_empty() && session::window_blocks(w).any(|block| block["block_id"].as_str() == Some(id))
                     }),
-                    armed,
                     renaming,
                     presenter: self.presented_tab(&id),
                     id,
@@ -1715,16 +1672,12 @@ impl Workspace {
         let ink = if p.active { color(theme.text) } else { color(mix(theme.muted, theme.text, hover)) };
         // Every tab's close button comes out under the pointer and takes its
         // room from the title then, so a narrow tab keeps its letters at rest.
-        let close_shown = if p.presenter.is_some() || p.armed || (!p.renaming && focus.contains_focused(window, cx)) {
-            1.0
-        } else {
-            hover
-        };
-        let close_w = if p.armed && p.presenter.is_none() { CLOSE_ARMED } else { CLOSE };
+        let close_shown =
+            if p.presenter.is_some() || (!p.renaming && focus.contains_focused(window, cx)) { 1.0 } else { hover };
         let guard_key = format!("toolbar-close:{id}");
         self.close_guard.note(&guard_key, if p.presenter.is_some() { 0.0 } else { close_shown });
         let number_space = numbers.space(PILL_INNER_GAP);
-        let icon_count = visible_icon_count(w - number_space, p.armed, p.icons.len());
+        let icon_count = visible_icon_count(w - number_space, p.icons.len());
         let icons = &p.icons[..icon_count];
         let lead = number_space
             + PILL_EDGES
@@ -1733,7 +1686,7 @@ impl Workspace {
             + if icons.is_empty() { 0.0 } else { PILL_INNER_GAP };
         // The label column, at rest and with the close button out.
         let rest_column = w - lead - PILL_PAD_REST;
-        let open_column = w - lead - PILL_INNER_GAP - close_w - PILL_PAD_R;
+        let open_column = w - lead - PILL_INNER_GAP - CLOSE - PILL_PAD_R;
         let trail = crate::tab_status::trail_width(&p.status, icons.is_empty());
         // At rest the trail may take the padding that keeps a cut title clear
         // of the divider; that is what fits the widest trail at the floor.
@@ -1744,7 +1697,7 @@ impl Workspace {
         // off at its left or leaving the tab without a name.
         let trail_shown =
             if trail > 0.0 && trail + TRAIL_GAP + MIN_TITLE > open_column { 1.0 - close_shown } else { 1.0 };
-        let column = w - lead - pad_r - close_shown * (close_w + PILL_INNER_GAP);
+        let column = w - lead - pad_r - close_shown * (CLOSE + PILL_INNER_GAP);
         let title_room = column - if trail > 0.0 { (trail + TRAIL_GAP) * trail_shown } else { 0.0 };
         // A fade wider than half the title would hide its last letter.
         let title_fade_w = TITLE_FADE.min(title_room / 2.0).max(0.0);
@@ -1781,37 +1734,34 @@ impl Workspace {
         let shadow = if front && !theme.dark { 0.08 } else { 0.0 };
         let surface = [fill, mix(colors.track, 0, shadow), mix(theme.chrome, 0, shadow)];
         let label = self.label_or_editor(&format!("w:{id}"), label, here, theme, surface, now, animating, cx);
-        let close_id = SharedString::from(if p.armed { format!("close-confirm:{id}") } else { format!("close:{id}") });
+        let close_id = SharedString::from(format!("close:{id}"));
         // The tab menu opens over the pill, so the close button keeps its
         // tooltip out of the menu's way.
         let menu_open =
             self.tab_menu.as_ref().is_some_and(|m| m.window.as_deref() == Some(id.as_str()) && !m.reveal.closing);
         let accessible_close = close.clone();
-        let close_name = if p.armed { "Confirm Close Tab" } else { CLOSE_TAB };
+        let debug_close = format!("debug-close:{id}");
         let close_button = div()
             .id(SharedString::from(format!("tab-close-button:{id}")))
+            .debug_selector(move || debug_close)
             .role(Role::Button)
-            .aria_label(format!("{close_name}: {}", p.title))
+            .aria_label(format!("{CLOSE_TAB}: {}", p.title))
             .h(px(CLOSE))
-            .w(px(close_w))
+            .w(px(CLOSE))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
             .rounded_full()
-            .when(p.armed, |d| d.bg(alpha(theme.danger, 0.16)).text_color(color(theme.danger)).text_size(px(11.0)))
-            .when(!p.armed, |d| {
-                d.text_color(color(theme.muted)).text_size(px(13.0)).hover(|s| {
-                    s.bg(alpha(theme.danger, crate::header::CLOSE_HOVER_WASH)).text_color(color(theme.danger))
-                })
-            })
-            .when(p.armed, |d| d.child("Close?"))
-            .when(!p.armed, |d| d.child(compact(IconName::X)))
+            .text_color(color(theme.muted))
+            .text_size(px(13.0))
+            .hover(|s| s.bg(alpha(theme.danger, crate::header::CLOSE_HOVER_WASH)).text_color(color(theme.danger)))
+            .child(compact(IconName::X))
             .on_mouse_down(MouseButton::Left, {
-                let (guard_key, armed_key) = (guard_key.clone(), id.clone());
+                let guard_key = guard_key.clone();
                 cx.listener(move |ws, _, window, cx| {
                     // A press before the button settles goes to the pill, selecting or dragging.
-                    if ws.close_guard.press(&guard_key, Instant::now(), ws.close_armed(&armed_key)) {
+                    if ws.close_guard.press(&guard_key, Instant::now()) {
                         cx.stop_propagation();
                         ws.settle_open(window, cx);
                     }
@@ -1866,7 +1816,7 @@ impl Workspace {
                 window,
             )?;
             let trail_space = badge_trail_space(trail, trail_shown);
-            let right = pad_r + close_shown * (close_w + PILL_INNER_GAP) + trail_space + PILL_EDGES / 2.0;
+            let right = pad_r + close_shown * (CLOSE + PILL_INNER_GAP) + trail_space + PILL_EDGES / 2.0;
             chrome::tab_shortcut_badge(key, column - trail_space - title - PILL_INNER_GAP, right, PILL_H, theme, window)
         });
         // The pill's contents are one anchored block, so the card can measure
@@ -1906,7 +1856,7 @@ impl Workspace {
                 d.child(
                     div()
                         .flex_shrink_0()
-                        .w(px(close_w * close_shown))
+                        .w(px(CLOSE * close_shown))
                         .ml(px(-PILL_INNER_GAP * (1.0 - close_shown)))
                         .h(px(CLOSE))
                         .overflow_hidden()
@@ -1928,8 +1878,10 @@ impl Workspace {
             )
         };
         let pill_id = SharedString::from(format!("pill:{id}"));
+        let debug_pill = pill_id.clone();
         div()
             .id(pill_id.clone())
+            .debug_selector(move || debug_pill.to_string())
             .role(Role::Tab)
             .aria_label(p.title.clone())
             .aria_selected(p.active)
@@ -2853,7 +2805,6 @@ mod tests {
                         Some(TabMark::Shell(crate::shell_roles::ShellRole::Top)),
                     ],
                     has_focused_pane: true,
-                    armed: false,
                     renaming: false,
                     presenter: None,
                 };
@@ -3315,78 +3266,32 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn arming_a_tab_at_the_floor_borrows_room_instead_of_scrolling() {
-        let (_, avail) = toolbar_widths(1326.0, fixed_with_controls(), chip_natural_width(20.0, 72.0));
-        let room = avail - 2.0 * TRACK_INSET;
-        let natural = [PILL_IDEAL; 12];
-        let (rest, overflow) = fit_pills(&natural, &[PILL_MIN; 12], room, PILL_GAP);
-        assert!(!overflow);
-        let rest_xs = offsets(&rest, PILL_GAP);
-        for armed in 0..12 {
-            let mut floors = [PILL_MIN; 12];
-            floors[armed] = ARMED_MIN;
-            assert!(fit_pills(&natural, &floors, room, PILL_GAP).1, "the plain fit would scroll");
-            let (w, overflow) = fit_with_armed(&natural, &floors, Some(armed), room, PILL_GAP);
-            assert!(!overflow, "{armed}: {w:?}");
-            assert_eq!(w[armed], ARMED_MIN);
-            assert!(w.iter().all(|&x| x >= PILL_MIN - MIN_TITLE), "{w:?}");
-            // The × the pointer pressed lies inside the "Close?" that replaces it.
-            let xs = offsets(&w, PILL_GAP);
-            let close_end = |x: f32, w: f32| x + w - PILL_EDGES / 2.0 - PILL_PAD_R;
-            let (x_end, q_end) = (close_end(rest_xs[armed], rest[armed]), close_end(xs[armed], w[armed]));
-            assert!(q_end - CLOSE_ARMED <= x_end - CLOSE && x_end <= q_end, "{armed}");
-        }
-        let column = 14.0 + PILL_INNER_GAP;
-        let mut numbered = [PILL_MIN + column; 12];
-        numbered[9] = ARMED_MIN + column;
-        let (widths, overflow) = fit_with_armed(&natural, &numbered, Some(9), room + 12.0 * column, PILL_GAP);
-        assert!(!overflow);
-        assert_eq!(widths[9], ARMED_MIN + column);
-        assert!(widths.iter().all(|&width| width >= PILL_MIN + column - MIN_TITLE));
-
-        // Past the floor the strip scrolls as before, and too few tabs to lend
-        // the room leave the armed one to scroll too.
-        let mut floors = [PILL_MIN; 15];
-        floors[7] = ARMED_MIN;
-        assert!(fit_with_armed(&[PILL_IDEAL; 15], &floors, Some(7), room, PILL_GAP).1);
-        let room = 2.0 * PILL_MIN + 10.0;
-        assert!(fit_with_armed(&[PILL_IDEAL; 2], &[ARMED_MIN, PILL_MIN], Some(0), room, PILL_GAP).1);
-        assert_eq!(
-            fit_with_armed(&[PILL_IDEAL; 2], &[PILL_MIN; 2], None, room, PILL_GAP),
-            fit_pills(&[PILL_IDEAL; 2], &[PILL_MIN; 2], room, PILL_GAP)
-        );
-    }
-
-    #[::core::prelude::v1::test]
     fn a_squeezed_tab_leaves_room_for_marks_and_close_before_showing_more_icons() {
         assert_eq!(PILL_MIN, 75.0);
-        for (armed, floor, close) in [(false, PILL_MIN, CLOSE), (true, ARMED_MIN, CLOSE_ARMED)] {
-            let lead = PILL_EDGES + PILL_PAD_L + TAB_ICON + PILL_INNER_GAP;
-            // At the floor the close button keeps its whole target beside a letter.
-            assert!(floor - lead - PILL_INNER_GAP - close - PILL_PAD_R >= MIN_TITLE);
-            // At rest the widest trail fits once it takes the title's room
-            // and the padding that keeps a cut title off the divider.
-            if !armed {
-                assert!(floor - lead - PILL_PAD_R >= WIDEST_TRAIL);
-            }
-            // A second icon waits until the trail fits beside a letter and the close button.
-            let stack = floor + WIDEST_TRAIL + TRAIL_GAP;
-            assert!(stack - lead - PILL_INNER_GAP - close - PILL_PAD_R >= WIDEST_TRAIL + TRAIL_GAP + MIN_TITLE);
-            assert_eq!(visible_icon_count(0.0, armed, 3), 1);
-            assert_eq!(visible_icon_count(floor, armed, 3), 1);
-            assert_eq!(visible_icon_count(stack, armed, 3), 1);
-            for (count, grow) in [(2, 2.0), (3, 4.0), (4, 6.0), (5, 8.0)] {
-                assert_eq!(tab_icons_width(count), TAB_ICON + grow);
-                assert_eq!(visible_icon_count(stack + grow - 0.25, armed, 5), count - 1);
-                assert_eq!(visible_icon_count(stack + grow, armed, 5), count);
-                assert_eq!(visible_icon_count(stack + grow, armed, 1), 1);
-                let stack_lead = lead - TAB_ICON + tab_icons_width(count);
-                let title_room = stack + grow - stack_lead - PILL_INNER_GAP - close - PILL_PAD_R;
-                assert!(title_room >= WIDEST_TRAIL + TRAIL_GAP + MIN_TITLE);
-            }
-            assert_eq!(visible_icon_count(floor, armed, 0), 0);
-            assert_eq!(tab_icons_width(0), 0.0);
+        let (floor, close) = (PILL_MIN, CLOSE);
+        let lead = PILL_EDGES + PILL_PAD_L + TAB_ICON + PILL_INNER_GAP;
+        // At the floor the close button keeps its whole target beside a letter.
+        assert!(floor - lead - PILL_INNER_GAP - close - PILL_PAD_R >= MIN_TITLE);
+        // At rest the widest trail fits once it takes the title's room
+        // and the padding that keeps a cut title off the divider.
+        assert!(floor - lead - PILL_PAD_R >= WIDEST_TRAIL);
+        // A second icon waits until the trail fits beside a letter and the close button.
+        let stack = floor + WIDEST_TRAIL + TRAIL_GAP;
+        assert!(stack - lead - PILL_INNER_GAP - close - PILL_PAD_R >= WIDEST_TRAIL + TRAIL_GAP + MIN_TITLE);
+        assert_eq!(visible_icon_count(0.0, 3), 1);
+        assert_eq!(visible_icon_count(floor, 3), 1);
+        assert_eq!(visible_icon_count(stack, 3), 1);
+        for (count, grow) in [(2, 2.0), (3, 4.0), (4, 6.0), (5, 8.0)] {
+            assert_eq!(tab_icons_width(count), TAB_ICON + grow);
+            assert_eq!(visible_icon_count(stack + grow - 0.25, 5), count - 1);
+            assert_eq!(visible_icon_count(stack + grow, 5), count);
+            assert_eq!(visible_icon_count(stack + grow, 1), 1);
+            let stack_lead = lead - TAB_ICON + tab_icons_width(count);
+            let title_room = stack + grow - stack_lead - PILL_INNER_GAP - close - PILL_PAD_R;
+            assert!(title_room >= WIDEST_TRAIL + TRAIL_GAP + MIN_TITLE);
         }
+        assert_eq!(visible_icon_count(floor, 0), 0);
+        assert_eq!(tab_icons_width(0), 0.0);
     }
 
     #[::core::prelude::v1::test]

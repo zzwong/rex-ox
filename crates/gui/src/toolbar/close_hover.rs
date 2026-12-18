@@ -174,19 +174,13 @@ fn release(workspace: WindowHandle<Workspace>, cx: &mut App, at: Point<Pixels>) 
     send(workspace, cx, PlatformInput::MouseUp(up));
 }
 
-/// The armed close's key and the tab a click last went to, clearing both.
-fn take_outcome(workspace: WindowHandle<Workspace>, cx: &mut App) -> (Option<String>, Option<String>) {
+/// The tab a click last went to, clearing it.
+fn take_clicked(workspace: WindowHandle<Workspace>, cx: &mut App) -> Option<String> {
     workspace
         .update(cx, |ws, _, _| {
-            let armed = ws.armed_close.take().map(|(key, _)| key);
-            let clicked = ws.surface.last_click.take().map(|(key, _)| key);
-            (armed, clicked.and_then(|key| key.strip_prefix("w:").map(str::to_owned)))
+            ws.surface.last_click.take().and_then(|(key, _)| key.strip_prefix("w:").map(str::to_owned))
         })
         .unwrap()
-}
-
-fn take_armed(workspace: WindowHandle<Workspace>, cx: &mut App) -> Option<String> {
-    workspace.update(cx, |ws, _, _| ws.armed_close.take().map(|(key, _)| key)).unwrap()
 }
 
 fn clicked_tab(workspace: WindowHandle<Workspace>, cx: &mut App) -> Option<String> {
@@ -207,23 +201,14 @@ fn press_on_arrival_then_after_rest(name: &'static str, layout: ToolbarLayout) {
         move_to(workspace, cx, at, false);
         press(workspace, cx, at);
         release(workspace, cx, at);
-        let (armed, clicked) = take_outcome(workspace, cx);
-        assert_eq!(armed, None, "{name}: a press as the button comes out does not start a close");
-        let tab = clicked.expect("a press as the button comes out goes to the tab");
+        take_clicked(workspace, cx).expect("a press as the button comes out goes to the tab");
 
         move_to(workspace, cx, AWAY, false);
         move_to(workspace, cx, at, false);
         std::thread::sleep(CLOSE_READY + Duration::from_millis(50));
         press(workspace, cx, at);
         release(workspace, cx, at);
-        let (armed, clicked) = take_outcome(workspace, cx);
-        assert_eq!(clicked, None, "{name}: a press on a settled button stays on the button");
-        let armed = armed.expect("a press on a settled button starts a close");
-        if layout.has_sidebar() {
-            assert!(armed.ends_with(&format!("close:fixture:{tab}")), "{name}: armed {armed}, not {tab}");
-        } else {
-            assert_eq!(armed, tab, "{name}: the close armed is the pressed tab's");
-        }
+        assert_eq!(take_clicked(workspace, cx), None, "{name}: a press on a settled button stays on the button");
     });
 }
 
@@ -246,13 +231,11 @@ fn press_on_arrival_twice(name: &'static str, layout: ToolbarLayout) {
         move_to(workspace, cx, at, false);
         press(workspace, cx, at);
         release(workspace, cx, at);
-        assert_eq!(take_armed(workspace, cx), None, "{name}: the first press does not start a close");
         let tab = clicked_tab(workspace, cx).expect("the first press goes to the tab");
 
         std::thread::sleep(Duration::from_millis(200));
         press(workspace, cx, at);
         release(workspace, cx, at);
-        assert_eq!(take_armed(workspace, cx), None, "{name}: the second press does not start a close");
         let renamed = workspace.read(cx).unwrap().rename.as_ref().and_then(|rename| match &rename.target {
             crate::rename::Target::Tab(tab) => Some(tab.clone()),
             _ => None,
@@ -289,7 +272,7 @@ fn toolbar_tab_close_counts_its_wait_from_when_it_starts_to_come_out() {
             move_to(workspace, cx, at, false);
             press(workspace, cx, at);
             release(workspace, cx, at);
-            let tab = take_outcome(workspace, cx).1.expect("the press goes to the tab under the button");
+            let tab = take_clicked(workspace, cx).expect("the press goes to the tab under the button");
             move_to(workspace, cx, AWAY, false);
 
             workspace.update(cx, |ws, _, _| ws.motion = Style::Natural).unwrap();
@@ -299,7 +282,7 @@ fn toolbar_tab_close_counts_its_wait_from_when_it_starts_to_come_out() {
             let (shown, closes) = workspace
                 .update(cx, |ws, _, _| {
                     let shown = ws.row_springs.get(&format!("p:{tab}")).map(|(_, spring)| spring.value());
-                    (shown, ws.close_guard.press(&format!("toolbar-close:{tab}"), Instant::now(), false))
+                    (shown, ws.close_guard.press(&format!("toolbar-close:{tab}"), Instant::now()))
                 })
                 .unwrap();
             assert!(shown.is_some_and(|shown| shown > 0.0 && shown < 1.0), "the button is still fading in: {shown:?}");
@@ -309,31 +292,44 @@ fn toolbar_tab_close_counts_its_wait_from_when_it_starts_to_come_out() {
 }
 
 #[::core::prelude::v1::test]
-fn enter_on_a_focused_tab_close_closes_at_once() {
-    with_test_workspace_using(module_path!(), "enter_on_a_focused_tab_close_closes_at_once", true, |workspace, cx| {
-        open(workspace, cx, ToolbarLayout::Above, ColorScheme::Dark);
-        move_to(workspace, cx, AWAY, false);
-        let tab = "fixture-tab-1";
-        let pill = workspace.read(cx).unwrap().toolbar.tab_focus.get(tab).expect("the tab takes focus").clone();
-        cx.update_window(workspace.into(), |_, window, cx| window.focus(&pill, cx)).unwrap();
-        draw(workspace, cx);
-        cx.update_window(workspace.into(), |_, window, cx| window.focus_next(cx)).unwrap();
-        draw(workspace, cx);
-        let enter = Keystroke { key: "enter".into(), key_char: None, modifiers: Modifiers::default() };
-        send(
-            workspace,
-            cx,
-            PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
-                keystroke: enter.clone(),
-                is_held: false,
-                prefer_character_input: false,
-            }),
-        );
-        send(workspace, cx, PlatformInput::KeyUp(gpui_kit::KeyUpEvent { keystroke: enter }));
-        let (armed, clicked) = take_outcome(workspace, cx);
-        assert_eq!(armed.as_deref(), Some(tab), "Enter on the focused close button starts a close at once");
-        assert_eq!(clicked, None);
-    });
+fn enter_on_a_focused_tab_close_does_not_select_a_tab() {
+    with_test_workspace_using(
+        module_path!(),
+        "enter_on_a_focused_tab_close_does_not_select_a_tab",
+        true,
+        |workspace, cx| {
+            open(workspace, cx, ToolbarLayout::Above, ColorScheme::Dark);
+            move_to(workspace, cx, AWAY, false);
+            let pill = workspace
+                .read(cx)
+                .unwrap()
+                .toolbar
+                .tab_focus
+                .get("fixture-tab-1")
+                .expect("the tab takes focus")
+                .clone();
+            cx.update_window(workspace.into(), |_, window, cx| window.focus(&pill, cx)).unwrap();
+            draw(workspace, cx);
+            cx.update_window(workspace.into(), |_, window, cx| window.focus_next(cx)).unwrap();
+            draw(workspace, cx);
+            let enter = Keystroke { key: "enter".into(), key_char: None, modifiers: Modifiers::default() };
+            send(
+                workspace,
+                cx,
+                PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                    keystroke: enter.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+            );
+            send(workspace, cx, PlatformInput::KeyUp(gpui_kit::KeyUpEvent { keystroke: enter }));
+            assert_eq!(
+                take_clicked(workspace, cx),
+                None,
+                "Enter on the focused close button does not select another tab"
+            );
+        },
+    );
 }
 
 #[::core::prelude::v1::test]
@@ -369,7 +365,6 @@ fn a_press_as_the_toolbar_close_comes_out_can_drag_the_tab() {
                 workspace.read(cx).unwrap().tab_reorder.carrying(),
                 "the press drags the tab like a press on its title"
             );
-            assert_eq!(workspace.read(cx).unwrap().armed_close, None);
             workspace.update(cx, |ws, _, _| ws.tab_reorder.cancel()).unwrap();
         },
     );

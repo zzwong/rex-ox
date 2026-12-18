@@ -460,46 +460,38 @@ fn restore_and_late_close_are_scoped_to_their_assignment() {
 }
 
 #[::core::prelude::v1::test]
-fn restoring_disarms_close_and_the_next_assignment_can_queue_only_one_close() {
-    with_test_workspace(
-        module_path!(),
-        "restoring_disarms_close_and_the_next_assignment_can_queue_only_one_close",
-        |owner, cx| {
-            let (rt, _listener, _peer) = owner
-                .update(cx, |ws, _, cx| {
-                    let fixture = bootstrap_test_terminal_peer(ws);
-                    show_test_snapshot(ws, view("fixture", 1, &["one"]));
-                    let (tx, mut rx) = ordered_queue::channel();
-                    ws.ordered_tx = Some(tx);
-                    assert!(ws.presented_tab("one").is_none());
-                    present(ws, "one", cx);
-                    let first = ws.presented_tab("one").unwrap();
-                    ws.close_presented_tab("one", first, cx);
-                    assert!(rx.try_recv().is_err(), "the first click only asks for confirmation");
-                    ws.restore_presented_tab(first, cx);
-                    ws.close_presented_tab("one", first, cx);
-                    assert!(ws.presented_tab("one").is_none());
-                    assert!(matches!(rx.try_recv(), Ok(Ordered::PostRestoreView { token, .. }) if token == first));
-                    assert!(rx.try_recv().is_err(), "restore won before the confirming click");
-                    present(ws, "one", cx);
-                    let second = ws.presented_tab("one").unwrap();
-                    ws.restore_presented_tab(first, cx);
+fn the_next_presenter_assignment_can_queue_only_one_close() {
+    with_test_workspace(module_path!(), "the_next_presenter_assignment_can_queue_only_one_close", |owner, cx| {
+        let (rt, _listener, _peer) = owner
+            .update(cx, |ws, _, cx| {
+                let fixture = bootstrap_test_terminal_peer(ws);
+                show_test_snapshot(ws, view("fixture", 1, &["one"]));
+                let (tx, mut rx) = ordered_queue::channel();
+                ws.ordered_tx = Some(tx);
+                assert!(ws.presented_tab("one").is_none());
+                present(ws, "one", cx);
+                let first = ws.presented_tab("one").unwrap();
+                ws.restore_presented_tab(first, cx);
+                assert!(ws.presented_tab("one").is_none());
+                assert!(matches!(rx.try_recv(), Ok(Ordered::PostRestoreView { token, .. }) if token == first));
+                present(ws, "one", cx);
+                let second = ws.presented_tab("one").unwrap();
+                assert_ne!(first, second);
+                ws.close_presented_tab("one", first, cx);
+                assert!(rx.try_recv().is_err(), "the old assignment cannot close the new one");
+                for _ in 0..4 {
                     ws.close_presented_tab("one", second, cx);
-                    assert!(rx.try_recv().is_err(), "the old assignment's confirmation must not carry over");
-                    for _ in 0..4 {
-                        ws.close_presented_tab("one", second, cx);
-                    }
-                    assert!(matches!(rx.try_recv(), Ok(Ordered::Close(..))));
-                    assert!(rx.try_recv().is_err(), "the close was already queued");
-                    assert_eq!(ws.presented_tab("one"), Some(second));
-                    assert!(ws.presented_tab_close_pending(second));
-                    fixture
-                })
-                .unwrap();
-            owner.read(cx).unwrap().installed_control().unwrap().close();
-            drop(rt);
-        },
-    );
+                }
+                assert!(matches!(rx.try_recv(), Ok(Ordered::Close(..))));
+                assert!(rx.try_recv().is_err(), "the close was already queued");
+                assert_eq!(ws.presented_tab("one"), Some(second));
+                assert!(ws.presented_tab_close_pending(second));
+                fixture
+            })
+            .unwrap();
+        owner.read(cx).unwrap().installed_control().unwrap().close();
+        drop(rt);
+    });
 }
 
 #[::core::prelude::v1::test]
@@ -559,7 +551,6 @@ fn ordered_close_failure(case: CloseFailure, test: &str) {
                 present(ws, "one", cx);
                 let token = ws.presented_tab("one").unwrap();
                 ws.close_presented_tab("one", token, cx);
-                ws.close_presented_tab("one", token, cx);
                 assert!(ws.presented_tab_close_pending(token));
                 ws.ordered_tx = None;
                 (rt, peer, rx, ws.installed_control().unwrap().clone(), token)
@@ -611,8 +602,6 @@ fn ordered_close_failure(case: CloseFailure, test: &str) {
                 assert_eq!(ws.presented_tab_close_pending(token), unanswered, "{case:?}");
                 let (tx, mut rx) = ordered_queue::channel();
                 ws.ordered_tx = Some(tx);
-                ws.close_presented_tab("one", token, cx);
-                assert!(rx.try_recv().is_err(), "a fresh confirmation is required");
                 ws.close_presented_tab("one", token, cx);
                 assert_eq!(matches!(rx.try_recv(), Ok(Ordered::Close(..))), !unanswered, "{case:?}");
                 if case == CloseFailure::CloseTimeout {

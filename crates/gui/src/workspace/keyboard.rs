@@ -78,7 +78,7 @@ impl Workspace {
                 if key.key == "delete" && key.modifiers == Modifiers::shift() && ws.sidebar_filter_focused(window, cx) {
                     window.prevent_default();
                     cx.stop_propagation();
-                    // A held key must not arm and then confirm the close.
+                    // A held key must not close another tab on repeat.
                     if !gpui_linux::last_key_held() {
                         ws.close_selected_sidebar_tab(window, cx);
                     }

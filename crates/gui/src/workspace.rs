@@ -517,7 +517,6 @@ pub struct Workspace {
     pub ends: crate::closing::Ends,
     pub(crate) implicit_end: crate::closing::ImplicitEnd,
     pub(crate) close_policy_pending: bool,
-    pub(crate) close_click_confirmed: bool,
     /// Bytes `write` was given, for tests of what reaches a program.
     #[cfg(test)]
     pub(crate) test_writes: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
@@ -642,8 +641,6 @@ pub struct Workspace {
     pub font_size: Spring,
     pub font_moving: bool,
     parked_surfaces: HashMap<SurfaceKey, Surface>,
-    /// A tab whose close button was clicked once, and when.
-    pub armed_close: Option<(String, Instant)>,
     pub(crate) close_guard: crate::chrome::CloseGuard,
     /// Explicit choices, including same-session tabs and cross-host preflights.
     navigation: u64,
@@ -1526,7 +1523,6 @@ impl Workspace {
             palette_snapshot: None,
             palette_flash: None,
             close_policy_pending: false,
-            close_click_confirmed: false,
             pending_action: None,
             pending_transfer_input: None,
             palette_tab_move_time: None,
@@ -1563,7 +1559,6 @@ impl Workspace {
             settings,
             font_moving: false,
             parked_surfaces: HashMap::new(),
-            armed_close: None,
             close_guard: Default::default(),
             navigation: 0,
             system_dark: is_dark(window.appearance()),
@@ -2456,9 +2451,7 @@ impl Workspace {
                                 if let Some((session, tab)) = sidebar_close
                                     && session == ws.shown_id()
                                 {
-                                    ws.close_click_confirmed = !ws.settings.close_policy.checks_work();
                                     ws.command(Command::CloseTab(tab), cx);
-                                    ws.close_click_confirmed = false;
                                 }
                                 ws
                             });
@@ -3464,7 +3457,6 @@ impl Workspace {
         self.finish_session_shortcuts();
         self.terminals.clear_size_candidates();
         self.tab_reorder.cancel();
-        self.armed_close = None;
         self.displayed.finish_switch(confirmed);
         // Lifts the closed blocks too, so a same-ID restore can follow them again.
         let (inbox, data_rx) = self.terminals.renew_for_switch();

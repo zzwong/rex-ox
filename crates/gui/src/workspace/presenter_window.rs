@@ -525,23 +525,16 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn presented_tab_close_key(token: PresenterToken) -> String {
-        format!("presented-close:{token:?}")
-    }
-
     pub(crate) fn close_presented_tab(&mut self, tab: &str, token: PresenterToken, cx: &mut Context<Self>) {
         // A close click painted for an old assignment must not close a restored tab.
         if self.main_tab_id() == Some(tab)
             && self.presented_tab(tab) == Some(token)
             && self.presented_tab_close_enabled(token)
-            && self.confirm_tab_close(&Self::presented_tab_close_key(token), cx)
         {
-            self.close_click_confirmed = !self.settings.close_policy.checks_work();
             self.close_ordered(
                 "session.close_window",
                 serde_json::json!({"session_id": self.shown_id(), "window_id": tab}),
             );
-            self.close_click_confirmed = false;
             cx.notify();
         }
     }
@@ -621,7 +614,7 @@ impl Workspace {
                 }
                 return true;
             }
-            if self.settings.close_policy == crate::settings::ClosePolicy::Extended && !self.close_click_confirmed {
+            if self.settings.close_policy == crate::settings::ClosePolicy::Extended {
                 closes = closes.into_iter().map(|close| close.with_extended_undo()).collect();
             }
         }

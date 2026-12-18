@@ -26,9 +26,6 @@ from core import WORKSPACE_TITLE, WORKSPACE_TITLES_WITH_LEGACY, is_workspace_tit
 # How long a step waits for the state it expects: every click travels through
 # the app, the server and back before the next reading.
 TIMEOUT = 10.0
-# A tab's close button arms on the first click and closes on the second,
-# within this window (chrome::ARMED_CLOSE).
-ARMED_CLOSE = 2.5
 # A press on a tab's close button that has been out under the pointer for
 # less than chrome::CLOSE_READY (150 ms) goes to the tab. Rest well past it.
 CLOSE_REST = 0.4
@@ -441,28 +438,11 @@ class Smoke:
         return control_id
 
     def click_close(self, suffix: str) -> str:
-        """Clicks a close button twice: the first click arms it, the second closes.
-
-        The pointer rests on the button before the first click, which the app
-        would otherwise take as a press on the tab. A toolbar tab's close
-        button takes a new name while armed; a sidebar row's keeps its name
-        and widens, so it is found again by its size.
-        """
+        """Clicks a close button once, after resting on it past the press guard."""
         control_id, rect = self.bounds.find(suffix=suffix)
         self.hover(rect)
         time.sleep(CLOSE_REST)
         self.click_rect(rect)
-        before = rect
-        armed = control_id.replace("close:", "close-confirm:", 1)
-
-        def showing_armed(state):
-            if armed in state:
-                return state[armed]
-            now = state.get(control_id)
-            return now if now is not None and now != before else None
-
-        # Well inside the arming window, which the second click must beat.
-        self.click_rect(self.bounds.wait(f"{control_id!r} to arm", showing_armed, ARMED_CLOSE / 2))
         return control_id
 
     def keys(self, *tokens):
@@ -558,14 +538,14 @@ def toolbar_steps(smoke: Smoke) -> list:
         smoke.hover(smoke.bounds.wait_for("pill:" + other))
         smoke.click_close("close:" + other)
         smoke.wait_tabs(1)
-        return "two clicks on the tab's close button left 1 tab"
+        return "one click on the tab's close button left 1 tab"
 
     return [
         Step("toolbar-new-tab", "one more tab", toolbar_new_tab),
         Step("toolbar-command-key", "the palette opens and Esc closes it", toolbar_command_key),
         Step("toolbar-activity", "the Activity popover opens and closes", toolbar_activity),
         Step("toolbar-tab-chip", "the clicked tab is in front", toolbar_tab_chip),
-        Step("toolbar-tab-close", "two clicks on the close button leave one tab", toolbar_tab_close),
+        Step("toolbar-tab-close", "one click on the close button leaves one tab", toolbar_tab_close),
     ]
 
 
@@ -645,7 +625,7 @@ def app_steps(smoke: Smoke) -> list:
         smoke.hover(smoke.bounds.find(suffix="w:" + other)[1])
         smoke.click_close(f"close:{session}:{other}")
         smoke.wait_tabs(1)
-        return "two clicks on the row's close button left 1 tab"
+        return "one click on the row's close button left 1 tab"
 
     def sidebar_session_plus():
         session = smoke.session_id()
@@ -938,7 +918,7 @@ def app_steps(smoke: Smoke) -> list:
         Step("sidebar-toggle", "the sidebar goes and comes back", sidebar_toggle),
         Step("sidebar-top-row-new-tab", "the sidebar's + opens a tab", sidebar_top_row_new_tab),
         Step("sidebar-tab-row", "the clicked row is in front", sidebar_tab_row),
-        Step("sidebar-tab-row-close", "two clicks on the row's close leave one tab", sidebar_tab_row_close),
+        Step("sidebar-tab-row-close", "one click on the row's close leaves one tab", sidebar_tab_row_close),
         Step("sidebar-session-plus", "the session's + opens a tab", sidebar_session_plus),
         Step("sidebar-session-label", "the label folds the session's rows and opens them", sidebar_session_label),
         Step("sidebar-filter", "the filter field shows and goes", sidebar_filter_button),

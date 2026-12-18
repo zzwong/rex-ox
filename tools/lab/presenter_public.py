@@ -218,7 +218,6 @@ class PublicTabLab(CommandsLab):
         self.inline()
         self.open_menu()
         self.bounds.wait_for("presented-close-tab")
-        self.click(self.workspace, "presented-close-tab")  # Restore wins over an unconfirmed close.
         self.click(self.workspace, "tab-restore:" + self.tabs["T"])
         self.inline()
         self.capture("inline-after")
@@ -361,8 +360,6 @@ class PublicTabLab(CommandsLab):
                 self.display.run(["ctrl+shift+F5"])
             else:
                 self.focus(self.workspace)
-                self.click(self.workspace, "presented-close-tab")
-                require(self.requests()["session.close_window"] == start, "first Close Tab click confirmed itself")
                 self.click(self.workspace, "presented-close-tab")
             self.retired()
             self.wait(lambda: self.tabs["T"] not in self.view().focus, "closed tab absent on server")

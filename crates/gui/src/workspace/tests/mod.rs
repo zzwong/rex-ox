@@ -1,3 +1,4 @@
+mod close_click;
 pub(super) mod drag_resize;
 mod link_status;
 mod lost_close;

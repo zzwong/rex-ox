@@ -352,11 +352,17 @@ def probe(s, out, revision, baseline=False, speech=None, *, pane_menu=False):
         # No row has its close button drawn, so the Click below goes to an unseen button.
         s.bounds.wait("no drawn sidebar close button",
                       lambda state: not any(re.search(r"(^|:)close:[^:]+:[^:]+$", name) for name in state))
-        # The default close policy arms on the first press, so the tab survives for the steps below.
-        click(close_button(f"Close Tab: {TAB_MARKERS[1]}"))
-        s.wait_for("an armed close button", lambda: close_button(f"Confirm Close Tab: {TAB_MARKERS[1]}"))
-        s.wait_for("the armed close button to lapse", lambda: close_button(f"Close Tab: {TAB_MARKERS[1]}"))
-        print(f"PASS AT-SPI Click armed the unseen close button of {TAB_MARKERS[1]!r}")
+        temp = "lab-close-tab"
+        s.cli(["window", "new", "-s", s.SESSION])
+        temp_tab = next(tab for tab in s.wait_tabs(3) if tab not in tabs)
+        s.cli(["window", "rename", "-s", s.SESSION, temp_tab, temp])
+        close = s.wait_for(f"close button for {temp!r}", lambda: close_button(f"Close Tab: {temp}"))
+        click(close)
+        s.wait_tabs(2)
+        s.wait_for("temporary tab to leave the sidebar", lambda: find_now(temp, "tree item") is None)
+        s.cli(["window", "focus", "-s", s.SESSION, tabs[1]])
+        s.wait_active(tabs[1])
+        print(f"PASS AT-SPI Click closed the unseen close button of {temp!r}")
         drain_events()
         expanded_events.clear()
         s.click(suffix=bounds_id)

@@ -2354,12 +2354,9 @@ screen origin: the X window's origin or the Wayland buffer's origin, not
 the GNOME frame's. After each GNOME launch, smoke focuses the app and parks
 the pointer inside the terminal stage before using the reported bounds. It
 gives each pointer move time to draw a frame and waits at least 160 ms
-between pressing and releasing. A tab's close button still takes two clicks
-within 2.5 s: the first arms it. Before the first, the pointer rests on the
+between pressing and releasing. Before the click, the pointer rests on the
 button for 0.4 s, since the app takes a press on a close button that
-started to come out less than 150 ms earlier as a press on the tab. The second click is
-looked up again, since an armed button is wider and may be named
-differently.
+started to come out less than 150 ms earlier as a press on the tab.
 
 The test needs a server because the steps are judged by what the server sees.
 A runner without a Rex server binary can run everything else the kit has but
@@ -2460,9 +2457,10 @@ names the focused tab before Enter selects it.
 
 The probe also checks the sidebar's named **Filter Tabs** entry and tab
 rows. Each tab row must export a **Close Tab** button named after the tab.
-With no row drawing its close button, an AT-SPI Click on the second row's
-button must arm it. While the entry holds keyboard focus, the highlighted
-result reports Selected and selection events follow Up and Down. After focus
+With no row drawing its close button, an AT-SPI Click on an unseen row's
+button closes that tab. While the entry holds keyboard focus, the
+highlighted result reports Selected and selection events follow Up and
+Down. After focus
 leaves the entry, the open tab reports Selected if it appears in the list.
 Enter opens the highlighted result. The saved `sidebar-filter-tree.txt`
 includes the entry and synthetic tab rows at each checkpoint.
@@ -2560,7 +2558,7 @@ with a default build to verify the opt-in has no effect. On X11, add
 
 The toolbar probe uses two named fixture tabs. It checks roles and names,
 disabled navigation buttons, AT-SPI GrabFocus and Click, keyboard traversal
-and close confirmation, and Tab delivery to the pane after focus returns.
+and close activation, and Tab delivery to the pane after focus returns.
 `--out` saves the toolbar tree at each checkpoint and the focused states
 as screenshots. Use `--layout below` to check the toolbar under the panes
 and `--overflow` to verify that a clipped tab scrolls into view when focused.
