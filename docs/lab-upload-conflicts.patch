@@ -1,0 +1,682 @@
+diff --git a/crates/core/tests/upload_conflict_probe.rs b/crates/core/tests/upload_conflict_probe.rs
+new file mode 100644
+index 00000000..01b6b2cb
+--- /dev/null
++++ b/crates/core/tests/upload_conflict_probe.rs
+@@ -0,0 +1,676 @@
++//! Opt-in probe of what `com.superlogical.fs.upload_begin` does with names that
++//! already exist at the destination. It needs an isolated lab server on this
++//! machine, since it reads the server's filesystem directly.
++//!
++//! ```sh
++//! REX_API_TEST_SOCKET=$LAB/rex-run/server.sock REX_API_TEST_REVISION=31 \
++//!     REX_API_TEST_FS_DIR=$SCRATCH/fs cargo test --locked -p rex-core \
++//!     --test upload_conflict_probe -- --ignored --nocapture
++//! ```
++//!
++//! `REX_API_TEST_FS_DIR` must be an empty absolute directory. The session
++//! `api-compat-fixture` must exist and have a terminal block.
++
++use std::{
++    fs,
++    io::Write,
++    os::unix::fs::symlink,
++    path::{Path, PathBuf},
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++    },
++    time::{Duration, Instant},
++};
++
++use futures_util::{SinkExt, StreamExt};
++use rex_core::{
++    control::Control,
++    data::{BYTES_SUBPROTOCOL, DataConn},
++    fs_transfer::{
++        FLAVOR, MESSAGE,
++        tar::{END, Kind, Member, header, padding},
++    },
++    session::{self, create::NewBlock},
++};
++use serde_json::{Value, json};
++use tokio_tungstenite::tungstenite::Message;
++
++const BEGIN: &str = "com.superlogical.fs.upload_begin";
++
++/// One archive member: path, content (`None` for a directory).
++type Item = (&'static str, Option<Vec<u8>>);
++
++fn file(path: &'static str, content: &str) -> Item {
++    (path, Some(content.as_bytes().to_vec()))
++}
++
++fn dir(path: &'static str) -> Item {
++    (path, None)
++}
++
++fn tar_of(items: &[Item]) -> Vec<u8> {
++    let mut out = Vec::new();
++    for (path, content) in items {
++        let size = content.as_ref().map_or(0, |c| c.len() as u64);
++        let kind = if content.is_some() { Kind::File } else { Kind::Dir };
++        let mode = if content.is_some() { 0o644 } else { 0o755 };
++        out.extend(header(&Member { path: (*path).into(), kind, size, mode, mtime: 1_700_000_000 }));
++        if let Some(c) = content {
++            out.extend(c);
++            out.resize(out.len() + padding(size) as usize, 0);
++        }
++    }
++    out.extend(END);
++    out
++}
++
++fn counts(items: &[Item]) -> (u64, u64, u64) {
++    let roots = items.iter().filter(|(p, _)| !p.contains('/')).count() as u64;
++    let size = items.iter().map(|(_, c)| c.as_ref().map_or(0, |c| c.len() as u64)).sum();
++    (roots, items.len() as u64, size)
++}
++
++#[derive(Debug, Default)]
++struct Result {
++    /// The reply to `upload_begin` was an error.
++    begin_error: Option<String>,
++    /// How the data stream ended: the close status and reason, or "none".
++    close: Option<(u16, String)>,
++    lost: Option<String>,
++}
++
++impl Result {
++    fn show(&self) -> String {
++        match (&self.begin_error, &self.close, &self.lost) {
++            (Some(e), ..) => format!("begin refused: {e}"),
++            (_, Some((1000, _)), _) => "closed 1000".into(),
++            (_, Some((c, r)), _) => format!("closed {c} {r:?}"),
++            (_, _, Some(l)) => format!("no close status: {l}"),
++            _ => "no outcome".into(),
++        }
++    }
++    fn ok(&self) -> bool {
++        matches!(self.close, Some((1000, _)))
++    }
++}
++
++#[derive(Clone, Copy, PartialEq)]
++enum Stop {
++    /// Send everything and wait for the close.
++    Never,
++    /// Drop the stream after the first message, before the end marker.
++    BeforeEnd,
++    /// Drop the stream this long after the end marker, without reading a close.
++    AfterEnd(Duration),
++}
++
++struct Hooks<'a> {
++    /// After `upload_begin` answered, before any byte is sent.
++    after_begin: Option<&'a dyn Fn()>,
++    /// After the whole archive is sent, before the end marker.
++    before_end: Option<&'a dyn Fn()>,
++    /// Right after the end marker is sent.
++    after_end: Option<&'a dyn Fn()>,
++    stop: Stop,
++    path: Option<&'a str>,
++    declared: Option<(u64, u64, u64)>,
++    extra: Option<(&'a str, Value)>,
++}
++
++impl Default for Hooks<'_> {
++    fn default() -> Self {
++        Self {
++            after_begin: None,
++            before_end: None,
++            after_end: None,
++            stop: Stop::Never,
++            path: None,
++            declared: None,
++            extra: None,
++        }
++    }
++}
++
++struct Probe {
++    ctl: Control,
++    connection: u64,
++    endpoint: String,
++    session: String,
++    terminal: String,
++    base: PathBuf,
++}
++
++impl Probe {
++    async fn upload(&self, working_dir: &Path, items: &[Item], hooks: Hooks<'_>) -> Result {
++        let block = self
++            .ctl
++            .prepare_creation(self.connection)
++            .unwrap()
++            .with(NewBlock {
++                session_id: self.session.clone(),
++                flavor: FLAVOR.into(),
++                options: Some(json!({"working_dir": working_dir.to_str().unwrap()})),
++                label: None,
++            })
++            .send()
++            .await
++            .unwrap()
++            .block_id;
++        let result = self.upload_in(&block, items, hooks).await;
++        let _ = self
++            .ctl
++            .call_on_connection(self.connection, "block.close", json!({"session_id": self.session, "block_id": block}))
++            .await;
++        result
++    }
++
++    async fn upload_in(&self, block: &str, items: &[Item], hooks: Hooks<'_>) -> Result {
++        let (roots, entries, size) = hooks.declared.unwrap_or_else(|| counts(items));
++        let mut args = json!({
++            "ref": format!("upload:{}", rex_core::upload::new_uuid().unwrap()),
++            "roots": roots, "entries": entries, "size": size
++        });
++        if let Some(path) = hooks.path {
++            args["path"] = json!(path);
++        }
++        if let Some((key, value)) = hooks.extra {
++            args[key] = value;
++        }
++        let payload = json!({"session_id": self.session, "block_id": block, "args": args});
++        let reply = match self.ctl.call_on_connection(self.connection, BEGIN, payload).await {
++            Ok(reply) => reply,
++            Err(e) => return Result { begin_error: Some(format!("{e:#}")), ..Result::default() },
++        };
++        let ticket = reply["ticket"].as_str().unwrap().to_owned();
++        let conn = DataConn::open_limited(&self.endpoint, &ticket, BYTES_SUBPROTOCOL, MESSAGE).await.unwrap();
++        if let Some(hook) = hooks.after_begin {
++            hook();
++        }
++        let (mut tx, mut rx) = conn.ws.split();
++        let tar = tar_of(items);
++        let mut first = true;
++        for chunk in tar.chunks(MESSAGE) {
++            tx.send(Message::binary(chunk.to_vec())).await.unwrap();
++            if first && hooks.stop == Stop::BeforeEnd {
++                drop(tx);
++                drop(rx);
++                return Result { lost: Some("dropped before the end marker".into()), ..Result::default() };
++            }
++            first = false;
++        }
++        if let Some(hook) = hooks.before_end {
++            hook();
++        }
++        tx.send(Message::binary(Vec::new())).await.unwrap();
++        if let Some(hook) = hooks.after_end {
++            hook();
++        }
++        if let Stop::AfterEnd(wait) = hooks.stop {
++            tokio::time::sleep(wait).await;
++            drop(tx);
++            drop(rx);
++            return Result { lost: Some("dropped after the end marker".into()), ..Result::default() };
++        }
++        let waited = tokio::time::timeout(Duration::from_secs(30), async {
++            loop {
++                match rx.next().await {
++                    Some(Ok(Message::Close(Some(f)))) => return Ok((u16::from(f.code), f.reason.to_string())),
++                    Some(Ok(Message::Close(None))) => return Err("closed without a status".to_owned()),
++                    Some(Ok(_)) => {}
++                    Some(Err(e)) => return Err(e.to_string()),
++                    None => return Err("connection lost".to_owned()),
++                }
++            }
++        })
++        .await;
++        match waited {
++            Ok(Ok(close)) => Result { close: Some(close), ..Result::default() },
++            Ok(Err(lost)) => Result { lost: Some(lost), ..Result::default() },
++            Err(_) => Result { lost: Some("no close within 30 s".into()), ..Result::default() },
++        }
++    }
++
++    /// A fresh directory under the probe's base.
++    fn scene(&self, name: &str) -> PathBuf {
++        let path = self.base.join(name);
++        fs::create_dir_all(&path).unwrap();
++        path
++    }
++
++    async fn list(&self, dir: &Path, prefix: Option<&str>) -> Value {
++        let mut args = json!({"path": dir.to_str().unwrap(), "files": true, "limit": 2000});
++        if let Some(prefix) = prefix {
++            args["prefix"] = json!(prefix);
++        }
++        self.ctl
++            .call_on_connection(
++                self.connection,
++                "com.superlogical.terminal.list_dir",
++                json!({"session_id": self.session, "block_id": self.terminal, "args": args}),
++            )
++            .await
++            .unwrap()
++    }
++}
++
++fn read(path: impl AsRef<Path>) -> String {
++    fs::read_to_string(path).unwrap_or_else(|e| format!("<{}>", e.kind()))
++}
++
++fn tree(root: &Path) -> String {
++    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
++        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap()).collect();
++        entries.sort_by_key(|e| e.file_name());
++        for e in entries {
++            let name = format!("{prefix}{}", e.file_name().to_string_lossy());
++            let meta = fs::symlink_metadata(e.path()).unwrap();
++            if meta.is_dir() {
++                out.push(format!("{name}/"));
++                walk(&e.path(), &format!("{name}/"), out);
++            } else if meta.is_symlink() {
++                out.push(format!("{name}->{}", fs::read_link(e.path()).unwrap().display()));
++            } else {
++                out.push(format!("{name}={:?}", read(e.path())));
++            }
++        }
++    }
++    let mut out = Vec::new();
++    walk(root, "", &mut out);
++    format!("[{}]", out.join(" "))
++}
++
++macro_rules! say {
++    ($($arg:tt)*) => {{
++        println!($($arg)*);
++        std::io::stdout().flush().unwrap();
++    }};
++}
++
++async fn connect() -> Probe {
++    let socket = std::env::var("REX_API_TEST_SOCKET").expect("set the disposable lab socket");
++    let expected: u64 = std::env::var("REX_API_TEST_REVISION").expect("set the revision").parse().unwrap();
++    let base = PathBuf::from(std::env::var("REX_API_TEST_FS_DIR").expect("set an empty scratch directory"));
++    assert!(Path::new(&socket).is_absolute() && base.is_absolute());
++    assert!(Path::new(&socket).components().any(|c| c.as_os_str() == "rex-lab"), "not a lab socket");
++    assert!(fs::read_dir(&base).unwrap().next().is_none(), "REX_API_TEST_FS_DIR must be empty");
++    let endpoint = format!("unix://{socket}");
++    let (ctl, _events) = Control::connect_as(&endpoint, "rex-upload-conflict-probe").await.unwrap();
++    assert_eq!(ctl.connection_info().unwrap().revision, expected);
++    let version = session::server_version(&ctl).await.unwrap();
++    say!("server {} at r{expected}", version.rex_version);
++    session::bootstrap(&ctl).await.unwrap();
++    let entries = session::list_sessions(&ctl).await.unwrap();
++    let entry = entries.iter().find(|s| s.label == "api-compat-fixture").expect("fixture session");
++    let view = session::attach(&ctl, &entry.id).await.unwrap();
++    let terminal = session::blocks(&view).next().unwrap()["block_id"].as_str().unwrap().to_owned();
++    // `_events` must outlive the probe or the control connection ends.
++    std::mem::forget(_events);
++    Probe { connection: ctl.connection(), ctl, endpoint, session: entry.id.clone(), terminal, base }
++}
++
++#[tokio::test]
++#[ignore = "needs an isolated lab server; see the module comment"]
++async fn upload_conflicts() {
++    let p = connect().await;
++
++    // 1. Baseline: what an upload does to names that exist.
++    let wd = p.scene("s1");
++    fs::create_dir_all(wd.join("dest/d")).unwrap();
++    fs::write(wd.join("dest/a.txt"), "old").unwrap();
++    fs::write(wd.join("dest/d/keep.txt"), "keep").unwrap();
++    fs::write(wd.join("dest/d/a.txt"), "old").unwrap();
++    let r = p
++        .upload(
++            &wd,
++            &[file("a.txt", "new"), dir("d"), file("d/a.txt", "new"), file("d/b.txt", "new")],
++            Hooks { path: Some("dest"), ..Hooks::default() },
++        )
++        .await;
++    say!("S1 replace and merge into an existing folder: {} -> {}", r.show(), tree(&wd.join("dest")));
++
++    // 2. A single root sent to a named path that exists.
++    let wd = p.scene("s2");
++    fs::write(wd.join("target.txt"), "old").unwrap();
++    let r = p.upload(&wd, &[file("whatever.txt", "new")], Hooks { path: Some("target.txt"), ..Hooks::default() }).await;
++    say!("S2 one file to a named path that exists: {} -> {}", r.show(), tree(&wd));
++
++    // 3. Type conflicts the server can see when the upload is sent.
++    let wd = p.scene("s3a");
++    fs::create_dir_all(wd.join("x")).unwrap();
++    fs::write(wd.join("x/inside.txt"), "inside").unwrap();
++    let r = p.upload(&wd, &[file("x", "file")], Hooks::default()).await;
++    say!("S3a file over a folder: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s3b");
++    fs::write(wd.join("x"), "file").unwrap();
++    let r = p.upload(&wd, &[dir("x"), file("x/f.txt", "f")], Hooks::default()).await;
++    say!("S3b folder over a file: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s3c");
++    fs::create_dir_all(wd.join("d/sub")).unwrap();
++    fs::write(wd.join("d/sub/old.txt"), "old").unwrap();
++    // The conflict is deep in the archive; `d/fresh.txt` comes first and is new.
++    let items =
++        [dir("d"), file("d/fresh.txt", "fresh"), file("d/a.txt", "new"), dir("d/sub"), file("d/sub/old.txt", "new")];
++    fs::remove_file(wd.join("d/sub/old.txt")).unwrap();
++    fs::remove_dir(wd.join("d/sub")).unwrap();
++    fs::write(wd.join("d/sub"), "a file where the archive has a folder").unwrap();
++    let r = p.upload(&wd, &items, Hooks::default()).await;
++    say!("S3c nested folder over a file, new files before it: {} -> {}", r.show(), tree(&wd));
++
++    // 4. Links at the destination.
++    let wd = p.scene("s4");
++    fs::write(wd.join("outside.txt"), "outside").unwrap();
++    symlink("outside.txt", wd.join("link.txt")).unwrap();
++    symlink("missing.txt", wd.join("broken.txt")).unwrap();
++    fs::create_dir(wd.join("up")).unwrap();
++    let r = p
++        .upload(
++            &wd,
++            &[file("link.txt", "new"), file("broken.txt", "new")],
++            Hooks { path: Some("."), ..Hooks::default() },
++        )
++        .await;
++    say!("S4 files named like a link and a broken link: {} -> {}", r.show(), tree(&wd));
++    let listing = p.list(&wd, None).await;
++    say!("S4 the server's listing hides the broken link: {}", listing["entries"]);
++
++    // 5. Two same-name items in one upload.
++    let wd = p.scene("s5a");
++    let r = p.upload(&wd, &[file("x", "first"), file("x", "second")], Hooks::default()).await;
++    say!("S5a two root files named x: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s5b");
++    let r = p.upload(&wd, &[dir("d"), file("d/x", "first"), file("d/x", "second")], Hooks::default()).await;
++    say!("S5b the same file twice inside a folder: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s5c");
++    let r = p.upload(&wd, &[file("a.txt", "lower"), file("A.txt", "upper")], Hooks::default()).await;
++    say!("S5c names that differ only in case: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s5d");
++    let r = p.upload(&wd, &[file("x", "file"), dir("x"), file("x/f", "f")], Hooks::default()).await;
++    say!("S5d a file and a folder with one name: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s5e");
++    let r = p.upload(&wd, &[dir("d"), file("d/x", "first"), dir("d"), file("d/y", "second")], Hooks::default()).await;
++    say!("S5e one folder named twice: {} -> {}", r.show(), tree(&wd));
++
++    // 6. A conflict that appears after the check: a competing writer.
++    let wd = p.scene("s6a");
++    let late = wd.join("late.txt");
++    let r = p
++        .upload(
++            &wd,
++            &[file("late.txt", "upload")],
++            Hooks { after_begin: Some(&|| fs::write(&late, "competitor").unwrap()), ..Hooks::default() },
++        )
++        .await;
++    say!("S6a competitor file written after upload_begin, before any byte: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s6b");
++    let late = wd.join("late.txt");
++    let r = p
++        .upload(
++            &wd,
++            &[file("late.txt", "upload")],
++            Hooks { before_end: Some(&|| fs::write(&late, "competitor").unwrap()), ..Hooks::default() },
++        )
++        .await;
++    say!("S6b competitor file written after the last byte, before the end marker: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s6c");
++    let late = wd.join("late");
++    let r = p
++        .upload(
++            &wd,
++            &[file("late", "upload")],
++            Hooks {
++                before_end: Some(&|| {
++                    fs::create_dir(&late).unwrap();
++                    fs::write(late.join("theirs.txt"), "competitor").unwrap();
++                }),
++                ..Hooks::default()
++            },
++        )
++        .await;
++    say!("S6c competitor folder where the upload has a file: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s6d");
++    let late = wd.join("d");
++    let r = p
++        .upload(
++            &wd,
++            &[dir("d"), file("d/a.txt", "upload"), file("d/b.txt", "upload")],
++            Hooks {
++                before_end: Some(&|| {
++                    fs::create_dir(&late).unwrap();
++                    fs::write(late.join("a.txt"), "competitor").unwrap();
++                    fs::write(late.join("keep.txt"), "competitor").unwrap();
++                }),
++                ..Hooks::default()
++            },
++        )
++        .await;
++    say!("S6d competitor folder with a same-named file inside, nested conflict: {} -> {}", r.show(), tree(&wd));
++
++    // 7. A competing writer racing the end marker, 40 rounds.
++    let mut upload_first = 0;
++    let mut replaced = 0;
++    let mut other = Vec::new();
++    for round in 0..40u64 {
++        let wd = p.scene(&format!("s7-{round}"));
++        let target = wd.join("race.txt");
++        let created = Arc::new(AtomicBool::new(false));
++        let handle = std::sync::Mutex::new(None);
++        let after = || {
++            let target = target.clone();
++            let created = created.clone();
++            let delay = Duration::from_micros(round * 150);
++            *handle.lock().unwrap() = Some(std::thread::spawn(move || {
++                std::thread::sleep(delay);
++                if let Ok(mut f) = fs::OpenOptions::new().write(true).create_new(true).open(&target) {
++                    f.write_all(b"competitor").unwrap();
++                    created.store(true, Ordering::SeqCst);
++                }
++            }));
++        };
++        let r =
++            p.upload(&wd, &[file("race.txt", "upload")], Hooks { after_end: Some(&after), ..Hooks::default() }).await;
++        handle.lock().unwrap().take().unwrap().join().unwrap();
++        match (created.load(Ordering::SeqCst), read(&target).as_str(), r.ok()) {
++            (false, "upload", true) => upload_first += 1,
++            (true, "upload", true) => replaced += 1,
++            (c, content, ok) => other.push(
++                format!("round {round}: competitor created={c}, file={content:?}, {}", r.show()).replace('\n', " ")
++                    + &format!(" ok={ok}"),
++            ),
++        }
++    }
++    say!(
++        "S7 40 rounds, competitor creates the file 0 to 5.85 ms after the end marker: upload won {upload_first}, competitor's file silently replaced {replaced}, other {}",
++        other.len()
++    );
++    for line in &other {
++        say!("S7   {line}");
++    }
++
++    // 8. When do names appear at the destination?
++    for (name, merge) in [("s8-new", false), ("s8-merge", true)] {
++        let wd = p.scene(name);
++        if merge {
++            fs::create_dir_all(wd.join("big")).unwrap();
++            fs::write(wd.join("big/existing.txt"), "existing").unwrap();
++        }
++        let mut items = vec![dir("big")];
++        let paths: Vec<String> = (0..300).map(|i| format!("big/f{i:03}.bin")).collect();
++        let body = vec![7u8; 20_000];
++        let leaked: Vec<(&'static str, Option<Vec<u8>>)> =
++            paths.into_iter().map(|s| (&*Box::leak(s.into_boxed_str()), Some(body.clone()))).collect();
++        items.extend(leaked);
++        let stop = Arc::new(AtomicBool::new(false));
++        let seen = Arc::new(std::sync::Mutex::new(Vec::<(u128, String)>::new()));
++        let start = Instant::now();
++        let watcher = {
++            let (stop, seen, wd) = (stop.clone(), seen.clone(), wd.clone());
++            std::thread::spawn(move || {
++                let mut last = String::new();
++                while !stop.load(Ordering::SeqCst) {
++                    let parent: Vec<String> = fs::read_dir(&wd)
++                        .map(|d| d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect())
++                        .unwrap_or_default();
++                    let mut parent = parent;
++                    parent.sort();
++                    let inside =
++                        fs::read_dir(wd.join("big")).map(|d| d.count()).map(|n| n.to_string()).unwrap_or("-".into());
++                    let state = format!("{parent:?} big={inside}");
++                    if state != last {
++                        seen.lock().unwrap().push((start.elapsed().as_micros(), state.clone()));
++                        last = state;
++                    }
++                    std::thread::sleep(Duration::from_micros(200));
++                }
++            })
++        };
++        let marks = std::sync::Mutex::new(Vec::<(&str, u128)>::new());
++        let end_at = || marks.lock().unwrap().push(("end marker sent", start.elapsed().as_micros()));
++        let r = p.upload(&wd, &items, Hooks { after_end: Some(&end_at), ..Hooks::default() }).await;
++        marks.lock().unwrap().push(("close received", start.elapsed().as_micros()));
++        tokio::time::sleep(Duration::from_millis(50)).await;
++        stop.store(true, Ordering::SeqCst);
++        watcher.join().unwrap();
++        say!("S8 {name}: 300 files in a folder, {}; marks {:?}", r.show(), marks.lock().unwrap());
++        for (at, state) in seen.lock().unwrap().iter() {
++            say!("S8   {at:>8} us  {state}");
++        }
++    }
++
++    // 9. An unanswered final write.
++    let wd = p.scene("s9a");
++    fs::write(wd.join("a.txt"), "old").unwrap();
++    let r = p
++        .upload(&wd, &[file("a.txt", "new")], Hooks { stop: Stop::AfterEnd(Duration::ZERO), ..Hooks::default() })
++        .await;
++    tokio::time::sleep(Duration::from_secs(3)).await;
++    say!("S9a stream dropped right after the end marker: {} -> after 3 s {}", r.show(), tree(&wd));
++    let wd = p.scene("s9b");
++    fs::write(wd.join("a.txt"), "old").unwrap();
++    let big = "x".repeat(MESSAGE * 3);
++    let items = [file("a.txt", "new"), (&*Box::leak("big.bin".to_owned().into_boxed_str()), Some(big.into_bytes()))];
++    let r = p.upload(&wd, &items, Hooks { stop: Stop::BeforeEnd, ..Hooks::default() }).await;
++    tokio::time::sleep(Duration::from_secs(3)).await;
++    let names: Vec<_> = fs::read_dir(&wd).unwrap().map(|e| e.unwrap().file_name()).collect();
++    say!(
++        "S9b stream dropped after the first message, before the end marker: {} -> after 3 s {} entries {names:?}, a.txt={:?}",
++        r.show(),
++        names.len(),
++        read(wd.join("a.txt"))
++    );
++
++    // The same drop, with the server partway through publishing a merge.
++    let body = vec![7u8; 20_000];
++    let names: Vec<&'static str> = (0..300).map(|i| &*Box::leak(format!("big/f{i:03}.bin").into_boxed_str())).collect();
++    let mut items: Vec<Item> = vec![dir("big")];
++    items.extend(names.iter().map(|n| (*n, Some(body.clone()))));
++    for ms in [0u64, 4, 7, 8, 9, 10, 11, 12, 14, 18, 30] {
++        let wd = p.scene(&format!("s9c-{ms}"));
++        fs::create_dir_all(wd.join("big")).unwrap();
++        fs::write(wd.join("big/existing.txt"), "existing").unwrap();
++        let r =
++            p.upload(&wd, &items, Hooks { stop: Stop::AfterEnd(Duration::from_millis(ms)), ..Hooks::default() }).await;
++        tokio::time::sleep(Duration::from_secs(2)).await;
++        let inside = fs::read_dir(wd.join("big")).unwrap().count();
++        let staging = fs::read_dir(&wd)
++            .unwrap()
++            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".rex-fs-"))
++            .count();
++        say!(
++            "S9c merge of 300 files, stream dropped {ms} ms after the end marker ({}): after 2 s big/ holds {inside} of 301 entries, {staging} staging folders left",
++            r.show()
++        );
++    }
++
++    // 10. Fresh destinations.
++    let wd = p.scene("s10a");
++    let r = p.upload(&wd, &[file("one.txt", "new")], Hooks { path: Some("fresh-name.txt"), ..Hooks::default() }).await;
++    say!("S10a one file to a name that does not exist: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s10b");
++    let r = p
++        .upload(&wd, &[file("a.txt", "a"), file("b.txt", "b")], Hooks { path: Some("fresh/"), ..Hooks::default() })
++        .await;
++    say!("S10b two files to a folder that does not exist: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s10c");
++    let r = p
++        .upload(&wd, &[file("a.txt", "a"), file("b.txt", "b")], Hooks { path: Some("fresh"), ..Hooks::default() })
++        .await;
++    say!("S10c two files to a name that does not exist, no trailing slash: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s10d");
++    let r = p
++        .upload(&wd, &[dir("Upload 1"), file("Upload 1/a.txt", "a"), file("Upload 1/b.txt", "b")], Hooks::default())
++        .await;
++    say!("S10d a wrapper folder around two files: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s10e");
++    let late = wd.join("fresh-name.txt");
++    let r = p
++        .upload(
++            &wd,
++            &[file("one.txt", "new")],
++            Hooks {
++                path: Some("fresh-name.txt"),
++                after_begin: Some(&|| fs::write(&late, "competitor").unwrap()),
++                ..Hooks::default()
++            },
++        )
++        .await;
++    say!("S10e competitor takes the fresh name after upload_begin: {} -> {}", r.show(), tree(&wd));
++    let wd = p.scene("s10f");
++    let late = wd.join("Upload 1");
++    let r = p
++        .upload(
++            &wd,
++            &[dir("Upload 1"), file("Upload 1/a.txt", "a")],
++            Hooks {
++                before_end: Some(&|| {
++                    fs::create_dir(&late).unwrap();
++                    fs::write(late.join("a.txt"), "competitor").unwrap();
++                }),
++                ..Hooks::default()
++            },
++        )
++        .await;
++    say!("S10f competitor takes the wrapper folder name and a file in it: {} -> {}", r.show(), tree(&wd));
++
++    // 11. The preflight listing the clients can make.
++    let wd = p.scene("s11");
++    fs::write(wd.join("Report.txt"), "x").unwrap();
++    fs::create_dir(wd.join("Photos")).unwrap();
++    symlink("missing", wd.join("broken")).unwrap();
++    for prefix in [None, Some("report"), Some("broken")] {
++        let l = p.list(&wd, prefix).await;
++        say!(
++            "S11 listing with prefix {prefix:?}: status {} truncated {} entries {}",
++            l["status"],
++            l["truncated"],
++            l["entries"]
++        );
++    }
++    // 12. Arguments that might ask for no replacement. The published schema
++    // lists none and says `additionalProperties: false`; check whether the
++    // server refuses them, and whether any changes what happens to a file
++    // that exists.
++    let guesses: [(&str, Value); 12] = [
++        ("overwrite", json!(false)),
++        ("replace", json!(false)),
++        ("exclusive", json!(true)),
++        ("no_clobber", json!(true)),
++        ("noclobber", json!(true)),
++        ("no_replace", json!(true)),
++        ("skip_existing", json!(true)),
++        ("fail_if_exists", json!(true)),
++        ("if_exists", json!("fail")),
++        ("on_conflict", json!("skip")),
++        ("on_conflict", json!("fail")),
++        ("mode", json!("create")),
++    ];
++    for (i, (key, value)) in guesses.into_iter().enumerate() {
++        let wd = p.scene(&format!("s12-{i}"));
++        fs::write(wd.join("a.txt"), "old").unwrap();
++        let r = p
++            .upload(&wd, &[file("a.txt", "new")], Hooks { extra: Some((key, value.clone())), ..Hooks::default() })
++            .await;
++        say!("S12 existing a.txt, upload_begin with {key}={value}: {} -> {}", r.show(), tree(&wd));
++    }
++    p.ctl.close();
++}
