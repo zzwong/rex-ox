@@ -527,6 +527,14 @@ async fn transfers_need_r23_and_the_fs_creator() {
 
     let err = check_support(&ctl, ctl.connection() + 1).await.unwrap_err();
     assert!(err.to_string().contains("changed"), "{err}");
+
+    let mut down = Server::new(|_| Box::pin(async {}));
+    down.creators = json!({"creators": [{"availability": {"state": "unavailable"}, "flavors": [{"flavor": FLAVOR}]}]});
+    let fake = down.start().await;
+    let ctl = connect(&fake).await;
+    let err = check_support(&ctl, ctl.connection()).await.unwrap_err();
+    assert_eq!(err.downcast_ref::<Unsupported>(), Some(&Unsupported::UnavailableCreator));
+    assert!(err.to_string().contains("unavailable"), "{err}");
 }
 
 fn upload_plan(name: &str) -> (local::tests::Scratch, UploadPlan) {

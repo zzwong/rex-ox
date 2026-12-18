@@ -750,6 +750,10 @@ impl Workspace {
                 self.file_transfer.creator = Some((connection, false));
                 self.toast(Unavailable::NoCreator.message(), false);
             }
+            Some(Unsupported::UnavailableCreator) => {
+                self.file_transfer.creator = Some((connection, false));
+                self.toast("This Rex server's file copying creator is unavailable", false);
+            }
             None => self.toast(format!("Couldn't check for file copying: {e:#}"), true),
         }
         cx.notify();

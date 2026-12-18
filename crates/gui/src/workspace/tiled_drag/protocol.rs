@@ -29,7 +29,6 @@ const NEW_WINDOW: &str = NewWindow::METHOD;
 const CLOSE: &str = "block.close";
 const FOCUS: &str = "session.focus_block";
 const FOCUS_WINDOW: &str = "session.focus_window";
-const CREATORS: &str = "block_creator.list";
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::workspace) struct Capabilities {
@@ -60,23 +59,19 @@ impl MethodCache {
         Self { control_id, connection, methods: HashSet::new(), shell: false }
     }
 
-    fn matches(&self, control_id: u64, connection: u64) -> bool {
+    pub(in crate::workspace) fn matches(&self, control_id: u64, connection: u64) -> bool {
         self.control_id == control_id && self.connection == connection
     }
 
-    async fn fetch(&mut self, ctl: &Control) {
-        self.fetch_methods(ctl).await;
-        if self.supports_cross_tab()
-            && self.has(CREATORS)
-            && self.has(CLOSE)
-            && (self.has(NEW_WINDOW) || self.has(NEW_SPLIT))
-            && let Ok(creators) = ctl.call_on_connection(self.connection, CREATORS, json!({})).await
-        {
-            self.shell = lists_flavor(&creators, session::SHELL_FLAVOR);
-        }
+    pub(in crate::workspace) fn set_shell(&mut self, shell: bool) {
+        self.shell = shell;
     }
 
-    async fn fetch_methods(&mut self, ctl: &Control) {
+    fn needs_creator_list(&self) -> bool {
+        self.supports_cross_tab() && self.has(CLOSE) && (self.has(NEW_WINDOW) || self.has(NEW_SPLIT))
+    }
+
+    async fn fetch(&mut self, ctl: &Control) {
         if let Ok(help) = ctl.call_on_connection(self.connection, "help.all", json!({})).await {
             // These are session methods, not methods contributed by a block creator.
             self.methods = help["methods"]
@@ -524,11 +519,19 @@ impl Workspace {
 
     fn apply_pane_drop_update(&mut self, update: Update) {
         match update {
-            Update::Methods(cache)
+            Update::Methods(mut cache)
                 if cache.matches(self.incarnation(), self.accepted_epoch())
                     && self.current_control(cache.connection) =>
             {
+                let connection = cache.connection;
+                if let Some(list) = self.creators.applied_list(connection) {
+                    cache.set_shell(lists_flavor(list, session::SHELL_FLAVOR));
+                }
+                let needs_creators = cache.needs_creator_list();
                 self.pane_drop_methods = Some(cache);
+                if needs_creators {
+                    self.ensure_creator_list();
+                }
             }
             Update::Ready { control_id, job, preflight, ready }
                 if control_id == self.incarnation()

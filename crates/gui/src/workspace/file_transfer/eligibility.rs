@@ -1,4 +1,5 @@
-use rex_core::{fs_transfer::MIN_REVISION, tunnel};
+use rex_core::{fs_transfer::MIN_REVISION, session, tunnel};
+use serde_json::Value;
 
 use super::*;
 
@@ -98,33 +99,125 @@ impl Workspace {
 
     /// Asks the server whether it offers the fs block, once per connection,
     /// so the palette's rows and the pane's menu can say when it doesn't.
+    /// The answer comes from the window's shared creator list.
     pub(crate) fn probe_transfer_support(&mut self, cx: &mut Context<Self>) {
         let connection = self.accepted_epoch();
-        let Some(ctl) = self.installed_control().cloned().filter(|_| self.current_control(connection)) else { return };
         if self.current_control_revision().is_none_or(|r| r < MIN_REVISION)
+            || self.installed_control().is_none_or(|_| !self.current_control(connection))
             || self.file_transfer.creator.is_some_and(|(asked, _)| asked == connection)
-            || self.file_transfer.probing == Some(connection)
         {
             return;
         }
+        if self.creators.applied_list(connection).is_some() {
+            self.apply_creator_list(connection, cx);
+            return;
+        }
+        if self.file_transfer.probing == Some(connection) {
+            return;
+        }
         self.file_transfer.probing = Some(connection);
-        let task = self.rt.spawn(async move {
-            let creators = ctl.call_on_connection(connection, "block_creator.list", json!({})).await.ok()?;
-            Some(tunnel::lists_flavor(&creators, fs_transfer::FLAVOR))
-        });
-        cx.spawn(async move |this, cx| {
-            let offered = task.await.ok().flatten();
-            let _ = this.update(cx, |ws, cx| {
-                if ws.file_transfer.probing == Some(connection) {
-                    ws.file_transfer.probing = None;
-                }
-                if let Some(offered) = offered {
-                    ws.file_transfer.creator = Some((connection, offered));
-                    ws.redraw_entered_stage(cx);
-                }
+        self.ensure_creator_list();
+    }
+
+    /// Notes the connection the window is using and re-reads a creator list
+    /// it held before a reconnect.
+    pub(crate) fn observe_creators(&mut self) {
+        let (connection, revision) = (self.accepted_epoch(), self.current_control_revision());
+        let Some(revision) = revision else { return };
+        if !self.current_control(connection) || self.installed_control().is_none() {
+            return;
+        }
+        if let Some(fetch) = self.creators.observe_connection(connection, revision) {
+            self.launch_creator_fetch(fetch);
+        }
+    }
+
+    /// Requests the shared creator list when the current connection has no
+    /// fresh one.
+    pub(crate) fn ensure_creator_list(&mut self) {
+        let (connection, revision) = (self.accepted_epoch(), self.current_control_revision());
+        let Some(revision) = revision else { return };
+        if !self.current_control(connection) || self.installed_control().is_none() {
+            return;
+        }
+        if let Some(fetch) = self.creators.ensure_fetch(connection, revision) {
+            self.launch_creator_fetch(fetch);
+        }
+    }
+
+    pub(crate) fn on_creators_reply(
+        &mut self,
+        connection: u64,
+        fetch: rex_core::refresh::CreatorFetch,
+        seq: Option<u64>,
+        value: Option<Value>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.current_control(connection) && fetch.connection == connection {
+            // A reply after the connection stopped being current cannot apply.
+            self.creators.finish(fetch, None, Err(()));
+            return;
+        }
+        let finished = self.creators.finish(fetch, seq, value.ok_or(()));
+        if finished.applied {
+            self.apply_creator_list(fetch.connection, cx);
+        }
+        if let Some(follow_up) = finished.follow_up {
+            self.launch_creator_fetch(follow_up);
+        }
+    }
+
+    pub(crate) fn apply_creator_list(&mut self, connection: u64, cx: &mut Context<Self>) {
+        let Some(list) = self.creators.applied_list(connection).cloned() else { return };
+        self.file_transfer.creator = Some((connection, tunnel::lists_flavor(&list, fs_transfer::FLAVOR)));
+        if self.file_transfer.probing == Some(connection) {
+            self.file_transfer.probing = None;
+        }
+        let (shell, incarnation) = (tunnel::lists_flavor(&list, session::SHELL_FLAVOR), self.incarnation());
+        if let Some(cache) = &mut self.pane_drop_methods
+            && cache.matches(incarnation, connection)
+        {
+            cache.set_shell(shell);
+        }
+        self.redraw_entered_stage(cx);
+    }
+
+    pub(crate) fn launch_creator_fetch(&mut self, fetch: rex_core::refresh::CreatorFetch) {
+        let Some(ctl) = self.installed_control().cloned() else {
+            self.creators.finish(fetch, None, Err(()));
+            return;
+        };
+        let (client, incarnation, tx) = (ctl.client_id.clone(), self.incarnation(), self.msg_tx.clone());
+        self.rt.spawn(async move {
+            let (value, seq) = match ctl.call_seq_on_connection(fetch.connection, "block_creator.list", json!({})).await
+            {
+                Ok((value, seq)) => (Some(value), Some(seq)),
+                Err(_) => (None, None),
+            };
+            let _ = tx.send(super::super::Msg::Creators {
+                client,
+                incarnation,
+                connection: fetch.connection,
+                fetch,
+                seq,
+                value,
             });
-        })
-        .detach();
+        });
+    }
+
+    pub(crate) fn on_block_creators_changed(&mut self, seq: u64, ev: &Value, connection: u64) {
+        let Some(revision) = self.current_control_revision() else { return };
+        let Some(generation) = ev["payload"]["generation"].as_u64() else { return };
+        if let Some(fetch) = self.creators.note_block_creators_changed(connection, revision, generation, Some(seq)) {
+            self.launch_creator_fetch(fetch);
+        }
+    }
+
+    pub(crate) fn on_creator_changed(&mut self, seq: u64, connection: u64) {
+        let Some(revision) = self.current_control_revision() else { return };
+        if let Some(fetch) = self.creators.note_creator_changed(connection, revision, Some(seq)) {
+            self.launch_creator_fetch(fetch);
+        }
     }
 }
 

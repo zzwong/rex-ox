@@ -132,6 +132,11 @@ impl Workspace {
             }
             Some(DroppedState::Hosts) => self.invalidate_home_hosts(None, cx),
             Some(DroppedState::Keymap) => self.queue_repair(Projection::Keymap, seq),
+            Some(DroppedState::Creators) => {
+                if let Some(fetch) = self.creators.invalidate_gap(Some(seq)) {
+                    self.launch_creator_fetch(fetch);
+                }
+            }
             Some(DroppedState::Tailscale) if server::same_server(self.endpoint(), &self.local_server) => {
                 if let Some(settings) =
                     cx.windows().into_iter().find_map(|w| w.downcast::<crate::settings_window::SettingsWindow>())
@@ -171,6 +176,8 @@ impl Workspace {
                 return;
             }
             self.keymap_request += 1;
+            self.keymap_in_flight = Some((scope.1, self.keymap_request));
+            self.keymap_changed_pending = None;
             Some((self.keymap_request, self.keymap_registration(self.current_control_revision().unwrap())))
         } else {
             None

@@ -82,6 +82,7 @@ pub enum DroppedState<'a> {
     Ports { session: &'a str, block: &'a str },
     Hosts,
     Keymap,
+    Creators,
     Tailscale,
 }
 
@@ -108,6 +109,7 @@ impl<'a> DroppedState<'a> {
             }
             "hosts_changed" => Self::Hosts,
             "keymap_changed" => Self::Keymap,
+            "block_creators_changed" | "creator_changed" => Self::Creators,
             "tailscale_status_changed" => Self::Tailscale,
             "block_event" if fields["creator_name"] == "com.superlogical.terminal" => {
                 let (session, block) = (session()?, id("block_id")?);
@@ -166,6 +168,8 @@ mod tests {
                 Some(DroppedState::Terminal { session: "s", block: "b", field: TerminalState::Title }),
             ),
             ("block_event", "ports_changed", Some(DroppedState::Ports { session: "s", block: "b" })),
+            ("block_creators_changed", "", Some(DroppedState::Creators)),
+            ("creator_changed", "", Some(DroppedState::Creators)),
             ("block_event", "desktop_notification", None),
             ("block_event", "clipboard_written", None),
             ("client_prompt_requested", "", None),

@@ -150,6 +150,8 @@ pub enum Unsupported {
     Revision(u64),
     /// The server doesn't offer the fs block.
     NoCreator,
+    /// The server lists the fs creator while reporting it unavailable.
+    UnavailableCreator,
 }
 
 impl fmt::Display for Unsupported {
@@ -159,6 +161,7 @@ impl fmt::Display for Unsupported {
                 write!(f, "this connection uses Rex API r{r}; copying files needs r{MIN_REVISION} or newer")
             }
             Self::NoCreator => write!(f, "this Rex server doesn't offer file copying"),
+            Self::UnavailableCreator => write!(f, "this Rex server's file copying creator is unavailable"),
         }
     }
 }
@@ -239,7 +242,12 @@ pub async fn check_support(ctl: &Control, connection: u64) -> Result<()> {
     }
     let creators = ctl.call_on_connection(connection, "block_creator.list", json!({})).await?;
     if !lists_flavor(&creators, FLAVOR) {
-        return Err(Unsupported::NoCreator.into());
+        let unsupported = if crate::tunnel::lists_flavor_unavailable(&creators, FLAVOR) {
+            Unsupported::UnavailableCreator
+        } else {
+            Unsupported::NoCreator
+        };
+        return Err(unsupported.into());
     }
     Ok(())
 }

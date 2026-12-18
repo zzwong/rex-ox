@@ -78,6 +78,9 @@ pub struct ServerKeymap {
     /// The configuration file's hash, to tell a `keymap_changed` event
     /// that changes nothing.
     pub hash: String,
+    /// The server process that produced this keymap. Together with `hash`
+    /// it identifies the keymap across a server restart.
+    pub instance_id: String,
     /// Where `init.lua` is, on the server's machine.
     pub config_path: Option<String>,
 }
@@ -155,6 +158,7 @@ impl ServerKeymap {
             repeating_actions,
             problems,
             hash: v["config"]["hash"].as_str().unwrap_or_default().to_owned(),
+            instance_id: v["config"]["instance_id"].as_str().unwrap_or_default().to_owned(),
             config_path: v["config"]["path"].as_str().filter(|p| !p.is_empty()).map(str::to_owned),
         }
     }

@@ -387,6 +387,15 @@ pub enum Msg {
         value: Option<Value>,
         ready: Option<oneshot::Sender<()>>,
     },
+    /// What `block_creator.list` answered.
+    Creators {
+        client: String,
+        incarnation: u64,
+        connection: u64,
+        fetch: rex_core::refresh::CreatorFetch,
+        seq: Option<u64>,
+        value: Option<Value>,
+    },
     /// A truncated scan needs admission before the picker reads its stored list.
     PortPreview(crate::forward::Stamp, u64, Value),
     PortHints(crate::forward::Scan, crate::forward::PortList),
@@ -730,6 +739,13 @@ pub struct Workspace {
     keymap_request: u64,
     /// Connection and request number of the last resolved shortcut map.
     keymap_stamp: Option<(u64, u64)>,
+    /// The newest keymap request still waiting for its reply.
+    keymap_in_flight: Option<(u64, u64)>,
+    /// The hash from a `keymap_changed` event that arrived while a read was
+    /// in flight.
+    keymap_changed_pending: Option<String>,
+    /// The block creators the server last listed on the current connection.
+    creators: rex_core::refresh::CreatorCache,
     pub key_state: crate::server_keymap::KeyState,
     key_repeat: Option<(RepeatKey, KeyRepeat)>,
     /// Commands a script's action asked for. They run at the next frame,
@@ -1552,6 +1568,9 @@ impl Workspace {
             server_keymap: None,
             keymap_request: 0,
             keymap_stamp: None,
+            keymap_in_flight: None,
+            keymap_changed_pending: None,
+            creators: rex_core::refresh::CreatorCache::new(),
             key_state: Default::default(),
             key_repeat: None,
             queued: Vec::new(),
@@ -1776,6 +1795,7 @@ impl Workspace {
         self.control_state.install(bootstrap, ctl);
         self.bind_clipboard(instance_id.as_deref().unwrap_or_default(), connection, cx);
         self.fetch_pane_drop_methods();
+        self.observe_creators();
         if self.palette.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Commands) {
             self.probe_server_restart(cx);
             self.probe_transfer_support(cx);
@@ -2193,18 +2213,37 @@ impl Workspace {
                 {
                     return;
                 }
-                if let Some(value) = value {
+                if let Some(value) = &value {
                     // The connection's instance proof is independent of shortcut freshness.
                     if let Some(id) = value["config"]["instance_id"].as_str() {
                         self.bind_clipboard(id, connection, cx);
                     }
-                    if request == self.keymap_request {
-                        self.apply_current_keymap(request, value, cx);
-                    }
+                }
+                let latest = request == self.keymap_request;
+                if latest {
+                    self.keymap_in_flight = None;
+                }
+                if let Some(value) = value
+                    && latest
+                {
+                    let pending = self.keymap_changed_pending.take();
+                    self.apply_current_keymap(request, value, cx);
+                    self.finish_keymap_pending(pending, connection);
+                } else if latest {
+                    let pending = self.keymap_changed_pending.take();
+                    self.finish_keymap_pending(pending, connection);
                 }
                 if let Some(ready) = ready {
                     let _ = ready.send(());
                 }
+            }
+            Msg::Creators { client, incarnation, connection, fetch, seq, value } => {
+                if incarnation != self.incarnation()
+                    || self.installed_control().is_none_or(|ctl| ctl.client_id != client)
+                {
+                    return;
+                }
+                self.on_creators_reply(connection, fetch, seq, value, cx);
             }
             Msg::PortPreview(request, seq, preview) => self.receive_forward_preview(request, seq, preview),
             Msg::PortHints(scan, list) => self.receive_forward_hints(scan, list),
@@ -2628,7 +2667,10 @@ impl Workspace {
             }
         }
         match ev["type"].as_str() {
-            Some("keymap_changed") => self.on_keymap_changed(ev),
+            Some("keymap_changed") if self.current_control(source.0) => self.on_keymap_changed(ev),
+            Some("block_creators_changed") if self.current_control(source.0) => {
+                self.on_block_creators_changed(seq, ev, source.0)
+            }
             Some("hosts_changed") => self.on_home_hosts_changed(ev, cx),
             Some("tailscale_status_changed") => self.on_tailscale_status(ev, cx),
             Some("session_created") => {
@@ -2672,6 +2714,9 @@ impl Workspace {
             Some("session_event") => {
                 let session = ev["payload"]["session_id"].as_str().unwrap_or_default();
                 let inner = &ev["payload"]["event"];
+                if inner["type"] == "creator_changed" && self.current_control(source.0) {
+                    self.on_creator_changed(seq, source.0);
+                }
                 if inner["type"] == "block_closed"
                     && let Some(block) = inner["payload"]["block_id"].as_str()
                 {
@@ -2910,6 +2955,7 @@ impl Workspace {
         let continuous = back.continuous();
         self.sidebar_control_since = Some(Instant::now());
         self.fetch_pane_drop_methods();
+        self.observe_creators();
         self.local_pane_focus = None;
         let fresh_display = self.displayed.begin_back(back);
         self.presenters_transition(presenter_window::Transition::AcceptedBack { continuous }, cx);
@@ -3476,6 +3522,8 @@ pub(crate) use create_notice::{creation_error_toast, shell_creation_error};
 pub(crate) use clipboard::tests::with_pending_clipboard_read;
 #[cfg(test)]
 mod creation_tests;
+#[cfg(test)]
+mod refresh_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
