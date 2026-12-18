@@ -4,7 +4,10 @@
 
 use std::{
     collections::HashMap,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -66,7 +69,6 @@ enum SheetCommand {
     Approve(DeviceId),
     Reject(DeviceId),
     CheckAgain,
-    CloseWindow,
     Shutdown { close: bool },
 }
 
@@ -104,6 +106,7 @@ enum SheetEvent {
 struct SheetSession {
     id: u64,
     commands: UnboundedSender<SheetCommand>,
+    shutting_down: Arc<AtomicBool>,
 }
 
 pub(crate) struct PairingSheet {
@@ -211,6 +214,8 @@ struct Worker {
     polling: bool,
     next_tick: Instant,
     reconnect_until: Option<Instant>,
+    shutting_down: Arc<AtomicBool>,
+    window_closed_on_shutdown: bool,
 }
 
 impl Worker {
@@ -282,11 +287,11 @@ impl Worker {
         let Some(until) = self.reconnect_until else {
             return;
         };
-        if self.ctl.is_up() {
-            self.reconnect_until = None;
-            return;
-        }
-        let read = tokio::time::timeout(Duration::from_millis(500), read_status_once(&self.endpoint)).await;
+        let read = if self.ctl.is_up() {
+            tokio::time::timeout(Duration::from_millis(500), self.read_status()).await
+        } else {
+            tokio::time::timeout(Duration::from_millis(500), read_status_once(&self.endpoint)).await
+        };
         match read {
             Ok(Ok((instance_id, status))) => {
                 self.reconnect_until = None;
@@ -315,6 +320,14 @@ impl Worker {
         let connection = self.ctl.connection();
         match session::pairing_open(&self.ctl, connection, None).await {
             Ok((link, status)) => {
+                if self.shutting_down.load(Ordering::Acquire) {
+                    let connection = self.ctl.connection();
+                    let _ = session::pairing_close(&self.ctl, connection).await;
+                    self.tracked_open_until = None;
+                    self.polling = false;
+                    self.window_closed_on_shutdown = true;
+                    return;
+                }
                 self.remember_deadline(&status);
                 self.polling = true;
                 self.next_tick = Instant::now() + POLL_INTERVAL;
@@ -399,13 +412,6 @@ impl Worker {
         }
     }
 
-    async fn close_window(&mut self) {
-        self.ensure_up().await;
-        let connection = self.ctl.connection();
-        let _ = session::pairing_close(&self.ctl, connection).await;
-        self.tracked_open_until = None;
-    }
-
     async fn check_again(&mut self) {
         self.ensure_up().await;
         let result = match self.read_status().await {
@@ -454,6 +460,7 @@ fn run_worker(
     mut commands: UnboundedReceiver<SheetCommand>,
     events: UnboundedSender<SheetEvent>,
     start: SheetStart,
+    shutting_down: Arc<AtomicBool>,
 ) {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
     let Ok(rt) = rt else {
@@ -465,7 +472,6 @@ fn run_worker(
             Ok(value) => value,
             Err(_) => {
                 let _ = events.send(SheetEvent::LostContact);
-                wait_without_connection(commands).await;
                 return;
             }
         };
@@ -478,6 +484,8 @@ fn run_worker(
             polling: false,
             next_tick: Instant::now() + POLL_INTERVAL,
             reconnect_until: None,
+            shutting_down,
+            window_closed_on_shutdown: false,
         };
         let initial_ok = match worker.read_status().await {
             Ok((instance_id, status)) => {
@@ -514,9 +522,8 @@ fn run_worker(
                             worker.choose(ChoiceAction::Reject, id).await;
                         }
                         Some(SheetCommand::CheckAgain) => worker.check_again().await,
-                        Some(SheetCommand::CloseWindow) => worker.close_window().await,
                         Some(SheetCommand::Shutdown { close }) => {
-                            if close {
+                            if close && !worker.window_closed_on_shutdown {
                                 let connection = worker.ctl.connection();
                                 let _ = session::pairing_close(&worker.ctl, connection).await;
                             }
@@ -542,16 +549,6 @@ fn run_worker(
     });
 }
 
-async fn wait_without_connection(mut commands: UnboundedReceiver<SheetCommand>) {
-    while let Some(command) = commands.recv().await {
-        match command {
-            SheetCommand::Shutdown { .. } => break,
-            SheetCommand::CheckAgain => {}
-            _ => {}
-        }
-    }
-}
-
 fn close_window_best_effort(endpoint: String) {
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
@@ -570,7 +567,7 @@ fn close_window_best_effort(endpoint: String) {
 }
 
 impl SettingsWindow {
-    pub(super) fn sync_pair_sheet_after_status(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_pair_sheet_after_status(&mut self) {
         if self.modal != Some(Modal::Pair) || self.pair_sheet.is_some() {
             return;
         }
@@ -586,7 +583,6 @@ impl SettingsWindow {
         let endpoint = self.server.local_endpoint.clone();
         let instance_id = Some(info.status.instance_id.clone()).filter(|id| !id.trim().is_empty());
         self.pair_sheet = Some(PairingSheet::new(endpoint, instance_id, false, SheetPhase::Tailscale));
-        self.start_pair_sheet_session(SheetStart::PollOnly, cx);
     }
 
     pub(super) fn reset_pair_sheet_for_request(&mut self, cx: &mut Context<Self>) {
@@ -640,8 +636,10 @@ impl SettingsWindow {
         let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
-        sheet.session = Some(SheetSession { id: session_id, commands: command_tx });
-        std::thread::spawn(move || run_worker(endpoint, command_rx, event_tx, start));
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        sheet.session =
+            Some(SheetSession { id: session_id, commands: command_tx, shutting_down: shutting_down.clone() });
+        std::thread::spawn(move || run_worker(endpoint, command_rx, event_tx, start, shutting_down));
         cx.spawn(async move |this, cx| {
             while let Some(event) = event_rx.recv().await {
                 let _ = this.update_in(cx, |sw, window, cx| {
@@ -658,6 +656,7 @@ impl SettingsWindow {
         let mut close_endpoint = None;
         if let Some(sheet) = self.pair_sheet.as_mut() {
             if let Some(session) = sheet.session.take() {
+                session.shutting_down.store(true, Ordering::Release);
                 if session.commands.send(SheetCommand::Shutdown { close: owned }).is_err() {
                     close_endpoint = owned.then(|| sheet.endpoint.clone());
                 }
@@ -785,19 +784,16 @@ impl SettingsWindow {
     }
 
     pub(super) fn use_tailscale_instead(&mut self, cx: &mut Context<Self>) {
-        let Some(sheet) = self.pair_sheet.as_mut() else {
+        let Some(sheet) = self.pair_sheet.as_ref() else {
             return;
         };
         if sheet.review || sheet.phase == SheetPhase::Tailscale {
             return;
         }
-        let owned = sheet.owns_window();
-        let has_session = sheet.session.is_some();
-        if let Some(session) = &sheet.session
-            && owned
-        {
-            let _ = session.commands.send(SheetCommand::CloseWindow);
-        }
+        self.stop_sheet_session(true, true, cx);
+        let Some(sheet) = self.pair_sheet.as_mut() else {
+            return;
+        };
         sheet.phase = SheetPhase::Tailscale;
         sheet.request = None;
         sheet.approved_name = None;
@@ -808,11 +804,6 @@ impl SettingsWindow {
         sheet.pending_choice = None;
         sheet.pending_target = None;
         sheet.announced_request = None;
-        if !has_session {
-            sheet.session = None;
-            self.start_pair_sheet_session(SheetStart::PollOnly, cx);
-        }
-        self.drop_sheet_link_clearing_clipboard(cx);
         cx.notify();
     }
 
@@ -833,10 +824,18 @@ impl SettingsWindow {
         if sheet.phase != SheetPhase::LostContact {
             return;
         }
-        let Some(session) = &sheet.session else {
-            return;
-        };
-        let _ = session.commands.send(SheetCommand::CheckAgain);
+        let sent =
+            sheet.session.as_ref().is_some_and(|session| session.commands.send(SheetCommand::CheckAgain).is_ok());
+        if !sent {
+            let reopen = sheet.lost_from == SheetPhase::Opening;
+            sheet.session = None;
+            if reopen {
+                sheet.phase = SheetPhase::Opening;
+                self.start_pair_sheet_session(SheetStart::OpenLink, cx);
+            } else {
+                self.start_pair_sheet_session(SheetStart::PollOnly, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -891,6 +890,10 @@ impl SettingsWindow {
         if self.searching() {
             self.clear_search(window, cx);
         }
+        if self.pair_sheet.is_some() {
+            self.stop_sheet_session(true, true, cx);
+            self.pair_sheet = None;
+        }
         self.open_modal(Modal::Pair, window, cx);
         let endpoint = self.server.local_endpoint.clone();
         let instance_id = self
@@ -914,10 +917,8 @@ impl SettingsWindow {
         match event {
             SheetEvent::Status(snapshot) => self.apply_sheet_status(session_id, snapshot, cx),
             SheetEvent::Opened { instance_id, link, status } => {
-                let mut ours = None;
                 if let Some(sheet) = self.pair_sheet.as_mut() {
                     sheet.instance_id = Some(instance_id);
-                    ours = status.open_until.clone();
                     sheet.phase = SheetPhase::LinkReady;
                     sheet.link = Some(link);
                     sheet.our_open_until = status.open_until.clone();
@@ -931,7 +932,6 @@ impl SettingsWindow {
                     sheet.announced_request = None;
                     sheet.unconfirmed.clear();
                 }
-                let _ = ours;
                 cx.notify();
             }
             SheetEvent::OpenFailed { failure, status } => {
@@ -1356,6 +1356,7 @@ mod tests {
     enum Behavior {
         Default,
         Reply(Value),
+        Delay(Duration),
         Drop,
     }
 
@@ -1366,6 +1367,8 @@ mod tests {
         calls: HashMap<String, usize>,
         log: Vec<(u64, String, StdInstant)>,
         next_connection: u64,
+        refuse_connections: bool,
+        refuse_fresh_connections: bool,
     }
 
     struct ScriptedServer {
@@ -1396,6 +1399,18 @@ mod tests {
 
         fn set_behavior(&self, method: &str, behavior: Behavior) {
             self.state.lock().unwrap().behaviors.insert(method.to_owned(), behavior);
+        }
+
+        fn set_refuse_connections(&self, refuse: bool) {
+            self.state.lock().unwrap().refuse_connections = refuse;
+        }
+
+        fn set_refuse_fresh_connections(&self, refuse: bool) {
+            self.state.lock().unwrap().refuse_fresh_connections = refuse;
+        }
+
+        fn stop(&mut self) {
+            self.runtime.take();
         }
 
         fn link(&self) -> String {
@@ -1457,11 +1472,6 @@ mod tests {
             Message,
             handshake::server::{Request, Response},
         };
-        let connection = {
-            let mut st = state.lock().unwrap();
-            st.next_connection += 1;
-            st.next_connection
-        };
         #[allow(clippy::result_large_err)]
         let mut ws = tokio_tungstenite::accept_hdr_async(stream, |_: &Request, mut response: Response| {
             response
@@ -1471,7 +1481,19 @@ mod tests {
         })
         .await
         .unwrap();
-        let _hello = ws.next().await.unwrap().unwrap();
+        let hello = match ws.next().await {
+            Some(Ok(Message::Text(text))) => text,
+            _ => return,
+        };
+        let hello: Value = serde_json::from_str(hello.as_str()).unwrap_or(Value::Null);
+        if state.lock().unwrap().refuse_fresh_connections && hello.get("reconnect_token").is_none() {
+            return;
+        }
+        let connection = {
+            let mut st = state.lock().unwrap();
+            st.next_connection += 1;
+            st.next_connection
+        };
         let welcome = json!({
             "type": "welcome", "protocol": rex_core::control::CONTROL_SUBPROTOCOL,
             "api_revision": 41, "api_min_revision": 0, "api_server_revision": 41,
@@ -1506,7 +1528,10 @@ mod tests {
                         break;
                     }
                 }
-                Behavior::Default => {
+                Behavior::Default | Behavior::Delay(_) => {
+                    if let Behavior::Delay(delay) = behavior {
+                        tokio::time::sleep(delay).await;
+                    }
                     let Some(payload) = payload else {
                         let reply = json!({
                             "type": "response", "id": reply_id,
@@ -1539,11 +1564,17 @@ mod tests {
             calls: HashMap::new(),
             log: Vec::new(),
             next_connection: 0,
+            refuse_connections: false,
+            refuse_fresh_connections: false,
         }));
         let server_state = state.clone();
         runtime.spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { break };
+                if server_state.lock().unwrap().refuse_connections {
+                    drop(stream);
+                    continue;
+                }
                 let state = server_state.clone();
                 tokio::spawn(async move { handle_scripted_connection(stream, state).await });
             }
@@ -1604,7 +1635,7 @@ mod tests {
                 && sw
                     .pair_sheet
                     .as_ref()
-                    .is_some_and(|sheet| sheet.phase == SheetPhase::Tailscale && sheet.session.is_some())
+                    .is_some_and(|sheet| sheet.phase == SheetPhase::Tailscale && sheet.session.is_none())
         });
         window.draw();
     }
@@ -1673,6 +1704,156 @@ mod tests {
                     sw.pair_sheet.as_ref().is_some_and(|sheet| sheet.phase == SheetPhase::LinkReady)
                 });
                 assert_eq!(server.calls("server.pairing.open"), 1);
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn tailscale_phase_does_not_poll_or_react_to_server_stop() {
+        with_sheet_test(
+            module_path!(),
+            "tailscale_phase_does_not_poll_or_react_to_server_stop",
+            status_reply(on_status()),
+            |app, mut window, mut server, _| {
+                open_pair_sheet(app, &mut window);
+                let status_calls = server.calls("server.status");
+                let log_len = server.log().len();
+                std::thread::sleep(Duration::from_millis(1200));
+                app.run_until_parked();
+                assert_eq!(server.calls("server.status"), status_calls, "the Tailscale phase makes no status calls");
+                assert_eq!(server.log().len(), log_len);
+                window.read(|sw, _| {
+                    let sheet = sw.pair_sheet.as_ref().expect("sheet");
+                    assert_eq!(sheet.phase, SheetPhase::Tailscale);
+                    assert!(sheet.session.is_none());
+                    assert!(sheet.link.is_none());
+                });
+                server.stop();
+                std::thread::sleep(Duration::from_millis(300));
+                app.run_until_parked();
+                window.read(|sw, _| {
+                    let sheet = sw.pair_sheet.as_ref().expect("sheet");
+                    assert_eq!(sheet.phase, SheetPhase::Tailscale);
+                    assert!(sheet.session.is_none());
+                    assert!(sheet.link.is_none());
+                    assert!(sheet.notice.is_none());
+                });
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn use_tailscale_instead_stops_the_link_session() {
+        with_sheet_test(
+            module_path!(),
+            "use_tailscale_instead_stops_the_link_session",
+            status_reply(on_status()),
+            |app, mut window, server, _| {
+                open_link_ready(app, &mut window);
+                window.update(|sw, _, cx| sw.use_tailscale_instead(cx));
+                wait_for(app, &mut window, "the Tailscale sheet without a session", |sw| {
+                    sw.pair_sheet
+                        .as_ref()
+                        .is_some_and(|sheet| sheet.phase == SheetPhase::Tailscale && sheet.session.is_none())
+                        && server.calls("server.pairing.close") == 1
+                });
+                let status_calls = server.calls("server.status");
+                std::thread::sleep(Duration::from_millis(1200));
+                app.run_until_parked();
+                assert_eq!(server.calls("server.status"), status_calls, "the Tailscale sheet stops polling");
+                window.read(|sw, _| {
+                    let sheet = sw.pair_sheet.as_ref().expect("sheet");
+                    assert!(sheet.link.is_none());
+                    assert!(sheet.our_open_until.is_none());
+                });
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn failed_first_connection_exits_worker_and_retry_starts_fresh_session() {
+        with_sheet_test(
+            module_path!(),
+            "failed_first_connection_exits_worker_and_retry_starts_fresh_session",
+            status_reply(on_status()),
+            |app, mut window, server, _| {
+                open_pair_sheet(app, &mut window);
+                server.set_refuse_connections(true);
+                window.update(|sw, _, cx| sw.begin_pairing_link(cx));
+                wait_for(app, &mut window, "lost contact after a failed connect", |sw| {
+                    sw.pair_sheet
+                        .as_ref()
+                        .is_some_and(|sheet| sheet.phase == SheetPhase::LostContact && sheet.session.is_some())
+                });
+                let stale_id = window.read(|sw, _| sw.pair_sheet.as_ref().unwrap().session.as_ref().unwrap().id);
+                server.set_refuse_connections(false);
+                window.update(|sw, _, cx| sw.check_pairing_contact(cx));
+                wait_for(app, &mut window, "the fresh link session", |sw| {
+                    sw.pair_sheet
+                        .as_ref()
+                        .is_some_and(|sheet| sheet.phase == SheetPhase::LinkReady && sheet.link.is_some())
+                });
+                window.read(|sw, _| {
+                    let sheet = sw.pair_sheet.as_ref().unwrap();
+                    assert_ne!(
+                        sheet.session.as_ref().unwrap().id,
+                        stale_id,
+                        "a fresh session replaced the dead worker"
+                    );
+                });
+                assert_eq!(server.calls("server.pairing.open"), 1);
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn reconnect_reads_status_and_shows_restart_copy() {
+        with_sheet_test(
+            module_path!(),
+            "reconnect_reads_status_and_shows_restart_copy",
+            status_reply(on_status()),
+            |app, mut window, server, _| {
+                open_link_ready(app, &mut window);
+                server.set_refuse_fresh_connections(true);
+                server.set_behavior("server.status", Behavior::Drop);
+                wait_for(app, &mut window, "lost contact on the dropped control", |sw| {
+                    sw.pair_sheet.as_ref().is_some_and(|sheet| sheet.phase == SheetPhase::LostContact)
+                });
+                server.set_status_reply(status_reply_with(on_status(), "lab-beta"));
+                server.set_behavior("server.status", Behavior::Default);
+                wait_for(app, &mut window, "the restart copy", |sw| {
+                    sw.pair_sheet.as_ref().is_some_and(|sheet| sheet.phase == SheetPhase::ServerRestarted)
+                });
+                window.read(|sw, _| {
+                    let sheet = sw.pair_sheet.as_ref().unwrap();
+                    assert!(sheet.link.is_none(), "the link is dropped after the restart");
+                });
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn done_while_opening_closes_the_opened_window() {
+        with_sheet_test(
+            module_path!(),
+            "done_while_opening_closes_the_opened_window",
+            status_reply(on_status()),
+            |app, mut window, server, _| {
+                open_pair_sheet(app, &mut window);
+                server.set_behavior("server.pairing.open", Behavior::Delay(Duration::from_millis(400)));
+                window.update(|sw, _, cx| sw.begin_pairing_link(cx));
+                wait_for(app, &mut window, "the in-flight open", |sw| {
+                    sw.pair_sheet.as_ref().is_some_and(|sheet| sheet.phase == SheetPhase::Opening)
+                        && server.calls("server.pairing.open") == 1
+                });
+                window.update(|sw, _, cx| sw.close_modal(cx));
+                wait_for(app, &mut window, "the opened window to close", |sw| {
+                    sw.modal.is_none() && server.calls("server.pairing.close") == 1
+                });
+                std::thread::sleep(Duration::from_millis(1200));
+                app.run_until_parked();
+                assert_eq!(server.calls("server.pairing.open"), 1, "the open is never resent");
+                assert_eq!(server.calls("server.pairing.close"), 1, "the window opened after Done is closed");
             },
         );
     }
@@ -1749,7 +1930,9 @@ mod tests {
                     cx.notify();
                 });
                 wait_for(app, &mut window, "a fresh sheet", |sw| {
-                    sw.pair_sheet.as_ref().is_some_and(|sheet| sheet.session.is_some())
+                    sw.pair_sheet
+                        .as_ref()
+                        .is_some_and(|sheet| sheet.phase == SheetPhase::Tailscale && sheet.session.is_none())
                 });
                 window.update(|sw, _, cx| sw.begin_pairing_link(cx));
                 wait_for(app, &mut window, "our fresh link", |sw| {
@@ -2076,7 +2259,9 @@ mod tests {
                     cx.notify();
                 });
                 wait_for(app, &mut window, "a fresh sheet", |sw| {
-                    sw.pair_sheet.as_ref().is_some_and(|sheet| sheet.session.is_some())
+                    sw.pair_sheet
+                        .as_ref()
+                        .is_some_and(|sheet| sheet.phase == SheetPhase::Tailscale && sheet.session.is_none())
                 });
                 window.update(|sw, _, cx| sw.begin_pairing_link(cx));
                 wait_for(app, &mut window, "a fresh link", |sw| {
@@ -2185,7 +2370,7 @@ mod tests {
                 sw.server.pairing = Ok("https://lab-alpha.tailfixture.ts.net".to_owned());
                 sw.modal = Some(Modal::Pair);
                 sw.modal_focus.focus(window, cx);
-                sw.sync_pair_sheet_after_status(cx);
+                sw.sync_pair_sheet_after_status();
                 assert!(sw.pair_sheet.is_none());
                 cx.notify();
             })

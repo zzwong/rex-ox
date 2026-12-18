@@ -576,7 +576,7 @@ impl SettingsWindow {
         self.server_state.load = ServerLiveLoad::Ready(Box::new(info));
         self.server_state.pairing_policy = pairing_policy;
         self.sync_server_uptime_timer(cx);
-        self.sync_pair_sheet_after_status(cx);
+        self.sync_pair_sheet_after_status();
     }
 
     pub(super) fn sync_server_uptime_timer(&mut self, cx: &Context<Self>) {
@@ -1959,7 +1959,7 @@ impl SettingsWindow {
                 Glyph::Server,
                 title,
                 // Stop and Start name the socket in their message.
-                if matches!(action, ServerAction::Stop | ServerAction::Start) { "" } else { endpoint },
+                Some(if matches!(action, ServerAction::Stop | ServerAction::Start) { "" } else { endpoint }),
                 &self.modal_focus,
                 body.into_any_element(),
                 footer,
@@ -2026,7 +2026,7 @@ impl SettingsWindow {
             0xe8705f,
             Glyph::Server,
             &title,
-            "",
+            None,
             &self.modal_focus,
             body,
             footer,
@@ -2061,7 +2061,10 @@ impl SettingsWindow {
             let name = session::display_name(request.name.as_deref());
             let title = waiting_title(name.as_deref());
             let detail = waiting_detail(&request.requested_at, now);
-            let display = name.clone().unwrap_or_else(|| "Unnamed device".to_owned());
+            let review_label = match &name {
+                Some(name) => format!("Review {name}"),
+                None => "Review device".to_owned(),
+            };
             let request_for_button = request.clone();
             let button = kit::button(
                 "srv-review-request",
@@ -2073,7 +2076,7 @@ impl SettingsWindow {
                     sw.request_review_pair(request_for_button.clone(), window, cx);
                 }),
             )
-            .map_element(|d| d.aria_label(format!("Review {display}")));
+            .map_element(|d| d.aria_label(review_label));
             let button = self.secondary_control(button, cx);
             let row = kit::row(&title, Some(&detail), button, theme);
             col = col.child(kit::card(theme, vec![row.into_any_element()]));
@@ -2244,7 +2247,7 @@ impl SettingsWindow {
             0x3b82f6,
             Glyph::Laptop,
             "Pair Device",
-            subtitle,
+            Some(subtitle),
             &self.modal_focus,
             body.into_any_element(),
             footer.into_any_element(),
@@ -2543,7 +2546,7 @@ impl SettingsWindow {
             0x3b82f6,
             Glyph::Laptop,
             "Pair Device",
-            "Tap “Pair via QR Code” in Rex on your other device.",
+            Some("Tap “Pair via QR Code” in Rex on your other device."),
             &self.modal_focus,
             body.into_any_element(),
             footer.into_any_element(),

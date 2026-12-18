@@ -59,7 +59,7 @@ These features describe this version.
 - Tell programs apart by their colour tiles in tabs, the sidebar, and pane headers.
 - See program state on tabs, hover a sidebar tab for its programs' status, track active programs in **Activity**, and get notifications.
 - Upload or drop files, paste screenshots, and open links from terminal output.
-- Pair a mobile device through Tailscale or **Use a Pairing Link Instead** in **Pair Device with QR Code…**.
+- Pair a mobile device with **Pair Device with QR Code…**, through Tailscale or a pairing link.
 
 <!-- package: omit -->
 

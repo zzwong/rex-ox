@@ -1781,14 +1781,14 @@ never written to settings, logs, toasts or the accessibility tree. The
 server's own log records a device's chosen name and short ID when it asks to
 pair and when it pairs, not the link or comparison code.
 
-While the sheet is open, it reads the server status once a second on one
-connection and stops on dismissal, a failed read, a server restart or
-expiry. When another device asks to pair, the sheet shows its chosen name
-and a six-digit code. **Approve** and **Reject** are explicit buttons, and
-only the focused button responds to Enter. Approving pairs the device.
-Rejecting leaves the window open for another device. **Done** and Escape
-turn a waiting device away and close the pairing window when the sheet
-opened it. **Use Tailscale Instead** returns to the tailnet-address QR
+While a pairing link or a request is shown, it reads the server status once
+a second on one connection and stops on dismissal, a failed read, a server
+restart or expiry. When another device asks to pair, the sheet shows its
+chosen name and a six-digit code. **Approve** and **Reject** are explicit
+buttons, and only the focused button responds to Enter. Approving pairs the
+device. Rejecting leaves the window open for another device. When the sheet
+opened the pairing window, **Done** and Escape close it, which turns away a
+waiting device. **Use Tailscale Instead** returns to the tailnet-address QR
 code when Tailscale is ready. If another tool opened the pairing window,
 **Review…** on **Settings > Server** opens the sheet without a QR code or
 **Copy Link** and does not close that window.

@@ -984,7 +984,7 @@ impl SettingsWindow {
         }
         self.open_modal(Modal::Pair, window, cx);
         self.maybe_refresh_server_status(cx);
-        self.sync_pair_sheet_after_status(cx);
+        self.sync_pair_sheet_after_status();
     }
 
     fn enter_modal_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
