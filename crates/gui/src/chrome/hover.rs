@@ -318,46 +318,59 @@ fn sidebar_card_input(
     .into_any_element()
 }
 
-/// How long a tab's close button must have been coming out before a
-/// pointer press on it closes. The button comes out over the end of the
-/// title, so a press aimed at the title as the pointer arrives would
-/// otherwise land on it. By then the button's fade-in is well along.
+/// Keeps a press aimed at the title from closing as the button comes out.
 pub(crate) const CLOSE_READY: Duration = Duration::from_millis(150);
 
-/// Decides whether a pointer press on a tab's close button is a close or a
-/// press on the tab under it. Keys and assistive technology close without
-/// asking it.
+/// Decides whether a pointer press on a close button closes or goes to its tab.
 #[derive(Default)]
 pub(crate) struct CloseGuard {
-    /// Each button drawn in the last frame: that frame, and the frame in
-    /// which it started to come out.
-    out: HashMap<String, (Instant, Instant)>,
+    frame: Option<Instant>,
+    /// Each button drawn this frame, with when its wait began and how long it lasts.
+    out: HashMap<String, Button>,
     /// The button whose last press counted as a close.
     pressed: Option<String>,
 }
 
+struct Button {
+    frame: Instant,
+    since: Instant,
+    wait: Duration,
+}
+
 impl CloseGuard {
-    /// Records how far `key`'s button is out, 0 to 1, in the frame drawn at `now`.
-    pub(crate) fn note(&mut self, key: &str, shown: f32, now: Instant) {
+    /// Stamps the frame that `note` calls belong to.
+    pub(crate) fn begin_frame(&mut self, now: Instant) {
+        self.frame = Some(now);
+    }
+
+    /// Records how far `key`'s button is out in this frame.
+    pub(crate) fn note(&mut self, key: &str, shown: f32) {
         if shown <= 0.0 {
             self.out.remove(key);
             return;
         }
-        self.out.entry(key.to_owned()).or_insert((now, now)).0 = now;
+        let Some(now) = self.frame else { return };
+        self.out.entry(key.to_owned()).and_modify(|button| button.frame = now).or_insert(Button {
+            frame: now,
+            since: now,
+            wait: CLOSE_READY,
+        });
     }
 
-    /// Forgets the buttons the frame drawn at `now` left out. One drawn
-    /// again later starts its wait over.
-    pub(crate) fn retain_drawn(&mut self, now: Instant) {
-        self.out.retain(|_, (frame, _)| *frame >= now);
+    /// Forgets buttons this frame did not draw.
+    pub(crate) fn retain_drawn(&mut self) {
+        let Some(now) = self.frame else { return };
+        self.out.retain(|_, button| button.frame >= now);
     }
 
-    /// Takes a pointer press on `key`'s button at `at` and says whether it
-    /// closes. A press on an armed button always does: the guard is for the
-    /// press that starts a close.
+    /// Says whether a press on `key` closes; an armed button always does.
     pub(crate) fn press(&mut self, key: &str, at: Instant, armed: bool) -> bool {
-        let ready =
-            armed || self.out.get(key).is_some_and(|(_, since)| at.saturating_duration_since(*since) >= CLOSE_READY);
+        let ready = armed || self.out.get(key).is_some_and(|b| at.saturating_duration_since(b.since) >= b.wait);
+        if !ready && let Some(button) = self.out.get_mut(key) {
+            button.since = at;
+            // The next press can be the second click of a double-click.
+            button.wait = button.wait.max(super::DOUBLE_CLICK);
+        }
         self.pressed = ready.then(|| key.to_owned());
         ready
     }
@@ -380,12 +393,16 @@ mod tests {
     fn a_close_button_takes_a_press_once_it_has_been_coming_out_long_enough() {
         let start = Instant::now();
         let mut guard = CloseGuard::default();
-        guard.note("tab", 0.0, start);
-        guard.note("tab", 0.2, start + ms(10));
-        guard.note("tab", 0.8, start + ms(60));
-        assert!(!guard.press("tab", start + ms(100), false));
-        assert!(!guard.take_press("tab"));
-        guard.note("tab", 1.0, start + ms(120));
+        guard.begin_frame(start);
+        guard.note("early", 0.2);
+        assert!(!guard.press("early", start + ms(100), false));
+        assert!(!guard.take_press("early"));
+        guard.begin_frame(start + ms(10));
+        guard.note("tab", 0.2);
+        guard.begin_frame(start + ms(60));
+        guard.note("tab", 0.8);
+        guard.begin_frame(start + ms(120));
+        guard.note("tab", 1.0);
         assert!(guard.press("tab", start + ms(10) + CLOSE_READY, false), "the wait counts from the first frame out");
         assert!(guard.take_press("tab"));
         assert!(!guard.take_press("tab"), "a press closes through one click only");
@@ -397,14 +414,32 @@ mod tests {
     fn a_close_button_that_goes_in_or_is_not_drawn_waits_again() {
         let start = Instant::now();
         let mut guard = CloseGuard::default();
-        guard.note("tab", 1.0, start);
-        guard.note("tab", 0.0, start + ms(200));
-        guard.note("tab", 0.3, start + ms(210));
+        guard.begin_frame(start);
+        guard.note("tab", 1.0);
+        guard.begin_frame(start + ms(200));
+        guard.note("tab", 0.0);
+        guard.begin_frame(start + ms(210));
+        guard.note("tab", 0.3);
         assert!(!guard.press("tab", start + ms(300), false));
-        guard.retain_drawn(start + ms(211));
-        guard.note("tab", 0.3, start + ms(400));
-        assert!(!guard.press("tab", start + ms(450), false));
+        guard.begin_frame(start + ms(211));
+        guard.retain_drawn();
+        guard.begin_frame(start + ms(400));
+        guard.note("tab", 0.3);
         assert!(guard.press("tab", start + ms(400) + CLOSE_READY, false));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_press_after_a_guarded_press_stays_on_the_tab() {
+        let start = Instant::now();
+        let mut guard = CloseGuard::default();
+        guard.begin_frame(start);
+        guard.note("tab", 1.0);
+        assert!(!guard.press("tab", start + ms(10), false));
+        assert!(!guard.take_press("tab"));
+        assert!(!guard.press("tab", start + ms(210), false), "the next press is still part of a double-click");
+        assert!(!guard.take_press("tab"));
+        assert!(guard.press("tab", start + ms(210) + crate::chrome::DOUBLE_CLICK, false));
+        assert!(guard.take_press("tab"));
     }
 }
 

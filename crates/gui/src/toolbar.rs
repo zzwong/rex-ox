@@ -1566,14 +1566,12 @@ impl Workspace {
     fn pill_infos(&self) -> Vec<PillInfo> {
         let snapshot = self.snapshot();
         let active = self.main_tab_id().unwrap_or_default();
-        let now = Instant::now();
         session::windows(snapshot.raw())
             .enumerate()
             .filter(|(_, w)| !self.is_pane_drop_holder_tab(rex_core::view::Window::of(w)))
             .map(|(i, w)| {
                 let id = w["window_id"].as_str().unwrap_or_default().to_owned();
-                let armed = matches!(&self.armed_close, Some((a, at)) if *a == id
-                    && now.duration_since(*at) < chrome::ARMED_CLOSE);
+                let armed = self.close_armed(&id);
                 let renaming = matches!(self.rename.as_ref().map(|r| &r.target), Some(Target::Tab(t)) if *t == id);
                 PillInfo {
                     title: self.window_name(w, i),
@@ -1673,7 +1671,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |ws, _, window, cx| {
                 cx.stop_propagation();
-                if ws.toolbar_tab_action_available(window) {
+                if ws.tab_action_has_no_question(window) {
                     ws.restore_presented_tab(token, cx);
                 }
             }))
@@ -1681,7 +1679,7 @@ impl Workspace {
                 let ws = cx.weak_entity();
                 move |_, window, cx| {
                     let _ = ws.update(cx, |ws, cx| {
-                        if ws.toolbar_tab_action_available(window) {
+                        if ws.tab_action_has_no_question(window) {
                             ws.restore_presented_tab(token, cx);
                         }
                     });
@@ -1724,7 +1722,7 @@ impl Workspace {
         };
         let close_w = if p.armed && p.presenter.is_none() { CLOSE_ARMED } else { CLOSE };
         let guard_key = format!("toolbar-close:{id}");
-        self.close_guard.note(&guard_key, if p.presenter.is_some() { 0.0 } else { close_shown }, now);
+        self.close_guard.note(&guard_key, if p.presenter.is_some() { 0.0 } else { close_shown });
         let number_space = numbers.space(PILL_INNER_GAP);
         let icon_count = visible_icon_count(w - number_space, p.armed, p.icons.len());
         let icons = &p.icons[..icon_count];
@@ -1812,8 +1810,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, {
                 let (guard_key, armed_key) = (guard_key.clone(), id.clone());
                 cx.listener(move |ws, _, window, cx| {
-                    // A press before the button has settled under the pointer
-                    // goes on to the pill, which selects the tab or starts a drag.
+                    // A press before the button settles goes to the pill, selecting or dragging.
                     if ws.close_guard.press(&guard_key, Instant::now(), ws.close_armed(&armed_key)) {
                         cx.stop_propagation();
                         ws.settle_open(window, cx);
@@ -1831,7 +1828,7 @@ impl Workspace {
                 let workspace = cx.weak_entity();
                 move |_, window, cx| {
                     let _ = workspace.update(cx, |ws, cx| {
-                        if ws.toolbar_tab_action_available(window) {
+                        if ws.tab_action_has_no_question(window) {
                             ws.close_tab_clicked(&accessible_close, cx);
                         }
                     });
@@ -1941,7 +1938,7 @@ impl Workspace {
                 let workspace = cx.weak_entity();
                 move |_, window, cx| {
                     let _ = workspace.update(cx, |ws, cx| {
-                        if ws.toolbar_tab_action_available(window) {
+                        if ws.tab_action_has_no_question(window) {
                             ws.command(Command::GoToTab(accessible_go.clone()), cx);
                         }
                     });
@@ -2007,10 +2004,6 @@ impl Workspace {
             }))
             .child(contents)
             .map(|d| crate::bounds::watching(d, pill_id))
-    }
-
-    pub(crate) fn toolbar_tab_action_available(&self, window: &Window) -> bool {
-        !window.has_active_prompt() && self.pending_terminal_link.is_none() && self.ssh_ask.is_none()
     }
 
     #[allow(clippy::too_many_arguments)]

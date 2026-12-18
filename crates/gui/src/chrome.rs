@@ -107,6 +107,7 @@ impl Render for Workspace {
             self.cancel_tiled_drag();
         }
         let now = Instant::now();
+        self.close_guard.begin_frame(now);
         self.sync_hover_tip(window, cx);
         if let Some(sidebar) = self.hover_tip.as_ref().and_then(|shown| shown.sidebar.as_ref()) {
             sidebar.anchor.set(None);
@@ -561,7 +562,7 @@ impl Render for Workspace {
         // Session, tab and program IDs can disappear between polls. Keep animation
         // state only for rows drawn in this frame, not for every ID ever observed.
         self.row_springs.retain(|_, (frame, _)| *frame >= now);
-        self.close_guard.retain_drawn(now);
+        self.close_guard.retain_drawn();
         self.session_folds.retain(|_, (frame, _)| *frame >= now);
         #[cfg(feature = "terminal-bench")]
         crate::terminal_bench::finish_ui();
@@ -581,7 +582,7 @@ impl Workspace {
     fn presented_stage(&self, tab: &str, token: PresenterToken, theme: &Theme, cx: &Context<Self>) -> AnyElement {
         let tab = tab.to_owned();
         let key = Self::presented_tab_close_key(token);
-        let armed = matches!(&self.armed_close, Some((armed, at)) if armed == &key && at.elapsed() < ARMED_CLOSE);
+        let armed = self.close_armed(&key);
         let pending = self.presented_tab_close_pending(token);
         let label = if pending {
             "Close requested"
@@ -785,12 +786,16 @@ impl Workspace {
         matches!(&self.armed_close, Some((armed, at)) if armed == key && at.elapsed() < ARMED_CLOSE)
     }
 
+    pub(crate) fn tab_action_has_no_question(&self, window: &Window) -> bool {
+        !window.has_active_prompt() && self.pending_terminal_link.is_none() && self.ssh_ask.is_none()
+    }
+
     pub(crate) fn confirm_tab_close(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         if self.settings.close_policy.checks_work() {
             return true;
         }
         let now = Instant::now();
-        let armed = matches!(&self.armed_close, Some((w, at)) if w == key && now.duration_since(*at) < ARMED_CLOSE);
+        let armed = self.close_armed(key);
         if armed {
             self.armed_close = None;
         } else {

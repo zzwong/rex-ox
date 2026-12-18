@@ -474,8 +474,9 @@ fn sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_
                     let (host, session, tab) = ws.sidebar_navigable().swap_remove(1);
                     let key = crate::chrome::sidebar_ui::row_key(&host, true, &format!("close:{session}:{tab}"));
                     let ready = selected_at + crate::chrome::CLOSE_READY;
-                    assert!(!ws.close_guard.press(&key, ready - std::time::Duration::from_millis(1), false));
-                    assert!(ws.close_guard.press(&key, std::time::Instant::now() + crate::chrome::CLOSE_READY, false));
+                    let guarded = ready - std::time::Duration::from_millis(1);
+                    assert!(!ws.close_guard.press(&key, guarded, false));
+                    assert!(ws.close_guard.press(&key, guarded + crate::chrome::DOUBLE_CLICK, false));
                     assert!(ws.close_guard.take_press(&key));
                 })
                 .unwrap();
@@ -512,6 +513,49 @@ fn sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_
                     assert!(armed.ends_with(&close_key(&targets[ix].2)), "{armed}");
                 })
                 .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_close_a11y_click_arms_the_tab_without_the_pointer() {
+    with_test_workspace_using(
+        module_path!(),
+        "sidebar_close_a11y_click_arms_the_tab_without_the_pointer",
+        true,
+        |workspace, cx| {
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.resize(size(px(1280.0), px(800.0)));
+                window.bounds_changed(cx);
+            })
+            .unwrap();
+            workspace
+                .update(cx, |ws, _, cx| {
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    ws.sidebar_open = true;
+                    ws.motion = Style::Off;
+                    assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 3, 1), cx));
+                    ws.sessions.load(
+                        vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                })
+                .unwrap();
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            let (host, session, tab) = workspace.update(cx, |ws, _, _| ws.sidebar_navigable().swap_remove(1)).unwrap();
+            let key = crate::chrome::sidebar_ui::row_key(&host, true, &format!("close:{session}:{tab}"));
+            workspace
+                .update(cx, |ws, window, cx| {
+                    assert_eq!(ws.armed_close, None);
+                    ws.sidebar_close_a11y_clicked(&key, &host, &session, &tab, window, cx);
+                })
+                .unwrap();
+            workspace.update(cx, |ws, _, _| assert!(ws.close_armed(&key))).unwrap();
         },
     );
 }

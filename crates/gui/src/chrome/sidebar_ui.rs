@@ -388,14 +388,13 @@ impl Workspace {
         target: CloseTarget,
         reach: CloseReach,
         theme: &Theme,
-        now: Instant,
         cx: &mut Context<Self>,
     ) -> Option<SidebarClose> {
         let CloseTarget { host, session, tab, title } = target;
         let key = row_key(host, true, &format!("close:{session}:{tab}"));
         let armed = self.close_armed(&key);
         let shown = if armed || reach.selected { 1.0 } else { reach.hover };
-        self.close_guard.note(&key, shown, now);
+        self.close_guard.note(&key, shown);
         if shown == 0.0 && !reach.a11y {
             return None;
         }
@@ -415,13 +414,11 @@ impl Workspace {
             .w(px(width))
             .flex_shrink_0()
             .on_a11y_action(accesskit::Action::Click, {
+                let (host, session, tab, key) = (host.clone(), session.to_owned(), tab.to_owned(), key.clone());
                 let ws = cx.weak_entity();
-                let press = press.clone();
                 move |_, window, cx| {
                     let _ = ws.update(cx, |ws, cx| {
-                        if ws.toolbar_tab_action_available(window) {
-                            press(ws, window, cx);
-                        }
+                        ws.sidebar_close_a11y_clicked(&key, &host, &session, &tab, window, cx);
                     });
                 }
             });
@@ -448,7 +445,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, {
                 let key = guard_key.clone();
                 cx.listener(move |ws, _, window, cx| {
-                    // A press before the button has settled goes on to the row, which selects the tab.
+                    // A press before the button settles goes to the row, selecting the tab.
                     if ws.close_guard.press(&key, Instant::now(), ws.close_armed(&key)) {
                         cx.stop_propagation();
                         ws.settle_open(window, cx);
@@ -475,6 +472,20 @@ impl Workspace {
         .map(|d| crate::bounds::watching(d, probed))
         .into_any_element();
         Some(SidebarClose { element: button, width, shown })
+    }
+
+    pub(super) fn sidebar_close_a11y_clicked(
+        &mut self,
+        key: &str,
+        host: &SidebarHost,
+        session: &str,
+        tab: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab_action_has_no_question(window) {
+            self.press_sidebar_close(host, session, tab, key, window, cx);
+        }
     }
 
     /// Closes the row's tab, or arms its close button when the close policy asks first.
