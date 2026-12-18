@@ -8,7 +8,10 @@ use serde_json::{Value, json};
 use super::ToolbarLayout;
 use crate::{
     motion::{Feel, Spring, Style},
-    workspace::tests::{install_test_switch, with_test_native_input_workspace, with_test_workspace_using},
+    workspace::tests::{
+        install_test_ordered_queue, install_test_switch, install_test_terminal_peer, with_test_native_input_workspace,
+        with_test_workspace_using,
+    },
 };
 
 #[::core::prelude::v1::test]
@@ -348,22 +351,20 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
 #[::core::prelude::v1::test]
 fn a_tab_titles_column_runs_to_the_row_padding_and_keeps_its_width_under_the_pointer() {
     use super::{ROW_GAP, ROW_PAD, TAB_CLOSE_SIDE, tab_row_end};
-    let rest = tab_row_end(None, TAB_CLOSE_SIDE, 0.0, 0.0);
+    let rest = tab_row_end(None, 0.0, 0.0);
     assert_eq!(rest.column, ROW_PAD, "at rest nothing is reserved for the close button");
     assert_eq!(rest.badge, ROW_PAD);
     for shown in [0.4, 1.0] {
-        let hovered = tab_row_end(None, TAB_CLOSE_SIDE, shown, 0.0);
+        let hovered = tab_row_end(None, shown, 0.0);
         assert_eq!(hovered.column, rest.column, "the pointer must not move the column's end");
     }
     // A trail moves left past the button and the scrim gap; a badge stays left of the trail.
     let trail = 18.0;
-    for close_w in [TAB_CLOSE_SIDE, TAB_CLOSE_SIDE + 12.0] {
-        let hovered = tab_row_end(None, close_w, 1.0, trail);
-        assert!(hovered.column + hovered.trail_shift >= ROW_PAD + close_w);
-        assert!(hovered.badge >= hovered.column + hovered.trail_shift + trail);
-    }
+    let hovered = tab_row_end(None, 1.0, trail);
+    assert!(hovered.column + hovered.trail_shift >= ROW_PAD + TAB_CLOSE_SIDE);
+    assert!(hovered.badge >= hovered.column + hovered.trail_shift + trail);
     // A presented tab's restore button keeps its place, and the title stops before it.
-    let presented = tab_row_end(Some(TAB_CLOSE_SIDE), TAB_CLOSE_SIDE, 1.0, trail);
+    let presented = tab_row_end(Some(TAB_CLOSE_SIDE), 1.0, trail);
     assert_eq!(presented.column, ROW_PAD + TAB_CLOSE_SIDE + ROW_GAP);
     assert_eq!(presented.trail_shift, 0.0);
     assert_eq!(presented.badge, presented.column + trail);
@@ -508,6 +509,55 @@ fn sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_
                     assert!(ws.sidebar_filter_focused(window, cx));
                 })
                 .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_close_a11y_click_closes_the_tab_without_the_pointer() {
+    use rex_core::session::close::UndoHold;
+    with_test_workspace_using(
+        module_path!(),
+        "sidebar_close_a11y_click_closes_the_tab_without_the_pointer",
+        true,
+        |workspace, cx| {
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.resize(size(px(1280.0), px(800.0)));
+                window.bounds_changed(cx);
+            })
+            .unwrap();
+            let (_runtime, _peer) = workspace.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+            let mut closes = workspace.update(cx, |ws, _, _| install_test_ordered_queue(ws)).unwrap();
+            workspace
+                .update(cx, |ws, _, cx| {
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    ws.sidebar_open = true;
+                    ws.motion = Style::Off;
+                    assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 3, 1), cx));
+                    ws.sessions.load(
+                        vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                })
+                .unwrap();
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            let (host, session, tab) = workspace.update(cx, |ws, _, _| ws.sidebar_navigable().swap_remove(1)).unwrap();
+            assert_eq!(tab, "fixture-tab-1");
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.sidebar_close_a11y_clicked(&host, &session, &tab, window, cx);
+                })
+                .unwrap();
+            assert_eq!(
+                closes.take_close(),
+                Some(("session.close_window", json!({"session_id": "fixture", "window_id": tab}), UndoHold::Standard,))
+            );
+            assert!(closes.is_empty());
         },
     );
 }

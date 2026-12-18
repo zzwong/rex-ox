@@ -488,7 +488,7 @@ class ToolbarProbe(Smoke):
         assert self.tab_ids() == [self.first]
         self.selected(FIRST)
         self.terminal_tab()
-        self.checkpoint("AT-SPI Click closed the other tab and Tab reached the remaining pane as byte 9", "closed")
+        self.checkpoint("AT-SPI Click closed the other tab and Tab reached the remaining pane as byte 9", "closed-a11y")
 
         self.click_a11y(self.grab("New Tab"))
         self.wait_tabs(2)
