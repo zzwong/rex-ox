@@ -85,9 +85,9 @@ it.
 
 ## Repeat the comparison
 
-Apply the [lab patch](lab-scroll-momentum.patch) in a disposable checkout of
-`800954b8`, using the [lab prerequisites](lab.md), and build a release
-`rex-gui` with `terminal-bench` and the pinned Zig version from
+Apply the [lab patch](lab-scroll-momentum.patch) in a disposable checkout
+that contains this record, using the [lab prerequisites](lab.md), and build
+a release `rex-gui` with `terminal-bench` and the pinned Zig version from
 `mise.toml`:
 
 ```sh
@@ -200,8 +200,8 @@ bytes on either path.
 The lab launched with `REX_GUI_MOTION=off` for 10 runs per path. Every coast
 attempt recorded `refuse reduced-motion`; direct and coast both scrolled
 255 px, sent zero PTY bytes and showed about 16.7 ms median frame gaps and no
-idle redraws. The workspace test also turns motion off while a coast is
-running and checks that the next tick stops without moving.
+idle redraws. The prototype's tests also turn motion off while a coast is
+running and check that the next tick stops without moving.
 
 ### Scrollback limit
 
@@ -215,8 +215,8 @@ coast reached its 0.25 s limit first.
 | 51 | 3 | 345 | Limit |
 | 52–61 | 30 | 346.8 | Time |
 
-The workspace test also checks that the view ends at offset zero and that
-the limit, not the clock, ends the coast when only one row of history
+The prototype's tests also check that the view ends at offset zero and
+that the limit, not the clock, ends the coast when only one row of history
 remains.
 
 ## What the virtual pointer run does not show
@@ -237,13 +237,17 @@ run, but this is a limitation to keep in mind for other compositors.
 Paint times are client work and exclude display presentation. The frame gap
 maximum includes pauses introduced by the driver between gestures, notably
 the virtual keyboard delay for the key trial and the pause before the
-reverse swipe. A click alone is covered by the workspace tests. The key
+reverse swipe. A click alone is covered by the prototype's tests. The key
 trial used a typed `x`; typing returns the pane to its live screen, as the
 normal client does, so the table reports distance before the key separately
 from the later jump to live output. The coast's 0.25 s limit ends its motion;
 the measured stop time includes the timer tick and final paint. The machine
 was shared, and the idle CPU percentage is an observation rather than a
-controlled comparison.
+controlled comparison. The lab binary was built before the last two
+prototype edits (the bench `key-down` trace line and the focused-pane
+guard); the measured distances match the current patch's constants, and the
+lab never reached the 6-row distance cap, so only the prototype's tests
+cover it.
 
 ## A physical touchpad check
 
