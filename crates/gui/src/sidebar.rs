@@ -53,8 +53,7 @@ impl CachedTab {
         self.interface(block).is_terminal()
     }
 
-    /// A pane this tab holds no row for follows the flavor rule, as a view
-    /// row without a flavor always has.
+    /// A pane with no cached row follows the flavor rule, as a flavorless row does.
     pub(crate) fn interface(&self, block: &str) -> Interface {
         self.interfaces.get(block).cloned().unwrap_or_else(|| Interface::from_flavor(None))
     }

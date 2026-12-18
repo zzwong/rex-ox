@@ -1,23 +1,14 @@
 //! Presentation for block kinds a client can display.
-//!
-//! From API revision 47 the server lists the interfaces a block offers in
-//! `ui`, preferred first, and the client follows that list. Below it the
-//! interface comes from the flavor name. [`Interface`] is the one place that
-//! decides, so a pane, a cached tab, an ownership claim, a stream request and
-//! terminal input never disagree about what a block is.
+//! From r47 `ui` decides a block's interface and below it the flavor does, all through [`Interface`].
 
 use serde_json::{Value, json};
 
 /// The first revision whose servers report `ui` on a block row.
 pub const UI_REVISION: u64 = 47;
 
-/// The member the control connection adds to every block row it reads from a
-/// server that reports `ui`. It carries the negotiated revision, because a
-/// row without `ui` means "presents nothing" from such a server and "an older
-/// server" from any other, and the row alone cannot tell them apart.
+/// Stamped with the negotiated revision so a row without `ui` is not mistaken for an older server.
 const REVISION_MEMBER: &str = "client_api_revision";
 
-/// The interface name for a terminal in `ui`.
 const TERMINAL_UI: &str = "terminal";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,27 +38,22 @@ impl View {
     }
 }
 
-/// How one block is presented, decided from its row and the revision the
-/// connection negotiated. It owns its data so a cached tab can keep it.
+/// One block's presentation, decided from its row and revision; owns its data so a cached tab can keep it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Interface {
     view: View,
     flavor: Option<String>,
-    /// The `ui` entries the client does not support, in the server's order.
-    /// Empty unless every entry was unknown.
+    /// Unsupported `ui` entries in server order, kept only when none is known, for the placeholder.
     unknown: Vec<String>,
 }
 
 impl Interface {
-    /// A block from a server below [`UI_REVISION`], or one that is known only
-    /// by its flavor.
+    /// A block from a server below [`UI_REVISION`], or one known only by its flavor.
     pub fn from_flavor(flavor: Option<&str>) -> Self {
         Self { view: View::for_kind(flavor), flavor: flavor.map(str::to_owned), unknown: Vec::new() }
     }
 
-    /// A block row as the control connection delivered it. A row that never
-    /// passed through [`stamp_rows`], such as one built by hand, follows the
-    /// flavor rule.
+    /// A control-delivered row; a row that skipped [`stamp_rows`], such as a hand-built one, uses the flavor rule.
     pub fn of_row(row: &Value) -> Self {
         let view = view_of_row(row);
         let unknown = match (view, reports_ui(row)) {
@@ -99,7 +85,6 @@ impl Interface {
     }
 }
 
-/// Whether `row` is a terminal pane.
 pub fn is_terminal(row: &Value) -> bool {
     view_of_row(row) == View::Terminal
 }
@@ -112,8 +97,7 @@ fn offered(row: &Value) -> impl Iterator<Item = &str> {
     row["ui"].as_array().into_iter().flatten().filter_map(Value::as_str)
 }
 
-/// The decision itself, borrowing the row so the hot paths that ask whether
-/// a pane is a terminal allocate nothing.
+/// Decides `row` while borrowing it, so hot terminal checks allocate nothing.
 fn view_of_row(row: &Value) -> View {
     let flavor = row["flavor"].as_str();
     if !reports_ui(row) {
@@ -130,17 +114,14 @@ pub fn presentation(kind: Option<&str>, title: Option<&str>) -> Presentation {
     Interface::from_flavor(kind).presentation(title)
 }
 
-/// Records the negotiated `revision` on every block row in a reply or event
-/// payload, so [`Interface::of_row`] can tell a row that offers nothing from
-/// one an older server sent. Below [`UI_REVISION`] it changes nothing.
+/// Lets [`Interface::of_row`] tell an empty `ui` list from an older server's row; does nothing below [`UI_REVISION`].
 pub fn stamp_rows(payload: &mut Value, revision: u64) {
     if revision >= UI_REVISION {
         walk(payload, &mut |row| row[REVISION_MEMBER] = json!(revision));
     }
 }
 
-/// Removes what [`stamp_rows`] added, for output shown to the user as the
-/// server's own reply.
+/// Removes what [`stamp_rows`] added so the user sees the server's own reply.
 pub fn unstamp_rows(payload: &mut Value) {
     walk(payload, &mut |row| {
         if let Some(row) = row.as_object_mut() {
@@ -149,9 +130,6 @@ pub fn unstamp_rows(payload: &mut Value) {
     });
 }
 
-/// Visits every block row in a payload: a view's windows, a view wrapped in
-/// an attach or bootstrap reply, `session.list_blocks`, `session.describe_block`
-/// and the `block_created` event, alone or inside a `session_event`.
 fn walk(payload: &mut Value, visit: &mut dyn FnMut(&mut Value)) {
     let Some(object) = payload.as_object_mut() else { return };
     if object.get("type").and_then(Value::as_str) == Some("block_created") {
@@ -193,8 +171,6 @@ pub fn unavailable(kind: &str) -> String {
     format!("This client cannot display {kind} yet.")
 }
 
-/// The placeholder for a block whose `ui` list names only interfaces this
-/// client does not know.
 fn unavailable_offering(kind: &str, offered: &[String]) -> String {
     let mut text = unavailable(if kind.is_empty() { "this pane" } else { kind });
     let mut unique = Vec::new();
