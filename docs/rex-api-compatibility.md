@@ -293,7 +293,7 @@ in it; [Block plugins from r42](#block-plugins-from-r42) covers them.
 | r40 | `com.superlogical.audio.status` stops returning `revision_too_low`. Neither client calls it. Nothing else in those calls and events. See the audio block note above the table. |
 | r41 | According to the server's help, the speaker data stream uses `rex.data.audio.speaker.pcm48k.stereo.v1` in place of `rex.data.audio.speaker.pcm24k.v1`. On snapshot.3133, `data.connect` still issued tickets for both; no stream was opened. Neither client opens audio streams. Nothing else in those calls and events. |
 | r42 | Blocks can carry `availability` (`state`, `reason`, `message`, `retry_at`) in views, `session.list_blocks` and `session.describe_block`, and the session event `block_availability_changed` reports changes. Only blocks from a server's block plugins, or blocks it keeps because nothing offers their flavor, use it. Neither client reads it. See [Block plugins from r42](#block-plugins-from-r42). |
-| r43 | `block_creator.list` lists the creators that block plugins offer, with `plugin` and, while unavailable, `availability`, and adds `generation`. The server event `block_creators_changed` announces a new generation. Both clients read the list for the filesystem, tunnel and shell flavors. `rex-gui` follows the creator generation and refreshes its cached list after a changed notification, a reconnect, an event gap or a panel request; below r43 it refreshes on `creator_changed`. `rex-tui` checks the list before each action that needs a creator. Neither client polls. See [Block plugins from r42](#block-plugins-from-r42). |
+| r43 | `block_creator.list` lists the creators that block plugins offer, with `plugin` and, while unavailable, `availability`, and adds `generation`. The server event `block_creators_changed` announces a new generation. `rex-gui` reads the list for the filesystem, tunnel and shell flavors; `rex-tui` reads it for the filesystem and tunnel flavors. `rex-gui` follows the creator generation and refreshes its cached list after a changed notification, a reconnect, an event gap or a panel request; below r43 it refreshes on `creator_changed`. `rex-tui` checks the list before each action that needs a creator. Neither client polls. See [Block plugins from r42](#block-plugins-from-r42). |
 | r44 | `server.status` adds `plugins` and `plugins_generation`, the server event `plugins_changed` follows them, and `server.plugin_restart` stops returning `revision_too_low`. Neither client reads or calls them. |
 | r45 | The five creates accept `host` on a block to run it on another server from `hosts.list`. Below r45 the server ignores `host` and creates the block itself. Neither client sends it. |
 | r46 | According to the server's notes, requests accept `forwarded_for` and `data.connect` accepts `channel_nonce`. An invalid `channel_nonce` fails with `bad_request` from r46; an invalid `forwarded_for` failed only at r47. Neither client sends either. |
@@ -514,7 +514,7 @@ keymap still defines and keeps Settings shortcuts. It removes a mode the
 new keymap no longer defines, as before. `rex-tui` uses its local key
 bindings and keeps no server keymap.
 
-A creator that is listed with an `availability` object is not available.
+A creator whose `availability` state is not `available` is not available.
 File transfers and port forwards check the list before they start and fail
 with a plain sentence when the creator is missing or stopped.
 

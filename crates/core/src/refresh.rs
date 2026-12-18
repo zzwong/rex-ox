@@ -203,6 +203,14 @@ impl CreatorCache {
         CreatorFinished { applied: reply_ok, follow_up }
     }
 
+    /// Forgets an in-flight read whose caller cannot send another request.
+    pub fn abandon(&mut self, fetch: CreatorFetch) {
+        if self.in_flight == Some(fetch) {
+            self.in_flight = None;
+            self.pending = None;
+        }
+    }
+
     /// The applied `block_creator.list` on `connection`, if any.
     pub fn applied_list(&self, connection: u64) -> Option<&Value> {
         self.applied.as_ref().filter(|applied| applied.connection == connection).map(|applied| &applied.list)
@@ -347,6 +355,17 @@ mod tests {
         let finished = cache.finish(fetch, Some(4), Ok(list(None, "example.lab.other")));
         assert!(finished.applied && finished.follow_up.is_none());
         assert!(cache.note_creator_changed(1, 47, Some(5)).is_none());
+    }
+
+    #[test]
+    fn abandoning_a_read_clears_in_flight_and_coalesced_notices() {
+        let mut cache = applied_cache(1);
+        let fetch = cache.note_block_creators_changed(1, 47, 2, Some(2)).expect("read");
+        assert!(cache.note_block_creators_changed(1, 47, 3, Some(3)).is_none());
+        cache.abandon(fetch);
+        assert!(!cache.is_fetching());
+        let retry = cache.note_block_creators_changed(1, 47, 3, Some(4)).expect("later notice reads");
+        assert_eq!(retry.connection, 1);
     }
 
     #[test]

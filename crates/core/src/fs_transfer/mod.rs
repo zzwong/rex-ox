@@ -161,7 +161,9 @@ impl fmt::Display for Unsupported {
                 write!(f, "this connection uses Rex API r{r}; copying files needs r{MIN_REVISION} or newer")
             }
             Self::NoCreator => write!(f, "this Rex server doesn't offer file copying"),
-            Self::UnavailableCreator => write!(f, "this Rex server's file copying creator is unavailable"),
+            Self::UnavailableCreator => {
+                write!(f, "File copying isn't available on this Rex server right now.")
+            }
         }
     }
 }

@@ -740,10 +740,10 @@ pub struct Workspace {
     /// Connection and request number of the last resolved shortcut map.
     keymap_stamp: Option<(u64, u64)>,
     /// The newest keymap request still waiting for its reply.
-    keymap_in_flight: Option<(u64, u64)>,
-    /// The hash from a `keymap_changed` event that arrived while a read was
-    /// in flight.
-    keymap_changed_pending: Option<String>,
+    keymap_in_flight: Option<u64>,
+    /// The hash and optional instance from a `keymap_changed` event that
+    /// arrived while a read was in flight.
+    keymap_changed_pending: Option<(String, Option<String>)>,
     /// The block creators the server last listed on the current connection.
     creators: rex_core::refresh::CreatorCache,
     pub key_state: crate::server_keymap::KeyState,
@@ -2211,6 +2211,7 @@ impl Workspace {
                     || !self.current_control(connection)
                     || self.installed_control().is_none_or(|ctl| ctl.client_id != client)
                 {
+                    self.finish_keymap_read(request);
                     return;
                 }
                 if let Some(value) = &value {
@@ -2219,10 +2220,8 @@ impl Workspace {
                         self.bind_clipboard(id, connection, cx);
                     }
                 }
+                self.finish_keymap_read(request);
                 let latest = request == self.keymap_request;
-                if latest {
-                    self.keymap_in_flight = None;
-                }
                 if let Some(value) = value
                     && latest
                 {

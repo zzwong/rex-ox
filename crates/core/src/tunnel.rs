@@ -76,14 +76,21 @@ fn out_of_descriptors(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
 }
 
+/// Whether a creator's availability lets it run. A null or absent
+/// `availability` is available; otherwise its `state` must be `available`.
+fn creator_available(creator: &Value) -> bool {
+    match creator.get("availability") {
+        None => true,
+        Some(availability) if availability.is_null() => true,
+        Some(availability) => availability["state"].as_str() == Some("available"),
+    }
+}
+
 /// Whether a `block_creator.list` result offers `flavor` from an available
-/// creator. A creator that reports `availability` is down.
+/// creator.
 pub fn lists_flavor(list: &Value, flavor: &str) -> bool {
     list["creators"].as_array().into_iter().flatten().any(|creator| {
-        if creator.get("availability").is_some_and(|availability| !availability.is_null()) {
-            return false;
-        }
-        creator["flavors"].as_array().into_iter().flatten().any(|f| f["flavor"] == flavor)
+        creator_available(creator) && creator["flavors"].as_array().into_iter().flatten().any(|f| f["flavor"] == flavor)
     })
 }
 
@@ -93,13 +100,13 @@ pub fn lists_flavor_unavailable(list: &Value, flavor: &str) -> bool {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|creator| creator.get("availability").is_some_and(|availability| !availability.is_null()))
+        .filter(|creator| !creator_available(creator))
         .any(|creator| creator["flavors"].as_array().into_iter().flatten().any(|f| f["flavor"] == flavor))
 }
 
 fn no_forwarding(creators: &Value) -> anyhow::Error {
     if lists_flavor_unavailable(creators, DIAL) {
-        anyhow!("this Rex server's port forwarding creator is unavailable")
+        anyhow!("Port forwarding isn't available on this Rex server right now.")
     } else {
         anyhow!("this Rex server can't forward ports")
     }
@@ -1253,14 +1260,19 @@ mod tests {
         assert!(lists_flavor(&list, DIAL));
         assert!(!lists_flavor(&json!({"creators": []}), DIAL));
         assert!(!lists_flavor(&json!({}), DIAL));
+        let down = json!({"creators": [{"availability": {"state": "unavailable"}, "flavors": [{"flavor": DIAL}]}]});
+        assert!(!lists_flavor(&down, DIAL));
+        assert!(lists_flavor_unavailable(&down, DIAL));
+        assert_eq!(no_forwarding(&down).to_string(), "Port forwarding isn't available on this Rex server right now.");
         assert!(!lists_flavor(
-            &json!({"creators": [{"availability": {"state": "unavailable"}, "flavors": [{"flavor": DIAL}]}]}),
+            &json!({"creators": [{"availability": {"state": "starting"}, "flavors": [{"flavor": DIAL}]}]}),
             DIAL
         ));
+        let available = json!({
+            "creators": [{"availability": {"state": "available"}, "flavors": [{"flavor": DIAL}]}]
+        });
+        assert!(lists_flavor(&available, DIAL));
+        assert!(!lists_flavor_unavailable(&available, DIAL));
         assert!(lists_flavor(&json!({"creators": [{"availability": null, "flavors": [{"flavor": DIAL}]}]}), DIAL));
-        assert!(lists_flavor_unavailable(
-            &json!({"creators": [{"availability": {"state": "unavailable"}, "flavors": [{"flavor": DIAL}]}]}),
-            DIAL
-        ));
     }
 }

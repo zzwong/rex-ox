@@ -163,6 +163,11 @@ impl ServerKeymap {
         }
     }
 
+    /// Whether this keymap is the one with `hash`, and `instance_id` when known.
+    pub fn identifies(&self, hash: &str, instance_id: Option<&str>) -> bool {
+        self.hash == hash && instance_id.is_none_or(|id| self.instance_id == id)
+    }
+
     pub(crate) fn available(&self, binding: &Binding, performs: &impl Fn(&str) -> bool) -> bool {
         !binding.action.contains('.') || self.block_actions.contains(&binding.action) || performs(&binding.action)
     }

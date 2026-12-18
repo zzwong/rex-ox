@@ -43,7 +43,7 @@ mod runner;
 
 use card::{DownloadAction, FADE};
 pub(crate) use eligibility::Unavailable;
-use eligibility::folder_drop_availability;
+use eligibility::{CreatorState, folder_drop_availability};
 #[allow(unused_imports, reason = "preserve the file_transfer capability API")]
 pub(crate) use eligibility::{Facts, availability};
 pub(crate) use offers::{Choice, HostChange, Page};
@@ -502,8 +502,8 @@ pub(crate) struct Transfers {
     waiting: Option<(u64, Wait)>,
     /// The pane a transfer's directory browser is about to open on.
     browse: Option<BrowseTransfer>,
-    /// Whether a connection's server lists the fs block, once asked.
-    creator: Option<(u64, bool)>,
+    /// What a connection's server said about the fs block, once asked.
+    creator: Option<(u64, CreatorState)>,
     probing: Option<u64>,
     job: Option<Job>,
     cleanups: Vec<BlockCleanup>,
@@ -727,7 +727,7 @@ impl Workspace {
                     Ok(Err(e)) => return ws.transfer_refused(binding.connection, &e, cx),
                     Err(_) => return,
                 };
-                ws.file_transfer.creator = Some((binding.connection, true));
+                ws.file_transfer.creator = Some((binding.connection, CreatorState::Offered));
                 if ws.current_transfer_control(&binding, cx).is_none() {
                     return;
                 }
@@ -747,12 +747,12 @@ impl Workspace {
         match e.downcast_ref::<Unsupported>() {
             Some(Unsupported::Revision(_)) => self.toast(Unavailable::RequiresRevision.message(), false),
             Some(Unsupported::NoCreator) => {
-                self.file_transfer.creator = Some((connection, false));
+                self.file_transfer.creator = Some((connection, CreatorState::Missing));
                 self.toast(Unavailable::NoCreator.message(), false);
             }
             Some(Unsupported::UnavailableCreator) => {
-                self.file_transfer.creator = Some((connection, false));
-                self.toast("This Rex server's file copying creator is unavailable", false);
+                self.file_transfer.creator = Some((connection, CreatorState::Unavailable));
+                self.toast(Unavailable::CreatorDown.message(), false);
             }
             None => self.toast(format!("Couldn't check for file copying: {e:#}"), true),
         }

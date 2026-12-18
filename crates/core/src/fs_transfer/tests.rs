@@ -534,7 +534,7 @@ async fn transfers_need_r23_and_the_fs_creator() {
     let ctl = connect(&fake).await;
     let err = check_support(&ctl, ctl.connection()).await.unwrap_err();
     assert_eq!(err.downcast_ref::<Unsupported>(), Some(&Unsupported::UnavailableCreator));
-    assert!(err.to_string().contains("unavailable"), "{err}");
+    assert_eq!(err.to_string(), "File copying isn't available on this Rex server right now.");
 }
 
 fn upload_plan(name: &str) -> (local::tests::Scratch, UploadPlan) {

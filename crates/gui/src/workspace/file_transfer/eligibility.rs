@@ -8,6 +8,7 @@ pub(crate) enum Unavailable {
     Disconnected,
     RequiresRevision,
     NoCreator,
+    CreatorDown,
     NoSession,
     NoPane,
     LocalPane,
@@ -19,6 +20,7 @@ impl Unavailable {
             Self::Disconnected => "Not connected to Rex",
             Self::RequiresRevision => "Requires Rex API r23 or later",
             Self::NoCreator => "This Rex server doesn't offer file copying",
+            Self::CreatorDown => "File copying isn't available on this Rex server right now.",
             Self::NoSession => "No session is attached",
             Self::NoPane => "Needs a terminal pane",
             Self::LocalPane => "Needs a remote terminal pane",
@@ -31,6 +33,7 @@ impl Unavailable {
             Self::Disconnected => "Not connected",
             Self::RequiresRevision => "Needs API r23",
             Self::NoCreator => "Not on this server",
+            Self::CreatorDown => "Not available right now",
             Self::NoSession => "No session",
             Self::NoPane => "Not a terminal",
             Self::LocalPane => "Local pane",
@@ -38,13 +41,21 @@ impl Unavailable {
     }
 }
 
+/// The server's answer about the fs block, once asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CreatorState {
+    Offered,
+    Missing,
+    Unavailable,
+}
+
 /// What decides whether a transfer can start from a pane.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Facts {
     /// The revision the live control connection negotiated, if there is one.
     pub revision: Option<u64>,
-    /// Whether the server lists the fs block, once it has been asked.
-    pub creator: Option<bool>,
+    /// What the server said about the fs block, once it has been asked.
+    pub creator: Option<CreatorState>,
     /// The window shows a session it is attached to, and isn't leaving it.
     pub attached: bool,
     /// The pane is a terminal of that session.
@@ -58,8 +69,10 @@ pub(crate) fn availability(f: Facts) -> Result<(), Unavailable> {
     if revision < MIN_REVISION {
         return Err(Unavailable::RequiresRevision);
     }
-    if f.creator == Some(false) {
-        return Err(Unavailable::NoCreator);
+    match f.creator {
+        Some(CreatorState::Missing) => return Err(Unavailable::NoCreator),
+        Some(CreatorState::Unavailable) => return Err(Unavailable::CreatorDown),
+        Some(CreatorState::Offered) | None => {}
     }
     if !f.attached {
         return Err(Unavailable::NoSession);
@@ -90,7 +103,7 @@ impl Workspace {
         let connection = self.accepted_epoch();
         Facts {
             revision: self.current_control_revision(),
-            creator: self.file_transfer.creator.filter(|(asked, _)| *asked == connection).map(|(_, offered)| offered),
+            creator: self.file_transfer.creator.filter(|(asked, _)| *asked == connection).map(|(_, state)| state),
             attached: !self.shown_id().is_empty() && !self.is_switching() && self.switches.host.is_none(),
             terminal,
             remote: !server::same_server(self.endpoint(), &self.local_server),
@@ -155,24 +168,39 @@ impl Workspace {
     ) {
         if !self.current_control(connection) && fetch.connection == connection {
             // A reply after the connection stopped being current cannot apply.
-            self.creators.finish(fetch, None, Err(()));
+            self.creators.abandon(fetch);
+            self.clear_creator_probe(fetch.connection);
             return;
         }
+        let failed = value.is_none();
         let finished = self.creators.finish(fetch, seq, value.ok_or(()));
         if finished.applied {
             self.apply_creator_list(fetch.connection, cx);
+        } else if failed {
+            self.clear_creator_probe(fetch.connection);
         }
         if let Some(follow_up) = finished.follow_up {
             self.launch_creator_fetch(follow_up);
         }
     }
 
-    pub(crate) fn apply_creator_list(&mut self, connection: u64, cx: &mut Context<Self>) {
-        let Some(list) = self.creators.applied_list(connection).cloned() else { return };
-        self.file_transfer.creator = Some((connection, tunnel::lists_flavor(&list, fs_transfer::FLAVOR)));
+    fn clear_creator_probe(&mut self, connection: u64) {
         if self.file_transfer.probing == Some(connection) {
             self.file_transfer.probing = None;
         }
+    }
+
+    pub(crate) fn apply_creator_list(&mut self, connection: u64, cx: &mut Context<Self>) {
+        let Some(list) = self.creators.applied_list(connection).cloned() else { return };
+        let creator = if tunnel::lists_flavor(&list, fs_transfer::FLAVOR) {
+            CreatorState::Offered
+        } else if tunnel::lists_flavor_unavailable(&list, fs_transfer::FLAVOR) {
+            CreatorState::Unavailable
+        } else {
+            CreatorState::Missing
+        };
+        self.file_transfer.creator = Some((connection, creator));
+        self.clear_creator_probe(connection);
         let (shell, incarnation) = (tunnel::lists_flavor(&list, session::SHELL_FLAVOR), self.incarnation());
         if let Some(cache) = &mut self.pane_drop_methods
             && cache.matches(incarnation, connection)
@@ -184,7 +212,8 @@ impl Workspace {
 
     pub(crate) fn launch_creator_fetch(&mut self, fetch: rex_core::refresh::CreatorFetch) {
         let Some(ctl) = self.installed_control().cloned() else {
-            self.creators.finish(fetch, None, Err(()));
+            self.creators.abandon(fetch);
+            self.clear_creator_probe(fetch.connection);
             return;
         };
         let (client, incarnation, tx) = (ctl.client_id.clone(), self.incarnation(), self.msg_tx.clone());
