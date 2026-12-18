@@ -903,10 +903,9 @@ closing it keeps its question.
 In **Settings > Interface > Closing tabs**, **Closing work** chooses how
 `rex-gui` protects your work when you close a pane, tab or session.
 
-- **Standard undo** closes at once, with an undo hold of about a minute;
-  **Close Session** on an empty session or one whose tabs are unknown,
-  **Close Other Tabs**, **Close Other Panes**, **Restart Server**, and
-  closing a window or quitting during a file transfer still ask.
+- **Standard undo** closes at once, with an undo hold of about a minute.
+  Questions this setting does not control, such as **Close Session** on an
+  empty session and **Restart Server**, still ask.
 - **Longer undo** requests a hold of up to ten minutes for closes that skip
   a prompt on API r33 and newer. Earlier revisions hold them for about a
   minute.
