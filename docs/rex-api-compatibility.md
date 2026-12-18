@@ -505,9 +505,10 @@ keeps no creator list; it checks the list before each transfer or forward
 that needs a creator and reports when the creator is missing. Neither
 client polls.
 
-`rex-gui` identifies its `client.keymap` by `config.hash` and
-`config.instance_id`. A `keymap_changed` event with the applied hash and
-no read in flight causes no request. A burst causes one read, and a notice
+`rex-gui` identifies its `client.keymap` by `config.hash` and, when an
+event carries it, `config.instance_id`. A `keymap_changed` event with the
+applied hash, and the applied `instance_id` if it has one, causes no
+request when no read is in flight. A burst causes one read, and a notice
 during a read causes at most one follow-up. A reply from another connection
 or an older request is dropped. A refresh keeps an active mode the new
 keymap still defines and keeps Settings shortcuts. It removes a mode the
