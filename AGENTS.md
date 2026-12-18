@@ -36,7 +36,7 @@ For server-backed changes, verify with [an isolated lab](docs/lab.md) and the qu
 
 ## Code conventions
 
-- Comments explain why, not what. No bug narration, dates or history; git has those.
+- Comments explain why, not what. No bug narration, dates or history; git has those. A comment is one line; when it needs several lines, restructure the code.
 - A **Settings** control either works or appears disabled with "Not on Linux yet". `LIVE_SETTINGS_FIELDS` in `crates/gui/src/settings.rs` is the list.
 - Palette rows, action names and shortcut IDs live in the registry in `crates/gui/src/commands.rs`. A new action needs a line there, a `Command` variant and dispatcher arm, a remote-request scope, and new lines in the golden tests. Don't edit existing golden lines.
 - Terminal input goes through `rex_core::input::TerminalInput`. Don't send `write` or `client.key` around it.

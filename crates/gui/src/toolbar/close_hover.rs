@@ -1,6 +1,4 @@
-//! The tab close buttons hover like the pane header's **Close**, and a
-//! press on one closes only once it has been coming out under the pointer
-//! for [`CLOSE_READY`].
+//! The tab close buttons hover like the pane header's **Close**, and guard a press as they appear.
 
 use std::time::{Duration, Instant};
 
@@ -23,9 +21,7 @@ use crate::{
     },
 };
 
-/// Moves the pointer over `points`, redraws after each move and returns the
-/// first point where a quad under the pointer is the danger wash a hovered
-/// **Close** paints.
+/// Finds where a hovered **Close** paints its danger wash.
 fn find_danger_wash(
     workspace: WindowHandle<Workspace>,
     cx: &mut App,
@@ -157,8 +153,7 @@ fn draw(workspace: WindowHandle<Workspace>, cx: &mut App) {
     .unwrap();
 }
 
-/// Moves the pointer to `at` and draws the frame that follows, so whatever
-/// comes out under the pointer is there to press.
+/// Moves the pointer to `at` and draws what comes out under it.
 fn move_to(workspace: WindowHandle<Workspace>, cx: &mut App, at: Point<Pixels>, held: bool) {
     let pressed_button = held.then_some(MouseButton::Left);
     send(
@@ -190,8 +185,19 @@ fn take_outcome(workspace: WindowHandle<Workspace>, cx: &mut App) -> (Option<Str
         .unwrap()
 }
 
-/// Finds a tab's close button, then presses it twice: once as the pointer
-/// arrives from outside the strip, and once after it has rested there.
+fn take_armed(workspace: WindowHandle<Workspace>, cx: &mut App) -> Option<String> {
+    workspace.update(cx, |ws, _, _| ws.armed_close.take().map(|(key, _)| key)).unwrap()
+}
+
+fn clicked_tab(workspace: WindowHandle<Workspace>, cx: &mut App) -> Option<String> {
+    workspace
+        .update(cx, |ws, _, _| {
+            ws.surface.last_click.as_ref().and_then(|(key, _)| key.strip_prefix("w:").map(str::to_owned))
+        })
+        .unwrap()
+}
+
+/// Presses a close button on arrival, then after it rests.
 fn press_on_arrival_then_after_rest(name: &'static str, layout: ToolbarLayout) {
     with_test_workspace_using(module_path!(), name, true, move |workspace, cx| {
         open(workspace, cx, layout, ColorScheme::Dark);
@@ -229,6 +235,44 @@ fn toolbar_tab_close_ignores_a_press_as_it_comes_out() {
 #[::core::prelude::v1::test]
 fn sidebar_tab_close_ignores_a_press_as_it_comes_out() {
     press_on_arrival_then_after_rest("sidebar_tab_close_ignores_a_press_as_it_comes_out", ToolbarLayout::Left);
+}
+
+fn press_on_arrival_twice(name: &'static str, layout: ToolbarLayout) {
+    with_test_workspace_using(module_path!(), name, true, move |workspace, cx| {
+        open(workspace, cx, layout, ColorScheme::Dark);
+        let at = find_danger_wash(workspace, cx, strip(layout)).expect("a tab's close button comes out");
+
+        move_to(workspace, cx, AWAY, false);
+        move_to(workspace, cx, at, false);
+        press(workspace, cx, at);
+        release(workspace, cx, at);
+        assert_eq!(take_armed(workspace, cx), None, "{name}: the first press does not start a close");
+        let tab = clicked_tab(workspace, cx).expect("the first press goes to the tab");
+
+        std::thread::sleep(Duration::from_millis(200));
+        press(workspace, cx, at);
+        release(workspace, cx, at);
+        assert_eq!(take_armed(workspace, cx), None, "{name}: the second press does not start a close");
+        let renamed = workspace.read(cx).unwrap().rename.as_ref().and_then(|rename| match &rename.target {
+            crate::rename::Target::Tab(tab) => Some(tab.clone()),
+            _ => None,
+        });
+        let clicked = clicked_tab(workspace, cx);
+        assert!(
+            clicked.as_deref() == Some(tab.as_str()) || renamed.as_deref() == Some(tab.as_str()),
+            "{name}: the second press goes to the tab {tab}, not {clicked:?} or {renamed:?}"
+        );
+    });
+}
+
+#[::core::prelude::v1::test]
+fn toolbar_tab_close_guards_the_second_press_of_a_double_click() {
+    press_on_arrival_twice("toolbar_tab_close_guards_the_second_press_of_a_double_click", ToolbarLayout::Above);
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_tab_close_guards_the_second_press_of_a_double_click() {
+    press_on_arrival_twice("sidebar_tab_close_guards_the_second_press_of_a_double_click", ToolbarLayout::Left);
 }
 
 #[::core::prelude::v1::test]

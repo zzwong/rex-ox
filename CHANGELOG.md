@@ -20,6 +20,7 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
+- In `rex-gui`, a double-click on the end of a tab's title no longer starts a close on its second click; the click goes to the tab and the rename starts.
 - While Tailscale is starting, `rex-gui` no longer sends a failure notification or labels an `error` from the server as "Tailscale error:" in **Settings > Server**.
 
 ## [1.6.0] - 2026-12-17

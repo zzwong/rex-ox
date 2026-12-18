@@ -709,7 +709,6 @@ impl Workspace {
                                 CloseTarget { host, session: &s.id, tab: &wid, title: &m.tab.name },
                                 CloseReach { hover: thover, selected: is_kbd_selected, a11y },
                                 theme,
-                                now,
                                 cx,
                             );
                             let (sid, go_wid) = (s.id.clone(), wid.clone());
@@ -913,7 +912,6 @@ impl Workspace {
                                     a11y,
                                 },
                                 theme,
-                                now,
                                 cx,
                             )
                         };
