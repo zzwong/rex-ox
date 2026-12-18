@@ -1255,10 +1255,11 @@ desktop notification.
 
 Under **Settings > Notifications**, turn on **Show system notifications** and
 choose which Tailscale alerts you want: sign-in, device approval, or failures.
-The app sends these alerts for This Computer, even if it is focused or you
-are working on a remote host. An alert tells you to open **Settings > Server**.
-It has no sign-in link or error details. The app does not alert for a
-state that was already in effect when it connected.
+An error while Tailscale is still starting is a notice, not a failure. The app
+sends these alerts for This Computer, even if it is focused or you are working
+on a remote host. An alert tells you to open **Settings > Server**. It has no
+sign-in link or error details. The app does not alert for a state that was
+already in effect when it connected.
 
 ### Badge Dock icon
 
