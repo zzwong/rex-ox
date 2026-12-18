@@ -17,6 +17,10 @@ releases, see [stable recipe pins][pins].
 
 - Both clients now offer Rex API revisions r20 to r47, up from r20 to r41. With Rex 1.0.2-snapshot.3317 and 1.0.2-snapshot.3416 they use r47. Stable Rex Server 1.0.1 still uses r31. **Copy Version Info** shows "API r20–r47".
 
+### Fixed
+
+- In `rex-gui`, bar and underline cursors keep square ends, the character under a block cursor stays readable with **Improve text contrast** on when a program sets a cursor color close to the background, and a cursor in a selection of its own color gets a contrasting edge.
+
 ## [1.6.0] - 2026-12-18
 
 ### Added

@@ -3550,6 +3550,9 @@ device. `scroll-held` reports the same metrics as `idle`. `swipe` and
 `last_event_to_last_paint_ms` from the final motion to the last paint
 (`null` when the last paint occurred before the final motion).
 
+The [cursor visibility study](lab-cursor-visibility.md) uses `idle` and
+`key-idle` to compare blink settings and motion.
+
 ### Compare completed trials offline
 
 Keep the raw files private. Run the summary on the JSON Lines files from

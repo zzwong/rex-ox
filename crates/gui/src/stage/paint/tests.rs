@@ -2,10 +2,14 @@
 
 use std::time::Instant;
 
-use super::{PaneFade, sample_window_fade};
+use gpui_kit::{Bounds, point, px, size};
+
+use super::{PaneFade, cursor_edge, cursor_geometry, cursor_ink, sample_window_fade};
 use crate::{
+    contrast,
     motion::{Feel, Spring, Style},
     settings::{Fade, Settings},
+    term::CursorShape,
 };
 
 #[test]
@@ -93,4 +97,41 @@ fn pane_fade_uses_the_stronger_dim_in_each_mode() {
             }
         }
     }
+}
+
+#[test]
+fn only_the_block_cursor_rounds_its_corners() {
+    let cell = Bounds { origin: point(px(10.0), px(20.0)), size: size(px(8.0), px(18.0)) };
+    assert_eq!(cursor_geometry(CursorShape::Block, cell), (cell, px(2.0)));
+    let (bar, radius) = cursor_geometry(CursorShape::Bar, cell);
+    assert_eq!((bar.origin, bar.size, radius), (cell.origin, size(px(2.0), px(18.0)), px(0.0)));
+    let (underline, radius) = cursor_geometry(CursorShape::Underline, cell);
+    assert_eq!(
+        (underline.origin, underline.size, radius),
+        (point(px(10.0), px(36.0)), size(px(8.0), px(2.0)), px(0.0))
+    );
+}
+
+#[test]
+fn a_cursor_that_matches_its_selection_gets_an_edge() {
+    // Catppuccin Latte selects with its own cursor color.
+    let latte_cursor = 0xdc8a78;
+    let edge = cursor_edge(latte_cursor, latte_cursor).expect("identical colors need an edge");
+    assert!(contrast::ratio(edge, latte_cursor) >= 3.0);
+    assert_eq!(cursor_edge(0x000000, 0x050505), Some(0xffffff));
+    // Kiln's cursor on its tinted selection, and Paper's, already stand out.
+    assert_eq!(cursor_edge(0xffb454, 0x5c4424), None);
+    assert_eq!(cursor_edge(0xd9822b, 0xf0d4b4), None);
+}
+
+#[test]
+fn block_text_stays_readable_on_any_cursor_color() {
+    // A program sets a white cursor on the light theme, whose background is
+    // the character's color.
+    let (paper, white) = (0xfaf6ee, 0xffffff);
+    assert_eq!(cursor_ink(paper, white, false), paper);
+    let lifted = cursor_ink(paper, white, true);
+    assert!(contrast::ratio(lifted, white) >= contrast::MIN_RATIO);
+    // A legible pair is left to the theme.
+    assert_eq!(cursor_ink(0x17140f, 0xffb454, true), 0x17140f);
 }
