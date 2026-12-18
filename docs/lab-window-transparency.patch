@@ -1,0 +1,385 @@
+diff --git a/crates/gui/src/background_opacity.rs b/crates/gui/src/background_opacity.rs
+new file mode 100644
+index 00000000..f0addcc7
+--- /dev/null
++++ b/crates/gui/src/background_opacity.rs
+@@ -0,0 +1,89 @@
++//! Lab-only background opacity switch for the window transparency study.
++//!
++//! `REX_LAB_BACKGROUND_OPACITY` takes a whole percentage from 1 to 100. It is
++//! not a user setting: without the variable, windows keep their normal
++//! `Settings::opacity` behavior.
++
++use gpui_kit::{App, Global};
++
++use x11rb::protocol::xproto::ConnectionExt as _;
++
++pub(crate) const LAB_ENV: &str = "REX_LAB_BACKGROUND_OPACITY";
++
++#[derive(Clone, Copy, Default)]
++pub(crate) struct LabBackgroundOpacity(pub Option<f32>);
++
++impl Global for LabBackgroundOpacity {}
++
++/// Parses the lab switch as a fraction of full opacity.
++pub(crate) fn parse_percent(value: Option<&str>) -> Option<f32> {
++    let percent: u8 = value?.trim().parse().ok()?;
++    (1..=100).contains(&percent).then_some(f32::from(percent) / 100.0)
++}
++
++/// Resolves the requested opacity against what the display can composite.
++pub(crate) fn resolve(requested: Option<f32>, compositor: &str, x11_compositor: bool) -> Option<f32> {
++    match (requested, compositor) {
++        (Some(opacity), "Wayland") => Some(opacity),
++        (Some(opacity), "X11") if x11_compositor => Some(opacity),
++        _ => None,
++    }
++}
++
++fn has_x11_compositor() -> bool {
++    let Ok((connection, screen)) = x11rb::connect(None) else { return false };
++    let name = format!("_NET_WM_CM_S{screen}");
++    let Some(atom) = connection.intern_atom(false, name.as_bytes()).ok().and_then(|cookie| cookie.reply().ok())
++    else {
++        return false;
++    };
++    connection
++        .get_selection_owner(atom.atom)
++        .ok()
++        .and_then(|cookie| cookie.reply().ok())
++        .is_some_and(|reply| reply.owner != 0)
++}
++
++pub(crate) fn install(cx: &mut App) {
++    let raw = std::env::var(LAB_ENV).ok();
++    let requested = parse_percent(raw.as_deref());
++    if raw.is_some() && requested.is_none() {
++        eprintln!("rex-gui: {LAB_ENV} must be a whole percentage from 1 to 100; keeping the window opaque");
++    }
++    let compositor = cx.compositor_name();
++    let x11_compositor = compositor != "X11" || has_x11_compositor();
++    let opacity = resolve(requested, compositor, x11_compositor);
++    if requested.is_some() && opacity.is_none() && compositor == "X11" && !x11_compositor {
++        eprintln!("rex-gui: {LAB_ENV} needs a compositing window manager on X11; keeping the window opaque");
++    }
++    cx.set_global(LabBackgroundOpacity(opacity));
++}
++
++/// Effective lab background opacity when the switch is active.
++pub(crate) fn lab(cx: &App) -> Option<f32> {
++    cx.try_global::<LabBackgroundOpacity>().and_then(|opacity| opacity.0)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn parses_whole_percentages_and_ignores_invalid_values() {
++        assert_eq!(parse_percent(Some("100")), Some(1.0));
++        assert_eq!(parse_percent(Some(" 85 ")), Some(0.85));
++        assert_eq!(parse_percent(Some("70")), Some(0.7));
++        for bad in [None, Some(""), Some("0"), Some("101"), Some("-5"), Some("85.5"), Some("NaN")] {
++            assert_eq!(parse_percent(bad), None, "{bad:?}");
++        }
++    }
++
++    #[test]
++    fn x11_without_a_compositor_falls_back_to_opaque() {
++        assert_eq!(resolve(Some(0.7), "Wayland", false), Some(0.7));
++        assert_eq!(resolve(Some(0.7), "X11", true), Some(0.7));
++        assert_eq!(resolve(Some(0.7), "X11", false), None);
++        assert_eq!(resolve(None, "Wayland", true), None);
++        assert_eq!(resolve(Some(0.7), "headless", true), None);
++    }
++}
+diff --git a/crates/gui/src/chrome.rs b/crates/gui/src/chrome.rs
+index e1f14320..f1df142e 100644
+--- a/crates/gui/src/chrome.rs
++++ b/crates/gui/src/chrome.rs
+@@ -112,6 +112,12 @@ impl Render for Workspace {
+         let interface = self.interface_theme();
+         let base = interface.high_contrast.then(|| self.base_interface_theme());
+         let normal = base.as_ref().unwrap_or(&interface);
++        let background_opacity = self.window_background_opacity(cx);
++        // The lab background switch paints one translucent base in the
++        // terminal background color; panes let it show instead of stacking a
++        // second translucent paper on top.
++        let base_background =
++            if crate::background_opacity::lab(cx).is_some() { self.theme.bg } else { normal.chrome };
+         let decorations = window.window_decorations();
+         let insets = client_frame_insets(decorations);
+         let radii = frame_corner_radii(decorations);
+@@ -274,7 +280,10 @@ impl Render for Workspace {
+             let row = div().h(px(height)).mt(px(-height * (1.0 - shown))).flex().items_center().when(
+                 transient_buttons,
+                 |row| {
+-                    row.bg(alpha(interface.chrome, if interface.high_contrast { 1.0 } else { self.settings.opacity }))
++                    row.bg(alpha(
++                        interface.chrome,
++                        if interface.high_contrast { 1.0 } else { background_opacity },
++                    ))
+                 },
+             );
+             let row =
+@@ -326,7 +335,7 @@ impl Render for Workspace {
+ 
+         // The chrome gives way to the desktop when the window is translucent;
+         // overlays on top of it stay solid so their text stays readable.
+-        let opacity = self.settings.opacity;
++        let opacity = background_opacity;
+         let terminal_tab = self.surface.focus.is_focused(window)
+             && self.ssh_ask.is_none()
+             && self.surface.menu.is_none()
+@@ -412,7 +421,7 @@ impl Render for Workspace {
+             .size_full()
+             .flex()
+             .flex_col()
+-            .bg(alpha(normal.chrome, opacity))
++            .bg(alpha(base_background, opacity))
+             .text_color(color(normal.text))
+             .font_family(".SystemUIFont")
+             .text_size(px(13.0));
+@@ -569,6 +578,7 @@ impl Render for Workspace {
+             top_resize,
+             window,
+             None,
++            crate::background_opacity::lab(cx).is_none(),
+         )
+     }
+ }
+diff --git a/crates/gui/src/chrome/frame.rs b/crates/gui/src/chrome/frame.rs
+index 2f54a022..f196a496 100644
+--- a/crates/gui/src/chrome/frame.rs
++++ b/crates/gui/src/chrome/frame.rs
+@@ -375,7 +375,7 @@ pub(crate) fn window_frame_on_resize(
+     window: &mut Window,
+     on_resize: Option<WindowSizeIntent>,
+ ) -> AnyElement {
+-    window_frame_with_top_resize(content, theme, decorations, insets, RESIZE_INNER, window, on_resize)
++    window_frame_with_top_resize(content, theme, decorations, insets, RESIZE_INNER, window, on_resize, true)
+ }
+ 
+ pub(super) fn window_frame_with_top_resize(
+@@ -386,6 +386,7 @@ pub(super) fn window_frame_with_top_resize(
+     top_resize_inner: f32,
+     window: &mut Window,
+     on_resize: Option<WindowSizeIntent>,
++    shadow: bool,
+ ) -> AnyElement {
+     let Decorations::Client { tiling } = decorations else {
+         return content.into_any_element();
+@@ -400,7 +401,7 @@ pub(super) fn window_frame_with_top_resize(
+         .when(!tiling.bottom, |d| d.border_b(px(WINDOW_BORDER)))
+         .when(!tiling.left, |d| d.border_l(px(WINDOW_BORDER)))
+         .when(!tiling.right, |d| d.border_r(px(WINDOW_BORDER)))
+-        .when(!tiling.is_tiled(), |d| {
++        .when(!tiling.is_tiled() && shadow, |d| {
+             let active = if window.is_window_active() { 1.0 } else { 0.6 };
+             d.shadow(vec![
+                 BoxShadow {
+diff --git a/crates/gui/src/chrome/title_strip.rs b/crates/gui/src/chrome/title_strip.rs
+index c197c72f..a2b1774c 100644
+--- a/crates/gui/src/chrome/title_strip.rs
++++ b/crates/gui/src/chrome/title_strip.rs
+@@ -364,7 +364,10 @@ impl Workspace {
+                 .map(|d| if below { d.bottom(at).border_t(px(1.0)) } else { d.top(at).border_b(px(1.0)) })
+                 .h(px(TOOLBAR_H))
+                 // Its own chrome, since it lies over the panes.
+-                .bg(alpha(theme.chrome, if theme.high_contrast { 1.0 } else { self.settings.opacity }))
++                .bg(alpha(
++                    theme.chrome,
++                    if theme.high_contrast { 1.0 } else { self.window_background_opacity(cx) },
++                ))
+                 .when(theme.high_contrast, |d| d.text_color(color(theme.text)))
+                 .border_color(theme.interface_edge(alpha(theme.faint, 0.25)))
+                 .shadow(vec![BoxShadow {
+diff --git a/crates/gui/src/main.rs b/crates/gui/src/main.rs
+index 779ccbf6..3d24a614 100644
+--- a/crates/gui/src/main.rs
++++ b/crates/gui/src/main.rs
+@@ -7,6 +7,7 @@ mod activation;
+ mod activity;
+ mod activity_panel;
+ mod anything;
++mod background_opacity;
+ mod askpass;
+ mod attachments;
+ mod attention;
+@@ -304,6 +305,7 @@ fn main() -> Result<ExitCode> {
+     application.with_assets(icons::AppIcons).run(move |cx| {
+         gpui_kit::init(cx);
+         scrollbars::install(cx);
++        background_opacity::install(cx);
+         cx.set_global(in_app_presence);
+         in_app_restart.install(repeatable, cx);
+         desktop_theme.install(cx);
+diff --git a/crates/gui/src/stage/paint.rs b/crates/gui/src/stage/paint.rs
+index f8498da4..09e17268 100644
+--- a/crates/gui/src/stage/paint.rs
++++ b/crates/gui/src/stage/paint.rs
+@@ -189,7 +189,7 @@ impl Workspace {
+         is_focus: bool,
+         hovered: bool,
+         show_header_artwork: bool,
+-        opacity: f32,
++        background_opacity: f32,
+         decor: &PaneDecor,
+         window_dim: f32,
+         style: crate::motion::Style,
+@@ -217,6 +217,7 @@ impl Workspace {
+             None => 0.0,
+         };
+         let fade = PaneFade::new(&self.settings, theme.dark, focus_dim, window_dim);
++        let lab_background = crate::background_opacity::lab(cx).is_some();
+         let mode = self.settings.pane_padding_color;
+         let tint =
+             tiled.then(|| program_header_bg(frame, mode, self.settings.pane_padding_program_background)).flatten();
+@@ -230,15 +231,30 @@ impl Workspace {
+             origin: point(r.origin.x, r.origin.y + px(top_inset)),
+             size: size(r.size.width, (r.size.height - px(top_inset)).max(px(0.0))),
+         };
++        let chrome_opacity = self.settings.opacity;
++        let skip_surface = lab_background && background_opacity < 1.0;
+         let paint_paper = |paper: Paper, window: &mut Window| {
+-            let fill_color = paper.fill(theme.chrome, fade.surface, opacity);
++            if skip_surface && matches!(paper, Paper::Surface(_)) {
++                if let Some(edge) = decor.tile_edge.filter(|_| tiled) {
++                    window.paint_quad(quad(
++                        r,
++                        px(RADIUS),
++                        transparent_black(),
++                        px(1.0),
++                        alpha(edge.rgb, edge.alpha * chrome_opacity),
++                        BorderStyle::Solid,
++                    ));
++                }
++                return;
++            }
++            let fill_color = paper.fill(theme.chrome, fade.surface, background_opacity);
+             match decor.tile_edge.filter(|_| tiled) {
+                 Some(edge) => window.paint_quad(quad(
+                     r,
+                     px(RADIUS),
+                     fill_color,
+                     px(1.0),
+-                    alpha(edge.rgb, edge.alpha * opacity),
++                    alpha(edge.rgb, edge.alpha * chrome_opacity),
+                     BorderStyle::Solid,
+                 )),
+                 None => window.paint_quad(fill(r, fill_color).corner_radii(px(RADIUS))),
+@@ -367,6 +383,7 @@ impl Workspace {
+                         self.settings.improve_text_contrast,
+                         self.settings.force_theme_palette,
+                         fade,
++                        background_opacity,
+                         theme,
+                         (self.settings.selection_foreground, self.settings.selection_background),
+                         marks,
+@@ -408,7 +425,7 @@ impl Workspace {
+         let artwork = if tiled {
+             let paper = header.faded(theme.chrome, fade.surface);
+             let contrast_bg = tint.map(|tint| {
+-                let alpha = tint.opacity(opacity);
++                let alpha = tint.opacity(background_opacity);
+                 let mut backdrop = if top_inset > 0.0 && alpha < 1.0 {
+                     header::HeaderBackdrop::translucent(paper, chrome, alpha)
+                 } else {
+@@ -518,6 +535,7 @@ impl Workspace {
+         let theme = self.theme.clone();
+         let interface = self.base_interface_theme();
+         let opacity = self.settings.opacity;
++        let background_opacity = self.window_background_opacity(cx);
+         let window_dim = sample_window_fade(
+             &mut self.surface.window_fade,
+             self.settings.fade_inactive_windows,
+@@ -653,7 +671,7 @@ impl Workspace {
+                 focused.as_deref() == Some(block),
+                 hovered_header.as_deref() == Some(block),
+                 !tab_veiled,
+-                opacity,
++                background_opacity,
+                 &decor,
+                 window_dim,
+                 style,
+@@ -1347,6 +1365,7 @@ fn paint_term(
+     improve_contrast: bool,
+     force_palette: bool,
+     fade: PaneFade,
++    background_opacity: f32,
+     theme: &crate::theme::Theme,
+     selection_sources: (SelectionColorSource, SelectionColorSource),
+     marks: Option<crate::match_paint::Marks<'_>>,
+@@ -1384,7 +1403,7 @@ fn paint_term(
+     }
+     paint_images(t, textures, Layer::BelowText, origin, fractional, m, window);
+     let selection_at = |y| selection_paint::row_runs(f, y, theme, selection_sources);
+-    for (y, _) in rows().enumerate() {
++    for (y, row) in rows().enumerate() {
+         let Some(selection) = selection_at(y) else { continue };
+         let bounds = |window: &Window, cols: std::ops::Range<u16>| {
+             let origin = at(cols.start, y);
+@@ -1395,12 +1414,26 @@ fn paint_term(
+         let whole = bounds(window, selection.cols.clone());
+         let radius = px(m.selection_radius);
+         for (cols, rgb) in selection.paper() {
+-            let run = bounds(window, cols);
++            let run = bounds(window, cols.clone());
+             if run.size.width <= px(0.0) {
+                 continue;
+             }
+-            let fill_color =
+-                selection_paper_fill(rgb, selection.opacity, selection_sources.1, theme.chrome, fade.surface);
++            // Keep the selection highlight at full opacity when the window
++            // background is translucent, matching its look over opaque paper.
++            let fill_color = if background_opacity < 1.0
++                && selection_sources.1 == SelectionColorSource::Theme
++                && selection.opacity < 1.0
++            {
++                let under = bg_under(row, cols.start).unwrap_or(f.bg);
++                let faded = if fade.surface > 0.0 {
++                    crate::themes::mix(under, theme.chrome, fade.surface)
++                } else {
++                    under
++                };
++                color(crate::themes::mix(faded, rgb, selection.opacity))
++            } else {
++                selection_paper_fill(rgb, selection.opacity, selection_sources.1, theme.chrome, fade.surface)
++            };
+             if radius > px(0.0) && (run.left() < whole.left() + radius || run.right() > whole.right() - radius) {
+                 let cap = fill(whole, fill_color).corner_radii(radius);
+                 if run == whole {
+diff --git a/crates/gui/src/workspace/settings_adoption.rs b/crates/gui/src/workspace/settings_adoption.rs
+index 902259b4..3c859727 100644
+--- a/crates/gui/src/workspace/settings_adoption.rs
++++ b/crates/gui/src/workspace/settings_adoption.rs
+@@ -474,7 +474,10 @@ impl Workspace {
+ 
+         if (self.settings.opacity - old_opacity).abs() > f32::EPSILON {
+             let client_border = matches!(window.window_decorations(), Decorations::Client { .. });
+-            let background = if self.settings.opacity < 1.0 || client_border {
++            let background = if self.settings.opacity < 1.0
++                || crate::background_opacity::lab(cx).is_some()
++                || client_border
++            {
+                 WindowBackgroundAppearance::Transparent
+             } else {
+                 WindowBackgroundAppearance::Opaque
+@@ -568,6 +571,17 @@ impl Workspace {
+         cx.notify();
+     }
+ 
++    /// Background opacity for this surface. The lab switch applies to the
++    /// main workspace only; floating cards and separate pane windows stay
++    /// opaque.
++    pub(crate) fn window_background_opacity(&self, cx: &App) -> f32 {
++        match crate::background_opacity::lab(cx) {
++            Some(opacity) if matches!(self.surface.key, crate::workspace::SurfaceKey::Main) => opacity,
++            Some(_) => 1.0,
++            None => self.settings.opacity,
++        }
++    }
++
+     /// How much of the window covers the desktop. The panels are drawn
+     /// translucent, so what a compositor blurs behind the window shows
+     /// through them.
