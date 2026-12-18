@@ -15,29 +15,36 @@ impl Workspace {
     /// The block's availability as this window shows it, in the main
     /// window and in any window presenting it.
     pub(crate) fn pane_availability(&self, block: &str) -> Option<Availability> {
-        if !self.availability_enabled() {
+        let connection = self.accepted_epoch();
+        if !self.availability_enabled(connection) {
             return None;
         }
-        self.pane_availability.current(
-            self.accepted_epoch(),
-            self.displayed.shown_id(),
-            self.displayed.snapshot(),
-            block,
-        )
+        self.pane_availability.current(connection, self.displayed.shown_id(), self.displayed.snapshot(), block)
     }
 
-    fn availability_enabled(&self) -> bool {
-        self.installed_control()
-            .and_then(|ctl| ctl.connection_info())
-            .is_some_and(|info| info.revision >= rex_core::availability::REVISION)
+    fn connection_revision(&self, connection: u64) -> Option<u64> {
+        self.pane_availability
+            .revision(connection)
+            .or_else(|| self.installed_control().and_then(|ctl| ctl.connection_info()).map(|info| info.revision))
+    }
+
+    fn availability_enabled(&self, connection: u64) -> bool {
+        self.connection_revision(connection).is_some_and(|revision| revision >= rex_core::availability::REVISION)
     }
 
     /// The admitted view is the authority over what events reported.
     pub(super) fn settle_pane_availability(&mut self) {
-        if self.availability_enabled() {
-            self.pane_availability.settle(self.accepted_epoch(), self.displayed.shown_id(), self.displayed.snapshot());
-        } else {
-            self.pane_availability.clear();
+        let connection = self.accepted_epoch();
+        match self.connection_revision(connection).filter(|&r| r >= rex_core::availability::REVISION) {
+            Some(revision) => {
+                self.pane_availability.settle(
+                    connection,
+                    self.displayed.shown_id(),
+                    self.displayed.snapshot(),
+                    revision,
+                );
+            }
+            None => self.pane_availability.clear(),
         }
         self.sync_unavailable_input();
     }
@@ -59,11 +66,14 @@ impl Workspace {
     /// the accepted live socket's events count, so a late one from a
     /// replaced connection changes nothing.
     pub(super) fn on_block_availability(&mut self, connection: u64, payload: &Value, cx: &mut Context<Self>) {
-        if !self.current_control(connection) || !self.availability_enabled() {
+        if !self.current_control(connection) || !self.availability_enabled(connection) {
             return;
         }
+        let Some(revision) = self.connection_revision(connection) else { return };
         let shown = self.displayed.shown_id().to_owned();
-        let Some(change) = self.pane_availability.note(connection, &shown, self.displayed.snapshot(), payload) else {
+        let Some(change) =
+            self.pane_availability.note(connection, &shown, self.displayed.snapshot(), payload, revision)
+        else {
             return;
         };
         self.sync_unavailable_input();
@@ -79,7 +89,7 @@ impl Workspace {
         let connection = self.accepted_epoch();
         let shown = self.displayed.shown_id();
         let view = self.displayed.snapshot();
-        let (blocks, focused) = if self.availability_enabled() {
+        let (blocks, focused) = if self.availability_enabled(connection) {
             (self.pane_availability.unavailable(connection, shown, view), self.server_focused_block())
         } else {
             (Default::default(), None)

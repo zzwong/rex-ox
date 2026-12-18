@@ -155,6 +155,10 @@ enum AppMsg {
         sample: Option<(Value, u64)>,
     },
     PointerFocus(pointer::FocusReply),
+    FocusFailed {
+        connection: u64,
+        session_id: String,
+    },
     PointerPasteFinished(u64),
     MouseMode(pointer::ModeReply),
     OpenStaged {
@@ -1609,10 +1613,15 @@ impl App {
             self.reset_navigation();
         }
         let response = self.attachment.control().request_on_connection(connection, method, payload);
+        let focus = method.starts_with("session.focus_");
+        let session_id = focus.then(|| self.attachment.session().to_owned());
         let (tx, method) = (self.msg_tx.clone(), method.to_owned());
         self.tasks.spawn(async move {
             if let Err(e) = response.await {
                 let _ = tx.send(AppMsg::Status(format!("{method}: {e:#}")));
+                if let Some(session_id) = session_id.filter(|_| !rex_core::control::is_outcome_unknown(&e)) {
+                    let _ = tx.send(AppMsg::FocusFailed { connection, session_id });
+                }
             }
         });
     }
@@ -2421,6 +2430,14 @@ impl App {
                 }
             }
             AppMsg::PointerFocus(reply) => self.pointer_focus_replied(reply),
+            AppMsg::FocusFailed { connection, session_id } => {
+                if self.accepts(connection)
+                    && self.attachment.session() == session_id
+                    && self.pending_focus.as_ref().is_some_and(|(c, s, _)| *c == connection && *s == session_id)
+                {
+                    self.pending_focus = None;
+                }
+            }
             AppMsg::PointerPasteFinished(id) => self.pointer_paste_finished(id),
             AppMsg::MouseMode(reply) => self.mouse_mode_replied(reply),
             AppMsg::Ports(reply) => self.on_ports(reply),

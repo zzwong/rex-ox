@@ -400,6 +400,100 @@ fn block_closed_forgets_a_reported_failure_before_the_next_view() {
 }
 
 #[::core::prelude::v1::test]
+fn a_reported_failure_stays_while_the_control_is_down_at_r42() {
+    with_test_workspace(module_path!(), "a_reported_failure_stays_while_the_control_is_down_at_r42", |owner, cx| {
+        let (rt, peer, ctl) = owner
+            .update(cx, |ws, _, _| {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                let listener = rt.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
+                let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                let (connected, peer) = rt.block_on(async {
+                    tokio::join!(
+                        rex_core::control::Control::connect(&endpoint),
+                        crate::workspace::tests::accept_test_peer_with_revision(&listener, false, 42)
+                    )
+                });
+                let (ctl, _events) = connected.unwrap();
+                crate::workspace::tests::install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |err| {
+                    panic!("{err}")
+                });
+                assert!(ws.apply_view(view(1, None, None)));
+                (rt, peer, ctl)
+            })
+            .unwrap();
+        deliver(owner, cx, None, availability_event("pane", Some(crashed())));
+        assert!(owner.update(cx, |ws, _, _| ws.pane_availability("pane").is_some()).unwrap());
+
+        drop(peer);
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while ctl.is_up() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+        });
+        owner
+            .update(cx, |ws, _, _| {
+                assert!(!ws.is_connected());
+                assert!(ws.pane_availability("pane").is_some(), "the card stays while the control is down");
+                ws.on_view(view(1, None, None));
+                assert!(ws.pane_availability("pane").is_some(), "an older view does not clear the report");
+            })
+            .unwrap();
+
+        owner.update(cx, |ws, _, _| accept_test_later_handshake(ws)).unwrap();
+        owner
+            .update(cx, |ws, _, _| {
+                assert!(ws.apply_view(view(2, None, None)));
+                assert!(ws.pane_availability("pane").is_none());
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_main_window_unavailable_pane_describes_its_state_without_a_visible_header() {
+    use crate::motion::Style;
+    use crate::settings::HeaderMode;
+    use crate::workspace::tests::{install_test_terminal_peer, show_test_snapshot, with_test_native_input_workspace};
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "a_main_window_unavailable_pane_describes_its_state_without_a_visible_header",
+        |workspace, cx| {
+            cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.0), gpui_kit::px(600.0)));
+            let _fixture = workspace
+                .update(cx, |ws, _, _| {
+                    let (rt, peer) = install_test_terminal_peer(ws);
+                    ws.motion = Style::Off;
+                    ws.settings.pane_headers = HeaderMode::Hidden;
+                    let mut first = two_pane_view(1, "pane", Some(crashed()));
+                    first["windows"][0]["layers"][0]["blocks"][0]["title"] = json!("Lab Alpha");
+                    show_test_snapshot(ws, first);
+                    (rt, peer)
+                })
+                .unwrap();
+            cx.simulate_accessibility_activation();
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let pane = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .map(|node| &node["aria"])
+                    .find(|aria| aria["role"] == "Group" && aria["label"] == "Lab Alpha")
+                    .unwrap_or_else(|| panic!("no main-window pane node in {tree}"));
+                assert_eq!(pane["description"], "Pane unavailable. The plugin crashed.");
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_presented_unavailable_pane_describes_its_state_on_the_accessibility_tree() {
     use crate::motion::Style;
     use crate::workspace::tests::{install_test_terminal_peer, show_test_snapshot, with_test_native_input_workspace};

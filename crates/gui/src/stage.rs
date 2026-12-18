@@ -301,14 +301,14 @@ impl Workspace {
             moving,
             pointer,
             nodes,
-            panes: if !interactive && window.is_a11y_active() { self.presenter_pane_nodes(window) } else { Vec::new() },
+            panes: if window.is_a11y_active() { self.pane_nodes(window) } else { Vec::new() },
             actions: Vec::new(),
             #[cfg(feature = "terminal-a11y-viewport-lab")]
             viewport_fixture,
         }
     }
 
-    fn presenter_pane_nodes(&self, window: &Window) -> Vec<(String, accesskit::Node)> {
+    fn pane_nodes(&self, window: &Window) -> Vec<(String, accesskit::Node)> {
         let scale = window.scale_factor();
         let px = |p: Pixels| f64::from(p.as_f32() * scale);
         self.surface

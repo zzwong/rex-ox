@@ -9,18 +9,21 @@ use super::App;
 
 impl App {
     pub(super) fn pane_availability(&self, block: &str) -> Option<Availability> {
-        if !self.availability_enabled() {
+        let connection = self.attachment.generation();
+        if !self.availability_enabled(connection) {
             return None;
         }
-        let connection = self.attachment.generation();
         self.pane_availability.current(connection, self.attachment.session(), self.attachment.view(), block)
     }
 
-    fn availability_enabled(&self) -> bool {
-        self.attachment
-            .control()
-            .connection_info()
-            .is_some_and(|info| info.revision >= rex_core::availability::REVISION)
+    fn connection_revision(&self, connection: u64) -> Option<u64> {
+        self.pane_availability
+            .revision(connection)
+            .or_else(|| self.attachment.control().connection_info().map(|info| info.revision))
+    }
+
+    fn availability_enabled(&self, connection: u64) -> bool {
+        self.connection_revision(connection).is_some_and(|revision| revision >= rex_core::availability::REVISION)
     }
 
     pub(super) fn pending_focus_block(&self) -> Option<&str> {
@@ -33,7 +36,7 @@ impl App {
     pub(super) fn relative_focus_target(&self, method: &str, payload: &Value) -> Option<String> {
         let view = self.attachment.raw_view();
         let window = self.active_window()?;
-        let origin = self.focused_block()?;
+        let origin = self.pending_focus_block().map(str::to_owned).or_else(|| self.focused_block())?;
         let placement = crate::layout::place_window(window, self.pane_area());
         let wrap = payload["wrap"].as_bool().unwrap_or(false);
         let cycle = |ids: &[&str], forward: bool| -> Option<String> {
@@ -112,10 +115,11 @@ impl App {
 
     /// The accepted view is the authority over what events reported.
     pub(super) fn settle_pane_availability(&mut self, connection: u64) {
-        if self.availability_enabled() {
-            self.pane_availability.settle(connection, self.attachment.session(), self.attachment.view());
-        } else {
-            self.pane_availability.clear();
+        match self.connection_revision(connection).filter(|&revision| revision >= rex_core::availability::REVISION) {
+            Some(revision) => {
+                self.pane_availability.settle(connection, self.attachment.session(), self.attachment.view(), revision);
+            }
+            None => self.pane_availability.clear(),
         }
         self.sync_unavailable_input(connection);
     }
@@ -133,11 +137,14 @@ impl App {
     /// A `block_availability_changed` event about the attached session, on
     /// a connection the attachment accepts.
     pub(super) fn on_block_availability(&mut self, connection: u64, payload: &Value) {
-        if !self.availability_enabled() {
+        let Some(revision) =
+            self.connection_revision(connection).filter(|&revision| revision >= rex_core::availability::REVISION)
+        else {
             return;
-        }
+        };
         let session = self.attachment.session().to_owned();
-        let Some(change) = self.pane_availability.note(connection, &session, self.attachment.view(), payload) else {
+        let Some(change) = self.pane_availability.note(connection, &session, self.attachment.view(), payload, revision)
+        else {
             return;
         };
         self.sync_unavailable_input(connection);
@@ -151,7 +158,7 @@ impl App {
     fn sync_unavailable_input(&self, connection: u64) {
         let session = self.attachment.session();
         let view = self.attachment.view();
-        let (blocks, focused) = if self.availability_enabled() {
+        let (blocks, focused) = if self.availability_enabled(connection) {
             (
                 self.pane_availability.unavailable(connection, session, view),
                 rex_core::session::focused_block(view.raw()),
@@ -182,7 +189,7 @@ mod tests {
     };
 
     fn view(revision: u64, pane: Option<Value>) -> Value {
-        let mut row = json!({"block_id": "pane", "flavor": "com.superlogical.terminal.shell", "owner": "fixture"});
+        let mut row = json!({"block_id": "pane", "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"], "owner": "fixture"});
         if let Some(availability) = pane {
             row["availability"] = availability;
         }
@@ -238,7 +245,7 @@ mod tests {
     }
 
     fn two_terminal_view(revision: u64, focused: &str, pane_avail: Option<Value>) -> Value {
-        let mut pane = json!({"block_id": "pane", "flavor": "com.superlogical.terminal.shell", "owner": "fixture"});
+        let mut pane = json!({"block_id": "pane", "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"], "owner": "fixture"});
         if let Some(availability) = pane_avail {
             pane["availability"] = availability;
         }
@@ -246,8 +253,39 @@ mod tests {
             {"window_id": "w", "focused_block_id": focused, "layers": [{"kind": "tiled",
                 "layout": {"split": {"direction": "horizontal", "ratio": 0.5,
                     "before": {"block_id": "pane"}, "after": {"block_id": "shell"}}},
-                "blocks": [pane, {"block_id": "shell", "flavor": "com.superlogical.terminal.shell", "owner": "fixture"}]}]}
+                "blocks": [pane, {"block_id": "shell", "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"], "owner": "fixture"}]}]}
         ]})
+    }
+
+    fn three_terminal_view(revision: u64) -> Value {
+        let row = |id: &str| json!({"block_id": id, "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"], "owner": "fixture"});
+        json!({"session_id": "s", "revision": revision, "active_window_id": "w", "windows": [
+            {"window_id": "w", "focused_block_id": "pane", "layers": [{"kind": "tiled",
+                "layout": {"split": {"direction": "horizontal", "ratio": 0.5,
+                    "before": {"block_id": "pane"},
+                    "after": {"split": {"direction": "horizontal", "ratio": 0.5,
+                        "before": {"block_id": "mid"}, "after": {"block_id": "shell"}}}}},
+                "blocks": [row("pane"), row("mid"), row("shell")]}]}
+        ]})
+    }
+
+    async fn refuse_focus(app: &mut App, peer: &mut Peer, msgs: &mut mpsc::UnboundedReceiver<AppMsg>) {
+        let request = loop {
+            let request = tokio::time::timeout(Duration::from_secs(3), peer.next()).await.unwrap();
+            if request["method"] == "session.focus_next_pane" {
+                break request;
+            }
+            peer.answer(&request, json!({})).await;
+        };
+        peer.send(json!({"type": "response", "id": request["id"],
+            "error": {"code": "conflict", "message": "fixture"}}))
+            .await;
+        let mut failed = false;
+        while !failed {
+            let msg = tokio::time::timeout(Duration::from_secs(3), msgs.recv()).await.unwrap().unwrap();
+            failed = matches!(msg, AppMsg::FocusFailed { .. });
+            app.on_msg(msg);
+        }
     }
 
     /// Requests other than input and view reads, such as terminal streams,
@@ -481,6 +519,57 @@ mod tests {
         );
         type_bytes(&mut app, b"x");
         nothing_sent(&mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_next_pane_keeps_a_kitty_hold_on_the_focused_pane() {
+        let (mut app, mut peer, mut msgs) = connect(47, two_terminal_view(1, "shell", None)).await;
+        app.host_key_events = true;
+        app.dispatch_command(
+            Command::NextPane,
+            CommandContext { connection: Some(1), layout_epoch: None },
+            KeyEventKind::Press,
+        );
+        assert_eq!(app.pending_focus_block(), Some("pane"));
+        refuse_focus(&mut app, &mut peer, &mut msgs).await;
+        assert_eq!(app.pending_focus_block(), None);
+        type_bytes(&mut app, b"\x1b[97u");
+        let key = next(&mut peer).await;
+        assert_eq!(key["method"], "client.key");
+        assert_eq!(key["payload"]["key"]["text"], "a");
+        assert_eq!(key["payload"]["block_id"], "shell", "{key}");
+        peer.answer(&key, json!({})).await;
+        nothing_sent(&mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_next_pane_toward_an_unavailable_pane_keeps_typing_on_the_focused_pane() {
+        let (mut app, mut peer, mut msgs) = connect(47, two_terminal_view(1, "shell", Some(crashed()))).await;
+        app.dispatch_command(
+            Command::NextPane,
+            CommandContext { connection: Some(1), layout_epoch: None },
+            KeyEventKind::Press,
+        );
+        assert_eq!(app.pending_focus_block(), Some("pane"));
+        refuse_focus(&mut app, &mut peer, &mut msgs).await;
+        assert_eq!(app.pending_focus_block(), None);
+        type_bytes(&mut app, b"y");
+        let key = next(&mut peer).await;
+        assert_eq!(key["method"], "client.key");
+        assert_eq!(key["payload"]["key"]["text"], "y");
+        assert!(matches!(key["payload"]["block_id"].as_str(), None | Some("shell")), "{key}");
+        peer.answer(&key, json!({})).await;
+        nothing_sent(&mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn two_quick_relative_moves_predict_from_the_first_target() {
+        let (mut app, _peer, _msgs) = connect(47, three_terminal_view(1)).await;
+        let context = || CommandContext { connection: Some(1), layout_epoch: None };
+        app.dispatch_command(Command::NextPane, context(), KeyEventKind::Press);
+        assert_eq!(app.pending_focus_block(), Some("mid"));
+        app.dispatch_command(Command::NextPane, context(), KeyEventKind::Press);
+        assert_eq!(app.pending_focus_block(), Some("shell"));
     }
 
     async fn no_resize_sent(peer: &mut Peer) {

@@ -115,6 +115,9 @@ struct Scope {
 #[derive(Debug, Default)]
 pub struct Reported {
     scope: Option<Scope>,
+    /// The revision negotiated for the connection this copy came from, kept
+    /// so the card does not depend on the live control while a reconnect runs.
+    revision: Option<(u64, u64)>,
     /// Each block's last reported availability and the revision of the view
     /// held when the event arrived. A view newer than that settles it.
     blocks: HashMap<String, (Option<Availability>, u64)>,
@@ -125,10 +128,17 @@ impl Reported {
         self.scope.as_ref().is_some_and(|s| s.connection == connection && s.session == session)
     }
 
+    /// The negotiated revision kept for `connection`, if it is the one this
+    /// copy was last settled on.
+    pub fn revision(&self, connection: u64) -> Option<u64> {
+        self.revision.filter(|(c, _)| *c == connection).map(|(_, revision)| revision)
+    }
+
     /// Takes a view the client has just shown. Reports from another
     /// connection or session are dropped, and those older than `view`
     /// give way to it.
-    pub fn settle(&mut self, connection: u64, session: &str, view: SessionView<'_>) {
+    pub fn settle(&mut self, connection: u64, session: &str, view: SessionView<'_>, revision: u64) {
+        self.revision = Some((connection, revision));
         if !self.scoped(connection, session) {
             self.scope = Some(Scope { connection, session: session.to_owned() });
             self.blocks.clear();
@@ -140,6 +150,7 @@ impl Reported {
     /// Drops everything. For a connection that ended or a session left.
     pub fn clear(&mut self) {
         self.scope = None;
+        self.revision = None;
         self.blocks.clear();
     }
 
@@ -150,10 +161,18 @@ impl Reported {
     /// Notes a `block_availability_changed` event's payload. `view` is the
     /// view the client holds. An event from another connection or session
     /// than the one `view` was settled for changes nothing.
-    pub fn note(&mut self, connection: u64, session: &str, view: SessionView<'_>, payload: &Value) -> Option<Change> {
+    pub fn note(
+        &mut self,
+        connection: u64,
+        session: &str,
+        view: SessionView<'_>,
+        payload: &Value,
+        revision: u64,
+    ) -> Option<Change> {
         if !self.scoped(connection, session) {
             return None;
         }
+        self.revision = Some((connection, revision));
         let block = payload["block_id"].as_str()?;
         let availability = payload.get("availability").and_then(Availability::from_field);
         let change = match availability {
@@ -226,7 +245,7 @@ mod tests {
     fn a_block_that_starts_unavailable_reads_so_from_the_view() {
         let v = view(3, json!([plugin(Some(crashed())), shell()]));
         let mut r = Reported::default();
-        r.settle(1, "s", SessionView::of(&v));
+        r.settle(1, "s", SessionView::of(&v), 47);
         let a = r.current(1, "s", SessionView::of(&v), "p").unwrap();
         assert_eq!(a.state.as_deref(), Some("unavailable"));
         assert_eq!(a.reason.as_deref(), Some("plugin_crashed"));
@@ -267,7 +286,8 @@ mod tests {
         }
         let v = view(2, json!([plugin(None), shell()]));
         let mut r = Reported::default();
-        r.settle(1, "s", SessionView::of(&v));
+        r.settle(1, "s", SessionView::of(&v), 41);
+        assert_eq!(r.revision(1), Some(41));
         assert!(r.unavailable(1, "s", SessionView::of(&v)).is_empty());
     }
 
@@ -275,16 +295,16 @@ mod tests {
     fn an_event_shows_at_once_and_the_next_view_settles_it() {
         let held = view(4, json!([plugin(None), shell()]));
         let mut r = Reported::default();
-        r.settle(1, "s", SessionView::of(&held));
-        let change = r.note(1, "s", SessionView::of(&held), &event("p", Some(crashed())));
+        r.settle(1, "s", SessionView::of(&held), 47);
+        let change = r.note(1, "s", SessionView::of(&held), &event("p", Some(crashed())), 47);
         assert_eq!(change, Some(Change::Unavailable("p".into())));
         assert!(r.current(1, "s", SessionView::of(&held), "p").is_some());
         // A view read before the failure, at the same revision, does not undo it.
-        r.settle(1, "s", SessionView::of(&held));
+        r.settle(1, "s", SessionView::of(&held), 47);
         assert!(r.current(1, "s", SessionView::of(&held), "p").is_some());
         // The newer view is the authority, even where it disagrees.
         let newer = view(5, json!([plugin(None), shell()]));
-        r.settle(1, "s", SessionView::of(&newer));
+        r.settle(1, "s", SessionView::of(&newer), 47);
         assert!(r.current(1, "s", SessionView::of(&newer), "p").is_none());
     }
 
@@ -292,8 +312,8 @@ mod tests {
     fn recovery_shows_at_once_and_asks_for_the_row_again() {
         let held = view(6, json!([plugin(Some(crashed()))]));
         let mut r = Reported::default();
-        r.settle(1, "s", SessionView::of(&held));
-        assert_eq!(r.note(1, "s", SessionView::of(&held), &event("p", None)), Some(Change::Recovered("p".into())));
+        r.settle(1, "s", SessionView::of(&held), 47);
+        assert_eq!(r.note(1, "s", SessionView::of(&held), &event("p", None), 47), Some(Change::Recovered("p".into())));
         assert!(r.current(1, "s", SessionView::of(&held), "p").is_none());
         assert!(r.unavailable(1, "s", SessionView::of(&held)).is_empty());
     }
@@ -302,30 +322,30 @@ mod tests {
     fn a_late_event_from_another_connection_or_session_changes_nothing() {
         let held = view(2, json!([plugin(None)]));
         let mut r = Reported::default();
-        r.settle(2, "s", SessionView::of(&held));
-        assert_eq!(r.note(1, "s", SessionView::of(&held), &event("p", Some(crashed()))), None);
-        assert_eq!(r.note(2, "other", SessionView::of(&held), &event("p", Some(crashed()))), None);
+        r.settle(2, "s", SessionView::of(&held), 47);
+        assert_eq!(r.note(1, "s", SessionView::of(&held), &event("p", Some(crashed())), 47), None);
+        assert_eq!(r.note(2, "other", SessionView::of(&held), &event("p", Some(crashed())), 47), None);
         assert!(r.current(2, "s", SessionView::of(&held), "p").is_none());
         // Reports on a replaced connection are dropped with it.
-        r.note(2, "s", SessionView::of(&held), &event("p", Some(crashed())));
-        r.settle(3, "s", SessionView::of(&held));
+        r.note(2, "s", SessionView::of(&held), &event("p", Some(crashed())), 47);
+        r.settle(3, "s", SessionView::of(&held), 47);
         assert!(r.current(3, "s", SessionView::of(&held), "p").is_none());
-        r.note(3, "s", SessionView::of(&held), &event("p", Some(crashed())));
+        r.note(3, "s", SessionView::of(&held), &event("p", Some(crashed())), 47);
         r.clear();
-        assert_eq!(r.note(3, "s", SessionView::of(&held), &event("p", Some(crashed()))), None);
+        assert_eq!(r.note(3, "s", SessionView::of(&held), &event("p", Some(crashed())), 47), None);
     }
 
     #[test]
     fn a_removed_block_is_no_longer_unavailable() {
         let held = view(2, json!([plugin(None), shell()]));
         let mut r = Reported::default();
-        r.settle(1, "s", SessionView::of(&held));
-        r.note(1, "s", SessionView::of(&held), &event("p", Some(crashed())));
+        r.settle(1, "s", SessionView::of(&held), 47);
+        r.note(1, "s", SessionView::of(&held), &event("p", Some(crashed())), 47);
         r.forget("p");
         assert!(r.unavailable(1, "s", SessionView::of(&held)).is_empty());
         let without = view(3, json!([shell()]));
-        r.note(1, "s", SessionView::of(&held), &event("p", Some(crashed())));
-        r.settle(1, "s", SessionView::of(&without));
+        r.note(1, "s", SessionView::of(&held), &event("p", Some(crashed())), 47);
+        r.settle(1, "s", SessionView::of(&without), 47);
         assert!(r.unavailable(1, "s", SessionView::of(&without)).is_empty());
     }
 
