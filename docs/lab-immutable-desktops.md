@@ -17,14 +17,16 @@ its image ID was `c0f6d42189e3a0f9e731ae9f7d52349f621d493395c26f9c2b091ea0e7d40a
 its version label was `44.20261217.0`, and its ostree commit label was
 `7c9f157742bf8b6ec39a46aae72b622893c364e3ef12a591d6d46d2ca0cfba92`.
 
-The image ran under rootless Podman with a read-only root filesystem, a
-bind-mounted `/run/ostree-booted`, and no package layering. Writing to
-`/usr` failed. The host supplied Xvfb with software rendering for the timed
-runs and headless GNOME Shell 50.6 on Wayland for the launcher checks. The
-container did not boot an ostree deployment, run `rpm-ostree` layering, or
-run GNOME inside the image. It also did not measure physical display
-latency. The FUSE runs needed `--cap-add SYS_ADMIN` in the rootless
-container so `fusermount3` could mount. Omitting `/dev/fuse` reproduced a
+No VM ran: the image ran directly under rootless Podman, and QEMU 10.2.2
+was available but not used. The container used a read-only root
+filesystem, a bind-mounted `/run/ostree-booted`, and no package layering.
+Writing to `/usr` failed. The host supplied Xvfb with software rendering
+for the timed runs and headless GNOME Shell 50.6 on Wayland for the
+launcher checks. The container did not boot an ostree
+deployment, run `rpm-ostree` layering, or run GNOME inside the image. It
+also did not measure physical display latency. The container started with
+`--cap-add SYS_ADMIN`, which a real desktop doesn't need; the FUSE runs
+needed it so `fusermount3` could mount. Omitting `/dev/fuse` reproduced a
 host without FUSE.
 
 The input was the published v1.5.0 x86-64 tarball. `gh release
@@ -118,8 +120,7 @@ icons and store, kept the client settings, and left no `rex-gui` or
 Replacing the AppImage file by hand moved it from 1.4.0 to 1.5.0. Restoring
 the saved 1.4.0 file worked offline. This was manual file management: the
 image has no update command, launcher or previous-release record. Deleting
-the AppImage removed the application, left the client settings, and left
-no mount behind.
+the AppImage removed the application and left no mount behind.
 
 ## How users discover updates
 
@@ -129,10 +130,10 @@ and **About Rex Ox** shows the install method and the applicable actions.
 
 | Format | Update owner and discovery | Stale copy | Project repository |
 | --- | --- | --- | --- |
-| Tarball | The installer and `rex-gui` own the update. **About Rex Ox** and the update notice offer **Check for updates**, **Install update** and **Use previous version**. A terminal user runs `install.sh --update` or `--rollback`. | The installer keeps the previous release for `--rollback` and prunes it on a later update. | Not needed. |
+| Tarball | The installer and `rex-gui` own the update. **About Rex Ox** offers **Check for updates**, **Install update** and **Use previous version**; the update notice offers **Install update…**. A terminal user runs `install.sh --update` or `--rollback`. | The installer keeps the previous release for `--rollback` and prunes it on a later update. | Not needed. |
 | DEB | The system package manager owns the package, but the project publishes no apt repository. `rex-gui` reports a Debian package and offers **Copy update command** for `install.sh --update --package`; the user runs that or installs a newer `.deb` with apt. | The old package stays installed until the user updates it. Rollback uses the package manager and needs an older `.deb` if apt no longer has it. | No project apt repository. |
 | RPM | On non-Atomic Fedora, `dnf` owns the package, but the project publishes no dnf repository. `rex-gui` reports an RPM package and offers **Copy update command**; the user runs it or installs a newer `.rpm` with dnf. Fedora Atomic uses the per-user tarball instead. | The old package stays installed until the user updates it. Rollback uses `dnf` and an older `.rpm`. | No project dnf repository or rpm-ostree layer. |
-| AppImage | The user owns the file. `rex-gui` reports `Install method: Unknown` and its notice says "Update Rex Ox the same way you installed it." The user finds releases on GitHub and replaces the file. | Old files stay where the user saved them and launch the old version until removed. Rollback is restoring a saved file. | None. |
+| AppImage | The user owns the file. The client source maps this copy to `Install method: Unknown`, and its notice says "Update Rex Ox the same way you installed it." The user finds releases on GitHub and replaces the file. | Old files stay where the user saved them and launch the old version until removed. Rollback is restoring a saved file. | None. |
 
 The tarball already gives immutable desktops both clients, a launcher,
 updates and offline rollback without package layering or a project
@@ -146,9 +147,11 @@ that does not depend on manual file replacement.
 
 ## Limits
 
-DEB and RPM behaviour comes from `scripts/install.sh`, the client source
+DEB and RPM behavior comes from `scripts/install.sh`, the client source
 and the install and release guides; this study did not install a `.deb` or
 RPM or run apt or dnf. Only x86-64 was measured. The timed runs used
-software rendering on Xvfb. The container did not boot ostree, run GNOME
-inside the image, or test rpm-ostree layering. AArch64 and other immutable
-distributions were not tested.
+software rendering on Xvfb. No VM ran: QEMU 10.2.2 was available but not
+used, and the results come from a read-only container started with
+`--cap-add SYS_ADMIN`, which a real desktop doesn't need. The container
+did not boot ostree, run GNOME inside the image, or test rpm-ostree
+layering. AArch64 and other immutable distributions were not tested.
