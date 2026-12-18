@@ -471,21 +471,25 @@ display … yet." placeholder for the plugin block throughout. With
 `block_unresponsive` ("the block stopped responding") rather than
 `plugin_crashed`.
 
-Neither client creates plugin blocks, and neither reads `availability`, `ui`, the creator or plugin generations,
-or the new events. Unknown members and events are ignored, so a plugin
-block's state changes do not affect terminals, input or ownership in the
-same session. The placeholder does not say why a plugin block is
-unavailable. A plugin block that lists `ui: ["terminal"]` would still get
-the placeholder, because the clients choose a renderer by flavor; the lab
-plugin could not declare a `ui`, so this was not observed.
+Neither client creates plugin blocks, and neither reads `availability`,
+`ui`, the creator or plugin generations, or the new events. Unknown members
+and events are ignored, so a plugin block's state changes do not affect
+terminals, input or ownership in the same session. The placeholder does
+not say why a plugin block is unavailable. A plugin block that lists
+`ui: ["terminal"]` would still get the placeholder, because the clients
+choose a renderer by flavor; the lab plugin could not declare a `ui`, so
+this was not observed.
 
 On 1.0.2-snapshot.3317, `config.hash` in `client.keymap` and
-`server.status`, and in `keymap_changed`, identifies the keymap the
-configuration produced, not the file: adding a `rex.plugin` line kept the
-hash, and adding a binding changed it. It was the same at every pin and
-survived a server restart, while `config.generation` restarted at 1 and
-`instance_id` changed. 1.0.2-snapshot.3133 still documents the hash as the
-file's SHA-256. This is a change of the build, not of a revision.
+`server.status`, and in `keymap_changed`, was the same at every pin. With
+no bindings in the file, adding a `rex.plugin` line kept the hash at
+`008c…`. Changing the file to a binding without the plugin line changed
+it to `1bf0…`, and adding the plugin line beside the binding changed it to
+`e502…`. After a server restart with both lines the hash stayed `e502…`,
+while `config.generation` restarted at 1 and `instance_id` changed.
+Compare `hash` and `instance_id` together and do not assume what the hash
+covers. 1.0.2-snapshot.3133 still documents the hash as the file's
+SHA-256. This is a change of the build, not of a revision.
 
 ## Undo Close arguments
 
@@ -597,7 +601,7 @@ once and checked for the original ID.
 | 1.0.2-preview.2 r33 | `undoable_for_secs: 600` | 70 s | 606 s |
 | 1.0.2-snapshot.3099 r39 | `undoable_for_secs: 600` | 70 s | Unchecked |
 | 1.0.2-snapshot.3133 r41 | `undoable_for_secs: 600` | 2, 70 and 592 s | 606 s |
-| 1.0.2-snapshot.3317 r47 | `undoable_for_secs: 600` | 70 s | 606 s |
+| 1.0.2-snapshot.3317 r47 | `undoable_for_secs: 600` | Unchecked | 606 s |
 
 Each program still updated its file when undo succeeded. After expiry the
 updates stopped and undo returned `not_found`. The samples bracket expiry.
@@ -1640,20 +1644,21 @@ probe and the pairing probe passed at the default r47 and capped at each of
 r41 through r46. The control and terminal probe and the file transfer
 probe also passed capped at r20. On 1.0.2-snapshot.3416, which advertises
 r0–r50, all three passed and selected r47 without a cap. Unit tests check
-that a cap above r47 falls back to r47. In X11 labs and PTYs, a two-session input check
-switched sessions while keys, pastes and renames were in flight and
-counted every byte each pane received. At r47 on snapshot.3317 it passed
-9 `rex-gui` cases and 14 `rex-tui` cases, covering delayed and stalled
-switches, a cut control connection with resume, and session and tab
-renames across a reconnect. The split case passed in both clients at each
-of r41 through r46 and r20 on snapshot.3317, at r47 on snapshot.3416, at
-r31 on stable 1.0.1, at r41 on snapshot.3133 and at r20 on snapshot.2683.
+that a cap above r47 falls back to r47. In X11 labs and PTYs, a
+two-session input check switched sessions while keys, pastes and renames
+were in flight and counted every byte each pane received. At r47 on
+snapshot.3317 it passed 9 `rex-gui` cases and 14 `rex-tui` cases, covering
+delayed and stalled switches, a cut control connection with resume, and
+session and tab renames across a reconnect. The split case passed in both
+clients at each of r41 through r46 and r20 on snapshot.3317, at r47 on
+snapshot.3416, at r31 on stable 1.0.1, at r41 on snapshot.3133 and at r20
+on snapshot.2683.
 The resume cases also passed on snapshot.3317 at r41 and on snapshot.3416
 at r47. `rex-gui` passed the lab smoke test (32 of 32 steps) on
 snapshot.3317 without a cap on X11 and headless GNOME Wayland, capped at
 r42 on X11, and on snapshot.3416 on X11. These checks did not cover TLS,
-SSH, port forwards or Program Resume at r42 through r47, and **Show Pane in Its Own Window** was not run
-in a lab at those pins.
+SSH, port forwards or Program Resume at r42 through r47, and **Show Pane
+in Its Own Window** was not run in a lab at those pins.
 
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
 r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
