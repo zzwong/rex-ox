@@ -79,6 +79,34 @@ fn next(rt: &Runtime, peer: &mut TestPeer) -> Value {
         .expect("nothing reached the server")
 }
 
+fn any_next(rt: &Runtime, peer: &mut TestPeer) -> Value {
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let frame = peer.next().await.unwrap().unwrap();
+                if let Message::Text(text) = frame {
+                    return serde_json::from_str(&text).unwrap();
+                }
+            }
+        })
+        .await
+        .expect("nothing reached the server")
+    })
+}
+
+fn answer(rt: &Runtime, peer: &mut TestPeer, request: &Value, payload: Value) {
+    rt.block_on(async {
+        let reply = json!({"type": "response", "id": request["id"], "seq": 0, "payload": payload});
+        peer.send(Message::text(reply.to_string())).await.unwrap();
+    });
+}
+
+fn two_pane_view(revision: u64, focused: &str, pane: Option<Value>) -> Value {
+    let mut first = view(revision, pane, None);
+    first["windows"][0]["focused_block_id"] = json!(focused);
+    first
+}
+
 fn nothing_sent(rt: &Runtime, peer: &mut TestPeer) {
     let sent = rt.block_on(async { tokio::time::timeout(Duration::from_millis(150), next_request(peer)).await });
     assert!(sent.is_err(), "unexpected request: {sent:?}");
@@ -282,4 +310,164 @@ fn a_pane_in_its_own_window_shows_the_state_and_takes_no_input() {
         send(cx, 'z');
         assert_eq!(typed_key(&next(&rt, &mut peer)), "z");
     });
+}
+
+#[::core::prelude::v1::test]
+fn relative_focus_away_from_an_unavailable_pane_leaves_typing_for_the_new_pane() {
+    with_test_workspace(
+        module_path!(),
+        "relative_focus_away_from_an_unavailable_pane_leaves_typing_for_the_new_pane",
+        |owner, cx| {
+            let (rt, mut peer) = attach(owner, cx, two_pane_view(1, "pane", Some(crashed())));
+            owner
+                .update(cx, |ws, _, cx| {
+                    ws.submit_focus("session.focus_next_pane", json!({"session_id": "fixture", "wrap": true}));
+                    ws.send_key(RexKey::typed('x'), cx);
+                })
+                .unwrap();
+            let focus = any_next(&rt, &mut peer);
+            assert_eq!(focus["method"], "session.focus_next_pane");
+            answer(&rt, &mut peer, &focus, json!({"revision": 2}));
+            let key = next(&rt, &mut peer);
+            assert_eq!(key["method"], "client.key");
+            assert_eq!(key["payload"]["key"]["text"], "x");
+            assert!(key["payload"].get("block_id").is_none());
+            answer(&rt, &mut peer, &key, json!({}));
+            owner
+                .update(cx, |ws, _, _| {
+                    assert!(ws.apply_view(two_pane_view(2, "shell", Some(crashed()))));
+                })
+                .unwrap();
+            nothing_sent(&rt, &mut peer);
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn relative_focus_toward_an_unavailable_pane_discards_typing() {
+    with_test_workspace(module_path!(), "relative_focus_toward_an_unavailable_pane_discards_typing", |owner, cx| {
+        let (rt, mut peer) = attach(owner, cx, two_pane_view(1, "shell", Some(crashed())));
+        owner
+            .update(cx, |ws, _, cx| {
+                ws.submit_focus("session.focus_next_pane", json!({"session_id": "fixture", "wrap": true}));
+                ws.send_key(RexKey::typed('x'), cx);
+            })
+            .unwrap();
+        let focus = any_next(&rt, &mut peer);
+        assert_eq!(focus["method"], "session.focus_next_pane");
+        answer(&rt, &mut peer, &focus, json!({"revision": 2}));
+        nothing_sent(&rt, &mut peer);
+        owner
+            .update(cx, |ws, _, _| {
+                assert!(ws.apply_view(two_pane_view(2, "pane", Some(crashed()))));
+                assert!(ws.pane_availability("pane").is_some());
+            })
+            .unwrap();
+        nothing_sent(&rt, &mut peer);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_newer_view_clears_a_reported_failure() {
+    with_test_workspace(module_path!(), "a_newer_view_clears_a_reported_failure", |owner, cx| {
+        let (rt, mut peer) = attach(owner, cx, view(1, None, None));
+        deliver(owner, cx, None, availability_event("pane", Some(crashed())));
+        assert!(owner.update(cx, |ws, _, _| ws.pane_availability("pane").is_some()).unwrap());
+        owner.update(cx, |ws, _, _| assert!(ws.apply_view(view(2, None, None)))).unwrap();
+        assert!(owner.update(cx, |ws, _, _| ws.pane_availability("pane").is_none()).unwrap());
+        type_key(owner, cx, 'a');
+        assert_eq!(typed_key(&next(&rt, &mut peer)), "a");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn block_closed_forgets_a_reported_failure_before_the_next_view() {
+    with_test_workspace(module_path!(), "block_closed_forgets_a_reported_failure_before_the_next_view", |owner, cx| {
+        let (rt, mut peer) = attach(owner, cx, view(1, None, None));
+        deliver(owner, cx, None, availability_event("pane", Some(crashed())));
+        assert!(owner.update(cx, |ws, _, _| ws.pane_availability("pane").is_some()).unwrap());
+        deliver(
+            owner,
+            cx,
+            None,
+            json!({"type": "session_event", "payload": {"session_id": "fixture",
+                "event": {"type": "block_closed", "payload": {"block_id": "pane"}}}}),
+        );
+        assert!(owner.update(cx, |ws, _, _| ws.pane_availability("pane").is_none()).unwrap());
+        type_key(owner, cx, 'a');
+        assert_eq!(typed_key(&next(&rt, &mut peer)), "a");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_presented_unavailable_pane_describes_its_state_on_the_accessibility_tree() {
+    use crate::motion::Style;
+    use crate::workspace::tests::{install_test_terminal_peer, show_test_snapshot, with_test_native_input_workspace};
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "a_presented_unavailable_pane_describes_its_state_on_the_accessibility_tree",
+        |workspace, cx| {
+            cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.0), gpui_kit::px(600.0)));
+            let (presenter, _rt, _peer) = workspace
+                .update(cx, |ws, _, cx| {
+                    let (rt, peer) = install_test_terminal_peer(ws);
+                    ws.motion = Style::Off;
+                    let mut first = two_pane_view(1, "pane", Some(crashed()));
+                    first["windows"][0]["layers"][0]["blocks"][0]["title"] = json!("Lab Alpha");
+                    show_test_snapshot(ws, first);
+                    (ws.open_test_presenter("one", cx), rt, peer)
+                })
+                .unwrap();
+            let app = cx.cx.clone();
+            let mut presenter = gpui_kit::VisualTestContext::from_window(presenter, &app);
+            presenter.update(|window, _| window.activate_window());
+            presenter.simulate_accessibility_activation();
+            presenter.run_until_parked();
+            presenter.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let pane = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .map(|node| &node["aria"])
+                    .find(|aria| aria["label"] == "Lab Alpha")
+                    .unwrap_or_else(|| panic!("no pane node in {tree}"));
+                assert_eq!(pane["description"], "Pane unavailable. The plugin crashed.");
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn an_unavailable_pane_is_offered_no_size_until_a_newer_view_restores_it() {
+    with_test_workspace(
+        module_path!(),
+        "an_unavailable_pane_is_offered_no_size_until_a_newer_view_restores_it",
+        |owner, cx| {
+            let (rt, mut peer) = attach(owner, cx, view(1, None, None));
+            owner
+                .update(cx, |ws, _, cx| {
+                    ws.terminals.install_test_follower("pane");
+                    let pane = rex_core::pane::Pane::new(0).unwrap();
+                    crate::workspace::tests::install_test_mirror(ws, "pane", pane);
+                    ws.on_view(view(2, Some(crashed()), None));
+                    ws.want_size("pane", 80, 24, (8, 16), true, cx);
+                })
+                .unwrap();
+            nothing_sent(&rt, &mut peer);
+            owner
+                .update(cx, |ws, _, cx| {
+                    ws.on_view(view(3, None, None));
+                    ws.want_size("pane", 80, 24, (8, 16), true, cx);
+                })
+                .unwrap();
+            let request = next(&rt, &mut peer);
+            assert!(
+                matches!(request["method"].as_str(), Some("session.own_block" | "block.method")),
+                "no size request after recovery: {request}"
+            );
+        },
+    );
 }

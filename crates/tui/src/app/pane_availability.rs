@@ -9,13 +9,114 @@ use super::App;
 
 impl App {
     pub(super) fn pane_availability(&self, block: &str) -> Option<Availability> {
+        if !self.availability_enabled() {
+            return None;
+        }
         let connection = self.attachment.generation();
         self.pane_availability.current(connection, self.attachment.session(), self.attachment.view(), block)
     }
 
+    fn availability_enabled(&self) -> bool {
+        self.attachment
+            .control()
+            .connection_info()
+            .is_some_and(|info| info.revision >= rex_core::availability::REVISION)
+    }
+
+    pub(super) fn pending_focus_block(&self) -> Option<&str> {
+        let (connection, session, block) = self.pending_focus.as_ref()?;
+        (*connection == self.attachment.generation() && session == self.attachment.session()).then_some(block.as_str())
+    }
+
+    /// The pane a relative focus request should reach in the layout this
+    /// client shows. Used only to route input while the request is in flight.
+    pub(super) fn relative_focus_target(&self, method: &str, payload: &Value) -> Option<String> {
+        let view = self.attachment.raw_view();
+        let window = self.active_window()?;
+        let origin = self.focused_block()?;
+        let placement = crate::layout::place_window(window, self.pane_area());
+        let wrap = payload["wrap"].as_bool().unwrap_or(false);
+        let cycle = |ids: &[&str], forward: bool| -> Option<String> {
+            let at = ids.iter().position(|id| *id == origin)?;
+            if ids.len() < 2 {
+                return None;
+            }
+            let next = if forward {
+                ids.get(at + 1).or_else(|| wrap.then(|| ids.first()).flatten())
+            } else {
+                at.checked_sub(1).and_then(|i| ids.get(i)).or_else(|| wrap.then(|| ids.last()).flatten())
+            };
+            next.map(|id| (*id).to_owned())
+        };
+        match method {
+            "session.focus_next_pane" | "session.focus_previous_pane" => {
+                let ids: Vec<&str> =
+                    placement.layers.iter().flat_map(|l| l.panes.iter().map(|(id, _)| id.as_str())).collect();
+                cycle(&ids, method == "session.focus_next_pane")
+            }
+            "session.focus_direction" => {
+                let direction = payload["direction"].as_str()?;
+                let from_layer = placement.layers.iter().position(|l| l.panes.iter().any(|(p, _)| p == &origin))?;
+                let origin_rect =
+                    placement.layers[from_layer].panes.iter().find_map(|(p, r)| (p == &origin).then_some(*r))?;
+                let axes = |r: crate::layout::Rect| {
+                    let (x, y, w, h) = (f32::from(r.x), f32::from(r.y), f32::from(r.w), f32::from(r.h));
+                    match direction {
+                        "left" => (-x - w, -x, y, y + h),
+                        "right" => (x, x + w, y, y + h),
+                        "up" => (-y - h, -y, x, x + w),
+                        _ => (y, y + h, x, x + w),
+                    }
+                };
+                let (_, end, cross_start, cross_end) = axes(origin_rect);
+                placement.layers[from_layer]
+                    .panes
+                    .iter()
+                    .filter_map(|(pane, rect)| {
+                        if pane == &origin {
+                            return None;
+                        }
+                        let (start, _, low, high) = axes(*rect);
+                        if low >= cross_end || high <= cross_start {
+                            return None;
+                        }
+                        let behind = start + 0.01 < end;
+                        (!behind || wrap).then_some((behind, start, pane.clone()))
+                    })
+                    .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))
+                    .map(|(_, _, pane)| pane)
+            }
+            "session.focus_next_window" | "session.focus_previous_window" => {
+                let windows = view["windows"].as_array()?;
+                let ids: Vec<&str> = windows.iter().filter_map(|w| w["window_id"].as_str()).collect();
+                let active = view["active_window_id"].as_str()?;
+                let at = ids.iter().position(|id| *id == active)?;
+                if ids.len() < 2 {
+                    return None;
+                }
+                let forward = method == "session.focus_next_window";
+                let next = if forward {
+                    ids.get(at + 1).or_else(|| wrap.then(|| ids.first()).flatten())?
+                } else {
+                    at.checked_sub(1).and_then(|i| ids.get(i)).or_else(|| wrap.then(|| ids.last()).flatten())?
+                };
+                windows
+                    .iter()
+                    .find(|w| w["window_id"].as_str() == Some(*next))
+                    .and_then(|w| w["focused_block_id"].as_str())
+                    .map(str::to_owned)
+            }
+            _ => None,
+        }
+    }
+
     /// The accepted view is the authority over what events reported.
     pub(super) fn settle_pane_availability(&mut self, connection: u64) {
-        self.pane_availability.settle(connection, self.attachment.session(), self.attachment.view());
+        if self.availability_enabled() {
+            self.pane_availability.settle(connection, self.attachment.session(), self.attachment.view());
+        } else {
+            self.pane_availability.clear();
+        }
         self.sync_unavailable_input(connection);
     }
 
@@ -32,6 +133,9 @@ impl App {
     /// A `block_availability_changed` event about the attached session, on
     /// a connection the attachment accepts.
     pub(super) fn on_block_availability(&mut self, connection: u64, payload: &Value) {
+        if !self.availability_enabled() {
+            return;
+        }
         let session = self.attachment.session().to_owned();
         let Some(change) = self.pane_availability.note(connection, &session, self.attachment.view(), payload) else {
             return;
@@ -47,12 +151,15 @@ impl App {
     fn sync_unavailable_input(&self, connection: u64) {
         let session = self.attachment.session();
         let view = self.attachment.view();
-        let focused = rex_core::session::focused_block(view.raw());
-        self.input.set_unavailable(
-            connection,
-            self.pane_availability.unavailable(connection, session, view),
-            Some((connection, session, focused.as_deref())),
-        );
+        let (blocks, focused) = if self.availability_enabled() {
+            (
+                self.pane_availability.unavailable(connection, session, view),
+                rex_core::session::focused_block(view.raw()),
+            )
+        } else {
+            (Default::default(), None)
+        };
+        self.input.set_unavailable(connection, blocks, Some((connection, session, focused.as_deref())));
     }
 }
 
@@ -63,13 +170,16 @@ mod tests {
     use serde_json::{Value, json};
     use tokio::sync::mpsc;
 
-    use crossterm::event::{KeyCode, KeyModifiers};
+    use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 
     use super::super::{
-        App, AppMsg, data_chunk, install_fixture_stream, open_snapshot, terminal_key_tests::type_bytes,
-        test_peer::Peer, tests::received_key,
+        App, AppMsg, Command, CommandContext, data_chunk, install_fixture_stream, open_snapshot,
+        terminal_key_tests::type_bytes, test_peer::Peer, tests::received_key,
     };
-    use rex_core::{control::Control, stream};
+    use rex_core::{
+        control::{self, Control},
+        stream,
+    };
 
     fn view(revision: u64, pane: Option<Value>) -> Value {
         let mut row = json!({"block_id": "pane", "flavor": "com.superlogical.terminal.shell", "owner": "fixture"});
@@ -111,6 +221,33 @@ mod tests {
         let (mut app, peer, msgs) = connect_raw(revision, first).await;
         app.render_to(&mut Vec::new()).unwrap();
         (app, peer, msgs)
+    }
+
+    async fn connect_listening(
+        revision: u64,
+        first: Value,
+    ) -> (App, Peer, mpsc::UnboundedReceiver<AppMsg>, tokio::net::TcpListener, mpsc::UnboundedReceiver<control::Event>)
+    {
+        let (listener, endpoint) = Peer::listen().await;
+        let (connected, peer) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, revision, false));
+        let (ctl, events) = connected.unwrap();
+        let (msg_tx, msgs) = mpsc::unbounded_channel();
+        let mut app = App::new(endpoint, ctl, "s".into(), (1, first), (120, 24), stream::bounded_channel().0, msg_tx);
+        app.render_to(&mut Vec::new()).unwrap();
+        (app, peer, msgs, listener, events)
+    }
+
+    fn two_terminal_view(revision: u64, focused: &str, pane_avail: Option<Value>) -> Value {
+        let mut pane = json!({"block_id": "pane", "flavor": "com.superlogical.terminal.shell", "owner": "fixture"});
+        if let Some(availability) = pane_avail {
+            pane["availability"] = availability;
+        }
+        json!({"session_id": "s", "revision": revision, "active_window_id": "w", "windows": [
+            {"window_id": "w", "focused_block_id": focused, "layers": [{"kind": "tiled",
+                "layout": {"split": {"direction": "horizontal", "ratio": 0.5,
+                    "before": {"block_id": "pane"}, "after": {"block_id": "shell"}}},
+                "blocks": [pane, {"block_id": "shell", "flavor": "com.superlogical.terminal.shell", "owner": "fixture"}]}]}
+        ]})
     }
 
     /// Requests other than input and view reads, such as terminal streams,
@@ -213,7 +350,7 @@ mod tests {
 
     #[tokio::test]
     async fn late_events_and_a_reconnect_change_nothing_the_view_does_not_say() {
-        let (mut app, mut peer, _msgs) = connect(47, view(1, None)).await;
+        let (mut app, mut peer, mut msgs, listener, mut events) = connect_listening(47, view(1, None)).await;
         // Another connection or session.
         assert!(app.on_server_event(2, 2, &event("s", "pane", Some(crashed()))).is_none());
         assert!(app.on_server_event(1, 3, &event("other", "pane", Some(crashed()))).is_none());
@@ -223,12 +360,28 @@ mod tests {
         // A report on one connection gives way to the view read on the next.
         app.on_server_event(1, 4, &event("s", "pane", Some(crashed())));
         assert!(app.pane_availability("pane").is_some());
-        app.pane_availability.settle(2, "s", app.attachment.view());
-        assert!(app.pane_availability.current(2, "s", app.attachment.view(), "pane").is_none());
+        drop(peer);
+        let mut next_peer = Peer::accept(&listener, 47, true).await;
+        let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+        app.on_lost(why);
+        assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
+        app.on_back(2, true);
+        assert!(app.pane_availability("pane").is_none());
+        let refresh = loop {
+            let request = tokio::time::timeout(Duration::from_secs(3), next_peer.next()).await.unwrap();
+            match request["method"].as_str() {
+                Some("session.view") => break request,
+                Some("data.connect") => {}
+                _ => panic!("unexpected request after reconnect: {request}"),
+            }
+        };
+        next_peer.answer(&refresh, view(2, None)).await;
+        app.on_msg(tokio::time::timeout(Duration::from_secs(3), msgs.recv()).await.unwrap().unwrap());
         // While the view still says so, a reconnect keeps the pane unavailable.
-        app.on_view(1, view(2, Some(crashed())));
-        app.pane_availability.settle(2, "s", app.attachment.view());
-        assert!(app.pane_availability.current(2, "s", app.attachment.view(), "pane").is_some());
+        app.on_view(2, view(3, Some(crashed())));
+        assert!(app.pane_availability("pane").is_some());
+        app.on_back(2, true);
+        assert!(app.pane_availability("pane").is_some());
     }
 
     #[tokio::test]
@@ -265,11 +418,103 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_below_r42_changes_nothing() {
-        let (mut app, mut peer, _msgs) = connect(41, view(1, None)).await;
+        let mut first = view(1, Some(crashed()));
+        first["windows"][0]["layers"][0]["blocks"][1]["availability"] = crashed();
+        let (mut app, mut peer, _msgs) = connect(41, first).await;
         let shown = screen(&mut app);
         assert!(shown.contains("This client cannot display example.lab.pane yet."), "{shown}");
         assert!(!shown.contains("Pane unavailable"));
         type_bytes(&mut app, b"a");
         assert_eq!(typed(&next(&mut peer).await), "a");
+    }
+
+    #[tokio::test]
+    async fn a_newer_view_clears_a_reported_failure() {
+        let (mut app, mut peer, _msgs) = connect(47, view(1, None)).await;
+        assert!(app.on_server_event(1, 2, &event("s", "pane", Some(crashed()))).is_none());
+        assert!(app.pane_availability("pane").is_some());
+        app.on_view(1, view(2, None));
+        assert!(app.pane_availability("pane").is_none());
+        type_bytes(&mut app, b"a");
+        assert_eq!(typed(&next(&mut peer).await), "a");
+    }
+
+    #[tokio::test]
+    async fn block_closed_forgets_a_reported_failure_before_the_next_view() {
+        let (mut app, mut peer, _msgs) = connect(47, view(1, None)).await;
+        assert!(app.on_server_event(1, 2, &event("s", "pane", Some(crashed()))).is_none());
+        assert!(app.pane_availability("pane").is_some());
+        app.on_server_event(
+            1,
+            3,
+            &json!({"type": "session_event", "payload": {"session_id": "s",
+                "event": {"type": "block_closed", "payload": {"block_id": "pane"}}}}),
+        );
+        assert!(app.pane_availability("pane").is_none());
+        type_bytes(&mut app, b"a");
+        assert_eq!(typed(&next(&mut peer).await), "a");
+    }
+
+    #[tokio::test]
+    async fn relative_focus_away_from_an_unavailable_pane_leaves_typing_for_the_new_pane() {
+        let (mut app, mut peer, _msgs) = connect(47, two_terminal_view(1, "pane", Some(crashed()))).await;
+        app.dispatch_command(
+            Command::NextPane,
+            CommandContext { connection: Some(1), layout_epoch: None },
+            KeyEventKind::Press,
+        );
+        type_bytes(&mut app, b"x");
+        let key = next(&mut peer).await;
+        assert_eq!(key["method"], "client.key");
+        assert_eq!(key["payload"]["key"]["text"], "x");
+        peer.answer(&key, json!({})).await;
+        nothing_sent(&mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn relative_focus_toward_an_unavailable_pane_discards_typing() {
+        let (mut app, mut peer, _msgs) = connect(47, two_terminal_view(1, "shell", Some(crashed()))).await;
+        app.dispatch_command(
+            Command::NextPane,
+            CommandContext { connection: Some(1), layout_epoch: None },
+            KeyEventKind::Press,
+        );
+        type_bytes(&mut app, b"x");
+        nothing_sent(&mut peer).await;
+    }
+
+    async fn no_resize_sent(peer: &mut Peer) {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            let request = match tokio::time::timeout(left, peer.next()).await {
+                Err(_) => return,
+                Ok(request) => request,
+            };
+            let resize = request["method"] == "session.own_block"
+                || (request["method"] == "block.method" && request["payload"]["method"] == "resize");
+            assert!(!resize, "a resize was offered while unavailable: {request}");
+            peer.answer(&request, json!({})).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_pane_is_offered_no_size_until_a_newer_view_restores_it() {
+        let (mut app, mut peer, _msgs) = connect(47, view(1, Some(crashed()))).await;
+        app.request_size("pane", crate::layout::Rect { x: 0, y: 0, w: 80, h: 20 });
+        no_resize_sent(&mut peer).await;
+        app.on_view(1, view(2, None));
+        app.request_size("pane", crate::layout::Rect { x: 0, y: 0, w: 80, h: 20 });
+        let request = loop {
+            let request = tokio::time::timeout(Duration::from_secs(3), peer.next()).await.unwrap();
+            if request["method"] == "block.method" && request["payload"]["method"] == "resize" {
+                break request;
+            }
+            peer.answer(&request, json!({})).await;
+        };
+        assert_eq!(request["payload"]["block_id"], "pane");
     }
 }

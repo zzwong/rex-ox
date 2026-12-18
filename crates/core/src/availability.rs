@@ -17,6 +17,9 @@ use serde_json::Value;
 
 use crate::view::SessionView;
 
+/// The first revision whose servers report `availability`.
+pub const REVISION: u64 = 42;
+
 /// Why a block can't be used. Any `availability` object means the block is
 /// unavailable, whatever its `state` says: `unavailable`, `starting`, or a
 /// word this client has never seen. Its reason codes are open-ended, so

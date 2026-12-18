@@ -15,6 +15,9 @@ impl Workspace {
     /// The block's availability as this window shows it, in the main
     /// window and in any window presenting it.
     pub(crate) fn pane_availability(&self, block: &str) -> Option<Availability> {
+        if !self.availability_enabled() {
+            return None;
+        }
         self.pane_availability.current(
             self.accepted_epoch(),
             self.displayed.shown_id(),
@@ -23,9 +26,19 @@ impl Workspace {
         )
     }
 
+    fn availability_enabled(&self) -> bool {
+        self.installed_control()
+            .and_then(|ctl| ctl.connection_info())
+            .is_some_and(|info| info.revision >= rex_core::availability::REVISION)
+    }
+
     /// The admitted view is the authority over what events reported.
     pub(super) fn settle_pane_availability(&mut self) {
-        self.pane_availability.settle(self.accepted_epoch(), self.displayed.shown_id(), self.displayed.snapshot());
+        if self.availability_enabled() {
+            self.pane_availability.settle(self.accepted_epoch(), self.displayed.shown_id(), self.displayed.snapshot());
+        } else {
+            self.pane_availability.clear();
+        }
         self.sync_unavailable_input();
     }
 
@@ -34,11 +47,19 @@ impl Workspace {
         self.sync_unavailable_input();
     }
 
+    /// Records local focus immediately so keys typed before the view arrives
+    /// are checked against the pane the relative request is expected to reach.
+    pub(super) fn set_input_focus(&self, connection: u64, session: &str, block: Option<&str>) {
+        if let Some(input) = &self.input {
+            input.set_focus(connection, session, block);
+        }
+    }
+
     /// A `block_availability_changed` event about the shown session. Only
     /// the accepted live socket's events count, so a late one from a
     /// replaced connection changes nothing.
     pub(super) fn on_block_availability(&mut self, connection: u64, payload: &Value, cx: &mut Context<Self>) {
-        if !self.current_control(connection) {
+        if !self.current_control(connection) || !self.availability_enabled() {
             return;
         }
         let shown = self.displayed.shown_id().to_owned();
@@ -58,12 +79,12 @@ impl Workspace {
         let connection = self.accepted_epoch();
         let shown = self.displayed.shown_id();
         let view = self.displayed.snapshot();
-        let focused = self.server_focused_block();
-        input.set_unavailable(
-            connection,
-            self.pane_availability.unavailable(connection, shown, view),
-            Some((connection, shown, focused.as_deref())),
-        );
+        let (blocks, focused) = if self.availability_enabled() {
+            (self.pane_availability.unavailable(connection, shown, view), self.server_focused_block())
+        } else {
+            (Default::default(), None)
+        };
+        input.set_unavailable(connection, blocks, Some((connection, shown, focused.as_deref())));
     }
 }
 

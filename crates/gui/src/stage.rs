@@ -321,6 +321,9 @@ impl Workspace {
                 }
                 let mut node = accesskit::Node::new(Role::Group);
                 node.set_label(self.block_presentation(block).title);
+                if let Some(availability) = self.pane_availability(block) {
+                    node.set_description(availability.description());
+                }
                 node.set_bounds(accesskit::Rect {
                     x0: px(r.left()),
                     y0: px(r.top()),

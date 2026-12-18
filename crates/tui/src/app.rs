@@ -334,6 +334,7 @@ struct App {
     navigation: navigation::Navigation,
     terminals: Terminals,
     pane_availability: rex_core::availability::Reported,
+    pending_focus: Option<(u64, String, String)>,
     pane_sizing: session::PaneSizing,
     /// The host terminal's colors, which programs in the session's
     /// terminals see as theirs while this client owns them.
@@ -849,6 +850,7 @@ impl App {
             navigation: navigation::Navigation::default(),
             terminals: Terminals::default(),
             pane_availability: Default::default(),
+            pending_focus: None,
             pane_sizing,
             theme: None,
             startup_background_until: None,
@@ -1631,6 +1633,8 @@ impl App {
             block.to_owned()
         } else if let Some(block) = self.pending_pointer_focus() {
             block.to_owned()
+        } else if let Some(block) = self.pending_focus_block() {
+            block.to_owned()
         } else if let Some(target) = &self.navigation.painted_target {
             // A peer can move Rex focus before the updated view is painted.
             if target.session != self.attachment.session() || !self.display.displayed().is_some_and(|c| self.accepts(c))
@@ -1952,6 +1956,9 @@ impl App {
         if let Some(connection) = context.connection.filter(|&connection| self.accepts(connection)) {
             if method.starts_with("session.focus_") {
                 self.supersede_pointer_focus();
+                self.pending_focus = self
+                    .relative_focus_target(method, &payload)
+                    .map(|block| (connection, self.attachment.session().to_owned(), block));
             }
             self.call_on(connection, method, payload);
         } else {
@@ -2566,6 +2573,7 @@ impl App {
 
     fn reset_panes(&mut self) {
         self.cancel_rearrangement();
+        self.pending_focus = None;
         self.display.layout_changed();
         self.clear_pending_resize();
         self.clear_pending_split();
@@ -2831,6 +2839,7 @@ impl App {
         }
         self.forget_pointer_targets(|block| !terminals.contains(block));
         let effects = self.attachment.apply_view(update);
+        self.pending_focus = None;
         self.settle_pane_availability(connection);
         self.cancel_ineligible_clipboard();
         self.check_recovered_mouse_modes();
@@ -3189,10 +3198,7 @@ impl App {
         }
         let unavailable = self.pane_availability(block);
         self.ensure_stream(block);
-        // A resize is a call to the block, which can't take one now.
-        if unavailable.is_none() {
-            self.request_size(block, rect);
-        }
+        self.request_size(block, rect);
         let pending = Cell { fg: Color::DarkGrey, ..Cell::default() };
         let surface = self.terminals.surface(block);
         if let Some(availability) = unavailable.as_ref().filter(|_| surface.as_ref().is_none_or(|s| !s.pane().ready()))
@@ -3243,6 +3249,11 @@ impl App {
     }
 
     fn request_size(&mut self, block: &str, r: Rect) {
+        // A resize is a call to the block, which can't take one while it is
+        // unavailable. The next layout after recovery offers the size again.
+        if self.pane_availability(block).is_some() {
+            return;
+        }
         let Some(connection) = self.current_input_view() else { return };
         let ctl = self.attachment.control();
         let view = self.attachment.view();

@@ -743,6 +743,44 @@ impl TerminalInput {
         self.shared.pump_waiting(lanes, order, finished);
     }
 
+    /// Records the pane the client now expects server focus to be on, before a
+    /// relative focus request is answered or a view arrives. If that pane is
+    /// unavailable, queued unaddressed keys are discarded with it.
+    pub fn set_focus(&self, connection: u64, session: &str, focus: Option<&str>) {
+        let mut state = self.shared.state.lock().unwrap();
+        let State { lanes, order, unavailable, focus: saved_focus, closed, .. } = &mut *state;
+        if *closed {
+            return;
+        }
+        *saved_focus = Some((connection, session.to_owned(), focus.map(str::to_owned)));
+        let focus_unavailable = unavailable.0 == connection && focus.is_some_and(|block| unavailable.1.contains(block));
+        if !focus_unavailable {
+            return;
+        }
+        let finished = order.finished;
+        for (id, lane) in lanes.iter_mut().filter(|(id, _)| id.connection == connection) {
+            let LaneTarget::Focus(lane_session) = &id.target else { continue };
+            if lane_session != session {
+                continue;
+            }
+            let addressed = |item: &Item| matches!(item, Item::Key(key) if key.payload["block_id"].is_null());
+            if lane.queue.iter().any(addressed) {
+                let (dropped, kept): (VecDeque<Item>, VecDeque<Item>) =
+                    std::mem::take(&mut lane.queue).into_iter().partition(addressed);
+                lane.queue = kept;
+                for item in Vec::from(dropped) {
+                    lane.queued -= item.size();
+                    if let Item::Key(key) = item {
+                        order.finish_key(connection, &key);
+                    }
+                }
+                self.shared.pump(id, lane, order);
+            }
+        }
+        lanes.retain(|_, lane| !lane.idle());
+        self.shared.pump_waiting(lanes, order, finished);
+    }
+
     /// Reports input that the frontend discarded from its own ordering queue.
     pub fn note_waiting_discarded(&self, connection: u64) {
         self.shared.note_failure(connection, InputFailure::WaitingDiscarded);

@@ -581,6 +581,17 @@ impl Workspace {
             .flatten()
             .filter(|block| self.snapshot().block(block).is_some())
             .map(str::to_owned);
+        let predicted = match method {
+            "session.focus_direction"
+            | "session.focus_next_pane"
+            | "session.focus_previous_pane"
+            | "session.focus_next_window"
+            | "session.focus_previous_window" => self.relative_focus_block(method, &payload),
+            _ => block.clone(),
+        };
+        if let Some(target) = predicted.as_deref() {
+            self.set_input_focus(connection, self.shown_id(), Some(target));
+        }
         let mut completed = self.expect_pane_focus(block, None);
         let relative = matches!(method, "session.focus_next_window" | "session.focus_previous_window");
         if (method == "session.focus_window" || relative)
@@ -629,6 +640,50 @@ impl Workspace {
                 let _ = tx.send(Msg::NavigationError { connection, navigation, error });
             }
         });
+    }
+
+    /// The pane a relative focus request should reach in the view this
+    /// client shows. Used only to keep availability checks current while the
+    /// request is in flight; the server still resolves the request.
+    fn relative_focus_block(&self, method: &'static str, payload: &Value) -> Option<String> {
+        let wrap = payload["wrap"].as_bool().unwrap_or(false);
+        let displayed = |pane: &str| self.surface_presents(super::presenters::Presenter::Main, pane);
+        match method {
+            "session.focus_direction" | "session.focus_next_pane" | "session.focus_previous_pane" => {
+                let origin = self.stage_focused_block()?;
+                if !displayed(origin) {
+                    return None;
+                }
+                let area = self.surface.stage_area;
+                let area = if area.size.width.as_f32() > 0.0 && area.size.height.as_f32() > 0.0 {
+                    area
+                } else {
+                    gpui_kit::Bounds::new(
+                        gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(0.0)),
+                        gpui_kit::size(gpui_kit::px(1000.0), gpui_kit::px(1000.0)),
+                    )
+                };
+                let stage = crate::split::place_window(self.stage_tab()?.raw(), area, self.gap());
+                let block = if method == "session.focus_direction" {
+                    relative::directional_pane(&stage, origin, payload["direction"].as_str()?, wrap, displayed)?
+                } else {
+                    let ids =
+                        stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
+                    relative::cycle(&ids, origin, method == "session.focus_next_pane", wrap)?
+                };
+                Some(block.to_owned())
+            }
+            "session.focus_next_window" | "session.focus_previous_window" => {
+                let tab = relative::cycle(
+                    &self.shown_tab_order(),
+                    self.main_tab_id()?,
+                    method == "session.focus_next_window",
+                    wrap,
+                )?;
+                self.snapshot().window(tab)?.focused_block_id().map(str::to_owned)
+            }
+            _ => None,
+        }
     }
 
     fn addressed_focus(&self, method: &'static str, payload: Value) -> Option<(&'static str, Value)> {
