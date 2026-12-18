@@ -490,6 +490,42 @@ fn a_new_control_at_an_older_revision_drops_the_old_controls_report() {
 }
 
 #[::core::prelude::v1::test]
+fn a_new_control_at_the_same_revision_drops_the_old_controls_report() {
+    with_test_workspace(
+        module_path!(),
+        "a_new_control_at_the_same_revision_drops_the_old_controls_report",
+        |owner, cx| {
+            let _old = attach(owner, cx, view(1, None, None));
+            deliver(owner, cx, None, availability_event("pane", Some(crashed())));
+            assert!(owner.update(cx, |ws, _, _| ws.pane_availability("pane").is_some()).unwrap());
+            let (rt, mut peer) = owner
+                .update(cx, |ws, _, _| {
+                    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                    let listener = rt.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
+                    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                    let (connected, peer) = rt.block_on(async {
+                        tokio::join!(
+                            rex_core::control::Control::connect(&endpoint),
+                            crate::workspace::tests::accept_test_peer_with_revision(&listener, false, 47)
+                        )
+                    });
+                    let (ctl, _events) = connected.unwrap();
+                    assert_eq!(ctl.connection(), 1);
+                    crate::workspace::tests::install_test_terminal_control(ws, ctl, rt.handle().clone(), |error| {
+                        panic!("{error}")
+                    });
+                    assert!(ws.apply_view(view(1, None, None)));
+                    assert!(ws.pane_availability("pane").is_none());
+                    (rt, peer)
+                })
+                .unwrap();
+            type_key(owner, cx, 'a');
+            assert_eq!(typed_key(&next(&rt, &mut peer)), "a");
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn an_available_main_window_pane_has_one_accessible_node() {
     use crate::motion::Style;
     use crate::workspace::tests::{install_test_terminal_peer, show_test_snapshot, with_test_native_input_workspace};
