@@ -201,7 +201,8 @@ class RuntimeInputs(unittest.TestCase):
         real_commands = "bash awk chmod cmp grep gzip mkdir mktemp od realpath dirname sed tail sleep"
         logged_commands = {"ln", "tar", "install", "readelf", "rm"}
         for cmd in set(real_commands.split()) | logged_commands:
-            path = shutil.which(cmd)
+            # A wrapper that hands off to the next tool on PATH would find the stub and loop.
+            path = shutil.which(cmd, path="/usr/bin:/bin") or shutil.which(cmd)
             self.assertIsNotNone(path, f"Missing test prerequisite: {cmd}")
             if cmd in logged_commands:
                 self.env["REAL_" + cmd] = path
