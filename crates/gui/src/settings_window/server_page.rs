@@ -24,7 +24,6 @@ use super::{
         ServerLiveInfo, ServerLiveLoad, ServerSnapshot, StartOffer, format_server_uptime, next_server_uptime_update,
         server_confirm_copy, ssh_start_message, stop_server_target,
     },
-    pages_core::detail_kv,
     pairing_sheet::{ChoiceAction, PairingSheet, SENTENCE_TUNNEL, SheetPhase, approved_copy, link_expiry_note},
     server_binary::read_local_installation,
 };
@@ -2556,6 +2555,16 @@ impl SettingsWindow {
         )
         .into_any_element()
     }
+}
+
+fn detail_kv(k: &str, v: &str, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .text_size(px(12.0))
+        .child(div().text_color(color(theme.muted)).child(k.to_owned()))
+        .child(div().text_color(color(theme.text)).child(v.to_owned()))
 }
 
 #[cfg(test)]

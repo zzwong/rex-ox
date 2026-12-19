@@ -2,7 +2,7 @@
 
 mod default_folder;
 mod detail_focus;
-mod font_picker;
+pub(crate) mod font_picker;
 #[cfg(test)]
 mod frame_tests;
 mod general_page;

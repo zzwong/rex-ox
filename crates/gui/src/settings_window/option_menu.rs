@@ -5,9 +5,17 @@ use std::{
 
 use gpui_kit::{prelude::*, *};
 
-use super::{SettingsWindow, kit};
+use super::{
+    SettingsWindow, kit,
+    model::{BlinkSpeed, CustomSchemes, HeaderMode, LinkHandling, TerminalCursorStyle},
+};
 use crate::{
     contextmenu::{ContextMenu, Entry, MenuKey},
+    settings::{
+        BoldBright, CharacterSpacingUnit, FontStyle, HighlightAnimation, MinimizedFloatCorner, PaneProgress,
+        RenderBoldItalic, ShellIconTheme, SidebarSwipeMode, TabIconColor, TerminalAnchoring, TerminalFontWeight,
+        ToolbarBehavior,
+    },
     theme::Theme,
 };
 
@@ -211,6 +219,59 @@ impl SettingsWindow {
         result != MenuKey::Pass
     }
 }
+
+pub fn enum_dropdown<T: Copy + PartialEq + EnumLabel + 'static>(
+    owner: &SettingsWindow,
+    id_prefix: &'static str,
+    all: &'static [T],
+    current: T,
+    theme: &Theme,
+    cx: &mut Context<SettingsWindow>,
+    apply: fn(&mut SettingsWindow, T),
+) -> AnyElement {
+    let items: Vec<(&str, bool)> = all.iter().map(|v| (v.label_str(), *v == current)).collect();
+    owner.render_option_menu(id_prefix, &items, theme, cx, move |sw, idx, _, cx| {
+        if let Some(&chosen) = all.get(idx) {
+            apply(sw, chosen);
+            sw.save_and_notify(cx);
+        }
+    })
+}
+
+pub trait EnumLabel {
+    fn label_str(self) -> &'static str;
+}
+
+macro_rules! impl_enum_label {
+    ($($t:ty),+ $(,)?) => {
+        $(
+            impl EnumLabel for $t {
+                fn label_str(self) -> &'static str {
+                    self.label()
+                }
+            }
+        )+
+    };
+}
+
+impl_enum_label!(TerminalFontWeight, RenderBoldItalic, CharacterSpacingUnit, BoldBright);
+
+impl_enum_label!(
+    HeaderMode,
+    TerminalCursorStyle,
+    BlinkSpeed,
+    LinkHandling,
+    CustomSchemes,
+    FontStyle,
+    TerminalAnchoring,
+    TabIconColor,
+    ShellIconTheme,
+    ToolbarBehavior,
+    SidebarSwipeMode,
+    HighlightAnimation,
+    PaneProgress,
+    MinimizedFloatCorner
+);
 
 #[cfg(test)]
 mod tests {
