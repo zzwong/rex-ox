@@ -1165,6 +1165,7 @@ fn live_settings_fields_match_app_reads() {
     let mut seen = BTreeSet::new();
     for path in files {
         if path.file_name().and_then(|n| n.to_str()) == Some("settings.rs")
+            || path == src_dir.join("settings/activity.rs")
             || path == src_dir.join("settings/persistence.rs")
             || path == src_dir.join("settings/persistence/tests.rs")
             || path == src_dir.join("settings/tests.rs")
