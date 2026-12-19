@@ -9,6 +9,8 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-19
+
 ### Added
 
 - `rex-tui` shows the Rex Server version and negotiated API revision in **Local commands**, the Ctrl+] then `?` help overlay. It says when the server reports no version or does not answer the request.
