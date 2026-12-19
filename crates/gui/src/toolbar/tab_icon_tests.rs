@@ -1,8 +1,15 @@
 use gpui_kit::{px, size};
 use rex_core::program::Program;
 
-use super::*;
-use crate::marks::optical::Variant;
+use super::{
+    tab_icon::{IconFace, SHELL_GREEN, SHELL_NEUTRAL, SHELL_PLATE, icon_tile},
+    *,
+};
+use crate::{
+    activity::TabStatusMark,
+    marks::optical::Variant,
+    settings::{ShellIconTheme, TabIconColor},
+};
 
 #[::core::prelude::v1::test]
 fn untinted_dark_tab_strip_uses_the_interface_well_and_raised_surfaces() {
