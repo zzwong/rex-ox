@@ -1099,11 +1099,22 @@ In the r20–r27 checks, the terminal's `desktop_notification` event carried
 `title` and `body`, with no occurrence ID shared across connections. The
 control `seq` is per connection and resets on reconnect, including when
 client identity resumes (see **Reconnecting** in a server's `/llms.txt`), so
-it is not an alert occurrence ID. `rex-gui` deduplicates by electing one
-workspace to deliver its live events rather than matching alerts by text or
-time; in the recorded D-Bus check on X11 (preview.25 r24) and GNOME Wayland
-(snapshot.2683 r20 and r25), two identical OSC 9 alerts produced two desktop
-notifications.
+it is not an alert occurrence ID. `rex-gui` elects one workspace in a
+process to deliver its live events; in the recorded D-Bus check on X11
+(preview.25 r24) and GNOME Wayland (snapshot.2683 r20 and r25), two
+identical OSC 9 alerts produced two desktop notifications.
+
+Separate `rex-gui` processes on one notification bus share a claim file in
+the login runtime directory. A finished program's status record carries
+`updated_at`, so processes claim its notification and its sound separately:
+one process sends the notification, one plays the sound, and those can
+differ. Other processes do not repeat either one. An OSC 9 or 777 alert has
+no such field. A process stays quiet only if another process claimed the same
+text in the same pane less than a second earlier, so a later alert with the
+same text is delivered. A process that sees an alert more than a second after
+its peer sends a second notification. A separate, identical terminal alert
+within one second that only the other process may deliver is suppressed.
+Without a private `XDG_RUNTIME_DIR` each process delivers for itself.
 
 Within one `rex-gui` process, the lowest-numbered open workspace with a current
 control connection showing the reporting session sends its desktop alerts.

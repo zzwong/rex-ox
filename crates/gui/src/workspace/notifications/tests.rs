@@ -8,6 +8,7 @@ use crate::{
         WorkspaceRole,
         tests::{
             install_test_terminal_peer, open_test_workspace_at, show_test_snapshot, with_test_clipboard_workspace_at,
+            with_test_workspace_at,
         },
     },
 };
@@ -227,5 +228,110 @@ fn ineligible_quick_is_not_the_last_window_fallback() {
         assert_eq!(workspace_windows(cx), vec![quick]);
         activate(target, cx);
         assert_eq!(cx.active_window(), Some(auxiliary.into()));
+    });
+}
+
+fn finished_record(at: std::time::SystemTime) -> crate::activity::Record {
+    crate::activity::Record {
+        state: crate::activity::State::Done,
+        kind: None,
+        progress: None,
+        app: Some("Program".into()),
+        reported_app: None,
+        title: None,
+        msg: None,
+        owner: None,
+        since: Some(at),
+        at: Some(at),
+        transition: None,
+        inferred: false,
+        inferred_from: None,
+    }
+}
+
+#[test]
+fn a_shared_claim_delivers_a_finished_program_notice_and_sound_once() {
+    let name = "a_shared_claim_delivers_a_finished_program_notice_and_sound_once";
+    with_test_workspace_at(module_path!(), name, REPORTING_HOST, |workspace, cx| {
+        let (_rt, _peer) = workspace
+            .update(cx, |ws, _window, _cx| {
+                let pair = install_test_terminal_peer(ws);
+                show_test_snapshot(
+                    ws,
+                    json!({
+                        "session_id":"fixture", "revision":1, "active_window_id":"main", "windows":[
+                            {"window_id":"main", "focused_block_id":"pane", "layers":[{
+                                "kind":"tiled", "layout":{"block_id":"pane"},
+                                "blocks":[{"block_id":"pane", "flavor":"com.superlogical.terminal.shell"}]
+                            }]}
+                        ]
+                    }),
+                );
+                pair
+            })
+            .unwrap();
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap();
+        let bus = "unix:path=/lab/bus";
+        let record = finished_record(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000));
+        let mut notifications = crate::notify::Notifier::install_for_test(&runtime, bus, 1, cx);
+        crate::notify::reset_test_sound_plays();
+        workspace
+            .update(cx, |ws, _window, cx| {
+                ws.notify_activity("fixture", "pane", "run", &record, "main", cx);
+            })
+            .unwrap();
+        assert!(notifications.try_recv().is_ok(), "the first process delivers");
+        assert!(notifications.try_recv().is_err());
+        assert_eq!(crate::notify::test_sound_plays(), 1);
+
+        crate::notify::Notifier::use_test_process(&runtime, bus, 2, cx);
+        workspace
+            .update(cx, |ws, _window, cx| {
+                ws.notify_activity("fixture", "pane", "run", &record, "main", cx);
+            })
+            .unwrap();
+        assert!(notifications.try_recv().is_err(), "a peer process does not repeat the notification");
+        assert_eq!(crate::notify::test_sound_plays(), 1, "a peer process does not repeat the sound");
+    });
+}
+
+#[test]
+fn a_shared_claim_delivers_a_terminal_alert_once() {
+    let name = "a_shared_claim_delivers_a_terminal_alert_once";
+    with_test_workspace_at(module_path!(), name, REPORTING_HOST, |workspace, cx| {
+        let (_rt, _peer) = workspace
+            .update(cx, |ws, _window, _cx| {
+                let pair = install_test_terminal_peer(ws);
+                show_test_snapshot(
+                    ws,
+                    json!({
+                        "session_id":"fixture", "revision":1, "active_window_id":"main", "windows":[
+                            {"window_id":"main", "focused_block_id":"pane", "layers":[{
+                                "kind":"tiled", "layout":{"block_id":"pane"},
+                                "blocks":[{"block_id":"pane", "flavor":"com.superlogical.terminal.shell"}]
+                            }]}
+                        ]
+                    }),
+                );
+                pair
+            })
+            .unwrap();
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap();
+        let bus = "unix:path=/lab/bus";
+        let mut notifications = crate::notify::Notifier::install_for_test(&runtime, bus, 1, cx);
+        workspace
+            .update(cx, |ws, _window, cx| {
+                ws.notify_terminal("fixture", Some("pane".into()), "Lab Alpha", "Build finished", "main", cx);
+            })
+            .unwrap();
+        assert!(notifications.try_recv().is_ok(), "the first process delivers");
+
+        crate::notify::Notifier::use_test_process(&runtime, bus, 2, cx);
+        workspace
+            .update(cx, |ws, _window, cx| {
+                ws.notify_terminal("fixture", Some("pane".into()), "Lab Alpha", "Build finished", "main", cx);
+            })
+            .unwrap();
+        assert!(notifications.try_recv().is_err(), "a peer process does not repeat the terminal alert");
     });
 }
