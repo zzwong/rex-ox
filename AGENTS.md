@@ -42,6 +42,7 @@ For server-backed changes, verify with [an isolated lab](docs/lab.md) and the qu
 - Terminal input goes through `rex_core::input::TerminalInput`. Don't send `write` or `client.key` around it.
 - Only offer a new API revision after qualifying it (`docs/rex-api-compatibility.md`).
 - Changes to `rex-core` must not break `rex-tui` or add to its dependencies.
+- Move a module's tests to `foo/tests.rs` or `foo/<subject>_tests.rs` once they pass about 500 lines, and split a source file by responsibility once it passes about 1,500 lines. Do either in a pull request that changes nothing else.
 
 ## Writing
 
