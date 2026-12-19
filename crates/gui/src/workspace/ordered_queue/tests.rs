@@ -140,10 +140,26 @@ mod bulk_undo {
         (ctl, peer, tx, results, worker)
     }
 
-    fn undo(tx: &OrderedTx, connection: u64) {
+    fn origin(panes: bool) -> crate::history::Location {
+        crate::history::Location::new(SESSION, "tab-a", if panes { "keep-pane" } else { "keep-tab-pane" })
+    }
+
+    fn undo(tx: &OrderedTx, connection: u64, origin: Option<crate::history::Location>) {
         let (sent, _sent) = oneshot::channel();
         let (settled, _settled) = watch::channel(());
-        tx.send(Ordered::UndoClose { connection, navigation: 1, sent, settled, focus: None }).unwrap();
+        tx.send(Ordered::UndoClose { connection, navigation: 1, sent, settled, focus: None, origin }).unwrap();
+    }
+
+    async fn expect_focus(peer: &mut TestPeer, panes: bool) -> Value {
+        let focus = next_call(peer, Duration::from_secs(2)).await;
+        if panes {
+            assert_eq!(focus["method"], "session.focus_block");
+            assert_eq!(focus["payload"], json!({"session_id": SESSION, "block_id": "keep-pane"}));
+        } else {
+            assert_eq!(focus["method"], "session.focus_window");
+            assert_eq!(focus["payload"], json!({"session_id": SESSION, "window_id": "tab-a"}));
+        }
+        focus
     }
 
     async fn answer_closes(peer: &mut TestPeer, panes: bool, targets: &[&str], view: &Value) {
@@ -182,7 +198,7 @@ mod bulk_undo {
             for target in targets {
                 tx.send(Ordered::Close(close_other(panes, target, connection, 7), None)).unwrap();
             }
-            undo(&tx, connection);
+            undo(&tx, connection, Some(origin(panes)));
             answer_closes(&mut peer, panes, &targets, &view).await;
 
             // Each reply belongs to the next older close, so the next request waits for it.
@@ -198,6 +214,8 @@ mod bulk_undo {
                 };
                 reply(&mut peer, &call, restored).await;
             }
+            let focus = expect_focus(&mut peer, panes).await;
+            reply(&mut peer, &focus, json!({})).await;
             no_call(&mut peer, Duration::from_millis(100)).await;
             let Msg::UndoFinished { outcome, .. } =
                 timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
@@ -237,7 +255,7 @@ mod bulk_undo {
             ImplicitEnd::new(LastTabClosing::KeepSession),
         );
         tx.send(Ordered::Close(single, None)).unwrap();
-        undo(&tx, connection);
+        undo(&tx, connection, Some(origin(false)));
         answer_closes(&mut peer, false, &targets, &view).await;
 
         let attach = next_call(&mut peer, Duration::from_secs(2)).await;
@@ -272,7 +290,7 @@ mod bulk_undo {
             for target in targets {
                 tx.send(Ordered::Close(close_other(panes, target, connection, 9), None)).unwrap();
             }
-            undo(&tx, connection);
+            undo(&tx, connection, Some(origin(panes)));
             answer_closes(&mut peer, panes, &targets, &view).await;
 
             let mut undo_calls = 0;
@@ -292,6 +310,8 @@ mod bulk_undo {
                 }
             }
             assert_eq!(undo_calls, 4, "a missing hold must not skip the older members");
+            let focus = expect_focus(&mut peer, panes).await;
+            reply(&mut peer, &focus, json!({})).await;
             no_call(&mut peer, Duration::from_millis(100)).await;
             let Msg::UndoFinished { outcome: UndoOutcome::Group { total, restored, .. }, .. } =
                 timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
@@ -312,7 +332,7 @@ mod bulk_undo {
         for target in targets {
             tx.send(Ordered::Close(close_other(false, target, connection, 11), None)).unwrap();
         }
-        undo(&tx, connection);
+        undo(&tx, connection, Some(origin(false)));
         answer_closes(&mut peer, false, &targets, &view).await;
 
         let first = next_call(&mut peer, Duration::from_secs(2)).await;
@@ -341,7 +361,7 @@ mod bulk_undo {
         for target in targets {
             tx.send(Ordered::Close(close_other(false, target, connection, 13), None)).unwrap();
         }
-        undo(&tx, connection);
+        undo(&tx, connection, Some(origin(false)));
         answer_closes(&mut peer, false, &targets, &view).await;
         for _ in 0..targets.len() {
             let call = next_call(&mut peer, Duration::from_secs(2)).await;
@@ -369,7 +389,7 @@ mod bulk_undo {
         for target in ["tab-d", "tab-e"] {
             tx.send(Ordered::Close(close_other(false, target, connection, 2), None)).unwrap();
         }
-        undo(&tx, connection);
+        undo(&tx, connection, Some(origin(false)));
         answer_closes(&mut peer, false, &["tab-d", "tab-e"], &view).await;
         let mut calls = 0;
         for _ in 0..2 {
@@ -378,12 +398,100 @@ mod bulk_undo {
             calls += 1;
             reply(&mut peer, &call, json!({"session_id": SESSION, "window_id": "tab-e"})).await;
         }
+        let focus = expect_focus(&mut peer, false).await;
+        reply(&mut peer, &focus, json!({})).await;
         no_call(&mut peer, Duration::from_millis(100)).await;
         assert_eq!(calls, 2);
         let Msg::UndoFinished { outcome: UndoOutcome::Group { total, restored, .. }, .. } =
             timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
         else {
             panic!("expected the newer group result")
+        };
+        assert_eq!((total, restored.len()), (2, 2));
+        ctl.close();
+    }
+
+    #[tokio::test]
+    async fn a_not_found_focus_reply_keeps_the_group_notice_and_shows_no_error() {
+        let (ctl, mut peer, tx, mut results, _worker) = queue(false).await;
+        let connection = ctl.connection();
+        let view = close_others_view(false);
+        let targets = ["tab-b", "tab-c"];
+        for target in targets {
+            tx.send(Ordered::Close(close_other(false, target, connection, 15), None)).unwrap();
+        }
+        undo(&tx, connection, Some(origin(false)));
+        answer_closes(&mut peer, false, &targets, &view).await;
+        for target in targets.into_iter().rev() {
+            let call = next_call(&mut peer, Duration::from_secs(2)).await;
+            assert_eq!(call["method"], "client.undo_close");
+            reply(&mut peer, &call, json!({"session_id": SESSION, "window_id": target})).await;
+        }
+        let focus = expect_focus(&mut peer, false).await;
+        reply_not_found(&mut peer, &focus).await;
+        let Msg::UndoFinished { outcome: UndoOutcome::Group { total, restored, .. }, .. } =
+            timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
+        else {
+            panic!("expected the group notice")
+        };
+        assert_eq!((total, restored.len()), (2, 2));
+        assert!(
+            timeout(Duration::from_millis(100), results.recv()).await.is_err(),
+            "a gone origin must not show another notice"
+        );
+        no_call(&mut peer, Duration::from_millis(50)).await;
+        ctl.close();
+    }
+
+    #[tokio::test]
+    async fn restored_members_outside_the_origin_session_skip_the_focus_request() {
+        let (ctl, mut peer, tx, mut results, _worker) = queue(false).await;
+        let connection = ctl.connection();
+        let view = close_others_view(false);
+        let targets = ["tab-b", "tab-c"];
+        for target in targets {
+            tx.send(Ordered::Close(close_other(false, target, connection, 17), None)).unwrap();
+        }
+        undo(&tx, connection, Some(crate::history::Location::new("other", "tab-x", "pane-x")));
+        answer_closes(&mut peer, false, &targets, &view).await;
+        for target in targets.into_iter().rev() {
+            let call = next_call(&mut peer, Duration::from_secs(2)).await;
+            assert_eq!(call["method"], "client.undo_close");
+            reply(&mut peer, &call, json!({"session_id": SESSION, "window_id": target})).await;
+        }
+        no_call(&mut peer, Duration::from_millis(100)).await;
+        let Msg::UndoFinished { outcome: UndoOutcome::Group { total, restored, .. }, .. } =
+            timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
+        else {
+            panic!("expected the group notice")
+        };
+        assert_eq!((total, restored.len()), (2, 2));
+        ctl.close();
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_focus_request_is_not_retried() {
+        let (ctl, mut peer, tx, mut results, _worker) = queue(true).await;
+        let connection = ctl.connection();
+        let view = close_others_view(false);
+        let targets = ["tab-b", "tab-c"];
+        for target in targets {
+            tx.send(Ordered::Close(close_other(false, target, connection, 19), None)).unwrap();
+        }
+        undo(&tx, connection, Some(origin(false)));
+        answer_closes(&mut peer, false, &targets, &view).await;
+        for target in targets.into_iter().rev() {
+            let call = next_call(&mut peer, Duration::from_secs(2)).await;
+            assert_eq!(call["method"], "client.undo_close");
+            reply(&mut peer, &call, json!({"session_id": SESSION, "window_id": target})).await;
+        }
+        let focus = expect_focus(&mut peer, false).await;
+        assert_eq!(focus["method"], "session.focus_window");
+        no_call(&mut peer, Duration::from_millis(400)).await;
+        let Msg::UndoFinished { outcome: UndoOutcome::Group { total, restored, .. }, .. } =
+            timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
+        else {
+            panic!("expected the group notice")
         };
         assert_eq!((total, restored.len()), (2, 2));
         ctl.close();

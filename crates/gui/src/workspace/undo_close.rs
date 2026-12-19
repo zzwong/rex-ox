@@ -127,7 +127,9 @@ impl Workspace {
             let focus = self.expect_compound_focus();
             let sent = self.focus_order.track(connection);
             let settled = self.remote_control.track_undo();
-            let _ = tx.send(Ordered::UndoClose { connection, navigation: self.navigation, sent, settled, focus });
+            let origin = self.location();
+            let _ =
+                tx.send(Ordered::UndoClose { connection, navigation: self.navigation, sent, settled, focus, origin });
         }
     }
 
