@@ -63,6 +63,15 @@ introductions in memory on the outer PTY from launch. Both samples end
 emulator, display or clipboard service participates.
 After sampling, **Local commands** confirms the client's negotiated revision.
 
+For an X11 spot check, use the [X11 lab setup][x11-lab] with stable 1.0.1
+and the lab's recording relay. Wait for `rex-gui` to paint a colored
+readiness marker from the raw PTY. Signal the program to emit a BEL query
+and a marker with a different color. Confirm the second paint and keep
+counting inner PTY input for 500 ms after observing it. Check the revision
+in the relay's welcome record.
+
+[x11-lab]: lab.md#from-a-clean-checkout-to-a-screenshot
+
 ## Results
 
 The wire runs used one fresh headless lab per row on Linux x86-64 with
@@ -90,6 +99,10 @@ marker after the query. The inner PTY counted zero input bytes from
 emission through 500 ms after that paint. The outer PTY counted zero OSC 52
 introductions in its observation window.
 
+Two separate `rex-gui` runs on Xvfb used stable 1.0.1 at r31. Each
+painted the marker after one focused BEL query. The inner PTY counted
+zero input bytes in both runs. The checks did not monitor clipboard access.
+
 ## User paste and program requests
 
 The two clipboard directions have different entry points. A user starts
@@ -107,8 +120,8 @@ method fetches bytes from a program's previous write stored in Rex. It does
 not read the user's local clipboard. See [`pane.rs`](../crates/core/src/pane.rs),
 [`clipboard.rs` in core](../crates/core/src/clipboard.rs), and the
 [desktop](../crates/gui/src/workspace/clipboard.rs) and
-[terminal](../crates/tui/src/app/clipboard.rs) copy handlers. The desktop
-behavior was read in code only.
+[terminal](../crates/tui/src/app/clipboard.rs) copy handlers. Clipboard
+access paths were reviewed in code, not instrumented at runtime.
 
 The data subscription identifies a pane, not the program that made the
 request. A prompt naming the host and pane could tell the user where a
@@ -146,6 +159,7 @@ notices, announcements and evidence.
 The wire probe covers only these four pins. Silence through a control
 reply and short PTY samples do not prove what every build emits after
 those bounds. The TUI run covers one foreground BEL query, not every
-terminal, multiplexer, or transport. There is no read prompt to cancel or
-approve. The checks do not cover control reconnect, a live GUI run, access
-to a desktop clipboard, client log auditing or accessibility announcements.
+terminal, multiplexer, or transport. The GUI spot checks cover X11, not
+Wayland. There is no read prompt to cancel or approve. The checks do not
+cover control reconnect, access to a desktop clipboard, client log auditing
+or accessibility announcements.
