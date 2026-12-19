@@ -3,7 +3,7 @@ use std::{fmt, time::Duration};
 use serde_json::Value;
 use tokio_tungstenite::tungstenite;
 
-use super::{ClosedBeforeWelcome, CompatibilityError};
+use super::handshake::{ClosedBeforeWelcome, CompatibilityError};
 use crate::server;
 
 /// Sanitized connection and RPC failure categories for probing configured hosts.
