@@ -12,7 +12,7 @@ use super::{
     host_discovery::HOST_ICON_ID,
     kit::{self, ButtonStyle, TileSize, text_field_box},
     model::{self, ActivityKind, DEFAULT_ORIGIN, NotificationPosition, Page, SoundChoice},
-    pages_core::enum_dropdown,
+    option_menu::enum_dropdown,
     parse_host_forward_port,
 };
 use crate::{

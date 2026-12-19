@@ -8,7 +8,7 @@ use super::{
     SettingsWindow,
     kit::{self, ButtonStyle},
     model::{CustomSchemes, LinkHandling},
-    pages_core::{EnumLabel, enum_dropdown},
+    option_menu::{EnumLabel, enum_dropdown},
 };
 use crate::{
     a11y::Control,

@@ -48,7 +48,7 @@ fn font_face_values(s: &Settings) -> Option<(Vec<(String, String)>, String)> {
     let family = s.font_family.as_deref().unwrap_or(crate::stage::FONT_FAMILY);
     let faces = crate::settings_window::model::cached_faces(family)?;
     let faces = faces?;
-    let current = crate::settings_window::pages_core::current_face(s, &faces)?;
+    let current = crate::settings_window::font_picker::current_face(s, &faces)?;
     Some((faces.into_iter().map(|face| (face.style.clone(), face.style)).collect(), current.style))
 }
 

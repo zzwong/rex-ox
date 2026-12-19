@@ -1,0 +1,96 @@
+use std::{rc::Rc, sync::Arc};
+
+use gpui_kit::{NoopTextSystem, TextSystem, WindowTextSystem, px};
+
+use super::{preview_cell_offset, preview_metrics, preview_spans};
+use crate::{
+    settings::{CharacterSpacingUnit, FONT_SIZES, Settings},
+    stage::{FONT_FAMILY, Metrics, set_span},
+    theme::Theme,
+};
+
+#[test]
+fn font_preview_positions_follow_terminal_spacing_and_row_pitch() {
+    use CharacterSpacingUnit::{Percent, Pixels};
+
+    let ts = WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(NoopTextSystem))));
+    let mut settings = Settings { font_size: Some(16.0), ..Settings::default() };
+    let mut cache = None;
+    let theme = Theme::kiln();
+    for (pixels, percent, px_width, pct_width) in [(0, 0, 10.0, 10.0), (2, 10, 12.0, 11.0), (-1, -5, 9.0, 9.0)] {
+        settings.character_spacing_px = pixels;
+        settings.character_spacing_pct = percent;
+        for (unit, expected_width) in [(Pixels, px_width), (Percent, pct_width), (Pixels, px_width)] {
+            settings.character_spacing_unit = unit;
+            let preview = preview_metrics(&mut cache, &ts, &settings);
+            let stage = Metrics::measure(&ts, FONT_FAMILY, 16.0, &settings);
+            assert_eq!(stage.cell_w, px(expected_width));
+            assert_eq!((settings.character_spacing_px, settings.character_spacing_pct), (pixels, percent));
+            for (row, span) in preview_spans(&theme) {
+                let origin = preview_cell_offset(&preview, span.col, row);
+                assert_eq!(origin.y, stage.line_h * f32::from(row));
+                let line = set_span(&span, &preview, span.look.color(), &ts);
+                assert_eq!(line.width(), stage.cell_w * f32::from(span.cells));
+                let glyphs = || line.runs.iter().flat_map(|run| &run.glyphs);
+                assert_eq!(glyphs().count(), usize::from(span.cells));
+                for (cell, glyph) in glyphs().enumerate() {
+                    assert_eq!(origin.x + glyph.position.x, stage.cell_w * (f32::from(span.col) + cell as f32));
+                }
+            }
+        }
+    }
+
+    let before = preview_cell_offset(cache.as_ref().unwrap(), 7, 2);
+    settings.line_height_pct = 20;
+    let preview = preview_metrics(&mut cache, &ts, &settings);
+    let after = preview_cell_offset(&preview, 7, 2);
+    let stage = Metrics::measure(&ts, FONT_FAMILY, 16.0, &settings);
+    assert_eq!(after.x, before.x);
+    assert!(after.y > before.y);
+    assert_eq!(after.y, stage.line_h * 2.0);
+}
+
+#[test]
+fn font_preview_preserves_sample_cells_and_ligature_spans() {
+    let spans: Vec<_> = preview_spans(&Theme::kiln()).collect();
+    let find = |text| &spans.iter().find(|(_, s)| s.text == text).unwrap().1;
+    let branch = find("⎇");
+    assert_eq!((branch.col, branch.cells), (6, 1));
+    assert_eq!(find("main").col, 8);
+    assert_eq!(find("&&").cells, 2);
+    assert_eq!(find("->").cells, 2);
+    let complete = find("complete!");
+    let elapsed = find("(1.24");
+    assert_eq!(elapsed.col, complete.col + complete.cells + 1);
+    assert!(complete.look.bold && elapsed.look.italic);
+    let styles: Vec<_> =
+        spans.iter().filter(|(row, _)| *row == 3).map(|(_, span)| (span.look.bold, span.look.italic)).collect();
+    assert_eq!(styles, [(false, false), (true, false), (false, true), (true, true), (true, true)]);
+}
+
+#[test]
+fn font_preview_caches_by_effective_size_and_invalidates_on_fallback_changes() {
+    let ts = TextSystem::new(Arc::new(NoopTextSystem));
+    let mut cache = None;
+    let mut settings = Settings { font_size: Some(*FONT_SIZES.start()), ..Settings::default() };
+    let small = preview_metrics(&mut cache, &ts, &settings);
+    assert_eq!(small.size, px(10.0));
+    settings.font_size = Some(10.0);
+    assert!(Rc::ptr_eq(&small, &preview_metrics(&mut cache, &ts, &settings)));
+
+    settings.font_size = Some(*FONT_SIZES.end());
+    let large = preview_metrics(&mut cache, &ts, &settings);
+    assert_eq!(large.size, px(18.0));
+    settings.font_fallbacks.push("Example Fallback".into());
+    let updated = preview_metrics(&mut cache, &ts, &settings);
+    assert!(!Rc::ptr_eq(&large, &updated));
+    assert_eq!(updated.fallbacks, settings.font_fallbacks);
+    settings.bold_weight = Some(650);
+    let changed = preview_metrics(&mut cache, &ts, &settings);
+    assert_eq!(changed.bold_weight, Some(650));
+    assert_eq!(updated.font, changed.font);
+    for scale in [1., 1.25, 1.5, 2.] {
+        assert_eq!(updated.device_cell(scale), changed.device_cell(scale));
+    }
+    assert_eq!(preview_cell_offset(&updated, 17, 4), preview_cell_offset(&changed, 17, 4));
+}
