@@ -1,0 +1,1099 @@
+use serde_json::json;
+
+use super::*;
+
+fn changed(id: &str, record: Value) -> Value {
+    json!({"id": id, "record": record, "reason": "report"})
+}
+
+#[test]
+fn blocked_outranks_working_and_done() {
+    let mut a = Activity::default();
+    a.apply("s", "b", "program_status_changed", &changed("", json!({"state": "working", "app": "deploy"})));
+    a.apply("s", "b", "program_status_changed", &changed("us", json!({"state": "done"})));
+    assert_eq!(a.state("b"), Some(State::Working));
+    let arrival =
+        a.apply("s", "b", "program_status_changed", &changed("eu", json!({"state": "blocked", "kind": "permission"})));
+    assert_eq!(arrival.map(|x| x.record.state), Some(State::Blocked));
+    assert_eq!(a.state("b"), Some(State::Blocked));
+    a.apply("s", "b", "program_status_removed", &json!({"ids": ["eu"], "reason": "clear"}));
+    assert_eq!(a.state("b"), Some(State::Working));
+}
+
+#[test]
+fn finishing_arrives_once() {
+    let mut a = Activity::default();
+    a.apply("s", "b", "program_status_changed", &changed("", json!({"state": "working", "progress": 40})));
+    assert_eq!(a.headline("b").and_then(|r| r.progress), Some(40));
+    let done = changed("", json!({"state": "done", "app": "cargo", "msg": "Built 12 crates"}));
+    let arrival = a.apply("s", "b", "program_status_changed", &done).unwrap();
+    assert_eq!(arrival.record.summary(), "cargo finished: Built 12 crates");
+    assert_eq!(a.apply("s", "b", "program_status_changed", &done), None);
+}
+
+/// The server drops a working or blocked record when the program leaves,
+/// so the client makes the finish the Mac shows. Only the reasons that
+/// mean the program ended do that.
+#[test]
+fn a_program_leaving_marks_its_tab_done() {
+    use TabStatusMark as Mark;
+    let settings = Settings::default();
+    let mark = |a: &Activity| a.tab_status(&settings, ["b"], TabFlags::default(), None, |_, _| true).mark;
+    let removed = |reason: &str| json!({"ids": [""], "reason": reason});
+    for state in ["working", "blocked"] {
+        for reason in ["foreground", "child_exited"] {
+            let mut a = Activity::default();
+            a.apply("s", "b", "program_status_changed", &changed("", json!({"state": state, "app": "cargo"})));
+            let arrival = a.apply("s", "b", "program_status_removed", &removed(reason));
+            assert_eq!(a.state("b"), Some(State::Done), "{state} {reason}");
+            assert_eq!(arrival.map(|x| x.record.state), Some(State::Done), "{state} {reason}");
+            assert_eq!(mark(&a), Some(Mark::Done), "{state} {reason}");
+            // It is a finish nobody has looked at yet, and looking at it
+            // covers it as it covers a reported one.
+            let t = &a.terminals["b"];
+            assert_eq!(t.unseen(None).map(|r| r.state), Some(State::Done), "{state} {reason}");
+            let newest = t.newest_outcome().unwrap();
+            assert_eq!(t.unseen(Some(newest)), None, "{state} {reason}");
+        }
+        for reason in ["clear", "reset", "evicted", "prompt"] {
+            let mut a = Activity::default();
+            a.apply("s", "b", "program_status_changed", &changed("", json!({"state": state})));
+            let arrival = a.apply("s", "b", "program_status_removed", &removed(reason));
+            assert_eq!(a.state("b"), None, "{state} {reason}");
+            assert_eq!(arrival, None, "{state} {reason}");
+            assert_eq!(mark(&a), None, "{state} {reason}");
+        }
+    }
+}
+
+#[test]
+fn only_the_terminals_own_record_ends_with_the_program() {
+    let mut a = Activity::default();
+    a.apply("s", "b", "program_status_changed", &changed("", json!({"state": "working"})));
+    a.apply("s", "b", "program_status_changed", &changed("build", json!({"state": "working"})));
+    a.apply("s", "b", "program_status_removed", &json!({"ids": ["build"], "reason": "foreground"}));
+    assert_eq!(a.state("b"), Some(State::Working));
+    assert!(!a.terminals["b"].records.contains_key("build"));
+    a.apply("s", "b", "program_status_removed", &json!({"ids": [""], "reason": "foreground"}));
+    assert_eq!(a.state("b"), Some(State::Done));
+}
+
+#[test]
+fn a_removal_takes_an_outcome_without_making_a_mark() {
+    for state in ["done", "error", "idle"] {
+        let mut a = Activity::default();
+        a.apply("s", "b", "program_status_changed", &changed("", json!({"state": state, "msg": "Done"})));
+        let arrival = a.apply("s", "b", "program_status_removed", &json!({"ids": [""], "reason": "foreground"}));
+        assert_eq!(a.state("b"), None, "{state}");
+        assert_eq!(arrival, None, "{state}");
+        assert!(a.terminals["b"].records.is_empty(), "{state}");
+    }
+}
+
+#[test]
+fn a_later_report_replaces_the_mark_and_a_read_keeps_it() {
+    let mut a = Activity::default();
+    a.apply(
+        "s",
+        "b",
+        "program_status_changed",
+        &changed("", json!({"state": "working", "app": "cargo", "msg": "Building"})),
+    );
+    a.apply("s", "b", "program_status_removed", &json!({"ids": [""], "reason": "foreground"}));
+    let done = a.headline("b").cloned().unwrap();
+    // The name stays for the row; the message described work that stopped.
+    assert_eq!((done.state, done.app.as_deref(), done.msg.as_deref()), (State::Done, Some("cargo"), None));
+    // The server never lists the finish, so a repair sample keeps it.
+    a.terminals.get_mut("b").unwrap().live = false;
+    a.load("s", "b", &json!({"records": []}));
+    assert_eq!(a.state("b"), Some(State::Done));
+    // A report for the same record replaces it, as any report does.
+    a.apply("s", "b", "program_status_changed", &changed("", json!({"state": "working", "app": "cargo"})));
+    assert_eq!(a.state("b"), Some(State::Working));
+    assert!(!a.headline("b").unwrap().inferred);
+    // So does a read the server does list, which has a newer word than
+    // anything the client made up.
+    a.apply("s", "b", "program_status_removed", &json!({"ids": [""], "reason": "child_exited"}));
+    a.terminals.get_mut("b").unwrap().live = false;
+    a.load("s", "b", &json!({"records": [{"state": "blocked"}]}));
+    assert_eq!(a.state("b"), Some(State::Blocked));
+    // A gap in the events takes what can't be read back with it.
+    a.apply("s", "b", "program_status_removed", &json!({"ids": [""], "reason": "foreground"}));
+    assert_eq!(a.state("b"), Some(State::Done));
+    a.stale();
+    assert_eq!(a.state("b"), None);
+}
+
+#[test]
+fn unknown_states_are_idle_and_a_late_list_loses_to_events() {
+    let mut a = Activity::default();
+    a.apply("s", "b", "program_status_changed", &changed("", json!({"state": "pondering"})));
+    assert_eq!(a.state("b"), None);
+    a.load("s", "c", &json!({"records": [{"state": "error", "app": "make"}]}));
+    assert_eq!(a.headline("c").map(|r| r.summary()).as_deref(), Some("make failed"));
+    // A list read before events that have since arrived is out of date.
+    a.load("s", "b", &json!({"records": [{"state": "working"}]}));
+    assert_eq!(a.state("b"), None);
+}
+
+fn record(state: &str) -> Record {
+    Record::parse(&json!({"state": state}))
+}
+
+#[test]
+fn aggregate_ranks_blocked_error_working_done() {
+    let (working, blocked) = (record("working"), record("blocked"));
+    let (done, error) = (record("done"), record("error"));
+    let state = |live: &[&Record], outcome: Option<&Record>| aggregate(live.iter().copied(), outcome).map(|r| r.state);
+    assert_eq!(state(&[&working, &blocked], Some(&error)), Some(State::Blocked));
+    assert_eq!(state(&[&working], Some(&error)), Some(State::Error));
+    assert_eq!(state(&[&working], Some(&done)), Some(State::Working));
+    assert_eq!(state(&[], Some(&done)), Some(State::Done));
+    // A finish only counts once it has arrived as an outcome, and an
+    // outcome is never live work.
+    assert_eq!(state(&[&done, &error], None), None);
+    assert_eq!(state(&[], Some(&working)), None);
+    assert_eq!(state(&[], None), None);
+}
+
+fn at_percent(state: &str, progress: u8) -> Record {
+    Record::parse(&json!({"state": state, "progress": progress}))
+}
+
+#[test]
+fn a_tab_selects_one_mark_in_priority_order_independent_of_mute() {
+    use TabStatusMark as Mark;
+    let (idle, done, working, error) = (record("idle"), record("done"), record("working"), record("error"));
+    let (p0, p42, p100) = (at_percent("working", 0), at_percent("working", 42), at_percent("working", 100));
+    let (blocked, b30, b60) = (record("blocked"), at_percent("blocked", 30), at_percent("blocked", 60));
+    let cases: &[(&[&Record], bool, Option<Mark>)] = &[
+        (&[&idle], false, None),
+        (&[], true, Some(Mark::Done)),
+        (&[&done], false, Some(Mark::Done)),
+        (&[&done, &working], true, Some(Mark::Working)),
+        (&[&working, &p100, &done], true, Some(Mark::Progress(100))),
+        (&[&p42, &p0, &working], false, Some(Mark::Progress(0))),
+        (&[&p42, &error, &working, &done], true, Some(Mark::Error)),
+        (&[&error, &blocked, &p42], true, Some(Mark::Blocked { percent: None })),
+        (&[&b60, &p0, &error, &blocked, &b30], false, Some(Mark::Blocked { percent: Some(30) })),
+    ];
+    for &(records, unread, mark) in cases {
+        for muted in [false, true] {
+            let flags = TabFlags { unread, muted };
+            let expected = TabStatus { mark, muted, message: None };
+            assert_eq!(select_tab_status(records.iter().copied(), flags), expected);
+            assert_eq!(select_tab_status(records.iter().rev().copied(), flags), expected);
+        }
+    }
+}
+
+#[test]
+fn tab_status_ranks_all_eligible_records_before_applying_display_precedence() {
+    use TabStatusMark as Mark;
+    let mut a = Activity::default();
+    a.load(
+        "s",
+        "b",
+        &json!({"records": [
+            {"id": "error", "state": "error", "updated_at": at(20)},
+            {"id": "done", "state": "done", "updated_at": at(10)},
+            {"id": "working", "state": "working", "progress": 22}
+        ]}),
+    );
+    a.load("s", "different-tab", &json!({"records": [{"state": "blocked"}]}));
+    let mut settings = Settings::default();
+    let flags = TabFlags { muted: true, unread: false };
+    let mark = |settings: &Settings, seen, pending| {
+        a.tab_status(settings, ["b"], flags, pending, |_, r| r.is_unseen(seen)).mark
+    };
+    assert_eq!(mark(&settings, None, None), Some(Mark::Error));
+    assert_eq!(mark(&settings, parse_rfc3339(&at(20)), None), Some(Mark::Progress(22)));
+    settings.error_rule.tabs = false;
+    assert_eq!(mark(&settings, None, None), Some(Mark::Progress(22)));
+    settings.working_rule.tabs = false;
+    assert_eq!(mark(&settings, None, None), Some(Mark::Done));
+    assert_eq!(mark(&settings, parse_rfc3339(&at(10)), None), None);
+    let error = record("error");
+    settings.error_rule.tabs = true;
+    assert_eq!(mark(&settings, parse_rfc3339(&at(20)), Some(&error)), Some(Mark::Error));
+    settings.show_activity_in_tabs = false;
+    assert_eq!(mark(&settings, None, None), None);
+    assert_eq!(
+        a.tab_status(&settings, ["b"], TabFlags { unread: true, ..flags }, None, |_, _| true),
+        TabStatus { mark: Some(Mark::Done), muted: true, message: None }
+    );
+}
+
+#[test]
+fn a_summary_mark_is_only_what_wants_the_user() {
+    use SummaryMark as Summary;
+    use TabStatusMark as Mark;
+    let tab = |mark| TabStatus { mark, muted: false, message: None };
+    let flagged = |unread, muted| TabStatus::from(TabFlags { unread, muted });
+    let summary = |tabs: &[TabStatus]| summary_mark(tabs.iter().cloned());
+    // Work and progress alone leave the chip, the picker row and the eye plain.
+    for mark in [None, Some(Mark::Working), Some(Mark::Progress(0)), Some(Mark::Progress(100))] {
+        assert_eq!(summary(&[tab(mark)]), None, "{mark:?}");
+    }
+    let done = tab(Some(Mark::Done));
+    assert_eq!(summary(std::slice::from_ref(&done)), Some(Summary::Done));
+    for percent in [None, Some(30)] {
+        let blocked = tab(Some(Mark::Blocked { percent }));
+        assert_eq!(summary(&[done.clone(), blocked.clone()]), Some(Summary::Blocked));
+        assert_eq!(summary(&[blocked.clone(), done.clone()]), Some(Summary::Blocked));
+        assert_eq!(summary(&[TabStatus { muted: true, ..blocked }, done.clone()]), Some(Summary::Done));
+    }
+    assert_eq!(summary(&[flagged(true, false)]), Some(Summary::Done), "an unread tab");
+    // A failure alone is red; beside what wants the user it shows as that instead.
+    assert_eq!(summary(&[tab(Some(Mark::Error))]), Some(Summary::Failed));
+    assert_eq!(summary(&[tab(Some(Mark::Error)), tab(Some(Mark::Working))]), Some(Summary::Failed));
+    assert_eq!(summary(&[tab(Some(Mark::Error)), tab(Some(Mark::Done))]), Some(Summary::Done));
+    assert_eq!(summary(&[tab(Some(Mark::Error)), flagged(true, false)]), Some(Summary::Done));
+    // A muted tab raises nothing.
+    assert_eq!(summary(&[flagged(true, true)]), None);
+    assert_eq!(summary(&[flagged(false, true), tab(Some(Mark::Error))]), Some(Summary::Failed));
+    assert_eq!(summary(&[flagged(true, true), tab(Some(Mark::Error))]), Some(Summary::Failed));
+    // A finish that has been seen produces no mark, so the summary clears.
+    let mut a = Activity::default();
+    a.load("s", "b", &json!({"records": [{"state": "done", "updated_at": at(10)}]}));
+    let settings = Settings::default();
+    let status = |seen| a.tab_status(&settings, ["b"], TabFlags::default(), None, |_, r| r.is_unseen(seen));
+    assert_eq!(summary_mark([status(None)]), Some(Summary::Done));
+    assert_eq!(summary_mark([status(parse_rfc3339(&at(10)))]), None);
+}
+
+#[test]
+fn only_a_blocked_program_supplies_the_tab_message() {
+    let working = Record::parse(&json!({"state": "working", "msg": "Building"}));
+    let blank = Record::parse(&json!({"state": "blocked", "msg": "  "}));
+    let blocked = Record::parse(&json!({"state": "blocked", "msg": " Approve deploy? "}));
+    let flags = TabFlags { unread: false, muted: true };
+    assert_eq!(select_tab_status([&working, &blank], flags).message, None);
+    assert_eq!(select_tab_status([&working, &blank, &blocked], flags).message.as_deref(), Some("Approve deploy?"));
+}
+
+#[test]
+fn a_tab_shows_the_least_far_along_of_its_most_urgent_programs() {
+    let shown = |rs: &[&Record]| progress(rs.iter().copied()).map(|p| (p.percent, p.blocked));
+    let (w5, w42, w100, w0) =
+        (at_percent("working", 5), at_percent("working", 42), at_percent("working", 100), at_percent("working", 0));
+    let spinning = record("working");
+    assert_eq!(shown(&[]), None);
+    assert_eq!(shown(&[&spinning]), None, "no percentage, no figure");
+    assert_eq!(shown(&[&w42]), Some((42, false)));
+    assert_eq!(shown(&[&w42, &w5]), Some((5, false)));
+    assert_eq!(shown(&[&spinning, &w42]), Some((42, false)));
+    assert_eq!(shown(&[&w0]), Some((0, false)), "0 is a figure, not a missing one");
+    assert_eq!(shown(&[&w100]), Some((100, false)), "still working until it says done");
+}
+
+#[test]
+fn waiting_and_failing_come_before_progress() {
+    let shown = |rs: &[&Record]| progress(rs.iter().copied()).map(|p| (p.percent, p.blocked));
+    let w42 = at_percent("working", 42);
+    let (blocked, blocked30) = (record("blocked"), at_percent("blocked", 30));
+    let (error, done, idle) = (record("error"), record("done"), at_percent("idle", 80));
+    assert_eq!(shown(&[&w42, &blocked]), None, "the waiting program's badge, with no figure of its own");
+    assert_eq!(shown(&[&blocked, &w42]), None, "lower-priority work cannot supply the figure");
+    assert_eq!(shown(&[&w42, &blocked30]), Some((30, true)));
+    assert_eq!(shown(&[&w42, &error]), None);
+    assert_eq!(shown(&[&w42, &done]), Some((42, false)), "a finish elsewhere in the tab ranks below work");
+    assert_eq!(shown(&[&done]), None);
+    assert_eq!(shown(&[&idle]), None);
+}
+
+fn status_sample(value: Value, seq: u64) -> StatusSample {
+    StatusSample { value, seq, requested_at: Instant::now() }
+}
+
+#[test]
+fn sequenced_sampling_fills_in_other_records_without_replaying_old_edits() {
+    let mut a = Activity::default();
+    let report = changed("", json!({"state": "blocked"}));
+    a.apply_sequenced_with_alert_filter("s", "b", "program_status_changed", &report, 12, |_| true);
+    let old = json!({"records": [{"state": "working"}, {"id": "build", "state": "error"}]});
+    a.load_sequenced("s", "b", &status_sample(old.clone(), 11));
+    assert_eq!(a.terminals["b"].records[""].state, State::Blocked);
+    assert_eq!(a.terminals["b"].records["build"].state, State::Error);
+    let clear = json!({"ids": ["build"], "reason": "clear"});
+    a.apply_sequenced_with_alert_filter("s", "b", "program_status_removed", &clear, 13, |_| true);
+    a.load_sequenced("s", "b", &status_sample(old, 12));
+    assert!(!a.terminals["b"].records.contains_key("build"));
+}
+
+#[test]
+fn a_sample_that_covers_an_exit_does_not_hide_its_inferred_finish() {
+    let mut a = Activity::default();
+    let old = json!({"records": [{"state": "working"}]});
+    a.load_sequenced("s", "b", &status_sample(old, 11));
+    a.load_sequenced("s", "b", &status_sample(json!({"records": []}), 13));
+    assert_eq!(a.state("b"), None);
+    let done = json!({"ids": [""], "reason": "foreground"});
+    let (raw, _) = a.apply_sequenced_with_alert_filter("s", "b", "program_status_removed", &done, 13, |_| true);
+    assert!(raw.unwrap().record.inferred);
+    assert_eq!(a.state("b"), Some(State::Done));
+}
+
+#[test]
+fn a_sampled_exit_uses_the_same_report_time_as_a_live_exit() {
+    let initial = status_sample(json!({"records": [{"state": "working", "updated_at": "2026-10-03T12:00:00Z"}]}), 11);
+    let removed = json!({"ids": [""], "reason": "foreground"});
+    for updated_at in ["2026-10-03T12:00:01Z", "2026-10-03T11:59:59Z"] {
+        let report = changed("", json!({"state": "working", "progress": 80, "updated_at": updated_at}));
+        for covered in [false, true] {
+            let mut activity = Activity::default();
+            activity.load_sequenced("s", "b", &initial);
+            if covered {
+                activity.load_sequenced("s", "b", &status_sample(json!({"records": []}), 13));
+            }
+            activity.apply_sequenced_with_alert_filter("s", "b", "program_status_changed", &report, 12, |_| true);
+            let (_, alert) =
+                activity.apply_sequenced_with_alert_filter("s", "b", "program_status_removed", &removed, 13, |_| true);
+            assert_eq!(alert.unwrap().record.inferred_from, parse_rfc3339(updated_at));
+        }
+    }
+}
+
+#[test]
+fn a_sampled_exit_does_not_infer_a_finish_after_an_explicit_outcome() {
+    let mut activity = Activity::default();
+    activity.load_sequenced("s", "b", &status_sample(json!({"records": [{"state": "working"}]}), 11));
+    activity.load_sequenced("s", "b", &status_sample(json!({"records": []}), 13));
+    let report = changed("", json!({"state": "error"}));
+    activity.apply_sequenced_with_alert_filter("s", "b", "program_status_changed", &report, 12, |_| true);
+    let removed = json!({"ids": [""], "reason": "foreground"});
+    let (raw, alert) =
+        activity.apply_sequenced_with_alert_filter("s", "b", "program_status_removed", &removed, 13, |_| true);
+    assert!(raw.is_none() && alert.is_none());
+    assert_eq!(activity.state("b"), None);
+}
+
+#[test]
+fn a_fresh_read_replaces_what_events_since_dont_cover() {
+    let mut a = Activity::default();
+    a.apply("s", "gone", "program_status_changed", &changed("", json!({"state": "working"})));
+    a.apply("s", "kept", "program_status_changed", &changed("", json!({"state": "working"})));
+    a.load("t", "other", &json!({"records": [{"state": "working"}]}));
+    a.stale();
+    a.apply("s", "fresh", "program_status_changed", &changed("", json!({"state": "blocked"})));
+    a.load("s", "slow", &json!({"records": [{"state": "working"}]}));
+    a.sample_title("s", "slow", &json!({"title": "vim main.rs"}), 1, false);
+    a.replace_session(
+        "s",
+        &[("kept".into(), Some(status_sample(json!({"records": []}), 0))), ("slow".into(), None)],
+        true,
+    );
+    assert_eq!(a.title("slow"), Some("vim main.rs"));
+    assert_eq!(a.state("slow"), Some(State::Working));
+    assert_eq!(a.state("gone"), None);
+    assert_eq!(a.state("kept"), None);
+    assert_eq!(a.state("fresh"), Some(State::Blocked));
+    assert_eq!(a.state("other"), Some(State::Working));
+    a.retain_sessions(|s| s == "s");
+    assert_eq!(a.state("other"), None);
+}
+
+#[test]
+fn closed_blocks_are_remembered_only_for_a_while() {
+    let mut a = Activity::default();
+    let then = Instant::now();
+    a.forget_at("s", "old", then);
+    assert!(a.is_closed_at("old", then + CLOSED_KEPT / 2));
+    assert!(!a.is_closed_at("old", then + CLOSED_KEPT), "an expired mark no longer drops anything");
+    a.forget_at("s", "new", then + CLOSED_KEPT * 2);
+    assert!(!a.closed.contains_key("old"));
+    assert!(a.closed.contains_key("new"));
+}
+
+#[test]
+fn a_reopened_session_takes_reads_for_its_blocks_again() {
+    let front = json!({"foreground": {"pid": 7, "name": "sh", "cwd": "/home/test"}, "home": "/home/test"});
+    let mut a = Activity::default();
+    a.load_front("s", "b", &front, 1);
+    a.forget_session("s");
+    a.load_front("s", "b", &front, 2);
+    a.sample_title("s", "b", &json!({"title": "late"}), 3, false);
+    assert!(a.titles("b").is_none(), "a read from before the close stays out");
+
+    a.reopen("b");
+    a.load_front("s", "b", &front, 4);
+    let name = crate::block_view::terminal_title(true, None, a.titles("b"), || None);
+    assert_eq!(name.as_deref(), Some("sh ~"));
+}
+
+#[test]
+fn reopening_a_session_lifts_only_its_own_close_marks() {
+    let front = json!({"foreground": {"pid": 7, "name": "sh", "cwd": "/home/test"}, "home": "/home/test"});
+    let mut a = Activity::default();
+    for (session, block) in [("s", "b1"), ("s", "b2"), ("other", "c")] {
+        a.load_front(session, block, &front, 1);
+    }
+    a.forget_session("s");
+    a.forget("other", "c");
+    a.reopen_session("s");
+    for block in ["b1", "b2", "c"] {
+        a.load_front("s", block, &front, 2);
+    }
+    assert!(a.titles("b1").is_some() && a.titles("b2").is_some());
+    assert!(a.titles("c").is_none(), "another session's closed block stays closed");
+}
+
+#[test]
+fn timestamps_parse_with_fractions_and_offsets() {
+    let at = |s: &str| parse_rfc3339(s).map(|t| t.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis());
+    assert_eq!(at("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(at("2026-10-03T12:00:00Z"), Some(1_791_028_800_000));
+    assert_eq!(at("2026-10-03T12:00:00.25Z"), Some(1_791_028_800_250));
+    assert_eq!(at("2026-10-03T14:00:00+02:00"), Some(1_791_028_800_000));
+    assert_eq!(at("2026-10-03T06:30:00-05:30"), Some(1_791_028_800_000));
+    assert_eq!(at("2026-10-03t12:00:00.1234567891z"), Some(1_791_028_800_123));
+    assert!(at("2026-02-28T23:59:59Z").is_some());
+    assert_eq!(at("yesterday"), None);
+}
+
+#[test]
+fn malformed_timestamps_return_none_without_panicking() {
+    for s in [
+        "2026-12-01T09:30:00+0é00",
+        "2026-12-01T09:30:00é0:00",
+        "2026-12-01T09:30:00+05:é0",
+        "2026-12-01T09:30:00+05:3é",
+        "2026-12-01T09:30:00.é5Z",
+        "2026-12-01T09:30:00.25éZ",
+        "2026-12-01T09:30:00.Z",
+        "2026-12-01T09:30:00+05-30",
+        "2026-12-01T09:30:00++5:00",
+        "2026-12-01T09:30:00+0500",
+        "2026-12-01T09:30:00",
+        "2026-é1-01T09:30:00Z",
+        "2026-+1-01T09:30:00Z",
+        "2026-12-01T09:30:0éZ",
+        "2026-12-01T09:30:00😀",
+    ] {
+        assert_eq!(parse_rfc3339(s), None, "{s}");
+    }
+}
+
+#[test]
+fn elapsed_takes_the_largest_unit() {
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let later = |s: u64| elapsed(Some(t0), t0 + Duration::from_secs(s));
+    assert_eq!(later(0), "now");
+    assert_eq!(later(59), "now", "under a minute is now");
+    assert_eq!(later(60), "1m");
+    assert_eq!(later(240), "4m");
+    assert_eq!(later(3599), "59m");
+    assert_eq!(later(7200), "2h");
+    assert_eq!(later(3 * 86_400), "3d");
+    // A server clock ahead of this one reads as just now.
+    assert_eq!(elapsed(Some(t0 + Duration::from_secs(5)), t0), "now");
+    assert_eq!(elapsed(None, t0), "");
+}
+
+#[test]
+fn a_row_says_the_session_by_priority_and_the_message_or_state_by_session() {
+    let record = |state: &str, msg: Option<&str>, progress: Option<u8>| {
+        let mut v = json!({"state": state});
+        if let Some(m) = msg {
+            v["msg"] = json!(m);
+        }
+        if let Some(p) = progress {
+            v["progress"] = json!(p);
+        }
+        Record::parse(&v)
+    };
+    let detail = |r: &Record, grouping| detail(r, "status", grouping);
+    use Grouping::{Priority, Session};
+    // By priority every row names the session its tab is in.
+    for r in [
+        record("done", Some("Finished"), None),
+        record("working", Some("Pushing"), Some(25)),
+        record("blocked", Some("Approve deploy?"), None),
+    ] {
+        assert_eq!(detail(&r, Priority), "status");
+    }
+    // By session a done row reads Done, whatever the program said.
+    assert_eq!(detail(&record("done", Some("Finished"), None), Session), "Done");
+    assert_eq!(detail(&record("done", None, None), Session), "Done");
+    // A working row shows its message, and its progress after it.
+    assert_eq!(detail(&record("working", Some("Pushing"), Some(25)), Session), "Pushing · 25%");
+    assert_eq!(detail(&record("working", Some("Building"), None), Session), "Building");
+    assert_eq!(detail(&record("working", None, Some(80)), Session), "Working · 80%");
+    assert_eq!(detail(&record("working", None, None), Session), "Working");
+    // A blocked row is its message, and so is a failure's, when they gave one.
+    assert_eq!(detail(&record("blocked", Some(" Approve deploy? "), None), Session), "Approve deploy?");
+    assert_eq!(detail(&record("blocked", None, None), Session), "Blocked");
+    assert_eq!(detail(&record("error", Some("Build failed"), None), Session), "Build failed");
+    assert_eq!(detail(&record("error", None, None), Session), "Failed");
+    assert_eq!(detail(&record("idle", None, None), Session), "Idle");
+}
+
+fn at(secs: u64) -> String {
+    let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + secs);
+    let d = t.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let (days, rem) = (d.div_euclid(86_400), d.rem_euclid(86_400));
+    // Back to a civil date, to write the timestamp the server would.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+#[test]
+fn a_state_keeps_its_start_while_reports_only_move_progress() {
+    let mut a = Activity::default();
+    let report = |state: &str, secs: u64| changed("", json!({"state": state, "updated_at": at(secs)}));
+    a.apply("s", "b", "program_status_changed", &report("working", 10));
+    a.apply("s", "b", "program_status_changed", &report("working", 70));
+    let since = |a: &Activity| a.headline("b").and_then(|r| r.since);
+    assert_eq!(since(&a), parse_rfc3339(&at(10)));
+    a.apply("s", "b", "program_status_changed", &report("blocked", 90));
+    assert_eq!(since(&a), parse_rfc3339(&at(90)));
+    // A later full read of the same state keeps the start too.
+    a.stale();
+    a.load("s", "b", &json!({"records": [{"state": "blocked", "updated_at": at(200)}]}));
+    assert_eq!(since(&a), parse_rfc3339(&at(90)));
+}
+
+#[test]
+fn overview_groups_by_state_newest_first_across_sessions() {
+    let mut a = Activity::default();
+    let report =
+        |state: &str, app: &str, secs: u64| changed(app, json!({"state": state, "app": app, "updated_at": at(secs)}));
+    a.apply("s1", "b1", "program_status_changed", &report("working", "cargo", 10));
+    a.apply("s1", "b1", "program_status_changed", &report("idle", "shell", 10));
+    a.apply("s2", "b2", "program_status_changed", &report("working", "make", 50));
+    a.apply("s2", "b3", "program_status_changed", &report("blocked", "agent", 20));
+    a.apply("s1", "b4", "program_status_changed", &report("error", "deploy", 5));
+    a.apply("s2", "b5", "program_status_changed", &report("done", "test", 40));
+    let names = |groups: &[(State, Vec<Entry>)]| -> Vec<(State, Vec<String>)> {
+        groups.iter().map(|(s, v)| (*s, v.iter().map(|e| e.record.name().to_owned()).collect())).collect()
+    };
+    assert_eq!(
+        names(&a.overview(|_| true)),
+        [
+            (State::Blocked, vec!["agent".to_owned()]),
+            (State::Error, vec!["deploy".to_owned()]),
+            (State::Working, vec!["make".to_owned(), "cargo".to_owned()]),
+            (State::Done, vec!["test".to_owned()]),
+        ]
+    );
+    let only_s1 = a.overview(|e| e.session == "s1");
+    assert_eq!(
+        names(&only_s1),
+        [(State::Error, vec!["deploy".to_owned()]), (State::Working, vec!["cargo".to_owned()])]
+    );
+    assert!(a.overview(|_| false).is_empty());
+}
+
+#[test]
+fn by_session_ranks_hosts_sessions_and_tabs() {
+    let mut a = Activity::default();
+    let report =
+        |state: &str, app: &str, secs: u64| changed(app, json!({"state": state, "app": app, "updated_at": at(secs)}));
+    // Two hosts, each with two sessions, each with tabs out of the order
+    // the records arrive in.
+    a.apply("s1", "b1", "program_status_changed", &report("working", "cargo", 10));
+    a.apply("s2", "b2", "program_status_changed", &report("working", "make", 50));
+    a.apply("s2", "b3", "program_status_changed", &report("blocked", "agent", 20));
+    a.apply("s1", "b4", "program_status_changed", &report("error", "deploy", 5));
+    a.apply("s3", "b5", "program_status_changed", &report("done", "test", 40));
+    a.apply("s4", "b6", "program_status_changed", &report("done", "fmt", 30));
+    let place = |host: &str, host_rank: usize, session: &str, session_rank: usize, tab: usize| Place {
+        host: host.to_owned(),
+        host_rank,
+        session: session.to_owned(),
+        session_rank,
+        tab,
+    };
+    // This Computer's `s1` is its first session, `s2` its second; another
+    // host has `s3` and `s4`. `b4` sits in the second tab of `s1`, `b1`
+    // in its first.
+    let rows = a
+        .overview(|_| true)
+        .into_iter()
+        .flat_map(|(_, entries)| entries)
+        .map(|e| {
+            let (host, host_rank, session_rank, tab) = match e.session {
+                "s1" => ("This Computer", 0, 0, if e.block == "b1" { 0 } else { 1 }),
+                "s2" => ("This Computer", 0, 1, if e.block == "b2" { 0 } else { 1 }),
+                "s3" => ("Build", 1, 0, 0),
+                _ => ("Build", 1, 1, 0),
+            };
+            (place(host, host_rank, e.session, session_rank, tab), e)
+        })
+        .collect();
+    let grouped: Vec<(String, String, Vec<String>)> = by_session(rows)
+        .into_iter()
+        .map(|g| (g.host, g.session, g.entries.iter().map(|e| e.record.name().to_owned()).collect()))
+        .collect();
+    assert_eq!(
+        grouped,
+        [
+            ("This Computer".to_owned(), "s1".to_owned(), vec!["cargo".to_owned(), "deploy".to_owned()]),
+            ("This Computer".to_owned(), "s2".to_owned(), vec!["make".to_owned(), "agent".to_owned()]),
+            ("Build".to_owned(), "s3".to_owned(), vec!["test".to_owned()]),
+            ("Build".to_owned(), "s4".to_owned(), vec!["fmt".to_owned()]),
+        ]
+    );
+    assert!(by_session(Vec::new()).is_empty());
+}
+
+#[test]
+fn words_name_what_a_tab_waits_for() {
+    let blocked = |kind: &str| Record::parse(&json!({"state": "blocked", "kind": kind})).word();
+    assert_eq!(blocked("permission"), Some("Needs approval"));
+    assert_eq!(blocked("auth"), Some("Needs sign-in"));
+    assert_eq!(blocked("mystery"), Some("Needs input"));
+    assert_eq!(record("working").word(), None);
+    assert_eq!(record("error").word(), Some("Failed"));
+    for (kind, reason) in [
+        (Some("permission"), "Waiting for permission"),
+        (Some("question"), "Waiting for an answer"),
+        (Some("auth"), "Waiting for sign-in"),
+        (Some("mystery"), "Waiting for input"),
+    ] {
+        assert_eq!(Record::parse(&json!({"state": "blocked", "kind": kind})).waiting_reason(), reason);
+    }
+    assert_eq!(Record::parse(&json!({"state": "blocked"})).waiting_reason(), "Waiting for input");
+}
+
+#[test]
+fn sessions_keep_their_own_terminals() {
+    let mut a = Activity::default();
+    a.apply("s1", "b1", "program_status_changed", &changed("", json!({"state": "working"})));
+    a.apply("s2", "b2", "program_status_changed", &changed("", json!({"state": "blocked"})));
+    a.load("s2", "b3", &json!({"records": [{"state": "working"}]}));
+    fn states(a: &Activity, s: &str) -> Vec<State> {
+        let mut v: Vec<State> = a.session_headlines(s).map(|r| r.state).collect();
+        v.sort();
+        v
+    }
+    assert_eq!(states(&a, "s1"), [State::Working]);
+    assert_eq!(states(&a, "s2"), [State::Working, State::Blocked]);
+    a.forget_session("s2");
+    assert!(states(&a, "s2").is_empty());
+    // A list read before the block closed doesn't bring it back.
+    a.load("s2", "b3", &json!({"records": [{"state": "working"}]}));
+    assert_eq!(a.state("b3"), None);
+}
+
+#[test]
+fn working_arrival_fires_once_and_not_when_unblocked() {
+    let mut a = Activity::default();
+    let first = a.apply("s", "b", "program_status_changed", &changed("", json!({"state": "working", "app": "cargo"})));
+    assert_eq!(first.map(|x| x.record.state), Some(State::Working));
+    // Progress updates stay Working and do not re-emit Arrival.
+    assert_eq!(
+        a.apply("s", "b", "program_status_changed", &changed("", json!({"state": "working", "progress": 50}))),
+        None
+    );
+    // Escalate to Blocked, then clear Blocked: dropping back to existing Working does not re-notify.
+    let blocked = a.apply("s", "b", "program_status_changed", &changed("sub", json!({"state": "blocked"})));
+    assert_eq!(blocked.map(|x| x.record.state), Some(State::Blocked));
+    assert_eq!(a.apply("s", "b", "program_status_removed", &json!({"ids": ["sub"], "reason": "clear"})), None);
+    assert_eq!(a.state("b"), Some(State::Working));
+}
+
+#[test]
+fn hidden_headlines_leave_eligible_live_progress_and_outcomes() {
+    let mut a = Activity::default();
+    a.load(
+        "s",
+        "b",
+        &json!({"records": [
+            {"id": "wait", "state": "blocked", "msg": "Wait for input"},
+            {"id": "work", "state": "working", "progress": 45},
+            {"id": "failed", "state": "error"}, {"id": "finish", "state": "done"}
+        ]}),
+    );
+    let mut s = Settings { show_each_process_in_tabs: false, ..Settings::default() };
+    s.blocked_rule.enabled = false;
+    s.error_rule.enabled = false;
+    let eligible = |r: &Record| crate::notify::activity_state_enabled(&s, r.state);
+    let terminal = &a.terminals["b"];
+    assert_eq!(terminal.headline().unwrap().state, State::Blocked);
+    assert_eq!(terminal.headline_where(eligible).unwrap().progress, Some(45));
+    assert_eq!(terminal.unseen_where(None, eligible).unwrap().state, State::Done);
+    assert_eq!(a.tab_records(&s, &["b"], None)[0].state, State::Working);
+    let status = a.tab_status(&s, ["b"], TabFlags::default(), None, |_, _| true);
+    assert_eq!(status.mark, Some(TabStatusMark::Progress(45)));
+    assert_eq!(status.message, None);
+    s.working_rule.enabled = false;
+    s.done_rule.enabled = false;
+    let manual = TabFlags { unread: true, muted: true };
+    assert_eq!(a.tab_status(&s, ["b"], manual, None, |_, _| true), manual.into());
+}
+
+#[test]
+fn alerts_rank_eligible_records_without_replaying_on_policy_change() {
+    let mut a = Activity::default();
+    let mut s = Settings::default();
+    s.blocked_rule.enabled = false;
+    let apply = |a: &mut Activity, s: &Settings, id, state| {
+        a.apply_with_alert_filter("s", "b", "program_status_changed", &changed(id, json!({"state": state})), |r| {
+            crate::notify::activity_state_enabled(s, r.state)
+        })
+    };
+    let (raw, alert) = apply(&mut a, &s, "wait", "blocked");
+    assert_eq!(raw.unwrap().record.state, State::Blocked);
+    assert!(alert.is_none());
+    let (raw, alert) = apply(&mut a, &s, "work", "working");
+    assert!(raw.is_none());
+    assert_eq!(alert.unwrap().record.state, State::Working);
+    assert!(apply(&mut a, &s, "work", "working").1.is_none());
+    s.blocked_rule.enabled = true;
+    assert!(apply(&mut a, &s, "wait", "blocked").1.is_none());
+    assert_eq!(a.state("b"), Some(State::Blocked));
+
+    s.done_rule.enabled = false;
+    let (raw, alert) = apply(&mut a, &s, "result", "done");
+    assert_eq!(raw.unwrap().record.state, State::Done, "attention keeps a fresh hidden result");
+    assert!(alert.is_none());
+    s.done_rule.enabled = true;
+    let (raw, alert) = a.apply_with_alert_filter(
+        "s",
+        "b",
+        "program_status_removed",
+        &json!({"ids": ["wait", "work"], "reason": "clear"}),
+        |_| true,
+    );
+    assert_eq!(raw.unwrap().record.state, State::Done);
+    assert!(alert.is_none(), "exposing an existing result is not a new report");
+}
+
+#[test]
+fn inferred_finish_uses_the_done_master_not_the_previous_status() {
+    for done_enabled in [false, true] {
+        let mut a = Activity::default();
+        let mut s = Settings::default();
+        s.working_rule.enabled = !done_enabled;
+        s.done_rule.enabled = done_enabled;
+        a.apply("s", "b", "program_status_changed", &changed("", json!({"state": "working"})));
+        let (raw, alert) = a.apply_with_alert_filter(
+            "s",
+            "b",
+            "program_status_removed",
+            &json!({"ids": [""], "reason": "foreground"}),
+            |r| crate::notify::activity_state_enabled(&s, r.state),
+        );
+        let raw = raw.unwrap().record;
+        assert_eq!(raw.state, State::Done);
+        assert!(raw.inferred);
+        assert_eq!(alert.map(|a| a.record), done_enabled.then_some(raw));
+    }
+}
+
+#[test]
+fn overview_with_idle_includes_idle_records_when_enabled() {
+    let mut a = Activity::default();
+    a.apply("s", "b1", "program_status_changed", &changed("w", json!({"state": "working", "app": "cargo"})));
+    a.apply("s", "b2", "program_status_changed", &changed("i", json!({"state": "idle", "app": "bash"})));
+
+    assert_eq!(a.overview_with_idle(false, |_| true).len(), 1);
+    let with_idle = a.overview_with_idle(true, |_| true);
+    assert_eq!(with_idle.len(), 2);
+    assert_eq!(with_idle[1].0, State::Idle);
+    assert_eq!(with_idle[1].1[0].record.name(), "bash");
+}
+
+/// The order preview.23 sends them in when an agent starts at a shell
+/// prompt and exits: its report can come before the foreground change.
+#[test]
+fn a_program_shows_while_it_is_in_front_and_goes_when_it_exits() {
+    let shell = json!({"foreground": {"pid": 10, "name": "zsh", "argv0": "-zsh"}});
+    let node = json!({
+        "foreground": {"pid": 20, "name": "node", "argv0": "node", "script": "/u/bin/pi"},
+        "ancestors": [{"pid": 10, "name": "zsh"}]
+    });
+    let report = changed("", json!({"state": "idle", "app": "pi", "owner": {"pid": 20, "name": "node"}}));
+    let mut a = Activity::default();
+    a.load_front("s", "b", &shell, 1);
+    assert_eq!(a.program("b"), None);
+    a.apply("s", "b", "program_status_changed", &report);
+    assert_eq!(a.program("b"), None, "a report from a process not yet in front");
+    a.apply_front("s", "b", &node, 2);
+    assert_eq!(a.program("b"), Some(Program::Pi));
+    // A read made before that event and answered after it is older.
+    a.load_front("s", "b", &shell, 1);
+    assert_eq!(a.program("b"), Some(Program::Pi));
+    // The idle record outlives the program; the mark doesn't.
+    a.apply_front("s", "b", &shell, 3);
+    assert_eq!(a.program("b"), None);
+    assert_eq!(a.terminals["b"].records[""].app.as_deref(), Some("pi"));
+    // After a reconnect, a fresh read counts again.
+    a.stale();
+    a.load_front("s", "b", &node, 2);
+    assert_eq!(a.program("b"), Some(Program::Pi));
+    a.forget("s", "b");
+    a.apply_front("s", "b", &node, 3);
+    assert_eq!(a.program("b"), None, "a closed block stays closed");
+}
+
+#[test]
+fn title_process_uses_only_the_current_sample_and_prefers_foreground_cwd() {
+    let mut a = Activity::default();
+    let process = |a: &Activity| a.titles("b").unwrap().process.clone().unwrap();
+    a.load_front(
+        "s",
+        "b",
+        &json!({
+            "home": " /home/test ",
+            "foreground": {"pid": 11, "name": "python3", "script": "/bin/ report.py\u{7} ", "cwd": "/opt/job"},
+            "child": {"pid": 10, "name": "bash", "cwd": "/home/test"},
+        }),
+        2,
+    );
+    assert_eq!(process(&a).name, "report.py");
+    assert_eq!(process(&a).cwd.as_deref(), Some("/opt/job"));
+    assert_eq!(a.terminals["b"].cwd.as_deref(), Some("/home/test"));
+
+    let shell = |cwd| json!({"foreground": {"pid": 10, "name": "bash", "cwd": cwd}});
+    a.apply_front("s", "b", &shell("/home/test/src"), 3);
+    a.apply_front("s", "b", &shell("/home/test/src/same-pid"), 4);
+    a.load_front("s", "b", &shell("/home/test/src"), 3);
+    assert_eq!(process(&a).cwd.as_deref(), Some("/home/test/src/same-pid"));
+    assert_eq!(process(&a).raw_cwd.as_deref(), Some("/home/test/src/same-pid"));
+    a.stale();
+    assert_eq!(process(&a).raw_cwd, None);
+
+    a.apply_front("s", "b", &json!({"foreground": {"pid": 12, "name": "sleep"}}), 5);
+    assert_eq!(process(&a).cwd, None);
+    assert_eq!(process(&a).raw_cwd, None);
+    assert_eq!(a.titles("b").unwrap().home.as_deref(), Some("/home/test"));
+    a.apply_front(
+        "s",
+        "b",
+        &json!({
+            "foreground": {"pid": 12, "name": "sleep"},
+            "child": {"pid": 9, "name": "login", "cwd": "/"},
+            "ancestors": [{"pid": 10, "name": "bash", "cwd": "/home/test/src"}],
+        }),
+        6,
+    );
+    assert_eq!(process(&a).cwd.as_deref(), Some("/home/test/src"));
+    a.apply_front("s", "b", &json!({"last_exit": {"pid": 12, "name": "sleep"}}), 7);
+    a.load_front("s", "b", &shell("/home/test/src"), 6);
+    assert!(a.titles("b").unwrap().process_sampled);
+    assert!(a.titles("b").unwrap().process.is_none());
+}
+
+#[test]
+fn title_process_does_not_guess_from_child_or_last_exit() {
+    for payload in [
+        json!({"foreground": null, "child": {"pid": 5, "name": "bash"}}),
+        json!({"foreground": null, "last_exit": {"pid": 5, "name": "bash"}}),
+        json!({"foreground": {"pid": 5, "name": "/bin/login"}}),
+        json!({"foreground": {"pid": 7}, "child": {"pid": 5, "name": "bash"}}),
+    ] {
+        assert_eq!(TitleProcess::parse(&payload), None);
+    }
+    let shell = TitleProcess::parse(&json!({
+        "foreground": {"pid": 5}, "child": {"pid": 5, "name": "/bin/zsh", "argv0": "-zsh", "cwd": "/work"},
+    }))
+    .unwrap();
+    assert!(shell.shell);
+    assert_eq!(shell.name, "zsh");
+    assert_eq!(shell.cwd.as_deref(), Some("/work"));
+    for process in [
+        json!({"pid": 5, "name": "python3", "argv0": "startup-command"}),
+        json!({"pid": 5, "name": "Bash"}),
+        json!({"pid": 5, "name": "bash", "script": "/work/build.sh"}),
+    ] {
+        assert!(!TitleProcess::parse(&json!({"foreground": process.clone(), "child": process})).unwrap().shell);
+    }
+}
+
+#[test]
+fn title_control_pair_rebases_on_handoff_and_does_not_outlive_pruning() {
+    let mut a = Activity::default();
+    let title = json!({"title": "Shell", "owner": {"pid": 7, "name": "bash"}});
+    a.sample_title("s", "b", &title, 120, false);
+    a.replace_session("s", &[], false);
+    a.carry_mirror_title("s", "b", Some("Other".into()));
+    a.stale();
+    let pair = a.titles("b").unwrap().control.as_ref().unwrap();
+    assert_eq!(pair.text, "Shell");
+    assert_eq!(pair.owner.as_ref().unwrap().pid, 7);
+    a.sample_title("other", "b", &json!({"title": "Not this session"}), 1, false);
+    assert_eq!(a.title("b"), Some("Shell"));
+    a.sample_title("s", "b", &json!({"title": "Unknown now"}), 1, false);
+    let pair = a.titles("b").unwrap().control.as_ref().unwrap();
+    assert_eq!(pair.text, "Unknown now");
+    assert_eq!(pair.owner, None);
+    a.forget("s", "b");
+    a.sample_title("s", "b", &title, 121, false);
+    assert!(a.titles("b").is_none());
+}
+
+#[test]
+fn runtime_mark_yields_to_known_program_and_clears() {
+    let mut a = Activity::default();
+    let check = |a: &Activity, program: Option<Program>| {
+        assert_eq!(a.program("b"), program);
+        assert_eq!(a.tab_mark("b"), program.map(TabMark::Known));
+    };
+    let repl = json!({"foreground": {"pid": 11, "name": "deno", "argv0": "deno"}});
+    a.apply_front("s", "b", &repl, 1);
+    check(&a, Some(Program::Deno));
+
+    let script = json!({"foreground": {"pid": 12, "name": "deno", "argv0": "deno", "script": "/lab/prettier"}});
+    a.apply_front("s", "b", &script, 2);
+    check(&a, Some(Program::Prettier));
+
+    let report = changed("", json!({"state": "working", "app": "fzf", "owner": {"pid": 12, "name": "deno"}}));
+    a.apply("s", "b", "program_status_changed", &report);
+    check(&a, Some(Program::Fzf));
+
+    let shell = json!({"foreground": {"pid": 10, "name": "sh", "argv0": "/bin/sh"}});
+    a.apply_front("s", "b", &shell, 3);
+    check(&a, None);
+}
+
+#[test]
+fn shell_roles_follow_the_foreground_sample_not_pagers_or_reports() {
+    use crate::shell_roles::ShellRole;
+
+    for (name, role) in [("man", ShellRole::Manual), ("journalctl", ShellRole::Log)] {
+        let mut a = Activity::default();
+        let shell = json!({"pid": 10, "name": "bash"});
+        let command = json!({"pid": 20, "name": name});
+        let direct = json!({"foreground": command, "ancestors": [shell]});
+        a.load_front("s", "b", &direct, 1);
+        assert_eq!(a.tab_mark("b"), Some(TabMark::Shell(role)));
+        assert_eq!(a.titles("b").unwrap().process.as_ref().unwrap().name, name);
+
+        let pager = json!({"foreground": {"pid": 30, "name": "less"}, "ancestors": [command, shell]});
+        a.apply_front("s", "b", &pager, 2);
+        assert_eq!(a.tab_mark("b"), None);
+        a.apply_front("s", "b", &direct, 3);
+        assert_eq!(a.tab_mark("b"), Some(TabMark::Shell(role)));
+
+        a.apply_front("s", "b", &json!({"foreground": shell, "last_exit": command}), 4);
+        a.load_front("s", "b", &direct, 3);
+        for owner in [command, shell] {
+            let report = changed("", json!({"state": "idle", "app": name, "owner": owner}));
+            a.apply("s", "b", "program_status_changed", &report);
+            assert_eq!(a.tab_mark("b"), None, "neither a stale nor an owned app report establishes a role");
+        }
+    }
+}
+
+#[test]
+fn a_newer_process_read_clears_the_icon_before_the_exit_event_arrives() {
+    use crate::shell_roles::ShellRole;
+
+    let shell = json!({"foreground": {"pid": 10, "name": "bash"}});
+    let command = json!({"foreground": {"pid": 20, "name": "sleep"}});
+    let mut a = Activity::default();
+    a.load_front("s", "b", &command, 0);
+    a.load_front("s", "b", &shell, 0);
+    assert_eq!(a.tab_mark("b"), None, "unsequenced reads count before the first event");
+    assert!(a.apply_front("s", "b", &command, 0));
+    a.load_front("s", "b", &shell, 0);
+    assert_eq!(a.tab_mark("b"), Some(TabMark::Shell(ShellRole::Sleep)), "unsequenced events beat reads");
+    assert!(a.apply_front("s", "b", &command, 2));
+    a.load_front("s", "b", &shell, 4);
+    assert!(!a.apply_front("s", "b", &shell, 3));
+    assert_eq!(a.tab_mark("b"), None);
+    assert_eq!(a.titles("b").unwrap().process.as_ref().unwrap().name, "bash");
+
+    assert!(a.apply_front("s", "b", &command, 10));
+    assert!(a.apply_front("s", "b", &shell, 0));
+    a.load_front("s", "b", &command, 9);
+    a.load_front("s", "b", &command, 10);
+    assert_eq!(a.tab_mark("b"), None, "an unsequenced exit preserves the read watermark");
+    assert_eq!(a.titles("b").unwrap().process.as_ref().unwrap().name, "bash");
+    a.load_front("s", "b", &command, 11);
+    assert_eq!(a.tab_mark("b"), Some(TabMark::Shell(ShellRole::Sleep)));
+}
+
+#[test]
+fn every_kind_of_program_evidence_outweighs_a_shell_role() {
+    use crate::shell_roles::ShellRole;
+
+    let mark = |front: Value, ancestor: Value| {
+        let mut a = Activity::default();
+        a.load_front("s", "b", &json!({"foreground": front, "ancestors": [ancestor]}), 1);
+        a.tab_mark("b")
+    };
+    let sleep = json!({"pid": 11, "name": "sleep"});
+    for (name, program) in [
+        ("node", Program::Node),
+        ("bun", Program::Bun),
+        ("swift", Program::Swift),
+        ("julia", Program::Julia),
+        ("crystal", Program::Crystal),
+        ("dart", Program::Dart),
+        ("dotnet", Program::Dotnet),
+        ("Rscript", Program::R),
+        ("lua", Program::Lua),
+        ("pi", Program::Pi),
+    ] {
+        let parent = json!({"pid": 10, "name": name});
+        assert_eq!(mark(sleep.clone(), parent), Some(TabMark::Known(program)), "{name}");
+    }
+    for (name, program) in [("htop", Program::Htop), ("btop", Program::Btop), ("curl", Program::Curl)] {
+        assert_eq!(mark(json!({"pid": 12, "name": name}), sleep.clone()), Some(TabMark::Known(program)));
+    }
+    for (name, script, program) in [
+        ("bash", "/lab/git", Program::Git),
+        ("node", "/lab/prettier", Program::Prettier),
+        ("node", "/lab/node_modules/@openai/codex/bin/run.js", Program::Codex),
+        ("python3", "/lab/bin/hermes", Program::Hermes),
+    ] {
+        let parent = json!({"pid": 10, "name": name, "script": script});
+        assert_eq!(mark(sleep.clone(), parent), Some(TabMark::Known(program)), "{script}");
+    }
+    for (name, program) in [("goose", Program::Goose), ("hermes", Program::Hermes)] {
+        let parent = json!({"pid": 10, "name": name});
+        assert_eq!(mark(sleep.clone(), parent.clone()), Some(TabMark::Shell(ShellRole::Sleep)));
+        let mut a = Activity::default();
+        let sample = json!({"foreground": sleep, "ancestors": [parent]});
+        a.load_front("s", "b", &sample, 1);
+        let report = changed("", json!({"state": "working", "app": name, "owner": parent}));
+        a.apply("s", "b", "program_status_changed", &report);
+        assert_eq!(a.tab_mark("b"), Some(TabMark::Known(program)));
+        a.apply_front("s", "b", &json!({"foreground": sleep}), 2);
+        assert_eq!(a.tab_mark("b"), Some(TabMark::Shell(ShellRole::Sleep)));
+    }
+}
+
+#[test]
+fn known_programs_replace_the_terminal_icon() {
+    let shell = json!({"foreground": {"pid": 10, "name": "zsh", "argv0": "-zsh"}});
+    let pager = json!({"foreground": {"pid": 30, "name": "pager", "argv0": "pager"}});
+    let kubectl = json!({"foreground": {"pid": 32, "name": "kubectl", "argv0": "kubectl"}});
+    let wrapper = json!({"foreground": {"pid": 33, "name": "bash", "argv0": "sh"}});
+    let pi = json!({"foreground": {"pid": 31, "name": "node", "argv0": "node", "script": "/u/bin/pi"}});
+    let report = |app: &str, pid: u64, name: &str| {
+        changed("", json!({"state": "working", "app": app, "owner": {"pid": pid, "name": name}}))
+    };
+    let mut a = Activity::default();
+    a.apply_front("s", "b", &pager, 1);
+    a.apply("s", "b", "program_status_changed", &report("pager", 30, "pager"));
+    assert_eq!(a.tab_mark("b"), None, "an unknown app keeps the terminal icon");
+    assert_eq!(a.program("b"), None, "the header keeps its terminal glyph");
+    a.apply_front("s", "b", &shell, 2);
+    assert_eq!(a.tab_mark("b"), None);
+    // A program added to the table gets its mark from its process name.
+    a.apply_front("s", "b", &kubectl, 3);
+    assert_eq!(a.tab_mark("b"), Some(TabMark::Known(Program::Kubectl)));
+    // An owned report naming a program the table knows wins for a
+    // wrapper whose own name says nothing.
+    a.apply_front("s", "b", &wrapper, 4);
+    a.apply("s", "b", "program_status_changed", &report("git", 33, "bash"));
+    assert_eq!(a.tab_mark("b"), Some(TabMark::Known(Program::Git)));
+    // Back at an idle shell the mark goes, whatever the records keep.
+    a.apply_front("s", "b", &shell, 5);
+    assert_eq!(a.tab_mark("b"), None);
+    a.apply_front("s", "b", &pi, 6);
+    a.apply("s", "b", "program_status_changed", &report("pi", 31, "node"));
+    assert_eq!(a.tab_mark("b"), Some(TabMark::Known(Program::Pi)));
+}
