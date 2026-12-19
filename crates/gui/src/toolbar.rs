@@ -2368,10 +2368,83 @@ pub const CONTROLS_W: f32 = 78.0;
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{Modifiers, VisualTestContext, px, size};
     use rex_core::program::Program;
+    use serde_json::json;
 
     use super::*;
     use crate::marks::optical::Variant;
+
+    #[::core::prelude::v1::test]
+    fn removing_a_tab_clears_its_toolbar_close_tooltip_without_pointer_motion() {
+        use crate::workspace::tests::{install_test_switch, with_test_native_input_workspace};
+
+        let view = |revision: u64, tabs: &[&str]| {
+            let windows: Vec<_> =
+                tabs.iter().enumerate().map(|(i, id)| json!({"window_id": id, "label": format!("Tab {i}")})).collect();
+            json!({
+                "session_id": "fixture",
+                "revision": revision,
+                "active_window_id": tabs[0],
+                "windows": windows,
+            })
+        };
+        with_test_native_input_workspace(
+            module_path!(),
+            "removing_a_tab_clears_its_toolbar_close_tooltip_without_pointer_motion",
+            |workspace, cx| {
+                cx.simulate_resize(size(px(1000.0), px(700.0)));
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        ws.settings.toolbar_layout = ToolbarLayout::Above;
+                        ws.settings.toolbar_behavior = ToolbarBehavior::AlwaysShow;
+                        ws.motion = Style::Off;
+                        assert!(install_test_switch(ws, "fixture", view(1, &["fixture-tab-0", "fixture-tab-1"]), cx));
+                        ws.sessions.load(
+                            vec![rex_core::session::SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                            0,
+                            ws.sessions.epoch(),
+                        );
+                    })
+                    .unwrap();
+                let draw_once = |cx: &mut VisualTestContext| {
+                    cx.update(|window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                };
+                let draw = |cx: &mut VisualTestContext| {
+                    draw_once(cx);
+                    draw_once(cx);
+                };
+                draw(cx);
+                let pill = cx.debug_bounds("pill:fixture-tab-1").expect("the second tab").center();
+                cx.simulate_mouse_move(pill, None, Modifiers::default());
+                draw(cx);
+                let at = cx.debug_bounds("debug-close:fixture-tab-1").expect("its close button").center();
+                cx.simulate_mouse_move(at, None, Modifiers::default());
+                draw(cx);
+                workspace
+                    .update(cx, |ws, _, _| {
+                        ws.hover_tip.as_mut().expect("the close tooltip").at -=
+                            crate::tooltip::DELAY + std::time::Duration::from_millis(20);
+                    })
+                    .unwrap();
+                draw_once(cx);
+                let shown = workspace
+                    .update(cx, |ws, _, _| ws.hover_tip.as_ref().map(|shown| shown.hover.key.clone()))
+                    .unwrap();
+                assert_eq!(shown.as_deref(), Some("tab-close:fixture-tab-1"));
+
+                workspace.update(cx, |ws, _, _| ws.on_view(view(2, &["fixture-tab-0"]))).unwrap();
+                draw_once(cx);
+                let hovered = cx.update(|window, _| crate::tooltip::hovered(window).map(|hover| hover.key));
+                assert_ne!(hovered.as_deref(), Some("tab-close:fixture-tab-1"));
+                draw_once(cx);
+                assert!(workspace.update(cx, |ws, _, _| ws.hover_tip.is_none()).unwrap());
+            },
+        );
+    }
 
     #[::core::prelude::v1::test]
     fn toolbar_button_frames_export_their_names() {

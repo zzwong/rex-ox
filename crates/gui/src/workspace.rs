@@ -1372,6 +1372,7 @@ impl Workspace {
         let workspace = cx.weak_entity();
         subscriptions.push(cx.on_window_closed(move |cx, closed| {
             if closed == window_id {
+                crate::tooltip::forget_window(closed.as_u64());
                 if role == WorkspaceRole::Quick {
                     crate::quick_terminal::closed(closed, cx);
                 }
