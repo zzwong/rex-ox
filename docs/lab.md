@@ -21,6 +21,7 @@ NAME picks a lab, and several can run side by side.
 | `pairing_gui.py` | a real pairing through **Pair Device** and **Paired Devices**; needs relay access |
 | `multi-host` | one window, two lab servers, host switching, stalled connections, background recovery, pending actions, and a recovery soak |
 | `alert_count.py` | desktop notifications, sounds and badge updates for one event across windows, processes and hosts |
+| `network_plugin_probe.py` | headless comparison of what a server with network plugins sends at each pinned revision |
 | `ownership_probe.py` | headless check of shared PTY size, focus and Undo Close with two control clients |
 | `ownership_close.py` | headless reproduction of the last-tab close interleavings with two control clients |
 | `float_tab_probe.py` | headless check of what a second client sees while a tab's panes move into a float |
@@ -107,7 +108,7 @@ upload the fixture or substitute another build if verification fails.
 For **exact-pin qualification**, use stable 1.0.1 (r28 through r31),
 1.0.2-snapshot.3099 (r32 through r39), 1.0.2-snapshot.3126 (r40),
 1.0.2-preview.3 and 1.0.2-snapshot.3133 (r41), 1.0.2-snapshot.3317 (r42
-through r47), 1.0.2-snapshot.3468 (r48 through r52), preview.25 (r24),
+through r47), 1.0.2-snapshot.3468 (r48 through r55), preview.25 (r24),
 snapshot.2683 (r25 and the r20 floor), and snapshot.2742 (r26 and r27). Run
 stable without a cap to check the default r31 selection, snapshot.3126
 without a cap to check its r40 selection, preview.3 and snapshot.3133
@@ -115,7 +116,7 @@ without a cap to check their r41 selection, snapshot.3317 without a cap to
 check its r47 selection, 1.0.2-snapshot.3416 without a cap to check its r50
 selection, and snapshot.2742 without a cap to check its r27 selection.
 1.0.2-snapshot.3468 advertises r0–r55; run it without a cap to check that
-the clients select r52. Use explicit caps for the lower pins on those
+the clients select r55. Use explicit caps for the lower pins on those
 builds, including r30 on stable. See
 [Rex API compatibility](rex-api-compatibility.md) for what those checks
 cover.
@@ -123,7 +124,7 @@ The channel lists are not a historical index. The stable 1.0.1 Linux x86-64
 GNU executable SHA-256 is
 `302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f`.
 The table below records the Linux x86-64 GNU executables for the r40, r41,
-r47, r50 and r52 pins, and the
+r47, r50 and r55 pins, and the
 [startup qualification fixture table](#qualify-persistent-local-server-startup)
 records the other pins. If you cannot obtain and verify an exact build, skip
 and report the pinned checks that need it. Do not substitute a current channel
@@ -207,7 +208,7 @@ window opens; to change one later, `gui stop` and start it again.
 
 Pass `--api-revision 20` to `gui start` or `tui` to exercise the floor on a
 newer server. The kit sets `REX_OX_API_REVISION` only for that client launch;
-the kit rejects values below r20, and the client ignores values above r52.
+the kit rejects values below r20, and the client ignores values above r55.
 A single-client lab can drive a private build that supports a different
 maximum. Confirm the selected revision before counting a pinned run.
 
@@ -707,6 +708,7 @@ tools/lab/addressed_key_probe.py keys-r40 --rex "$REX_FIXTURES/1.0.2-snapshot.31
 tools/lab/addressed_key_probe.py keys-r41 --rex "$REX_FIXTURES/1.0.2-preview.3/rex" --revision 41
 tools/lab/addressed_key_probe.py keys-r47 --rex "$REX_FIXTURES/1.0.2-snapshot.3317/rex" --revision 47
 tools/lab/addressed_key_probe.py keys-r52 --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" --revision 52
+tools/lab/addressed_key_probe.py keys-r55 --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" --revision 55
 ```
 
 With tab D active and tiled pane A focused, the writer sends `client.key`
@@ -1022,9 +1024,62 @@ sounds than events, fewer than an unfocused, unmuted client should send, or
 a click selects another pane. `--out` keeps every record in `results.jsonl`.
 Add `--api-revision` to pin the client's revision.
 
+`tailscale` needs `--network-plugin PATH`, which runs the server in the
+[network plugin fixture](#network-plugin-fixture). It starts one window
+without the keyboard and dials `beta://gamma`, which changes only the
+plugins and must send nothing. It then enables built-in Tailscale twice.
+With no network, Tailscale reaches `needs_login` each time, and each entry
+must send exactly one notification.
+
+```sh
+tools/lab/alert_count.py alerts-ts --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" \
+    --gui target/debug/rex-gui \
+    --network-plugin "$REX_FIXTURES/1.0.2-snapshot.3416/rex-net-tailscale" tailscale
+```
+
 The count is of what rex-gui sends. Headless GNOME's shell forwards each
 notification to a second daemon, and the script counts only calls from the
 rex-gui processes.
+
+## Network plugin fixture
+
+A Rex server listens and dials through network plugins, helpers named
+`rex-net-NAME` that it starts for endpoints such as `NAME://address`.
+`server start` takes `--extra-listen ENDPOINT` for each extra listener and
+`--net-plugin NAME=PATH` for each helper to install, both repeatable. The
+kit copies each helper to the lab's `config/rex/net/rex-net-NAME`, where the
+server looks for it.
+
+Rex refuses a plugin whose path passes through a directory another account
+owns, so with either option the kit runs the server under `bwrap` with a
+root of its own. That root has no network apart from loopback and shows
+only `/usr`, `/etc`, `/proc`, `/dev`, an empty `/tmp`, the lab
+directory and the server's own directory.
+Panes in that lab see the same. Install `bwrap` (bubblewrap) to use these
+options.
+
+The `rex-net-tailscale` executable of 1.0.2-snapshot.3416, SHA-256
+`3f4a631766a3e7e580fb8551f3e20f345cca5fe8679a5431efbcb7cda252dbdf`, is the
+fixture's helper. Installed under another name, it works as a network
+plugin for 1.0.2-snapshot.3468. Without a network it reports `needs_login`
+and never reaches a tailnet. Keep it beside that fixture's `rex` as
+`$REX_FIXTURES/1.0.2-snapshot.3416/rex-net-tailscale` and check its
+SHA-256 before use.
+
+`network_plugin_probe.py` starts a lab server listening at `lab://alpha`
+through `rex-net-lab`, with `rex-net-beta` installed for dials only. It
+reads the same replies at each pinned revision, dials each plugin with
+`GET /api/net/dial`, and checks that `network_plugins` and
+`network_plugins_changed` appear from r53 and that nothing else differs.
+Each check prints one JSON line with PASS or FAIL. `--out` keeps the
+replies and events, with error text and sign-in links replaced by
+`<text>`.
+
+```sh
+tools/lab/network_plugin_probe.py plugins --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" \
+    --plugin "$REX_FIXTURES/1.0.2-snapshot.3416/rex-net-tailscale" \
+    --revisions 52,53,54,55 --out "$TMPDIR/plugins.json"
+```
 
 ## Check live desktop theme following
 
