@@ -4,8 +4,8 @@
 you run it from, the way `tmux attach` does. This page covers launching it,
 reconnecting, its keys and copy mode, the mouse, and the host terminal.
 [The desktop app](desktop-app.md) covers the other client, and the
-[README](../README.md#install) covers installing both. For a first
-session, see the [Quick start](../README.md#quick-start).
+[README](../README.md#install) covers installing both, or `rex-tui`
+alone. For a first session, see the [Quick start](../README.md#quick-start).
 
 ## What the client shows
 

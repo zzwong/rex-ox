@@ -12,6 +12,7 @@ releases, see [stable recipe pins][pins].
 ### Added
 
 - `rex-tui` shows the Rex Server version and negotiated API revision in **Local commands**, the Ctrl+] then `?` help overlay. It says when the server reports no version or does not answer the request.
+- The one-line installer has a `--terminal-only` option that installs only `rex-tui` per user, with no desktop app, launcher or icons. Updates keep the install terminal-only.
 - When no Rex server is listening on a local socket, `rex-tui` says to start one with `rex server start`, and the **Could not connect** card in `rex-gui` says the same.
 - When a Rex server reports that a pane is unavailable, for example because the plugin that provides it stopped, both clients show "Pane unavailable" in it with the server's reason, and restore it in place when the server reports it back. Typing meant for that pane is discarded while it is unavailable. This needs Rex API r42 or later.
 - **Settings > Server** lists paired devices, shows a device waiting to pair, and lets you remove a paired device after confirmation.

@@ -282,7 +282,7 @@ class InstallTests(unittest.TestCase):
         self.assertIsNotNone(path, f"Missing test prerequisite: {name}")
         return path
 
-    def publish(self, tag=TAG, *, arch="x86_64", kind="tar", broken=False, floor="2.34", library=None):
+    def publish(self, tag=TAG, *, arch="x86_64", kind="tar", broken=False, gui_broken=False, floor="2.34", library=None):
         version = tag[1:].split("-rc.")[0]
         stem = f"rex-ox-{version}-linux-{arch}"
         manifest = f"{stem}.manifest-v1.json"
@@ -311,7 +311,8 @@ class InstallTests(unittest.TestCase):
                     member = tarfile.TarInfo(f"{stem}/{name}")
                     if name.startswith("bin/"):
                         suffix = f" (abcdef0) libghostty-vt {library}" if library else ""
-                        exit_code = 1 if broken and name == "bin/rex-tui" else 0
+                        exit_code = 1 if ((broken and name == "bin/rex-tui") or
+                                          (gui_broken and name == "bin/rex-gui")) else 0
                         body = ('#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = --version ] || exit 99\n'
                                 'if [ -n "$PROBES" ]; then echo "$0" >> "$PROBES"; fi\n'
                                 f'echo "{Path(name).name} {version}{suffix}"\nexit {exit_code}\n')
@@ -502,6 +503,24 @@ class InstallTests(unittest.TestCase):
         self.assert_public(tag)
         return target
 
+    def assert_terminal(self, result, tag, *, previous=None):
+        self.assertEqual(result.stdout.decode(), f"rex-tui {tag[1:]}\n")
+        target = os.readlink(self.current)
+        releases = [self.store / name for name in (target, previous) if name]
+        self.assertCountEqual(self.store.glob("release.*"), releases)
+        self.assertEqual(list(self.store.glob(".switch.*")), [])
+        self.assertEqual((self.bin / "rex-tui").readlink(), self.current / "bin/rex-tui")
+        for name in ("doc/rex-ox/THIRD-PARTY-NOTICES.txt", "licenses/rex-ox/LICENSE"):
+            self.assertEqual((self.data / name).readlink(), self.current / "share" / name)
+        absent = [self.bin / "rex-gui", self.data / DESKTOP.removeprefix("share/"),
+                  *(self.data / name.removeprefix("share/") for name in PAYLOAD if name.startswith("share/icons/")),
+                  self.store / target / "bin/rex-gui"]
+        for path in absent:
+            self.assertFalse(os.path.lexists(path), path)
+        payload = (self.store / target / ".payload.sha256").read_text()
+        self.assertFalse(any(line.endswith("  bin/rex-gui") for line in payload.splitlines()))
+        return target
+
     def test_interruption_signals_only_the_installer(self):
         events, source = self.work / "events", self.work / "source"
         source.write_text("")
@@ -536,6 +555,15 @@ class InstallTests(unittest.TestCase):
                                    error=f"Could not download {names[-1]}")
                 self.assertEqual(self.requests, urls)
                 self.assert_no_install()
+
+    def test_terminal_only_uses_the_tarball_on_native_distros(self):
+        self.publish()
+        for os_id in ("ubuntu", "fedora"):
+            with self.subTest(os_id=os_id):
+                self.set_roots(self.home / f"bin {os_id}", self.home / f"data {os_id}")
+                result = self.run_installer("--terminal-only", os_id=os_id)
+                self.assert_terminal(result, TAG)
+                self.assertEqual([event for event in self.events if event[0] in ("apt", "dnf", "sudo")], [])
 
     def test_arm_deb_falls_back_when_the_release_has_no_deb_manifest(self):
         (self.tools / "apt").unlink()
@@ -1135,6 +1163,14 @@ class InstallTests(unittest.TestCase):
         self.assertNotEqual(second, first)
         self.assert_rename(second, first)
 
+    def test_terminal_only_installs_rex_tui_without_running_rex_gui(self):
+        self.publish(gui_broken=True)
+        result = self.run_installer("--terminal-only")
+        first = self.assert_terminal(result, TAG)
+        self.assertIn(b"Installed the Rex Ox terminal client", result.stderr)
+        self.assertFalse((self.data / ".rex-ox-update-v1/fresh.json").exists())
+        self.assert_rename(first, None)
+
     def test_explicit_release_candidate_updates_a_stable_tarball(self):
         self.publish()
         first = self.assert_selected(self.run_installer("--tarball"), TAG)
@@ -1162,6 +1198,12 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.events, [])
         self.assertEqual(self.assert_selected(self.run_installer("--rollback", tag=None), TAG), first)
         self.assertEqual(self.requests, [])
+
+    def test_terminal_only_release_candidate(self):
+        self.publish(RC_TAG)
+        result = self.run_installer("--terminal-only", tag=RC_TAG)
+        self.assert_terminal(result, NEW_TAG)
+        self.assertIn(b"Installed the Rex Ox terminal client", result.stderr)
 
     def test_plain_rerun_installs_a_candidate_and_keeps_the_stable_release(self):
         self.publish()
@@ -1266,6 +1308,13 @@ class InstallTests(unittest.TestCase):
         self.run_installer("--inspect-tarball", target, tag=None, error="saved release changed")
         self.assertEqual(self.packet, "")
         self.assertEqual(os.readlink(self.current), target)
+
+    def test_terminal_only_store_refuses_supervised_modes(self):
+        self.publish()
+        self.run_installer("--terminal-only")
+        self.run_installer("--inspect-tarball", os.readlink(self.current), tag=None,
+                           error="require a one-line install with both clients")
+        self.assertEqual(self.packet, "")
 
     def test_supervised_x86_switch(self):
         self.check_offline_switch("x86_64")
@@ -1538,6 +1587,27 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.requests, [])
         self.run_installer("--rollback", tag=None, os_id="fedora", error="No previous tarball")
 
+    def test_terminal_only_update_and_rollback_keep_the_profile(self):
+        self.publish()
+        first = self.assert_terminal(self.run_installer("--terminal-only", os_id="fedora"), TAG)
+        self.publish(NEW_TAG, gui_broken=True)
+        self.routes[f"{REPO}/releases/latest"] = (302, f"{REPO}/releases/tag/{NEW_TAG}")
+        result = self.run_installer("--update", tag=None, os_id="fedora")
+        second = self.assert_terminal(result, NEW_TAG, previous=first)
+        self.assertIn(b"Kept the terminal-only install", result.stderr)
+        self.assert_rename(second, first)
+        result = self.run_installer(tag=None, os_id="fedora")
+        self.assertIn(b"already up to date", result.stderr)
+        self.assertIn(b"Kept the terminal-only install", result.stderr)
+        self.assertEqual(self.assert_terminal(result, NEW_TAG, previous=first), second)
+        self.assertEqual(self.events, [["curl", f"{REPO}/releases/latest"]])
+        for tool in ("curl", "jq", "getconf", "tar", "gzip", "install"):
+            (self.tools / tool).unlink()
+        result = self.run_installer("--rollback", tag=None, os_id="fedora")
+        self.assert_terminal(result, TAG)
+        self.assert_rename(first, second)
+        self.assertEqual(self.requests, [])
+
     def update_journal(self, phase):
         directory = self.data / '.rex-ox-update-v1'
         directory.mkdir(mode=0o700, exist_ok=True)
@@ -1650,6 +1720,26 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(link.readlink(), outside)
         self.assertEqual(outside.read_text(), "Another client\n")
         self.assertFalse(self.store.exists())
+        self.assertEqual(self.events, [])
+
+    def test_terminal_only_uninstall_removes_its_links_and_keeps_foreign_rex_gui(self):
+        self.publish()
+        self.run_installer("--terminal-only")
+        file = self.bin / "rex-gui"
+        file.write_text("Keep this file.\n")
+        result = self.run_installer("--terminal-only")
+        self.assertEqual(file.read_text(), "Keep this file.\n")
+        self.assertEqual(result.stdout.decode(), f"rex-tui {TAG[1:]}\n")
+        for tool in ("curl", "getconf", "tar", "gzip", "install", "mkdir", "ln"):
+            (self.tools / tool).unlink()
+        result = self.run_installer("--uninstall", tag=None)
+        self.assertIn(b"Left " + os.fsencode(file) + b" in place", result.stderr)
+        self.assertEqual(file.read_text(), "Keep this file.\n")
+        self.assertFalse(self.store.exists())
+        self.assertFalse(os.path.lexists(self.bin / "rex-tui"))
+        for name in ("doc/rex-ox/THIRD-PARTY-NOTICES.txt", "licenses/rex-ox/LICENSE"):
+            self.assertFalse(os.path.lexists(self.data / name))
+        self.assertFalse(os.path.lexists(self.data / DESKTOP.removeprefix("share/")))
         self.assertEqual(self.events, [])
 
     def test_uninstall_reruns_with_only_the_store_remaining(self):
@@ -2188,11 +2278,34 @@ class InstallTests(unittest.TestCase):
         before = self.root_snapshot()
         help_text = self.run_installer("--help", tag=None).stdout
         self.assertIn(b"sh install.sh --uninstall", help_text)
+        self.assertIn(b"--terminal-only", help_text)
         self.run_installer("--uninstall", tag=None, error="with --update before running --uninstall")
         self.run_installer("--uninstall", error="cannot be combined with --version")
         self.run_installer("--uninstall", "--tarball", tag=None, error="or --tarball")
         for option in ("--update", "--rollback"):
             self.run_installer(option, "--uninstall", tag=None, error="Choose only one")
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.root_snapshot(), before)
+
+    def test_terminal_only_refuses_a_full_install_and_bad_combinations(self):
+        self.publish()
+        self.run_installer()
+        before = self.root_snapshot()
+        for args in (("--terminal-only",), ("--update", "--terminal-only")):
+            with self.subTest(args=args):
+                self.run_installer(*args, error="These roots have both Rex Ox clients")
+                self.assertEqual(self.root_snapshot(), before)
+                self.assertEqual(self.events, [])
+        self.run_installer("--update", "--package", "--terminal-only",
+                           error="Choose either --package or --terminal-only.")
+        self.run_installer("--rollback", "--terminal-only", tag=None, error="Run it without --terminal-only")
+        self.run_installer("--uninstall", "--terminal-only", tag=None, error="cannot be combined with --terminal-only")
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.root_snapshot(), before)
+        self.set_roots(self.home / "legacy bin", self.home / "legacy data")
+        self.legacy_fixture(LEGACY_TAG)
+        before = self.root_snapshot()
+        self.run_installer("--terminal-only", error="both Rex Ox clients")
         self.assertEqual(self.events, [])
         self.assertEqual(self.root_snapshot(), before)
 
