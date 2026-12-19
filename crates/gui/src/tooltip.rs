@@ -4,6 +4,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -138,6 +139,7 @@ pub(crate) struct Hover {
     pub body: Body,
     pub side: Side,
     pub colors: Colors,
+    window: u64,
 }
 
 /// A tooltip the frame shows, and when its control was first hovered.
@@ -168,6 +170,42 @@ thread_local! {
     /// them; the innermost is the one shown. Hover arrives as an element
     /// callback without the workspace in reach, and a frame reads it back.
     static HOVERED: RefCell<Vec<Hover>> = const { RefCell::new(Vec::new()) };
+    /// The keys each window laid out in the frame being prepared, so a removed control drops its tooltip.
+    static LAID_OUT: RefCell<HashMap<u64, HashSet<String>>> = RefCell::new(HashMap::new());
+}
+
+fn window_key(window: &Window) -> u64 {
+    window.window_handle().window_id().as_u64()
+}
+
+fn mark_laid_out(key: &str, window: &Window) {
+    LAID_OUT.with(|windows| {
+        windows.borrow_mut().entry(window_key(window)).or_default().insert(key.to_owned());
+    });
+}
+
+/// Whether `key` was laid out in `window`'s current frame.
+pub(crate) fn laid_out(key: &str, window: &Window) -> bool {
+    LAID_OUT.with(|windows| windows.borrow().get(&window_key(window)).is_some_and(|keys| keys.contains(key)))
+}
+
+/// Starts collecting the keys `window` lays out in its new frame.
+pub(crate) fn reset_laid_out(window: &Window) {
+    LAID_OUT.with(|windows| {
+        windows.borrow_mut().remove(&window_key(window));
+    });
+}
+
+/// Drops `window`'s hovered controls that were not laid out in its last frame.
+pub(crate) fn forget_stale_hovered(window: &Window) {
+    let id = window_key(window);
+    LAID_OUT.with(|windows| {
+        let windows = windows.borrow();
+        let keys = windows.get(&id);
+        HOVERED.with(|hovered| {
+            hovered.borrow_mut().retain(|held| held.window != id || keys.is_some_and(|keys| keys.contains(&held.key)));
+        });
+    });
 }
 
 fn set_hovered(hover: Hover) {
@@ -196,24 +234,26 @@ fn wrapper(
     element: impl IntoElement + 'static,
     key: SharedString,
     measure: Option<MeasuredAnchor>,
-    hovered_with: impl Fn(Bounds<Pixels>, bool) + 'static,
+    hovered_with: impl Fn(&Window, Bounds<Pixels>, bool) + 'static,
 ) -> Stateful<Div> {
     let bounds = measure.unwrap_or_default();
     let measured = bounds.clone();
+    let laid_out_key = key.clone();
     div()
         .flex_shrink_0()
         .on_children_prepainted(move |children, window, _| {
             measured.set(visible_anchor(&children, window));
+            mark_laid_out(&laid_out_key, window);
         })
         .child(element)
         .id(SharedString::from(format!("tip:{key}")))
         .on_hover(move |is_hovered, window, _| {
             if *is_hovered {
                 if let Some(bounds) = bounds.get() {
-                    hovered_with(bounds, true);
+                    hovered_with(window, bounds, true);
                 }
             } else {
-                hovered_with(Bounds::default(), false);
+                hovered_with(window, Bounds::default(), false);
             }
             // Nothing else redraws for a hover alone.
             window.refresh();
@@ -292,13 +332,88 @@ fn anchor_card(
     let colors = Colors::of(theme);
     let on_hover_key = key.clone();
     let tooltip_key = key.clone();
-    wrapper(element, key, measure, move |bounds, is_hovered| {
+    wrapper(element, key, measure, move |window, bounds, is_hovered| {
         if is_hovered {
-            set_hovered(Hover { key: tooltip_key.to_string(), bounds, body: body.clone(), side, colors });
+            set_hovered(Hover {
+                key: tooltip_key.to_string(),
+                bounds,
+                body: body.clone(),
+                side,
+                colors,
+                window: window_key(window),
+            });
         } else {
             forget(&on_hover_key);
         }
     })
+}
+
+/// A tooltip that is prepared only while its control was laid out in this frame.
+struct Gated {
+    inner: AnyElement,
+    key: String,
+}
+
+/// Wraps a tooltip so a control that has left the tree takes its tooltip with it.
+pub(crate) fn gated(element: AnyElement, key: String) -> AnyElement {
+    Gated { inner: element, key }.into_any_element()
+}
+
+impl Element for Gated {
+    type RequestLayoutState = ();
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.inner.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if laid_out(&self.key, window) {
+            self.inner.prepaint(window, cx);
+            true
+        } else {
+            forget(&self.key);
+            window.on_next_frame(|window, _| window.refresh());
+            false
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        prepaint: &mut bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if *prepaint {
+            self.inner.paint(window, cx);
+        }
+    }
 }
 
 /// A tooltip's label and keys, shaped and ready to place.

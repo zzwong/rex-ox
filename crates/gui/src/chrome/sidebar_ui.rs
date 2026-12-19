@@ -746,15 +746,86 @@ impl Workspace {
 mod tests {
     use std::collections::{BTreeSet, HashSet};
 
+    use gpui_kit::{Modifiers, VisualTestContext, px, size};
+    use serde_json::json;
+
     use super::{Entry, SidebarGroup, host_header_icon, row_key};
     use crate::{
         host_picker::HostVerb,
         icons::IconName,
-        settings::{HostIcon, RemoteHost},
+        motion::Style,
+        settings::{HostIcon, RemoteHost, ToolbarBehavior, ToolbarLayout},
         sidebar::{HostFilter, SidebarSessionInput, SidebarSessionTabs, SidebarState, SidebarTabInput},
         sidebar_hosts::SidebarHost,
         workspace::Command,
     };
+
+    #[::core::prelude::v1::test]
+    fn removing_a_tab_clears_its_sidebar_close_tooltip_without_pointer_motion() {
+        use crate::workspace::tests::{install_test_switch, with_test_native_input_workspace};
+
+        let view = |revision: u64, tabs: &[&str]| {
+            let windows: Vec<_> =
+                tabs.iter().enumerate().map(|(i, id)| json!({"window_id": id, "label": format!("Tab {i}")})).collect();
+            json!({
+                "session_id": "fixture",
+                "revision": revision,
+                "active_window_id": tabs[0],
+                "windows": windows,
+            })
+        };
+        with_test_native_input_workspace(
+            module_path!(),
+            "removing_a_tab_clears_its_sidebar_close_tooltip_without_pointer_motion",
+            |workspace, cx| {
+                cx.simulate_resize(size(px(1000.0), px(700.0)));
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        ws.settings.toolbar_layout = ToolbarLayout::Left;
+                        ws.settings.toolbar_behavior = ToolbarBehavior::AlwaysShow;
+                        ws.sidebar_open = true;
+                        ws.motion = Style::Off;
+                        assert!(install_test_switch(ws, "fixture", view(1, &["fixture-tab-0", "fixture-tab-1"]), cx));
+                        ws.sessions.load(
+                            vec![rex_core::session::SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                            0,
+                            ws.sessions.epoch(),
+                        );
+                    })
+                    .unwrap();
+                let draw = |cx: &mut VisualTestContext| {
+                    for _ in 0..2 {
+                        cx.update(|window, cx| {
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                        });
+                    }
+                };
+                draw(cx);
+                let row = cx.debug_bounds("sidebar-title:w:fixture-tab-1").expect("the second tab's row").center();
+                cx.simulate_mouse_move(row, None, Modifiers::default());
+                draw(cx);
+                let at = cx
+                    .debug_bounds("debug-sidebar-close:fixture:fixture-tab-1")
+                    .expect("its sidebar close button")
+                    .center();
+                cx.simulate_mouse_move(at, None, Modifiers::default());
+                draw(cx);
+                let shown = workspace
+                    .update(cx, |ws, _, _| {
+                        ws.hover_tip.as_ref().map(|shown| {
+                            matches!(&shown.hover.body, crate::tooltip::Body::Text { label, .. } if label == crate::toolbar::CLOSE_TAB)
+                        })
+                    })
+                    .unwrap();
+                assert_eq!(shown, Some(true));
+
+                workspace.update(cx, |ws, _, _| ws.on_view(view(2, &["fixture-tab-0"]))).unwrap();
+                draw(cx);
+                assert!(workspace.update(cx, |ws, _, _| ws.hover_tip.is_none()).unwrap());
+            },
+        );
+    }
 
     fn sample_groups(query: &str, current: &str) -> Vec<SidebarGroup> {
         let mut state = SidebarState::default();

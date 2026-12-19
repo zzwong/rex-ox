@@ -16,6 +16,15 @@ impl Workspace {
     /// Picks up the control the pointer is on and starts its tooltip's rest,
     /// or lets a tooltip go when the pointer or the control has gone.
     pub(super) fn sync_hover_tip(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let gone = self.hover_tip.as_ref().is_some_and(|shown| !crate::tooltip::laid_out(&shown.hover.key, window));
+        if let Some(shown) = self.hover_tip.as_ref().filter(|_| gone) {
+            crate::tooltip::forget(&shown.hover.key);
+        }
+        if gone {
+            self.hover_tip = None;
+        }
+        crate::tooltip::forget_stale_hovered(window);
+        crate::tooltip::reset_laid_out(window);
         if self.surface.find.as_ref().is_none_or(|find| find.total == 0) {
             crate::tooltip::forget("find-up");
             crate::tooltip::forget("find-down");
@@ -140,6 +149,7 @@ impl Workspace {
         let show = crate::tooltip::show_for(rest, self.motion)?;
         *animating |= show < 1.0;
         let hover = shown.hover.clone();
+        let key = hover.key.clone();
         let stage = content_frame(window);
         let theme = theme.clone();
         let card = match hover.body.clone() {
@@ -208,7 +218,8 @@ impl Workspace {
                 )
             }
         };
-        Some(div().absolute().top_0().left_0().size_full().child(card).into_any_element())
+        let overlay = div().absolute().top_0().left_0().size_full().child(card).into_any_element();
+        Some(crate::tooltip::gated(overlay, key))
     }
 
     /// How far a row's hover highlight has faded in, 0 to 1.
