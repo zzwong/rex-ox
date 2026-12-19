@@ -592,6 +592,11 @@ fn a_lost_release_after_a_thumb_press_leaves_the_rows_live() {
             let row = point(viewport.left() + px(100.0), grab.y + px(120.0));
             cx.simulate_mouse_move(row, None, Default::default());
             assert_eq!(lit_rows(cx).len(), 1, "a move with no button held frees the rows");
+            let before = scroll.offset();
+            cx.simulate_mouse_down(row, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(row, MouseButton::Left, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(scroll.offset(), before, "the next click leaves the list where it was");
         },
     );
 }

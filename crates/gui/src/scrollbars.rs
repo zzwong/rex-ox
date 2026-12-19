@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{
     App, AvailableSpace, Bounds, ContentMask, Div, Element, ElementId, Global, HitboxBehavior, Hsla, IntoElement,
@@ -136,14 +136,19 @@ impl<H: ScrollbarHandle + Clone> Overlay<H> {
 
 impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // Base reports a drag only through the handle, so the flag outlives the frame that starts it.
-        let dragging = if self.thumb_only {
-            window.use_keyed_state((self.id.clone(), "dragging"), cx, |_, _| Rc::new(Cell::new(false))).read(cx).clone()
+        // Base reports a drag only through the handle, so the state outlives the frame that starts it.
+        let drag = if self.thumb_only {
+            window.use_keyed_state((self.id.clone(), "dragging"), cx, |_, _| Rc::new(Drag::default())).read(cx).clone()
         } else {
             Rc::default()
         };
-        let handle = Tracked { inner: self.handle.clone(), dragging: dragging.clone() };
-        let (thumb_only, held) = (self.thumb_only, dragging.clone());
+        let handle = Tracked { inner: self.handle.clone(), drag: drag.clone() };
+        // Base's drag state is private, so a bar that lost its release starts over under a fresh id.
+        let id = match drag.lost.get() {
+            0 => self.id.clone(),
+            lost => ElementId::NamedChild(Arc::new(self.id.clone()), lost.to_string().into()),
+        };
+        let (thumb_only, held, inner) = (self.thumb_only, drag.clone(), self.handle.clone());
         canvas(
             move |_, window, cx| {
                 let area = self.handle.viewport_bounds();
@@ -155,7 +160,7 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
                 // Read the range after the viewport lays out. When it stops
                 // overflowing, drop the `Scrollbar` element and any gesture it owns.
                 if viewport <= px(0.0) || extent - viewport <= px(scrollbar_style::OVERFLOW_TOLERANCE) {
-                    dragging.set(false);
+                    drag.held.set(false);
                     return None;
                 }
                 bounds.origin.y += self.inset_top;
@@ -163,7 +168,7 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
                 // Shorten the track without changing how much content a drag can scroll.
                 content.height -= self.inset_top;
                 if bounds.size.height <= px(0.0) {
-                    dragging.set(false);
+                    drag.held.set(false);
                     return None;
                 }
                 let press = self.on_press.map(|on_press| {
@@ -185,17 +190,11 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
                 });
                 let mut bar = self
                     .colors
-                    .apply(
-                        Scrollbar::new(&handle)
-                            .axis(self.axis)
-                            .id(self.id)
-                            .viewport_bounds(bounds)
-                            .scroll_size(content),
-                    )
+                    .apply(Scrollbar::new(&handle).axis(self.axis).id(id).viewport_bounds(bounds).scroll_size(content))
                     .into_any_element();
                 // Base hit-tests the whole track, so a mask narrows its hitbox to the thumb.
                 let mask = self.thumb_only.then(|| {
-                    if dragging.get() {
+                    if drag.held.get() {
                         // Below the bar's hitbox, so the rows the pointer sweeps over stay unlit.
                         window.insert_hitbox(area, HitboxBehavior::BlockMouse);
                     }
@@ -211,8 +210,10 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
                 if thumb_only {
                     // Base ends a drag only on a left release, which a pointer grab or a Wayland leave can swallow.
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                        if phase.capture() && held.get() && !event.dragging() {
-                            held.set(false);
+                        if phase.capture() && held.held.get() && !event.dragging() {
+                            held.held.set(false);
+                            held.lost.set(held.lost.get() + 1);
+                            inner.end_drag();
                             window.refresh();
                         }
                     });
@@ -256,11 +257,18 @@ fn thumb_bounds(viewport: Bounds<Pixels>, content: Pixels, offset: Pixels) -> Bo
     Bounds::new(point(viewport.right() - THUMB_INSET - TRACK_WIDTH, top), size(TRACK_WIDTH, px(length - 2.0 * inset)))
 }
 
+/// Base's thumb drag as the overlay sees it: whether one is held, and how many lost their release.
+#[derive(Default)]
+struct Drag {
+    held: Cell<bool>,
+    lost: Cell<u64>,
+}
+
 /// A handle that records whether base is dragging its thumb.
 #[derive(Clone)]
 struct Tracked<H> {
     inner: H,
-    dragging: Rc<Cell<bool>>,
+    drag: Rc<Drag>,
 }
 
 impl<H: ScrollbarHandle> ScrollbarHandle for Tracked<H> {
@@ -281,12 +289,12 @@ impl<H: ScrollbarHandle> ScrollbarHandle for Tracked<H> {
     }
 
     fn start_drag(&self) {
-        self.dragging.set(true);
+        self.drag.held.set(true);
         self.inner.start_drag();
     }
 
     fn end_drag(&self) {
-        self.dragging.set(false);
+        self.drag.held.set(false);
         self.inner.end_drag();
     }
 }
