@@ -2,6 +2,9 @@
 
 use rex_core::session::ServerVersion;
 
+/// `Err` means the request failed or went unanswered.
+pub(crate) type Reply = Result<ServerVersion, ()>;
+
 /// The version the server reported on the active connection.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Version {
@@ -9,12 +12,14 @@ pub(crate) enum Version {
     Loading,
     Reported(String),
     NotReported,
+    Unavailable,
 }
 
 impl Version {
-    /// `None` means the request failed or the server omitted the field.
-    pub(crate) fn from_reply(reply: Option<ServerVersion>) -> Self {
-        let version = reply.map(|reply| reply.rex_version).unwrap_or_default();
+    /// A failed request is unavailable; an empty reply is not reported.
+    pub(crate) fn from_reply(reply: Reply) -> Self {
+        let Ok(reply) = reply else { return Self::Unavailable };
+        let version = reply.rex_version;
         let version = version.trim();
         if version.is_empty() {
             Self::NotReported
@@ -31,6 +36,7 @@ pub(crate) fn line(version: &Version, revision: Option<u64>) -> String {
         Version::Loading => format!("Rex Server version reading… · API r{revision}"),
         Version::Reported(version) => format!("Rex Server {version} · API r{revision}"),
         Version::NotReported => format!("Rex Server version not reported · API r{revision}"),
+        Version::Unavailable => format!("Rex Server version unavailable · API r{revision}"),
     }
 }
 
@@ -40,17 +46,16 @@ mod tests {
 
     #[test]
     fn reports_the_server_version_and_negotiated_revision() {
-        let reply = ServerVersion { rex_version: "1.0.1".into(), api_revision: 41, ..Default::default() };
-        assert_eq!(Version::from_reply(Some(reply)), Version::Reported("1.0.1".into()));
+        let reply = Ok(ServerVersion { rex_version: "1.0.1".into(), api_revision: 41, ..Default::default() });
+        assert_eq!(Version::from_reply(reply), Version::Reported("1.0.1".into()));
         assert_eq!(line(&Version::Reported("1.0.1".into()), Some(31)), "Rex Server 1.0.1 · API r31");
     }
 
     #[test]
     fn a_missing_or_blank_version_is_not_reported() {
         for reply in [
-            None,
-            Some(ServerVersion::default()),
-            Some(ServerVersion { rex_version: "  ".into(), api_revision: 31, ..Default::default() }),
+            Ok(ServerVersion::default()),
+            Ok(ServerVersion { rex_version: "  ".into(), api_revision: 31, ..Default::default() }),
         ] {
             assert_eq!(Version::from_reply(reply), Version::NotReported);
         }
@@ -58,9 +63,15 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_or_unanswered_request_is_unavailable() {
+        assert_eq!(Version::from_reply(Err(())), Version::Unavailable);
+        assert_eq!(line(&Version::Unavailable, Some(31)), "Rex Server version unavailable · API r31");
+    }
+
+    #[test]
     fn control_characters_in_a_reported_version_are_replaced() {
-        let reply = ServerVersion { rex_version: "1.0.1\n\u{1b}[31m".into(), ..Default::default() };
-        assert_eq!(Version::from_reply(Some(reply)), Version::Reported("1.0.1  [31m".into()));
+        let reply = Ok(ServerVersion { rex_version: "1.0.1\n\u{1b}[31m".into(), ..Default::default() });
+        assert_eq!(Version::from_reply(reply), Version::Reported("1.0.1  [31m".into()));
     }
 
     #[test]

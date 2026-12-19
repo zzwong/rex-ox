@@ -157,3 +157,29 @@ impl Menu {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::Bindings;
+    use crate::layout::Rect;
+
+    fn painted(height: u16, server_info: &str) -> Vec<String> {
+        let mut frame = Frame::new(80, height);
+        Menu::default().draw(&mut frame, Rect { x: 0, y: 0, w: 80, h: height }, &Bindings::default(), server_info);
+        (0..height).map(|y| (0..80).map(|x| frame.get(x, y).unwrap().text.as_str()).collect()).collect()
+    }
+
+    #[test]
+    fn help_omits_the_server_version_line_at_seven_rows() {
+        let rows = painted(7, "Rex Server 1.0.1 · API r31");
+        assert!(rows.iter().all(|row| !row.contains("Rex Server 1.0.1")), "{rows:?}");
+        assert!(rows.iter().any(|row| row.contains("Rex init.lua binds pane keys")), "{rows:?}");
+    }
+
+    #[test]
+    fn help_shows_the_server_version_line_at_eight_rows() {
+        let rows = painted(8, "Rex Server 1.0.1 · API r31");
+        assert!(rows.iter().any(|row| row.contains("Rex Server 1.0.1 · API r31")), "{rows:?}");
+    }
+}
