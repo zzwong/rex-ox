@@ -41,6 +41,8 @@ pub(super) const CHEVRON_ICON: f32 = 14.0;
 /// The sidebar's header row, and its rows at the interface's text size.
 const ROW_H: f32 = 30.0;
 pub(super) const TAB_CLOSE_SIDE: f32 = 18.0;
+// The scroll track overlays a Left sidebar's row end padding and a Right one's outer inset, clear of row controls.
+const _: () = assert!(ROW_PAD >= scrollbars::TRACK_WIDTH_PX && SIDE_INSET >= scrollbars::TRACK_WIDTH_PX);
 
 /// A sidebar row's left and right margins in `layout`.
 pub(super) fn sidebar_row_insets(layout: ToolbarLayout) -> (Pixels, Pixels) {
@@ -981,8 +983,7 @@ impl Workspace {
                                 + numbers.space(ROW_GAP)
                                 + tab_icons_width(m.tab.icons.len())
                                 + if m.tab.icons.is_empty() { 0.0 } else { ROW_GAP };
-                            let title_column =
-                                (list_width - scrollbars::TRACK_WIDTH - left - right).as_f32() - lead - end.column;
+                            let title_column = (list_width - left - right).as_f32() - lead - end.column;
                             // Only room the title leaves, left of the trail and of a close button that is out.
                             let free = title_column - title - ROW_GAP - (end.badge - end.column);
                             tab_shortcut_badge(key, free, end.badge, row_h, theme, window)
@@ -1197,7 +1198,7 @@ impl Workspace {
                     .absolute()
                     .top(px((drawn_px(LIST_TOP, scale) + y) / scale))
                     .left(left)
-                    .right(right + scrollbars::TRACK_WIDTH)
+                    .right(right)
                     .h(px(row_h))
                     .rounded_full()
                     .bg(color(theme.raised)),
@@ -1317,23 +1318,16 @@ impl Workspace {
                                         }
                                     }))
                                 })
-                                // Reserve the lane even when the list fits, so controls do
-                                // not move when overflow starts or sit under the track.
-                                .pr(scrollbars::TRACK_WIDTH)
                                 .pt(px(LIST_TOP))
                                 .pb(px(SIDE_INSET))
                                 .text_size(px(text_size))
                                 .children(highlight)
                                 .children(rows)
-                                .children(lifted_tab.map(|row| {
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .w(list_width - scrollbars::TRACK_WIDTH)
-                                        .h(px(0.0))
-                                        .child(row)
-                                })),
+                                .children(
+                                    lifted_tab.map(|row| {
+                                        div().absolute().top_0().left_0().w(list_width).h(px(0.0)).child(row)
+                                    }),
+                                ),
                         )
                         .child(scrollbars::vertical(&self.sidebar_scroll, theme).inset_top(scroll_top).on_press(
                             cx.listener(|ws, _, window, cx| {

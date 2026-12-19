@@ -284,9 +284,12 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
                                 && q.background.as_solid() == Some(ink)
                         })
                         .expect("the pointer at the edge reveals the sidebar's thumb");
-                    let grab = thumb.bounds.center().map(|p| px(p.0 / window.scale_factor()));
+                    let thumb = thumb.bounds.map(|p| px(p.0 / window.scale_factor()));
+                    let grab = thumb.center();
                     let first_row = tab_slot(&scroll, 0);
-                    assert!(grab.x > first_row.right(), "the thumb must not cover row actions");
+                    let row_right = first_row.right() - super::sidebar_row_insets(layout).1;
+                    let controls_end = if layout.is_right() { row_right } else { row_right - px(super::ROW_PAD) };
+                    assert!(thumb.left() >= controls_end, "the thumb must not cover row actions");
                     assert_eq!(
                         scroll.bounds_for_item(0).unwrap().right(),
                         first_row.right() - super::sidebar_row_insets(layout).1,
@@ -344,6 +347,156 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
                 });
                 workspace.update(cx, |ws, _, _| ws.sidebar_state.clear_filter()).unwrap();
             }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_rows_reach_both_insets_and_the_highlight_matches_them_when_the_list_fits() {
+    use super::super::{WINDOW_BORDER, frame::RESIZE_INNER, sidebar_resize::BAND_WIDTH, visible_frame};
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "sidebar_rows_reach_both_insets_and_the_highlight_matches_them_when_the_list_fits",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            cx.simulate_window_decorations_change(workspace.into(), Decorations::Client { tiling: Default::default() });
+            for layout in [ToolbarLayout::Left, ToolbarLayout::Right] {
+                let (scroll, raised) = workspace
+                    .update(cx, |ws, _, cx| {
+                        ws.motion = Style::Off;
+                        ws.settings.toolbar_layout = layout;
+                        ws.sidebar_open = true;
+                        assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 3, 1), cx));
+                        ws.sessions.load(
+                            vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                            0,
+                            ws.sessions.epoch(),
+                        );
+                        (ws.sidebar_scroll.clone(), crate::theme::color(ws.interface_theme().raised))
+                    })
+                    .unwrap();
+                cx.simulate_mouse_move(point(px(640.0), px(400.0)), None, Default::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let sidebar_width = workspace.update(cx, |ws, _, _| ws.sidebar.value()).unwrap();
+                let (frame, highlight) = cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let scale = window.scale_factor();
+                    let slot = tab_slot(&scroll, 0);
+                    let highlight = window
+                        .painted_quads()
+                        .into_iter()
+                        .filter(|q| q.background.as_solid() == Some(raised))
+                        .map(|q| q.bounds.map(|p| px(p.0 / scale)))
+                        .find(|b| (b.center().y - slot.center().y).abs() < px(1.0))
+                        .expect("the active tab paints a highlight");
+                    (visible_frame(window), highlight)
+                });
+                assert_eq!(scroll.max_offset().y, px(0.0), "{layout:?}: the list fits");
+                let viewport = scroll.bounds();
+                let slot = tab_slot(&scroll, 0);
+                assert_eq!((slot.left(), slot.right()), (viewport.left(), viewport.right()), "{layout:?}: no lane");
+                let (left, right) = super::sidebar_row_insets(layout);
+                let near = |a: Pixels, b: Pixels, what: &str| {
+                    assert!((a - b).abs() < px(0.5), "{layout:?} {what}: {a:?} vs {b:?}")
+                };
+                near(highlight.left(), slot.left() + left, "highlight left");
+                near(highlight.right(), slot.right() - right, "highlight right");
+                let title = cx.debug_bounds("sidebar-title:w:fixture-tab-0").expect("Tab 0's title");
+                near(title.right(), highlight.right() - px(super::ROW_PAD), "title column end");
+                let inset = px(super::SIDE_INSET);
+                if layout.is_right() {
+                    let sidebar_right = frame.right() - px(WINDOW_BORDER);
+                    near(sidebar_right - px(RESIZE_INNER) - highlight.right(), inset, "outer inset");
+                    near(highlight.left(), sidebar_right - px(sidebar_width), "pane-facing edge");
+                } else {
+                    let sidebar_left = frame.left() + px(WINDOW_BORDER);
+                    near(highlight.left() - sidebar_left, inset, "outer inset");
+                    near(highlight.right(), sidebar_left + px(sidebar_width) - BAND_WIDTH, "pane-facing edge");
+                }
+
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.toggle_activity(window, cx);
+                        assert!(ws.activity_sidebar);
+                    })
+                    .unwrap();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let activity = workspace.update(cx, |ws, _, _| ws.sidebar_activity.scroll.clone()).unwrap();
+                let first = activity.bounds_for_item(0).expect("the Activity section's first row");
+                near(first.left(), highlight.left(), "Activity row left");
+                near(first.right(), highlight.right(), "Activity row right");
+                workspace.update(cx, |ws, window, cx| ws.toggle_activity(window, cx)).unwrap();
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_sidebar_rows_close_button_works_while_the_track_shows() {
+    use gpui_kit::VisualTestContext;
+    use rex_core::session::close::UndoHold;
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "a_sidebar_rows_close_button_works_while_the_track_shows",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            let (_runtime, _peer) = workspace.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+            let mut closes = workspace.update(cx, |ws, _, _| install_test_ordered_queue(ws)).unwrap();
+            let (scroll, ink) = workspace
+                .update(cx, |ws, _, cx| {
+                    ws.motion = Style::Off;
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    ws.sidebar_open = true;
+                    assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 48, 1), cx));
+                    ws.sessions.load(
+                        vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                    (ws.sidebar_scroll.clone(), crate::scrollbar_style::thumb_color(&ws.interface_theme()))
+                })
+                .unwrap();
+            let thumb = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let scale = window.scale_factor();
+                    window
+                        .painted_quads()
+                        .into_iter()
+                        .find(|q| {
+                            q.bounds.size.width == crate::scrollbar_style::WIDTH.scale(scale)
+                                && q.background.as_solid() == Some(ink)
+                        })
+                        .map(|q| q.bounds.map(|p| px(p.0 / scale)))
+                })
+            };
+            thumb(cx);
+            assert!(scroll.max_offset().y > px(0.0));
+            let edge = point(scroll.bounds().right() - px(2.0), scroll.bounds().center().y);
+            cx.simulate_mouse_move(edge, None, Default::default());
+            let shown = thumb(cx).expect("the pointer at the edge shows the track");
+            let row = cx.debug_bounds("sidebar-title:w:fixture-tab-1").expect("Tab 1's title").center();
+            cx.simulate_mouse_move(row, None, Default::default());
+            thumb(cx);
+            let close = cx.debug_bounds("debug-sidebar-close:fixture:fixture-tab-1").expect("Tab 1's close button");
+            assert!(close.right() <= shown.left(), "{close:?} must stay clear of the thumb {shown:?}");
+            cx.simulate_mouse_move(close.center(), None, Default::default());
+            assert!(thumb(cx).is_some(), "the track is still showing");
+            std::thread::sleep(crate::chrome::CLOSE_READY + std::time::Duration::from_millis(100));
+            cx.simulate_mouse_down(close.center(), MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(close.center(), MouseButton::Left, Default::default());
+            assert_eq!(
+                closes.take_close(),
+                Some((
+                    "session.close_window",
+                    json!({"session_id": "fixture", "window_id": "fixture-tab-1"}),
+                    UndoHold::Standard,
+                ))
+            );
+            assert_eq!(scroll.offset().y, px(0.0), "the press must not reach the track");
         },
     );
 }

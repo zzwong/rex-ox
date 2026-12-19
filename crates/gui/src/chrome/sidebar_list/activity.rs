@@ -62,7 +62,6 @@ impl Workspace {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .pr(scrollbars::TRACK_WIDTH)
             .pb(px(SIDE_INSET))
             .children(rows);
         div()
