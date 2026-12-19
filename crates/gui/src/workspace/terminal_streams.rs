@@ -303,7 +303,8 @@ impl Workspace {
         immediate: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.holds_drop_size() {
+        // A resize calls the block, which can't take one while unavailable; the next layout offers it again.
+        if self.holds_drop_size() || self.pane_availability(block).is_some() {
             return;
         }
         let Some((handoff, location)) = self.terminals.size_offer(block, self.surface.key) else { return };

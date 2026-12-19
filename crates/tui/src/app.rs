@@ -66,6 +66,7 @@ mod floats;
 mod forwarding;
 mod navigation;
 mod open_offer;
+mod pane_availability;
 mod pane_resize;
 mod pane_split;
 mod pane_surface;
@@ -154,6 +155,11 @@ enum AppMsg {
         sample: Option<(Value, u64)>,
     },
     PointerFocus(pointer::FocusReply),
+    FocusFailed {
+        connection: u64,
+        session_id: String,
+        request: u64,
+    },
     PointerPasteFinished(u64),
     MouseMode(pointer::ModeReply),
     OpenStaged {
@@ -313,6 +319,13 @@ enum Drag {
     Select { block: String, at: PanePoint },
 }
 
+struct PendingFocus {
+    request: u64,
+    connection: u64,
+    session: String,
+    block: String,
+}
+
 struct App {
     launch_server: String,
     host_name: Option<String>,
@@ -332,6 +345,9 @@ struct App {
     closing: closing::Closing,
     navigation: navigation::Navigation,
     terminals: Terminals,
+    pane_availability: rex_core::availability::Reported,
+    pending_focus: Option<PendingFocus>,
+    focus_requests: u64,
     pane_sizing: session::PaneSizing,
     /// The host terminal's colors, which programs in the session's
     /// terminals see as theirs while this client owns them.
@@ -827,7 +843,7 @@ impl App {
         let client = attachment.control().client_on_connection(connection);
         let mut pane_sizing = session::PaneSizing::default();
         pane_sizing.observe_view(client.as_deref(), attachment.view());
-        Self {
+        let mut app = Self {
             launch_server: attachment.endpoint().to_owned(),
             host_name: None,
             host_picker: None,
@@ -846,6 +862,9 @@ impl App {
             closing: closing::Closing::default(),
             navigation: navigation::Navigation::default(),
             terminals: Terminals::default(),
+            pane_availability: Default::default(),
+            pending_focus: None,
+            focus_requests: 0,
             pane_sizing,
             theme: None,
             startup_background_until: None,
@@ -887,7 +906,10 @@ impl App {
             size,
             prev: None,
             dirty: true,
-        }
+        };
+        // A pane can be unavailable from the first view on.
+        app.settle_pane_availability(connection);
+        app
     }
 
     fn pending_host(&self) -> Option<&str> {
@@ -1461,13 +1483,14 @@ impl App {
                 }
                 // An empty label restores the name Rex generated.
                 if let Some(window) = window {
-                    self.call_on(
+                    let _ = self.call_on(
                         connection,
                         "session.set_window_label",
                         json!({"session_id": session, "window_id": window, "label": text}),
                     );
                 } else {
-                    self.call_on(connection, "session.set_label", json!({"session_id": session, "label": text}));
+                    let _ =
+                        self.call_on(connection, "session.set_label", json!({"session_id": session, "label": text}));
                 }
             }
             PromptKind::NewSession { picker, connection } => {
@@ -1593,20 +1616,30 @@ impl App {
     /// Calls a method in the background. Its effect comes back as events,
     /// and a failure shows in the status line.
     fn call(&mut self, method: &str, payload: Value) {
-        self.call_on(self.attachment.control().connection(), method, payload);
+        let _ = self.call_on(self.attachment.control().connection(), method, payload);
     }
 
-    fn call_on(&mut self, connection: u64, method: &str, payload: Value) {
-        if method.starts_with("session.focus_") {
+    fn call_on(&mut self, connection: u64, method: &str, payload: Value) -> Option<u64> {
+        let focus = method.starts_with("session.focus_");
+        if focus {
             self.reset_navigation();
         }
+        let request = focus.then(|| {
+            self.focus_requests = self.focus_requests.wrapping_add(1);
+            self.focus_requests
+        });
         let response = self.attachment.control().request_on_connection(connection, method, payload);
+        let session_id = focus.then(|| self.attachment.session().to_owned());
         let (tx, method) = (self.msg_tx.clone(), method.to_owned());
         self.tasks.spawn(async move {
             if let Err(e) = response.await {
                 let _ = tx.send(AppMsg::Status(format!("{method}: {e:#}")));
+                if let (Some(session_id), Some(request)) = (session_id, request) {
+                    let _ = tx.send(AppMsg::FocusFailed { connection, session_id, request });
+                }
             }
         });
+        request
     }
 
     fn copy(&mut self, text: &str) {
@@ -1624,6 +1657,8 @@ impl App {
             // Rex can focus the new shell before its creation reply reaches us.
             block.to_owned()
         } else if let Some(block) = self.pending_pointer_focus() {
+            block.to_owned()
+        } else if let Some(block) = self.pending_focus_block() {
             block.to_owned()
         } else if let Some(target) = &self.navigation.painted_target {
             // A peer can move Rex focus before the updated view is painted.
@@ -1946,8 +1981,14 @@ impl App {
         if let Some(connection) = context.connection.filter(|&connection| self.accepts(connection)) {
             if method.starts_with("session.focus_") {
                 self.supersede_pointer_focus();
+                let target = self.relative_focus_target(method, &payload);
+                let session = self.attachment.session().to_owned();
+                let request = self.call_on(connection, method, payload);
+                self.pending_focus =
+                    target.zip(request).map(|(block, request)| PendingFocus { request, connection, session, block });
+            } else {
+                let _ = self.call_on(connection, method, payload);
             }
-            self.call_on(connection, method, payload);
         } else {
             self.connection_changed();
         }
@@ -2408,6 +2449,18 @@ impl App {
                 }
             }
             AppMsg::PointerFocus(reply) => self.pointer_focus_replied(reply),
+            AppMsg::FocusFailed { connection, session_id, request } => {
+                if self.accepts(connection)
+                    && self.attachment.session() == session_id
+                    && self.pending_focus.as_ref().is_some_and(|pending| {
+                        pending.request == request
+                            && pending.connection == connection
+                            && pending.session == session_id
+                    })
+                {
+                    self.pending_focus = None;
+                }
+            }
             AppMsg::PointerPasteFinished(id) => self.pointer_paste_finished(id),
             AppMsg::MouseMode(reply) => self.mouse_mode_replied(reply),
             AppMsg::Ports(reply) => self.on_ports(reply),
@@ -2529,6 +2582,7 @@ impl App {
         }
         self.attach_attempts.showing(&session_id);
         let previous = self.attachment.show_opened(connection, session_id, view);
+        self.settle_pane_availability(connection);
         if previous.id != self.attachment.session() {
             self.pane_sizing.new_attachment();
             self.retire_active_forwards();
@@ -2559,6 +2613,7 @@ impl App {
 
     fn reset_panes(&mut self) {
         self.cancel_rearrangement();
+        self.pending_focus = None;
         self.display.layout_changed();
         self.clear_pending_resize();
         self.clear_pending_split();
@@ -2643,8 +2698,10 @@ impl App {
                 let inner = &ev["payload"]["event"];
                 match inner["type"].as_str() {
                     Some("block_event") => self.on_block_event(connection, seq, &inner["payload"]),
+                    Some("block_availability_changed") => self.on_block_availability(connection, &inner["payload"]),
                     Some("block_closed") => {
                         if let Some(b) = inner["payload"]["block_id"].as_str() {
+                            self.forget_pane_availability(connection, b);
                             self.forget_pane(b);
                             self.activity.close(b);
                             self.forward_block_closed(b);
@@ -2737,6 +2794,8 @@ impl App {
     /// passed to other clients or none while it was gone.
     fn on_back(&mut self, connection: u64, resumed: bool) {
         let Some(recovery) = self.accept_control_back(connection, resumed) else { return };
+        // The view still on screen is the authority until another arrives.
+        self.settle_pane_availability(connection);
         if matches!(&self.overlay, Some(Overlay::Sessions(picker)) if picker.connection != connection) {
             self.overlay = None;
             if self.status.as_deref() != Some(COMMANDS_NOT_RUN) {
@@ -2820,6 +2879,8 @@ impl App {
         }
         self.forget_pointer_targets(|block| !terminals.contains(block));
         let effects = self.attachment.apply_view(update);
+        self.pending_focus = None;
+        self.settle_pane_availability(connection);
         self.cancel_ineligible_clipboard();
         self.check_recovered_mouse_modes();
         self.check_resume();
@@ -3167,14 +3228,25 @@ impl App {
             let kind = b.raw()["flavor"].as_str().unwrap_or_default();
             let p = rex_core::block_view::Interface::of_row(b.raw())
                 .presentation(session::custom_block_label(self.attachment.raw_view(), block));
+            if let Some(availability) = self.pane_availability(block) {
+                ui::unavailable(f, rect, &p.title, &availability.details(false));
+                return;
+            }
             let text = p.placeholder.unwrap_or_else(|| rex_core::block_view::unavailable(kind));
             ui::placeholder(f, rect, &p.title, &text);
             return;
         }
+        let unavailable = self.pane_availability(block);
         self.ensure_stream(block);
         self.request_size(block, rect);
         let pending = Cell { fg: Color::DarkGrey, ..Cell::default() };
-        let Some(mut surface) = self.terminals.surface(block) else {
+        let surface = self.terminals.surface(block);
+        if let Some(availability) = unavailable.as_ref().filter(|_| surface.as_ref().is_none_or(|s| !s.pane().ready()))
+        {
+            ui::unavailable(f, rect, "", &availability.details(true));
+            return;
+        }
+        let Some(mut surface) = surface else {
             f.put_clipped(rect.x, rect.y, rect.w, "connecting…", &pending);
             return;
         };
@@ -3192,7 +3264,7 @@ impl App {
             // Pane badges must not cover a search hit or the copy cursor.
             return;
         }
-        if focused {
+        if focused && unavailable.is_none() {
             f.cursor = cursor;
         }
         let badge = |f: &mut Frame, y: u16, note: &str| {
@@ -3203,7 +3275,10 @@ impl App {
             f.put_clipped(badge.x, y, badge.w, note, &style);
         };
         let pane = surface.pane();
-        if let Some(code) = pane.exit_code {
+        if let Some(availability) = &unavailable {
+            let note = format!("{}: {}", rex_core::availability::HEADING, availability.reason_sentence());
+            badge(f, rect.y, &format!(" {} ", ui::truncate(&note, rect.w.saturating_sub(2) as usize)));
+        } else if let Some(code) = pane.exit_code {
             badge(f, rect.y, &format!(" exited {code} "));
         } else if let Some(why) = &pane.error {
             badge(f, rect.y, &format!(" {} ", ui::truncate(why, rect.w.saturating_sub(2) as usize)));
@@ -3214,6 +3289,10 @@ impl App {
     }
 
     fn request_size(&mut self, block: &str, r: Rect) {
+        // A resize calls the block, which can't take one while unavailable; the next layout offers it again.
+        if self.pane_availability(block).is_some() {
+            return;
+        }
         let Some(connection) = self.current_input_view() else { return };
         let ctl = self.attachment.control();
         let view = self.attachment.view();

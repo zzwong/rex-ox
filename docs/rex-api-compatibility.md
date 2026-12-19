@@ -292,7 +292,7 @@ in it; [Block plugins from r42](#block-plugins-from-r42) covers them.
 | r39 | Nothing in those calls and events. |
 | r40 | `com.superlogical.audio.status` stops returning `revision_too_low`. Neither client calls it. Nothing else in those calls and events. See the audio block note above the table. |
 | r41 | According to the server's help, the speaker data stream uses `rex.data.audio.speaker.pcm48k.stereo.v1` in place of `rex.data.audio.speaker.pcm24k.v1`. On snapshot.3133, `data.connect` still issued tickets for both; no stream was opened. Neither client opens audio streams. Nothing else in those calls and events. |
-| r42 | Blocks can carry `availability` (`state`, `reason`, `message`, `retry_at`) in views, `session.list_blocks` and `session.describe_block`, and the session event `block_availability_changed` reports changes. Only blocks from a server's block plugins, or blocks it keeps because nothing offers their flavor, use it. Neither client reads it. See [Block plugins from r42](#block-plugins-from-r42). |
+| r42 | Blocks can carry `availability` (`state`, `reason`, `message`, `retry_at`) in views, `session.list_blocks` and `session.describe_block`, and the session event `block_availability_changed` reports changes. Only blocks from a server's block plugins, or blocks it keeps because nothing offers their flavor, use it. Both clients show such a pane as unavailable and send it no terminal input. See [Block plugins from r42](#block-plugins-from-r42). |
 | r43 | `block_creator.list` lists the creators that block plugins offer, with `plugin` and, while unavailable, `availability`, and adds `generation`. The server event `block_creators_changed` announces a new generation. `rex-gui` reads the list for the filesystem, tunnel and shell flavors; `rex-tui` reads it for the filesystem and tunnel flavors. `rex-gui` follows the creator generation and refreshes its cached list after a changed notification, a reconnect, an event gap or a panel request; below r43 it refreshes on `creator_changed`. `rex-tui` checks the list before each action that needs a creator. Neither client polls. See [Block plugins from r42](#block-plugins-from-r42). |
 | r44 | `server.status` adds `plugins` and `plugins_generation`, the server event `plugins_changed` follows them, and `server.plugin_restart` stops returning `revision_too_low`. Neither client reads or calls them. |
 | r45 | The five creates accept `host` on a block to run it on another server from `hosts.list`. Below r45 the server ignores `host` and creates the block itself. Neither client sends it. |
@@ -462,23 +462,36 @@ older than r42 gets `conflict` (409) instead. At r41, an undoable
 `block.close` of the unavailable block and `client.undo_close` both
 succeeded, and the block came back still unavailable.
 
-With `rex-gui` on X11 and `rex-tui` in a PTY attached to that session at
-r47 and capped at r41, typing in the terminal beside the plugin block
-reached the shell before the plugin stopped, while it was unavailable and
-after it came back. `rex-gui` showed the existing "This client cannot
-display … yet." placeholder for the plugin block throughout. With
-`rex-gui` attached, the block first became unavailable with
-`block_unresponsive` ("the block stopped responding") rather than
-`plugin_crashed`.
+Both clients read `availability` from the session view and handle
+`block_availability_changed`. Any `availability` object means the pane is
+unavailable, whatever its `state` says. The pane keeps its place, size and
+focus. Below the heading `Pane unavailable`, the pane shows the server's
+`message` as a sentence, or `Rex did not say why.` when it has none, and
+`Rex will try again on its own.` when `retry_at` is present. A terminal
+pane with room also says `Typing here is discarded until the pane is back.`
+`rex-gui` draws the card over a terminal's last output and in a pane it
+cannot draw; `rex-tui` draws the card in a pane with no output and a badge
+over a drawn terminal's last output. Both clients discard terminal input
+and pending input addressed to an unavailable pane, and offer it no size.
+When the event reports recovery, the client reads the session view again
+and can show what changed with it. The client never calls
+`server.plugin_restart`. At r41 and below neither field nor event arrives,
+so a plugin block keeps the old placeholder and terminal input is
+unaffected.
 
-Neither client creates plugin blocks, and neither reads `availability`,
-the plugin generation or `plugins_changed`, or the other new events.
-Unknown members and events are ignored, so a plugin block's state changes
-do not affect terminals, input or ownership in the same session. The
-placeholder does not say why a plugin block is unavailable. The lab plugin
-could not declare a `ui`, so the placeholder above is what a plugin block
-without one gets at r47; see
-[Block interfaces from r47](#block-interfaces-from-r47) for blocks that do.
+With `rex-gui` attached, the block first became unavailable with
+`block_unresponsive` ("the block stopped responding") rather than
+`plugin_crashed`. `rex-gui` shows the pane in its own window with the same
+state and input rules as the main window.
+
+In isolated X11 and PTY labs at r47 and capped at r41, typing in the
+terminal beside the plugin block reached the shell before the plugin
+stopped, while it was unavailable and after it came back. The lab plugin could not
+declare a `ui`, so at r47 it showed the placeholder for a block without one;
+see [Block interfaces from r47](#block-interfaces-from-r47).
+
+Neither client creates plugin blocks, and neither reads the plugin
+generation or `plugins_changed`.
 
 ## Block interfaces from r47
 

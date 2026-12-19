@@ -1,6 +1,7 @@
 //! The Rex client protocol and terminal mirroring, shared by the terminal
 //! and desktop clients.
 
+pub mod availability;
 pub mod block_view;
 pub mod clipboard;
 pub mod control;

@@ -34,6 +34,38 @@ border and rounds each side to whole cells. Each client computes its own
 ratio and keeps its own input and reply handling. The resulting terminal
 grid sizes travel separately from the split request.
 
+## Unavailable panes
+
+From Rex API r42 a block row can carry `availability`, and the session
+event `block_availability_changed` reports a change. Both clients keep what
+those events said in [`Reported`](../crates/core/src/availability.rs) and
+follow these rules:
+
+- The admitted session view is the authority. An event changes what the
+  pane shows at once, and the next newer view replaces it. A view at the
+  same or an older revision, read before the event, does not undo it.
+- An event counts only for the connection and session it arrived on. When
+  the client accepts another connection or shows another session, it drops
+  what earlier events said and goes by the view. A host switch replaces the
+  workspace or client state with its own events channel, so a late event
+  from the previous host cannot reach it even when connection numbers
+  repeat.
+- Any `availability` object means the block is unavailable, whatever its
+  `state` says. The pane shows the server's message in a sentence, or a
+  generic sentence when there is none, and never a raw reason code alone.
+- An unavailable pane keeps its place, size and focus. The client closes,
+  moves and re-creates nothing, and offers the block no size. A terminal
+  pane keeps its last output visible behind the message.
+- [`TerminalInput`](../crates/core/src/input.rs) refuses input addressed to
+  an unavailable block and discards input already waiting for it, including
+  pending pastes and reserved paste positions, so nothing typed or queued
+  meanwhile arrives after recovery. A request already sent can still reach
+  the block.
+- When an event says the block is back, the client reads the session view
+  again, which brings the block's row and anything that changed with it.
+- The client never calls `server.plugin_restart` and never repeats a
+  failed call to an unavailable block.
+
 ## Desktop app (`rex-gui`)
 
 Each `rex-gui` workspace is one Rex client, with at most one installed

@@ -94,11 +94,13 @@ pub(super) fn prepaint(ws: &Workspace, hits: &StageHits, window: &mut Window, cx
         .map(|(i, row)| row.node(i, grid, m.cell_w, m.line_h, window.scale_factor()))
         .collect::<Vec<_>>();
     let id = ("terminal-viewport-fixture", term.a11y_generations().0);
+    let availability = ws.pane_availability(block).map(|a| a.description());
     let mut element = div()
         .id(id)
         .size_full()
         .role(Role::Terminal)
         .aria_label("Terminal viewport fixture")
+        .when_some(availability, |element, description| element.aria_description(description))
         .track_focus(&ws.surface.focus)
         .a11y_synthetic_children(move |builder| {
             builder.parent_node().set_read_only();

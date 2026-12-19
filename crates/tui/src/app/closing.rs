@@ -249,6 +249,7 @@ impl App {
         self.overlay = None;
         self.reset_panes();
         self.attachment.close_shown();
+        self.clear_pane_availability();
         self.display.on_session_replaced_or_closed();
         self.prefix = None;
         self.dirty = true;

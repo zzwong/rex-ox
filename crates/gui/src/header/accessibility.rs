@@ -103,7 +103,12 @@ impl Workspace {
                 .then_some(bounds)
             };
             if let Some(bounds) = title_bounds.and_then(visible) {
-                nodes.push(HeaderNode::new(surface, Item::Title, &title, bounds, None, None, scale));
+                let mut node = HeaderNode::new(surface, Item::Title, &title, bounds, None, None, scale);
+                // The card in the pane is painted, so the title carries it for screen readers.
+                if let Some(availability) = self.pane_availability(block) {
+                    node.node.set_description(availability.description());
+                }
+                nodes.push(node);
             }
             if let Some(bounds) = layout.toggle.and_then(visible) {
                 let at = bounds.center();
