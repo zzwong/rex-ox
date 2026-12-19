@@ -2,8 +2,8 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui_kit::{
     App, AvailableSpace, Bounds, ContentMask, Div, Element, ElementId, Global, HitboxBehavior, Hsla, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, Stateful, StatefulInteractiveElement,
-    Styled, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, Stateful,
+    StatefulInteractiveElement, Styled, Window,
     base::{
         self, ReduceMotionPreference, Scrollbar, ScrollbarAxis, ScrollbarHandle, ScrollbarMode, ScrollbarMotion,
         set_reduce_motion_preference,
@@ -122,7 +122,7 @@ impl<H: ScrollbarHandle + Clone> Overlay<H> {
         self
     }
 
-    /// Leaves the track off the thumb, its presses and its cursor, to the content under it.
+    /// Gives presses, hover and the cursor on the track off the thumb to the content under it.
     pub(super) fn thumb_only(mut self, on: bool) -> Self {
         self.thumb_only = on && self.axis.is_vertical();
         self
@@ -143,6 +143,7 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
             Rc::default()
         };
         let handle = Tracked { inner: self.handle.clone(), dragging: dragging.clone() };
+        let (thumb_only, held) = (self.thumb_only, dragging.clone());
         canvas(
             move |_, window, cx| {
                 let area = self.handle.viewport_bounds();
@@ -205,8 +206,17 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
                 });
                 Some((bar, press))
             },
-            |_, overlay, window, cx| {
+            move |_, overlay, window, cx| {
                 let Some((mut bar, press)) = overlay else { return };
+                if thumb_only {
+                    // Base ends a drag only on a left release, which a pointer grab or a Wayland leave can swallow.
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                        if phase.capture() && held.get() && !event.dragging() {
+                            held.set(false);
+                            window.refresh();
+                        }
+                    });
+                }
                 if let Some((hitbox, on_press)) = press {
                     // A shown bar takes the press and stops it in the bubble
                     // phase; a hidden one lets it through to the content
@@ -235,7 +245,7 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
     }
 }
 
-/// Where base puts a vertical thumb's clickable area on the track along `viewport`'s right edge.
+/// Mirrors gpui-base's private ThumbGeometry and thumb hit area; keep in step with it.
 fn thumb_bounds(viewport: Bounds<Pixels>, content: Pixels, offset: Pixels) -> Bounds<Pixels> {
     let track = viewport.size.height.as_f32();
     let content = content.as_f32();
@@ -243,7 +253,7 @@ fn thumb_bounds(viewport: Bounds<Pixels>, content: Pixels, offset: Pixels) -> Bo
     let inset = THUMB_INSET.as_f32().min(length / 2.0);
     let progress = (-offset.as_f32() / (content - track)).clamp(0.0, 1.0);
     let top = viewport.top() + px(inset + progress * (track - length));
-    Bounds::new(point(viewport.right() - TRACK_WIDTH, top), size(TRACK_WIDTH, px(length - 2.0 * inset)))
+    Bounds::new(point(viewport.right() - THUMB_INSET - TRACK_WIDTH, top), size(TRACK_WIDTH, px(length - 2.0 * inset)))
 }
 
 /// A handle that records whether base is dragging its thumb.

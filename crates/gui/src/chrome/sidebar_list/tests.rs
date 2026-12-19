@@ -271,8 +271,7 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
                         "the sidebar hides its bar at rest"
                     );
                 });
-                // A Left sidebar's track shows only where the thumb is: at rest, the top of the track.
-                // Its lower part, since the Activity popover hangs over the top.
+                // Aim low on the thumb: the Activity popover hangs over the top of the track.
                 let (height, content) =
                     (scroll.bounds().size.height, scroll.max_offset().y + scroll.bounds().size.height);
                 let edge =
@@ -541,13 +540,6 @@ fn dragging_a_left_sidebars_thumb_over_the_rows_leaves_them_unlit() {
             let (scroll, _) = left_overflowing_sidebar(workspace, cx);
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            // Debug selectors are looked up by static name.
-            let closes: Vec<&'static str> =
-                (0..48).map(|i| &*format!("debug-sidebar-close:fixture:fixture-tab-{i}").leak()).collect();
-            let lit = |cx: &mut gpui_kit::VisualTestContext| {
-                cx.update(|window, cx| window.draw(cx).clear(cx));
-                (0..48).filter(|&i| cx.debug_bounds(closes[i]).is_some()).collect::<Vec<_>>()
-            };
             let viewport = scroll.bounds();
             cx.simulate_mouse_move(
                 point(viewport.right() - px(2.0), viewport.top() + px(10.0)),
@@ -563,16 +555,102 @@ fn dragging_a_left_sidebars_thumb_over_the_rows_leaves_them_unlit() {
                 let x = viewport.right() - px(2.0) - px(15.0 * step as f32);
                 let to = point(x, grab.y + px(15.0 * step as f32));
                 cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
-                assert_eq!(lit(cx), Vec::<usize>::new(), "no row lights at step {step}");
+                assert_eq!(lit_rows(cx), Vec::<usize>::new(), "no row lights at step {step}");
             }
             assert!(scroll.offset().y < px(0.0), "the thumb drags the list");
             let end = point(viewport.left() + px(100.0), grab.y + px(180.0));
             cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.simulate_mouse_move(end + point(px(1.0), px(0.0)), None, Default::default());
-            assert!(!lit(cx).is_empty(), "after the drag the row under the pointer lights again");
+            assert!(!lit_rows(cx).is_empty(), "after the drag the row under the pointer lights again");
         },
     );
+}
+
+#[::core::prelude::v1::test]
+fn a_lost_release_after_a_thumb_press_leaves_the_rows_live() {
+    with_test_native_input_workspace(
+        module_path!(),
+        "a_lost_release_after_a_thumb_press_leaves_the_rows_live",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            let (scroll, _) = left_overflowing_sidebar(workspace, cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let viewport = scroll.bounds();
+            cx.simulate_mouse_move(
+                point(viewport.right() - px(2.0), viewport.top() + px(10.0)),
+                None,
+                Default::default(),
+            );
+            let grab = painted_thumb(cx, &scroll).expect("the pointer on the thumb shows the track").center();
+            cx.simulate_mouse_move(grab, None, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_mouse_down(grab, MouseButton::Left, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            // No mouse-up arrives, as when a pointer grab swallows the release.
+            let row = point(viewport.left() + px(100.0), grab.y + px(120.0));
+            cx.simulate_mouse_move(row, None, Default::default());
+            assert_eq!(lit_rows(cx).len(), 1, "a move with no button held frees the rows");
+        },
+    );
+}
+#[::core::prelude::v1::test]
+fn a_left_sidebars_thumb_takes_presses_up_to_its_painted_ends_and_no_further() {
+    with_test_native_input_workspace(
+        module_path!(),
+        "a_left_sidebars_thumb_takes_presses_up_to_its_painted_ends_and_no_further",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            let (_runtime, _peer) = workspace.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+            let _queue = workspace.update(cx, |ws, _, _| install_test_ordered_queue(ws)).unwrap();
+            let (scroll, _) = left_overflowing_sidebar(workspace, cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            // Mid-list, so both thumb ends have rows beyond them.
+            let middle = point(px(0.0), -scroll.max_offset().y / 2.0);
+            let viewport = scroll.bounds();
+            let (x, edge) = (viewport.right() - px(3.0), viewport.right() - px(0.5));
+            // Whether a press at the picked height, then a drag, scrolls the list or lifts a tab.
+            let press = |cx: &mut gpui_kit::VisualTestContext, x: Pixels, pick: fn(Bounds<Pixels>) -> Pixels| {
+                scroll.set_offset(middle);
+                cx.simulate_mouse_move(
+                    point(viewport.right() - px(3.0), viewport.center().y),
+                    None,
+                    Default::default(),
+                );
+                let thumb = painted_thumb(cx, &scroll).expect("the pointer on the thumb shows the track");
+                let at = point(x, pick(thumb));
+                cx.simulate_mouse_move(at, None, Default::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+                let to = at + point(px(0.0), px(60.0));
+                cx.simulate_mouse_move(at + point(px(0.0), px(20.0)), MouseButton::Left, Default::default());
+                cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let carried = workspace.update(cx, |ws, _, _| ws.tab_reorder.carrying()).unwrap();
+                let scrolled = scroll.offset() != middle;
+                workspace.update(cx, |ws, _, _| ws.tab_reorder.cancel()).unwrap();
+                cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                (scrolled, carried)
+            };
+            assert_eq!(press(cx, x, |t| t.top() + px(1.0)), (true, false), "1 px inside the top drags the thumb");
+            assert_eq!(press(cx, x, |t| t.bottom() - px(1.0)), (true, false), "1 px inside the bottom drags the thumb");
+            assert_eq!(press(cx, x, |t| t.top() - px(1.0)), (false, true), "1 px above the thumb lifts the row");
+            assert_eq!(press(cx, x, |t| t.bottom() + px(1.0)), (false, true), "1 px below the thumb lifts the row");
+            assert_eq!(press(cx, edge, |t| t.center().y), (false, true), "the column right of the thumb lifts the row");
+        },
+    );
+}
+
+/// The tab rows showing their close button, which a lit row does.
+fn lit_rows(cx: &mut gpui_kit::VisualTestContext) -> Vec<usize> {
+    // Debug selectors are looked up by static name.
+    static CLOSES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    let closes = CLOSES
+        .get_or_init(|| (0..48).map(|i| &*format!("debug-sidebar-close:fixture:fixture-tab-{i}").leak()).collect());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    (0..closes.len()).filter(|&i| cx.debug_bounds(closes[i]).is_some()).collect()
 }
 
 /// A shown thumb on `scroll`'s track, in either its idle or its active colour.

@@ -17,7 +17,7 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
-- In `rex-gui`, the sidebar's tab and session rows in the **Left** and **Right** toolbar layouts no longer keep an 8 px gap for a hidden scroll bar, so they sit more evenly between the window edge and the panes. The scroll bar now shows over the end of the list without covering a row's close button or shortcut. In the **Left** layout only the scroll thumb takes clicks and drags; a click elsewhere on a row's end selects or drags the tab, and rows don't light up while you drag the thumb past them. The **Activity** section in the sidebar matches the rows.
+- In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, the sidebar's tab and session rows no longer keep an 8 px gap for a hidden scroll bar, so they sit more evenly between the window edge and the panes. The scroll bar now shows over the end of the list without covering a row's close button or shortcut. With **Toolbar layout** set to **Left**, only the scroll thumb takes clicks and drags; a click elsewhere on a row's end selects or drags the tab, and rows don't light up while you drag the thumb past them. The sidebar's **Activity** list lines up with the rows and gets the same scroll bar.
 - In `rex-gui`, a tab's **Close Tab** tooltip now disappears with the tab, including when the tab closes while the pointer rests on its close button or before the tooltip's delay ends.
 
 ## [1.7.0] - 2026-12-19
