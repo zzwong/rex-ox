@@ -85,7 +85,6 @@ fn rex_active_tab_reads_are_not_stage_queries() {
                 "view.active_window_id() != window.id()",
             ],
             // These query GPUI's native window activation, not Rex's session view.
-            "about.rs" => &["cx.active_window().unwrap().downcast::<AboutWindow>()"],
             "askpass.rs" => &["cx.active_window().and_then(|w| w.downcast::<Workspace>())"],
             "desktop_theme.rs" => &["cx.active_window().into_iter().chain(cx.windows())"],
             "global_shortcut.rs" => &["cx.active_window()"],
