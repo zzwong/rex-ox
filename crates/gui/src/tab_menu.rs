@@ -71,10 +71,8 @@ pub struct TabMenu {
     /// Where it opened, in the window's frame.
     pub at: Point<Pixels>,
     pub reveal: Reveal,
-    /// Close Other Tabs or Close Session was chosen once and asks to be
-    /// chosen again.
+    /// Close Session was chosen once and asks to be chosen again.
     confirming: bool,
-    close_targets: Option<(u64, Vec<String>)>,
     selected: Option<Item>,
     hovered: Option<Item>,
     prior_focus: Option<FocusHandle>,
@@ -244,7 +242,6 @@ struct MenuRows {
 enum Labels {
     Tab {
         other: bool,
-        others: usize,
         muted: bool,
         unavailable: Option<TabMoveUnavailable>,
         float_reason: Option<&'static str>,
@@ -266,7 +263,7 @@ struct RowText {
 }
 
 /// A tab menu's row, in whatever state the tab is in.
-fn tab_row(place: Place, item: Item, muted: bool, confirm: bool, others: usize) -> RowText {
+fn tab_row(place: Place, item: Item, muted: bool, _confirm: bool, _others: usize) -> RowText {
     let (up, down) = place.moves();
     let (label, icon) = match item {
         Item::Go => ("Go to Tab".to_owned(), IconName::AppWindow),
@@ -282,11 +279,6 @@ fn tab_row(place: Place, item: Item, muted: bool, confirm: bool, others: usize) 
         Item::Mute => ("Mute Tab".to_owned(), IconName::VolumeOff),
         Item::Unread => ("Mark as Unread".to_owned(), IconName::Mail),
         Item::Read => ("Mark as Read".to_owned(), IconName::Check),
-        Item::CloseOthers if confirm => {
-            let label =
-                if others == 1 { "Close 1 Other Tab?".to_owned() } else { format!("Close {others} Other Tabs?") };
-            (label, IconName::SquareX)
-        }
         Item::CloseOthers => ("Close Other Tabs".to_owned(), IconName::SquareX),
         Item::Close => ("Close Tab".to_owned(), IconName::X),
         Item::NewTab | Item::RenameSession | Item::MoveSessionUp | Item::MoveSessionDown | Item::CloseSession => {
@@ -562,7 +554,6 @@ impl Workspace {
             at,
             reveal: Reveal::opening(),
             confirming: false,
-            close_targets: None,
             selected: None,
             hovered: None,
             prior_focus,
@@ -694,18 +685,6 @@ impl Workspace {
             self.read_other_tab_for_action(session, id, item);
             return;
         }
-        if item == Item::CloseOthers && self.tab_menu.as_ref().is_some_and(|m| !m.confirming) {
-            let connection = self.accepted_epoch();
-            let targets =
-                self.snapshot().windows().filter_map(|w| w.id()).filter(|w| *w != id).map(str::to_owned).collect();
-            let m = self.tab_menu.as_mut().unwrap();
-            m.close_targets = Some((connection, targets));
-            m.confirming = true;
-            m.width = None;
-            cx.notify();
-            return;
-        }
-        let close_targets = self.tab_menu.as_mut().and_then(|m| m.close_targets.take());
         self.close_tab_menu_restoring_focus(cx);
         // A row of the Activity list closes it when the action it runs
         // navigates or opens something over it.
@@ -731,20 +710,14 @@ impl Workspace {
             Item::Float => self.command(Command::FloatTab(Some(id)), cx),
             Item::MoveIntoCurrent => self.command(Command::MoveIntoCurrentTab(id), cx),
             Item::CloseOthers => {
-                let Some((connection, targets)) = close_targets else { return };
-                if self.close_connection() != Some(connection) {
-                    return;
-                }
+                let Some(connection) = self.close_connection() else { return };
                 let keep = crate::closing::CloseOthers { tab: id, pane: None };
-                for other in targets.iter().filter(|other| ids.contains(other)) {
-                    self.queue_close(crate::closing::UndoableClose::other(
-                        keep.clone(),
-                        &session,
-                        other,
-                        connection,
-                        self.implicit_end.clone(),
-                    ));
-                }
+                let Some(targets) =
+                    keep.targets(self.snapshot()).map(|targets| targets.into_iter().map(str::to_owned).collect())
+                else {
+                    return;
+                };
+                self.queue_close_others(keep, targets, &session, connection, false);
             }
             Item::Close => self.command(Command::CloseTab(id), cx),
             Item::Mute => self.command(Command::ToggleMuteTab(Some(id)), cx),
@@ -886,12 +859,10 @@ impl Workspace {
             let crate::sidebar::SessionTabsState::Loaded { tabs, .. } = self.sidebar_state.tabs_of(session)? else {
                 return None;
             };
-            let others = tabs.len().saturating_sub(1);
             return tabs.iter().any(|t| t.id == id).then(|| MenuRows {
                 items: other_items(marked),
                 labels: Labels::Tab {
                     other,
-                    others,
                     muted,
                     unavailable: None,
                     float_reason: None,
@@ -911,25 +882,9 @@ impl Workspace {
             can_restore: self.tab_window_to_restore(Some(id)).is_some(),
         };
         let mut rows = items(index, ids.len(), marked, into_current, unavailable.is_none(), float_reason.is_none());
-        let others = if m.confirming {
-            m.close_targets
-                .as_ref()
-                .map_or(0, |(_, targets)| targets.iter().filter(|id| ids.contains(&id.as_str())).count())
-        } else {
-            ids.len() - 1
-        };
-        if m.confirming
-            && others == 0
-            && let Some(Some((_, enabled))) = rows.iter_mut().find(|row| matches!(row, Some((Item::CloseOthers, _))))
-        {
-            *enabled = false;
-        }
         let before_float = rows.iter().position(|row| matches!(row, Some((Item::Float, _)))).unwrap();
         rows.splice(before_float..before_float, presentation.rows());
-        Some(MenuRows {
-            items: rows,
-            labels: Labels::Tab { other, others, muted, unavailable, float_reason, presentation },
-        })
+        Some(MenuRows { items: rows, labels: Labels::Tab { other, muted, unavailable, float_reason, presentation } })
     }
 
     fn session_menu_rows(&self, m: &TabMenu, session: &str) -> Option<MenuRows> {
@@ -976,27 +931,27 @@ impl Workspace {
         let m = self.tab_menu.as_mut()?;
         m.selected = m.selected.filter(|&item| enabled(&items, item));
         let confirmation = match labels {
-            Labels::Tab { float_reason, presentation, others, .. } => {
-                if m.confirming && others == 0 {
-                    m.confirming = false;
-                    m.close_targets = None;
-                }
+            Labels::Tab { float_reason, presentation, .. } => {
                 if m.float_reason != float_reason || m.presentation != presentation {
                     m.float_reason = float_reason;
                     m.presentation = presentation;
                     m.width = None;
                 }
-                Item::CloseOthers
+                if m.confirming {
+                    m.confirming = false;
+                    m.width = None;
+                }
+                None
             }
             Labels::Session { ask } => {
                 m.confirming &= ask;
-                Item::CloseSession
+                m.confirming.then_some(Item::CloseSession)
             }
         };
         let (place, confirming, keys) = (m.place, m.confirming, &self.keys);
         let row = |item: Item| match labels {
-            Labels::Tab { other, others, muted, unavailable, float_reason, presentation } => {
-                let mut text = tab_row(place, item, muted, confirming, others);
+            Labels::Tab { other, muted, unavailable, float_reason, presentation } => {
+                let mut text = tab_row(place, item, muted, confirming, 0);
                 let reason = match item {
                     Item::MoveToNewWindow => unavailable.map(TabMoveUnavailable::message),
                     Item::Float => float_reason,
@@ -1018,7 +973,7 @@ impl Workspace {
             open,
             viewport,
             items,
-            m.confirming.then_some(confirmation),
+            confirmation,
             m.selected.or(m.hovered),
             row,
             &mut m.width,
@@ -1423,36 +1378,24 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn close_others_confirmation_keeps_the_original_targets() {
-        menu_fixture("close_others_confirmation_keeps_the_original_targets", |ws, window, cx| {
-            ws.run_tab_action("session".into(), "inactive".into(), Item::CloseOthers, window, cx);
-            assert_eq!(ws.tab_menu.as_ref().unwrap().close_targets.as_ref().unwrap().1, ["active"]);
-            ws.on_view(serde_json::json!({
-                "session_id": "session", "revision": 2, "active_window_id": "active",
-                "windows": [{"window_id": "active"}, {"window_id": "inactive"}, {"window_id": "new"}]
-            }));
-            assert_eq!(ws.tab_menu.as_ref().unwrap().close_targets.as_ref().unwrap().1, ["active"]);
+    fn close_others_row_keeps_its_name_and_asks_nothing() {
+        menu_fixture("close_others_row_keeps_its_name_and_asks_nothing", |ws, window, cx| {
+            assert_eq!(tab_row(Place::Sidebar, Item::CloseOthers, false, true, 1).label, "Close Other Tabs");
+            assert_eq!(tab_row(Place::Toolbar, Item::CloseOthers, false, true, 3).label, "Close Other Tabs");
             let rows = ws.tab_menu_rows().unwrap();
-            assert!(matches!(rows.labels, Labels::Tab { others: 1, .. }));
-            assert_eq!(tab_row(Place::Sidebar, Item::CloseOthers, false, true, 1).label, "Close 1 Other Tab?");
             assert!(enabled(&rows.items, Item::CloseOthers));
-            ws.on_view(serde_json::json!({
-                "session_id": "session", "revision": 3, "active_window_id": "new",
-                "windows": [{"window_id": "inactive"}, {"window_id": "new"}]
-            }));
-            let rows = ws.tab_menu_rows().unwrap();
-            assert!(matches!(rows.labels, Labels::Tab { others: 0, .. }));
-            assert!(!enabled(&rows.items, Item::CloseOthers));
+            ws.run_tab_action("session".into(), "inactive".into(), Item::CloseOthers, window, cx);
+            assert!(!ws.tab_menu_has_keys(), "the row runs on the first press");
         });
     }
 
     #[::core::prelude::v1::test]
-    fn close_others_first_pointer_frame_keeps_the_danger_foreground() {
+    fn close_session_confirmation_first_pointer_frame_keeps_the_danger_foreground() {
         use crate::{
             marks::test_scene::SceneProbe,
             workspace::tests::{test_workspace_child, test_workspace_root},
         };
-        let name = "close_others_first_pointer_frame_keeps_the_danger_foreground";
+        let name = "close_session_confirmation_first_pointer_frame_keeps_the_danger_foreground";
         if !test_workspace_child(module_path!(), name, |_, _| {}) {
             return;
         }
@@ -1469,11 +1412,11 @@ mod tests {
         let danger = handle
             .update(&mut app, |ws, window, cx| {
                 fixture_tabs(ws, cx);
-                let binding = ws.settings.shortcuts.iter_mut().find(|e| e.id == "client.tab.close_others").unwrap();
-                binding.custom_keys = Some(vec!["Ctrl+Alt+F9".into()]);
-                ws.keys = crate::keybind::Keymap::new(&ws.settings.shortcuts);
-                ws.open_tab_menu("inactive", Place::Sidebar, point(px(50.), px(55.)), window, cx);
-                for key in ["up", "up", "enter"] {
+                ws.on_view(serde_json::json!({
+                    "session_id": "session", "active_window_id": null, "windows": []
+                }));
+                ws.open_session_menu("session", point(px(50.), px(55.)), window, cx);
+                for key in ["up", "enter"] {
                     ws.tab_menu_key(&Keystroke::parse(key).unwrap(), false, window, cx);
                 }
                 assert!(ws.tab_menu.as_ref().unwrap().confirming);
@@ -1509,27 +1452,27 @@ mod tests {
         menu_fixture("held_return_does_not_confirm_closing_tabs_or_a_session", |ws, window, cx| {
             let up = Keystroke::parse("up").unwrap();
             let enter = Keystroke::parse("enter").unwrap();
-            for close in [Item::CloseOthers, Item::CloseSession] {
-                ws.tab_menu_key(&up, false, window, cx);
-                if close == Item::CloseOthers {
-                    ws.tab_menu_key(&up, true, window, cx);
-                }
-                assert_eq!(ws.tab_menu.as_ref().unwrap().selected, Some(close));
-                ws.tab_menu_key(&enter, false, window, cx);
-                assert!(ws.tab_menu.as_ref().unwrap().confirming);
-                for _ in 0..3 {
-                    ws.tab_menu_key(&enter, true, window, cx);
-                    assert!(ws.tab_menu_has_keys());
-                }
-                ws.tab_menu_key(&enter, false, window, cx);
-                assert!(!ws.tab_menu_has_keys(), "a separate press confirms the action");
-                if close == Item::CloseOthers {
-                    ws.on_view(
-                        serde_json::json!({"session_id": "session", "active_window_id": "active", "windows": []}),
-                    );
-                    ws.open_session_menu("session", point(px(50.), px(55.)), window, cx);
-                }
+            ws.tab_menu_key(&up, false, window, cx);
+            ws.tab_menu_key(&up, false, window, cx);
+            assert_eq!(ws.tab_menu.as_ref().unwrap().selected, Some(Item::CloseOthers));
+            ws.tab_menu_key(&enter, true, window, cx);
+            assert!(ws.tab_menu_has_keys());
+            ws.tab_menu_key(&enter, false, window, cx);
+            assert!(!ws.tab_menu_has_keys(), "Close Other Tabs runs on the first press");
+            ws.on_view(serde_json::json!({
+                "session_id": "session", "active_window_id": null, "windows": []
+            }));
+            ws.open_session_menu("session", point(px(50.), px(55.)), window, cx);
+            ws.tab_menu_key(&up, false, window, cx);
+            assert_eq!(ws.tab_menu.as_ref().unwrap().selected, Some(Item::CloseSession));
+            ws.tab_menu_key(&enter, false, window, cx);
+            assert!(ws.tab_menu.as_ref().unwrap().confirming);
+            for _ in 0..3 {
+                ws.tab_menu_key(&enter, true, window, cx);
+                assert!(ws.tab_menu_has_keys());
             }
+            ws.tab_menu_key(&enter, false, window, cx);
+            assert!(!ws.tab_menu_has_keys(), "a separate press confirms the action");
         });
     }
 

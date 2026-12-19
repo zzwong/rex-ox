@@ -31,6 +31,22 @@ impl Workspace {
 }
 
 #[::core::prelude::v1::test]
+fn close_other_commands_open_no_question_step_in_the_palette() {
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "close_other_commands_open_no_question_step_in_the_palette",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, _, _| {
+                    assert!(ws.list_for(&Command::CloseOtherTabs).is_none());
+                    assert!(ws.list_for(&Command::CloseOtherPanes).is_none());
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_queued_tab_layout_row_keeps_its_named_orientation() {
     use crate::settings::ToolbarLayout::{Left, Right};
 

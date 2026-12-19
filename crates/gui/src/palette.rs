@@ -17,7 +17,6 @@ use rex_core::{
 use serde_json::{Value, json};
 
 use crate::{
-    closing::{CloseOthers, UndoableClose},
     commands::{UNDO_CLOSE_DISCONNECTED, asks_first, opens_list},
     dirs::{self, Purpose, RecentPaths, Step},
     fuzzy::Match,
@@ -76,7 +75,6 @@ const ADD_HOST_PLACEHOLDER: &str = "ssh://me@host, https://host, /sock";
 #[derive(Clone, Debug, PartialEq)]
 pub struct CloseConfirmation {
     scope: ShownCommandTarget,
-    others: Option<(CloseOthers, Vec<String>)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -656,38 +654,12 @@ impl Workspace {
     }
 
     fn confirm_question(&mut self, cmd: &Command) -> Option<(String, Action)> {
-        let scope = self.shown_command_target()?;
-        if *cmd == Command::CloseSession {
-            let question =
-                crate::closing::close_question(&self.session_label(), self.session_tab_count(self.shown_id()))?;
-            return Some((question, Action::Confirmed(Box::new(CloseConfirmation { scope, others: None }))));
+        if *cmd != Command::CloseSession {
+            return None;
         }
-        let tab = self.stage_tab()?;
-        let pane = match cmd {
-            Command::CloseOtherTabs => None,
-            Command::CloseOtherPanes => Some(tab.focused_block_id()?.to_owned()),
-            _ => return None,
-        };
-        let keep = CloseOthers { tab: tab.id()?.to_owned(), pane };
-        let targets = keep.targets(self.snapshot())?;
-        let panes = keep.pane.is_some();
-        let count = targets.len();
-        let others = Some((keep, targets.into_iter().map(str::to_owned).collect()));
-        let question = self.close_others_question(panes, count)?;
-        Some((question, Action::Confirmed(Box::new(CloseConfirmation { scope, others }))))
-    }
-
-    fn close_others_question(&mut self, panes: bool, count: usize) -> Option<String> {
-        Some(match (panes, count) {
-            (_, 0) => {
-                self.toast(if panes { "No other panes" } else { "No other tabs" }, false);
-                return None;
-            }
-            (false, 1) => "Close the other tab?".to_owned(),
-            (false, n) => format!("Close the {n} other tabs?"),
-            (true, 1) => "Close the other pane in this tab?".to_owned(),
-            (true, n) => format!("Close the {n} other panes in this tab?"),
-        })
+        let scope = self.shown_command_target()?;
+        let question = crate::closing::close_question(&self.session_label(), self.session_tab_count(self.shown_id()))?;
+        Some((question, Action::Confirmed(Box::new(CloseConfirmation { scope }))))
     }
 
     pub fn open_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -1511,28 +1483,12 @@ impl Workspace {
 
     /// Runs a command that closes shells, once the palette has asked.
     fn run_confirmed(&mut self, confirmation: CloseConfirmation) {
-        let CloseConfirmation { scope, others } = confirmation;
+        let CloseConfirmation { scope } = confirmation;
         if !scope.is_current(self) {
             self.toast("The session or connection changed. Open the confirmation again.", false);
             return;
         }
-        let Some((keep, captured)) = others else {
-            return self.close_session(&scope.session, true);
-        };
-        let Some(live) = keep.targets(self.snapshot()) else {
-            self.toast("The tab or pane to keep is no longer in place.", false);
-            return;
-        };
-        let jobs: Vec<_> = captured
-            .iter()
-            .filter(|id| live.contains(&id.as_str()))
-            .map(|id| {
-                UndoableClose::other(keep.clone(), &scope.session, id, scope.connection, self.implicit_end.clone())
-            })
-            .collect();
-        for job in jobs {
-            self.queue_close(job);
-        }
+        self.close_session(&scope.session, true);
     }
 
     /// In the theme picker, the selected theme shows at once.

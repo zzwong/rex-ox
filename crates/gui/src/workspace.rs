@@ -527,6 +527,7 @@ pub struct Workspace {
     pub ends: crate::closing::Ends,
     pub(crate) implicit_end: crate::closing::ImplicitEnd,
     pub(crate) close_policy_pending: bool,
+    bulk_batch: u64,
     /// Bytes `write` was given, for tests of what reaches a program.
     #[cfg(test)]
     pub(crate) test_writes: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
@@ -1543,6 +1544,7 @@ impl Workspace {
             palette_snapshot: None,
             palette_flash: None,
             close_policy_pending: false,
+            bulk_batch: 0,
             pending_action: None,
             pending_transfer_input: None,
             palette_tab_move_time: None,

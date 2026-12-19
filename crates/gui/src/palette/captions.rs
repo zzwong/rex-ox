@@ -306,8 +306,6 @@ pub(super) fn step_chip(mode: &Mode, prompt: Option<&Asking>) -> Option<SharedSt
 pub(super) fn confirm_title(cmd: &Command) -> &'static str {
     match cmd {
         Command::CloseSession => "Close Session",
-        Command::CloseOtherTabs => "Close Other Tabs",
-        Command::CloseOtherPanes => "Close Other Panes",
         // Only `asks_first` opens a confirmation step.
         _ => "Confirm",
     }

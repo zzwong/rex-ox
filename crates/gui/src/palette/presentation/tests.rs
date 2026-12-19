@@ -140,11 +140,11 @@ fn palette_nodes(cx: &mut VisualTestContext) -> Vec<serde_json::Value> {
 }
 
 #[::core::prelude::v1::test]
-fn close_other_tabs_cancel_exports_both_back_shortcuts() {
+fn close_session_cancel_exports_both_back_shortcuts() {
     use crate::workspace::tests::{install_test_terminal_peer, show_test_snapshot, with_test_native_input_workspace};
     with_test_native_input_workspace(
         module_path!(),
-        "close_other_tabs_cancel_exports_both_back_shortcuts",
+        "close_session_cancel_exports_both_back_shortcuts",
         |workspace, cx| {
             let _peer = workspace
                 .update(cx, |ws, window, cx| {
@@ -152,12 +152,12 @@ fn close_other_tabs_cancel_exports_both_back_shortcuts() {
                     show_test_snapshot(
                         ws,
                         json!({
-                            "session_id": "fixture", "active_window_id": "first",
-                            "windows": [{"window_id": "first"}, {"window_id": "second"}]
+                            "session_id": "fixture", "active_window_id": null,
+                            "windows": []
                         }),
                     );
                     ws.open_palette(Mode::Commands, window, cx);
-                    ws.push_page(Mode::Confirm(Command::CloseOtherTabs), window, cx);
+                    ws.push_page(Mode::Confirm(Command::CloseSession), window, cx);
                     let palette = ws.palette.as_mut().unwrap();
                     palette.selected =
                         palette.shown.iter().position(|(i, _)| palette.items[*i].title == "Cancel").unwrap();

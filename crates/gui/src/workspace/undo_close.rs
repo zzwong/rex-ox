@@ -5,10 +5,24 @@ use serde_json::Value;
 use super::{Ordered, Workspace, switching::SessionTarget};
 
 pub enum UndoOutcome {
-    Restored { session: String, tab: Option<String> },
-    RestoredPane { session: String, block: String },
+    Restored {
+        session: String,
+        tab: Option<String>,
+    },
+    RestoredPane {
+        session: String,
+        block: String,
+    },
     Empty,
     Failed(String),
+    Group {
+        kind: crate::closing::BulkKind,
+        total: usize,
+        returned: usize,
+        restored: Vec<UndoOutcome>,
+        unanswered: bool,
+        failure: Option<String>,
+    },
 }
 
 pub(super) fn undo_result(result: anyhow::Result<Value>) -> UndoOutcome {
@@ -22,11 +36,34 @@ pub(super) fn undo_result(result: anyhow::Result<Value>) -> UndoOutcome {
     }
 }
 
+fn group_message(
+    kind: crate::closing::BulkKind,
+    total: usize,
+    returned: usize,
+    unanswered: bool,
+    failure: Option<String>,
+) -> (String, bool) {
+    if unanswered {
+        return (
+            format!("Reopened {returned} {}. The server did not answer about the rest.", kind.noun(returned)),
+            true,
+        );
+    }
+    if let Some(failure) = failure {
+        let message =
+            if returned == 0 { failure } else { format!("Reopened {returned} {}. {failure}", kind.noun(returned)) };
+        return (message, true);
+    }
+    if returned == total {
+        (format!("Reopened {total} {}", kind.noun(total)), false)
+    } else {
+        (format!("Reopened {returned} of {total} {}", kind.noun(total)), false)
+    }
+}
+
 impl Workspace {
-    pub(super) fn finish_undo_close(&mut self, navigation: u64, outcome: UndoOutcome, cx: &mut Context<Self>) {
-        let session = match outcome {
-            UndoOutcome::Empty => return self.toast("Nothing to reopen", false),
-            UndoOutcome::Failed(error) => return self.toast(error, true),
+    fn settle_undo_restored(&mut self, outcome: UndoOutcome, cx: &mut Context<Self>) -> Option<String> {
+        match outcome {
             UndoOutcome::Restored { session, tab } => {
                 self.settle_presenter_undo(&session, tab.as_deref(), None);
                 // Close and Undo can both finish before a view without the tab arrives.
@@ -35,17 +72,51 @@ impl Workspace {
                 {
                     self.restore_presented_tab(token, cx);
                 }
-                session
+                Some(session)
             }
             UndoOutcome::RestoredPane { session, block } => {
                 self.settle_presenter_undo(&session, None, Some(&block));
-                session
+                Some(session)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn finish_undo_close(&mut self, navigation: u64, outcome: UndoOutcome, cx: &mut Context<Self>) {
+        let group = match outcome {
+            UndoOutcome::Empty => return self.toast("Nothing to reopen", false),
+            UndoOutcome::Failed(error) => return self.toast(error, true),
+            UndoOutcome::Restored { .. } | UndoOutcome::RestoredPane { .. } => {
+                let session = self.settle_undo_restored(outcome, cx);
+                if let Some(session) = &session {
+                    self.ending.remove(session);
+                }
+                self.toast("Reopened", false);
+                if navigation == self.navigation
+                    && let Some(session) = session
+                {
+                    self.show_session(session, SessionTarget::Restored);
+                }
+                return;
+            }
+            UndoOutcome::Group { kind, total, returned, restored, unanswered, failure } => {
+                (kind, total, returned, restored, unanswered, failure)
             }
         };
-        self.ending.remove(&session);
-        self.toast("Reopened", false);
-        if navigation == self.navigation {
-            self.show_session(session, SessionTarget::Restored);
+        let (kind, total, returned, restored, unanswered, failure) = group;
+        let mut session = None;
+        for item in restored {
+            if let Some(settled) = self.settle_undo_restored(item, cx) {
+                session = Some(settled);
+            }
+        }
+        let (message, warn) = group_message(kind, total, returned, unanswered, failure);
+        self.toast(message, warn);
+        if let Some(session) = session {
+            self.ending.remove(&session);
+            if navigation == self.navigation {
+                self.show_session(session, SessionTarget::Restored);
+            }
         }
     }
 

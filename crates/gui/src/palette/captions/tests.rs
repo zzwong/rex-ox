@@ -24,13 +24,9 @@ fn an_empty_command_list_keeps_its_footer_but_a_step_does_not() {
 /// names itself in the chip rather than leaving the magnifier there.
 #[::core::prelude::v1::test]
 fn confirmation_and_question_steps_put_their_name_in_the_chip() {
-    for (cmd, name) in [
-        (Command::CloseSession, "Close Session"),
-        (Command::CloseOtherTabs, "Close Other Tabs"),
-        (Command::CloseOtherPanes, "Close Other Panes"),
-    ] {
-        assert_eq!(step_chip(&Mode::Confirm(cmd), None), Some(name.into()), "{name}");
-    }
+    assert_eq!(step_chip(&Mode::Confirm(Command::CloseSession), None), Some("Close Session".into()));
+    assert!(!crate::commands::asks_first(&Command::CloseOtherTabs));
+    assert!(!crate::commands::asks_first(&Command::CloseOtherPanes));
 
     // A question is named by its title, as the Mac names its steps. An
     // action that gives none still gets a chip rather than the magnifier.

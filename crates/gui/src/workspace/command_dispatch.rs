@@ -555,9 +555,11 @@ impl Workspace {
                 let shown = self.shown_id().to_owned();
                 self.close_session(&shown, false);
             }
-            Command::CloseSession | Command::CloseOtherTabs | Command::CloseOtherPanes => {
+            Command::CloseSession => {
                 self.open_palette(Mode::Confirm(cmd), window, cx);
             }
+            Command::CloseOtherTabs => self.close_others_command(false),
+            Command::CloseOtherPanes => self.close_others_command(true),
             Command::Find => self.open_find(window, cx),
             Command::InCopyMode(crate::copymode::Act::Search { back }, _) => self.open_copy_find(back, window, cx),
             Command::ShowProgramResume => self.open_resume_card(window, cx),
