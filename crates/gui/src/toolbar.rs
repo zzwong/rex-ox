@@ -411,30 +411,6 @@ impl Workspace {
         button.when(!self.settings.toolbar_layout.has_sidebar(), |d| toolbar_focus_style(d.tab_index(0), theme))
     }
 
-    pub(crate) fn pane_drop_strip_hit(&self, at: Point<Pixels>) -> Option<PaneDropStripHit> {
-        self.toolbar.pane_drop.hit(at)
-    }
-
-    /// A sidebar row takes a dragged pane like its tab's pill in the strip.
-    pub(crate) fn watch_pane_drop_row<T: ParentElement>(&self, row: T, tab: String) -> T {
-        self.toolbar.pane_drop.watch(row, DropPart::Row(tab))
-    }
-
-    /// A visible close button on a sidebar row blocks the row's drop, as on a pill.
-    pub(crate) fn watch_pane_drop_close<T: ParentElement>(&self, button: T, tab: String) -> T {
-        self.toolbar.pane_drop.watch_close(button, tab, true)
-    }
-
-    /// Paints after the sidebar's rows, so the outline is on top of them.
-    pub(crate) fn pane_drop_row_preview(&self, accent: u32, cx: &Context<Self>) -> impl IntoElement + use<> {
-        pane_drop::preview(accent, cx)
-    }
-
-    /// Start with no targets, including on frames where the toolbar is hidden.
-    pub(crate) fn pane_drop_geometry_start(&self) -> impl IntoElement + use<> {
-        self.toolbar.pane_drop.frame_start()
-    }
-
     /// The toolbar row, `width` wide, its content faded in by
     /// `fade`.
     #[allow(clippy::too_many_arguments)]
