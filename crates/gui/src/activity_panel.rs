@@ -33,7 +33,7 @@ use crate::{
 
 const WIDTH: f32 = 320.0;
 const PAD: f32 = 5.0;
-const ROW_PAD_X: f32 = 9.0;
+pub(crate) const ROW_PAD_X: f32 = 9.0;
 const ROW_COLUMN_GAP: f32 = 9.0;
 const TITLE_ITEM_GAP: f32 = 6.0;
 /// The size a row's name is drawn at in the popover, which is the interface's.

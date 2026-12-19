@@ -80,7 +80,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .child(list)
-                    .child(scrollbars::vertical(&scroll, theme)),
+                    .child(scrollbars::vertical(&scroll, theme).thumb_only(!self.settings.toolbar_layout.is_right())),
                 "sidebar-activity",
             ))
             .into_any_element()

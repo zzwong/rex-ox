@@ -19,6 +19,7 @@ use crate::{
 
 pub(super) const TRACK_WIDTH_PX: f32 = 8.0;
 pub(super) const TRACK_WIDTH: Pixels = px(TRACK_WIDTH_PX);
+const THUMB_INSET: Pixels = px(1.0);
 
 fn timing() -> ScrollbarMotion {
     // Unit tests can draw long after their input on a busy machine; a long
@@ -94,6 +95,7 @@ pub(super) struct Overlay<H: ScrollbarHandle + Clone> {
     colors: ThumbColors,
     inset_top: Pixels,
     on_press: Option<TrackPress>,
+    thumb_only: bool,
 }
 
 impl<H: ScrollbarHandle + Clone> Overlay<H> {
@@ -106,6 +108,7 @@ impl<H: ScrollbarHandle + Clone> Overlay<H> {
             colors,
             inset_top: px(0.0),
             on_press: None,
+            thumb_only: false,
         }
     }
 
@@ -119,6 +122,12 @@ impl<H: ScrollbarHandle + Clone> Overlay<H> {
         self
     }
 
+    /// Leaves the track off the thumb, its presses and its cursor, to the content under it.
+    pub(super) fn thumb_only(mut self, on: bool) -> Self {
+        self.thumb_only = on && self.axis.is_vertical();
+        self
+    }
+
     pub(super) fn on_press(mut self, listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_press = Some(Box::new(listener));
         self
@@ -126,10 +135,18 @@ impl<H: ScrollbarHandle + Clone> Overlay<H> {
 }
 
 impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Base reports a drag only through the handle, so the flag outlives the frame that starts it.
+        let dragging = if self.thumb_only {
+            window.use_keyed_state((self.id.clone(), "dragging"), cx, |_, _| Rc::new(Cell::new(false))).read(cx).clone()
+        } else {
+            Rc::default()
+        };
+        let handle = Tracked { inner: self.handle.clone(), dragging: dragging.clone() };
         canvas(
             move |_, window, cx| {
-                let mut bounds = self.handle.viewport_bounds();
+                let area = self.handle.viewport_bounds();
+                let mut bounds = area;
                 let mut content = self.handle.content_size();
                 let vertical = self.axis.is_vertical();
                 let (extent, viewport) =
@@ -137,6 +154,7 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
                 // Read the range after the viewport lays out. When it stops
                 // overflowing, drop the `Scrollbar` element and any gesture it owns.
                 if viewport <= px(0.0) || extent - viewport <= px(scrollbar_style::OVERFLOW_TOLERANCE) {
+                    dragging.set(false);
                     return None;
                 }
                 bounds.origin.y += self.inset_top;
@@ -144,6 +162,7 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
                 // Shorten the track without changing how much content a drag can scroll.
                 content.height -= self.inset_top;
                 if bounds.size.height <= px(0.0) {
+                    dragging.set(false);
                     return None;
                 }
                 let press = self.on_press.map(|on_press| {
@@ -166,14 +185,24 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
                 let mut bar = self
                     .colors
                     .apply(
-                        Scrollbar::new(&self.handle)
+                        Scrollbar::new(&handle)
                             .axis(self.axis)
                             .id(self.id)
                             .viewport_bounds(bounds)
                             .scroll_size(content),
                     )
                     .into_any_element();
-                bar.prepaint_as_root(bounds.origin, bounds.size.map(AvailableSpace::Definite), window, cx);
+                // Base hit-tests the whole track, so a mask narrows its hitbox to the thumb.
+                let mask = self.thumb_only.then(|| {
+                    if dragging.get() {
+                        // Below the bar's hitbox, so the rows the pointer sweeps over stay unlit.
+                        window.insert_hitbox(area, HitboxBehavior::BlockMouse);
+                    }
+                    ContentMask { bounds: thumb_bounds(bounds, content.height, handle.offset().y) }
+                });
+                window.with_content_mask(mask, |window| {
+                    bar.prepaint_as_root(bounds.origin, bounds.size.map(AvailableSpace::Definite), window, cx)
+                });
                 Some((bar, press))
             },
             |_, overlay, window, cx| {
@@ -206,6 +235,52 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
     }
 }
 
+/// Where base puts a vertical thumb's clickable area on the track along `viewport`'s right edge.
+fn thumb_bounds(viewport: Bounds<Pixels>, content: Pixels, offset: Pixels) -> Bounds<Pixels> {
+    let track = viewport.size.height.as_f32();
+    let content = content.as_f32();
+    let length = (track / content * track).max(scrollbar_style::MIN_LENGTH).min(track);
+    let inset = THUMB_INSET.as_f32().min(length / 2.0);
+    let progress = (-offset.as_f32() / (content - track)).clamp(0.0, 1.0);
+    let top = viewport.top() + px(inset + progress * (track - length));
+    Bounds::new(point(viewport.right() - TRACK_WIDTH, top), size(TRACK_WIDTH, px(length - 2.0 * inset)))
+}
+
+/// A handle that records whether base is dragging its thumb.
+#[derive(Clone)]
+struct Tracked<H> {
+    inner: H,
+    dragging: Rc<Cell<bool>>,
+}
+
+impl<H: ScrollbarHandle> ScrollbarHandle for Tracked<H> {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.inner.viewport_bounds()
+    }
+
+    fn offset(&self) -> gpui_kit::Point<Pixels> {
+        self.inner.offset()
+    }
+
+    fn set_offset(&self, offset: gpui_kit::Point<Pixels>) {
+        self.inner.set_offset(offset);
+    }
+
+    fn content_size(&self) -> gpui_kit::Size<Pixels> {
+        self.inner.content_size()
+    }
+
+    fn start_drag(&self) {
+        self.dragging.set(true);
+        self.inner.start_drag();
+    }
+
+    fn end_drag(&self) {
+        self.dragging.set(false);
+        self.inner.end_drag();
+    }
+}
+
 pub(super) struct ThumbColors {
     idle: Hsla,
     active: Hsla,
@@ -228,7 +303,7 @@ impl ThumbColors {
                     s.bg(self.idle)
                         .width(scrollbar_style::WIDTH)
                         .radius(scrollbar_style::RADIUS)
-                        .inset(px(1.0))
+                        .inset(THUMB_INSET)
                         .min_length(px(scrollbar_style::MIN_LENGTH))
                 })
                 .thumb_hover(|s| s.bg(self.active))

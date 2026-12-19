@@ -41,8 +41,12 @@ pub(super) const CHEVRON_ICON: f32 = 14.0;
 /// The sidebar's header row, and its rows at the interface's text size.
 const ROW_H: f32 = 30.0;
 pub(super) const TAB_CLOSE_SIDE: f32 = 18.0;
-// The scroll track overlays a Left sidebar's row end padding and a Right one's outer inset, clear of row controls.
-const _: () = assert!(ROW_PAD >= scrollbars::TRACK_WIDTH_PX && SIDE_INSET >= scrollbars::TRACK_WIDTH_PX);
+const _: () = assert!(
+    ROW_PAD >= scrollbars::TRACK_WIDTH_PX
+        && crate::activity_panel::ROW_PAD_X >= scrollbars::TRACK_WIDTH_PX
+        && SIDE_INSET >= scrollbars::TRACK_WIDTH_PX,
+    "a Left sidebar's scroll thumb overlays the end padding of tab and Activity rows, and a Right one's the outer inset"
+);
 
 /// A sidebar row's left and right margins in `layout`.
 pub(super) fn sidebar_row_insets(layout: ToolbarLayout) -> (Pixels, Pixels) {
@@ -983,9 +987,7 @@ impl Workspace {
                                 + numbers.space(ROW_GAP)
                                 + tab_icons_width(m.tab.icons.len())
                                 + if m.tab.icons.is_empty() { 0.0 } else { ROW_GAP };
-                            let title_column = (list_width - left - right).as_f32() - lead - end.column;
-                            // Only room the title leaves, left of the trail and of a close button that is out.
-                            let free = title_column - title - ROW_GAP - (end.badge - end.column);
+                            let free = badge_room((list_width - left - right).as_f32(), lead, title, end);
                             tab_shortcut_badge(key, free, end.badge, row_h, theme, window)
                         });
                         let close = close.map(|c| row_end_overlay([c.element], surface, c.shown, trail == 0.0));
@@ -1329,13 +1331,16 @@ impl Workspace {
                                     }),
                                 ),
                         )
-                        .child(scrollbars::vertical(&self.sidebar_scroll, theme).inset_top(scroll_top).on_press(
-                            cx.listener(|ws, _, window, cx| {
-                                ws.sidebar_reveal_pending = false;
-                                ws.dismiss_chrome(None, window, cx);
-                                cx.notify();
-                            }),
-                        )),
+                        .child(
+                            scrollbars::vertical(&self.sidebar_scroll, theme)
+                                .inset_top(scroll_top)
+                                .thumb_only(!layout.is_right())
+                                .on_press(cx.listener(|ws, _, window, cx| {
+                                    ws.sidebar_reveal_pending = false;
+                                    ws.dismiss_chrome(None, window, cx);
+                                    cx.notify();
+                                })),
+                        ),
                 )
             })
             .when(self.activity_sidebar, |d| {
@@ -1454,6 +1459,11 @@ pub(super) fn tab_row_end(restore: Option<f32>, shown: f32, trail_space: f32) ->
         trail_shift: cover * shown,
         badge: ROW_PAD + if out { cover } else { 0.0 } + trail_space,
     }
+}
+
+/// The room a tab row `row` wide leaves a shortcut badge, past the title and left of the trail and close button.
+pub(super) fn badge_room(row: f32, lead: f32, title: f32, end: TabRowEnd) -> f32 {
+    row - lead - title - ROW_GAP - end.badge
 }
 
 /// Controls over the end of a row's title; with `scrim` they sit on the row's fill, faded over the title.
