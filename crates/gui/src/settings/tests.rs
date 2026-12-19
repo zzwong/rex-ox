@@ -1168,6 +1168,7 @@ fn live_settings_fields_match_app_reads() {
         if path.file_name().and_then(|n| n.to_str()) == Some("settings.rs")
             || path == src_dir.join("settings/activity.rs")
             || path == src_dir.join("settings/choices.rs")
+            || path == src_dir.join("settings/hosts.rs")
             || path == src_dir.join("settings/persistence.rs")
             || path == src_dir.join("settings/persistence/tests.rs")
             || path == src_dir.join("settings/shortcuts.rs")
