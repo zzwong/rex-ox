@@ -9,8 +9,7 @@ use super::{
     host_discovery::HOST_ICON_ID,
     integrations_page::status_pill,
     kit::{self, ButtonStyle, TileSize, text_field_box},
-    model::{self},
-    parse_host_forward_port,
+    model, parse_host_forward_port,
 };
 use crate::{
     glyphs::Glyph,
