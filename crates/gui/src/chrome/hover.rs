@@ -16,13 +16,6 @@ impl Workspace {
     /// Picks up the control the pointer is on and starts its tooltip's rest,
     /// or lets a tooltip go when the pointer or the control has gone.
     pub(super) fn sync_hover_tip(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let gone = self.hover_tip.as_ref().is_some_and(|shown| !crate::tooltip::laid_out(&shown.hover.key, window));
-        if let Some(shown) = self.hover_tip.as_ref().filter(|_| gone) {
-            crate::tooltip::forget(&shown.hover.key);
-        }
-        if gone {
-            self.hover_tip = None;
-        }
         crate::tooltip::forget_stale_hovered(window);
         crate::tooltip::reset_laid_out(window);
         if self.surface.find.as_ref().is_none_or(|find| find.total == 0) {
@@ -37,7 +30,7 @@ impl Workspace {
         let p = window.mouse_position();
         let sidebar_tabs =
             self.sidebar_open && !self.activity_fills_sidebar() && self.settings.toolbar_layout.has_sidebar();
-        let mut hover = crate::tooltip::hovered();
+        let mut hover = crate::tooltip::hovered(window);
         if let Some(shown) = &mut self.hover_tip
             && let Some(sidebar) = &shown.sidebar
         {
@@ -53,7 +46,7 @@ impl Workspace {
                 None => {
                     crate::tooltip::forget(&shown.hover.key);
                     self.hover_tip = None;
-                    hover = crate::tooltip::hovered();
+                    hover = crate::tooltip::hovered(window);
                 }
             }
         }

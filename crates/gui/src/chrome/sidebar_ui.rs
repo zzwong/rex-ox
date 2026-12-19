@@ -793,13 +793,15 @@ mod tests {
                         );
                     })
                     .unwrap();
+                let draw_once = |cx: &mut VisualTestContext| {
+                    cx.update(|window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                };
                 let draw = |cx: &mut VisualTestContext| {
-                    for _ in 0..2 {
-                        cx.update(|window, cx| {
-                            window.refresh();
-                            window.draw(cx).clear(cx);
-                        });
-                    }
+                    draw_once(cx);
+                    draw_once(cx);
                 };
                 draw(cx);
                 let row = cx.debug_bounds("sidebar-title:w:fixture-tab-1").expect("the second tab's row").center();
@@ -819,9 +821,18 @@ mod tests {
                     })
                     .unwrap();
                 assert_eq!(shown, Some(true));
+                workspace
+                    .update(cx, |ws, _, _| {
+                        ws.hover_tip.as_mut().expect("the close tooltip").at -=
+                            crate::tooltip::DELAY + std::time::Duration::from_millis(20);
+                    })
+                    .unwrap();
 
                 workspace.update(cx, |ws, _, _| ws.on_view(view(2, &["fixture-tab-0"]))).unwrap();
-                draw(cx);
+                draw_once(cx);
+                let hovered = cx.update(|window, _| crate::tooltip::hovered(window).map(|hover| hover.key));
+                assert!(hovered.is_none_or(|key| !key.ends_with("close:fixture:fixture-tab-1")));
+                draw_once(cx);
                 assert!(workspace.update(cx, |ws, _, _| ws.hover_tip.is_none()).unwrap());
             },
         );

@@ -184,7 +184,7 @@ fn mark_laid_out(key: &str, window: &Window) {
     });
 }
 
-/// Whether `key` was laid out in `window`'s current frame.
+/// Whether `key` is in `window`'s last laid-out set.
 pub(crate) fn laid_out(key: &str, window: &Window) -> bool {
     LAID_OUT.with(|windows| windows.borrow().get(&window_key(window)).is_some_and(|keys| keys.contains(key)))
 }
@@ -193,6 +193,16 @@ pub(crate) fn laid_out(key: &str, window: &Window) -> bool {
 pub(crate) fn reset_laid_out(window: &Window) {
     LAID_OUT.with(|windows| {
         windows.borrow_mut().remove(&window_key(window));
+    });
+}
+
+/// Drops a closed window's laid-out keys and hovered controls.
+pub(crate) fn forget_window(id: u64) {
+    LAID_OUT.with(|windows| {
+        windows.borrow_mut().remove(&id);
+    });
+    HOVERED.with(|hovered| {
+        hovered.borrow_mut().retain(|held| held.window != id);
     });
 }
 
@@ -224,8 +234,9 @@ pub(crate) fn forget(key: &str) {
     HOVERED.with(|h| h.borrow_mut().retain(|held| held.key != key));
 }
 
-pub(crate) fn hovered() -> Option<Hover> {
-    HOVERED.with(|h| h.borrow().last().cloned())
+pub(crate) fn hovered(window: &Window) -> Option<Hover> {
+    let id = window_key(window);
+    HOVERED.with(|h| h.borrow().iter().rev().find(|held| held.window == id).cloned())
 }
 
 /// Wraps `element` so its tooltip is anchored to it. `key` identifies the

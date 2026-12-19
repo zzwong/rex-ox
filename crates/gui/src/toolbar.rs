@@ -2407,13 +2407,15 @@ mod tests {
                         );
                     })
                     .unwrap();
+                let draw_once = |cx: &mut VisualTestContext| {
+                    cx.update(|window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                };
                 let draw = |cx: &mut VisualTestContext| {
-                    for _ in 0..2 {
-                        cx.update(|window, cx| {
-                            window.refresh();
-                            window.draw(cx).clear(cx);
-                        });
-                    }
+                    draw_once(cx);
+                    draw_once(cx);
                 };
                 draw(cx);
                 let pill = cx.debug_bounds("pill:fixture-tab-1").expect("the second tab").center();
@@ -2422,18 +2424,23 @@ mod tests {
                 let at = cx.debug_bounds("debug-close:fixture-tab-1").expect("its close button").center();
                 cx.simulate_mouse_move(at, None, Modifiers::default());
                 draw(cx);
-                std::thread::sleep(crate::tooltip::DELAY + std::time::Duration::from_millis(20));
-                cx.update(|window, cx| {
-                    window.refresh();
-                    window.draw(cx).clear(cx);
-                });
+                workspace
+                    .update(cx, |ws, _, _| {
+                        ws.hover_tip.as_mut().expect("the close tooltip").at -=
+                            crate::tooltip::DELAY + std::time::Duration::from_millis(20);
+                    })
+                    .unwrap();
+                draw_once(cx);
                 let shown = workspace
                     .update(cx, |ws, _, _| ws.hover_tip.as_ref().map(|shown| shown.hover.key.clone()))
                     .unwrap();
                 assert_eq!(shown.as_deref(), Some("tab-close:fixture-tab-1"));
 
                 workspace.update(cx, |ws, _, _| ws.on_view(view(2, &["fixture-tab-0"]))).unwrap();
-                draw(cx);
+                draw_once(cx);
+                let hovered = cx.update(|window, _| crate::tooltip::hovered(window).map(|hover| hover.key));
+                assert_ne!(hovered.as_deref(), Some("tab-close:fixture-tab-1"));
+                draw_once(cx);
                 assert!(workspace.update(cx, |ws, _, _| ws.hover_tip.is_none()).unwrap());
             },
         );
