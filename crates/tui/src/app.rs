@@ -1599,15 +1599,6 @@ impl App {
         }
     }
 
-    fn clear_selection(&mut self) {
-        if let Some(block) = self.selection.take() {
-            if let Some(mut surface) = self.terminals.surface(&block) {
-                surface.clear_selection();
-            }
-            self.dirty = true;
-        }
-    }
-
     fn modal_opened(&mut self) {
         // Stop local autoscroll, but keep reported presses routed to their pane.
         self.drag = None;
@@ -1617,33 +1608,6 @@ impl App {
     fn show_overlay(&mut self, overlay: Overlay) {
         self.overlay = Some(overlay);
         self.modal_opened();
-    }
-
-    /// Keeps a selection drag held past a pane's edge scrolling.
-    fn autoscroll(&mut self) {
-        if let Some(Drag::Select { block, at }) = &self.drag
-            && let Some(mut surface) = self.terminals.surface(block)
-            && surface.select_autoscroll(*at)
-        {
-            self.dirty = true;
-        }
-    }
-
-    fn pane_at(&self, x: u16, y: u16) -> Option<(String, Rect)> {
-        // Floating layers come later in draw order, so search back to front.
-        self.placement.pane_at(x, y).cloned()
-    }
-
-    /// A click on a window tab switches to that window; one on the session
-    /// name opens the session list.
-    fn click_status(&mut self, x: u16) {
-        let tabs = &self.painted_tabs;
-        self.dirty |= self.status.take().is_some();
-        if x < tabs.session_end {
-            self.open_sessions();
-        } else if let Some(tab) = tabs.windows.iter().find(|tab| tab.span.contains(&x)) {
-            self.focus_pointer_window(tab.id.clone());
-        }
     }
 
     /// Calls a method in the background. Its effect comes back as events,
@@ -3553,10 +3517,6 @@ impl App {
         draw_status_message(f, y, tabs.end(), &right, fg, bg);
         tabs
     }
-}
-
-fn pane_point(r: Rect, x: u16, y: u16) -> PanePoint {
-    PanePoint { x: i32::from(x) - i32::from(r.x), y: i32::from(y) - i32::from(r.y), at_top: r.y == 0 }
 }
 
 #[cfg(test)]
