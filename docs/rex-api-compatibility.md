@@ -55,9 +55,9 @@ or advertised maximum.
 
 The offered maximum is `API_REVISION` in `crates/core/src/control.rs`.
 Gates with an upper bound live in `crates/core/src/revision.rs`, one
-qualified range per feature. When you raise the maximum, qualify each of
-those features at the new revision and then extend its range. The module's
-tests fail until the ranges for **Undo Close**, generated session names and
+qualified range per feature, checked at compile time against the offered
+revisions. When you raise the maximum, qualify each feature whose range
+ends at the old maximum and then extend that range. The module's tests fail until the ranges for **Undo Close**, generated session names and
 **Show Pane in Its Own Window** reach the new maximum.
 
 ## TLS key exchange
