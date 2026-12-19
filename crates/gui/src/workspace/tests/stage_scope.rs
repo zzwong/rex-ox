@@ -90,13 +90,7 @@ fn rex_active_tab_reads_are_not_stage_queries() {
             "global_shortcut.rs" => &["cx.active_window()"],
             "updates/notice.rs" => &["self.owner.or_else(|| cx.active_window())"],
             "updates/writer.rs" => &["cx.active_window().map(|window| window.window_id())"],
-            "workspace/clipboard.rs" => &[
-                "cx.active_window().is_some_and(|active| active.window_id()",
-                "assert_eq!(cx.active_window(), Some(presenter))",
-                "assert_eq!(cx.active_window(), Some(handle.into()))",
-                "assert_eq!(cx.active_window(), Some(other.into()))",
-                "assert_eq!(cx.active_window(), Some(other.into()))",
-            ],
+            "workspace/clipboard.rs" => &["cx.active_window().is_some_and(|active| active.window_id()"],
             "workspace/notifications.rs" => {
                 &["cx.active_window().and_then(|w| w.downcast::<Workspace>())", "match cx.active_window()"]
             }
