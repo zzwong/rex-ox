@@ -11,9 +11,9 @@ use super::{
         Modal, ThemeFileVersion, custom_theme_names, format_ghostty_theme, is_custom_theme, load_all_themes,
         read_theme_import, sanitize_theme_name, save_custom_theme, user_themes_dir,
     },
-    pages_core::{STRIP_PADDING, settings_strip_offset, strip_groups},
     theme_editor::error_text,
     theme_portal,
+    themes_page::{STRIP_PADDING, settings_strip_offset, strip_groups},
 };
 use crate::{
     contextmenu::{ContextMenu, Entry, MenuKey},

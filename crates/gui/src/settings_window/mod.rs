@@ -1,5 +1,6 @@
 //! Standalone Rex Settings window matching Rex Beta (b01–b07).
 
+mod advanced_font_page;
 mod default_folder;
 mod detail_focus;
 mod developer_page;
@@ -25,6 +26,7 @@ mod page_list;
 pub(crate) mod pages_core;
 mod pages_more;
 mod pairing_sheet;
+mod panes_page;
 mod remote_control;
 mod remote_hosts_page;
 #[cfg(test)]
@@ -42,9 +44,11 @@ mod shortcuts_page;
 #[cfg(test)]
 mod shortcuts_tests;
 mod ssh_agent;
+mod tabs_page;
 mod theme_actions;
 mod theme_editor;
 mod theme_portal;
+pub(crate) mod themes_page;
 
 use std::{cell::RefCell, rc::Rc, time::Instant};
 

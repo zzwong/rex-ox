@@ -13,7 +13,7 @@ use crate::{
     settings_window::{
         kit::{self, ButtonStyle},
         model::{custom_theme_names, load_all_themes},
-        pages_core::{STRIP_GROUP_GAP, STRIP_HAIRLINE_W, STRIP_TILE_GAP, strip_groups, strip_offset_by},
+        themes_page::{STRIP_GROUP_GAP, STRIP_HAIRLINE_W, STRIP_TILE_GAP, strip_groups, strip_offset_by},
     },
     theme::{Theme, color},
     workspace::{Command, Workspace},
