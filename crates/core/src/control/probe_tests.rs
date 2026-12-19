@@ -1,6 +1,7 @@
 use super::tests::{TempDir, answer, frame, next_request, select_protocol, welcome};
 use super::*;
 use anyhow::anyhow;
+use tokio_tungstenite::tungstenite;
 
 #[test]
 fn probe_distinguishes_certificate_failures_from_other_tls_errors() {
