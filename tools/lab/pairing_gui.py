@@ -1,9 +1,9 @@
 #!/usr/bin/env -S python3 -I -B
 """Drive one real device pairing through rex-gui and remove the device.
 
-The client lab uses the server build from --rex; the device lab runs
-`rex pair` from --device-rex inside `unshare -Uru` with a synthetic host
-name. The pairing link goes through Rex's public relay service, so this
+The client lab uses the server build from --rex; the server and the device
+command from --device-rex both run inside `unshare -Uru` with synthetic host
+names. The pairing link goes through Rex's public relay service, so this
 needs network access. Neither the link nor the comparison code is printed.
 """
 
@@ -20,15 +20,17 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lab as kit  # noqa: E402
 from atspi_probe import PrivateAtspi, children  # noqa: E402
-from core import WORKSPACE_TITLE, prepare_private_directory  # noqa: E402
-from smoke import Failed, Smoke  # noqa: E402
+from core import WORKSPACE_TITLE, prepare_private_directory, wait_for  # noqa: E402
+from smoke import Failed, Smoke, tailscale_fixture  # noqa: E402
 
+SERVER_HOST = "lab-alpha"
 DEVICE_HOST = "lab-beta"
 LINK_NAME = "lab-alpha"
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -37,6 +39,35 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 def require(condition, message):
     if not condition:
         raise Failed(message)
+
+
+def start_lab_server(lab, rex, *, restore=False):
+    unshare = shutil.which("unshare") or "/usr/bin/unshare"
+    if not Path(unshare).is_file():
+        raise Failed("unshare is required for a synthetic server host name")
+    rex = str(Path(rex).resolve())
+    if not Path(rex).is_file():
+        raise Failed(f"no Rex binary at {rex}")
+    lab.make()
+    with lab.state_lock():
+        if lab.running("server"):
+            raise Failed(f"server is already running in lab {lab.name}")
+        config = lab.dir / "init.lua"
+        if not config.exists():
+            config.write_text("-- the lab's own config; the account's init.lua is never read\n")
+        lab.sock.unlink(missing_ok=True)
+        argv = [rex, "server", "run", "--listen", f"unix://{lab.sock}", "--state-dir",
+                str(lab.dir / "server-state"), f"--restore={'true' if restore else 'false'}",
+                "--config", str(config)]
+        command = f"hostname {SERVER_HOST} && exec " + " ".join(shlex.quote(arg) for arg in argv)
+        lab.spawn("server", [unshare, "-Uru", "sh", "-c", command], lab.env())
+        with lab.edit_state() as state:
+            state["rex"] = rex
+        wait_for(lab.sock, 20, "the server's socket")
+        pid = lab.load()["procs"]["server"]["pid"]
+        if os.readlink(f"/proc/{pid}/ns/uts") == os.readlink("/proc/self/ns/uts"):
+            raise Failed("server did not start in its own UTS namespace")
+    print(f"server up at unix://{lab.sock}")
 
 
 class PairingProbe(Smoke):
@@ -119,9 +150,30 @@ class PairingProbe(Smoke):
         self.step("paired device listed", self.check_paired_list)
         self.step("remove", self.remove_paired_device)
 
+    def start(self, settings, *, relay=False, restore=False, x11_display=None):
+        from lab import backend, relay_start, x11_start
+
+        start_lab_server(self.lab, self.rex, restore=restore)
+        self.cli(["new", self.SESSION, "-c", str(self.lab.home)])
+        if self.backend == "gnome":
+            from gnome import Gnome
+
+            Gnome(self.lab).start("1400x900")
+        else:
+            x11_start(self.lab, x11_display, "1280x800")
+        self.display = self.display_connection.enter_context(backend(self.lab))
+        if self.backend == "x11":
+            self.display_connection.callback(self.display.release_held)
+        self.gui_path = tailscale_fixture(self.lab.dir)
+        if relay:
+            relay_start(self.lab, audit_resume=True)
+        self.open_gui(settings, relay=relay)
+        self.bounds.wait_for("toolbar-new-tab")
+        self.wait_for("rex-gui to attach to the session", lambda: self.attached_session() == self.session_id())
+
     def start_client(self):
         self.start({"toolbar_layout": "above"}, relay=True)
-        return f"{self.backend}, negotiated r{self.expected_revision}"
+        return f"{SERVER_HOST} server, {self.backend}, negotiated r{self.expected_revision}"
 
     def start_device_lab(self):
         try:
@@ -246,8 +298,14 @@ class PairingProbe(Smoke):
         self.focus_settings()
         self.bounds.wait_for("pair-use-link")
         self.click("pair-use-link")
-        self.wait_tree("pairing QR code", lambda nodes: (
-            self.find(self.atspi.Role.IMAGE, "Pairing QR code", nodes=nodes)) is not None, 45)
+
+        def link_ready(nodes):
+            if any(self.role(node) == self.atspi.Role.LABEL
+                   and self.name(node) == "Pairing couldn't come online." for node in nodes):
+                raise Failed("relay unreachable")
+            return self.find(self.atspi.Role.IMAGE, "Pairing QR code", nodes=nodes)
+
+        self.wait_tree("pairing QR code", link_ready, 45)
         self.wait_button("Copy Link", 10)
         self.assert_no_link()
         require(self.focus_with_tab("Copy Link"), "Tab did not focus the Copy Link button")
@@ -258,6 +316,9 @@ class PairingProbe(Smoke):
             return text if text.startswith("rex://pair?") and "t=" in text else None
 
         self.link = self.wait_for("pairing link on the lab clipboard", copied, 10)
+        names = parse_qs(urlsplit(self.link).query).get("n", [])
+        require(names == [SERVER_HOST],
+                f"the pairing link does not name the synthetic server host {SERVER_HOST}")
         self.assert_no_link()
         return "link shown as a QR code and copied from the sheet"
 
@@ -451,9 +512,8 @@ class PairingProbe(Smoke):
         require("Paired with" in output, "the device command did not report a successful pairing")
         self.wait_tree("Device paired announcement", lambda nodes: any(
             self.name(node) == "Device paired" for node in nodes), 10)
-        require(self.find(self.atspi.Role.LABEL, "Code 1 2 3 4 5 6") is None
-                and not any(self.role(node) == self.atspi.Role.LABEL
-                            and self.name(node).startswith("Code ") for node in self.all_nodes()),
+        require(not any(self.role(node) == self.atspi.Role.LABEL
+                        and self.name(node).startswith("Code ") for node in self.all_nodes()),
                 "the comparison code label stayed in the accessibility tree after approval")
         self.stop_device()
         return "approved from the keyboard and listed by the server"
@@ -550,6 +610,12 @@ def main():
     for field in ("bin", "rex", "device_rex"):
         if not getattr(args, field).is_file():
             parser.error(f"--{field.replace('_', '-')} must be an existing file")
+
+    def interrupted(signum, _frame):
+        raise Failed(f"interrupted by signal {signum}")
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, interrupted)
     server_lab = kit.Lab(args.name)
     device_lab = kit.Lab(args.name + "-dev")
     try:

@@ -18,7 +18,7 @@ NAME picks a lab, and several can run side by side.
 | `gui_transfer.py` | file transfer limits, a lost upload receipt, and a restart during extraction in `rex-gui` |
 | `file_drop.py` | native file drops into an unfocused pane, on This Computer and a second lab server |
 | `relay`, `lost-reply` | transport faults and a check for recovery after a lost create reply |
-| `pairing_gui.py` | a real pairing through the Pair Device sheet and Paired Devices list; needs relay access |
+| `pairing_gui.py` | a real pairing through **Pair Device** and **Paired Devices**; needs relay access |
 | `multi-host` | one window, two lab servers, host switching, stalled connections, background recovery, pending actions, and a recovery soak |
 | `alert_count.py` | desktop notifications, sounds and badge updates for one event across windows, processes and hosts |
 | `ownership_probe.py` | headless check of shared PTY size, focus and Undo Close with two control clients |
@@ -2652,8 +2652,12 @@ the device's, approves it from the keyboard, checks the paired row, and
 removes the device. It needs a server build whose CLI has `rex pair` for
 `--device-rex` (1.0.2-snapshot.3133 or later). The pairing link goes through
 Rex's public relay service, so the machine needs network access to that
-relay. The probe prints neither the link nor the code, confirms the
-negotiated revision, and tears both labs down on success or failure.
+relay. Because the link carries the server machine's host name to that
+relay, the probe starts the server under `hostname lab-alpha` and the device
+command under `hostname lab-beta` in user and UTS namespaces, and checks the
+link's name before starting the device. The probe prints neither the link
+nor the code, confirms the negotiated revision, and tears both labs down on
+success or failure.
 
 ```sh
 /usr/bin/python3 -I -B tools/lab/pairing_gui.py pair-r31 \
