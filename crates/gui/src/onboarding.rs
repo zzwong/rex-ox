@@ -34,10 +34,10 @@ use crate::{
     scrollbars,
     settings::{ColorScheme, Settings},
     settings_window::{
+        integrations_page::{agent_tile, status_pill},
         kit::{self, ButtonStyle, TileSize},
         model::Section,
         pages_core::{TOOLBAR_LAYOUT_SEGMENTS, appearance_tile, scheme_mini_preview},
-        pages_extra::{agent_tile, status_pill},
     },
     theme::{Theme, alpha, color},
     themes::mix,

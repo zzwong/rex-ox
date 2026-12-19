@@ -2,6 +2,7 @@
 
 mod default_folder;
 mod detail_focus;
+mod developer_page;
 pub(crate) mod font_picker;
 #[cfg(test)]
 mod frame_tests;
@@ -13,9 +14,11 @@ mod host_forwards;
 mod host_menu;
 mod host_status;
 mod host_trust;
+pub(crate) mod integrations_page;
 pub mod kit;
 mod listeners;
 pub mod model;
+mod notifications_page;
 mod option_menu;
 mod page_list;
 pub(crate) mod pages_core;
@@ -34,6 +37,7 @@ mod server_binary;
 mod server_page;
 mod shell;
 mod shortcut_inspection;
+mod shortcuts_page;
 #[cfg(test)]
 mod shortcuts_tests;
 mod ssh_agent;
