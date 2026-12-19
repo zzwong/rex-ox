@@ -922,3 +922,30 @@ fn tailscale_confirm_copy_names_endpoint_and_consequences_for_every_action() {
         assert!(body.contains(endpoint), "{action:?} missing endpoint in: {body}");
     }
 }
+
+#[test]
+fn a_network_plugin_rule_leaves_the_pairing_policy_alone() {
+    let rule = |allowed: bool| {
+        if allowed {
+            serde_json::json!({"allowed": true})
+        } else {
+            serde_json::json!({"allowed": false, "cause": "key", "key": "allow_network_plugins",
+                               "reason": "allow_network_plugins is false in the device policy"})
+        }
+    };
+    for pairing in [
+        serde_json::json!({"allowed": true}),
+        serde_json::json!({"allowed": false, "cause": "key", "key": "allow_pairing", "reason": "Pairing is off."}),
+    ] {
+        let status =
+            serde_json::json!({"device_policy": {"managed": true, "managed_by": "Lab Alpha", "pairing": pairing}});
+        let expected = PairingPolicy::parse(&status).unwrap();
+        for plugins in
+            [rule(true), rule(false), serde_json::json!({"allowed": false}), serde_json::json!("future-shape")]
+        {
+            let mut extended = status.clone();
+            extended["device_policy"]["network_plugins"] = plugins;
+            assert_eq!(PairingPolicy::parse(&extended).as_ref(), Some(&expected));
+        }
+    }
+}

@@ -5,6 +5,7 @@ import fcntl
 import os
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -71,15 +72,86 @@ class LabTests(unittest.TestCase):
         self.assertFalse(directory.exists())
 
     def test_network_plugins_refuse_to_start_without_bwrap_or_with_a_bad_name(self):
-        command = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable, "--extra-listen", "lab://a"]
-        with (patch.object(sys, "argv", command), patch("lab.shutil.which", return_value=None),
-              patch.object(Lab, "spawn") as spawn, self.assertRaisesRegex(SystemExit, "need bwrap")):
-            main()
-        spawn.assert_not_called()
+        policy = self.lab.dir / "policy-fixture.jsonc"
+        policy.write_text("{}\n")
+        start = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable]
+        for options in (["--extra-listen", "lab://a"], ["--device-policy", str(policy)]):
+            with (self.subTest(options=options), patch.object(sys, "argv", [*start, *options]),
+                  patch("lab.shutil.which", return_value=None), patch.object(Lab, "spawn") as spawn,
+                  self.assertRaisesRegex(SystemExit, "need bwrap")):
+                main()
+            spawn.assert_not_called()
         self.assertEqual(net_plugin("lab-2=/fixture"), ("lab-2", "/fixture"))
         for value in ("Lab=/fixture", "-lab=/fixture", "lab-=/fixture", "lab_2=/fixture", "lab", "lab="):
             with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
                 net_plugin(value)
+
+    def test_a_device_policy_is_root_owned_etc_rex_inside_the_sandbox(self):
+        policy = self.lab.dir / "policy-fixture.jsonc"
+        policy.write_text('{"version": 1, "managed_by": "Lab Alpha"}\n')
+        command = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable, "--device-policy", str(policy)]
+        with (patch.object(sys, "argv", command), patch("lab.shutil.which", return_value="/usr/bin/bwrap"),
+              patch("lab.require_overlay_sandbox") as preflight, patch.object(Lab, "spawn") as spawn,
+              patch("lab.wait_for"), patch("builtins.print")):
+            main()
+        _, argv, _ = spawn.call_args.args
+        preflight.assert_called_once_with(argv[:argv.index("--") + 1])
+        rex = argv.index("--") + 1
+        self.assertEqual(argv[:6], ["bwrap", "--unshare-user", "--uid", "0", "--gid", "0"])
+        self.assertIn("--unshare-net", argv[:rex])
+        self.assertNotIn("--allow-anonymous", argv[rex:])
+        directory = self.lab.dir / "device-policy"
+        bound = argv.index("/etc/rex")
+        self.assertEqual(argv[bound - 2:bound], ["--ro-bind", str(directory)])
+        self.assertEqual(argv[argv.index("--tmp-overlay") + 1], "/etc")
+        self.assertEqual((directory / "device-policy.jsonc").read_text(), policy.read_text())
+
+    def test_a_start_without_a_device_policy_clears_the_last_one(self):
+        policy = self.lab.dir / "policy-fixture.jsonc"
+        policy.write_text("{}\n")
+        start = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable]
+        with (patch.object(sys, "argv", [*start, "--device-policy", str(policy)]),
+              patch("lab.shutil.which", return_value="/usr/bin/bwrap"), patch("lab.require_overlay_sandbox"),
+              patch.object(Lab, "spawn"), patch("lab.wait_for"), patch("builtins.print")):
+            main()
+        self.assertTrue((self.lab.dir / "device-policy").is_dir())
+        with (patch.object(sys, "argv", start), patch.object(Lab, "spawn") as spawn, patch("lab.wait_for"),
+              patch("builtins.print")):
+            main()
+        self.assertFalse((self.lab.dir / "device-policy").exists())
+        self.assertEqual(spawn.call_args.args[1][0], os.path.realpath(sys.executable))
+
+    def test_a_device_policy_sandbox_bwrap_cannot_build_fails_before_the_server_starts(self):
+        policy = self.lab.dir / "policy-fixture.jsonc"
+        policy.write_text("{}\n")
+        command = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable, "--device-policy", str(policy)]
+        refused = subprocess.CompletedProcess([], 1, "", "bwrap: Unknown option --overlay-src\n")
+        with (patch.object(sys, "argv", command), patch("lab.shutil.which", return_value="/usr/bin/bwrap"),
+              patch("lab.subprocess.run", return_value=refused) as run, patch.object(Lab, "spawn") as spawn,
+              self.assertRaisesRegex(SystemExit, "bwrap 0.10 or newer.*Unknown option --overlay-src")):
+            main()
+        spawn.assert_not_called()
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[0], "bwrap")
+        self.assertEqual(argv[argv.index("--"):], ["--", "true"])
+
+    def test_anonymous_callers_need_a_listener_inside_the_sandbox(self):
+        start = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable, "--allow-anonymous"]
+        unix = f"unix://{self.lab.dir}/anonymous.sock"
+        for options in ([], ["--extra-listen", unix], ["--extra-listen", "lab://alpha"],
+                        ["--extra-listen", "http://127.0.0.1:0", "--extra-listen", unix]):
+            with (self.subTest(options=options), patch.object(sys, "argv", [*start, *options]),
+                  patch("lab.shutil.which", return_value="/usr/bin/bwrap"), patch.object(Lab, "spawn") as spawn,
+                  self.assertRaisesRegex(SystemExit, "needs --extra-listen with only TCP endpoints")):
+                main()
+            spawn.assert_not_called()
+        with (patch.object(sys, "argv", [*start, "--extra-listen", "http://127.0.0.1:0"]),
+              patch("lab.shutil.which", return_value="/usr/bin/bwrap"), patch.object(Lab, "spawn") as spawn,
+              patch("lab.wait_for"), patch("builtins.print")):
+            main()
+        argv = spawn.call_args.args[1]
+        self.assertEqual(argv[:2], ["bwrap", "--unshare-user"])
+        self.assertEqual(argv[-3:], ["--extra-listen", "http://127.0.0.1:0", "--allow-anonymous"])
 
     def test_a_reserved_name_refuses_commands_before_the_lab_directory_exists(self):
         reserved = Lab("reserved")
@@ -115,7 +187,7 @@ class LabTests(unittest.TestCase):
     def test_api_revision_cap_is_passed_only_when_requested(self):
         self.lab.sock.touch()
         for command in (["gui", "start"], ["tui"]):
-            for options in ([], *(["--api-revision", cap] for cap in ("20", "28", "29", "30", "31", "39", "41", "47", "52", "55"))):
+            for options in ([], *(["--api-revision", cap] for cap in ("20", "28", "29", "30", "31", "39", "41", "47", "52", "55", "57"))):
                 with (self.subTest(command=command, options=options),
                       patch.dict(os.environ, {"REX_OX_API_REVISION": "21"}),
                       patch.object(sys, "argv", ["lab.py", self.lab.name, *command, "--bin", sys.executable, *options]),
@@ -130,10 +202,10 @@ class LabTests(unittest.TestCase):
                     self.assertNotIn("REX_OX_API_REVISION", env)
 
     def test_revision_pair_accepts_only_the_qualified_range(self):
-        for revision in (28, 29, 30, 31, 32, 33, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55):
+        for revision in (28, 29, 30, 31, 32, 33, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57):
             self.assertEqual(revision_pair(f"{revision},20"), (revision, 20))
             self.assertEqual(revision_pair(f"27,{revision}"), (27, revision))
-        for pair in ("19,20", "55,56", "56,55", "41", "41,41,41", "invalid,41"):
+        for pair in ("19,20", "57,58", "58,57", "41", "41,41,41", "invalid,41"):
             with self.subTest(pair=pair), self.assertRaises(argparse.ArgumentTypeError):
                 revision_pair(pair)
 
