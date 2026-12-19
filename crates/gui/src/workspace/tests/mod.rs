@@ -2536,6 +2536,52 @@ fn a_pane_is_a_terminal_when_its_ui_list_says_so() {
 }
 
 #[::core::prelude::v1::test]
+fn host_drag_and_drop_members_present_the_same_panes() {
+    with_activity_workspace("host_drag_and_drop_members_present_the_same_panes", |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                let view = |members: bool| {
+                    let mut blocks = json!([
+                        {"block_id":"b1", "flavor":"com.superlogical.terminal.shell", "ui":["terminal"]},
+                        {"block_id":"far", "flavor":"com.superlogical.terminal.shell", "ui":["terminal"]},
+                        {"block_id":"browser", "flavor":"com.superlogical.fs.browser", "ui":["terminal"]},
+                        {"block_id":"canvas", "flavor":"org.example.pane", "ui":["example-canvas"]},
+                    ]);
+                    if members {
+                        for row in blocks.as_array_mut().unwrap().iter_mut().take(3) {
+                            row["drop"] = json!(["file", "directory"]);
+                        }
+                        blocks[1]["host"] = json!("host:00000000-0000-4000-8000-000000000001");
+                        blocks[2]["drag"] = json!(true);
+                    }
+                    let mut view = focused_pane_view("com.superlogical.terminal.shell");
+                    view["windows"][0]["focused_block_id"] = json!("far");
+                    view["windows"][0]["layers"][0]["blocks"] = blocks;
+                    rex_core::block_view::stamp_rows(&mut view, 52);
+                    view
+                };
+                let mut shown = Vec::new();
+                for members in [false, true] {
+                    show_test_snapshot(ws, view(members));
+                    let panes: Vec<_> = ["b1", "far", "browser", "canvas"]
+                        .into_iter()
+                        .map(|id| {
+                            let shown = ws.block_presentation(id);
+                            (ws.is_terminal_block(id), shown.view, shown.title, shown.placeholder)
+                        })
+                        .collect();
+                    shown.push((panes, ws.check_remote_send_key(None).is_ok()));
+                }
+                assert_eq!(shown[0], shown[1]);
+                let terminals: Vec<_> = shown[1].0.iter().map(|pane| pane.0).collect();
+                assert_eq!(terminals, [true, true, true, false]);
+                assert!(shown[1].1);
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_refreshed_view_changes_what_a_pane_presents() {
     with_activity_workspace("a_refreshed_view_changes_what_a_pane_presents", |workspace, cx| {
         workspace

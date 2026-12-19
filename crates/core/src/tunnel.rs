@@ -1273,4 +1273,33 @@ mod tests {
         assert!(!lists_flavor_unavailable(&available, DIAL));
         assert!(lists_flavor(&json!({"creators": [{"availability": null, "flavors": [{"flavor": DIAL}]}]}), DIAL));
     }
+
+    #[test]
+    fn drag_and_drop_on_listed_flavors_change_nothing() {
+        let list = |members: bool| {
+            let mut list = json!({"generation": 1, "creators": [
+                {"name": "com.superlogical.terminal", "flavors": [
+                    {"flavor": "com.superlogical.terminal.shell", "name": "shell", "ui": ["terminal"]}
+                ]},
+                {"name": "com.superlogical.fs", "flavors": [
+                    {"flavor": "com.superlogical.fs.browser", "name": "browser", "ui": ["terminal"]},
+                    {"flavor": "com.superlogical.fs.fs", "name": "fs"}
+                ]},
+                {"name": "com.superlogical.tunnel", "flavors": [{"flavor": DIAL, "name": "dial"}]}
+            ]});
+            if members {
+                list["creators"][0]["flavors"][0]["drop"] = json!(["file", "directory"]);
+                list["creators"][1]["flavors"][0]["drag"] = json!(true);
+                list["creators"][1]["flavors"][0]["drop"] = json!(["file", "directory"]);
+            }
+            list
+        };
+        let flavors =
+            ["com.superlogical.terminal.shell", "com.superlogical.fs.browser", "com.superlogical.fs.fs", DIAL];
+        for flavor in flavors {
+            assert!(lists_flavor(&list(true), flavor), "{flavor}");
+            assert!(lists_flavor(&list(false), flavor), "{flavor}");
+            assert!(!lists_flavor_unavailable(&list(true), flavor), "{flavor}");
+        }
+    }
 }

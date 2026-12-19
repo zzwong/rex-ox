@@ -666,7 +666,7 @@ mod tests {
                 {"kind": "floating", "blocks": [{"block_id": "float", "flavor": "fixture.placeholder"}]},
             ]}],
         });
-        rex_core::block_view::stamp_rows(&mut view, rex_core::block_view::UI_REVISION);
+        rex_core::block_view::stamp_rows(&mut view, rex_core::control::API_REVISION);
         view
     }
 

@@ -299,14 +299,14 @@ class RuntimeInputs(unittest.TestCase):
         archive = self.package("amd64")
         fixture = self.write("approved", elf("amd64"), True)
         args = ("--native", "--rex", fixture, archive, VERSION, COMMIT, self.target("amd64"))
-        for pin in ("20", "30", "31", "39", "40", "41", "42", "43", "44", "45", "46", "47"):
+        for pin in ("20", "30", "31", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52"):
             with self.subTest(pin=pin):
                 self.invoke(script, *args, SMOKE_API_REVISION=pin, REX_OX_API_REVISION=pin)
                 self.assertEqual(self.calls_for("docker")[-1][-3:], [pin, pin, "/fixture/rex"])
         for key in ("SMOKE_API_REVISION", "REX_OX_API_REVISION"):
-            for pin in ("19", "48"):
+            for pin in ("19", "53"):
                 with self.subTest(key=key, pin=pin):
-                    self.invoke(script, *args, status=2, message="between 20 and 47", **{key: pin})
+                    self.invoke(script, *args, status=2, message="between 20 and 52", **{key: pin})
                     self.no_calls("docker", "podman", "runuser")
 
     def test_native_rejects_bad_host_inputs_before_engine(self):
