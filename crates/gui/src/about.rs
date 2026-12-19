@@ -1275,17 +1275,21 @@ impl AboutWindow {
                 .child(div().text_size(px(12.0)).child(if install {
                     let version = self.outcome.as_ref()?.offered(Instant::now())?;
                     div().debug_selector(|| "about-confirm-install".into()).child(format!(
-                        "Install version {version} and reopen your workspace windows? Your sessions and running rex-tui stay open."
+                        "Install version {version} and reopen your workspace windows? Your sessions keep running."
                     ))
                 } else if count > 1 {
-                    div().debug_selector(|| "about-restart-workspaces".into()).child(format!(
-                        "Restart Rex Ox and reopen all {count} workspaces? Your running rex-tui stays open."
-                    ))
+                    div()
+                        .debug_selector(|| "about-restart-workspaces".into())
+                        .child(format!("Restart Rex Ox and reopen all {count} workspaces? Your sessions keep running."))
                 } else {
-                    div().child("Restart now? Your running rex-tui stays open.")
+                    div().child("Restart now? Your sessions keep running.")
                 }))
-                .child(div().debug_selector(|| "about-undo-warning".into()).text_size(px(12.0))
-                    .child("Restarting clears Undo Close history in all workspaces."))
+                .child(
+                    div()
+                        .debug_selector(|| "about-undo-warning".into())
+                        .text_size(px(12.0))
+                        .child("Restarting clears Undo Close history in all workspaces."),
+                )
                 .child(
                     div()
                         .flex()

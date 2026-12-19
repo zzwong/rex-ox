@@ -13,6 +13,7 @@ releases, see [stable recipe pins][pins].
 
 - Both clients now offer Rex API revisions r20 to r55, up from r20 to r52, and use r55 with Rex 1.0.2-snapshot.3468. Stable Rex Server 1.0.1 still uses r31. **Copy Version Info** shows "API r20–r55".
 - In `rex-gui`, **Close Other Tabs** and **Close Other Panes** close without asking under **Standard undo** and **Longer undo**, while **Ask if busy** and **Always ask** still ask. One **Undo Close** reopens the whole group and reports how many returned. Focus stays on the tab or pane you were in when you chose **Undo Close**.
+- In `rex-gui`, the install and restart confirmations in **About Rex Ox** end with "Your sessions keep running." and no longer mention `rex-tui`.
 
 ### Fixed
 
