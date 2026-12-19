@@ -81,6 +81,53 @@ class LabTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
                 net_plugin(value)
 
+    def test_a_device_policy_is_root_owned_etc_rex_inside_the_sandbox(self):
+        policy = self.lab.dir / "policy-fixture.jsonc"
+        policy.write_text('{"version": 1, "managed_by": "Lab Alpha"}\n')
+        command = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable, "--device-policy", str(policy)]
+        with (patch.object(sys, "argv", command), patch("lab.shutil.which", return_value="/usr/bin/bwrap"),
+              patch.object(Lab, "spawn") as spawn, patch("lab.wait_for"), patch("builtins.print")):
+            main()
+        _, argv, _ = spawn.call_args.args
+        rex = argv.index("--") + 1
+        self.assertEqual(argv[:6], ["bwrap", "--unshare-user", "--uid", "0", "--gid", "0"])
+        self.assertIn("--unshare-net", argv[:rex])
+        self.assertNotIn("--allow-anonymous", argv[rex:])
+        directory = self.lab.dir / "device-policy"
+        bound = argv.index("/etc/rex")
+        self.assertEqual(argv[bound - 2:bound], ["--ro-bind", str(directory)])
+        self.assertEqual(argv[argv.index("--tmp-overlay") + 1], "/etc")
+        self.assertEqual((directory / "device-policy.jsonc").read_text(), policy.read_text())
+
+    def test_a_start_without_a_device_policy_clears_the_last_one(self):
+        policy = self.lab.dir / "policy-fixture.jsonc"
+        policy.write_text("{}\n")
+        start = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable]
+        with (patch.object(sys, "argv", [*start, "--device-policy", str(policy)]),
+              patch("lab.shutil.which", return_value="/usr/bin/bwrap"),
+              patch.object(Lab, "spawn"), patch("lab.wait_for"), patch("builtins.print")):
+            main()
+        self.assertTrue((self.lab.dir / "device-policy").is_dir())
+        with (patch.object(sys, "argv", start), patch.object(Lab, "spawn") as spawn, patch("lab.wait_for"),
+              patch("builtins.print")):
+            main()
+        self.assertFalse((self.lab.dir / "device-policy").exists())
+        self.assertEqual(spawn.call_args.args[1][0], os.path.realpath(sys.executable))
+
+    def test_anonymous_callers_need_a_listener_inside_the_sandbox(self):
+        start = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable, "--allow-anonymous"]
+        with (patch.object(sys, "argv", start), patch.object(Lab, "spawn") as spawn,
+              self.assertRaisesRegex(SystemExit, "needs --extra-listen")):
+            main()
+        spawn.assert_not_called()
+        with (patch.object(sys, "argv", [*start, "--extra-listen", "http://127.0.0.1:0"]),
+              patch("lab.shutil.which", return_value="/usr/bin/bwrap"), patch.object(Lab, "spawn") as spawn,
+              patch("lab.wait_for"), patch("builtins.print")):
+            main()
+        argv = spawn.call_args.args[1]
+        self.assertEqual(argv[:2], ["bwrap", "--unshare-user"])
+        self.assertEqual(argv[-3:], ["--extra-listen", "http://127.0.0.1:0", "--allow-anonymous"])
+
     def test_a_reserved_name_refuses_commands_before_the_lab_directory_exists(self):
         reserved = Lab("reserved")
         commands = (
@@ -115,7 +162,7 @@ class LabTests(unittest.TestCase):
     def test_api_revision_cap_is_passed_only_when_requested(self):
         self.lab.sock.touch()
         for command in (["gui", "start"], ["tui"]):
-            for options in ([], *(["--api-revision", cap] for cap in ("20", "28", "29", "30", "31", "39", "41", "47", "52", "55"))):
+            for options in ([], *(["--api-revision", cap] for cap in ("20", "28", "29", "30", "31", "39", "41", "47", "52", "55", "57"))):
                 with (self.subTest(command=command, options=options),
                       patch.dict(os.environ, {"REX_OX_API_REVISION": "21"}),
                       patch.object(sys, "argv", ["lab.py", self.lab.name, *command, "--bin", sys.executable, *options]),
@@ -130,10 +177,10 @@ class LabTests(unittest.TestCase):
                     self.assertNotIn("REX_OX_API_REVISION", env)
 
     def test_revision_pair_accepts_only_the_qualified_range(self):
-        for revision in (28, 29, 30, 31, 32, 33, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55):
+        for revision in (28, 29, 30, 31, 32, 33, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57):
             self.assertEqual(revision_pair(f"{revision},20"), (revision, 20))
             self.assertEqual(revision_pair(f"27,{revision}"), (27, revision))
-        for pair in ("19,20", "55,56", "56,55", "41", "41,41,41", "invalid,41"):
+        for pair in ("19,20", "57,58", "58,57", "41", "41,41,41", "invalid,41"):
             with self.subTest(pair=pair), self.assertRaises(argparse.ArgumentTypeError):
                 revision_pair(pair)
 

@@ -66,6 +66,25 @@ fn network_plugins_are_not_projected_into_server_status() {
 }
 
 #[test]
+fn device_policy_rules_are_not_projected_into_server_status() {
+    let baseline = json!({
+        "pid": 42, "instance_id": "fixture", "session_count": 1,
+        "listeners": [{"endpoint": "unix:///fixture/server.sock", "transport": "unix", "primary": true}],
+    });
+    let status = ServerStatus::parse(&baseline);
+    for rule in [
+        json!({"allowed": true}),
+        json!({"allowed": false, "cause": "key", "key": "allow_network_plugins", "reason": "fixture-only detail"}),
+        json!({"allowed": false}),
+    ] {
+        let mut extended = baseline.clone();
+        extended["device_policy"] = json!({"managed": true, "managed_by": "Lab Alpha", "network_plugins": rule,
+                                           "restart_required": [], "pairing": {"allowed": true}});
+        assert_eq!(ServerStatus::parse(&extended), status);
+    }
+}
+
+#[test]
 fn whoami_preserves_paired_identity_without_mapping_it_to_unix() {
     let identity = ServerWhoami::parse(&json!({
         "principal": {"kind": "paired_device", "transport": "pairing", "display": "Fixture Tablet"}

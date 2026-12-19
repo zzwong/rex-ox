@@ -201,7 +201,7 @@ fn stable_server_selects_only_the_highest_qualified_revision() {
         let w = welcome(selected, 0, 31, "fixture", false);
         assert_eq!(parse_welcome(&w.to_string(), offer).unwrap().info.revision, selected, "cap {cap:?}");
     }
-    for cap in ["32", "39", "41", "47", "52", "55"] {
+    for cap in ["32", "39", "41", "47", "52", "55", "57"] {
         let stable = welcome(31, 0, 31, "fixture", false);
         assert_eq!(parse_welcome(&stable.to_string(), offered_revision(Some(cap))).unwrap().info.revision, 31);
     }
@@ -214,8 +214,12 @@ fn stable_server_selects_only_the_highest_qualified_revision() {
 #[test]
 fn newer_servers_select_the_highest_qualified_revision() {
     for (server_max, cap, selected) in [
-        (60, None, 55),
-        (56, None, 55),
+        (60, None, 57),
+        (58, None, 57),
+        (57, None, 57),
+        (57, Some("56"), 56),
+        (57, Some("55"), 55),
+        (56, None, 56),
         (55, None, 55),
         (55, Some("54"), 54),
         (55, Some("53"), 53),
@@ -247,12 +251,12 @@ fn newer_servers_select_the_highest_qualified_revision() {
         let w = welcome(selected, 0, server_max, "fixture", false);
         assert_eq!(parse_welcome(&w.to_string(), offer).unwrap().info.revision, selected, "cap {cap:?}");
     }
-    for cap in ["19", "56", "1000", "invalid"] {
-        assert_eq!(offered_revision(Some(cap)), 55);
+    for cap in ["19", "58", "1000", "invalid"] {
+        assert_eq!(offered_revision(Some(cap)), 57);
     }
-    let wrong = welcome(56, 0, 56, "fixture", false);
+    let wrong = welcome(58, 0, 58, "fixture", false);
     assert!(parse_welcome(&wrong.to_string(), offered_revision(None)).err().unwrap().is::<CompatibilityError>());
-    let below = welcome(54, 0, 56, "fixture", false);
+    let below = welcome(56, 0, 58, "fixture", false);
     assert!(parse_welcome(&below.to_string(), offered_revision(None)).err().unwrap().is::<CompatibilityError>());
 }
 
@@ -296,7 +300,7 @@ fn r19_only_welcome_reports_a_server_below_the_floor() {
     assert_eq!(unqualified_server_revision(&err), Some(19));
     let message = err.to_string();
     assert!(message.contains("server advertises r19–r19 and selected r19"));
-    assert!(message.contains("supports r20–r55"));
+    assert!(message.contains("supports r20–r57"));
     assert!(message.contains("Use a compatible Rex client or server build"));
 }
 
@@ -439,7 +443,7 @@ async fn host_drag_and_drop_members_leave_rows_and_block_created_unchanged() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let peer = tokio::spawn(async move {
-            let mut ws = accept_revision(&listener, 55, 55).await;
+            let mut ws = accept_revision(&listener, 57, 57).await;
             let request = next_request(&mut ws).await;
             let view = json!({"session_id": "s", "revision": 1, "windows": [
                 {"window_id": "w", "layers": [{"kind": "tiled", "blocks": rows(members)}]}
@@ -454,7 +458,7 @@ async fn host_drag_and_drop_members_leave_rows_and_block_created_unchanged() {
             until_closed(ws).await;
         });
         let (ctl, mut events) = Control::connect(&endpoint).await.unwrap();
-        assert_eq!(ctl.connection_info().unwrap().revision, 55);
+        assert_eq!(ctl.connection_info().unwrap().revision, 57);
         let reply = ctl.call("session.view", json!({"session_id": "s"})).await.unwrap();
         let shown: Vec<_> = crate::session::blocks(&reply)
             .map(|row| (row["block_id"].as_str().unwrap().to_owned(), crate::block_view::Interface::of_row(row)))

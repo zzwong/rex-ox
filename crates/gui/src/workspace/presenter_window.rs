@@ -1438,7 +1438,7 @@ impl PaneDropSizing {
 }
 
 fn pane_window_revision(revision: Option<u64>) -> bool {
-    matches!(revision, Some(20 | 24 | 30..=55))
+    matches!(revision, Some(20 | 24 | 30..=57))
 }
 
 struct PresenterAppearance {

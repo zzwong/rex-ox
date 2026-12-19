@@ -73,7 +73,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_revisions_must_be_offered_by_the_clients(self):
         self.assertEqual(revisions("55,52,53"), [52, 53, 55])
-        for value in ("19", "56", "52,", ""):
+        for value in ("19", "58", "52,", ""):
             with self.subTest(value=value), self.assertRaises((argparse.ArgumentTypeError, ValueError)):
                 revisions(value)
 

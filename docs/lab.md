@@ -22,6 +22,7 @@ NAME picks a lab, and several can run side by side.
 | `multi-host` | one window, two lab servers, host switching, stalled connections, background recovery, pending actions, and a recovery soak |
 | `alert_count.py` | desktop notifications, sounds and badge updates for one event across windows, processes and hosts |
 | `network_plugin_probe.py` | headless comparison of what a server with network plugins sends at each pinned revision |
+| `device_policy_probe.py` | headless comparison of what a server sends at each pinned revision before and after a device policy change |
 | `ownership_probe.py` | headless check of shared PTY size, focus and Undo Close with two control clients |
 | `ownership_close.py` | headless reproduction of the last-tab close interleavings with two control clients |
 | `float_tab_probe.py` | headless check of what a second client sees while a tab's panes move into a float |
@@ -108,7 +109,8 @@ upload the fixture or substitute another build if verification fails.
 For **exact-pin qualification**, use stable 1.0.1 (r28 through r31),
 1.0.2-snapshot.3099 (r32 through r39), 1.0.2-snapshot.3126 (r40),
 1.0.2-preview.3 and 1.0.2-snapshot.3133 (r41), 1.0.2-snapshot.3317 (r42
-through r47), 1.0.2-snapshot.3468 (r48 through r55), preview.25 (r24),
+through r47), 1.0.2-snapshot.3468 (r48 through r55), 1.1.0-preview.1 and
+1.1.0-snapshot.3518 (r56 and r57), preview.25 (r24),
 snapshot.2683 (r25 and the r20 floor), and snapshot.2742 (r26 and r27). Run
 stable without a cap to check the default r31 selection, snapshot.3126
 without a cap to check its r40 selection, preview.3 and snapshot.3133
@@ -116,15 +118,16 @@ without a cap to check their r41 selection, snapshot.3317 without a cap to
 check its r47 selection, 1.0.2-snapshot.3416 without a cap to check its r50
 selection, and snapshot.2742 without a cap to check its r27 selection.
 1.0.2-snapshot.3468 advertises r0–r55; run it without a cap to check that
-the clients select r55. Use explicit caps for the lower pins on those
-builds, including r30 on stable. See
-[Rex API compatibility](rex-api-compatibility.md) for what those checks
+the clients select r55. 1.1.0-preview.1 and 1.1.0-snapshot.3518 advertise
+r0–r57; run them without a cap to check that the clients select r57. Use
+explicit caps for the lower pins on those builds, including r30 on stable.
+See [Rex API compatibility](rex-api-compatibility.md) for what those checks
 cover.
 The channel lists are not a historical index. The stable 1.0.1 Linux x86-64
 GNU executable SHA-256 is
 `302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f`.
 The table below records the Linux x86-64 GNU executables for the r40, r41,
-r47, r50 and r55 pins, and the
+r47, r50, r55 and r57 pins, and the
 [startup qualification fixture table](#qualify-persistent-local-server-startup)
 records the other pins. If you cannot obtain and verify an exact build, skip
 and report the pinned checks that need it. Do not substitute a current channel
@@ -138,6 +141,8 @@ build and report it as qualification.
 | `1.0.2-snapshot.3317` | `78afbd3a` | 47 | `87a20e0d9edfa0f34ebdc731866670a3211b2f5c3c66fb71aa91e53a3281fccb` |
 | `1.0.2-snapshot.3416` | `f0eaa2ae` | 50 | `264dc38f3b3438f4d260062eb3126aa22cb356eae22e159d80ef265ca864c694` |
 | `1.0.2-snapshot.3468` | `55819dab` | 55 | `9786dd867fad749de2e70900508a49ff1fdc1235a7f58e95362a4231bf3d8d91` |
+| `1.1.0-preview.1` | `02a71f8d` | 57 | `c3aed652fedbb66a292985b7e36a5cacc9cb2525688687046015ccda0439c70f` |
+| `1.1.0-snapshot.3518` | `73131c72` | 57 | `807815ed5f26f3657737110d781d8c6bf7b6cf9deb7e94e3fe2e5cb1889ce34e` |
 
 For matrix commands below, set `REX_FIXTURES` to a directory you choose and
 put the verified executables in these version-named subdirectories:
@@ -161,6 +166,8 @@ $REX_FIXTURES/
   1.0.2-snapshot.3317/rex
   1.0.2-snapshot.3416/rex
   1.0.2-snapshot.3468/rex
+  1.1.0-preview.1/rex
+  1.1.0-snapshot.3518/rex
 ```
 
 Some checks below also use snapshot.2819 (r30) with the client pinned to r20,
@@ -181,8 +188,9 @@ not prove it used lavapipe. For Wayland runs: `gnome-shell`, `dbus-daemon`,
 Installing an extension at startup adds `glib-compile-schemas`.
 
 Bubblewrap (`bwrap`) with unprivileged user and network namespaces is
-needed only for `server start --extra-listen`/`--net-plugin`,
-`network_plugin_probe.py` and the `alert_count.py tailscale` scenario.
+needed only for `server start` with `--extra-listen`, `--net-plugin` or
+`--device-policy`, `network_plugin_probe.py`, `device_policy_probe.py` and
+the `alert_count.py tailscale` scenario.
 
 ## From a clean checkout to a screenshot
 
@@ -212,7 +220,7 @@ window opens; to change one later, `gui stop` and start it again.
 
 Pass `--api-revision 20` to `gui start` or `tui` to exercise the floor on a
 newer server. The kit sets `REX_OX_API_REVISION` only for that client launch;
-the kit rejects values below r20, and the client ignores values above r55.
+the kit rejects values below r20, and the client ignores values above r57.
 A single-client lab can drive a private build that supports a different
 maximum. Confirm the selected revision before counting a pinned run.
 
@@ -713,6 +721,7 @@ tools/lab/addressed_key_probe.py keys-r41 --rex "$REX_FIXTURES/1.0.2-preview.3/r
 tools/lab/addressed_key_probe.py keys-r47 --rex "$REX_FIXTURES/1.0.2-snapshot.3317/rex" --revision 47
 tools/lab/addressed_key_probe.py keys-r52 --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" --revision 52
 tools/lab/addressed_key_probe.py keys-r55 --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" --revision 55
+tools/lab/addressed_key_probe.py keys-r57 --rex "$REX_FIXTURES/1.1.0-preview.1/rex" --revision 57
 ```
 
 With tab D active and tiled pane A focused, the writer sends `client.key`
@@ -1085,6 +1094,36 @@ replies and events, with error text and sign-in links replaced by
 tools/lab/network_plugin_probe.py plugins --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" \
     --plugin "$REX_FIXTURES/1.0.2-snapshot.3416/rex-net-tailscale" \
     --revisions 52,53,54,55 --out "$TMPDIR/plugins.json"
+```
+
+## Device policy fixture
+
+A device policy limits the remote features a Rex server may serve. On
+Linux the server reads it from `/etc/rex/device-policy.jsonc` and trusts
+it only if root owns it. `server start --device-policy FILE` runs the
+server under `bwrap` in the loopback-only root described above, as root
+inside its own user namespace, with a private copy of `/etc`. The kit
+copies FILE into the lab's `device-policy` directory, which the sandbox
+shows as `/etc/rex`, so writing `device-policy/device-policy.jsonc` in
+the lab directory changes the policy the running server reads. The host's
+`/etc/rex` is never read or written. `--allow-anonymous` lets callers on an
+`--extra-listen` listener connect without a pairing; the kit refuses it
+without one, so the anonymous listener stays inside the sandbox.
+
+`device_policy_probe.py` starts a lab server with a TCP listener on
+`127.0.0.1` that allows anonymous callers, under a synthetic policy
+managed by Lab Alpha. At each pinned revision it reads the server, issues a
+data ticket for itself and one with `forwarded_for`, and records the
+events it receives. It then writes a policy that turns off anonymous
+callers and network plugins, waits up to 150 seconds for the server to
+close the TCP listener, and reads everything again. It checks that the
+`network_plugins` rule appears only from r57, that the listener leaves
+`listeners`, and that nothing else differs from the lowest pin. Each check
+prints one JSON line with PASS or FAIL, and `--out` keeps the replies.
+
+```sh
+tools/lab/device_policy_probe.py policy --rex "$REX_FIXTURES/1.1.0-preview.1/rex" \
+    --revisions 55,56,57 --out "$TMPDIR/policy.json"
 ```
 
 ## Check live desktop theme following

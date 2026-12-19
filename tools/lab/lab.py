@@ -4,8 +4,9 @@
 usage: tools/lab/lab.py NAME COMMAND ...
 
   server start --rex PATH [--restore]  start a Rex server on the lab's own socket
-               [--extra-listen ENDPOINT] [--net-plugin NAME=PATH]
-                                  with network plugins, in a loopback-only network
+               [--extra-listen ENDPOINT] [--net-plugin NAME=PATH] [--allow-anonymous]
+               [--device-policy FILE]
+                                  with network plugins or a device policy, in a loopback-only network
   server stop
   rex [--relay] ARGS...           run the Rex CLI against the lab's server
   session LABEL [-- COMMAND...]   make a session, in the lab's HOME
@@ -88,14 +89,37 @@ def net_plugin(value: str) -> tuple[str, str]:
     return name, path
 
 
-def network_sandbox(lab: Lab, rex: str) -> list:
+def network_sandbox(lab: Lab, rex: str, policy: bool = False) -> list:
     """A loopback-only network for the server and the plugins it starts."""
     # Rex refuses a plugin below a directory another account owns, so / must be the caller's, not unmapped root.
-    return ["bwrap", "--unshare-user", "--unshare-net", "--unshare-ipc",
+    user = ["--unshare-user"]
+    etc = ["--ro-bind", "/etc", "/etc"]
+    if policy:
+        # Rex trusts a device policy only if root owns it, so the caller is root inside.
+        user += ["--uid", "0", "--gid", "0"]
+        etc = ["--overlay-src", "/etc", "--tmp-overlay", "/etc", "--ro-bind", str(lab.dir / DEVICE_POLICY_DIR), "/etc/rex"]
+    return ["bwrap", *user, "--unshare-net", "--unshare-ipc",
             "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/lib", "/lib",
-            "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin", "--ro-bind", "/etc", "/etc",
+            "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin", *etc,
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
             "--bind", str(lab.dir), str(lab.dir), "--ro-bind", str(Path(rex).parent), str(Path(rex).parent), "--"]
+
+
+# The sandbox shows this lab directory as /etc/rex, so writing its policy file changes the server's policy.
+DEVICE_POLICY_DIR = "device-policy"
+DEVICE_POLICY_FILE = "device-policy.jsonc"
+
+
+def install_device_policy(lab: Lab, policy):
+    if policy is None:
+        return
+    if not Path(policy).is_file():
+        raise SystemExit(f"no device policy at {policy}")
+    directory = lab.dir / DEVICE_POLICY_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / DEVICE_POLICY_FILE
+    shutil.copyfile(policy, target)
+    target.chmod(0o644)
 
 
 def install_net_plugins(lab: Lab, plugins):
@@ -111,19 +135,24 @@ def install_net_plugins(lab: Lab, plugins):
         target.chmod(0o755)
 
 
-def server_start(lab: Lab, rex: str, *, restore: bool = False, extra_listen=(), net_plugins=()):
+def server_start(lab: Lab, rex: str, *, restore: bool = False, extra_listen=(), net_plugins=(),
+                 allow_anonymous: bool = False, device_policy=None):
     with lab.require_unreserved():
-        _server_start(lab, rex, restore=restore, extra_listen=extra_listen, net_plugins=net_plugins)
+        _server_start(lab, rex, restore=restore, extra_listen=extra_listen, net_plugins=net_plugins,
+                      allow_anonymous=allow_anonymous, device_policy=device_policy)
 
 
-def _server_start(lab: Lab, rex: str, *, restore: bool = False, extra_listen=(), net_plugins=()):
+def _server_start(lab: Lab, rex: str, *, restore: bool = False, extra_listen=(), net_plugins=(),
+                  allow_anonymous: bool = False, device_policy=None):
     """Start the server while the caller holds the lab name lock."""
     rex = str(Path(rex).resolve())
     if not Path(rex).is_file():
         raise SystemExit(f"no Rex binary at {rex}")
-    sandboxed = bool(extra_listen or net_plugins)
+    if allow_anonymous and not extra_listen:
+        raise SystemExit("--allow-anonymous needs --extra-listen, whose listeners stay inside the sandbox")
+    sandboxed = bool(extra_listen or net_plugins or device_policy is not None)
     if sandboxed and not shutil.which("bwrap"):
-        raise SystemExit("network plugins need bwrap, which runs the server in a loopback-only network")
+        raise SystemExit("network plugins and device policies need bwrap, which runs the server in a loopback-only network")
     lab.make()
     with lab.state_lock():
         # Don't unlink the socket of a server another start just registered.
@@ -135,11 +164,15 @@ def _server_start(lab: Lab, rex: str, *, restore: bool = False, extra_listen=(),
         lab.sock.unlink(missing_ok=True)
         # Leftover helpers would otherwise run outside bwrap on the next start.
         shutil.rmtree(lab.dir / "config" / "rex" / "net", ignore_errors=True)
+        shutil.rmtree(lab.dir / DEVICE_POLICY_DIR, ignore_errors=True)
         install_net_plugins(lab, net_plugins)
+        install_device_policy(lab, device_policy)
         argv = [rex, "server", "run", "--listen", f"unix://{lab.sock}", "--state-dir", str(lab.dir / "server-state"),
                 f"--restore={'true' if restore else 'false'}", "--config", str(config)]
         argv += [arg for endpoint in extra_listen for arg in ("--extra-listen", endpoint)]
-        lab.spawn("server", network_sandbox(lab, rex) + argv if sandboxed else argv, lab.env())
+        argv += ["--allow-anonymous"] if allow_anonymous else []
+        sandbox = network_sandbox(lab, rex, policy=device_policy is not None)
+        lab.spawn("server", sandbox + argv if sandboxed else argv, lab.env())
         with lab.edit_state() as state:
             state["rex"] = rex
         wait_for(lab.sock, 20, "the server's socket")
@@ -315,7 +348,7 @@ def display_env(lab: Lab) -> dict:
 
 
 API_MIN_REVISION = 20
-API_MAX_REVISION = 55
+API_MAX_REVISION = 57
 # From r33 the server ignores the boolean `undoable` without an error and closes at once.
 TIMED_UNDO_REVISION = 33
 
@@ -695,6 +728,9 @@ def parser() -> argparse.ArgumentParser:
                    help="also listen on ENDPOINT, such as lab://alpha for the plugin rex-net-lab")
     s.add_argument("--net-plugin", action="append", default=[], type=net_plugin, metavar="NAME=PATH",
                    help="install PATH as the network plugin rex-net-NAME")
+    s.add_argument("--allow-anonymous", action="store_true",
+                   help="admit anonymous callers on the extra TCP listeners, which only the sandbox can reach")
+    s.add_argument("--device-policy", metavar="FILE", help="run the server under the device policy in FILE")
 
     r = sub.add_parser("rex")
     r.add_argument("--relay", action="store_true")
@@ -846,7 +882,8 @@ def main():
         if not args.rex:
             raise SystemExit("server start needs --rex PATH")
         server_start(lab, args.rex, restore=args.restore, extra_listen=args.extra_listen,
-                     net_plugins=args.net_plugin)
+                     net_plugins=args.net_plugin, allow_anonymous=args.allow_anonymous,
+                     device_policy=args.device_policy)
         return
     with lab.require_unreserved():
         return _run_command(lab, args, p)
@@ -854,8 +891,9 @@ def main():
 
 def _run_command(lab: Lab, args, p: argparse.ArgumentParser):
     if args.cmd == "server":
-        if args.restore or args.extra_listen or args.net_plugin:
-            p.error("--restore, --extra-listen and --net-plugin are only valid with server start")
+        if args.restore or args.extra_listen or args.net_plugin or args.allow_anonymous or args.device_policy:
+            p.error("--restore, --extra-listen, --net-plugin, --allow-anonymous and --device-policy "
+                    "are only valid with server start")
         with lab.state_lock():
             lab.stop("server")
             lab.sock.unlink(missing_ok=True)
