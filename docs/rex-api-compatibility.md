@@ -621,17 +621,15 @@ A server can run a block on another server from its `hosts.list`. In a
 lab, a second 1.0.2-snapshot.3468 server was added to the first server's
 host list with `hosts.put` and a `unix://` endpoint. A session on the
 first server got a local terminal and, beside it, a terminal split from a
-layout leaf that named that host. The first split right after `hosts.put`
-sometimes failed with `conflict` while the server connected to the host; a
-repeat with the same idempotency key succeeded.
+layout leaf that named that host.
 
 From r48 the remote terminal's row in `session.view` and
 `session.list_blocks` carries `host`, the ID from `hosts.list`. At r47
 the same row omits it. Rows of local blocks are the same at both pins.
 
-In an X11 lab, `rex-gui` opened that session at the default r52 and capped
-at each of r48 through r51, and **Copy Version Info** showed the expected
-negotiated revision. The remote pane drew its prompt and output. Text
+In an X11 lab, `rex-gui` opened that session capped at each of r48 through
+r51, where **Copy Version Info** showed the expected negotiated revision,
+and at the default r52. The remote pane drew its prompt and output. Text
 typed into it reached its shell: the server's capture of that pane showed
 the output and the local pane's capture did not. **Close Pane** then removed
 the pane from the session view and the block list. Typing and closing also
@@ -720,8 +718,8 @@ session with `undoable_for_secs: 60`, `undoable_for_secs: 600`,
 closes matched the "from r33" column, and `undoable_for_secs: 600`
 restored the original IDs like 60. Stable 1.0.1 at r31 matched its column
 in 12 closes with the same four arguments, and `undoable_for_secs: 600`
-returned `not_found` like 60. At each of r48 through r52, a session closed with
-`undoable_for_secs: 60` returned `not_found` 66 seconds later.
+returned `not_found` like 60. At each of r48 through r52, a session closed
+with `undoable_for_secs: 60` returned `not_found` 66 seconds later.
 
 Stable 1.0.1 uses the same close argument at r31 as at r30. The paired
 replay restored a pane, tab and session at both pins. An undoable close of
@@ -2065,8 +2063,8 @@ The same file holds more opt-in probes, run the same way by name:
   capped r30, snapshot.3099 at r33 and r39, preview.2 at r37,
   snapshot.3126 at r30, r33, r36, r39 and r40, snapshot.3133 at r40 and
   r41, preview.3 at r41, snapshot.3317 at r41 through r47,
-  snapshot.3416 at r50 and snapshot.3468 at r47 through r52. For the
-  stable refusal controls, cap at r29 or r27. For servers without these
+  snapshot.3416 at r47 and r50 and snapshot.3468 at r47 through r52. For
+  the stable refusal controls, cap at r29 or r27. For servers without these
   methods, use snapshot.2742 at r27 or snapshot.2683 capped at r20. Never
   run it on a server with a pairing window or paired devices.
 
