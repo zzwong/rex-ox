@@ -579,7 +579,13 @@ fn group_focus_request(
                 if session == &origin.session
         )
     });
-    if !same_session {
+    // An origin taken before the closes settled can name a member; focusing it would undo nothing.
+    let origin_restored = restored.iter().any(|outcome| match outcome {
+        UndoOutcome::Restored { tab: Some(tab), .. } => tab == &origin.tab,
+        UndoOutcome::RestoredPane { block, .. } => block == &origin.pane,
+        _ => false,
+    });
+    if !same_session || origin_restored {
         return None;
     }
     match kind? {
@@ -941,8 +947,9 @@ pub(super) async fn run_ordered(
                         kind.map(|kind| UndoOutcome::Group { kind, total, restored, unanswered, failure })
                     };
                     if let Some((method, payload)) = focus_request {
-                        // Best effort: a gone origin leaves focus where Undo Close put it.
-                        let _ = worker.request_on_connection(connection, method, payload).await;
+                        // Best effort: if it fails, focus stays on what the last undo reopened.
+                        let focused = worker.request_on_connection(connection, method, payload).await;
+                        unknown |= focused.as_ref().is_err_and(control::is_outcome_unknown);
                     }
                     if let Some(focus) = focus {
                         focus.observe(&worker, &replies, unknown).await;

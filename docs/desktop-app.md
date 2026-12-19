@@ -905,9 +905,9 @@ the whole group in its original order and shows "Reopened 4 tabs" or, when
 some holds expired, "Reopened 2 of 4 tabs". If every hold expired, **Undo
 Close** says "Nothing to reopen". If the server stops answering partway, the
 notice says how many returned and that the server did not answer about the
-rest, and the app sends no more undo requests for that group. Focus returns
-to the tab or pane that was showing when you chose **Undo Close**, even if
-you have since opened another tab and moved to it. Any other close or **Undo
+rest, and the app sends no more undo requests for that group. Focus then
+returns to the tab or pane you were in when you chose **Undo Close**: the
+one you kept, unless you moved to another since. Any other close or **Undo
 Close** forgets the group, so the next **Undo Close** reopens one close as
 usual.
 
