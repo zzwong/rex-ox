@@ -24,9 +24,9 @@ with `release verify-asset` support. Run makepkg as an ordinary user.
 ```sh
 cd packaging/arch
 makepkg -s --verifysource
-gh release verify-asset v1.6.0 rex-ox-1.6.0-linux-x86_64.tar.gz --repo zzwong/rex-ox
+gh release verify-asset v1.7.0 rex-ox-1.7.0-linux-x86_64.tar.gz --repo zzwong/rex-ox
 makepkg -s
-sudo pacman -U ./rex-ox-bin-1.6.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./rex-ox-bin-1.7.0-1-x86_64.pkg.tar.zst
 pacman -Qkk rex-ox-bin
 pacman -Qo /usr/bin/rex-gui /usr/bin/rex-tui
 rex-gui --version
@@ -56,14 +56,14 @@ previous package file. Close both clients and repeat the build and
 
 The x86-64 check used an Arch container with pacman 7.1.0. The container
 normally excludes documentation. The check enabled it for the file
-audit. With both release archives verified, makepkg built 1.5.0 and
-1.6.0. Pacman refused an unmanaged executable, then installed, upgraded,
-downgraded and removed the package with the settings fixture intact.
-Checks covered package ownership, shared libraries, desktop entry
-validation, binary equality and versions. The installed 1.4.0 launcher
-opened an isolated session on X11 and GNOME Wayland. The terminal client
-drew a computed shell result and detached on Rex Server 1.0.1.
-Other architectures have no qualification.
+audit. With both release archives verified, makepkg built 1.6.0 and
+1.7.0. Pacman installed, upgraded, downgraded and removed the package,
+and the installed binaries matched the archive. The refusal of an
+unmanaged executable, the settings fixture, package ownership, shared
+libraries and desktop entry validation were last checked with 1.5.0 and
+1.6.0. The installed 1.4.0 launcher opened an isolated session on X11
+and GNOME Wayland. The terminal client drew a computed shell result and
+detached on Rex Server 1.0.1. Other architectures have no qualification.
 
 For each new stable release, verify the asset first. Update `pkgver`
 and `sha256sums`, reset `pkgrel` to 1 and repeat the checks above in a
