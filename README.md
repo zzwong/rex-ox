@@ -98,17 +98,17 @@ curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
 
 The installer needs `curl` and `jq`. It uses a system package on Ubuntu, Debian, and Fedora on x86-64 and AArch64. It uses a per-user tarball on Fedora Atomic, on other glibc systems, and for older AArch64 releases without a native package. Replace `sh` in the command with `sh -s -- --tarball` to choose a per-user install. The installer checks SHA-256 and verifies the release manifest signature if Cosign 3.1.6 or newer is on `PATH`. It prints the versions of `rex-gui` and `rex-tui` after installation.
 
-A per-user install puts both clients in `~/.local/bin`. If your shell cannot find them, add that directory to `PATH`. Rex Server is a separate install: the [Quick start](#quick-start) shows how to start one, open a first session and check the versions. To update or remove Rex Ox later, see [Update or roll back](#update-or-roll-back) and [Remove](#remove). Steps that differ by distribution are under [Terminal client only](#terminal-client-only), [Arch Linux](#arch-linux) and [Manual install](#manual-install).
+A per-user install puts both clients in `~/.local/bin`. If your shell cannot find them, add that directory to `PATH`. Rex Server is a separate install: the [Quick start](#quick-start) shows how to start one, open a first session and check the versions. To update or remove Rex Ox later, see [Update or roll back](#update-or-roll-back) and [Remove](#remove). Steps that differ by distribution are under [Arch Linux](#arch-linux) and [Manual install](#manual-install). To install only `rex-tui`, see [Terminal client only](#terminal-client-only).
 
 ### Terminal client only
 
-`rex-tui` needs no desktop, but the installer has no terminal-only option. It runs `--version` on both clients before it installs either, and `rex-gui` links libxcb, libxkbcommon and libxkbcommon-x11 at startup. Without them the installer stops with `Could not run rex-gui --version`. Install `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0` on Debian and Ubuntu, or `libxcb`, `libxkbcommon` and `libxkbcommon-x11` on Fedora, and ask for a tarball so the installer does not pull in the desktop graphics stack:
+To install only `rex-tui`, pass `--terminal-only`:
 
 ```sh
-curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --tarball
+curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --terminal-only
 ```
 
-`rex-tui` itself needs only glibc 2.39 or newer and libgcc.
+The option installs only `rex-tui` per user, on every distribution, with no desktop app, launcher or icons. It needs only glibc 2.39 or newer and libgcc. `--update` keeps the install terminal-only. To add the desktop app, run `--uninstall`, then run the plain install command. Settings are kept.
 
 ### Update or roll back
 

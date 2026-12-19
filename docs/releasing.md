@@ -493,12 +493,13 @@ There are three ways to install a release:
 The [README installer](../README.md#install) needs `curl` and `jq`. It
 installs the latest release, or the exact tag you pass with
 `sh -s -- --version vX.Y.Z` in place of `sh`. Pass `--tarball` to choose
-a per-user install. Fedora Atomic, other distributions and AArch64
-releases through `v1.1.0` get a tarball by default. Tarball installs need
-the runtime libraries listed below. If both installed clients match the
-requested version, the installer skips the package download. A system
-package install leaves per-user files in place and warns if they take
-precedence on `PATH`.
+a per-user install. Pass `--terminal-only` to install only `rex-tui`
+per user; updates keep that install terminal-only. Fedora Atomic, other
+distributions and AArch64 releases through `v1.1.0` get a tarball by
+default. Tarball installs need the runtime libraries listed below. If
+both installed clients match the requested version, the installer skips
+the package download. A system package install leaves per-user files in
+place and warns if they take precedence on `PATH`.
 
 You trust the one-line script you download and run. It checks SHA-256
 for every package it downloads. Without `cosign` on `PATH`, SHA-256 checks
@@ -554,7 +555,8 @@ it or follow the package instructions in the release notes. Removing
 
 For tarballs, use the original `REX_OX_BIN` and `XDG_DATA_HOME` if set.
 The installer checks both new clients before switching them and the
-desktop files together. It keeps the previously selected release. If a
+desktop files together. A terminal-only install checks and switches
+`rex-tui` alone. It keeps the previously selected release. If a
 download, verification or staging step fails, the old release stays
 selected.
 

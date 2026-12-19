@@ -179,7 +179,7 @@ valid_version() {
 
 versions() (
     expected=${2:-}
-    for client in rex-gui rex-tui; do
+    for client in $clients; do
         # --version needs no Rex server. Check the selected file, not a copy on PATH.
         # Version probes must never inherit the supervisor's commit channel.
         if ! output=$("$1/$client" --version </dev/null 3<&- 4>&-); then
@@ -203,6 +203,7 @@ reported_version() {
     first_line=${1%%'
 '*}
     first_line=${first_line#rex-gui }
+    first_line=${first_line#rex-tui }
     printf '%s\n' "${first_line%% *}"
 }
 
@@ -269,17 +270,46 @@ install_native() {
     if [ "$mode" = update ]; then say "Use $manager to roll back a system package."; fi
 }
 
-links() {
-    "$1" "$bin/rex-gui" bin/rex-gui
-    "$1" "$bin/rex-tui" bin/rex-tui
+# A terminal-only release records rex-tui and no rex-gui.
+terminal_release() {
+    [ -f "$store/$1/.payload.sha256" ] && [ ! -L "$store/$1/.payload.sha256" ] &&
+        awk '$2 == "bin/rex-gui" { gui = 1 } $2 == "bin/rex-tui" { tui = 1 } END { exit !(tui && !gui) }' \
+            "$store/$1/.payload.sha256"
+}
+
+desktop_path() {
+    case $1 in bin/rex-gui|share/applications/*|share/icons/*) return 0 ;; esac
+    return 1
+}
+
+desktop_links() {
     "$1" "$data/applications/$app.desktop" "share/applications/$app.desktop"
     for size in 16 24 32 48 64 128 256 512; do
         icon=icons/hicolor/${size}x$size/apps/$app.png
         "$1" "$data/$icon" "share/$icon"
     done
+}
+
+links() {
+    if [ "$profile" = full ]; then "$1" "$bin/rex-gui" bin/rex-gui; fi
+    "$1" "$bin/rex-tui" bin/rex-tui
+    if [ "$profile" = full ]; then desktop_links "$1"; fi
     for legal in doc/rex-ox/THIRD-PARTY-NOTICES.txt licenses/rex-ox/LICENSE; do
         "$1" "$data/$legal" "share/$legal"
     done
+}
+
+# Uninstall also clears desktop links into this store left by a full install.
+public_links() {
+    if [ "$profile" = terminal ]; then
+        "$1" "$bin/rex-gui" bin/rex-gui
+        desktop_links "$1"
+    fi
+    links "$1"
+}
+
+refuse_desktop_link() {
+    if literal_link "$1" "$store/current/$2"; then die "$both_clients"; fi
 }
 
 release_path() (
@@ -523,6 +553,18 @@ check_roots() {
             user_dir "$store/$old"
         fi
     fi
+    profile=full
+    if [ -n "$old" ] && terminal_release "$old"; then
+        profile=terminal
+    elif [ -n "$terminal_only" ]; then
+        if [ -n "$old" ] || legacy_records || exists "$data/$marker_name"; then die "$both_clients"; fi
+        profile=terminal
+    fi
+    clients='rex-gui rex-tui'
+    [ "$profile" = full ] || clients=rex-tui
+    if [ "$profile" = terminal ] && [ -n "$base" ]; then
+        die 'Supervised operations require a one-line install with both clients.'
+    fi
     if [ "$mode" = uninstall ]; then
         # A data-only receipt can belong to a source install with a different bin root.
         if legacy_records; then die 'Move this exact-tag install to the one-line layout with --update before running --uninstall.'; fi
@@ -532,7 +574,7 @@ check_roots() {
             if [ -d "$bin" ] && [ -z "$bin_locked" ] && ! [ "$bin" -ef "$HOME" ]; then
                 die 'The bin root appeared during uninstall. Rerun with the same roots.'
             fi
-            links check_uninstall_link
+            public_links check_uninstall_link
         fi
         return
     fi
@@ -540,6 +582,10 @@ check_roots() {
         [ -z "$base" ] || die 'Supervised operations require a completed one-line install.'
         [ "$mode" != rollback ] || die 'Finish adopting this exact-tag install with --update. Adoption does not save a previous version.'
         check_legacy
+    fi
+    if [ "$profile" = terminal ] && [ -n "$owned" ]; then
+        refuse_desktop_link "$bin/rex-gui" bin/rex-gui
+        desktop_links refuse_desktop_link
     fi
     links check_link
     if [ -n "$base" ]; then
@@ -581,6 +627,14 @@ inspect_tarball() {
 stage_tarball() {
     tar -xzf "$scratch/$package" --strip-components=1 --no-same-owner --no-same-permissions \
         -C "$prepared" || die "Could not unpack the tarball into $data. Check that it has free space."
+    if [ "$profile" = terminal ]; then
+        rm -rf -- "$prepared/bin/rex-gui" "$prepared/share/applications" "$prepared/share/icons"
+        for file in "$prepared/bin/rex-tui" "$prepared/share/doc/rex-ox/THIRD-PARTY-NOTICES.txt" \
+            "$prepared/share/licenses/rex-ox/LICENSE"; do
+            [ -s "$file" ] && [ -f "$file" ] || die 'The tarball is missing a required file.'
+        done
+        return
+    fi
 
     desktop=$prepared/share/applications/$app.desktop
     for file in "$prepared/bin/rex-gui" "$prepared/bin/rex-tui" "$desktop" \
@@ -616,6 +670,7 @@ record_payload() (
     # Record the verified payload after rewriting the local launcher.
     awk '/^-/ { sub(/^[^/]*\//, "", $6); print $6 }' "$scratch/members" > "$scratch/files"
     while IFS= read -r name; do
+        if [ "$profile" = terminal ] && desktop_path "$name"; then continue; fi
         sha256sum -- "$name" || exit 1
     done < "$scratch/files" > .payload.sha256
 )
@@ -863,6 +918,12 @@ confirm_rollback() (
         "$previous" "$restored_id" "$consumed" "$outgoing" > "$file"
 )
 
+kept_terminal() {
+    if [ "$profile" = terminal ] && [ -z "$terminal_only" ]; then
+        say 'Kept the terminal-only install. To add the desktop app, run --uninstall, then install again.'
+    fi
+}
+
 install_tarball() {
     expected_selection=$owned/$old/$legacy_version/$legacy_view/$legacy_object
     if [ "$mode" != apply ]; then lock_tarball_roots create; fi
@@ -944,10 +1005,15 @@ install_tarball() {
     switch_tarball "$selected"
     staged=''
     prune_releases "$selected" "$previous"
-    if [ -z "$owned$legacy_version$rc" ]; then
+    if [ -z "$owned$legacy_version$rc" ] && [ "$profile" = full ]; then
         mark_fresh_install || say 'Could not save the background download default.'
     fi
-    say "Installed Rex Ox $version in $bin."
+    if [ "$profile" = terminal ]; then
+        say "Installed the Rex Ox terminal client $version in $bin."
+    else
+        say "Installed Rex Ox $version in $bin."
+    fi
+    kept_terminal
     printf '%s\n' "$output"
 }
 
@@ -956,6 +1022,9 @@ rollback_tarball() {
     previous=$(previous_release) && [ -d "$store/$previous" ] && [ ! -L "$store/$previous" ] ||
         die 'No previous tarball is available. Only an update saves the previous release.'
     user_dir "$store/$previous"
+    previous_profile=full
+    if terminal_release "$previous"; then previous_profile=terminal; fi
+    [ "$previous_profile" = "$profile" ] || die 'The previous tarball has different clients. Nothing was switched.'
     installed_tarball_ok "$previous" || die 'The previous tarball has missing or changed files. Nothing was switched.'
     output=$(versions "$store/$previous/bin") || die 'Could not run the previous tarball. Nothing was switched.'
     if [ -n "$base" ]; then check_roots; fi
@@ -1013,7 +1082,7 @@ match_public_profile_link() {
 
 is_public_profile_link() (
     candidate=$1 public_link=''
-    links match_public_profile_link
+    public_links match_public_profile_link
     [ -n "$public_link" ]
 )
 
@@ -1093,12 +1162,12 @@ check_uninstall_tree() (
         "${state_root%.}" "$HOME/.config" "$HOME/.local/state"; do
         check_profile_path "$profile_root"
         check_profile_search "$resolved"
-        for profile in "$profile_root/rex-gui" "$profile_root/rex-tui" "$profile_root/rex"; do
+        for profile_dir in "$profile_root/rex-gui" "$profile_root/rex-tui" "$profile_root/rex"; do
             # Check the original path too: realpath can collapse an inaccessible component before '..'.
-            check_profile_search "$profile"
-            check_profile_path "$profile"
+            check_profile_search "$profile_dir"
+            check_profile_path "$profile_dir"
             check_profile_search "$resolved"
-            if [ -d "$profile" ]; then check_profile_links "$profile"; fi
+            if [ -d "$profile_dir" ]; then check_profile_links "$profile_dir"; fi
         done
     done
     no_store_mounts "$removal_root" || die "Could not rule out mounts in $removal_root."
@@ -1229,7 +1298,7 @@ uninstall_tarball() {
     unrecorded_trash=''
     removed_identity=$(fresh_identity "$store" 2>/dev/null) || removed_identity=''
     # Keep the store until every public link has been checked and removed or left in place.
-    links remove_link
+    public_links remove_link
     user_dir "$store"
     # Move the entire store aside before deleting records so a rerun can prune it.
     if [ "$rename_with_mv" = yes ]; then
@@ -1247,7 +1316,7 @@ uninstall_tarball() {
 }
 
 warn_tarball_path() {
-    for client in rex-gui rex-tui; do
+    for client in $clients; do
         resolved=$(command -v "$client") || resolved=''
         if [ -z "$resolved" ] || ! [ "$resolved" -ef "$bin/$client" ]; then
             say "Put $bin first on PATH to run the installed clients by name."
@@ -1811,7 +1880,9 @@ supervised_update() {
 main() {
     tag='' kind='' mode=install package_only='' prepared='' staged='' scratch='' switch_dir='' record=''
     bin_locked='' data_locked='' prepare_stage='' adoption_stage='' link_tmp='' unrecorded_trash=''
+    terminal_only='' profile=full clients='rex-gui rex-tui'
     legacy_name=.rex-ox-releases-v1 marker_name=.rex-ox-install-v1.json
+    both_clients='These roots have both Rex Ox clients. Run --uninstall, then install again with --terminal-only.'
     base='' saved='' receipt='' background='' expected_id='' saved_id=''
     case ${1:-} in
         --prepare-tarball|--apply-tarball)
@@ -1855,12 +1926,14 @@ main() {
     while [ "$#" -gt 0 ]; do
         case $1 in
             --help)
-                printf '%s\n' 'Usage: sh install.sh [--update] [--version vX.Y.Z] [--tarball]' \
+                printf '%s\n' 'Usage: sh install.sh [--update] [--version vX.Y.Z] [--tarball] [--terminal-only]' \
                     '       sh install.sh --update --package [--version vX.Y.Z]' \
                     '       sh install.sh --rollback' \
                     '       sh install.sh --uninstall' \
-                    'Install both Rex Ox clients from the latest GitHub release, or choose an exact tag.' \
+                    'Install Rex Ox from the latest GitHub release, or choose an exact tag.' \
                     'Use --tarball to install per user even on a system with a native package.' \
+                    'Use --terminal-only to install only rex-tui per user, with no desktop app, launcher or icons.' \
+                    'Updates keep a terminal-only install terminal-only. To add the desktop app, run --uninstall, then install again.' \
                     'Testers can pass --tarball --version vX.Y.Z-rc.N to try a release candidate in test roots.' \
                     'Use --update to upgrade an existing install. A tarball at the selected roots takes priority.' \
                     'Use --update --package to upgrade only the installed system package with apt or dnf.' \
@@ -1879,11 +1952,20 @@ main() {
                 tag=$2
                 shift ;;
             --tarball) kind=tar ;;
+            --terminal-only) terminal_only=yes ;;
             --package) package_only=yes ;;
             *) die "Unknown option: $1. Run with --help." ;;
         esac
         shift
     done
+    if [ -n "$terminal_only" ]; then
+        [ -z "$package_only" ] || die 'Choose either --package or --terminal-only.'
+        case $mode in
+            rollback) die '--rollback restores the saved release with its clients. Run it without --terminal-only.' ;;
+            uninstall) die '--uninstall cannot be combined with --terminal-only.' ;;
+        esac
+        kind=tar
+    fi
     if [ -n "$package_only" ]; then
         [ "$mode" = update ] || die 'Use --package only with --update.'
         [ "$kind" != tar ] || die 'Choose either --package or --tarball.'
@@ -2021,6 +2103,7 @@ main() {
         links make_link
         prune_releases "$old" "$(previous_release || :)"
         say "Rex Ox $version is already up to date."
+        kept_terminal
         printf '%s\n' "$installed"
         warn_tarball_path
         return
