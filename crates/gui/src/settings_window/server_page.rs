@@ -25,6 +25,7 @@ use super::{
         server_confirm_copy, ssh_start_message, stop_server_target,
     },
     pages_core::detail_kv,
+    pairing_sheet::{ChoiceAction, PairingSheet, SENTENCE_TUNNEL, SheetPhase, approved_copy, link_expiry_note},
     server_binary::read_local_installation,
 };
 use crate::{
@@ -556,7 +557,7 @@ impl SettingsWindow {
         &mut self,
         info: ServerLiveInfo,
         pairing_policy: Option<PairingPolicy>,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         if self.server_state.ready_info().is_none_or(|old| old.status.started_at != info.status.started_at) {
             self.server_uptime_task = None;
@@ -575,6 +576,7 @@ impl SettingsWindow {
         self.server_state.load = ServerLiveLoad::Ready(Box::new(info));
         self.server_state.pairing_policy = pairing_policy;
         self.sync_server_uptime_timer(cx);
+        self.sync_pair_sheet_after_status();
     }
 
     pub(super) fn sync_server_uptime_timer(&mut self, cx: &Context<Self>) {
@@ -853,6 +855,9 @@ impl SettingsWindow {
         if action == ServerAction::Start && !self.start_offer_current() {
             cx.notify();
             return;
+        }
+        if self.modal == Some(Modal::Pair) {
+            self.end_pair_sheet_on_modal_close(cx);
         }
         self.enter_modal_focus(window, cx);
         self.server_modal_error = None;
@@ -1954,7 +1959,7 @@ impl SettingsWindow {
                 Glyph::Server,
                 title,
                 // Stop and Start name the socket in their message.
-                if matches!(action, ServerAction::Stop | ServerAction::Start) { "" } else { endpoint },
+                Some(if matches!(action, ServerAction::Stop | ServerAction::Start) { "" } else { endpoint }),
                 &self.modal_focus,
                 body.into_any_element(),
                 footer,
@@ -2021,7 +2026,7 @@ impl SettingsWindow {
             0xe8705f,
             Glyph::Server,
             &title,
-            "",
+            None,
             &self.modal_focus,
             body,
             footer,
@@ -2056,7 +2061,24 @@ impl SettingsWindow {
             let name = session::display_name(request.name.as_deref());
             let title = waiting_title(name.as_deref());
             let detail = waiting_detail(&request.requested_at, now);
-            let row = kit::row(&title, Some(&detail), div(), theme);
+            let review_label = match &name {
+                Some(name) => format!("Review {name}"),
+                None => "Review device".to_owned(),
+            };
+            let request_for_button = request.clone();
+            let button = kit::button(
+                "srv-review-request",
+                "Review…",
+                ButtonStyle::Neutral,
+                self.server_state.busy.is_none(),
+                theme,
+                cx.listener(move |sw, _, window, cx| {
+                    sw.request_review_pair(request_for_button.clone(), window, cx);
+                }),
+            )
+            .map_element(|d| d.aria_label(review_label));
+            let button = self.secondary_control(button, cx);
+            let row = kit::row(&title, Some(&detail), button, theme);
             col = col.child(kit::card(theme, vec![row.into_any_element()]));
         }
 
@@ -2114,11 +2136,18 @@ impl SettingsWindow {
     /// The code another device scans: the server's tailnet address and
     /// nothing else, as `rex server tailscale pair` shows it.
     pub fn render_pair_modal(&self, theme: &Theme, decorations: Decorations, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(sheet) = self.pair_sheet.as_ref()
+            && sheet.phase != SheetPhase::Tailscale
+        {
+            return self.render_pair_link_modal(sheet, theme, decorations, cx);
+        }
         let note =
             |text: &'static str| div().text_center().text_size(px(12.0)).text_color(color(theme.muted)).child(text);
         let mut body = div().flex().flex_col().items_center().gap(px(10.0));
         let mut footer = div().flex().items_center().gap(px(8.0));
         let mut subtitle = "Tap “Pair via QR Code” in Rex on your other device.";
+        let switch_available = self.pair_sheet.as_ref().is_some_and(|sheet| !sheet.review);
+        let mut show_use_link = false;
         let ts_state = self.server_state.ready_info().and_then(|info| info.status.tailscale.as_ref()).map(|t| t.state);
         match self.server.pairing.as_deref() {
             _ if !server::is_local(&self.server.local_endpoint) => body = body.child(note(super::model::NOT_HERE)),
@@ -2164,8 +2193,12 @@ impl SettingsWindow {
                         theme,
                         cx.listener(|sw, _, w, cx| sw.open_server_confirm(ServerAction::TailscaleLogin, w, cx)),
                     ));
+                show_use_link = switch_available;
             }
-            Err(why) => body = body.child(note(why)),
+            Err(why) => {
+                body = body.child(note(why));
+                show_use_link = switch_available;
+            }
             Ok(url) => {
                 subtitle = url;
                 if let Some(m) = crate::qr::matrix(url) {
@@ -2186,7 +2219,19 @@ impl SettingsWindow {
                         sw.toast("Copied address", cx);
                     }),
                 ));
+                show_use_link = switch_available;
             }
+        }
+        if show_use_link {
+            footer = footer.child(self.pair_sheet_button(
+                "pair-use-link",
+                "Use a Pairing Link Instead",
+                ButtonStyle::Neutral,
+                true,
+                theme,
+                cx.listener(|sw, _, _, cx| sw.begin_pairing_link(cx)),
+                cx,
+            ));
         }
         footer = footer.child(kit::dialog_button(
             "pair-done",
@@ -2202,7 +2247,306 @@ impl SettingsWindow {
             0x3b82f6,
             Glyph::Laptop,
             "Pair Device",
-            subtitle,
+            Some(subtitle),
+            &self.modal_focus,
+            body.into_any_element(),
+            footer.into_any_element(),
+            theme,
+            &self.icons(theme),
+            cx.listener(|sw, _, _, cx| sw.close_modal(cx)),
+        )
+        .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pair_sheet_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        style: ButtonStyle,
+        enabled: bool,
+        theme: &Theme,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> crate::a11y::Control {
+        let button = kit::dialog_button(id, label, style, enabled, theme, on_click);
+        let button = if enabled {
+            let focus = self.control_focus(id, cx);
+            button.map_element(|d| d.track_focus(&focus))
+        } else {
+            button
+        };
+        button.map_element(|d| crate::bounds::watching(d, id))
+    }
+
+    fn render_pair_link_modal(
+        &self,
+        sheet: &PairingSheet,
+        theme: &Theme,
+        decorations: Decorations,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let note =
+            |text: &str| div().text_center().text_size(px(12.0)).text_color(color(theme.muted)).child(text.to_owned());
+        let mut body = div().flex().flex_col().items_center().gap(px(10.0));
+        let mut footer = div().flex().items_center().gap(px(8.0));
+        let text_color = color(theme.text);
+        let now = SystemTime::now();
+
+        match sheet.phase {
+            SheetPhase::Tailscale => {}
+            SheetPhase::Opening => body = body.child(note("Creating a pairing link…")),
+            SheetPhase::LinkReady => {
+                if let Some(link) = &sheet.link
+                    && let Some(m) = crate::qr::matrix(link.as_str())
+                {
+                    body = body.child(crate::qr::view(m, 6.0, color(0x000000), color(0xffffff)));
+                }
+                body = body.child(note("Scan this with Rex on your other device."));
+                if let Some(expiry) = link_expiry_note(sheet.our_open_until.as_deref(), now) {
+                    body = body.child(note(&expiry));
+                }
+                body = body.child(note(SENTENCE_TUNNEL));
+            }
+            SheetPhase::Waiting => {
+                if let Some(request) = &sheet.request {
+                    let name = session::display_name(request.name.as_deref());
+                    let enabled = !sheet.request_disabled(&request.device_id);
+                    let panel = div()
+                        .id("pair-sheet-waiting")
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(8.0))
+                        .role(Role::Group)
+                        .aria_label("Device waiting to pair")
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_color)
+                                .child(waiting_title(name.as_deref())),
+                        )
+                        .child(
+                            div()
+                                .id("pair-sheet-code")
+                                .text_size(px(26.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_color)
+                                .role(Role::Label)
+                                .aria_label(format!("Code {}", request.code.spoken()))
+                                .aria_value(format!("Code {}", request.code.spoken()))
+                                .child(request.code.grouped()),
+                        )
+                        .child(div().text_size(px(12.0)).text_color(color(theme.muted)).text_center().child(
+                            "Approve only if your other device shows the same code. The device chose its own name.",
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(self.pair_sheet_button(
+                                    "pair-reject",
+                                    "Reject",
+                                    ButtonStyle::Neutral,
+                                    enabled,
+                                    theme,
+                                    cx.listener(|sw, _, _, cx| sw.pairing_choice(ChoiceAction::Reject, cx)),
+                                    cx,
+                                ))
+                                .child(self.pair_sheet_button(
+                                    "pair-approve",
+                                    "Approve",
+                                    ButtonStyle::Primary,
+                                    enabled,
+                                    theme,
+                                    cx.listener(|sw, _, _, cx| sw.pairing_choice(ChoiceAction::Approve, cx)),
+                                    cx,
+                                )),
+                        );
+                    body = body.child(panel);
+                    if sheet.unconfirmed_note() {
+                        body = body.child(note("Ask the other device to try again."));
+                    }
+                } else {
+                    body = body.child(note("A device wants to pair"));
+                }
+                body = body.child(note(SENTENCE_TUNNEL));
+                if sheet.review {
+                    body = body.child(note("This pairing window was opened elsewhere."));
+                } else {
+                    body = body.child(note("Closing this turns the device away."));
+                }
+            }
+            SheetPhase::Approved => {
+                body = body.child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(text_color)
+                        .child(approved_copy(sheet.approved_name.as_deref())),
+                )
+            }
+            SheetPhase::Rejected => {
+                if !sheet.review
+                    && let Some(link) = &sheet.link
+                    && let Some(m) = crate::qr::matrix(link.as_str())
+                {
+                    body = body.child(crate::qr::view(m, 6.0, color(0x000000), color(0xffffff)));
+                }
+                body = body.child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(text_color)
+                        .text_center()
+                        .child("Rejected. Another device can still use this link."),
+                );
+                body = body.child(note(SENTENCE_TUNNEL));
+                if sheet.review {
+                    body = body.child(note("This pairing window was opened elsewhere."));
+                }
+            }
+            SheetPhase::DeviceGaveUp => {
+                if !sheet.review
+                    && let Some(link) = &sheet.link
+                    && let Some(m) = crate::qr::matrix(link.as_str())
+                {
+                    body = body.child(crate::qr::view(m, 6.0, color(0x000000), color(0xffffff)));
+                }
+                body = body.child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(text_color)
+                        .text_center()
+                        .child("The device stopped asking to pair."),
+                );
+                body = body.child(note(SENTENCE_TUNNEL));
+                if sheet.review {
+                    body = body.child(note("This pairing window was opened elsewhere."));
+                }
+            }
+            SheetPhase::Expired => body = body.child(note("The pairing link expired.")),
+            SheetPhase::OpenUnconfirmed => body = body.child(note("Rex didn't confirm the pairing link.")),
+            SheetPhase::OpenFailed => {
+                if sheet.open_not_supported {
+                    body = body.child(note("This Rex server can't pair devices."));
+                } else {
+                    body = body.child(note("Pairing couldn't come online."));
+                    if let Some(error) = sheet.open_failed_error.as_deref() {
+                        body = body.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(color(theme.muted))
+                                .text_center()
+                                .child(error.to_owned()),
+                        );
+                    }
+                }
+            }
+            SheetPhase::ChoiceChecking => {
+                body = body.child(note("Rex didn't confirm that choice. Checking the server…"));
+            }
+            SheetPhase::LostContact => body = body.child(note("Lost contact with the server.")),
+            SheetPhase::ServerChanged => body = body.child(note("The server changed. Close this and pair again.")),
+            SheetPhase::ServerRestarted => {
+                body = body.child(note("The server restarted, so the pairing link stopped working."));
+            }
+        }
+
+        match sheet.phase {
+            SheetPhase::LinkReady | SheetPhase::Rejected | SheetPhase::DeviceGaveUp
+                if !sheet.review && sheet.link.is_some() =>
+            {
+                footer = footer.child(self.pair_sheet_button(
+                    "pair-copy-link",
+                    "Copy Link",
+                    ButtonStyle::Neutral,
+                    true,
+                    theme,
+                    cx.listener(|sw, _, _, cx| sw.copy_pairing_link(cx)),
+                    cx,
+                ));
+            }
+            SheetPhase::Expired | SheetPhase::OpenUnconfirmed | SheetPhase::ServerRestarted if !sheet.review => {
+                footer = footer.child(self.pair_sheet_button(
+                    "pair-new-link",
+                    "New Link",
+                    ButtonStyle::Neutral,
+                    true,
+                    theme,
+                    cx.listener(|sw, _, _, cx| sw.new_pairing_link(cx)),
+                    cx,
+                ));
+            }
+            SheetPhase::OpenFailed if !sheet.review && !sheet.open_not_supported => {
+                footer = footer.child(self.pair_sheet_button(
+                    "pair-new-link",
+                    "New Link",
+                    ButtonStyle::Neutral,
+                    true,
+                    theme,
+                    cx.listener(|sw, _, _, cx| sw.new_pairing_link(cx)),
+                    cx,
+                ));
+            }
+            SheetPhase::LostContact => {
+                footer = footer.child(self.pair_sheet_button(
+                    "pair-check-again",
+                    "Check Again",
+                    ButtonStyle::Neutral,
+                    true,
+                    theme,
+                    cx.listener(|sw, _, _, cx| sw.check_pairing_contact(cx)),
+                    cx,
+                ));
+            }
+            _ => {}
+        }
+
+        let can_use_tailscale = !sheet.review
+            && self.server.pairing.is_ok()
+            && matches!(
+                sheet.phase,
+                SheetPhase::LinkReady
+                    | SheetPhase::Waiting
+                    | SheetPhase::Rejected
+                    | SheetPhase::DeviceGaveUp
+                    | SheetPhase::Expired
+                    | SheetPhase::OpenUnconfirmed
+                    | SheetPhase::OpenFailed
+                    | SheetPhase::ServerRestarted
+            );
+        if can_use_tailscale {
+            footer = footer.child(self.pair_sheet_button(
+                "pair-use-tailscale",
+                "Use Tailscale Instead",
+                ButtonStyle::Neutral,
+                true,
+                theme,
+                cx.listener(|sw, _, _, cx| sw.use_tailscale_instead(cx)),
+                cx,
+            ));
+        }
+        footer = footer.child(self.pair_sheet_button(
+            "pair-done",
+            "Done",
+            ButtonStyle::Primary,
+            true,
+            theme,
+            cx.listener(|sw, _, _, cx| sw.close_modal(cx)),
+            cx,
+        ));
+        if let Some((message, seq)) = sheet.notice {
+            let status = div().id(("pair-sheet-notice", seq as usize)).size(px(0.0));
+            body = body.child(crate::a11y::notice_status(status, message));
+        }
+        kit::modal_sheet(
+            "modal-pair",
+            decorations,
+            0x3b82f6,
+            Glyph::Laptop,
+            "Pair Device",
+            Some("Tap “Pair via QR Code” in Rex on your other device."),
             &self.modal_focus,
             body.into_any_element(),
             footer.into_any_element(),

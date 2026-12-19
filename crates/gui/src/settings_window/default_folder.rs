@@ -284,7 +284,7 @@ impl SettingsWindow {
             0x192718,
             Glyph::Terminal,
             "Default folder",
-            "Choose a folder on This Computer or enter an absolute path. Use ~ for your home folder, or leave the field empty.",
+            Some("Choose a folder on This Computer or enter an absolute path. Use ~ for your home folder, or leave the field empty."),
             &self.modal_focus,
             body.into_any_element(),
             footer.into_any_element(),

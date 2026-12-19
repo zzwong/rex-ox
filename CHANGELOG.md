@@ -14,6 +14,7 @@ releases, see [stable recipe pins][pins].
 - When no Rex server is listening on a local socket, `rex-tui` says to start one with `rex server start`, and the **Could not connect** card in `rex-gui` says the same.
 - When a Rex server reports that a pane is unavailable, for example because the plugin that provides it stopped, both clients show "Pane unavailable" in it with the server's reason, and restore it in place when the server reports it back. Typing meant for that pane is discarded while it is unavailable. This needs Rex API r42 or later.
 - **Settings > Server** lists paired devices, shows a device waiting to pair, and lets you remove a paired device after confirmation.
+- **Pair Device with QR Code…** offers **Use a Pairing Link Instead**, shows a device's comparison code, and lets you approve or reject it. The link works through a tunnel operated by Superlogical.
 
 ### Changed
 

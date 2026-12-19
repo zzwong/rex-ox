@@ -1460,7 +1460,7 @@ pub fn modal_sheet(
     icon_bg: u32,
     symbol: Glyph,
     title: &str,
-    subtitle: &str,
+    subtitle: Option<&str>,
     focus: &FocusHandle,
     body: AnyElement,
     footer: AnyElement,
@@ -1473,7 +1473,7 @@ pub fn modal_sheet(
             .id("settings-modal-card")
             .role(Role::Dialog)
             .aria_label(title.to_owned())
-            .aria_description(subtitle.to_owned())
+            .when_some(subtitle, |d, subtitle| d.aria_description(subtitle.to_owned()))
             .track_focus(focus)
             .w(px(460.0))
             .max_w(px(520.0))
@@ -1512,7 +1512,7 @@ pub fn modal_sheet(
                                     .text_color(color(theme.text))
                                     .child(title.to_owned()),
                             )
-                            .when(!subtitle.is_empty(), |d| {
+                            .when_some(subtitle.filter(|s| !s.is_empty()), |d, subtitle| {
                                 d.child(
                                     div().text_size(px(12.0)).text_color(color(theme.muted)).child(subtitle.to_owned()),
                                 )
