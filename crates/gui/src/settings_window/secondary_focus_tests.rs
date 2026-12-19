@@ -48,6 +48,7 @@ fn enabled_primary_server_action_reenters_tab_order_after_being_disabled() {
                                 negotiated_revision: Some(24),
                                 whoami: None,
                                 installed: None,
+                                pairing: None,
                             }));
                             sw.server_state.busy = busy;
                             cx.notify();

@@ -1755,6 +1755,20 @@ These are read-only and are not used to connect or pair devices. Use
 service, or **Pair Device with QR Code…** to pair a mobile device. If the
 app cannot verify the service, it reports that instead of restarting.
 
+**Paired Devices** on **Settings > Server** lists the devices the local
+server has paired. Each row shows the device's name, its short ID, when it
+paired and whether it is connected. A device waiting to pair appears above
+the list. **Remove…** asks before unpairing, and removing a device closes
+its open connections. The list comes from the same server status read as
+the rest of the page, so select **Refresh** to see changes made elsewhere.
+A remote or SSH host, an endpoint that is not connected, and a server that
+cannot pair show a footnote instead of controls. When a device policy turns
+off pairing, its reason replaces the footnote and **Pair** is disabled;
+**Remove…** still works. A server pairing error also appears below the
+list. If a removal's result is unknown, the row stays marked until
+**Refresh**, and the app reads the status once without sending the removal
+again.
+
 The address can be a Unix socket, an HTTP(S) or WS(S) address, a bare host,
 or `ssh://[user@]host[:port][/socket]`. Rex refuses web addresses with a
 user name or password, and web and SSH addresses with a query, a fragment,

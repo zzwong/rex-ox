@@ -732,6 +732,16 @@ impl SettingsWindow {
         if let Modal::ConfirmServer(action) = modal {
             return self.render_server_confirm_modal(action, theme, decorations, cx);
         }
+        if let Modal::ConfirmRemoveDevice { id, name, endpoint } = &modal {
+            return Some(self.render_remove_device_confirm_modal(
+                id,
+                name.as_deref(),
+                endpoint,
+                theme,
+                decorations,
+                cx,
+            ));
+        }
         if modal == Modal::Pair {
             return Some(self.render_pair_modal(theme, decorations, cx));
         }
@@ -977,6 +987,10 @@ impl SettingsWindow {
             self.modal_prior_focus = window.focused(cx);
         }
         self.modal_focus.focus(window, cx);
+        if matches!(self.modal, Some(Modal::ConfirmRemoveDevice { .. })) {
+            let cancel = self.control_focus("srv-remove-device-cancel", cx);
+            cancel.focus(window, cx);
+        }
     }
 
     pub fn open_modal(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
@@ -1002,7 +1016,12 @@ impl SettingsWindow {
             }
         }
 
+        let confirm_remove_device = matches!(modal, Modal::ConfirmRemoveDevice { .. });
         self.modal = Some(modal);
+        if confirm_remove_device {
+            let cancel = self.control_focus("srv-remove-device-cancel", cx);
+            cancel.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -1287,6 +1306,10 @@ impl SettingsWindow {
     }
 
     fn set_server_context(&mut self, endpoint: &str, report: crate::diagnostics::Report, cx: &mut Context<Self>) {
+        if matches!(self.modal, Some(Modal::ConfirmRemoveDevice { .. })) {
+            self.modal = None;
+            self.server_modal_error = None;
+        }
         self.server = ServerSnapshot::detect(Some(endpoint));
         // Discard in-flight results from the previous endpoint.
         self.server_state =
