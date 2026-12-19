@@ -893,21 +893,21 @@ double-click aimed at the end of a title starts the rename. Enter on a
 focused × and a screen reader's click act at once.
 A right-click on a session's row in the sidebar, or in the session picker,
 opens its menu: **New Tab**, **Rename Session** and **Close Session**, for
-any session of the host, shown or not.
-**Undo Close** reopens the last pane, tab or session closed from this
-window, with its terminal contents. Use Ctrl+Alt+Shift+T, or Super+Shift+T
-(the Mac chord) if your desktop passes it through. Repeat to reopen an
-earlier close.
+any session of the host, shown or not. **Undo Close** reopens the last pane,
+tab or session closed from this window, with its terminal contents. Use
+Ctrl+Alt+Shift+T, or Super+Shift+T (the Mac chord) if your desktop passes it
+through. Repeat to reopen an earlier close.
 
 **Close Other Tabs** and **Close Other Panes** close without asking under
 **Standard undo** and **Longer undo**. **Ask if busy** and **Always ask**
 still ask first. After one of these commands, one **Undo Close** reopens
 the whole group in its original order and shows "Reopened 4 tabs" or, when
-some holds expired, "Reopened 2 of 4 tabs". If the server stops answering
-partway, the notice says how many returned and that the server did not
-answer about the rest, and the app sends no more undo requests for that
-group. Any other close or **Undo Close** forgets the group, so the next
-**Undo Close** reopens one close as usual.
+some holds expired, "Reopened 2 of 4 tabs". If every hold expired, **Undo
+Close** says "Nothing to reopen". If the server stops answering partway, the
+notice says how many returned and that the server did not answer about the
+rest, and the app sends no more undo requests for that group. Any other
+close or **Undo Close** forgets the group, so the next **Undo Close** reopens
+one close as usual.
 
 **Undo Close** cannot help in four cases. The hold expires after about a
 minute, or up to ten minutes with **Longer undo** on API r33 and newer. The

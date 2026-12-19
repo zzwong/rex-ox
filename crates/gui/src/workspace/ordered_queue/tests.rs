@@ -125,7 +125,7 @@ mod bulk_undo {
     fn close_other(panes: bool, target: &str, connection: u64, batch: u64) -> UndoableClose {
         let keep = CloseOthers { tab: "tab-a".into(), pane: panes.then(|| "keep-pane".to_owned()) };
         UndoableClose::other(keep, SESSION, target, connection, ImplicitEnd::new(LastTabClosing::KeepSession))
-            .in_bulk(batch, if panes { BulkKind::Panes } else { BulkKind::Tabs })
+            .in_bulk(batch)
     }
 
     async fn queue(short: bool) -> (Control, TestPeer, OrderedTx, mpsc::UnboundedReceiver<Msg>, JoinHandle<()>) {
@@ -204,11 +204,11 @@ mod bulk_undo {
             else {
                 panic!("expected an undo result")
             };
-            let UndoOutcome::Group { kind, total, returned, restored, unanswered, failure } = outcome else {
+            let UndoOutcome::Group { kind, total, restored, unanswered, failure } = outcome else {
                 panic!("expected a bulk undo result")
             };
             assert_eq!(kind, if panes { BulkKind::Panes } else { BulkKind::Tabs });
-            assert_eq!((total, returned), (4, 4));
+            assert_eq!((total, restored.len()), (4, 4));
             assert!(!unanswered && failure.is_none());
             let ids: Vec<_> = restored.iter().filter_map(restored_pair).collect();
             let expected: Vec<_> = targets
@@ -293,12 +293,12 @@ mod bulk_undo {
             }
             assert_eq!(undo_calls, 4, "a missing hold must not skip the older members");
             no_call(&mut peer, Duration::from_millis(100)).await;
-            let Msg::UndoFinished { outcome: UndoOutcome::Group { total, returned, restored, .. }, .. } =
+            let Msg::UndoFinished { outcome: UndoOutcome::Group { total, restored, .. }, .. } =
                 timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
             else {
                 panic!("expected a bulk undo result")
             };
-            assert_eq!((total, returned, restored.len()), (4, 3, 3));
+            assert_eq!((total, restored.len()), (4, 3));
             ctl.close();
         }
     }
@@ -321,16 +321,39 @@ mod bulk_undo {
         let second = next_call(&mut peer, Duration::from_secs(2)).await;
         assert_eq!(second["method"], "client.undo_close");
 
-        let Msg::UndoFinished {
-            outcome: UndoOutcome::Group { total, returned, restored, unanswered, failure, .. },
-            ..
-        } = timeout(Duration::from_secs(3), results.recv()).await.unwrap().unwrap()
+        let Msg::UndoFinished { outcome: UndoOutcome::Group { total, restored, unanswered, failure, .. }, .. } =
+            timeout(Duration::from_secs(3), results.recv()).await.unwrap().unwrap()
         else {
             panic!("expected a bulk undo result")
         };
-        assert_eq!((total, returned, restored.len()), (4, 1, 1));
+        assert_eq!((total, restored.len()), (4, 1));
         assert!(unanswered && failure.is_none());
         no_call(&mut peer, Duration::from_millis(150)).await;
+        ctl.close();
+    }
+
+    #[tokio::test]
+    async fn every_expired_hold_uses_the_empty_undo_path() {
+        let (ctl, mut peer, tx, mut results, _worker) = queue(false).await;
+        let connection = ctl.connection();
+        let view = close_others_view(false);
+        let targets = ["tab-b", "tab-c", "tab-d", "tab-e"];
+        for target in targets {
+            tx.send(Ordered::Close(close_other(false, target, connection, 13), None)).unwrap();
+        }
+        undo(&tx, connection);
+        answer_closes(&mut peer, false, &targets, &view).await;
+        for _ in 0..targets.len() {
+            let call = next_call(&mut peer, Duration::from_secs(2)).await;
+            assert_eq!(call["method"], "client.undo_close");
+            reply_not_found(&mut peer, &call).await;
+        }
+        no_call(&mut peer, Duration::from_millis(100)).await;
+        let Msg::UndoFinished { outcome: UndoOutcome::Empty, .. } =
+            timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
+        else {
+            panic!("all expired holds must use the empty undo outcome")
+        };
         ctl.close();
     }
 
@@ -357,12 +380,12 @@ mod bulk_undo {
         }
         no_call(&mut peer, Duration::from_millis(100)).await;
         assert_eq!(calls, 2);
-        let Msg::UndoFinished { outcome: UndoOutcome::Group { total, returned, .. }, .. } =
+        let Msg::UndoFinished { outcome: UndoOutcome::Group { total, restored, .. }, .. } =
             timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
         else {
             panic!("expected the newer group result")
         };
-        assert_eq!((total, returned), (2, 2));
+        assert_eq!((total, restored.len()), (2, 2));
         ctl.close();
     }
 }

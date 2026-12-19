@@ -263,7 +263,7 @@ struct RowText {
 }
 
 /// A tab menu's row, in whatever state the tab is in.
-fn tab_row(place: Place, item: Item, muted: bool, _confirm: bool, _others: usize) -> RowText {
+fn tab_row(place: Place, item: Item, muted: bool) -> RowText {
     let (up, down) = place.moves();
     let (label, icon) = match item {
         Item::Go => ("Go to Tab".to_owned(), IconName::AppWindow),
@@ -717,7 +717,7 @@ impl Workspace {
                 else {
                     return;
                 };
-                self.queue_close_others(keep, targets, &session, connection, false);
+                self.queue_close_others(keep, targets, &session, connection);
             }
             Item::Close => self.command(Command::CloseTab(id), cx),
             Item::Mute => self.command(Command::ToggleMuteTab(Some(id)), cx),
@@ -937,10 +937,6 @@ impl Workspace {
                     m.presentation = presentation;
                     m.width = None;
                 }
-                if m.confirming {
-                    m.confirming = false;
-                    m.width = None;
-                }
                 None
             }
             Labels::Session { ask } => {
@@ -951,7 +947,7 @@ impl Workspace {
         let (place, confirming, keys) = (m.place, m.confirming, &self.keys);
         let row = |item: Item| match labels {
             Labels::Tab { other, muted, unavailable, float_reason, presentation } => {
-                let mut text = tab_row(place, item, muted, confirming, 0);
+                let mut text = tab_row(place, item, muted);
                 let reason = match item {
                     Item::MoveToNewWindow => unavailable.map(TabMoveUnavailable::message),
                     Item::Float => float_reason,
@@ -1380,8 +1376,8 @@ mod tests {
     #[::core::prelude::v1::test]
     fn close_others_row_keeps_its_name_and_asks_nothing() {
         menu_fixture("close_others_row_keeps_its_name_and_asks_nothing", |ws, window, cx| {
-            assert_eq!(tab_row(Place::Sidebar, Item::CloseOthers, false, true, 1).label, "Close Other Tabs");
-            assert_eq!(tab_row(Place::Toolbar, Item::CloseOthers, false, true, 3).label, "Close Other Tabs");
+            assert_eq!(tab_row(Place::Sidebar, Item::CloseOthers, false).label, "Close Other Tabs");
+            assert_eq!(tab_row(Place::Toolbar, Item::CloseOthers, false).label, "Close Other Tabs");
             let rows = ws.tab_menu_rows().unwrap();
             assert!(enabled(&rows.items, Item::CloseOthers));
             ws.run_tab_action("session".into(), "inactive".into(), Item::CloseOthers, window, cx);
@@ -1528,7 +1524,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn the_sidebar_says_up_and_down_and_the_toolbar_left_and_right() {
-        let label = |place, item| tab_row(place, item, false, false, 1).label;
+        let label = |place, item| tab_row(place, item, false).label;
         assert_eq!(label(Place::Sidebar, Item::MoveLeft), "Move Tab Up");
         assert_eq!(label(Place::Sidebar, Item::MoveRight), "Move Tab Down");
         assert_eq!(label(Place::Toolbar, Item::MoveLeft), "Move Tab Left");
@@ -1540,7 +1536,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn every_row_says_what_it_does_with_an_icon() {
-        let icon = |place, item, muted| tab_row(place, item, muted, false, 1).icon;
+        let icon = |place, item, muted| tab_row(place, item, muted).icon;
         assert_eq!(icon(Place::Sidebar, Item::Rename, false), IconName::Pencil);
         assert_eq!(icon(Place::Sidebar, Item::MoveIntoCurrent, false), IconName::SquareSplitHorizontal);
         assert_eq!(icon(Place::Sidebar, Item::Mute, false), IconName::VolumeOff);
@@ -1569,7 +1565,7 @@ mod tests {
     fn every_menu_row_icon_is_bundled() {
         for item in ANOTHER_TAB.into_iter().chain(CURRENT_TAB).chain([Item::Read]) {
             for muted in [false, true] {
-                bundled(tab_row(Place::Sidebar, item, muted, true, 1).icon);
+                bundled(tab_row(Place::Sidebar, item, muted).icon);
             }
         }
         for item in SESSION {
@@ -1626,8 +1622,8 @@ mod tests {
         };
         assert_eq!(item(false), Some((Item::Unread, true)));
         assert_eq!(item(true), Some((Item::Read, true)), "toggles, so it stays available");
-        assert_eq!(tab_row(Place::Toolbar, Item::Read, false, false, 1).label, "Mark as Read");
-        assert_eq!(tab_row(Place::Toolbar, Item::Unread, false, false, 1).label, "Mark as Unread");
+        assert_eq!(tab_row(Place::Toolbar, Item::Read, false).label, "Mark as Read");
+        assert_eq!(tab_row(Place::Toolbar, Item::Unread, false).label, "Mark as Unread");
         let other =
             |marked| other_items(marked).into_iter().flatten().find(|(i, _)| matches!(i, Item::Unread | Item::Read));
         assert_eq!(other(false), Some((Item::Unread, true)));
@@ -1784,7 +1780,7 @@ mod tests {
         // A stand-in shaper, 0.6 of the size per character, so widths can be checked by hand.
         let mut shape = |text: &str, size: f32| text.chars().count() as f32 * 0.6 * size;
         let viewport = size(px(1200.0), px(800.0));
-        let mut unread = tab_row(Place::Toolbar, Item::Unread, false, false, 1);
+        let mut unread = tab_row(Place::Toolbar, Item::Unread, false);
         unread.hint = Some("Ctrl+Alt+Shift+U".to_owned());
         let width = menu_width(&[unread.clone()], false, viewport, &mut shape);
         assert!(width > WIDTH, "the shortcut widens the card past the minimum");

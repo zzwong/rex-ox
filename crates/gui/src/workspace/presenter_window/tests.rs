@@ -752,12 +752,12 @@ fn close_after_cut(resumed: bool, test: &str) {
                     reply(&mut relay, call["id"].clone(), payload).await;
                 }
             };
-            let (unknown, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-                tokio::join!(close.run(&tx, &attachments), server)
+            let (run, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(close.run_close(&tx, &attachments), server)
             })
             .await
             .unwrap();
-            assert!(!unknown && replies.try_recv().is_err());
+            assert!(!run.outcome_unknown && run.completed && replies.try_recv().is_err());
         });
         owner
             .update(cx, |ws, _, cx| {

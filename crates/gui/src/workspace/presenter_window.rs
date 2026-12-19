@@ -598,17 +598,10 @@ impl Workspace {
         self.queue_close_batch(vec![close])
     }
 
-    pub(crate) fn queue_bulk_close(
-        &mut self,
-        closes: Vec<crate::closing::UndoableClose>,
-        kind: crate::closing::BulkKind,
-    ) -> bool {
-        if closes.is_empty() || self.ordered_tx.is_none() {
-            return false;
-        }
+    pub(crate) fn queue_bulk_close(&mut self, closes: Vec<crate::closing::UndoableClose>) -> bool {
         let batch = self.bulk_batch;
         self.bulk_batch = self.bulk_batch.wrapping_add(1);
-        let closes = closes.into_iter().map(|close| close.in_bulk(batch, kind)).collect();
+        let closes = closes.into_iter().map(|close| close.in_bulk(batch)).collect();
         self.queue_close_batch(closes)
     }
 

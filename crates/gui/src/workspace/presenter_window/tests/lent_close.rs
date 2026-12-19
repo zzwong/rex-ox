@@ -166,7 +166,7 @@ fn unsent_close(case: CloseFailure, name: &str) {
         let attachments = crate::attachments::Attachments::new(ctl.clone(), connection, "fixture".into());
         let messages = rt.block_on(async {
             let (tx, mut replies) = tokio::sync::mpsc::unbounded_channel();
-            let worker = tokio::spawn(async move { close.run(&tx, &attachments).await });
+            let worker = tokio::spawn(async move { close.run_close(&tx, &attachments).await });
             if case != CloseFailure::StaleConnection {
                 let attach = next_routing_request(&mut peer).await;
                 assert_eq!(attach["method"], "session.attach");
@@ -183,7 +183,7 @@ fn unsent_close(case: CloseFailure, name: &str) {
                     .unwrap();
                 }
             }
-            assert!(!tokio::time::timeout(Duration::from_secs(5), worker).await.unwrap().unwrap());
+            assert!(!tokio::time::timeout(Duration::from_secs(5), worker).await.unwrap().unwrap().outcome_unknown);
             let mut messages = Vec::new();
             while let Some(msg) = replies.recv().await {
                 messages.push(msg);

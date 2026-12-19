@@ -783,20 +783,16 @@ pub(super) async fn run_ordered(
                 continue;
             }
             Ordered::Close(close, focus) => {
-                let stamp = close.bulk();
+                let stamp = close.bulk().zip(close.close_others_kind());
                 let run = close.run_close(&replies, &attachments).await;
                 rx.queue.lock().unwrap().close_active = false;
                 match stamp {
-                    Some(stamp) => match &mut last_bulk {
-                        Some(memory) if memory.batch == stamp.batch => {
+                    Some((batch, kind)) => match &mut last_bulk {
+                        Some(memory) if memory.batch == batch => {
                             memory.completed += usize::from(run.completed);
                         }
                         _ => {
-                            last_bulk = Some(BulkMemory {
-                                batch: stamp.batch,
-                                kind: stamp.kind,
-                                completed: usize::from(run.completed),
-                            });
+                            last_bulk = Some(BulkMemory { batch, kind, completed: usize::from(run.completed) });
                         }
                     },
                     None => last_bulk = None,
@@ -846,45 +842,31 @@ pub(super) async fn run_ordered(
                 continue;
             }
             Ordered::UndoClose { connection, navigation, sent, settled, focus } => {
-                let members = last_bulk.take().filter(|memory| memory.completed > 0);
-                let (total, kind) = members.map_or((1, BulkKind::Tabs), |memory| (memory.completed, memory.kind));
+                let memory = last_bulk.take().filter(|memory| memory.completed > 0);
+                let total = memory.map_or(1, |memory| memory.completed);
+                let kind = memory.map(|memory| memory.kind);
                 if let Ok(mut attach) = attachments.begin(connection).await {
                     let mut sent = Some(sent);
                     let mut unknown = false;
-                    let outcome = if total <= 1 {
+                    let mut single = None;
+                    let mut restored = Vec::new();
+                    let mut unanswered = false;
+                    let mut failure = None;
+                    for _ in 0..total {
                         let answer = worker.request_on_connection(connection, session::close::UNDO_METHOD, json!({}));
                         if let Some(sent) = sent.take() {
                             let _ = sent.send(());
                         }
                         let result = answer.await;
-                        unknown = result.as_ref().is_err_and(control::is_outcome_unknown);
                         match result {
-                            Err(e) if control::is_unanswered(&e) => {
-                                stall.toast("Undo Close", &e).map(UndoOutcome::Failed)
-                            }
-                            result => {
+                            Ok(value) => {
                                 stall.clear();
-                                Some(undo_result(result))
-                            }
-                        }
-                    } else {
-                        let mut restored = Vec::new();
-                        let mut returned = 0;
-                        let mut unanswered = false;
-                        let mut failure = None;
-                        for _ in 0..total {
-                            let answer =
-                                worker.request_on_connection(connection, session::close::UNDO_METHOD, json!({}));
-                            if let Some(sent) = sent.take() {
-                                let _ = sent.send(());
-                            }
-                            let result = answer.await;
-                            match result {
-                                Ok(value) => {
-                                    stall.clear();
-                                    match undo_result(Ok(value)) {
+                                let outcome = undo_result(Ok(value));
+                                if total == 1 {
+                                    single = Some(outcome);
+                                } else {
+                                    match outcome {
                                         outcome @ (UndoOutcome::Restored { .. } | UndoOutcome::RestoredPane { .. }) => {
-                                            returned += 1;
                                             restored.push(outcome);
                                         }
                                         UndoOutcome::Failed(message) => {
@@ -894,30 +876,36 @@ pub(super) async fn run_ordered(
                                         _ => {}
                                     }
                                 }
-                                Err(e) if control::is_unanswered(&e) => {
-                                    unknown = true;
-                                    unanswered = true;
+                            }
+                            Err(e) if control::is_unanswered(&e) => {
+                                unknown = true;
+                                unanswered = true;
+                                if total == 1 {
+                                    single = stall.toast("Undo Close", &e).map(UndoOutcome::Failed);
+                                } else {
                                     let _ = stall.toast("Undo Close", &e);
-                                    break;
                                 }
-                                Err(e) => {
-                                    stall.clear();
-                                    unknown |= control::is_outcome_unknown(&e);
-                                    match undo_result(Err(e)) {
-                                        UndoOutcome::Empty => {}
-                                        UndoOutcome::Failed(message) => {
-                                            failure = Some(message);
-                                            break;
-                                        }
-                                        _ => {}
-                                    }
+                                break;
+                            }
+                            Err(e) => {
+                                stall.clear();
+                                unknown |= control::is_outcome_unknown(&e);
+                                let outcome = undo_result(Err(e));
+                                if total == 1 {
+                                    single = Some(outcome);
+                                } else if let UndoOutcome::Failed(message) = outcome {
+                                    failure = Some(message);
+                                    break;
                                 }
                             }
                         }
-                        if returned == 0 && !unanswered && failure.is_none() {
-                            attach.clear_history().await;
-                        }
-                        Some(UndoOutcome::Group { kind, total, returned, restored, unanswered, failure })
+                    }
+                    let outcome = if total == 1 {
+                        single
+                    } else if restored.is_empty() && !unanswered && failure.is_none() {
+                        Some(UndoOutcome::Empty)
+                    } else {
+                        kind.map(|kind| UndoOutcome::Group { kind, total, restored, unanswered, failure })
                     };
                     if let Some(focus) = focus {
                         focus.observe(&worker, &replies, unknown).await;

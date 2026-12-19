@@ -420,7 +420,6 @@ async fn idle_shell(
     Some((id.to_owned(), login_shell_pid(&process.ok()?, &status.ok()?)?))
 }
 
-/// Which bulk Close Other command queued an undoable close.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BulkKind {
     Tabs,
@@ -436,12 +435,6 @@ impl BulkKind {
             (Self::Panes, _) => "panes",
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BulkClose {
-    pub batch: u64,
-    pub kind: BulkKind,
 }
 
 pub(crate) struct UndoableClose {
@@ -460,7 +453,7 @@ pub(crate) struct UndoableClose {
     confirmed_inventory: Option<Option<Vec<String>>>,
     required_layer: Option<String>,
     group: Option<(Arc<AtomicBool>, bool)>,
-    bulk: Option<BulkClose>,
+    bulk: Option<u64>,
 }
 
 pub(crate) struct CloseRun {
@@ -513,12 +506,12 @@ impl UndoableClose {
         self
     }
 
-    pub(crate) fn in_bulk(mut self, batch: u64, kind: BulkKind) -> Self {
-        self.bulk = Some(BulkClose { batch, kind });
+    pub(crate) fn in_bulk(mut self, batch: u64) -> Self {
+        self.bulk = Some(batch);
         self
     }
 
-    pub(crate) fn bulk(&self) -> Option<BulkClose> {
+    pub(crate) fn bulk(&self) -> Option<u64> {
         self.bulk
     }
 
@@ -658,7 +651,7 @@ impl UndoableClose {
 
     #[cfg(test)]
     pub(crate) fn test_bulk(&self) -> Option<(u64, BulkKind)> {
-        self.bulk.map(|bulk| (bulk.batch, bulk.kind))
+        self.bulk.zip(self.close_others_kind())
     }
 
     pub(crate) fn other(
@@ -712,15 +705,6 @@ impl UndoableClose {
             "session.destroy" => true,
             _ => false,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn run(
-        self,
-        replies: &mpsc::UnboundedSender<Msg>,
-        attachments: &crate::attachments::Attachments,
-    ) -> bool {
-        self.run_close(replies, attachments).await.outcome_unknown
     }
 
     pub(crate) async fn run_close(
@@ -794,13 +778,16 @@ impl UndoableClose {
             };
             if !self.payload[field].as_str().is_some_and(|id| targets.contains(&id)) {
                 attach.release_idle(session).await;
+                if let Some((gate, _)) = &self.group {
+                    gate.store(true, Ordering::SeqCst);
+                }
                 return Ok(false);
             }
-            return attach
-                .close(self.method, session, self.payload)
-                .await
-                .map(|_| true)
-                .map_err(CloseFailure::from_close);
+            attach.close(self.method, session, self.payload).await.map_err(CloseFailure::from_close)?;
+            if let Some((gate, _)) = &self.group {
+                gate.store(true, Ordering::SeqCst);
+            }
+            return Ok(true);
         }
         if self.method == "session.destroy" {
             if let Some(expected) = &self.confirmed_inventory {
@@ -973,7 +960,7 @@ impl Render for ClosePrompt {
                 &self.theme,
                 cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(answer))),
             )
-            .map_element(|element| crate::bounds::watching(element, id))
+            .map_element(|element| crate::bounds::watching(element, id).debug_selector(move || id.to_owned()))
         };
         div().size_full().occlude().bg(opaque_grey(0.0, 0.6)).flex().items_center().justify_center().px(px(16.0)).child(
             div()
@@ -1185,7 +1172,7 @@ impl Workspace {
         let Some((keep, targets)) = self.close_others_targets(panes) else { return };
         let Some(connection) = self.close_connection() else { return };
         let session = self.shown_id().to_owned();
-        self.queue_close_others(keep, targets, &session, connection, panes);
+        self.queue_close_others(keep, targets, &session, connection);
     }
 
     pub(crate) fn close_others_targets(&mut self, panes: bool) -> Option<(CloseOthers, Vec<String>)> {
@@ -1209,13 +1196,12 @@ impl Workspace {
         targets: Vec<String>,
         session: &str,
         connection: u64,
-        panes: bool,
     ) -> bool {
         let closes = targets
             .into_iter()
             .map(|target| UndoableClose::other(keep.clone(), session, &target, connection, self.implicit_end.clone()))
             .collect();
-        self.queue_bulk_close(closes, if panes { BulkKind::Panes } else { BulkKind::Tabs })
+        self.queue_bulk_close(closes)
     }
 
     pub(crate) fn needs_session_close_confirmation(&self, session: &str) -> bool {

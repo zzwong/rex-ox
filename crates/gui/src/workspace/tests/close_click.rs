@@ -3,8 +3,9 @@ use std::time::Duration;
 use gpui_kit::{Modifiers, VisualTestContext, point, px, size};
 use rex_core::session::{SessionEntry, close::UndoHold};
 use serde_json::{Value, json};
+use tokio::time::timeout;
 
-use super::{bootstrap_test_terminal_peer, install_test_switch};
+use super::{bootstrap_test_terminal_peer, drag_resize, install_test_switch, start_ordered_worker};
 use crate::{
     chrome::CLOSE_READY,
     closing::BulkKind,
@@ -335,4 +336,72 @@ fn close_other_commands_ask_through_the_policy_prompt_when_asked() {
                 .unwrap();
         }
     });
+}
+
+fn close_other_prompt_closes_all(policy: ClosePolicy, name: &'static str) {
+    super::with_test_native_input_workspace(module_path!(), name, move |workspace, cx| {
+        let (rt, _listener, mut peer, mut msg_rx, _replies) = workspace
+            .update(cx, |ws, window, cx| {
+                let (rt, listener, peer) = bootstrap_test_terminal_peer(ws);
+                ws.settings.close_policy = policy;
+                assert!(install_test_switch(ws, "fixture", bulk_view(false), cx));
+                let (messages, msg_rx) = tokio::sync::mpsc::unbounded_channel();
+                ws.msg_tx = messages;
+                let replies = start_ordered_worker(ws, &rt);
+                ws.command_in(Command::CloseOtherTabs, window, cx);
+                (rt, listener, peer, msg_rx, replies)
+            })
+            .unwrap();
+        let Msg::ClosePolicyPrompt(closes) = msg_rx.try_recv().expect("policy prompt") else {
+            panic!("{policy:?} must send a close policy prompt");
+        };
+        workspace.update(cx, |ws, _, cx| ws.on_msg(Msg::ClosePolicyPrompt(closes), cx)).unwrap();
+        rt.block_on(async {
+            let attach = drag_resize::next_request(&mut peer).await;
+            assert_eq!(attach["method"], "session.attach");
+            drag_resize::reply(&mut peer, attach["id"].clone(), json!({"view": bulk_view(false)})).await;
+            let blocks = drag_resize::next_request(&mut peer).await;
+            assert_eq!(blocks["method"], "session.list_blocks");
+            drag_resize::reply(&mut peer, blocks["id"].clone(), json!({"blocks": []})).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+        cx.run_until_parked();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.has_active_prompt(), "{policy:?} must show the close policy prompt");
+        });
+        let at = cx.debug_bounds("confirm-close-policy").expect("prompt Close button").center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        let targets = ["fixture-tab-1", "fixture-tab-2", "fixture-tab-3", "fixture-tab-4"];
+        rt.block_on(async {
+            for (index, target) in targets.into_iter().enumerate() {
+                let attach = drag_resize::next_request(&mut peer).await;
+                assert_eq!(attach["method"], "session.attach");
+                drag_resize::reply(&mut peer, attach["id"].clone(), json!({"view": bulk_view(false)})).await;
+                let close = drag_resize::next_request(&mut peer).await;
+                assert_eq!(close["method"], "session.close_window", "{policy:?} {target}");
+                assert_eq!(close["payload"]["window_id"], target, "{policy:?}");
+                drag_resize::reply(&mut peer, close["id"].clone(), json!({"revision": 6 + index})).await;
+            }
+            assert!(
+                timeout(Duration::from_millis(100), drag_resize::next_request(&mut peer)).await.is_err(),
+                "{policy:?} sent an extra close request"
+            );
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn accepting_the_busy_close_policy_prompt_closes_every_other_tab() {
+    close_other_prompt_closes_all(ClosePolicy::Busy, "accepting_the_busy_close_policy_prompt_closes_every_other_tab");
+}
+
+#[::core::prelude::v1::test]
+fn accepting_the_always_close_policy_prompt_closes_every_other_tab() {
+    close_other_prompt_closes_all(
+        ClosePolicy::Always,
+        "accepting_the_always_close_policy_prompt_closes_every_other_tab",
+    );
 }
