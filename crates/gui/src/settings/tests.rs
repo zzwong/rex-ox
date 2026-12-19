@@ -8,6 +8,7 @@ use std::{
 
 use serde_json::json;
 
+use super::shortcuts::FONT_WEIGHT_SETTING;
 use super::*;
 
 /// A file an older build wrote has one string per action, and one it
@@ -1168,6 +1169,7 @@ fn live_settings_fields_match_app_reads() {
             || path == src_dir.join("settings/activity.rs")
             || path == src_dir.join("settings/persistence.rs")
             || path == src_dir.join("settings/persistence/tests.rs")
+            || path == src_dir.join("settings/shortcuts.rs")
             || path == src_dir.join("settings/tests.rs")
             || path.components().any(|c| c.as_os_str() == "settings_window")
         {
