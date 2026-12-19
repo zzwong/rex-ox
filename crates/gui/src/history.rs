@@ -70,6 +70,17 @@ impl History {
     pub fn recent(&self) -> impl Iterator<Item = &Location> {
         self.entries.iter().take(self.at).rev().chain(self.entries.iter().skip(self.at + 1))
     }
+
+    /// Pane IDs seen in one tab, newest first; the caller drops the origin.
+    pub(crate) fn recent_panes(&self, session: &str, tab: &str) -> Vec<&str> {
+        let mut panes = Vec::new();
+        for place in self.entries.get(self.at).into_iter().chain(self.recent()) {
+            if place.session == session && place.tab == tab && !panes.contains(&place.pane.as_str()) {
+                panes.push(place.pane.as_str());
+            }
+        }
+        panes
+    }
 }
 
 #[cfg(test)]
@@ -133,6 +144,23 @@ mod tests {
         assert!(history.recent().eq([&a, &c]));
         history.arrived(c, Forward);
         assert!(history.recent().eq([&b, &a]));
+    }
+
+    #[::core::prelude::v1::test]
+    fn recent_panes_filter_by_session_and_tab_and_deduplicate() {
+        let mut history = History::default();
+        let places = [
+            Location::new("s", "t", "a"),
+            Location::new("other", "t", "x"),
+            Location::new("s", "other-tab", "y"),
+            Location::new("s", "t", "b"),
+            Location::new("s", "t", "a"),
+            Location::new("s", "t", "c"),
+        ];
+        for place in places {
+            history.note(Some(place));
+        }
+        assert_eq!(history.recent_panes("s", "t"), ["c", "a", "b"]);
     }
 
     #[::core::prelude::v1::test]

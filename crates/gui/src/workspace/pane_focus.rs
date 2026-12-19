@@ -661,9 +661,18 @@ impl Workspace {
                         gpui_kit::size(gpui_kit::px(1000.0), gpui_kit::px(1000.0)),
                     )
                 };
-                let stage = crate::split::place_window(self.stage_tab()?.raw(), area, self.gap());
+                let tab = self.stage_tab()?;
+                let stage = crate::split::place_window(tab.raw(), area, self.gap());
+                let recent = tab.id().map(|tab| self.history.recent_panes(self.shown_id(), tab)).unwrap_or_default();
                 let block = if method == "session.focus_direction" {
-                    relative::directional_pane(&stage, origin, payload["direction"].as_str()?, wrap, displayed)?
+                    relative::directional_pane(
+                        &stage,
+                        origin,
+                        payload["direction"].as_str()?,
+                        wrap,
+                        displayed,
+                        &recent,
+                    )?
                 } else {
                     let ids =
                         stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
@@ -705,10 +714,19 @@ impl Workspace {
                 if !displayed(origin) {
                     return None;
                 }
-                let stage = crate::split::place_window(self.stage_tab()?.raw(), self.surface.stage_area, self.gap());
+                let tab = self.stage_tab()?;
+                let stage = crate::split::place_window(tab.raw(), self.surface.stage_area, self.gap());
+                let recent = tab.id().map(|tab| self.history.recent_panes(self.shown_id(), tab)).unwrap_or_default();
                 let ids;
                 let block = if method == "session.focus_direction" {
-                    relative::directional_pane(&stage, origin, payload["direction"].as_str()?, wrap, displayed)?
+                    relative::directional_pane(
+                        &stage,
+                        origin,
+                        payload["direction"].as_str()?,
+                        wrap,
+                        displayed,
+                        &recent,
+                    )?
                 } else {
                     ids = stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
                     relative::cycle(&ids, origin, method == "session.focus_next_pane", wrap)?
