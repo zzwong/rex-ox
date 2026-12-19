@@ -15,11 +15,13 @@ mod pane_drop;
 mod tab_icon;
 
 pub(crate) use layout::{
-    SidebarControl, chip_card_side, chip_left, eye_right_inset, fit_pills, fit_sidebar_top_row,
-    header_sidebar_controls, offsets, scroll_to_show, sidebar_card_side, sidebar_eye_left, sidebar_eye_right_inset,
-    sidebar_top_row,
+    SidebarControl, chip_left, eye_right_inset, fit_sidebar_top_row, header_sidebar_controls, sidebar_card_side,
+    sidebar_eye_left, sidebar_eye_right_inset, sidebar_top_row,
 };
-use layout::{badge_trail_space, chip_natural_width, divider_shown, toolbar_widths, visible_icon_count};
+use layout::{
+    badge_trail_space, chip_card_side, chip_natural_width, divider_shown, fit_pills, offsets, scroll_to_show,
+    toolbar_widths, visible_icon_count,
+};
 pub(crate) use pane_drop::PaneDropStripHit;
 use pane_drop::{PaneDropStrip, Part as DropPart};
 pub(crate) use tab_icon::{
