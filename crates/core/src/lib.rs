@@ -23,6 +23,7 @@ pub mod program;
 pub mod program_resume;
 pub mod prompt;
 pub mod refresh;
+pub mod revision;
 pub mod server;
 pub mod session;
 pub mod ssh;

@@ -21,7 +21,7 @@ impl App {
     }
 
     fn availability_enabled(&self, connection: u64) -> bool {
-        self.connection_revision(connection).is_some_and(|revision| revision >= rex_core::availability::REVISION)
+        self.connection_revision(connection).is_some_and(rex_core::availability::supports)
     }
 
     pub(super) fn pending_focus_block(&self) -> Option<&str> {
@@ -113,7 +113,7 @@ impl App {
 
     /// The accepted view is the authority over what events reported.
     pub(super) fn settle_pane_availability(&mut self, connection: u64) {
-        match self.connection_revision(connection).filter(|&revision| revision >= rex_core::availability::REVISION) {
+        match self.connection_revision(connection).filter(|&revision| rex_core::availability::supports(revision)) {
             Some(revision) => {
                 self.pane_availability.settle(connection, self.attachment.session(), self.attachment.view(), revision);
             }
@@ -135,7 +135,7 @@ impl App {
     /// Handles a `block_availability_changed` event about the attached session.
     pub(super) fn on_block_availability(&mut self, connection: u64, payload: &Value) {
         let Some(revision) =
-            self.connection_revision(connection).filter(|&revision| revision >= rex_core::availability::REVISION)
+            self.connection_revision(connection).filter(|&revision| rex_core::availability::supports(revision))
         else {
             return;
         };

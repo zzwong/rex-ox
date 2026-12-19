@@ -1242,7 +1242,7 @@ impl PaneDropSizing {
 }
 
 fn pane_window_revision(revision: Option<u64>) -> bool {
-    matches!(revision, Some(20 | 24 | 30..=57))
+    revision.is_some_and(|revision| rex_core::revision::PANE_WINDOW.contains(revision))
 }
 
 struct PresenterAppearance {

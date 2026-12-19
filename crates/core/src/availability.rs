@@ -9,6 +9,10 @@ use crate::view::SessionView;
 /// The first revision whose servers report `availability`.
 pub const REVISION: u64 = 42;
 
+pub fn supports(revision: u64) -> bool {
+    revision >= REVISION
+}
+
 /// Any `availability` object means unavailable, whatever its `state`; only `message` is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Availability {

@@ -53,6 +53,13 @@ events and terminal streams. Gate future revision-specific operations on the
 negotiated revision and any required capability, not the server product version
 or advertised maximum.
 
+The offered maximum is `API_REVISION` in `crates/core/src/control.rs`.
+Gates with an upper bound live in `crates/core/src/revision.rs`, one
+qualified range per feature, checked at compile time against the offered
+revisions. When you raise the maximum, qualify each feature whose range
+ends at the old maximum and then extend that range. The module's tests fail until the ranges for **Undo Close**, generated session names and
+**Show Pane in Its Own Window** reach the new maximum.
+
 ## TLS key exchange
 
 Both clients offer `X25519MLKEM768` first over TLS. The peer chooses the
@@ -783,8 +790,8 @@ succeeds, the program ends at once and `client.undo_close` returns
 `not_found`. Stable 1.0.1 ignores `undoable_for_secs` the same way.
 The clients refuse a deliberate close at any revision outside r20–r57,
 so an unqualified offer can't make it permanent. If you offer a new
-revision, qualify its close argument before enabling deliberate closes
-at that revision.
+revision, qualify its close argument before you extend
+`UNDO_CLOSE_TIMED` in `crates/core/src/revision.rs` to that revision.
 
 | Server build | Revisions tested | Argument that keeps the target |
 | --- | --- | --- |

@@ -44,14 +44,14 @@ impl Workspace {
     }
 
     fn availability_enabled(&self, connection: u64) -> bool {
-        self.connection_revision(connection).is_some_and(|revision| revision >= rex_core::availability::REVISION)
+        self.connection_revision(connection).is_some_and(rex_core::availability::supports)
     }
 
     /// The admitted view is the authority over what events reported.
     pub(super) fn settle_pane_availability(&mut self) {
         self.sync_pane_availability_control();
         let connection = self.accepted_epoch();
-        match self.connection_revision(connection).filter(|&r| r >= rex_core::availability::REVISION) {
+        match self.connection_revision(connection).filter(|&r| rex_core::availability::supports(r)) {
             Some(revision) => {
                 self.pane_availability.settle(
                     connection,

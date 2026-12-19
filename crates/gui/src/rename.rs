@@ -54,11 +54,8 @@ pub(crate) enum SessionName<'a> {
     Generated(RestoreBinding),
 }
 
-// This range qualifies the empty-label reset, not the client's HELLO offer.
-const GENERATED_NAME_REVISIONS: std::ops::RangeInclusive<u64> = 20..=57;
-
 fn supports_generated_name(revision: u64) -> bool {
-    GENERATED_NAME_REVISIONS.contains(&revision)
+    rex_core::revision::GENERATED_SESSION_NAME.contains(revision)
 }
 
 #[derive(Clone, Default)]
@@ -352,13 +349,10 @@ mod tests {
 
     #[test]
     fn generated_name_reset_requires_a_qualified_revision() {
-        for revision in 20..=57 {
-            assert!(super::supports_generated_name(revision), "missing reset at r{revision}");
-        }
         assert!(
             (rex_core::control::API_MIN_REVISION..=rex_core::control::API_REVISION).all(super::supports_generated_name)
         );
-        for revision in [19, 58, u64::MAX] {
+        for revision in [19, rex_core::control::API_REVISION + 1, u64::MAX] {
             assert!(!super::supports_generated_name(revision), "unexpected reset at r{revision}");
         }
     }
