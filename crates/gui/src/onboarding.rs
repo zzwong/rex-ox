@@ -35,9 +35,9 @@ use crate::{
     settings::{ColorScheme, Settings},
     settings_window::{
         integrations_page::{agent_tile, status_pill},
+        interface_page::{TOOLBAR_LAYOUT_SEGMENTS, appearance_tile, scheme_mini_preview},
         kit::{self, ButtonStyle, TileSize},
         model::Section,
-        pages_core::{TOOLBAR_LAYOUT_SEGMENTS, appearance_tile, scheme_mini_preview},
     },
     theme::{Theme, alpha, color},
     themes::mix,
