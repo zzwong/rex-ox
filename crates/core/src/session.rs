@@ -10,6 +10,7 @@ mod attachment;
 pub mod close;
 pub mod create;
 mod list;
+mod pairing;
 mod resize;
 mod server;
 mod sizing;
@@ -27,6 +28,10 @@ pub use list::{
     SessionEntry, SessionList, attach_all, attach_all_on_connection, bootstrap, bootstrap_on_connection,
     bootstrap_session_list, checked_list_sessions_on_connection, list_sessions, list_sessions_on_connection,
     list_sessions_seq, listed_block_ids, probe_sessions, probe_sessions_detailed, reconcile_session_list,
+};
+pub use pairing::{
+    DeviceId, PairedDevice, PairingCode, PairingFailure, PairingLink, PairingRequest, PairingState, PairingStatus,
+    display_name, pairing_close, pairing_confirm, pairing_open, pairing_reject, pairing_remove,
 };
 pub use resize::PaneResize;
 pub use server::{
