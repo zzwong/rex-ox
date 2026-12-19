@@ -190,7 +190,11 @@ Installing an extension at startup adds `glib-compile-schemas`.
 Bubblewrap (`bwrap`) with unprivileged user and network namespaces is
 needed only for `server start` with `--extra-listen`, `--net-plugin` or
 `--device-policy`, `network_plugin_probe.py`, `device_policy_probe.py` and
-the `alert_count.py tailscale` scenario.
+the `alert_count.py tailscale` scenario. `--device-policy` also needs a
+bwrap of 0.10 or newer that is not setuid, and a kernel that allows
+overlayfs in unprivileged user namespaces, because the server gets its own
+copy of `/etc` as an overlay. The kit tries that sandbox first and stops
+with bwrap's error if it fails.
 
 ## From a clean checkout to a screenshot
 
@@ -1106,9 +1110,10 @@ inside its own user namespace, with a private copy of `/etc`. The kit
 copies FILE into the lab's `device-policy` directory, which the sandbox
 shows as `/etc/rex`, so writing `device-policy/device-policy.jsonc` in
 the lab directory changes the policy the running server reads. The host's
-`/etc/rex` is never read or written. `--allow-anonymous` lets callers on an
-`--extra-listen` listener connect without a pairing; the kit refuses it
-without one, so the anonymous listener stays inside the sandbox.
+`/etc/rex` is never read or written. `--allow-anonymous` lets callers on
+the extra listeners connect without a pairing. The kit accepts it only
+when every `--extra-listen` endpoint is TCP, such as `http://127.0.0.1:0`,
+so the anonymous listener stays inside the sandbox.
 
 `device_policy_probe.py` starts a lab server with a TCP listener on
 `127.0.0.1` that allows anonymous callers, under a synthetic policy

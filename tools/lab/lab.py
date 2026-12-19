@@ -110,6 +110,20 @@ DEVICE_POLICY_DIR = "device-policy"
 DEVICE_POLICY_FILE = "device-policy.jsonc"
 
 
+def require_overlay_sandbox(sandbox: list):
+    """Fail fast where bwrap can't overlay /etc, which would otherwise show only as a socket timeout."""
+    result = subprocess.run([*sandbox, "true"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+    if result.returncode:
+        reason = result.stderr.strip() or f"exit {result.returncode}"
+        raise SystemExit("--device-policy needs bwrap 0.10 or newer, not setuid, and overlayfs in unprivileged "
+                         f"user namespaces: {reason}")
+
+
+def tcp_endpoint(endpoint: str) -> bool:
+    scheme, separator, _ = endpoint.partition("://")
+    return not separator or scheme == "http"
+
+
 def install_device_policy(lab: Lab, policy):
     if policy is None:
         return
@@ -148,8 +162,8 @@ def _server_start(lab: Lab, rex: str, *, restore: bool = False, extra_listen=(),
     rex = str(Path(rex).resolve())
     if not Path(rex).is_file():
         raise SystemExit(f"no Rex binary at {rex}")
-    if allow_anonymous and not extra_listen:
-        raise SystemExit("--allow-anonymous needs --extra-listen, whose listeners stay inside the sandbox")
+    if allow_anonymous and not (extra_listen and all(map(tcp_endpoint, extra_listen))):
+        raise SystemExit("--allow-anonymous needs --extra-listen with only TCP endpoints, which stay inside the sandbox")
     sandboxed = bool(extra_listen or net_plugins or device_policy is not None)
     if sandboxed and not shutil.which("bwrap"):
         raise SystemExit("network plugins and device policies need bwrap, which runs the server in a loopback-only network")
@@ -172,6 +186,8 @@ def _server_start(lab: Lab, rex: str, *, restore: bool = False, extra_listen=(),
         argv += [arg for endpoint in extra_listen for arg in ("--extra-listen", endpoint)]
         argv += ["--allow-anonymous"] if allow_anonymous else []
         sandbox = network_sandbox(lab, rex, policy=device_policy is not None)
+        if device_policy is not None:
+            require_overlay_sandbox(sandbox)
         lab.spawn("server", sandbox + argv if sandboxed else argv, lab.env())
         with lab.edit_state() as state:
             state["rex"] = rex

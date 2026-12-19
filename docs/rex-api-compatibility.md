@@ -304,6 +304,10 @@ from the revision, matched across the pins and between the two 1.1.0
 builds. 1.1.0-preview.1 at r55 also matched 1.0.2-snapshot.3468 at r55.
 Event counts differed only in `process_changed`.
 
+The r54 to r57 rows cite the notes for each revision that the server
+executable carries. In the 1.0.2-snapshot.3468 and 1.1.0 executables, the
+source file name of each note gives its revision.
+
 | Revision | What changes for this client |
 | --- | --- |
 | r10 | Optional Tailscale `control_url`. Ignored; no new calls or capability gates are needed. |
@@ -350,10 +354,10 @@ Event counts differed only in `process_changed`.
 | r51 | Nothing in those calls and events. According to the server's notes, it changes details of drop content transfers. Neither client calls the drop methods. |
 | r52 | `com.superlogical.fs.drop` stops answering `revision_too_low`. Neither client calls it. Nothing else in those calls and events. |
 | r53 | `server.status` and the `server_status` of `session.bootstrap` add `network_plugins`, and r53 adds the server event `network_plugins_changed`. Neither client reads them. See [Network plugins from r53](#network-plugins-from-r53). |
-| r54 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the notes of the 1.1.0 servers, r54 adds `GET /api/net/dial`, which starts a dial through a network plugin. The dial is a local HTTP route outside the control connection, so a pinned control peer cannot show the revision. Neither client dials. |
-| r55 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the notes of the 1.1.0 servers, a response to a request with `forwarded_for` lists the data tickets the method issued in `issued_tickets`, and each ticket belongs to the named client. On snapshot.3468 a forwarded terminal `upload_begin` issued tickets with the same members at r52 through r55. Neither client sends `forwarded_for`. |
+| r54 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the server's notes, r54 adds `GET /api/net/dial`, a local HTTP route that connects a client through a network plugin. The route is outside the control connection, so a pinned control peer cannot show the revision. Neither client dials. |
+| r55 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the server's notes, a response to a request with `forwarded_for` lists the data tickets the method issued in `issued_tickets`, and each ticket belongs to the named client. On snapshot.3468 a forwarded terminal `upload_begin` issued tickets with the same members at r52 through r55. Neither client sends `forwarded_for`. |
 | r56 | Nothing in those calls and events. According to the server's notes, a `data.connect` with `forwarded_for` lists its ticket in `issued_tickets`, and the server chooses the stream's channel nonce when it issues the ticket. The 1.1.0 builds list that ticket with the same members at r55, r56 and r57; snapshot.3468 lists none at r54 or r55. A `data.connect` without `forwarded_for` lists no tickets at any pin. Neither client sends `forwarded_for`. |
-| r57 | A running server applies a device policy change within about a minute and closes an extra listener and its connections. The listener leaves `listeners` in `server.status`, and `device_policy` adds the rule `network_plugins`. **Server Details** reads `listeners` again each time it loads, and neither client reads `device_policy` apart from `pairing`. See [Device policy from r57](#device-policy-from-r57). |
+| r57 | `device_policy` in `server.status` and in the `server_status` of `session.bootstrap` adds the rule `network_plugins`, and the description of `listeners` says the list can shrink while the server runs. Neither client reads `device_policy` apart from `pairing`, and **Server Details** reads `listeners` again each time it loads. The 1.1.0 servers also close an extra listener that the device policy turns off, at every pin. See [Device policy on 1.1.0 servers](#device-policy-on-110-servers). |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -709,23 +713,30 @@ and check that the parsed status, the Tailscale alerts and the drawn
 session don't change. The lab saw no `running` plugin, no sign-in link and
 no `needs_approval` state or error, because the helper had no network.
 
-## Device policy from r57
+## Device policy on 1.1.0 servers
 
 A machine's device policy limits the remote features a Rex server may
-serve. On Linux it is `/etc/rex/device-policy.jsonc`, owned by root.
-Through r56 a server applies a stricter policy to its listeners only when
-it restarts, and lists what it still serves in
-`device_policy.restart_required`. According to the server's notes, from
-r57 a running server applies the change within about a minute. It closes
-an extra listener and the connections it accepted. A control connection
-ends with status 1008 (`policy_violation`), and a reconnect is refused
-until the server restarts under a policy that allows it. Data streams on
-those connections end with `aborted`. The listener leaves `listeners` in
-`server.status` as soon as the server begins to close it.
-`restart_required` is then usually empty, and `disabled` still lists only
-what the server did not start. `device_policy` also adds the rule
-`network_plugins`, which a peer below r57 does not receive. The server
-does not translate the new behavior for older pins.
+serve. On Linux it is `/etc/rex/device-policy.jsonc`, owned by root. The
+published
+[Device Policy](https://www.superlogical.com/rex/docs/server/device-policy.md)
+guide says a running server keeps its listeners until it restarts. The
+1.1.0 servers' own API description says the same of a server older than
+r57, such as 1.0.2-snapshot.3468, which lists what it still serves in
+`device_policy.restart_required`. The lab did not change a policy under
+1.0.2-snapshot.3468.
+
+The 1.1.0 servers close an extra listener when a policy change turns it
+off. This depends on the server build, not on the negotiated revision:
+peers pinned at r55, r56 and r57 all saw the TCP listener leave
+`listeners` within the fixture's 150-second wait. According to the
+server's notes, the server also closes the connections that listener
+accepted. A control connection ends with status 1008
+(`policy_violation`), a reconnect is refused until the server restarts
+under a policy that allows it, and data streams on those connections end
+with `aborted`. No lab client was connected through the closed listener,
+so none of these closes was observed. The only reply that changes at r57
+is the rule `network_plugins` in `device_policy`, which a peer below r57
+does not receive.
 
 The [device policy fixture](lab.md#device-policy-fixture) ran
 1.1.0-preview.1 and 1.1.0-snapshot.3518 in a loopback-only network with a
@@ -756,7 +767,8 @@ change. **Server Details** reads `listeners` again each time it loads, so
 a reload drops a closed listener. Neither client was
 connected through a listener that the policy closed: the lab's TCP
 listener is reachable only inside its sandbox. How `rex-gui` and
-`rex-tui` report a 1008 close and a refused reconnect is not checked.
+`rex-tui` report a connection that the server closes this way, and a
+refused reconnect, is not checked.
 
 ## Undo Close arguments
 
