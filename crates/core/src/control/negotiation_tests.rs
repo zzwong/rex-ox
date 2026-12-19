@@ -5,6 +5,7 @@ use super::tests::{
 };
 use super::*;
 use anyhow::anyhow;
+use serde_json::json;
 
 #[test]
 fn close_codes_pick_reconnect_or_stop() {

@@ -1,9 +1,11 @@
+use super::request::encode_request;
 use super::tests::{
     TempDir, accept_revision, answer, connect_for_creation_tests, next_request, select_protocol, serve_one,
     until_closed, welcome,
 };
 use super::*;
 use anyhow::anyhow;
+use serde_json::json;
 
 #[test]
 fn request_limit_is_inclusive_and_counts_json_escapes() {
