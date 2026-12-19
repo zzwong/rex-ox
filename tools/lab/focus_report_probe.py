@@ -340,12 +340,20 @@ def main():
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupt.request)
     try:
-        return run(ProbeLab(args.name), dedicated_server(args.rex), args.revision, interrupt)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError, SystemExit) as error:
-        # Peer errors and process output can contain private paths and identities.
-        emit("error", "FAIL", reason=str(error) if type(error) in (ProbeFailure, Cancelled)
-             else "lab, control connection or PTY failed")
-        return 128 + interrupt.signum if interrupt.signum else 1
+        try:
+            return run(ProbeLab(args.name), dedicated_server(args.rex), args.revision, interrupt)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError,
+                SystemExit) as error:
+            if isinstance(error, BrokenPipeError):
+                raise
+            # Peer errors and process output can contain private paths and identities.
+            emit("error", "FAIL", reason=str(error) if type(error) in (ProbeFailure, Cancelled)
+                 else "lab, control connection or PTY failed")
+            return 128 + interrupt.signum if interrupt.signum else 1
+    except BrokenPipeError:
+        # A closed reader gets no traceback, which would print source paths.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
 
 
 if __name__ == "__main__":

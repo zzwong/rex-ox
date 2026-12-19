@@ -89,9 +89,10 @@ sample after each. Neither reached the pane. Test keys `x` and `y` sent
 through `rex-tui` before and after the pair arrived in the pane. The client
 queried the host colors again after gain. To repeat the host input, wait for
 a recorder to paint and for outer mode 1004, then use `focus:out` and
-`focus:in` in [`lab.py`'s TUI driver](lab.md#from-a-clean-checkout-to-a-screenshot).
-Allow the startup color query to finish or expire before testing the query
-on gain.
+`focus:in` in [`lab.py`'s TUI driver](lab.md#rex-tui-under-a-pty).
+Before testing the query on gain, wait at least one second after startup
+with no color query pending, because `rex-tui` limits focus refreshes to
+one a second.
 
 `rex-tui` handles these reports before routing input to the workspace or
 an overlay. Three existing tests passed: the reader fences clipboard
