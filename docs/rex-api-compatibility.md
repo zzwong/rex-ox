@@ -280,7 +280,7 @@ in it; [Block plugins from r42](#block-plugins-from-r42) covers them.
 | r27 | A deliberate Program Resume lookup can return `source: "detected"`. On snapshot.2742, events can carry that source and the `detected` reason at older pins, but an r24–r26 lookup omits the source. The card reports only what its own records say. |
 | r28 | Unix socket tunnel info reports the supplied path alongside the resolved path. Both clients continue to forward TCP only. |
 | r29 | Tunnel info identifies a session's SSH agent listener. Neither client starts such a listener. |
-| r30 | Eligible local status and bootstrap include device pairing status. Neither client manages device pairing or adds background reads. **Rex API** in **Rex Ox Diagnostics** keeps pairing details out of history. |
+| r30 | Eligible local status and bootstrap include device pairing status. `rex-gui` manages pairing on local servers and polls `server.status` only while the **Pair Device** sheet is open. `rex-tui` does not manage pairing. **Rex API** in **Rex Ox Diagnostics** keeps pairing details out of history. |
 | r31 | A deliberate Program Resume lookup can include environment values retained by a trusted rule. Both clients discard `env` when they decode the record. **Rex API** refuses these lookups at every revision. |
 | r32 | Nothing in those calls and events. |
 | r33 | `block.close`, `session.close_window` and `session.destroy` take `undoable_for_secs` in place of `undoable`. The server ignores `undoable: true` without an error and closes at once. Both clients request 60 seconds by default. **Longer undo** in `rex-gui` requests 600 seconds for eligible closes without a prompt. See [Undo Close arguments](#undo-close-arguments). |
@@ -1544,6 +1544,27 @@ See `server.pairing.open`, `server.pairing.confirm`, `server.pairing.reject`,
 for the invitation lifecycle, status polling, local-transport permissions,
 and error semantics.
 
+A control client pinned per row observed these builds:
+
+| Build | Revisions | `pairing` in `server.status` | `server.pairing.*` | CLI `rex pair` |
+| --- | --- | --- | --- | --- |
+| 1.0.1 | r30, r31 | yes, local Unix caller | yes | absent |
+| 1.0.1 | r29 pin | absent | `revision_too_low` (400) | — |
+| 1.0.2-snapshot.3133 | r30–r41 | yes | yes | yes |
+| 1.0.2-snapshot.3317 | r41 pin | yes | yes | yes |
+| 1.0.2-snapshot.3317 | r47 default | yes | yes | yes |
+| 1.0.2-snapshot.3317 | r29 pin | absent | `revision_too_low` (400) | — |
+| 1.0.2-snapshot.2742, snapshot.2683 | r27, r20 | absent | `method_not_found` (404) | — |
+
+The five methods are local only: the server accepts them on its Unix socket
+(or Windows named pipe) and answers other connections with 403. On these
+three builds `pairing` appears in `server.status` and
+`session.bootstrap.server_status` only for a local caller and never holds
+the link. No event reports pairing changes; poll `server.status`, such as
+once a second until `pairing.open_until`. snapshot.3317 at r41 and r47
+returned the same `pairing` shape and listed `device_policy` in its WELCOME
+features.
+
 On the same isolated Rex 1.0.1 server, peers offering r20–r29 and r20–r30
 selected r29 and r30, respectively. The server advertised r0–r31 and a
 1,048,576-byte control limit on both connections.
@@ -1555,34 +1576,132 @@ selected r29 and r30, respectively. The server advertised r0–r31 and a
 | Confirm, reject, or remove a valid but absent device ID | `revision_too_low` (400) | `not_found` (404) | `method_not_found` (404) |
 
 The two stable peers saw matching ordinary reply keys after excluding that
-member, matching catalogs, the same rename and view events, and fresh terminal
-output before and after data-stream resume. The catalogs list the pairing
-methods even at r29; a listed method does not grant local authority.
+member, matching catalogs, the same rename and view events, and fresh
+terminal output before and after data-stream resume. The catalogs list the
+pairing methods even at r29; a listed method does not grant local authority.
 
-The live probe (`crates/core/tests/api_compatibility.rs`) tests only the
-four non-opening calls (`close`, `confirm`, `reject`, and `remove`) on a
-closed lab server. A separate fake peer exercised `server.pairing.open`
-only: optional `name`, one-time link, replacement, five-minute expiry,
-`not_supported`, and 403. No live invitation, relay, approval, paired
-principal, or Windows connection took part.
+### Live pairing lifecycle
 
-Pairing has no change event and imposes no reply obligation on clients. If
-pairing is added later, a client should poll `server.status` only during an
-explicit pairing flow. Neither Linux client implements pairing or adds
-background status polling. Bootstrap, Server Details, host Test and the
-Tailscale alert reader project their existing fields even when a synthetic
-reply contains a pending request or known or unknown pairing state. The API
-Console blocks pairing management and strips the pairing member from manual
-status and bootstrap replies. The current **Pair Device** QR still encodes
-the tailnet HTTPS address once its certificate is ready.
+These rows were observed on isolated 1.0.1 at r31 unless a row names
+another build. Samples use synthetic names.
 
-A synthetic `paired_device` principal with transport `pairing` does not pass
-the `peer`/`unix` check for `rex open`, even if it claims CLI origin. Ordinary
-GUI Remote Control still uses the configured grant for the server connection;
-requester identity does not widen the grant. These are focused candidate
-checks, not a claim that a live paired device or an external relay works.
-Stable r31 matched r30 in the paired replay for these local status members
-and four non-opening calls.
+| Event | Server state afterwards | What the device saw |
+| --- | --- | --- |
+| Open | Window open for 5 min; `open_until` = call + 5:00 | — |
+| Device asks | `request` present within 1 s | Code shown |
+| Second device asks while one waits | Unchanged | "another device is already waiting…" |
+| Confirm | Device in `devices`, window closed | "Paired with lab-alpha" |
+| Reject | `request` gone, window stays open | "the server's owner did not allow this device" |
+| Device withdraws (Ctrl-C) | `request` gone within 3 s, window stays | "interrupted" |
+| Open again while a device waits | New window, old link dead, `request` gone | "this pairing link has stopped working" |
+| Close while a device waits | Window and `request` gone | "this pairing link has stopped working" |
+| Window expires with a device waiting | `open_until` and `request` gone at `open_until` | "this pairing link has stopped working" |
+| Server restart with a device waiting (snapshot.3317 at r41) | `state: off`, no window, no request | Waited, then "the server did not answer…" |
+| Server restart with a paired device (snapshot.3133) | Device still listed, `state: on` | — |
+| Remove | Device gone; `off` soon after if it was last | — |
+| Same device pairs again | Old entry stays listed | Device prints `rex pair remove <12 hex>` to clean up |
+
+A waiting request carries `device_id` (`nodekey:` and 64 lowercase hex),
+the device's chosen `name`, six ASCII digits in `code`, and `requested_at`.
+The device CLI prints the code as `123 456`, and the two matched. Each
+`rex pair LINK` attempt uses a fresh key. `devices` is omitted when empty
+and lists oldest first. The `open` reply has the link and
+`{"state": "on", "open_until": …}`; `confirm` returns the new device with
+`connected: true` and no `open_until`; `reject` and `remove` return the
+remaining status. `state` is `off`, `starting`, or `on`, and an unknown
+value reads as `starting`.
+
+Observed errors: confirm or reject of an absent request returns `not_found`
+(404) "no device with that ID is waiting to pair"; remove of an absent
+device returns `not_found` (404) "no paired device has that ID"; a bad ID
+returns `bad_request` (400); `close` with no window succeeds; and the other
+four calls answered in under 1 ms in the lab. The server's help says `open`
+can take up to 30 s while pairing comes online, and asks callers not to log
+or save the one-time token in the link.
+
+### Unanswered pairing mutations
+
+A dropped reply leaves the server's mutation applied and only the answer
+lost:
+
+| Dropped reply | What the server had done | A later identical call |
+| --- | --- | --- |
+| `confirm` | Device paired | `not_found` |
+| `reject` | Request rejected, device told | — |
+| `remove` | Device removed, `state: off` | `not_found` |
+
+One `server.status` read after the loss told which outcome happened. A
+repeat is harmless on the server but the client never sends it on its own.
+
+### Client behavior
+
+`rex-gui` manages pairing on local servers. **Settings > Server** shows
+**Paired Devices** from the same `server.status` reply as the rest of the
+page, while the **Pair Device** sheet polls `server.status` once a second
+on one connection while it shows a pairing link or a request. The server
+has no pairing change event, so a page shows changes made elsewhere only
+after **Refresh**, a Tailscale event, or the open sheet's status poll. The
+sheet opens on the tailnet-address code when Tailscale is ready, or the
+Tailscale guidance otherwise; **Use a Pairing Link Instead** calls
+`server.pairing.open` and shows the link as a QR code. **Done**, Escape and
+a server change close the window only if the sheet opened it. **Review…**
+opens a request from a window opened elsewhere without opening or closing
+its window.
+
+**Approve**, **Reject** and **Remove Device** are explicit choices. After a
+choice whose outcome is unknown, the client sends no retry and reads the
+status once on a separate short connection. The link and code print as
+redacted in `Debug` and have no `Display` or `Serialize`; the link reaches
+the clipboard only through **Copy Link** and is cleared when the sheet ends
+if unchanged. The API Console still refuses `server.pairing.*`, strips the
+`pairing` member from manual status and bootstrap replies, and points to
+**Settings > Server**.
+Bootstrap, Server Details, host Test and the Tailscale alert reader keep
+projecting their existing fields even when a synthetic reply contains a
+pending request or known or unknown pairing state. A synthetic
+`paired_device` principal with transport `pairing` does not pass the
+`peer`/`unix` check for `rex open`, even if it claims CLI origin. Ordinary
+GUI Remote Control still uses the configured grant for the server
+connection; requester identity does not widen the grant.
+
+`crates/core/tests/api_compatibility.rs` tests only the four non-opening
+calls (`close`, `confirm`, `reject`, and `remove`) on a closed lab server.
+The live `tools/lab/pairing_gui.py` probe passed on Rex Server 1.0.1 at
+r31 and 1.0.2-snapshot.3133 and 1.0.2-snapshot.3317 at r41, on X11 and
+headless GNOME, and on 1.0.2-snapshot.3317 at its default r47 on X11:
+seven runs, each opening a pairing link, approving the device lab's
+request, listing the device and removing it. The device lab ran
+1.0.2-snapshot.3133's `rex pair` CLI. The 1.0.1 server has no `rex pair`
+command, though its `server.pairing.*` methods work. The pairing link
+carries the server machine's host name to Rex's relay, so the probe runs
+the server under `hostname lab-alpha` and the device command under
+`hostname lab-beta` in user and UTS namespaces, and checks the copied
+link's name is `lab-alpha` before starting the device.
+
+### What the server cannot support
+
+- Device-chosen names are unverified; the UI says so and relies on the
+  comparison code.
+- No change event: management is a polled view while the sheet shows a
+  pairing link or a request and a snapshot on the page otherwise. A request
+  that arrives while the sheet is closed shows only after **Refresh** or a
+  Tailscale event.
+- Stale entries from a device that paired again stay listed until removed;
+  the client cannot tell which entry is current beyond `paired_at`.
+- Lab pairing uses the network: `server.pairing.open` brings a tunnel up
+  through Rex's relay service. The server's own log records the device name
+  and short ID when it asks and when it pairs, not the code or link.
+
+### Not observed in labs
+
+- A paired device's own `server.status` or `server.pairing.*` calls, or
+  **Remove** closing a live device connection. `connected: true` was seen
+  only in the confirm reply during the handshake.
+- A request arriving over TCP or Tailscale.
+- An open failing with `timeout` or `conflict`, a confirm failing with
+  `conflict`, `pairing.state: "starting"`, `pairing.error`, or a policy with
+  `allow_pairing` off at machine level.
+- Older Rex apps may not accept `rex://pair` links.
 
 ## Byte streams (`rex.data.bytes.v1`)
 
