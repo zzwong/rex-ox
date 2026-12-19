@@ -236,7 +236,7 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
             cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
             cx.simulate_window_decorations_change(workspace.into(), Decorations::Client { tiling: Default::default() });
             for layout in [ToolbarLayout::Left, ToolbarLayout::Right] {
-                let (scroll, ink) = workspace
+                let scroll = workspace
                     .update(cx, |ws, window, cx| {
                         ws.motion = Style::Off;
                         assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 48, 1), cx));
@@ -254,7 +254,7 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
                             0,
                             ws.sessions.epoch(),
                         );
-                        (ws.sidebar_scroll.clone(), crate::scrollbar_style::thumb_color(&ws.interface_theme()))
+                        ws.sidebar_scroll.clone()
                     })
                     .unwrap();
                 cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -264,14 +264,18 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
                 cx.update(|window, cx| {
                     window.draw(cx).clear(cx);
                     assert!(
-                        !window.painted_quads().into_iter().any(|q| {
-                            q.bounds.size.width == crate::scrollbar_style::WIDTH.scale(window.scale_factor())
-                                && q.background.as_solid() == Some(ink)
-                        }),
+                        !window
+                            .painted_quads()
+                            .into_iter()
+                            .any(|q| { is_thumb(&q, window.scale_factor(), scroll.bounds()) }),
                         "the sidebar hides its bar at rest"
                     );
                 });
-                let edge = point(scroll.bounds().right() - px(2.0), scroll.bounds().center().y);
+                // Aim low on the thumb: the Activity popover hangs over the top of the track.
+                let (height, content) =
+                    (scroll.bounds().size.height, scroll.max_offset().y + scroll.bounds().size.height);
+                let edge =
+                    point(scroll.bounds().right() - px(2.0), scroll.bounds().top() + height * (height / content) * 0.8);
                 cx.simulate_mouse_move(edge, None, Default::default());
                 let grab = cx.update(|window, cx| {
                     window.draw(cx).clear(cx);
@@ -279,14 +283,16 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
                     let thumb: Quad = window
                         .painted_quads()
                         .into_iter()
-                        .find(|q| {
-                            q.bounds.size.width == crate::scrollbar_style::WIDTH.scale(window.scale_factor())
-                                && q.background.as_solid() == Some(ink)
-                        })
+                        .find(|q| is_thumb(q, window.scale_factor(), scroll.bounds()))
                         .expect("the pointer at the edge reveals the sidebar's thumb");
-                    let grab = thumb.bounds.center().map(|p| px(p.0 / window.scale_factor()));
+                    let thumb = thumb.bounds.map(|p| px(p.0 / window.scale_factor()));
+                    let grab = thumb.center();
                     let first_row = tab_slot(&scroll, 0);
-                    assert!(grab.x > first_row.right(), "the thumb must not cover row actions");
+                    let row_right = first_row.right() - super::sidebar_row_insets(layout).1;
+                    let controls_end = if layout.is_right() { row_right } else { row_right - px(super::ROW_PAD) };
+                    let track_left = viewport.right() - super::scrollbars::TRACK_WIDTH;
+                    assert!(track_left >= controls_end, "the track must not cover row actions");
+                    assert!(thumb.left() >= track_left);
                     assert_eq!(
                         scroll.bounds_for_item(0).unwrap().right(),
                         first_row.right() - super::sidebar_row_insets(layout).1,
@@ -335,10 +341,10 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
                     window.draw(cx).clear(cx);
                     assert_eq!(scroll.max_offset().y, px(0.0));
                     assert!(
-                        !window.painted_quads().into_iter().any(|q| {
-                            q.bounds.size.width == crate::scrollbar_style::WIDTH.scale(window.scale_factor())
-                                && q.background.as_solid() == Some(ink)
-                        }),
+                        !window
+                            .painted_quads()
+                            .into_iter()
+                            .any(|q| { is_thumb(&q, window.scale_factor(), scroll.bounds()) }),
                         "a fitting list must hide its thumb"
                     );
                 });
@@ -346,6 +352,363 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
             }
         },
     );
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_rows_reach_both_insets_and_the_highlight_matches_them_when_the_list_fits() {
+    use super::super::{WINDOW_BORDER, frame::RESIZE_INNER, sidebar_resize::BAND_WIDTH, visible_frame};
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "sidebar_rows_reach_both_insets_and_the_highlight_matches_them_when_the_list_fits",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            cx.simulate_window_decorations_change(workspace.into(), Decorations::Client { tiling: Default::default() });
+            for layout in [ToolbarLayout::Left, ToolbarLayout::Right] {
+                let (scroll, raised) = workspace
+                    .update(cx, |ws, _, cx| {
+                        ws.motion = Style::Off;
+                        ws.settings.toolbar_layout = layout;
+                        ws.sidebar_open = true;
+                        assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 3, 1), cx));
+                        ws.sessions.load(
+                            vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                            0,
+                            ws.sessions.epoch(),
+                        );
+                        (ws.sidebar_scroll.clone(), crate::theme::color(ws.interface_theme().raised))
+                    })
+                    .unwrap();
+                cx.simulate_mouse_move(point(px(640.0), px(400.0)), None, Default::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let sidebar_width = workspace.update(cx, |ws, _, _| ws.sidebar.value()).unwrap();
+                let (frame, highlight) = cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let scale = window.scale_factor();
+                    let slot = tab_slot(&scroll, 0);
+                    let highlight = window
+                        .painted_quads()
+                        .into_iter()
+                        .filter(|q| q.background.as_solid() == Some(raised))
+                        .map(|q| q.bounds.map(|p| px(p.0 / scale)))
+                        .find(|b| (b.center().y - slot.center().y).abs() < px(1.0))
+                        .expect("the active tab paints a highlight");
+                    (visible_frame(window), highlight)
+                });
+                assert_eq!(scroll.max_offset().y, px(0.0), "{layout:?}: the list fits");
+                let viewport = scroll.bounds();
+                let slot = tab_slot(&scroll, 0);
+                assert_eq!((slot.left(), slot.right()), (viewport.left(), viewport.right()), "{layout:?}: no lane");
+                let (left, right) = super::sidebar_row_insets(layout);
+                let near = |a: Pixels, b: Pixels, what: &str| {
+                    assert!((a - b).abs() < px(0.5), "{layout:?} {what}: {a:?} vs {b:?}")
+                };
+                near(highlight.left(), slot.left() + left, "highlight left");
+                near(highlight.right(), slot.right() - right, "highlight right");
+                let title = cx.debug_bounds("sidebar-title:w:fixture-tab-0").expect("Tab 0's title");
+                near(title.right(), highlight.right() - px(super::ROW_PAD), "title column end");
+                let inset = px(super::SIDE_INSET);
+                if layout.is_right() {
+                    let sidebar_right = frame.right() - px(WINDOW_BORDER);
+                    near(sidebar_right - px(RESIZE_INNER) - highlight.right(), inset, "outer inset");
+                    near(highlight.left(), sidebar_right - px(sidebar_width), "pane-facing edge");
+                } else {
+                    let sidebar_left = frame.left() + px(WINDOW_BORDER);
+                    near(highlight.left() - sidebar_left, inset, "outer inset");
+                    near(highlight.right(), sidebar_left + px(sidebar_width) - BAND_WIDTH, "pane-facing edge");
+                }
+
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.toggle_activity(window, cx);
+                        assert!(ws.activity_sidebar);
+                    })
+                    .unwrap();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let activity = workspace.update(cx, |ws, _, _| ws.sidebar_activity.scroll.clone()).unwrap();
+                let first = activity.bounds_for_item(0).expect("the Activity section's first row");
+                near(first.left(), highlight.left(), "Activity row left");
+                near(first.right(), highlight.right(), "Activity row right");
+                workspace.update(cx, |ws, window, cx| ws.toggle_activity(window, cx)).unwrap();
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_sidebar_rows_close_button_works_while_the_track_shows() {
+    use rex_core::session::close::UndoHold;
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "a_sidebar_rows_close_button_works_while_the_track_shows",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            let (_runtime, _peer) = workspace.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+            let mut closes = workspace.update(cx, |ws, _, _| install_test_ordered_queue(ws)).unwrap();
+            let (scroll, _) = left_overflowing_sidebar(workspace, cx);
+            painted_thumb(cx, &scroll);
+            assert!(scroll.max_offset().y > px(0.0));
+            let edge = point(scroll.bounds().right() - px(2.0), scroll.bounds().top() + px(10.0));
+            cx.simulate_mouse_move(edge, None, Default::default());
+            painted_thumb(cx, &scroll).expect("the pointer on the thumb shows the track");
+            let row = cx.debug_bounds("sidebar-title:w:fixture-tab-1").expect("Tab 1's title").center();
+            cx.simulate_mouse_move(row, None, Default::default());
+            painted_thumb(cx, &scroll);
+            let close = cx.debug_bounds("debug-sidebar-close:fixture:fixture-tab-1").expect("Tab 1's close button");
+            let track_left = scroll.bounds().right() - super::scrollbars::TRACK_WIDTH;
+            assert!(close.right() <= track_left, "{close:?} must stay clear of the track at {track_left:?}");
+            cx.simulate_mouse_move(close.center(), None, Default::default());
+            assert!(painted_thumb(cx, &scroll).is_some(), "the track is still showing");
+            std::thread::sleep(crate::chrome::CLOSE_READY + std::time::Duration::from_millis(100));
+            cx.simulate_mouse_down(close.center(), MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(close.center(), MouseButton::Left, Default::default());
+            assert_eq!(
+                closes.take_close(),
+                Some((
+                    "session.close_window",
+                    json!({"session_id": "fixture", "window_id": "fixture-tab-1"}),
+                    UndoHold::Standard,
+                ))
+            );
+            assert_eq!(scroll.offset().y, px(0.0), "the press must not reach the track");
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_left_sidebars_track_off_the_thumb_drags_the_row_and_the_lifted_tab_keeps_its_slot() {
+    with_test_native_input_workspace(
+        module_path!(),
+        "a_left_sidebars_track_off_the_thumb_drags_the_row_and_the_lifted_tab_keeps_its_slot",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            let (_runtime, _peer) = workspace.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+            let _queue = workspace.update(cx, |ws, _, _| install_test_ordered_queue(ws)).unwrap();
+            let (scroll, raised) = left_overflowing_sidebar(workspace, cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let viewport = scroll.bounds();
+            cx.simulate_mouse_move(
+                point(viewport.right() - px(2.0), viewport.top() + px(10.0)),
+                None,
+                Default::default(),
+            );
+            let thumb = painted_thumb(cx, &scroll).expect("the pointer on the thumb shows the track");
+            let slot = tab_slot(&scroll, 20);
+            let at = point(viewport.right() - px(3.0), slot.center().y);
+            assert!(at.y > thumb.bottom() + px(30.0), "the press is on the track, clear of the thumb");
+            cx.simulate_mouse_move(at, None, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            let to = at + point(px(0.0), px(60.0));
+            cx.simulate_mouse_move(at + point(px(0.0), px(20.0)), MouseButton::Left, Default::default());
+            cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(
+                workspace.update(cx, |ws, _, _| ws.tab_reorder.carrying()).unwrap(),
+                "the press off the thumb lifts the tab"
+            );
+            assert_eq!(scroll.offset().y, px(0.0), "the press must not jump the list");
+            let lifted = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let scale = window.scale_factor();
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|q| q.background.as_solid() == Some(raised))
+                    .map(|q| q.bounds.map(|p| px(p.0 / scale)))
+                    .find(|b| b.top() <= to.y && b.bottom() >= to.y)
+                    .expect("the lifted tab is drawn under the pointer")
+            });
+            let (left, right) = super::sidebar_row_insets(ToolbarLayout::Left);
+            assert!((lifted.left() - (slot.left() + left)).abs() < px(0.5), "{lifted:?} in {slot:?}");
+            assert!((lifted.right() - (slot.right() - right)).abs() < px(0.5), "{lifted:?} in {slot:?}");
+            workspace.update(cx, |ws, _, _| ws.tab_reorder.cancel()).unwrap();
+            cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn dragging_a_left_sidebars_thumb_over_the_rows_leaves_them_unlit() {
+    with_test_native_input_workspace(
+        module_path!(),
+        "dragging_a_left_sidebars_thumb_over_the_rows_leaves_them_unlit",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            let (scroll, _) = left_overflowing_sidebar(workspace, cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let viewport = scroll.bounds();
+            cx.simulate_mouse_move(
+                point(viewport.right() - px(2.0), viewport.top() + px(10.0)),
+                None,
+                Default::default(),
+            );
+            let grab = painted_thumb(cx, &scroll).expect("the pointer on the thumb shows the track").center();
+            cx.simulate_mouse_move(grab, None, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_mouse_down(grab, MouseButton::Left, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            for step in 1..=12 {
+                let x = viewport.right() - px(2.0) - px(15.0 * step as f32);
+                let to = point(x, grab.y + px(15.0 * step as f32));
+                cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+                assert_eq!(lit_rows(cx), Vec::<usize>::new(), "no row lights at step {step}");
+            }
+            assert!(scroll.offset().y < px(0.0), "the thumb drags the list");
+            let end = point(viewport.left() + px(100.0), grab.y + px(180.0));
+            cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_mouse_move(end + point(px(1.0), px(0.0)), None, Default::default());
+            assert!(!lit_rows(cx).is_empty(), "after the drag the row under the pointer lights again");
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_lost_release_after_a_thumb_press_leaves_the_rows_live() {
+    with_test_native_input_workspace(
+        module_path!(),
+        "a_lost_release_after_a_thumb_press_leaves_the_rows_live",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            let (scroll, _) = left_overflowing_sidebar(workspace, cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let viewport = scroll.bounds();
+            cx.simulate_mouse_move(
+                point(viewport.right() - px(2.0), viewport.top() + px(10.0)),
+                None,
+                Default::default(),
+            );
+            let grab = painted_thumb(cx, &scroll).expect("the pointer on the thumb shows the track").center();
+            cx.simulate_mouse_move(grab, None, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_mouse_down(grab, MouseButton::Left, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            // No mouse-up arrives, as when a pointer grab swallows the release.
+            let row = point(viewport.left() + px(100.0), grab.y + px(120.0));
+            cx.simulate_mouse_move(row, None, Default::default());
+            assert_eq!(lit_rows(cx).len(), 1, "a move with no button held frees the rows");
+            let before = scroll.offset();
+            cx.simulate_mouse_down(row, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(row, MouseButton::Left, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(scroll.offset(), before, "the next click leaves the list where it was");
+        },
+    );
+}
+#[::core::prelude::v1::test]
+fn a_left_sidebars_thumb_takes_presses_up_to_its_painted_ends_and_no_further() {
+    with_test_native_input_workspace(
+        module_path!(),
+        "a_left_sidebars_thumb_takes_presses_up_to_its_painted_ends_and_no_further",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            let (_runtime, _peer) = workspace.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+            let _queue = workspace.update(cx, |ws, _, _| install_test_ordered_queue(ws)).unwrap();
+            let (scroll, _) = left_overflowing_sidebar(workspace, cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            // Mid-list, so both thumb ends have rows beyond them.
+            let middle = point(px(0.0), -scroll.max_offset().y / 2.0);
+            let viewport = scroll.bounds();
+            let (x, edge) = (viewport.right() - px(3.0), viewport.right() - px(0.5));
+            // Whether a press at the picked height, then a drag, scrolls the list or lifts a tab.
+            let press = |cx: &mut gpui_kit::VisualTestContext, x: Pixels, pick: fn(Bounds<Pixels>) -> Pixels| {
+                scroll.set_offset(middle);
+                cx.simulate_mouse_move(
+                    point(viewport.right() - px(3.0), viewport.center().y),
+                    None,
+                    Default::default(),
+                );
+                let thumb = painted_thumb(cx, &scroll).expect("the pointer on the thumb shows the track");
+                let at = point(x, pick(thumb));
+                cx.simulate_mouse_move(at, None, Default::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+                let to = at + point(px(0.0), px(60.0));
+                cx.simulate_mouse_move(at + point(px(0.0), px(20.0)), MouseButton::Left, Default::default());
+                cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let carried = workspace.update(cx, |ws, _, _| ws.tab_reorder.carrying()).unwrap();
+                let scrolled = scroll.offset() != middle;
+                workspace.update(cx, |ws, _, _| ws.tab_reorder.cancel()).unwrap();
+                cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                (scrolled, carried)
+            };
+            assert_eq!(press(cx, x, |t| t.top() + px(1.0)), (true, false), "1 px inside the top drags the thumb");
+            assert_eq!(press(cx, x, |t| t.bottom() - px(1.0)), (true, false), "1 px inside the bottom drags the thumb");
+            assert_eq!(press(cx, x, |t| t.top() - px(1.0)), (false, true), "1 px above the thumb lifts the row");
+            assert_eq!(press(cx, x, |t| t.bottom() + px(1.0)), (false, true), "1 px below the thumb lifts the row");
+            assert_eq!(press(cx, edge, |t| t.center().y), (false, true), "the column right of the thumb lifts the row");
+        },
+    );
+}
+
+/// The tab rows showing their close button, which a lit row does.
+fn lit_rows(cx: &mut gpui_kit::VisualTestContext) -> Vec<usize> {
+    // Debug selectors are looked up by static name.
+    static CLOSES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    let closes = CLOSES
+        .get_or_init(|| (0..48).map(|i| &*format!("debug-sidebar-close:fixture:fixture-tab-{i}").leak()).collect());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    (0..closes.len()).filter(|&i| cx.debug_bounds(closes[i]).is_some()).collect()
+}
+
+/// A shown thumb on `scroll`'s track, in either its idle or its active colour.
+fn is_thumb(q: &Quad, scale: f32, scroll: Bounds<Pixels>) -> bool {
+    let bounds = q.bounds.map(|p| px(p.0 / scale));
+    q.bounds.size.width == crate::scrollbar_style::WIDTH.scale(scale)
+        && bounds.left() >= scroll.right() - super::scrollbars::TRACK_WIDTH
+        && bounds.right() <= scroll.right()
+        && q.background.as_solid().is_some_and(|c| c.a > 0.0)
+}
+
+fn left_overflowing_sidebar(
+    workspace: gpui_kit::WindowHandle<crate::workspace::Workspace>,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> (ScrollHandle, gpui_kit::Hsla) {
+    workspace
+        .update(cx, |ws, _, cx| {
+            ws.motion = Style::Off;
+            ws.settings.toolbar_layout = ToolbarLayout::Left;
+            ws.sidebar_open = true;
+            assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 48, 1), cx));
+            ws.sessions.load(
+                vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                0,
+                ws.sessions.epoch(),
+            );
+            let theme = ws.interface_theme();
+            (ws.sidebar_scroll.clone(), crate::theme::color(theme.raised))
+        })
+        .unwrap()
+}
+
+fn painted_thumb(cx: &mut gpui_kit::VisualTestContext, scroll: &ScrollHandle) -> Option<Bounds<Pixels>> {
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .find(|q| is_thumb(q, scale, scroll.bounds()))
+            .map(|q| q.bounds.map(|p| px(p.0 / scale)))
+    })
+}
+
+#[::core::prelude::v1::test]
+fn a_shortcut_badge_has_the_whole_row_past_the_title() {
+    use super::{ROW_GAP, ROW_PAD, badge_room, tab_row_end};
+    let (row, lead, title) = (218.0, 40.0, 60.0);
+    let rest = tab_row_end(None, 0.0, 0.0);
+    assert_eq!(badge_room(row, lead, title, rest), row - lead - title - ROW_GAP - ROW_PAD);
+    let hovered = tab_row_end(None, 1.0, 18.0);
+    assert_eq!(badge_room(row, lead, title, hovered), row - lead - title - ROW_GAP - hovered.badge);
+    assert!(badge_room(row, lead, title, hovered) < badge_room(row, lead, title, rest));
 }
 
 #[::core::prelude::v1::test]
