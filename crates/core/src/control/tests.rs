@@ -1,8 +1,9 @@
 use super::*;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::{
     handshake::server::{ErrorResponse, Request, Response},
-    protocol::frame::coding::CloseCode,
+    protocol::{CloseFrame, frame::coding::CloseCode},
 };
 
 pub(crate) fn install_test_ssh_attachment(ctl: &mut Control, socket: PathBuf) {

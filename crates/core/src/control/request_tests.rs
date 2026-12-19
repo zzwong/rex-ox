@@ -5,7 +5,9 @@ use super::tests::{
 };
 use super::*;
 use anyhow::anyhow;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
+use tokio::time::Instant;
 
 #[test]
 fn request_limit_is_inclusive_and_counts_json_escapes() {
