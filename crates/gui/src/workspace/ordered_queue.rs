@@ -91,6 +91,7 @@ pub(super) enum Ordered {
         sent: oneshot::Sender<()>,
         settled: watch::Sender<()>,
         focus: Option<FocusCompletion>,
+        origin: Option<crate::history::Location>,
     },
     /// Move Pane to New Tab, whose calls each need the one before's answer.
     MoveToNewTab {
@@ -560,6 +561,37 @@ struct BulkMemory {
     completed: usize,
 }
 
+fn group_focus_request(
+    origin: Option<&crate::history::Location>,
+    kind: Option<BulkKind>,
+    total: usize,
+    restored: &[UndoOutcome],
+    unanswered: bool,
+) -> Option<(&'static str, Value)> {
+    if total <= 1 || restored.is_empty() || unanswered {
+        return None;
+    }
+    let origin = origin?;
+    let same_session = restored.iter().all(|outcome| {
+        matches!(
+            outcome,
+            UndoOutcome::Restored { session, .. } | UndoOutcome::RestoredPane { session, .. }
+                if session == &origin.session
+        )
+    });
+    if !same_session {
+        return None;
+    }
+    match kind? {
+        BulkKind::Tabs => {
+            Some(("session.focus_window", json!({"session_id": &origin.session, "window_id": &origin.tab})))
+        }
+        BulkKind::Panes => {
+            Some(("session.focus_block", json!({"session_id": &origin.session, "block_id": &origin.pane})))
+        }
+    }
+}
+
 pub(super) async fn run_ordered(
     mut rx: OrderedRx,
     worker: Control,
@@ -841,7 +873,7 @@ pub(super) async fn run_ordered(
                 let _ = settled.send(());
                 continue;
             }
-            Ordered::UndoClose { connection, navigation, sent, settled, focus } => {
+            Ordered::UndoClose { connection, navigation, sent, settled, focus, origin } => {
                 let memory = last_bulk.take().filter(|memory| memory.completed > 0);
                 let total = memory.map_or(1, |memory| memory.completed);
                 let kind = memory.map(|memory| memory.kind);
@@ -900,6 +932,7 @@ pub(super) async fn run_ordered(
                             }
                         }
                     }
+                    let focus_request = group_focus_request(origin.as_ref(), kind, total, &restored, unanswered);
                     let outcome = if total == 1 {
                         single
                     } else if restored.is_empty() && !unanswered && failure.is_none() {
@@ -907,6 +940,10 @@ pub(super) async fn run_ordered(
                     } else {
                         kind.map(|kind| UndoOutcome::Group { kind, total, restored, unanswered, failure })
                     };
+                    if let Some((method, payload)) = focus_request {
+                        // Best effort: a gone origin leaves focus where Undo Close put it.
+                        let _ = worker.request_on_connection(connection, method, payload).await;
+                    }
                     if let Some(focus) = focus {
                         focus.observe(&worker, &replies, unknown).await;
                     }

@@ -905,9 +905,11 @@ the whole group in its original order and shows "Reopened 4 tabs" or, when
 some holds expired, "Reopened 2 of 4 tabs". If every hold expired, **Undo
 Close** says "Nothing to reopen". If the server stops answering partway, the
 notice says how many returned and that the server did not answer about the
-rest, and the app sends no more undo requests for that group. Any other
-close or **Undo Close** forgets the group, so the next **Undo Close** reopens
-one close as usual.
+rest, and the app sends no more undo requests for that group. Focus returns
+to the tab or pane that was showing when you chose **Undo Close**, even if
+you have since opened another tab and moved to it. Any other close or **Undo
+Close** forgets the group, so the next **Undo Close** reopens one close as
+usual.
 
 **Undo Close** cannot help in four cases. The hold expires after about a
 minute, or up to ten minutes with **Longer undo** on API r33 and newer. The

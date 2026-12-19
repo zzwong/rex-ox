@@ -471,6 +471,7 @@ async fn disconnect_cancels_the_old_gesture_and_pending_old_scope_cannot_reach_t
         sent,
         settled: watch::channel(()).0,
         focus: None,
+        origin: None,
     })
     .unwrap();
     let stale = update(generation, &Gesture::new(), 0, geometry(true, 0.4));
