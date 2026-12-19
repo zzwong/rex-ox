@@ -18,6 +18,7 @@ NAME picks a lab, and several can run side by side.
 | `gui_transfer.py` | file transfer limits, a lost upload receipt, and a restart during extraction in `rex-gui` |
 | `file_drop.py` | native file drops into an unfocused pane, on This Computer and a second lab server |
 | `relay`, `lost-reply` | transport faults and a check for recovery after a lost create reply |
+| `pairing_gui.py` | a real pairing through the Pair Device sheet and Paired Devices list; needs relay access |
 | `multi-host` | one window, two lab servers, host switching, stalled connections, background recovery, pending actions, and a recovery soak |
 | `alert_count.py` | desktop notifications, sounds and badge updates for one event across windows, processes and hosts |
 | `ownership_probe.py` | headless check of shared PTY size, focus and Undo Close with two control clients |
@@ -2640,6 +2641,34 @@ to check the speech log.
     --bin target/debug/rex-gui --rex /absolute/path/to/1.0.1/rex \
     --out /path/to/evidence
 ```
+
+## Pair a device from rex-gui
+
+`tools/lab/pairing_gui.py` drives a real pairing through **Pair Device**
+and **Settings > Server**. It opens **Pair Device with QR Code…**, switches
+to a pairing link, copies the link to the lab clipboard, starts a device lab
+with `rex pair` under a synthetic host name, compares the sheet's code with
+the device's, approves it from the keyboard, checks the paired row, and
+removes the device. It needs a server build whose CLI has `rex pair` for
+`--device-rex` (1.0.2-snapshot.3133 or later). The pairing link goes through
+Rex's public relay service, so the machine needs network access to that
+relay. The probe prints neither the link nor the code, confirms the
+negotiated revision, and tears both labs down on success or failure.
+
+```sh
+/usr/bin/python3 -I -B tools/lab/pairing_gui.py pair-r31 \
+    --bin target/debug/rex-gui \
+    --rex /absolute/path/to/1.0.1/rex \
+    --device-rex /absolute/path/to/1.0.2-snapshot.3133/rex \
+    --backend x11 --revision 31 --out /path/to/evidence
+```
+
+Use a fresh lab name prefix: the client lab is that name and the device lab
+adds `-dev`. Pass `--backend gnome` for headless GNOME. Use
+`--expect-revision` instead of `--revision` to check the default negotiated
+revision. `--out` must be a fresh directory and saves two window-cropped
+screenshots: the sheet while the synthetic device waits with its code, and
+**Paired Devices** with the device listed.
 
 ## Check a concurrent shared-host edit
 
