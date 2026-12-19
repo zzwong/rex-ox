@@ -1995,6 +1995,50 @@ revalidates the pane and mouse encoder mode; an unanswered mouse press never
 authorizes a release, and an unanswered mouse release is never retried.
 `crates/core/tests/write_order.rs` is the opt-in check.
 
+## Directional pane focus
+
+Where `rex-gui` keeps focus of its own, it picks the target of
+**Focus Pane Left**, **Focus Pane Right**, **Focus Pane Up** and
+**Focus Pane Down** itself: in a tab or pane window, in the Quick Terminal,
+and in the main window while a tab or pane window is open. Both clients
+also predict the pane Rex will focus while a move is in flight.
+`rex_core::focus_direction` holds the rule for both.
+
+The [focus probe](lab.md#record-where-directional-focus-lands) ran 52
+cases on 1.0.2-snapshot.3468 at r55 and 1.1.0-preview.1 at r57, with
+identical answers. Rex resolved every move the same way:
+
+- Tiled and non-minimized floating panes compete as one set. A minimized
+  float is never chosen. Zoom is ignored: from a zoomed tile, a move can
+  land on a tile the zoom hides, and the zoom ends.
+- The candidates must overlap the origin across the move. The nearest
+  near edge ahead wins. A tie goes to the pane focused most recently,
+  then to pane order. A pane that starts inside the origin's span is
+  behind it.
+- With `wrap`, if nothing overlapping is ahead, the farthest overlapping
+  pane behind wins, with the same tie rules.
+- With `wrap` and no overlapping pane at all, as in a single row moving
+  down, Rex takes the pane whose near edge comes first, then the one whose
+  edge across the move is closest to the origin's, and on a tie the last
+  in pane order. Recency does not count here.
+
+Stable Rex Server 1.0.1 at r31 answered 5 of the 52 cases differently. It
+ignores recency on a tie: of two panes at the same distance, it took the
+first in pane order, except that a float exactly covering a tile won over
+the tile. In a column O, N, F, a wrapped move down from F went to N, the
+nearest pane behind, rather than O. Where `rex-gui` picks the target
+itself, it follows the newer servers, so on 1.0.1 those moves can land on
+a different pane than the ordinary main window would.
+
+The clients compare rectangles in pixels or cells, while Rex compares
+layout fractions. Edges within one pixel or cell count as equal. `rex-gui`
+places panes without the gap between them, ignoring zoom, so a tiled and a
+floating edge at the same fraction tie. It draws a floating pane at least
+80 by 60 pixels, and a smaller float compares at its drawn size. `rex-tui`
+rounds floating panes to whole cells, so a float edge can miss a tie with a
+tiled edge by one cell. `rex-tui` does not track recent focus, so its
+prediction of a tie uses pane order until the next view arrives.
+
 ## Verification
 
 For current behavior checks, use 1.1.0-preview.1 and 1.1.0-snapshot.3518

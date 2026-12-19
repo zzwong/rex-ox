@@ -9,6 +9,7 @@ pub mod copy_mode;
 pub mod copy_motion;
 pub mod data;
 pub mod find;
+pub mod focus_direction;
 pub mod focus_history;
 pub mod fs_transfer;
 pub mod hosts;

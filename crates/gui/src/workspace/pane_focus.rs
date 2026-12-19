@@ -662,23 +662,17 @@ impl Workspace {
                     )
                 };
                 let tab = self.stage_tab()?;
+                if method == "session.focus_direction" {
+                    let stage = relative::directional_stage(tab.raw(), area);
+                    let recent =
+                        tab.id().map(|tab| self.history.recent_panes(self.shown_id(), tab)).unwrap_or_default();
+                    let direction = payload["direction"].as_str()?;
+                    return relative::directional_pane(&stage, origin, direction, wrap, displayed, &recent)
+                        .map(str::to_owned);
+                }
                 let stage = crate::split::place_window(tab.raw(), area, self.gap());
-                let recent = tab.id().map(|tab| self.history.recent_panes(self.shown_id(), tab)).unwrap_or_default();
-                let block = if method == "session.focus_direction" {
-                    relative::directional_pane(
-                        &stage,
-                        origin,
-                        payload["direction"].as_str()?,
-                        wrap,
-                        displayed,
-                        &recent,
-                    )?
-                } else {
-                    let ids =
-                        stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
-                    relative::cycle(&ids, origin, method == "session.focus_next_pane", wrap)?
-                };
-                Some(block.to_owned())
+                let ids = stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
+                relative::cycle(&ids, origin, method == "session.focus_next_pane", wrap).map(str::to_owned)
             }
             "session.focus_next_window" | "session.focus_previous_window" => {
                 let tab = relative::cycle(
@@ -715,21 +709,17 @@ impl Workspace {
                     return None;
                 }
                 let tab = self.stage_tab()?;
-                let stage = crate::split::place_window(tab.raw(), self.surface.stage_area, self.gap());
-                let recent = tab.id().map(|tab| self.history.recent_panes(self.shown_id(), tab)).unwrap_or_default();
-                let ids;
                 let block = if method == "session.focus_direction" {
-                    relative::directional_pane(
-                        &stage,
-                        origin,
-                        payload["direction"].as_str()?,
-                        wrap,
-                        displayed,
-                        &recent,
-                    )?
+                    let stage = relative::directional_stage(tab.raw(), self.surface.stage_area);
+                    let recent =
+                        tab.id().map(|tab| self.history.recent_panes(self.shown_id(), tab)).unwrap_or_default();
+                    let direction = payload["direction"].as_str()?;
+                    relative::directional_pane(&stage, origin, direction, wrap, displayed, &recent)?.to_owned()
                 } else {
-                    ids = stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
-                    relative::cycle(&ids, origin, method == "session.focus_next_pane", wrap)?
+                    let stage = crate::split::place_window(tab.raw(), self.surface.stage_area, self.gap());
+                    let ids =
+                        stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
+                    relative::cycle(&ids, origin, method == "session.focus_next_pane", wrap)?.to_owned()
                 };
                 Some(("session.focus_block", json!({"session_id": self.shown_id(), "block_id": block})))
             }

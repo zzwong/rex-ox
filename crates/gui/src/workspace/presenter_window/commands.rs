@@ -371,15 +371,9 @@ impl Workspace {
                 }
                 let Some(tab) = view.window(tab) else { return };
                 let placement = if let Some((layer, layout)) = loan {
-                    crate::split::place_stage_layer(
-                        layer,
-                        layout,
-                        self.surface.stage_area,
-                        self.gap(),
-                        &Default::default(),
-                    )
+                    crate::split::place_stage_layer(layer, layout, self.surface.stage_area, 0.0, &Default::default())
                 } else {
-                    crate::split::place_window(tab.raw(), self.surface.stage_area, self.gap())
+                    crate::workspace::pane_focus::relative::directional_stage(tab.raw(), self.surface.stage_area)
                 };
                 let recent = tab.id().map(|tab| self.history.recent_panes(session, tab)).unwrap_or_default();
                 if let Some(next) = crate::workspace::pane_focus::relative::directional_pane(

@@ -56,36 +56,18 @@ impl App {
                 cycle(&ids, method == "session.focus_next_pane")
             }
             "session.focus_direction" => {
-                let direction = payload["direction"].as_str()?;
-                let from_layer = placement.layers.iter().position(|l| l.panes.iter().any(|(p, _)| p == &origin))?;
-                let origin_rect =
-                    placement.layers[from_layer].panes.iter().find_map(|(p, r)| (p == &origin).then_some(*r))?;
-                let axes = |r: crate::layout::Rect| {
-                    let (x, y, w, h) = (f32::from(r.x), f32::from(r.y), f32::from(r.w), f32::from(r.h));
-                    match direction {
-                        "left" => (-x - w, -x, y, y + h),
-                        "right" => (x, x + w, y, y + h),
-                        "up" => (-y - h, -y, x, x + w),
-                        _ => (y, y + h, x, x + w),
-                    }
-                };
-                let (_, end, cross_start, cross_end) = axes(origin_rect);
-                placement.layers[from_layer]
-                    .panes
-                    .iter()
-                    .filter_map(|(pane, rect)| {
-                        if pane == &origin {
-                            return None;
-                        }
-                        let (start, _, low, high) = axes(*rect);
-                        if low >= cross_end || high <= cross_start {
-                            return None;
-                        }
-                        let behind = start + 0.01 < end;
-                        (!behind || wrap).then_some((behind, start, pane.clone()))
+                use rex_core::focus_direction::{Direction, Rect, target};
+                let direction = Direction::parse(payload["direction"].as_str()?)?;
+                // Rex ignores zoom, so a pane the zoom hides can still be the target.
+                let unzoomed = crate::layout::place_window_unzoomed(window, self.pane_area());
+                let panes: Vec<_> = unzoomed
+                    .panes()
+                    .map(|(id, r)| {
+                        let rect = Rect { x: f32::from(r.x), y: f32::from(r.y), w: f32::from(r.w), h: f32::from(r.h) };
+                        (id.as_str(), rect)
                     })
-                    .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))
-                    .map(|(_, _, pane)| pane)
+                    .collect();
+                target(&panes, &origin, direction, wrap, &[]).map(str::to_owned)
             }
             "session.focus_next_window" | "session.focus_previous_window" => {
                 let windows = view["windows"].as_array()?;
@@ -734,5 +716,28 @@ mod tests {
             peer.answer(&request, json!({})).await;
         };
         assert_eq!(request["payload"]["block_id"], "pane");
+    }
+
+    fn float_view(focused: &str, zoomed: Option<&str>) -> Value {
+        let row = |id: &str| json!({"block_id": id, "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"], "owner": "fixture"});
+        json!({"session_id": "s", "revision": 1, "active_window_id": "w", "windows": [
+            {"window_id": "w", "focused_block_id": focused, "tiled_zoomed_block_id": zoomed, "layers": [
+                {"layer_id": "tiles", "kind": "tiled",
+                    "layout": {"split": {"direction": "horizontal", "ratio": 0.5,
+                        "before": {"block_id": "l"}, "after": {"block_id": "r"}}},
+                    "blocks": [row("l"), row("r")]},
+                {"layer_id": "float", "kind": "floating", "bounds": [0.6, 0.1, 0.2, 0.5],
+                    "layout": {"block_id": "f"}, "blocks": [row("f")]}]}
+        ]})
+    }
+
+    #[tokio::test]
+    async fn a_directional_prediction_crosses_layers_and_ignores_zoom() {
+        let left = json!({"direction": "left", "wrap": true});
+        let right = json!({"direction": "right", "wrap": true});
+        let (app, _peer, _msgs) = connect(47, float_view("f", None)).await;
+        assert_eq!(app.relative_focus_target("session.focus_direction", &left).as_deref(), Some("l"));
+        let (app, _peer, _msgs) = connect(47, float_view("l", Some("l"))).await;
+        assert_eq!(app.relative_focus_target("session.focus_direction", &right).as_deref(), Some("r"));
     }
 }

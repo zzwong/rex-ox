@@ -1,6 +1,14 @@
 use crate::split::Placement;
 
-/// Compare panes in the origin's layer using the stage's geometry, not Rex's current focus.
+/// Rex ignores zoom and gaps, so tiled and floating edges at one layout fraction can tie.
+pub(in crate::workspace) fn directional_stage(
+    window: &serde_json::Value,
+    area: gpui_kit::Bounds<gpui_kit::Pixels>,
+) -> Placement {
+    crate::split::place_window_unzoomed(window, area, 0.0)
+}
+
+/// Picks the pane the server would from the stage's geometry, starting at `origin` rather than Rex's focus.
 pub(in crate::workspace) fn directional_pane<'a>(
     stage: &'a Placement,
     origin: &str,
@@ -9,36 +17,22 @@ pub(in crate::workspace) fn directional_pane<'a>(
     displayed: impl Fn(&str) -> bool,
     recent: &[&str],
 ) -> Option<&'a str> {
-    use gpui_kit::{Bounds, Pixels};
-    let axes = |r: Bounds<Pixels>| {
-        let (x, y, w, h) = (r.origin.x.as_f32(), r.origin.y.as_f32(), r.size.width.as_f32(), r.size.height.as_f32());
-        match direction {
-            "left" => (-x - w, -x, y, y + h),
-            "right" => (x, x + w, y, y + h),
-            "up" => (-y - h, -y, x, x + w),
-            _ => (y, y + h, x, x + w),
-        }
-    };
-    let (_, end, cross_start, cross_end) = axes(stage.bounds_of(origin)?);
-    let layer = |pane: &str| stage.float_of(pane).map(|f| &f.layer);
-    let from_layer = layer(origin);
-    stage
+    use rex_core::focus_direction::{Direction, Rect, target};
+    let panes: Vec<_> = stage
         .panes
         .iter()
-        .filter_map(|(pane, rect)| {
-            if pane == origin || layer(pane) != from_layer || !displayed(pane) {
-                return None;
-            }
-            let (start, _, low, high) = axes(*rect);
-            if low >= cross_end || high <= cross_start {
-                return None;
-            }
-            let behind = start + 0.01 < end;
-            let rank = recent.iter().position(|seen| *seen == pane).unwrap_or(usize::MAX);
-            (!behind || wrap).then_some((behind, start, rank, pane.as_str()))
+        .filter(|(pane, _)| pane == origin || displayed(pane))
+        .map(|(pane, r)| {
+            let rect = Rect {
+                x: r.origin.x.as_f32(),
+                y: r.origin.y.as_f32(),
+                w: r.size.width.as_f32(),
+                h: r.size.height.as_f32(),
+            };
+            (pane.as_str(), rect)
         })
-        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then_with(|| a.2.cmp(&b.2)))
-        .map(|(_, _, _, pane)| pane)
+        .collect();
+    target(&panes, origin, Direction::parse(direction)?, wrap, recent)
 }
 
 pub(super) fn cycle<'a>(ids: &[&'a str], origin: &str, forward: bool, wrap: bool) -> Option<&'a str> {
@@ -129,5 +123,20 @@ mod tests {
         history.note(Some(Location::new("s", "t", "o")));
         let recent = history.recent_panes("s", "t");
         assert_eq!(directional_pane(&stage, "o", "down", false, |_| true, &recent), Some("n"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn directional_focus_crosses_layers_and_skips_panes_shown_elsewhere() {
+        let stage = Placement {
+            panes: vec![
+                ("l".into(), bounds(0.0, 0.0, 500.0, 1000.0)),
+                ("r".into(), bounds(500.0, 0.0, 500.0, 1000.0)),
+                ("f".into(), bounds(500.0, 100.0, 300.0, 300.0)),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(directional_pane(&stage, "l", "right", true, |_| true, &["l", "f", "r"]), Some("f"));
+        assert_eq!(directional_pane(&stage, "f", "left", true, |_| true, &[]), Some("l"));
+        assert_eq!(directional_pane(&stage, "l", "right", true, |pane| pane != "f", &["l", "f", "r"]), Some("r"));
     }
 }
