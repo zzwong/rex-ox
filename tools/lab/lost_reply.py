@@ -99,11 +99,9 @@ def exercise(smoke: Smoke, checkpoint=None):
         checkpoint("after-recovery")
 
     # Verify a round trip through the second session before looking for replay.
-    if not any(key.endswith("w:" + other_tab) for key in smoke.bounds.read()):
-        smoke.click(suffix="s:" + sessions[OTHER])
-    smoke.click(suffix="w:" + other_tab)
+    smoke.click_tab_row(sessions[OTHER], other_tab, log=log)
     smoke.wait_attached(sessions[OTHER])
-    smoke.click(suffix="w:" + tab)
+    smoke.click_tab_row(sessions[smoke.SESSION], tab, log=log)
     smoke.wait_attached(sessions[smoke.SESSION])
     smoke.bounds.wait_for("pane-split-right:" + block)
     for session, tabs in ((smoke.SESSION, after), (OTHER, other)):

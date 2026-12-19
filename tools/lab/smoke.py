@@ -11,6 +11,7 @@ to save the screen, so `--keep DIR` can collect what a failure looked like.
 """
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -435,6 +436,19 @@ class Smoke:
     def click(self, name: str = None, *, suffix: str = None) -> str:
         control_id, rect = self.bounds.find(name, suffix=suffix)
         self.click_rect(rect)
+        return control_id
+
+    def click_tab_row(self, session: str, tab: str, *, host: str = "", log: Path | None = None, within: float = 2.0) -> str:
+        """Clicks a tab's live or cached sidebar row; with a relay `log`, requires a session view or attach after it."""
+        live = f"{host}w:{tab}"
+        cached = f"{host}cached:{len(session.encode())}:{session}:{tab}"
+        control_id, rect = self.bounds.wait(
+            f"sidebar row for {short(tab)}", lambda state: next(((k, state[k]) for k in (live, cached) if k in state), None))
+        before = len(log.read_text()) if log is not None else 0
+        self.click_rect(rect)
+        if log is not None:
+            self.wait_for(f"a session view or attach after clicking {control_id}",
+                          lambda: re.search(r"control up request session\.(view|attach)\b", log.read_text()[before:]), within)
         return control_id
 
     def click_close(self, suffix: str) -> str:

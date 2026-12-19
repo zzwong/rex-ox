@@ -163,8 +163,11 @@ class Drops:
         local.wait_for("one native GTK offer", lambda: self.offers.read_text().splitlines().count("offer") == before + 1)
 
     def select_remote(self):
-        self.local.click(suffix=f":{self.remote.lab.relay_sock}:w:{self.remote.active_tab()}")
-        self.remote.wait_for_gui(self.local)
+        remote = self.remote
+        sock = str(remote.lab.relay_sock)
+        self.local.click_tab_row(remote.session_id(), remote.active_tab(), host=f"host:{len(sock.encode())}:{sock}:",
+                                 log=remote.lab.dir / "logs" / "relay.log")
+        remote.wait_for_gui(self.local)
 
     def delayed_x11(self, path, switch):
         local = self.local
