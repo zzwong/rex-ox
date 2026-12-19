@@ -108,6 +108,9 @@ async fn consumed_kitty_keys_stay_local_and_legacy_keys_keep_their_route() {
     type_bytes(&mut app, b"\x1b[93;5u\x1b[93;5:2u\x1b[93;1:3u\x1b[63u\x1b[63;1:3u");
     assert!(matches!(app.overlay, Some(Overlay::Commands { .. })));
     assert!(app.prefix.is_none());
+    let version = tokio::time::timeout(Duration::from_secs(3), peer.next()).await.unwrap();
+    assert_eq!(version["method"], "server.version");
+    peer.answer(&version, json!({"rex_version": "1.0.1"})).await;
     app.overlay = Some(Overlay::Prompt { kind: PromptKind::rename(&app, 1, None), text: String::new() });
     type_bytes(&mut app, b"\x1b[120u\x1b[120;1:2u\x1b[120;1:3u");
     assert!(matches!(&app.overlay, Some(Overlay::Prompt { text, .. }) if text == "xx"));

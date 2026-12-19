@@ -75,7 +75,7 @@ impl Menu {
         self.painted = None;
     }
 
-    pub fn draw(&mut self, f: &mut Frame, area: Rect, bindings: &Bindings) {
+    pub fn draw(&mut self, f: &mut Frame, area: Rect, bindings: &Bindings, server_info: &str) {
         self.invalidate();
         f.cursor = None;
         let (w, h) = (area.w.min(64), area.h.min(14));
@@ -101,14 +101,23 @@ impl Menu {
         }
         put(f, r.y + 1, &format!("{filter}{query}"), Color::White);
 
-        let footer = if h >= 7 { 2 } else { h.saturating_sub(4) };
+        let footer = if h >= 8 {
+            3
+        } else if h >= 7 {
+            2
+        } else {
+            h.saturating_sub(4)
+        };
         if footer >= 1 {
             let controls =
                 if width >= 34 { " ↑↓ select · Enter run · Esc close" } else { " ↑↓ · Enter · Esc" };
             put(f, r.y + h - 2, controls, Color::Grey);
         }
-        if footer == 2 {
+        if footer >= 2 {
             put(f, r.y + h - 3, " Rex init.lua binds pane keys", Color::Grey);
+        }
+        if footer >= 3 {
+            put(f, r.y + h - 4, &format!(" {server_info}"), Color::Grey);
         }
 
         let rows = self.filtered(bindings);
