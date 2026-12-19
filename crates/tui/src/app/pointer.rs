@@ -4,12 +4,12 @@ use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ghostty_vt::{key::Mods, mouse};
 use rex_core::{
     input::{MouseHold, MouseRelease, PasteReservation},
-    pane::{MouseMode, Wheel},
+    pane::{MouseMode, PanePoint, Wheel},
     session::PaneResize,
 };
 use serde_json::{Value, json};
 
-use super::{App, AppMsg, Drag, Overlay, PASTE_NOT_SENT, Rect, pane_point, read_view};
+use super::{App, AppMsg, Drag, Overlay, PASTE_NOT_SENT, Rect, read_view};
 
 mod confirmation;
 pub(super) use confirmation::ConfirmPaste;
@@ -678,6 +678,46 @@ impl App {
         }
         true
     }
+
+    pub(super) fn clear_selection(&mut self) {
+        if let Some(block) = self.selection.take() {
+            if let Some(mut surface) = self.terminals.surface(&block) {
+                surface.clear_selection();
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Keeps a selection drag held past a pane's edge scrolling.
+    pub(super) fn autoscroll(&mut self) {
+        if let Some(Drag::Select { block, at }) = &self.drag
+            && let Some(mut surface) = self.terminals.surface(block)
+            && surface.select_autoscroll(*at)
+        {
+            self.dirty = true;
+        }
+    }
+
+    fn pane_at(&self, x: u16, y: u16) -> Option<(String, Rect)> {
+        // Floating layers come later in draw order, so search back to front.
+        self.placement.pane_at(x, y).cloned()
+    }
+
+    /// A click on a window tab switches to that window; one on the session
+    /// name opens the session list.
+    pub(super) fn click_status(&mut self, x: u16) {
+        let tabs = &self.painted_tabs;
+        self.dirty |= self.status.take().is_some();
+        if x < tabs.session_end {
+            self.open_sessions();
+        } else if let Some(tab) = tabs.windows.iter().find(|tab| tab.span.contains(&x)) {
+            self.focus_pointer_window(tab.id.clone());
+        }
+    }
+}
+
+fn pane_point(r: Rect, x: u16, y: u16) -> PanePoint {
+    PanePoint { x: i32::from(x) - i32::from(r.x), y: i32::from(y) - i32::from(r.y), at_top: r.y == 0 }
 }
 
 fn cell(rect: Rect, x: u16, y: u16) -> (u16, u16) {
