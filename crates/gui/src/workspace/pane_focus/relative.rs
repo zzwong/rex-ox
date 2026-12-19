@@ -34,7 +34,7 @@ pub(in crate::workspace) fn directional_pane<'a>(
                 return None;
             }
             let behind = start + 0.01 < end;
-            let rank = recent.iter().position(|recent| *recent == pane).unwrap_or(usize::MAX);
+            let rank = recent.iter().position(|seen| *seen == pane).unwrap_or(usize::MAX);
             (!behind || wrap).then_some((behind, start, rank, pane.as_str()))
         })
         .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then_with(|| a.2.cmp(&b.2)))
@@ -77,26 +77,57 @@ mod tests {
         }
     }
 
-    fn walk_history(last: &str) -> History {
+    fn stack() -> Placement {
+        Placement {
+            panes: vec![
+                ("o".into(), bounds(0.0, 0.0, 200.0, 100.0)),
+                ("n".into(), bounds(0.0, 100.0, 200.0, 100.0)),
+                ("f".into(), bounds(0.0, 200.0, 200.0, 100.0)),
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn walk_history(older: &str, last: &str) -> History {
         let mut history = History::default();
-        history.note(Some(Location::new("s", "t", last)));
-        history.note(Some(Location::new("s", "t", "c")));
+        for pane in [older, last, "c"] {
+            history.note(Some(Location::new("s", "t", pane)));
+        }
         history
     }
 
     #[::core::prelude::v1::test]
     fn directional_focus_tie_prefers_the_recent_pane() {
         let stage = abc();
-        for (last, expected) in [("b", "b"), ("a", "a")] {
-            let history = walk_history(last);
+        for (older, last, expected) in [("a", "b", "b"), ("b", "a", "a")] {
+            let history = walk_history(older, last);
             let recent = history.recent_panes("s", "t");
             assert_eq!(directional_pane(&stage, "c", "up", true, |_| true, &recent), Some(expected));
         }
     }
 
     #[::core::prelude::v1::test]
+    fn directional_focus_tie_uses_the_current_history_entry() {
+        let stage = abc();
+        let mut history = History::default();
+        history.note(Some(Location::new("s", "t", "b")));
+        let recent = history.recent_panes("s", "t");
+        assert_eq!(directional_pane(&stage, "c", "up", true, |_| true, &recent), Some("b"));
+    }
+
+    #[::core::prelude::v1::test]
     fn directional_focus_tie_without_history_keeps_pane_order() {
         let stage = abc();
         assert_eq!(directional_pane(&stage, "c", "up", true, |_| true, &[]), Some("a"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn directional_focus_prefers_a_nearer_pane_over_a_recent_one() {
+        let stage = stack();
+        let mut history = History::default();
+        history.note(Some(Location::new("s", "t", "f")));
+        history.note(Some(Location::new("s", "t", "o")));
+        let recent = history.recent_panes("s", "t");
+        assert_eq!(directional_pane(&stage, "o", "down", false, |_| true, &recent), Some("n"));
     }
 }
