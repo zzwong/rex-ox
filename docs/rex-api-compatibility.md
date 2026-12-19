@@ -304,9 +304,9 @@ from the revision, matched across the pins and between the two 1.1.0
 builds. 1.1.0-preview.1 at r55 also matched 1.0.2-snapshot.3468 at r55.
 Event counts differed only in `process_changed`.
 
-The r54 to r57 rows cite the notes for each revision that the server
-executable carries. In the 1.0.2-snapshot.3468 and 1.1.0 executables, the
-source file name of each note gives its revision.
+The r54 to r57 rows cite the revision notes built into the server
+executable. The 1.0.2-snapshot.3468 and 1.1.0 executables file each note
+under the revision that adds it.
 
 | Revision | What changes for this client |
 | --- | --- |
