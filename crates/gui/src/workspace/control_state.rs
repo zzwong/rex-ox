@@ -10,10 +10,35 @@ use std::time::{Duration, Instant};
 
 use rex_core::control::Control;
 
-use super::{Link, attach_failure::StartupFailure};
+use super::attach_failure::{self, StartupFailure};
 
 /// How long the banner shows its check after a reconnect.
 const RESTORED: Duration = Duration::from_millis(1800);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Link {
+    Connecting,
+    Up,
+    /// Reconnecting, with why it dropped.
+    Lost(String),
+    /// Back after a drop; the indicator shows a check, then leaves.
+    Restored(Instant),
+    Failed(String),
+    StartupFailed(attach_failure::StartupFailure),
+    /// Explicitly paused by the user; holds the last session ID/label so
+    /// resuming can reattach to it without restarting any server.
+    Paused {
+        host_name: String,
+        resume_session: Option<String>,
+    },
+    /// Explicitly disconnected from Settings > Remote Hosts. Unlike a pause
+    /// this lasts only as long as the app, and choosing the host connects to
+    /// it again.
+    Disconnected {
+        host_name: String,
+        resume_session: Option<String>,
+    },
+}
 
 pub(super) struct ControlState {
     endpoint: String,
