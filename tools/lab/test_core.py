@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 from core import Lab, stop_helper_group
 from gnome import Gnome
-from lab import display_env, down, free_display, lab_vulkan_driver, main, revision_pair, x11_start
+from lab import display_env, down, free_display, lab_vulkan_driver, main, net_plugin, revision_pair, x11_start
 
 
 class LabTests(unittest.TestCase):
@@ -32,8 +32,54 @@ class LabTests(unittest.TestCase):
                 main()
             role, argv, _ = spawn.call_args.args
             self.assertEqual(role, "server")
+            self.assertEqual(argv[0], os.path.realpath(sys.executable))
             self.assertIn(flag, argv)
             self.assertEqual(argv[argv.index("--state-dir") + 1], str(self.lab.dir / "server-state"))
+
+    def test_network_plugins_install_in_the_lab_and_the_server_runs_without_a_network(self):
+        plugin = self.lab.dir / "plugin-fixture"
+        plugin.write_text("#!/bin/sh\n")
+        command = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable, "--extra-listen",
+                   "lab://alpha", "--net-plugin", f"lab={plugin}", "--net-plugin", f"beta={plugin}"]
+        with (patch.object(sys, "argv", command), patch("lab.shutil.which", return_value="/usr/bin/bwrap"),
+              patch.object(Lab, "spawn") as spawn, patch("lab.wait_for"), patch("builtins.print")):
+            main()
+        _, argv, _ = spawn.call_args.args
+        self.assertEqual(argv[:4], ["bwrap", "--unshare-user", "--unshare-net", "--unshare-ipc"])
+        rex = argv.index("--") + 1
+        self.assertEqual(argv[rex], os.path.realpath(sys.executable))
+        self.assertEqual(argv[-2:], ["--extra-listen", "lab://alpha"])
+        self.assertEqual([argv[i + 1] for i, arg in enumerate(argv[:rex]) if arg == "--bind"], [str(self.lab.dir)])
+        for name in ("lab", "beta"):
+            installed = self.lab.dir / "config" / "rex" / "net" / f"rex-net-{name}"
+            self.assertEqual(installed.read_text(), "#!/bin/sh\n")
+            self.assertTrue(os.access(installed, os.X_OK))
+
+    def test_network_plugins_clear_helpers_before_a_start_without_them(self):
+        plugin = self.lab.dir / "plugin-fixture"
+        plugin.write_text("#!/bin/sh\n")
+        directory = self.lab.dir / "config" / "rex" / "net"
+        start = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable]
+        with (patch.object(sys, "argv", [*start, "--extra-listen", "lab://alpha", "--net-plugin", f"lab={plugin}"]),
+              patch("lab.shutil.which", return_value="/usr/bin/bwrap"),
+              patch.object(Lab, "spawn"), patch("lab.wait_for"), patch("builtins.print")):
+            main()
+        self.assertTrue((directory / "rex-net-lab").is_file())
+        with (patch.object(sys, "argv", start), patch.object(Lab, "spawn"), patch("lab.wait_for"),
+              patch("builtins.print")):
+            main()
+        self.assertFalse(directory.exists())
+
+    def test_network_plugins_refuse_to_start_without_bwrap_or_with_a_bad_name(self):
+        command = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable, "--extra-listen", "lab://a"]
+        with (patch.object(sys, "argv", command), patch("lab.shutil.which", return_value=None),
+              patch.object(Lab, "spawn") as spawn, self.assertRaisesRegex(SystemExit, "need bwrap")):
+            main()
+        spawn.assert_not_called()
+        self.assertEqual(net_plugin("lab-2=/fixture"), ("lab-2", "/fixture"))
+        for value in ("Lab=/fixture", "-lab=/fixture", "lab-=/fixture", "lab_2=/fixture", "lab", "lab="):
+            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+                net_plugin(value)
 
     def test_a_reserved_name_refuses_commands_before_the_lab_directory_exists(self):
         reserved = Lab("reserved")
@@ -69,7 +115,7 @@ class LabTests(unittest.TestCase):
     def test_api_revision_cap_is_passed_only_when_requested(self):
         self.lab.sock.touch()
         for command in (["gui", "start"], ["tui"]):
-            for options in ([], *(["--api-revision", cap] for cap in ("20", "28", "29", "30", "31", "39", "41", "47", "52"))):
+            for options in ([], *(["--api-revision", cap] for cap in ("20", "28", "29", "30", "31", "39", "41", "47", "52", "55"))):
                 with (self.subTest(command=command, options=options),
                       patch.dict(os.environ, {"REX_OX_API_REVISION": "21"}),
                       patch.object(sys, "argv", ["lab.py", self.lab.name, *command, "--bin", sys.executable, *options]),
@@ -84,10 +130,10 @@ class LabTests(unittest.TestCase):
                     self.assertNotIn("REX_OX_API_REVISION", env)
 
     def test_revision_pair_accepts_only_the_qualified_range(self):
-        for revision in (28, 29, 30, 31, 32, 33, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52):
+        for revision in (28, 29, 30, 31, 32, 33, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55):
             self.assertEqual(revision_pair(f"{revision},20"), (revision, 20))
             self.assertEqual(revision_pair(f"27,{revision}"), (27, revision))
-        for pair in ("19,20", "52,53", "53,52", "41", "41,41,41", "invalid,41"):
+        for pair in ("19,20", "55,56", "56,55", "41", "41,41,41", "invalid,41"):
             with self.subTest(pair=pair), self.assertRaises(argparse.ArgumentTypeError):
                 revision_pair(pair)
 

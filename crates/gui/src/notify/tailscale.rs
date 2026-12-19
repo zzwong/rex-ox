@@ -237,6 +237,27 @@ mod tests {
     }
 
     #[test]
+    fn network_plugin_status_and_events_do_not_drive_tailnet_alerts() {
+        let plugins = |state: &str| json!([{"network": "lab", "addresses": ["lab://alpha"], "state": state}]);
+        let status = ServerStatus::parse(&json!({
+            "instance_id": "fixture", "tailscale": {"state": "disabled"}, "network_plugins": plugins("needs_login")
+        }));
+        let mut t = Transitions::baseline(status, 0).unwrap();
+        assert_eq!(t.previous, Some(Attention::Clear));
+        let moved = |seq, state: &str| json!({"type": "network_plugins_changed", "seq": seq, "payload": {"network_plugins": plugins(state)}});
+        for (seq, state) in [(1, "starting"), (2, "needs_login"), (3, "needs_approval"), (4, "failed")] {
+            assert_eq!(t.event(seq, &moved(seq, state)), None);
+        }
+        assert_eq!(t.event(5, &change(json!({"state": "starting"}))), None);
+        assert_eq!(t.event(6, &moved(6, "needs_login")), None);
+        assert_eq!(t.event(7, &change(json!({"state": "needs_login"}))), Some(Attention::SignIn));
+        assert_eq!(t.event(8, &moved(8, "running")), None);
+        assert_eq!(t.event(9, &change(json!({"state": "needs_login"}))), None);
+        let dropped = json!({"type": "event_dropped", "payload": {"event_type": "network_plugins_changed"}});
+        assert_eq!(DroppedState::from_event(&dropped), None);
+    }
+
+    #[test]
     fn reconnect_and_restart_snapshots_do_not_alert() {
         let approval = json!({"state": "needs_machine_approval"});
         for id in ["same-instance", "new-instance"] {

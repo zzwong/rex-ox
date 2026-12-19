@@ -43,6 +43,29 @@ fn local_device_pairing_is_not_projected_into_server_status() {
 }
 
 #[test]
+fn network_plugins_are_not_projected_into_server_status() {
+    let baseline = json!({
+        "pid": 42, "instance_id": "fixture", "session_count": 1,
+        "tailscale": {"state": "needs_login", "auth_url": "https://login.example.invalid/a/1"},
+        "listeners": [{"addresses": ["127.0.0.1:4210"]}],
+    });
+    let status = ServerStatus::parse(&baseline);
+    for plugins in [
+        json!([{"network": "lab", "addresses": ["lab://alpha"], "state": "needs_login",
+                "auth_url": "https://login.example.invalid/a/2"}]),
+        json!([{"network": "lab", "addresses": ["lab://alpha"], "state": "running", "address": "alpha.example.invalid",
+                "error": "lab://beta: fixture-only detail"},
+               {"network": "beta", "addresses": [], "state": "starting"},
+               {"network": "gamma", "addresses": ["gamma://home"], "state": "failed", "error": "fixture-only detail"},
+               {"network": "delta", "state": "future-state"}]),
+    ] {
+        let mut extended = baseline.clone();
+        extended["network_plugins"] = plugins;
+        assert_eq!(ServerStatus::parse(&extended), status);
+    }
+}
+
+#[test]
 fn whoami_preserves_paired_identity_without_mapping_it_to_unix() {
     let identity = ServerWhoami::parse(&json!({
         "principal": {"kind": "paired_device", "transport": "pairing", "display": "Fixture Tablet"}

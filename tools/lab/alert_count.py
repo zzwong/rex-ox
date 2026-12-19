@@ -7,7 +7,7 @@ portal notification, launcher badge update and sound command. It then raises
 events in one or two rex-gui processes and prints how many of each the event
 caused. See docs/lab.md, "Count desktop alerts".
 
-    alert_count.py NAME --rex PATH --gui PATH [--backend x11|gnome] SCENARIO...
+    alert_count.py NAME --rex PATH --gui PATH [--backend x11|gnome] [--network-plugin PATH] SCENARIO...
 
 Each scenario ends with a line `RESULT scenario outcome notifications=N ...`.
 The command exits nonzero if a scenario's count differs from what it expects.
@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core import Lab, is_workspace_title
 from lab import _server_start, backend, display_env, down, gui_start, rex_cli, rex_command, server_start, x11_start
+from network_plugin_probe import DIAL_ONLY, LISTEN, net_dial
 
 SYSTEM_PYTHON = "/usr/bin/python3"
 SESSION = "alerts"
@@ -86,7 +87,8 @@ class Bench:
         lab = self.lab
         lab.make()
         (lab.dir / "init.lua").write_text("-- alert count lab\n")
-        server_start(lab, self.args.rex, restore=True)
+        plugins = [("lab", self.args.network_plugin), ("beta", self.args.network_plugin)] if self.args.network_plugin else []
+        server_start(lab, self.args.rex, restore=True, extra_listen=[LISTEN] if plugins else [], net_plugins=plugins)
         self.shims.mkdir(exist_ok=True)
         for name in ("canberra-gtk-play", "pw-play"):
             shim = self.shims / name
@@ -441,6 +443,37 @@ def run_focused(bench, topology="processes"):
         bench.stop_clients()
 
 
+def tailscale_state(bench):
+    return (json.loads(bench.rex(["api", "call", "server.status"])).get("tailscale") or {}).get("state")
+
+
+def run_tailscale(bench):
+    """Built-in Tailscale alerts once per state entry while network plugins change beside it."""
+    if not bench.args.network_plugin:
+        raise Failed("the tailscale scenario needs --network-plugin")
+    rig = Rig(bench, "single")
+    try:
+        rig.build()
+        rig.focus("outside")
+        # The watcher reads its baseline after it connects; an earlier change would be part of it.
+        time.sleep(3)
+        mark = bench.mark()
+        net_dial(bench.lab.sock, DIAL_ONLY)
+        counts, records = bench.since(mark, 3)
+        bench.result("tailscale/plugin-only", counts, records, 0, dict(notifications=0, sounds=0))
+        for entry in (1, 2):
+            mark = bench.mark()
+            bench.rex(["api", "call", "server.tailscale.enable"])
+            until("Tailscale to need a sign-in", lambda: tailscale_state(bench) == "needs_login", 60, 0.5)
+            net_dial(bench.lab.sock, DIAL_ONLY)
+            counts, records = bench.since(mark, 3)
+            bench.result(f"tailscale/needs-login-{entry}", counts, records, 1, dict(notifications=1, sounds=0))
+            bench.rex(["api", "call", "server.tailscale.disable"])
+            until("Tailscale to stop", lambda: tailscale_state(bench) in (None, "disabled"), 30, 0.5)
+    finally:
+        bench.stop_clients()
+
+
 def run_matrix(bench):
     for topology in bench.args.topology or ("single", "windows", "processes", "hosts"):
         for focus in ("outside", "inside"):
@@ -462,7 +495,7 @@ SCENARIOS = {"matrix": run_matrix, "probe": run_probe,
              "reconnect": each(run_reconnect, "single", "windows", "processes"),
              "close": each(run_close, "windows", "processes"),
              "activate": each(run_activate, "single", "windows", "processes"),
-             "focused": each(run_focused, "processes")}
+             "focused": each(run_focused, "processes"), "tailscale": run_tailscale}
 
 
 def parser():
@@ -476,6 +509,7 @@ def parser():
     p.add_argument("--topology", action="append", choices=("single", "windows", "processes", "hosts"),
                    help="limit the matrix to this topology; repeat for several")
     p.add_argument("--out", type=Path, help="a new directory for results.jsonl")
+    p.add_argument("--network-plugin", help="run the server with this network plugin as rex-net-lab and rex-net-beta")
     p.add_argument("scenarios", nargs="+", choices=sorted(SCENARIOS))
     return p
 

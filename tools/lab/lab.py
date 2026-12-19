@@ -4,6 +4,8 @@
 usage: tools/lab/lab.py NAME COMMAND ...
 
   server start --rex PATH [--restore]  start a Rex server on the lab's own socket
+               [--extra-listen ENDPOINT] [--net-plugin NAME=PATH]
+                                  with network plugins, in a loopback-only network
   server stop
   rex [--relay] ARGS...           run the Rex CLI against the lab's server
   session LABEL [-- COMMAND...]   make a session, in the lab's HOME
@@ -47,6 +49,7 @@ import os
 import re
 import secrets
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -75,16 +78,52 @@ ROLES_IN_STOP_ORDER = (
 )
 
 
-def server_start(lab: Lab, rex: str, *, restore: bool = False):
+NETWORK_PLUGIN_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
+
+
+def net_plugin(value: str) -> tuple[str, str]:
+    name, _, path = value.partition("=")
+    if not NETWORK_PLUGIN_NAME.fullmatch(name) or not path:
+        raise argparse.ArgumentTypeError("expected NAME=PATH, NAME in lowercase letters, digits and inner dashes")
+    return name, path
+
+
+def network_sandbox(lab: Lab, rex: str) -> list:
+    """A loopback-only network for the server and the plugins it starts."""
+    # Rex refuses a plugin below a directory another account owns, so / must be the caller's, not unmapped root.
+    return ["bwrap", "--unshare-user", "--unshare-net", "--unshare-ipc",
+            "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/lib", "/lib",
+            "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin", "--ro-bind", "/etc", "/etc",
+            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+            "--bind", str(lab.dir), str(lab.dir), "--ro-bind", str(Path(rex).parent), str(Path(rex).parent), "--"]
+
+
+def install_net_plugins(lab: Lab, plugins):
+    if not plugins:
+        return
+    directory = lab.dir / "config" / "rex" / "net"
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, path in plugins:
+        if not Path(path).is_file():
+            raise SystemExit(f"no network plugin at {path}")
+        target = directory / f"rex-net-{name}"
+        shutil.copyfile(path, target)
+        target.chmod(0o755)
+
+
+def server_start(lab: Lab, rex: str, *, restore: bool = False, extra_listen=(), net_plugins=()):
     with lab.require_unreserved():
-        _server_start(lab, rex, restore=restore)
+        _server_start(lab, rex, restore=restore, extra_listen=extra_listen, net_plugins=net_plugins)
 
 
-def _server_start(lab: Lab, rex: str, *, restore: bool = False):
+def _server_start(lab: Lab, rex: str, *, restore: bool = False, extra_listen=(), net_plugins=()):
     """Start the server while the caller holds the lab name lock."""
     rex = str(Path(rex).resolve())
     if not Path(rex).is_file():
         raise SystemExit(f"no Rex binary at {rex}")
+    sandboxed = bool(extra_listen or net_plugins)
+    if sandboxed and not shutil.which("bwrap"):
+        raise SystemExit("network plugins need bwrap, which runs the server in a loopback-only network")
     lab.make()
     with lab.state_lock():
         # Don't unlink the socket of a server another start just registered.
@@ -94,9 +133,13 @@ def _server_start(lab: Lab, rex: str, *, restore: bool = False):
         if not config.exists():
             config.write_text("-- the lab's own config; the account's init.lua is never read\n")
         lab.sock.unlink(missing_ok=True)
-        lab.spawn("server", [rex, "server", "run", "--listen", f"unix://{lab.sock}", "--state-dir",
-                             str(lab.dir / "server-state"), f"--restore={'true' if restore else 'false'}",
-                             "--config", str(config)], lab.env())
+        # Leftover helpers would otherwise run outside bwrap on the next start.
+        shutil.rmtree(lab.dir / "config" / "rex" / "net", ignore_errors=True)
+        install_net_plugins(lab, net_plugins)
+        argv = [rex, "server", "run", "--listen", f"unix://{lab.sock}", "--state-dir", str(lab.dir / "server-state"),
+                f"--restore={'true' if restore else 'false'}", "--config", str(config)]
+        argv += [arg for endpoint in extra_listen for arg in ("--extra-listen", endpoint)]
+        lab.spawn("server", network_sandbox(lab, rex) + argv if sandboxed else argv, lab.env())
         with lab.edit_state() as state:
             state["rex"] = rex
         wait_for(lab.sock, 20, "the server's socket")
@@ -272,7 +315,7 @@ def display_env(lab: Lab) -> dict:
 
 
 API_MIN_REVISION = 20
-API_MAX_REVISION = 52
+API_MAX_REVISION = 55
 # From r33 the server ignores the boolean `undoable` without an error and closes at once.
 TIMED_UNDO_REVISION = 33
 
@@ -648,6 +691,10 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("action", choices=["start", "stop"])
     s.add_argument("--rex")
     s.add_argument("--restore", action="store_true", help="enable session restore for this server run")
+    s.add_argument("--extra-listen", action="append", default=[], metavar="ENDPOINT",
+                   help="also listen on ENDPOINT, such as lab://alpha for the plugin rex-net-lab")
+    s.add_argument("--net-plugin", action="append", default=[], type=net_plugin, metavar="NAME=PATH",
+                   help="install PATH as the network plugin rex-net-NAME")
 
     r = sub.add_parser("rex")
     r.add_argument("--relay", action="store_true")
@@ -798,7 +845,8 @@ def main():
     if args.cmd == "server" and args.action == "start":
         if not args.rex:
             raise SystemExit("server start needs --rex PATH")
-        server_start(lab, args.rex, restore=args.restore)
+        server_start(lab, args.rex, restore=args.restore, extra_listen=args.extra_listen,
+                     net_plugins=args.net_plugin)
         return
     with lab.require_unreserved():
         return _run_command(lab, args, p)
@@ -806,8 +854,8 @@ def main():
 
 def _run_command(lab: Lab, args, p: argparse.ArgumentParser):
     if args.cmd == "server":
-        if args.restore:
-            p.error("--restore is only valid with server start")
+        if args.restore or args.extra_listen or args.net_plugin:
+            p.error("--restore, --extra-listen and --net-plugin are only valid with server start")
         with lab.state_lock():
             lab.stop("server")
             lab.sock.unlink(missing_ok=True)

@@ -516,7 +516,7 @@ pub const CONTROL_SUBPROTOCOL: &str = "rex.control.v1";
 /// `rex.ui` call and waits for `client.reply`, so a client that offers r17
 /// or newer has to answer every one of them. See [`crate::prompt`].
 pub const API_MIN_REVISION: u64 = 20;
-pub const API_REVISION: u64 = 52;
+pub const API_REVISION: u64 = 55;
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The message limit every server allows, for a welcome that doesn't say.
@@ -2156,7 +2156,7 @@ pub(crate) mod tests {
             let w = welcome(selected, 0, 31, "fixture", false);
             assert_eq!(parse_welcome(&w.to_string(), offer).unwrap().info.revision, selected, "cap {cap:?}");
         }
-        for cap in ["32", "39", "41", "47", "52"] {
+        for cap in ["32", "39", "41", "47", "52", "55"] {
             let stable = welcome(31, 0, 31, "fixture", false);
             assert_eq!(parse_welcome(&stable.to_string(), offered_revision(Some(cap))).unwrap().info.revision, 31);
         }
@@ -2169,8 +2169,13 @@ pub(crate) mod tests {
     #[test]
     fn newer_servers_select_the_highest_qualified_revision() {
         for (server_max, cap, selected) in [
-            (55, None, 52),
-            (53, None, 52),
+            (60, None, 55),
+            (56, None, 55),
+            (55, None, 55),
+            (55, Some("54"), 54),
+            (55, Some("53"), 53),
+            (55, Some("52"), 52),
+            (53, None, 53),
             (52, None, 52),
             (52, Some("51"), 51),
             (52, Some("48"), 48),
@@ -2197,12 +2202,12 @@ pub(crate) mod tests {
             let w = welcome(selected, 0, server_max, "fixture", false);
             assert_eq!(parse_welcome(&w.to_string(), offer).unwrap().info.revision, selected, "cap {cap:?}");
         }
-        for cap in ["19", "53", "1000", "invalid"] {
-            assert_eq!(offered_revision(Some(cap)), 52);
+        for cap in ["19", "56", "1000", "invalid"] {
+            assert_eq!(offered_revision(Some(cap)), 55);
         }
-        let wrong = welcome(53, 0, 53, "fixture", false);
+        let wrong = welcome(56, 0, 56, "fixture", false);
         assert!(parse_welcome(&wrong.to_string(), offered_revision(None)).err().unwrap().is::<CompatibilityError>());
-        let below = welcome(51, 0, 53, "fixture", false);
+        let below = welcome(54, 0, 56, "fixture", false);
         assert!(parse_welcome(&below.to_string(), offered_revision(None)).err().unwrap().is::<CompatibilityError>());
     }
 
@@ -2246,7 +2251,7 @@ pub(crate) mod tests {
         assert_eq!(unqualified_server_revision(&err), Some(19));
         let message = err.to_string();
         assert!(message.contains("server advertises r19–r19 and selected r19"));
-        assert!(message.contains("supports r20–r52"));
+        assert!(message.contains("supports r20–r55"));
         assert!(message.contains("Use a compatible Rex client or server build"));
     }
 
@@ -2494,7 +2499,7 @@ pub(crate) mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let peer = tokio::spawn(async move {
-                let mut ws = accept_revision(&listener, 52, 55).await;
+                let mut ws = accept_revision(&listener, 55, 55).await;
                 let request = next_request(&mut ws).await;
                 let view = json!({"session_id": "s", "revision": 1, "windows": [
                     {"window_id": "w", "layers": [{"kind": "tiled", "blocks": rows(members)}]}
@@ -2509,7 +2514,7 @@ pub(crate) mod tests {
                 until_closed(ws).await;
             });
             let (ctl, mut events) = Control::connect(&endpoint).await.unwrap();
-            assert_eq!(ctl.connection_info().unwrap().revision, 52);
+            assert_eq!(ctl.connection_info().unwrap().revision, 55);
             let reply = ctl.call("session.view", json!({"session_id": "s"})).await.unwrap();
             let shown: Vec<_> = crate::session::blocks(&reply)
                 .map(|row| (row["block_id"].as_str().unwrap().to_owned(), crate::block_view::Interface::of_row(row)))

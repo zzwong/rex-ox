@@ -4083,6 +4083,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn network_plugin_events_leave_the_drawn_session_alone() {
+        let mut view = json!({"session_id":"s", "revision":1, "active_window_id":"w", "windows":[
+            {"window_id":"w", "focused_block_id":"b1", "layers":[{"kind":"tiled","blocks":[
+                {"block_id":"b1", "flavor":session::SHELL_FLAVOR, "ui":["terminal"], "owner":"fixture"}
+            ]}]}
+        ]});
+        rex_core::block_view::stamp_rows(&mut view, 55);
+        let (mut app, _, mut peer, _listener, mut events) = recovery_fixture_at(55, view).await;
+        let drawn = |app: &mut App| {
+            let mut frame = Frame::new(60, 6);
+            app.render_pane("b1", Rect { x: 0, y: 0, w: 60, h: 5 }, &mut frame, false, false);
+            let text = (0..frame.rows)
+                .map(|y| (0..frame.cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n");
+            (text, app.terminal_input_block(), app.status.clone())
+        };
+        let before = drawn(&mut app);
+        for (seq, state) in [(1, "starting"), (2, "needs_login"), (3, "failed")] {
+            let plugins =
+                json!({"network_plugins": [{"network": "lab", "addresses": ["lab://alpha"], "state": state}]});
+            let event = send_call_event(&mut peer, &mut events, seq, "network_plugins_changed", &plugins).await;
+            assert_eq!(app.on_control(event), None);
+        }
+        let dropped = json!({"event_type": "network_plugins_changed"});
+        let event = send_call_event(&mut peer, &mut events, 5, "event_dropped", &dropped).await;
+        assert_eq!(app.on_control(event), None);
+        assert_eq!(drawn(&mut app), before);
+        assert_eq!(before.1.as_deref(), Some("b1"));
+    }
+
+    #[tokio::test]
     async fn a_pane_offering_only_an_unknown_interface_names_it() {
         let mut view = json!({"session_id":"s", "revision":1, "active_window_id":"w", "windows":[
             {"window_id":"w", "focused_block_id":"b", "layers":[{"kind":"tiled","blocks":[

@@ -1,9 +1,9 @@
 # Rex server API compatibility
 
-rex-ox offers **r20–r52** by default; `REX_OX_API_REVISION` can lower the
+rex-ox offers **r20–r55** by default; `REX_OX_API_REVISION` can lower the
 maximum. The client checks that the server selects the highest shared
 revision. The floor is r20 so every supported server can undo an undoable
-close. If the server's range excludes r20–r52, use a compatible client or
+close. If the server's range excludes r20–r55, use a compatible client or
 server build; if it only misses a lowered `REX_OX_API_REVISION` offer, raise
 or remove the cap. rex-ox does not update or restart the server
 automatically. Version Info lists the negotiated revision separately from
@@ -13,13 +13,13 @@ panel](desktop-app.md#startup-recovery) shows the server's range when it
 reports one below the client floor. Stable Rex Server
 1.0.1 advertises r0–r31 and selects r31 with both clients. A client capped
 at r30 selects r30. Rex 1.0.2-snapshot.3468 advertises r0–r55 and selects
-r52. 1.0.2-snapshot.3416 advertises r0–r50 and selects r50, and
+r55. 1.0.2-snapshot.3416 advertises r0–r50 and selects r50, and
 1.0.2-snapshot.3317 advertises r0–r47 and selects r47. Rex
 1.0.2-preview.3 and 1.0.2-snapshot.3133 advertise r0–r41 and select r41;
 1.0.2-snapshot.3126 advertises r0–r40 and selects r40;
 1.0.2-snapshot.3099 advertises r0–r39 and selects r39; 1.0.2-preview.2
-advertises r0–r37 and selects r37. A server that offers more than r52
-selects r52. Snapshot.2742 selects r27, and **Settings**
+advertises r0–r37 and selects r37. A server that offers more than r55
+selects r55. Snapshot.2742 selects r27, and **Settings**
 reports it as compatible with fewer features.
 **Settings** reports r31 and newer as fully compatible, because neither
 client uses anything added after r31.
@@ -332,6 +332,9 @@ it.
 | r50 | Nothing in those calls and events. According to the server's notes, a Tailscale `error` can be set while `state` is `starting`, as a notice rather than a failure, and a peer below r50 receives the same pair. `rex-gui` reports no Tailscale failure while `state` is `starting`, whatever `error` holds, at any revision. A unit test covers this; Tailscale was not enabled in the lab. |
 | r51 | Nothing in those calls and events. According to the server's notes, it changes details of drop content transfers. Neither client calls the drop methods. |
 | r52 | `com.superlogical.fs.drop` stops answering `revision_too_low`. Neither client calls it. Nothing else in those calls and events. |
+| r53 | `server.status` and the `server_status` of `session.bootstrap` add `network_plugins`, and r53 adds the server event `network_plugins_changed`. Neither client reads them. See [Network plugins from r53](#network-plugins-from-r53). |
+| r54 | Nothing in those calls and events, and nothing in the network plugin fixture. See r55. |
+| r55 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the server's notes, r54 and r55 add two more changes without saying which revision carries which: a ticket issued for a request with `forwarded_for` belongs to the named client, and `GET /api/net/dial` starts a dial through a network plugin. On snapshot.3468 a forwarded terminal `upload_begin` issued tickets with the same members at r52 through r55. The dial is a local HTTP route outside the control connection, so a pinned control peer cannot show which revision added it. Neither client sends `forwarded_for` or dials. |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -348,13 +351,13 @@ the generated name, including for sessions named at creation. The attached
 window refreshes its view when Rex announces the change. One selection sends
 one request; the app does not retry if Rex does not confirm it.
 
-The reset is qualified on r20–r52. It was checked on preview.25 at r24,
+The reset is qualified on r20–r55. It was checked on preview.25 at r24,
 snapshot.2683 at r20 and r25, snapshot.2742 at r21–r23, r26 and r27, 1.0.1
 at r28 through r31, 1.0.2-preview.2 at r31, r32, r33 and r37,
 1.0.2-snapshot.3099 at r31 through r39, 1.0.2-snapshot.3126 at r39 and r40,
 1.0.2-preview.3 and 1.0.2-snapshot.3133 at r39, r40 and r41, and
 1.0.2-snapshot.3317 at r41 through r47, and 1.0.2-snapshot.3468 at r47
-through r52. A reset chosen before the connection changes is discarded.
+through r55. A reset chosen before the connection changes is discarded.
 Reopen **Rename Session** on the current connection to choose it again.
 
 Revisions 11 to 16 only add to what r10 sends. The clients offered them
@@ -629,14 +632,62 @@ the same row omits it. Rows of local blocks are the same at both pins.
 
 In an X11 lab, `rex-gui` opened that session capped at each of r48 through
 r51, where **Copy Version Info** showed the expected negotiated revision,
-and at the default r52. The remote pane drew its prompt and output. Text
+and at r52. The remote pane drew its prompt and output. Text
 typed into it reached its shell: the server's capture of that pane showed
 the output and the local pane's capture did not. **Close Pane** then removed
 the pane from the session view and the block list. Typing and closing also
-passed on headless GNOME Wayland without a cap, where the revision was not
-read back. `rex-tui` passed the same check in a PTY at each of r48 through
-r52, closing the pane with **Close pane**, and its local help showed the
-negotiated revision. Neither client shows which host a pane runs on.
+passed on headless GNOME Wayland with a client that offered up to r52,
+where the revision was not read back. `rex-tui` passed the same check in a
+PTY at each of r48 through r52, closing the pane with **Close pane**, and
+its local help showed the negotiated revision. Neither client shows which
+host a pane runs on.
+
+## Network plugins from r53
+
+A Rex server can listen and dial through a network plugin, a helper named
+`rex-net-NAME` that it starts for an endpoint such as `NAME://address`.
+From r53, `server.status` and the `server_status` of `session.bootstrap`
+list the network plugins the server has started in `network_plugins`.
+Each entry has `network`, `addresses`, `state` and, after a failure,
+`error`; the server's API description adds `auth_url` for callers on its
+Unix socket. The lab never saw one. The server event
+`network_plugins_changed` carries the whole new list. A peer below r53
+gets neither.
+
+The [network plugin fixture](lab.md#network-plugin-fixture) ran
+1.0.2-snapshot.3468 in a loopback-only network with one helper installed
+twice: as `rex-net-lab`, which the server listens through at
+`lab://alpha`, and as `rex-net-beta`, which only a dial starts. The
+helper is the `rex-net-tailscale` executable of 1.0.2-snapshot.3416.
+Without a network it reports `needs_login` and no sign-in link. A peer
+pinned at each of r52 through r55 read the same replies, then a local
+`GET /api/net/dial` reached each plugin.
+
+| What | r52 | r53, r54, r55 |
+| --- | --- | --- |
+| `network_plugins` in `server.status` | Absent | `lab` at `lab://alpha` in `needs_login` |
+| `network_plugins` in `session.bootstrap` | Absent | Same as `server.status` |
+| `network_plugins_changed` after the dials | None | Five events, the same at each pin |
+
+The dial answered 409 `needs_login` for `lab://alpha` and `beta://gamma`,
+409 `network_plugin_unavailable` for a scheme with no plugin installed, and
+400 `bad_request` for an address without a scheme. The plugin that was not
+installed was listed as `starting`, then `failed` with an `error`, and
+then left the list. After removing `network_plugins`, the replies to
+`server.status`, `session.bootstrap`, `hosts.list`,
+`block_creator.list`, `session.view` and `help.all`, the WELCOME fields
+apart from the revision, and the tickets issued for a forwarded terminal
+`upload_begin` matched r52. A host whose only endpoint is `lab://alpha`
+was listed the same way at every pin. A block created on that host failed
+with `conflict` at every pin, since the server had not reached the host.
+
+Neither client reads `network_plugins` or `network_plugins_changed`.
+`ServerStatus::parse` ignores the member, and both clients drop events
+they don't know. Unit tests in rex-core, rex-gui and rex-tui feed status
+snapshots and events with plugins in several states, one of them unknown,
+and check that the parsed status, the Tailscale alerts and the drawn
+session don't change. The lab saw no `running` plugin, no sign-in link and
+no `needs_approval` state or error, because the helper had no network.
 
 ## Undo Close arguments
 
@@ -649,7 +700,7 @@ programs running and can keep an attachment to the session open.
 From r33 the server ignores `undoable: true` without an error. The close
 succeeds, the program ends at once and `client.undo_close` returns
 `not_found`. Stable 1.0.1 ignores `undoable_for_secs` the same way.
-The clients refuse a deliberate close at any revision outside r20–r52,
+The clients refuse a deliberate close at any revision outside r20–r55,
 so an unqualified offer can't make it permanent. If you offer a new
 revision, qualify its close argument before enabling deliberate closes
 at that revision.
@@ -667,7 +718,7 @@ at that revision.
 | `1.0.2-preview.3` | r40, r41 | `undoable_for_secs` |
 | `1.0.2-snapshot.3133` | r39, r40, r41 | `undoable_for_secs` |
 | `1.0.2-snapshot.3317` | r41–r47 | `undoable_for_secs` |
-| `1.0.2-snapshot.3468` | r47–r52 | `undoable_for_secs` |
+| `1.0.2-snapshot.3468` | r47–r55 | `undoable_for_secs` |
 
 The isolated servers listed `block.close`, `session.close_window`,
 `session.destroy` and `client.undo_close` in `rex api list`. On the five
@@ -719,7 +770,10 @@ closes matched the "from r33" column, and `undoable_for_secs: 600`
 restored the original IDs like 60. Stable 1.0.1 at r31 matched its column
 in 12 closes with the same four arguments, and `undoable_for_secs: 600`
 returned `not_found` like 60. At each of r48 through r52, a session closed
-with `undoable_for_secs: 60` returned `not_found` 66 seconds later.
+with `undoable_for_secs: 60` returned `not_found` 66 seconds later. On
+one 1.0.2-snapshot.3468 server, the same four arguments for a pane, a tab
+and a session at each of r52 through r55 matched the "from r33" column in
+all 48 closes.
 
 Stable 1.0.1 uses the same close argument at r31 as at r30. The paired
 replay restored a pane, tab and session at both pins. An undoable close of
@@ -743,10 +797,11 @@ passed on snapshot.3133 capped at r40; `rex-tui` was not run capped. They
 were not run on GNOME Wayland at r40 or r41.
 
 On 1.0.2-snapshot.3468, the X11 `rex-gui` checks restored the original
-pane, tab and session IDs one second after each close at the default r52
-and capped at each of r48 through r51. The PTY `rex-tui` checks restored
-them at r52 and capped at r48. They were not run on GNOME Wayland at r48
-through r52.
+pane, tab and session IDs one second after each close at r52 and capped at
+each of r48 through r51. The PTY `rex-tui` checks restored them at r52 and
+capped at r48. They were not run on GNOME Wayland at r48 through r52, and
+not at r53 through r55, where only the lab smoke test's close and Undo
+Close keys ran.
 
 ### Longer undo
 
@@ -817,8 +872,8 @@ request or a client viewport. All four pins gave the same results. The probe
 also reproduced them on snapshot.2819 at r20, r25 and r27, and on
 1.0.2-snapshot.3317 at each of r41 through r47, where every phase matched
 r41 apart from the PTY sample counters, and on 1.0.2-snapshot.3468 at each
-of r47 through r52, where every phase matched r47 apart from the same
-counters:
+of r47 through r55, where every phase matched r47 apart from the
+revision and the same counters:
 
 | Operation | Observed result |
 | --- | --- |
@@ -874,9 +929,9 @@ also passed them on 1.0.2-snapshot.3099 at each of r32 through r39, on
 1.0.2-snapshot.3317 at each of r41 through r47, where every phase of the
 probe's output matched r41 apart from the server name. It also passed on
 1.0.2-snapshot.3416 at r47, and on 1.0.2-snapshot.3468 at each of r47
-through r52, where the output matched r47 apart from the revision and the
+through r55, where the output matched r47 apart from the revision and the
 PTY sample counters. **Show Pane in Its Own Window** accepts r20, r24 and
-r30 through r52. Other pins still need their own addressed-key
+r30 through r55. Other pins still need their own addressed-key
 check.
 
 The non-owner's resize was remembered: after the first detach the reader
@@ -983,7 +1038,7 @@ With **Close session** (default), `rex-gui` reads `session.list_blocks`
 addressed close with `session.destroy`. It closes only the requested tab
 or pane if it sees other work, the view revision changes, or a check fails.
 
-No Rex API revision from r20 to r52 can check the target and all live
+No Rex API revision from r20 to r55 can check the target and all live
 blocks atomically with session removal. A narrow race remains in **Close
 session**, including when cleaning up an empty session after a program
 exits. Another client can add a tab after the view read, or a detached
@@ -1051,6 +1106,21 @@ the next status reply's `seq` matched that event. The login, approval and
 failure transitions and the r20 missing-status fallback were checked with
 synthetic relay fixtures and a private notification bus. No live Tailscale
 node, sign-in or approval was used.
+
+In the [network plugin fixture](#network-plugins-from-r53) on
+1.0.2-snapshot.3468, built-in Tailscale runs inside the server beside the
+`lab` and `beta` plugins; the server did not start `rex-net-tailscale`
+for it. With both plugins in `needs_login`, `tailscale` had the same
+members in `server.status` and `session.bootstrap` at each of r52
+through r55: `state` and `allow_tailnet_members` while disabled, and
+`https` as well once enabled. The `tailscale` scenario of
+[`alert_count.py`](lab.md#count-desktop-alerts) ran one `rex-gui`
+without the keyboard. A dial that changed only the plugins sent no
+notification. Enabling built-in Tailscale twice, with no network so it
+reached `needs_login` each time, sent one "Tailscale sign-in required"
+notification per entry. The scenario passed on X11 at r55 and capped at
+r52, and on headless GNOME Wayland at r55. Device approval and failure
+alerts were not raised in that lab.
 
 ## Desktop launch targets
 
@@ -1835,8 +1905,8 @@ authorizes a release, and an unanswered mouse release is never retried.
 
 ## Verification
 
-For current behavior checks, use 1.0.2-snapshot.3468 at the default r52
-and pinned r47 through r51, 1.0.2-snapshot.3416 at the default r50,
+For current behavior checks, use 1.0.2-snapshot.3468 at the default r55
+and pinned r47 through r54, 1.0.2-snapshot.3416 at the default r50,
 1.0.2-snapshot.3317 at the default r47 and pinned r41 through r46,
 1.0.2-preview.3 at the default r41,
 1.0.2-snapshot.3126 at the default r40, 1.0.2-snapshot.3099 at the default
@@ -1862,7 +1932,7 @@ lists tested server builds, including builds below the r20 client floor.
 | `1.0.2-snapshot.3133` | `b745aef6` | 0–41 | 39, 40, 41 |
 | `1.0.2-snapshot.3317` | `78afbd3a` | 0–47 | 20, 41, 42, 43, 44, 45, 46, 47 |
 | `1.0.2-snapshot.3416` | `f0eaa2ae` | 0–50 | 47, 50 |
-| `1.0.2-snapshot.3468` | `55819dab` | 0–55 | 20, 47, 48, 49, 50, 51, 52 |
+| `1.0.2-snapshot.3468` | `55819dab` | 0–55 | 20, 47, 48, 49, 50, 51, 52, 53, 54, 55 |
 
 `snapshot.2819` is recorded here for two narrower scopes rather than a
 separate full client qualification: substitution probes at r20, r25, and r27
@@ -1963,24 +2033,36 @@ SSH, port forwards or Program Resume at r42 through r47, and **Show Pane
 in Its Own Window** was not run in a lab at those pins.
 
 On 1.0.2-snapshot.3468, which advertises r0–r55, the control and terminal
-probe, the file transfer probe and the pairing probe passed at the default
-r52 and capped at each of r47 through r51. The control and terminal probe
+probe, the file transfer probe and the pairing probe passed at r52 and
+capped at each of r47 through r51. The control and terminal probe
 and the file transfer probe also passed capped at r20. All three passed on
 1.0.2-snapshot.3416 at its default r50, on 1.0.2-snapshot.3317 at r47, on
 1.0.2-snapshot.3133 at r41, on stable 1.0.1 at r31 and capped at r30, and
-on snapshot.2683 capped at r20. Unit tests check that a cap above r52 falls
-back to r52. The two-session input check passed 9 `rex-gui` cases and 14
-`rex-tui` cases at r52 on snapshot.3468. The split case passed in both
-clients at each of r47 through r51 and r20 on snapshot.3468, at r50 on
+on snapshot.2683 capped at r20. The two-session input check passed 9
+`rex-gui` cases and 14 `rex-tui` cases at r52 on snapshot.3468. The split
+case passed in both clients at each of r47 through r51 and r20 on
+snapshot.3468, at r50 on
 snapshot.3416, at r47 on snapshot.3317, at r41 on snapshot.3133, at r31 on
 stable 1.0.1 and at r20 on snapshot.2683. The resume cases also passed on
 snapshot.3468 at r47 and on snapshot.3416 at r50. `rex-gui` passed the lab
-smoke test (32 of 32 steps) on snapshot.3468 without a cap on X11 and
-headless GNOME Wayland, capped at r48 on X11, and on X11 at the default
+smoke test (32 of 32 steps) on snapshot.3468 at r52 on X11 and headless
+GNOME Wayland, capped at r48 on X11, and on X11 at the default
 revision of snapshot.3416, snapshot.3317, snapshot.3133 and stable 1.0.1.
 These checks did not cover TLS, SSH, port forwards or Program Resume at r48
 through r52, and **Show Pane in Its Own Window** was not run in a lab at
 those pins.
+
+At r53 through r55 on 1.0.2-snapshot.3468, the control and terminal probe,
+the file transfer probe and the pairing probe passed at the default r55 and
+capped at r53 and r54. All three passed again on stable 1.0.1 at r31.
+Unit tests check that a cap above r55 falls back to r55. `rex-gui` passed
+the lab smoke test (32 of 32 steps) without a cap on X11 and headless GNOME
+Wayland, capped at r53 on X11, and on X11 against stable 1.0.1. **Copy
+Version Info** showed "API r20–r55" and "Negotiated API r55 (server
+supports r0–r55)". In a PTY, `rex-tui` attached, ran a command, and its
+**Local commands** overlay showed "API r55", or "API r53" when capped. The
+two-session input check, TLS, SSH, port forwards, Program Resume and
+**Show Pane in Its Own Window** were not run at r53 through r55.
 
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
 r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
@@ -2006,7 +2088,7 @@ server binary to probe and a fixture shell, then choose the expected revision.
 
 | Server | Default selection | Additional pins to check |
 | --- | ---: | --- |
-| snapshot.3468 | 52 | 47, 48, 49, 50, 51 |
+| snapshot.3468 | 55 | 47, 48, 49, 50, 51, 52, 53, 54 |
 | snapshot.3416 | 50 | — |
 | snapshot.3317 | 47 | 41, 42, 43, 44, 45, 46 |
 | preview.3 | 41 | 40 |
@@ -2063,7 +2145,7 @@ The same file holds more opt-in probes, run the same way by name:
   capped r30, snapshot.3099 at r33 and r39, preview.2 at r37,
   snapshot.3126 at r30, r33, r36, r39 and r40, snapshot.3133 at r40 and
   r41, preview.3 at r41, snapshot.3317 at r41 through r47,
-  snapshot.3416 at r47 and r50 and snapshot.3468 at r47 through r52. For
+  snapshot.3416 at r47 and r50 and snapshot.3468 at r47 through r55. For
   the stable refusal controls, cap at r29 or r27. For servers without these
   methods, use snapshot.2742 at r27 or snapshot.2683 capped at r20. Never
   run it on a server with a pairing window or paired devices.
