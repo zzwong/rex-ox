@@ -1171,6 +1171,20 @@ class InstallTests(unittest.TestCase):
         self.assertFalse((self.data / ".rex-ox-update-v1/fresh.json").exists())
         self.assert_rename(first, None)
 
+    def test_terminal_only_refuses_desktop_links_into_its_store(self):
+        self.publish()
+        self.run_installer("--terminal-only")
+        desktop = self.data / DESKTOP.removeprefix("share/")
+        desktop.parent.mkdir(parents=True, exist_ok=True)
+        (self.bin / "rex-gui").symlink_to(self.current / "bin/rex-gui")
+        desktop.symlink_to(self.current / "share" / DESKTOP.removeprefix("share/"))
+        before = self.root_snapshot()
+        for args in ((), ("--update",)):
+            with self.subTest(args=args):
+                self.run_installer(*args, error="These roots have both Rex Ox clients")
+                self.assertEqual(self.root_snapshot(), before)
+                self.assertEqual(self.events, [])
+
     def test_explicit_release_candidate_updates_a_stable_tarball(self):
         self.publish()
         first = self.assert_selected(self.run_installer("--tarball"), TAG)
@@ -1606,6 +1620,26 @@ class InstallTests(unittest.TestCase):
         result = self.run_installer("--rollback", tag=None, os_id="fedora")
         self.assert_terminal(result, TAG)
         self.assert_rename(first, second)
+        self.assertEqual(self.requests, [])
+
+    def test_terminal_only_rollback_refuses_a_full_previous_release(self):
+        self.publish()
+        first = self.assert_terminal(self.run_installer("--terminal-only"), TAG)
+        self.publish(NEW_TAG)
+        self.assert_terminal(self.run_installer("--update", tag=NEW_TAG), NEW_TAG, previous=first)
+        gui = self.store / first / "bin/rex-gui"
+        gui.write_text(f"rex-gui {TAG[1:]}\n")
+        gui.chmod(0o755)
+        payload = self.store / first / ".payload.sha256"
+        digest = sha256(gui.read_bytes()).hexdigest()
+        payload.write_text(payload.read_text() + f"{digest}  bin/rex-gui\n")
+        before = self.root_snapshot()
+        for tool in ("curl", "jq", "getconf", "tar", "gzip", "install"):
+            (self.tools / tool).unlink()
+        self.run_installer("--rollback", tag=None,
+                           error="The previous tarball has different clients. Nothing was switched.")
+        self.assertEqual(self.root_snapshot(), before)
+        self.assertEqual(self.renames, [])
         self.assertEqual(self.requests, [])
 
     def update_journal(self, phase):

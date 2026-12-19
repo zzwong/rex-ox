@@ -98,7 +98,7 @@ curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
 
 The installer needs `curl` and `jq`. It uses a system package on Ubuntu, Debian, and Fedora on x86-64 and AArch64. It uses a per-user tarball on Fedora Atomic, on other glibc systems, and for older AArch64 releases without a native package. Replace `sh` in the command with `sh -s -- --tarball` to choose a per-user install. The installer checks SHA-256 and verifies the release manifest signature if Cosign 3.1.6 or newer is on `PATH`. It prints the versions of `rex-gui` and `rex-tui` after installation.
 
-A per-user install puts both clients in `~/.local/bin`. If your shell cannot find them, add that directory to `PATH`. Rex Server is a separate install: the [Quick start](#quick-start) shows how to start one, open a first session and check the versions. To update or remove Rex Ox later, see [Update or roll back](#update-or-roll-back) and [Remove](#remove). Steps that differ by distribution are under [Terminal client only](#terminal-client-only), [Arch Linux](#arch-linux) and [Manual install](#manual-install).
+A per-user install puts both clients in `~/.local/bin`. If your shell cannot find them, add that directory to `PATH`. Rex Server is a separate install: the [Quick start](#quick-start) shows how to start one, open a first session and check the versions. To update or remove Rex Ox later, see [Update or roll back](#update-or-roll-back) and [Remove](#remove). Steps that differ by distribution are under [Arch Linux](#arch-linux) and [Manual install](#manual-install). To install only `rex-tui`, see [Terminal client only](#terminal-client-only).
 
 ### Terminal client only
 
