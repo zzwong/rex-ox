@@ -46,8 +46,6 @@ class Failed(Exception):
 
 
 class Peer(ControlSocket):
-    """One pinned control connection that keeps the events it passes."""
-
     def __init__(self, path, revision, name):
         super().__init__(path, revision, name)
         self.events = []
@@ -94,7 +92,6 @@ def shape(value):
 
 
 def without(value, *path):
-    """A copy of a JSON object with the member at `path` removed."""
     if not isinstance(value, dict):
         return value
     head, *rest = path
@@ -123,7 +120,6 @@ def plugin_events(events):
 
 
 def net_dial(path, address, *, upgrade=True):
-    """The status and error code of one local `GET /api/net/dial`."""
     query = urllib.parse.quote(address, safe="")
     request = f"GET /api/net/dial?address={query} HTTP/1.1\r\nHost: localhost\r\n"
     if upgrade:
@@ -164,7 +160,7 @@ def snapshot(peer, session, block):
     status = peer.result("server.status")
     bootstrap = peer.result("session.bootstrap", {"event_scope": "session", "attach_session_ids": []})
     peer.result("session.attach", {"session_id": session})
-    upload = peer.call(f"com.superlogical.terminal.upload_begin", {
+    upload = peer.call("com.superlogical.terminal.upload_begin", {
         "session_id": session, "block_id": block,
         "args": {"ref": UPLOAD_REF.format(peer.revision), "name": "note.txt", "size": 3},
     }, forwarded_for=FORWARDED_FOR)
@@ -186,7 +182,6 @@ def snapshot(peer, session, block):
 
 
 def judge(pins, snapshots, events):
-    """One (check, passed, detail) per comparison."""
     base = pins[0]
     verdicts = []
     newer = [pin for pin in pins if pin >= NETWORK_PLUGINS_REVISION]

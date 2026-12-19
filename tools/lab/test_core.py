@@ -35,7 +35,6 @@ class LabTests(unittest.TestCase):
             self.assertEqual(argv[0], os.path.realpath(sys.executable))
             self.assertIn(flag, argv)
             self.assertEqual(argv[argv.index("--state-dir") + 1], str(self.lab.dir / "server-state"))
-        self.assertEqual(self.lab.load()["network_plugins"], [])
 
     def test_network_plugins_install_in_the_lab_and_the_server_runs_without_a_network(self):
         plugin = self.lab.dir / "plugin-fixture"
@@ -55,7 +54,21 @@ class LabTests(unittest.TestCase):
             installed = self.lab.dir / "config" / "rex" / "net" / f"rex-net-{name}"
             self.assertEqual(installed.read_text(), "#!/bin/sh\n")
             self.assertTrue(os.access(installed, os.X_OK))
-        self.assertEqual(self.lab.load()["network_plugins"], ["lab", "beta"])
+
+    def test_network_plugins_clear_helpers_before_a_start_without_them(self):
+        plugin = self.lab.dir / "plugin-fixture"
+        plugin.write_text("#!/bin/sh\n")
+        directory = self.lab.dir / "config" / "rex" / "net"
+        start = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable]
+        with (patch.object(sys, "argv", [*start, "--extra-listen", "lab://alpha", "--net-plugin", f"lab={plugin}"]),
+              patch("lab.shutil.which", return_value="/usr/bin/bwrap"),
+              patch.object(Lab, "spawn"), patch("lab.wait_for"), patch("builtins.print")):
+            main()
+        self.assertTrue((directory / "rex-net-lab").is_file())
+        with (patch.object(sys, "argv", start), patch.object(Lab, "spawn"), patch("lab.wait_for"),
+              patch("builtins.print")):
+            main()
+        self.assertFalse(directory.exists())
 
     def test_network_plugins_refuse_to_start_without_bwrap_or_with_a_bad_name(self):
         command = ["lab.py", self.lab.name, "server", "start", "--rex", sys.executable, "--extra-listen", "lab://a"]

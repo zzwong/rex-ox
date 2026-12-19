@@ -332,9 +332,9 @@ it.
 | r50 | Nothing in those calls and events. According to the server's notes, a Tailscale `error` can be set while `state` is `starting`, as a notice rather than a failure, and a peer below r50 receives the same pair. `rex-gui` reports no Tailscale failure while `state` is `starting`, whatever `error` holds, at any revision. A unit test covers this; Tailscale was not enabled in the lab. |
 | r51 | Nothing in those calls and events. According to the server's notes, it changes details of drop content transfers. Neither client calls the drop methods. |
 | r52 | `com.superlogical.fs.drop` stops answering `revision_too_low`. Neither client calls it. Nothing else in those calls and events. |
-| r53 | `server.status` and the `server_status` of `session.bootstrap` add `network_plugins`, and the server event `network_plugins_changed` follows it. Neither client reads them. See [Network plugins from r53](#network-plugins-from-r53). |
+| r53 | `server.status` and the `server_status` of `session.bootstrap` add `network_plugins`, and r53 adds the server event `network_plugins_changed`. Neither client reads them. See [Network plugins from r53](#network-plugins-from-r53). |
 | r54 | Nothing in those calls and events, and nothing in the network plugin fixture. See r55. |
-| r55 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the server's notes, r54 and r55 add two more changes without saying which revision carries which: a ticket issued for a request with `forwarded_for` belongs to the named client, and `GET /api/net/dial` starts a dial through a network plugin. On snapshot.3468 a forwarded terminal `upload_begin` issued tickets with the same members at r52 through r55. The dial is a local HTTP route outside the control connection, so no revision applies to it. Neither client sends `forwarded_for` or dials. |
+| r55 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the server's notes, r54 and r55 add two more changes without saying which revision carries which: a ticket issued for a request with `forwarded_for` belongs to the named client, and `GET /api/net/dial` starts a dial through a network plugin. On snapshot.3468 a forwarded terminal `upload_begin` issued tickets with the same members at r52 through r55. The dial is a local HTTP route outside the control connection, so a pinned control peer cannot show which revision added it. Neither client sends `forwarded_for` or dials. |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -639,15 +639,18 @@ the pane from the session view and the block list. Typing and closing also
 passed on headless GNOME Wayland with a client that offered up to r52,
 where the revision was not read back. `rex-tui` passed the same check in a
 PTY at each of r48 through r52, closing the pane with **Close pane**, and
-its local help showed the negotiated revision. Neither client shows which host a pane runs on.
+its local help showed the negotiated revision. Neither client shows which
+host a pane runs on.
 
 ## Network plugins from r53
 
 A Rex server can listen and dial through a network plugin, a helper named
 `rex-net-NAME` that it starts for an endpoint such as `NAME://address`.
 From r53, `server.status` and the `server_status` of `session.bootstrap`
-list the running plugins in `network_plugins`. Each entry has `network`,
-`addresses`, `state` and, after a failure, `error`. The server event
+list the network plugins the server has started in `network_plugins`.
+Each entry has `network`, `addresses`, `state` and, after a failure,
+`error`; the server's API description adds `auth_url` for callers on its
+Unix socket. The lab never saw one. The server event
 `network_plugins_changed` carries the whole new list. A peer below r53
 gets neither.
 

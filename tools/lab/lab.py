@@ -98,7 +98,9 @@ def network_sandbox(lab: Lab, rex: str) -> list:
             "--bind", str(lab.dir), str(lab.dir), "--ro-bind", str(Path(rex).parent), str(Path(rex).parent), "--"]
 
 
-def install_net_plugins(lab: Lab, plugins) -> list[str]:
+def install_net_plugins(lab: Lab, plugins):
+    if not plugins:
+        return
     directory = lab.dir / "config" / "rex" / "net"
     directory.mkdir(parents=True, exist_ok=True)
     for name, path in plugins:
@@ -107,7 +109,6 @@ def install_net_plugins(lab: Lab, plugins) -> list[str]:
         target = directory / f"rex-net-{name}"
         shutil.copyfile(path, target)
         target.chmod(0o755)
-    return [name for name, _ in plugins]
 
 
 def server_start(lab: Lab, rex: str, *, restore: bool = False, extra_listen=(), net_plugins=()):
@@ -132,14 +133,15 @@ def _server_start(lab: Lab, rex: str, *, restore: bool = False, extra_listen=(),
         if not config.exists():
             config.write_text("-- the lab's own config; the account's init.lua is never read\n")
         lab.sock.unlink(missing_ok=True)
-        plugins = install_net_plugins(lab, net_plugins)
+        # Leftover helpers would otherwise run outside bwrap on the next start.
+        shutil.rmtree(lab.dir / "config" / "rex" / "net", ignore_errors=True)
+        install_net_plugins(lab, net_plugins)
         argv = [rex, "server", "run", "--listen", f"unix://{lab.sock}", "--state-dir", str(lab.dir / "server-state"),
                 f"--restore={'true' if restore else 'false'}", "--config", str(config)]
         argv += [arg for endpoint in extra_listen for arg in ("--extra-listen", endpoint)]
         lab.spawn("server", network_sandbox(lab, rex) + argv if sandboxed else argv, lab.env())
         with lab.edit_state() as state:
             state["rex"] = rex
-            state["network_plugins"] = plugins
         wait_for(lab.sock, 20, "the server's socket")
     print(f"server up at unix://{lab.sock}")
 

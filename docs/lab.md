@@ -180,6 +180,10 @@ not prove it used lavapipe. For Wayland runs: `gnome-shell`, `dbus-daemon`,
 `gdbus` and `gsettings`.
 Installing an extension at startup adds `glib-compile-schemas`.
 
+Bubblewrap (`bwrap`) with unprivileged user and network namespaces is
+needed only for `server start --extra-listen`/`--net-plugin`,
+`network_plugin_probe.py` and the `alert_count.py tailscale` scenario.
+
 ## From a clean checkout to a screenshot
 
 Build both clients using the [build guide](building.md#building), then
@@ -1053,16 +1057,18 @@ server looks for it.
 Rex refuses a plugin whose path passes through a directory another account
 owns, so with either option the kit runs the server under `bwrap` with a
 root of its own. That root has no network apart from loopback and shows
-only `/usr`, `/etc`, `/proc`, `/dev`, an empty `/tmp`, the lab
-directory and the server's own directory.
-Panes in that lab see the same. Install `bwrap` (bubblewrap) to use these
+only `/usr`, `/etc`, `/proc`, `/dev`, an empty `/tmp`, the lab directory
+and the server's own directory. It shares the host's process list. Panes
+in that lab see the same. Install `bwrap` (bubblewrap) to use these
 options.
 
 The `rex-net-tailscale` executable of 1.0.2-snapshot.3416, SHA-256
 `3f4a631766a3e7e580fb8551f3e20f345cca5fe8679a5431efbcb7cda252dbdf`, is the
-fixture's helper. Installed under another name, it works as a network
-plugin for 1.0.2-snapshot.3468. Without a network it reports `needs_login`
-and never reaches a tailnet. Keep it beside that fixture's `rex` as
+fixture's helper. It is not built with 1.0.2-snapshot.3468, and a helper
+built with that server may report other states. Installed under another
+name, it works as a network plugin for 1.0.2-snapshot.3468. Without a
+network it reports `needs_login` and never reaches a tailnet. Keep it
+beside that fixture's `rex` as
 `$REX_FIXTURES/1.0.2-snapshot.3416/rex-net-tailscale` and check its
 SHA-256 before use.
 
