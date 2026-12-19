@@ -1,3 +1,4 @@
+use super::pane_window::{PaneDropSizing, pane_window_revision};
 use super::post_restore::RestoreRead;
 use super::*;
 use crate::workspace::{
@@ -10,6 +11,7 @@ use crate::workspace::{
         with_test_workspace, with_test_workspace_using,
     },
 };
+use crate::{split::place_stage_layer, stage::Metrics};
 use rex_core::input::PhysicalKey;
 use serde_json::{Value, json};
 
