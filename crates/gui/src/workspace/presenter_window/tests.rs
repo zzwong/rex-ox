@@ -1,7 +1,7 @@
 use super::post_restore::RestoreRead;
 use super::*;
 use crate::workspace::{
-    Attachment, Command, Ordered, ordered_queue,
+    Attachment, Command, Ordered, ordered_queue, terminal_keys,
     tests::{
         accept_test_terminal_generation, bootstrap_test_display, bootstrap_test_terminal_peer, destroy_test_shown,
         drag_resize::{input, reply, request, request_method, up},
@@ -10,6 +10,7 @@ use crate::workspace::{
         with_test_workspace, with_test_workspace_using,
     },
 };
+use rex_core::input::PhysicalKey;
 use serde_json::{Value, json};
 
 mod commands;

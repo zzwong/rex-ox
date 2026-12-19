@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::{Theme, color};
 use crate::workspace::tests::with_test_workspace_using;
 
 #[path = "lent_close.rs"]
