@@ -1211,14 +1211,14 @@ mod tests {
             Page::NotificationEvent(ActivityKind::Done),
         ];
         vec![
-            ("pages_core.rs", "render_interface_page", &[INTERFACE]),
-            ("pages_core.rs", "quick_terminal_sections", &[INTERFACE]),
+            ("interface_page.rs", "render_interface_page", &[INTERFACE]),
+            ("interface_page.rs", "quick_terminal_sections", &[INTERFACE]),
             ("tabs_page.rs", "render_tabs_subpage", &[Page::Tabs]),
             ("panes_page.rs", "render_panes_subpage", &[Page::Panes]),
             ("themes_page.rs", "render_themes_page", &[THEMES]),
-            ("pages_core.rs", "render_terminal_page", &[TERMINAL]),
-            ("pages_core.rs", "startup_command_section", &[TERMINAL]),
-            ("pages_core.rs", "new_sessions_section", &[TERMINAL]),
+            ("terminal_page.rs", "render_terminal_page", &[TERMINAL]),
+            ("terminal_page.rs", "startup_command_section", &[TERMINAL]),
+            ("terminal_page.rs", "new_sessions_section", &[TERMINAL]),
             ("advanced_font_page.rs", "render_advanced_font_subpage", &[Page::AdvancedFont]),
             ("advanced_font_page.rs", "text_style_rows", &[Page::AdvancedFont]),
             ("pages_more.rs", "padding_section", &[Page::Panes]),
@@ -1260,7 +1260,7 @@ mod tests {
             ]
         );
         assert_eq!(super::super::kit::disabled_subtitle(None), "Not on Linux yet");
-        let body = function_body("pages_core.rs", "quick_terminal_sections");
+        let body = function_body("interface_page.rs", "quick_terminal_sections");
         let disabled: Vec<_> = body.split(".disabled_row(").skip(1).filter_map(first_literal).collect();
         let labels = labels_on(INTERFACE);
         for hit in &hits {
@@ -1274,7 +1274,7 @@ mod tests {
 
     #[test]
     fn quick_terminal_host_caption_explains_offline_fallback() {
-        let body = function_body("pages_core.rs", "quick_terminal_sections");
+        let body = function_body("interface_page.rs", "quick_terminal_sections");
         let host = body
             .split(".row(")
             .skip(1)
@@ -1345,10 +1345,11 @@ mod tests {
 
     fn read_page(file: &str) -> &'static str {
         match file {
-            "pages_core.rs" => include_str!("pages_core.rs"),
+            "interface_page.rs" => include_str!("interface_page.rs"),
             "tabs_page.rs" => include_str!("tabs_page.rs"),
             "panes_page.rs" => include_str!("panes_page.rs"),
             "themes_page.rs" => include_str!("themes_page.rs"),
+            "terminal_page.rs" => include_str!("terminal_page.rs"),
             "advanced_font_page.rs" => include_str!("advanced_font_page.rs"),
             "pages_more.rs" => include_str!("pages_more.rs"),
             "shortcuts_page.rs" => include_str!("shortcuts_page.rs"),
