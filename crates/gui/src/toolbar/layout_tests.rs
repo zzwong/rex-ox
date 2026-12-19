@@ -1,8 +1,12 @@
 use gpui_kit::{VisualTestContext, px, size};
 
 use super::layout::{SidebarTopRow, sidebar_top_row_width};
+use super::reveal::reveal_target;
 use super::*;
-use crate::tab_status::WIDEST_TRAIL;
+use crate::{
+    settings::{ToolbarBehavior, ToolbarLayout},
+    tab_status::WIDEST_TRAIL,
+};
 
 #[::core::prelude::v1::test]
 fn snappy_toolbar_layout_change_snaps_the_row_and_sidebar() {
