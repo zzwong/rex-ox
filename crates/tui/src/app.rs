@@ -4040,6 +4040,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn host_drag_and_drop_members_draw_the_same_panes() {
+        let view = |members: bool| {
+            let mut blocks = json!([
+                {"block_id":"near", "flavor":session::SHELL_FLAVOR, "ui":["terminal"], "owner":"fixture"},
+                {"block_id":"far", "flavor":session::SHELL_FLAVOR, "ui":["terminal"], "owner":"fixture"},
+                {"block_id":"browser", "flavor":"com.superlogical.fs.browser", "ui":["terminal"], "owner":"fixture"},
+                {"block_id":"canvas", "flavor":"org.example.pane", "ui":["example-canvas"], "owner":"fixture"},
+            ]);
+            if members {
+                for row in blocks.as_array_mut().unwrap().iter_mut().take(3) {
+                    row["drop"] = json!(["file", "directory"]);
+                }
+                blocks[1]["host"] = json!("host:00000000-0000-4000-8000-000000000001");
+                blocks[2]["drag"] = json!(true);
+            }
+            let mut view = json!({"session_id":"s", "revision":1, "active_window_id":"w", "windows":[
+                {"window_id":"w", "focused_block_id":"far", "layers":[{"kind":"tiled","blocks":blocks}]}
+            ]});
+            rex_core::block_view::stamp_rows(&mut view, 52);
+            view
+        };
+        let mut drawn = Vec::new();
+        for members in [false, true] {
+            let (mut app, _, _peer, _, _) = recovery_fixture_at(52, view(members)).await;
+            let mut panes = Vec::new();
+            for id in ["near", "far", "browser", "canvas"] {
+                let mut frame = Frame::new(60, 6);
+                app.render_pane(id, Rect { x: 0, y: 0, w: 60, h: 5 }, &mut frame, false, false);
+                let text = (0..frame.rows)
+                    .map(|y| (0..frame.cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                panes.push((app.is_terminal(id), text));
+            }
+            drawn.push((panes, app.terminal_input_block()));
+        }
+        assert_eq!(drawn[0], drawn[1]);
+        let terminals: Vec<_> = drawn[1].0.iter().map(|(terminal, _)| *terminal).collect();
+        assert_eq!(terminals, [true, true, true, false]);
+        assert_eq!(drawn[1].1.as_deref(), Some("far"));
+    }
+
+    #[tokio::test]
     async fn a_pane_offering_only_an_unknown_interface_names_it() {
         let mut view = json!({"session_id":"s", "revision":1, "active_window_id":"w", "windows":[
             {"window_id":"w", "focused_block_id":"b", "layers":[{"kind":"tiled","blocks":[

@@ -516,7 +516,7 @@ pub const CONTROL_SUBPROTOCOL: &str = "rex.control.v1";
 /// `rex.ui` call and waits for `client.reply`, so a client that offers r17
 /// or newer has to answer every one of them. See [`crate::prompt`].
 pub const API_MIN_REVISION: u64 = 20;
-pub const API_REVISION: u64 = 47;
+pub const API_REVISION: u64 = 52;
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The message limit every server allows, for a welcome that doesn't say.
@@ -2156,7 +2156,7 @@ pub(crate) mod tests {
             let w = welcome(selected, 0, 31, "fixture", false);
             assert_eq!(parse_welcome(&w.to_string(), offer).unwrap().info.revision, selected, "cap {cap:?}");
         }
-        for cap in ["32", "39", "41", "47"] {
+        for cap in ["32", "39", "41", "47", "52"] {
             let stable = welcome(31, 0, 31, "fixture", false);
             assert_eq!(parse_welcome(&stable.to_string(), offered_revision(Some(cap))).unwrap().info.revision, 31);
         }
@@ -2169,7 +2169,14 @@ pub(crate) mod tests {
     #[test]
     fn newer_servers_select_the_highest_qualified_revision() {
         for (server_max, cap, selected) in [
-            (48, None, 47),
+            (55, None, 52),
+            (53, None, 52),
+            (52, None, 52),
+            (52, Some("51"), 51),
+            (52, Some("48"), 48),
+            (52, Some("47"), 47),
+            (50, None, 50),
+            (48, None, 48),
             (47, None, 47),
             (47, Some("46"), 46),
             (47, Some("42"), 42),
@@ -2190,12 +2197,12 @@ pub(crate) mod tests {
             let w = welcome(selected, 0, server_max, "fixture", false);
             assert_eq!(parse_welcome(&w.to_string(), offer).unwrap().info.revision, selected, "cap {cap:?}");
         }
-        for cap in ["19", "48", "1000", "invalid"] {
-            assert_eq!(offered_revision(Some(cap)), 47);
+        for cap in ["19", "53", "1000", "invalid"] {
+            assert_eq!(offered_revision(Some(cap)), 52);
         }
-        let wrong = welcome(48, 0, 48, "fixture", false);
+        let wrong = welcome(53, 0, 53, "fixture", false);
         assert!(parse_welcome(&wrong.to_string(), offered_revision(None)).err().unwrap().is::<CompatibilityError>());
-        let below = welcome(46, 0, 48, "fixture", false);
+        let below = welcome(51, 0, 53, "fixture", false);
         assert!(parse_welcome(&below.to_string(), offered_revision(None)).err().unwrap().is::<CompatibilityError>());
     }
 
@@ -2239,7 +2246,7 @@ pub(crate) mod tests {
         assert_eq!(unqualified_server_revision(&err), Some(19));
         let message = err.to_string();
         assert!(message.contains("server advertises r19–r19 and selected r19"));
-        assert!(message.contains("supports r20–r47"));
+        assert!(message.contains("supports r20–r52"));
         assert!(message.contains("Use a compatible Rex client or server build"));
     }
 
@@ -2460,6 +2467,63 @@ pub(crate) mod tests {
             ctl.close();
             peer.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn host_drag_and_drop_members_leave_rows_and_block_created_unchanged() {
+        let rows = |members: bool| {
+            let mut rows = json!([
+                {"block_id": "near", "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"]},
+                {"block_id": "far", "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"]},
+                {"block_id": "browser", "flavor": "com.superlogical.fs.browser", "ui": ["terminal"]},
+                {"block_id": "canvas", "flavor": "org.example.pane", "ui": ["example-canvas"]},
+            ]);
+            if members {
+                for row in rows.as_array_mut().unwrap().iter_mut().take(3) {
+                    row["drop"] = json!(["file", "directory"]);
+                }
+                rows[1]["host"] = json!("host:00000000-0000-4000-8000-000000000001");
+                rows[2]["drag"] = json!(true);
+                rows[3]["drag"] = json!(false);
+                rows[3]["drop"] = Value::Null;
+            }
+            rows
+        };
+        let mut seen = Vec::new();
+        for members in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let peer = tokio::spawn(async move {
+                let mut ws = accept_revision(&listener, 52, 55).await;
+                let request = next_request(&mut ws).await;
+                let view = json!({"session_id": "s", "revision": 1, "windows": [
+                    {"window_id": "w", "layers": [{"kind": "tiled", "blocks": rows(members)}]}
+                ]});
+                answer(&mut ws, &request, view).await;
+                let mut late = rows(members)[1].clone();
+                late["block_id"] = json!("late");
+                let created = json!({"type": "event", "seq": 1, "payload": {"type": "session_event", "payload": {
+                    "session_id": "s", "event": {"type": "block_created", "payload": late}
+                }}});
+                ws.send(Message::text(created.to_string())).await.unwrap();
+                until_closed(ws).await;
+            });
+            let (ctl, mut events) = Control::connect(&endpoint).await.unwrap();
+            assert_eq!(ctl.connection_info().unwrap().revision, 52);
+            let reply = ctl.call("session.view", json!({"session_id": "s"})).await.unwrap();
+            let shown: Vec<_> = crate::session::blocks(&reply)
+                .map(|row| (row["block_id"].as_str().unwrap().to_owned(), crate::block_view::Interface::of_row(row)))
+                .collect();
+            let Some(Event::Server { event, .. }) = events.recv().await else { panic!("no event") };
+            let created = crate::block_view::Interface::of_row(&event["payload"]["event"]["payload"]);
+            seen.push((shown, created));
+            ctl.close();
+            peer.await.unwrap();
+        }
+        assert_eq!(seen[0], seen[1]);
+        let terminals: Vec<_> = seen[1].0.iter().filter(|(_, i)| i.is_terminal()).map(|(id, _)| id.as_str()).collect();
+        assert_eq!(terminals, ["near", "far", "browser"]);
+        assert!(seen[1].1.is_terminal());
     }
 
     #[tokio::test]

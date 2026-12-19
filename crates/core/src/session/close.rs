@@ -33,7 +33,7 @@ fn undoable_at(revision: u64, mut payload: Value, hold: UndoHold) -> Result<Valu
     match revision {
         20..=32 => payload["undoable"] = json!(true),
         // From r33 the server ignores the boolean without an error and closes at once.
-        33..=47 => {
+        33..=52 => {
             let seconds = match hold {
                 UndoHold::Standard => 60,
                 UndoHold::Extended => 600,

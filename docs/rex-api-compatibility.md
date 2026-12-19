@@ -1,9 +1,9 @@
 # Rex server API compatibility
 
-rex-ox offers **r20–r47** by default; `REX_OX_API_REVISION` can lower the
+rex-ox offers **r20–r52** by default; `REX_OX_API_REVISION` can lower the
 maximum. The client checks that the server selects the highest shared
 revision. The floor is r20 so every supported server can undo an undoable
-close. If the server's range excludes r20–r47, use a compatible client or
+close. If the server's range excludes r20–r52, use a compatible client or
 server build; if it only misses a lowered `REX_OX_API_REVISION` offer, raise
 or remove the cap. rex-ox does not update or restart the server
 automatically. Version Info lists the negotiated revision separately from
@@ -12,13 +12,14 @@ the client range and says when the server did not report its range. If
 panel](desktop-app.md#startup-recovery) shows the server's range when it
 reports one below the client floor. Stable Rex Server
 1.0.1 advertises r0–r31 and selects r31 with both clients. A client capped
-at r30 selects r30. Rex 1.0.2-snapshot.3317 advertises r0–r47 and selects
-r47. Rex 1.0.2-preview.3 and 1.0.2-snapshot.3133 advertise r0–r41 and
-select r41; 1.0.2-snapshot.3126 advertises r0–r40 and selects r40;
+at r30 selects r30. Rex 1.0.2-snapshot.3468 advertises r0–r55 and selects
+r52. 1.0.2-snapshot.3416 advertises r0–r50 and selects r50, and
+1.0.2-snapshot.3317 advertises r0–r47 and selects r47. Rex
+1.0.2-preview.3 and 1.0.2-snapshot.3133 advertise r0–r41 and select r41;
+1.0.2-snapshot.3126 advertises r0–r40 and selects r40;
 1.0.2-snapshot.3099 advertises r0–r39 and selects r39; 1.0.2-preview.2
-advertises r0–r37 and selects r37. A server that offers more than r47
-selects r47: 1.0.2-snapshot.3416 advertises r0–r50 and selects r47.
-Snapshot.2742 selects r27, and **Settings**
+advertises r0–r37 and selects r37. A server that offers more than r52
+selects r52. Snapshot.2742 selects r27, and **Settings**
 reports it as compatible with fewer features.
 **Settings** reports r31 and newer as fully compatible, because neither
 client uses anything added after r31.
@@ -258,6 +259,34 @@ pin. Control resume kept the client ID and rotated the token at every pin.
 The fixture has no block plugins, so none of the r42–r46 additions appear
 in it; [Block plugins from r42](#block-plugins-from-r42) covers them.
 
+A fifth paired Unix replay compared r47 with each of r48 through r52 on
+1.0.2-snapshot.3468 (`55819dab`), on a fresh server per pin, once in
+descending and once in ascending order. It ran the operations of the r42–r47
+replay.
+
+| Per pin | r47 | r48 | r49–r52 |
+| --- | ---: | ---: | ---: |
+| Requests and matching replies (app / observer) | 99 / 4 | 99 / 4 | 99 / 4 |
+| Success / `not_found` / `session_not_found` / `method_not_found` | 97 / 3 / 1 / 2 | 97 / 3 / 1 / 2 | 97 / 3 / 1 / 2 |
+| Events (app / observer) | 108–109 / 116–117 | 109–110 / 117–118 | 108–109 / 117–120 |
+| Pane, tab and session restored by Undo Close | 3 | 3 | 3 |
+| Terminal resume offset (bytes) | 1,580–1,582 | 1,580–1,582 | 1,578–1,606 |
+
+No request succeeded at r47 and failed at a later pin. From r49, terminal
+blocks carried `drop: ["file", "directory"]` in `session.view`,
+`session.attach`, `session.list_blocks`, `session.describe_block` and
+`block_created`, and so did the terminal shell flavor in
+`block_creator.list`. The `com.superlogical.fs.browser` flavor listed
+`drag: true` and the same `drop`. Nothing else changed in a reply. After
+removing `drag` and `drop`, every reply shape, error code and event shape,
+the WELCOME fields apart from the revision, and the `help.all`,
+`session.help`, `block_creator.list`, `server.status` and `client.keymap`
+values matched r47. Event counts differed only in `process_changed`.
+Control resume kept the client ID and rotated the token at every pin. The
+fixture's blocks all run on the lab server, so none carried `host`;
+[Blocks on another host from r48](#blocks-on-another-host-from-r48) covers
+it.
+
 | Revision | What changes for this client |
 | --- | --- |
 | r10 | Optional Tailscale `control_url`. Ignored; no new calls or capability gates are needed. |
@@ -298,6 +327,11 @@ in it; [Block plugins from r42](#block-plugins-from-r42) covers them.
 | r45 | The five creates accept `host` on a block to run it on another server from `hosts.list`. Below r45 the server ignores `host` and creates the block itself. Neither client sends it. |
 | r46 | According to the server's notes, requests accept `forwarded_for` and `data.connect` accepts `channel_nonce`. An invalid `channel_nonce` fails with `bad_request` from r46; an invalid `forwarded_for` failed only at r47. Neither client sends either. |
 | r47 | Blocks and flavors carry `ui`, the kinds of user interface a block presents, in order of preference. Terminal blocks list `["terminal"]`. Both clients follow it from r47; see [Block interfaces from r47](#block-interfaces-from-r47). |
+| r48 | A block that runs on another host carries `host`, the ID of its record in `hosts.list`. The lab saw it in `session.view` and `session.list_blocks`; according to the server's notes, `session.describe_block` and `block_created` carry it too. Rows of local blocks are unchanged. Neither client reads it. See [Blocks on another host from r48](#blocks-on-another-host-from-r48). |
+| r49 | Blocks and flavors can carry `drag` and `drop`, what can be dragged out of a block and what it accepts. On snapshot.3468 terminal blocks list `drop: ["file", "directory"]`, and the file browser flavor lists `drag: true` as well. `com.superlogical.terminal.drop` and `com.superlogical.fs.drag` stop answering `revision_too_low`. Neither client reads the members or calls the methods. A file dropped on a pane in `rex-gui` still goes through the terminal upload of **Insert File…**. |
+| r50 | Nothing in those calls and events. According to the server's notes, a Tailscale `error` can be set while `state` is `starting`, as a notice rather than a failure, and a peer below r50 receives the same pair. `rex-gui` reports no Tailscale failure while `state` is `starting`, whatever `error` holds, at any revision. A unit test covers this; Tailscale was not enabled in the lab. |
+| r51 | Nothing in those calls and events. According to the server's notes, it changes details of drop content transfers. Neither client calls the drop methods. |
+| r52 | `com.superlogical.fs.drop` stops answering `revision_too_low`. Neither client calls it. Nothing else in those calls and events. |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -314,14 +348,14 @@ the generated name, including for sessions named at creation. The attached
 window refreshes its view when Rex announces the change. One selection sends
 one request; the app does not retry if Rex does not confirm it.
 
-The reset is qualified on r20–r47. It was checked on preview.25 at r24,
+The reset is qualified on r20–r52. It was checked on preview.25 at r24,
 snapshot.2683 at r20 and r25, snapshot.2742 at r21–r23, r26 and r27, 1.0.1
 at r28 through r31, 1.0.2-preview.2 at r31, r32, r33 and r37,
 1.0.2-snapshot.3099 at r31 through r39, 1.0.2-snapshot.3126 at r39 and r40,
 1.0.2-preview.3 and 1.0.2-snapshot.3133 at r39, r40 and r41, and
-1.0.2-snapshot.3317 at r41 through r47. A reset
-chosen before the connection changes is discarded. Reopen **Rename Session**
-on the current connection to choose it again.
+1.0.2-snapshot.3317 at r41 through r47, and 1.0.2-snapshot.3468 at r47
+through r52. A reset chosen before the connection changes is discarded.
+Reopen **Rename Session** on the current connection to choose it again.
 
 Revisions 11 to 16 only add to what r10 sends. The clients offered them
 without new code when they were supported. Operations that depend on
@@ -581,6 +615,29 @@ A creator whose `availability` state is not `available` is not available.
 File transfers and port forwards check the list before they start and fail
 with a plain sentence when the creator is missing or stopped.
 
+## Blocks on another host from r48
+
+A server can run a block on another server from its `hosts.list`. In a
+lab, a second 1.0.2-snapshot.3468 server was added to the first server's
+host list with `hosts.put` and a `unix://` endpoint. A session on the
+first server got a local terminal and, beside it, a terminal split from a
+layout leaf that named that host.
+
+From r48 the remote terminal's row in `session.view` and
+`session.list_blocks` carries `host`, the ID from `hosts.list`. At r47
+the same row omits it. Rows of local blocks are the same at both pins.
+
+In an X11 lab, `rex-gui` opened that session capped at each of r48 through
+r51, where **Copy Version Info** showed the expected negotiated revision,
+and at the default r52. The remote pane drew its prompt and output. Text
+typed into it reached its shell: the server's capture of that pane showed
+the output and the local pane's capture did not. **Close Pane** then removed
+the pane from the session view and the block list. Typing and closing also
+passed on headless GNOME Wayland without a cap, where the revision was not
+read back. `rex-tui` passed the same check in a PTY at each of r48 through
+r52, closing the pane with **Close pane**, and its local help showed the
+negotiated revision. Neither client shows which host a pane runs on.
+
 ## Undo Close arguments
 
 Both clients send `undoable: true` for deliberate pane, tab and session
@@ -592,7 +649,7 @@ programs running and can keep an attachment to the session open.
 From r33 the server ignores `undoable: true` without an error. The close
 succeeds, the program ends at once and `client.undo_close` returns
 `not_found`. Stable 1.0.1 ignores `undoable_for_secs` the same way.
-The clients refuse a deliberate close at any revision outside r20–r47,
+The clients refuse a deliberate close at any revision outside r20–r52,
 so an unqualified offer can't make it permanent. If you offer a new
 revision, qualify its close argument before enabling deliberate closes
 at that revision.
@@ -610,6 +667,7 @@ at that revision.
 | `1.0.2-preview.3` | r40, r41 | `undoable_for_secs` |
 | `1.0.2-snapshot.3133` | r39, r40, r41 | `undoable_for_secs` |
 | `1.0.2-snapshot.3317` | r41–r47 | `undoable_for_secs` |
+| `1.0.2-snapshot.3468` | r47–r52 | `undoable_for_secs` |
 
 The isolated servers listed `block.close`, `session.close_window`,
 `session.destroy` and `client.undo_close` in `rex api list`. On the five
@@ -653,7 +711,15 @@ all three arguments for a pane, a tab and a session at each of r41 through
 r47 and matched the "from r33" column in all 63 closes; stable 1.0.1 at r31
 matched its column again in 9. Each restored target's program was still
 running. On snapshot.3317 at r47, a session closed with
-`undoable_for_secs: 60` returned `not_found` 66 seconds later.
+`undoable_for_secs: 60` returned `not_found` 66 seconds later. On
+1.0.2-snapshot.3468, a fresh server per pin closed a pane, a tab and a
+session with `undoable_for_secs: 60`, `undoable_for_secs: 600`,
+`undoable: true` and neither field at each of r47 through r52. All 72
+closes matched the "from r33" column, and `undoable_for_secs: 600`
+restored the original IDs like 60. Stable 1.0.1 at r31 matched its column
+in 12 closes with the same four arguments, and `undoable_for_secs: 600`
+returned `not_found` like 60. At each of r48 through r52, a session closed
+with `undoable_for_secs: 60` returned `not_found` 66 seconds later.
 
 Stable 1.0.1 uses the same close argument at r31 as at r30. The paired
 replay restored a pane, tab and session at both pins. An undoable close of
@@ -676,6 +742,12 @@ its default r40, and on stable 1.0.1 at r31. The `rex-gui` checks also
 passed on snapshot.3133 capped at r40; `rex-tui` was not run capped. They
 were not run on GNOME Wayland at r40 or r41.
 
+On 1.0.2-snapshot.3468, the X11 `rex-gui` checks restored the original
+pane, tab and session IDs one second after each close at the default r52
+and capped at each of r48 through r51. The PTY `rex-tui` checks restored
+them at r52 and capped at r48. They were not run on GNOME Wayland at r48
+through r52.
+
 ### Longer undo
 
 An isolated control client closed a pane, a tab and a session. Each
@@ -692,6 +764,7 @@ once and checked for the original ID.
 | 1.0.2-snapshot.3099 r39 | `undoable_for_secs: 600` | 70 s | Unchecked |
 | 1.0.2-snapshot.3133 r41 | `undoable_for_secs: 600` | 2, 70 and 592 s | 606 s |
 | 1.0.2-snapshot.3317 r47 | `undoable_for_secs: 600` | Unchecked | 606 s |
+| 1.0.2-snapshot.3468 r48–r52 | `undoable_for_secs: 600` | 70 s | 606 s |
 
 Each program still updated its file when undo succeeded. After expiry the
 updates stopped and undo returned `not_found`. The samples bracket expiry.
@@ -711,7 +784,10 @@ the history was empty at 70 seconds. On 1.0.1 at r31,
 **Longer undo** restored the tab at 4 seconds and returned an empty
 history at 70 seconds. Separate PTY checks on both builds used
 `rex-tui` to close and restore a pane, a window and a session. Each
-restored the original IDs.
+restored the original IDs. On 1.0.2-snapshot.3468, with **Longer undo**,
+**Undo Close** restored a closed pane, tab and session after 70 seconds
+at r52 and capped at r48. With **Standard undo** at r52, the history was
+empty 70 seconds after each close.
 
 ## Shared host edits
 
@@ -740,7 +816,9 @@ identities and read the size from inside each pane's PTY, not from a resize
 request or a client viewport. All four pins gave the same results. The probe
 also reproduced them on snapshot.2819 at r20, r25 and r27, and on
 1.0.2-snapshot.3317 at each of r41 through r47, where every phase matched
-r41 apart from the PTY sample counters:
+r41 apart from the PTY sample counters, and on 1.0.2-snapshot.3468 at each
+of r47 through r52, where every phase matched r47 apart from the same
+counters:
 
 | Operation | Observed result |
 | --- | --- |
@@ -795,8 +873,10 @@ also passed them on 1.0.2-snapshot.3099 at each of r32 through r39, on
 1.0.2-preview.3 and 1.0.2-snapshot.3133 at r40 and r41, and on
 1.0.2-snapshot.3317 at each of r41 through r47, where every phase of the
 probe's output matched r41 apart from the server name. It also passed on
-1.0.2-snapshot.3416 at r47. **Show Pane in Its Own Window** accepts r20,
-r24 and r30 through r47. Other pins still need their own addressed-key
+1.0.2-snapshot.3416 at r47, and on 1.0.2-snapshot.3468 at each of r47
+through r52, where the output matched r47 apart from the revision and the
+PTY sample counters. **Show Pane in Its Own Window** accepts r20, r24 and
+r30 through r52. Other pins still need their own addressed-key
 check.
 
 The non-owner's resize was remembered: after the first detach the reader
@@ -903,7 +983,7 @@ With **Close session** (default), `rex-gui` reads `session.list_blocks`
 addressed close with `session.destroy`. It closes only the requested tab
 or pane if it sees other work, the view revision changes, or a check fails.
 
-No Rex API revision from r20 to r47 can check the target and all live
+No Rex API revision from r20 to r52 can check the target and all live
 blocks atomically with session removal. A narrow race remains in **Close
 session**, including when cleaning up an empty session after a program
 exits. Another client can add a tab after the view read, or a detached
@@ -1755,9 +1835,10 @@ authorizes a release, and an unanswered mouse release is never retried.
 
 ## Verification
 
-For current behavior checks, use 1.0.2-snapshot.3317 at the default r47
-and pinned r41 through r46, 1.0.2-snapshot.3416 at the default r47 (it
-advertises r0–r50), 1.0.2-preview.3 at the default r41,
+For current behavior checks, use 1.0.2-snapshot.3468 at the default r52
+and pinned r47 through r51, 1.0.2-snapshot.3416 at the default r50,
+1.0.2-snapshot.3317 at the default r47 and pinned r41 through r46,
+1.0.2-preview.3 at the default r41,
 1.0.2-snapshot.3126 at the default r40, 1.0.2-snapshot.3099 at the default
 r39 and pinned r32 and r33, stable 1.0.1 at the default r31 and pinned r28,
 r29 and r30, preview.25 at r24, snapshot.2683 at r25 and r20, and
@@ -1780,7 +1861,8 @@ lists tested server builds, including builds below the r20 client floor.
 | `1.0.2-preview.3` | `b74a3a36` | 0–41 | 39, 40, 41 |
 | `1.0.2-snapshot.3133` | `b745aef6` | 0–41 | 39, 40, 41 |
 | `1.0.2-snapshot.3317` | `78afbd3a` | 0–47 | 20, 41, 42, 43, 44, 45, 46, 47 |
-| `1.0.2-snapshot.3416` | `f0eaa2ae` | 0–50 | 47 (client maximum) |
+| `1.0.2-snapshot.3416` | `f0eaa2ae` | 0–50 | 47, 50 |
+| `1.0.2-snapshot.3468` | `55819dab` | 0–55 | 20, 47, 48, 49, 50, 51, 52 |
 
 `snapshot.2819` is recorded here for two narrower scopes rather than a
 separate full client qualification: substitution probes at r20, r25, and r27
@@ -1880,6 +1962,26 @@ r42 on X11, and on snapshot.3416 on X11. These checks did not cover TLS,
 SSH, port forwards or Program Resume at r42 through r47, and **Show Pane
 in Its Own Window** was not run in a lab at those pins.
 
+On 1.0.2-snapshot.3468, which advertises r0–r55, the control and terminal
+probe, the file transfer probe and the pairing probe passed at the default
+r52 and capped at each of r47 through r51. The control and terminal probe
+and the file transfer probe also passed capped at r20. All three passed on
+1.0.2-snapshot.3416 at its default r50, on 1.0.2-snapshot.3317 at r47, on
+1.0.2-snapshot.3133 at r41, on stable 1.0.1 at r31 and capped at r30, and
+on snapshot.2683 capped at r20. Unit tests check that a cap above r52 falls
+back to r52. The two-session input check passed 9 `rex-gui` cases and 14
+`rex-tui` cases at r52 on snapshot.3468. The split case passed in both
+clients at each of r47 through r51 and r20 on snapshot.3468, at r50 on
+snapshot.3416, at r47 on snapshot.3317, at r41 on snapshot.3133, at r31 on
+stable 1.0.1 and at r20 on snapshot.2683. The resume cases also passed on
+snapshot.3468 at r47 and on snapshot.3416 at r50. `rex-gui` passed the lab
+smoke test (32 of 32 steps) on snapshot.3468 without a cap on X11 and
+headless GNOME Wayland, capped at r48 on X11, and on X11 at the default
+revision of snapshot.3416, snapshot.3317, snapshot.3133 and stable 1.0.1.
+These checks did not cover TLS, SSH, port forwards or Program Resume at r48
+through r52, and **Show Pane in Its Own Window** was not run in a lab at
+those pins.
+
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
 r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
 bytes before and after half-close and left no detached block. The r30 GUI
@@ -1904,7 +2006,8 @@ server binary to probe and a fixture shell, then choose the expected revision.
 
 | Server | Default selection | Additional pins to check |
 | --- | ---: | --- |
-| snapshot.3416 | 47 | — |
+| snapshot.3468 | 52 | 47, 48, 49, 50, 51 |
+| snapshot.3416 | 50 | — |
 | snapshot.3317 | 47 | 41, 42, 43, 44, 45, 46 |
 | preview.3 | 41 | 40 |
 | snapshot.3133 | 41 | 40 |
@@ -1959,11 +2062,11 @@ The same file holds more opt-in probes, run the same way by name:
   and no relay. Expect `off` and inactive-device `not_found` on stable r31,
   capped r30, snapshot.3099 at r33 and r39, preview.2 at r37,
   snapshot.3126 at r30, r33, r36, r39 and r40, snapshot.3133 at r40 and
-  r41, preview.3 at r41, snapshot.3317 at r41 through r47 and
-  snapshot.3416 at r47. For the stable refusal controls, cap at r29 or
-  r27. For servers without these methods, use snapshot.2742 at r27 or
-  snapshot.2683 capped at r20. Never run it on a server with a pairing
-  window or paired devices.
+  r41, preview.3 at r41, snapshot.3317 at r41 through r47,
+  snapshot.3416 at r47 and r50 and snapshot.3468 at r47 through r52. For
+  the stable refusal controls, cap at r29 or r27. For servers without these
+  methods, use snapshot.2742 at r27 or snapshot.2683 capped at r20. Never
+  run it on a server with a pairing window or paired devices.
 
 The relay path must be unused before each run. Finish with `lab down`, then
 remove the lab's directory. The probe never uses the default socket.

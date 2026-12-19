@@ -756,6 +756,30 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_tab_ignores_host_drag_and_drop() {
+        let rows = |members: bool| {
+            let mut rows = json!([
+                {"block_id": "far", "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"]},
+                {"block_id": "browser", "flavor": "com.superlogical.fs.browser", "ui": ["terminal"]},
+            ]);
+            if members {
+                rows[0]["host"] = json!("host:00000000-0000-4000-8000-000000000001");
+                rows[0]["drop"] = json!(["file", "directory"]);
+                rows[1]["drag"] = json!(true);
+                rows[1]["drop"] = json!(["file", "directory"]);
+            }
+            let mut view = sample_view(1, "w", json!([{"window_id": "w", "layers": [{"blocks": rows}]}]));
+            rex_core::block_view::stamp_rows(&mut view, 52);
+            parse_view_tabs(&view).2.remove(0)
+        };
+        let (plain, marked) = (rows(false), rows(true));
+        for id in ["far", "browser"] {
+            assert!(marked.is_terminal(id), "{id}");
+            assert_eq!(marked.interface(id), plain.interface(id));
+        }
+    }
+
+    #[test]
     fn a_cached_tab_uses_only_its_own_blocks_for_status() {
         use crate::activity::TabStatusMark;
         let view = sample_view(

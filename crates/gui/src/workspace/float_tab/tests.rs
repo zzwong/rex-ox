@@ -72,7 +72,7 @@ fn placed_view(revision: u64, floated: bool) -> Value {
         dest["layers"][0] =
             tiled(&["keeper", "anchor", "pane"], split(leaf("keeper"), split(leaf("anchor"), leaf("pane"), 0.5), 0.6));
     }
-    rex_core::block_view::stamp_rows(&mut raw, rex_core::block_view::UI_REVISION);
+    rex_core::block_view::stamp_rows(&mut raw, rex_core::control::API_REVISION);
     raw
 }
 
@@ -461,7 +461,7 @@ fn split_view_after(writes: usize) -> Value {
         }
         dest["layers"].as_array_mut().unwrap().push(card);
     }
-    rex_core::block_view::stamp_rows(&mut raw, rex_core::block_view::UI_REVISION);
+    rex_core::block_view::stamp_rows(&mut raw, rex_core::control::API_REVISION);
     raw
 }
 
@@ -636,7 +636,7 @@ fn a_peer_edit_to_the_source_or_float_stops_the_next_split_move() {
                 "replace-float" => tab(&mut changed, "dest")["layers"][1]["layer_id"] = "another-float".into(),
                 _ => unreachable!(),
             }
-            rex_core::block_view::stamp_rows(&mut changed, rex_core::block_view::UI_REVISION);
+            rex_core::block_view::stamp_rows(&mut changed, rex_core::control::API_REVISION);
             f.peer_view(app, changed.clone());
             f.apply(app, queued);
             assert_eq!(f.finish(app).unwrap_err().failure, Failure::Conflict);
@@ -1101,7 +1101,7 @@ fn stale_replies_after_reconnect_or_replacement_cannot_post_or_write() {
                 assert!(f.finish(app).is_err());
                 ws.update(app, |ws, _, _| {
                     let mut expected = start_view("dest");
-                    rex_core::block_view::stamp_rows(&mut expected, rex_core::block_view::UI_REVISION);
+                    rex_core::block_view::stamp_rows(&mut expected, rex_core::control::API_REVISION);
                     assert_eq!(ws.snapshot().raw(), &expected);
                     assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Current workspace");
                 })
