@@ -24,7 +24,6 @@ mod reader;
 pub(crate) use reader::install_pane_clipboard;
 
 const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
-const MIN_REVISION: u64 = 11;
 const NEEDS_TERMINAL: &str = "Paste needs a live terminal pane.";
 const UNCONFIRMED_FOCUS: &str = "Couldn't confirm the focused pane for paste.";
 const DISCONNECTED: &str = "Rex is not connected.";
@@ -592,9 +591,6 @@ impl Workspace {
             return Err(NEEDS_TERMINAL);
         }
         let ctl = self.installed_control().filter(|ctl| ctl.is_up()).cloned().ok_or(DISCONNECTED)?;
-        if self.current_control_revision().is_some_and(|revision| revision < MIN_REVISION) {
-            return Err(UNSUPPORTED);
-        }
         let claim = claim.map_or_else(|| self.image_paste.start(), Ok)?;
         self.prepare_paste_input(&target, cx);
 

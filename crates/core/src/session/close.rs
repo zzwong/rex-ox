@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::control::{self, Control};
+use crate::revision::{UNDO_CLOSE_BOOLEAN, UNDO_CLOSE_TIMED};
 
 pub const UNDO_METHOD: &str = "client.undo_close";
 
@@ -31,9 +32,9 @@ pub fn undoable_with_hold(ctl: &Control, connection: u64, payload: Value, hold: 
 
 fn undoable_at(revision: u64, mut payload: Value, hold: UndoHold) -> Result<Value> {
     match revision {
-        20..=32 => payload["undoable"] = json!(true),
+        r if UNDO_CLOSE_BOOLEAN.contains(r) => payload["undoable"] = json!(true),
         // From r33 the server ignores the boolean without an error and closes at once.
-        33..=57 => {
+        r if UNDO_CLOSE_TIMED.contains(r) => {
             let seconds = match hold {
                 UndoHold::Standard => 60,
                 UndoHold::Extended => 600,

@@ -166,10 +166,6 @@ impl Workspace {
                         ws.insert_file_notice(format!("Drop up to {} files at a time.", upload::MAX_BATCH_FILES), cx);
                         return None;
                     }
-                    _ if ws.current_control_revision().is_some_and(|revision| revision < upload::MIN_REVISION) => {
-                        ws.insert_file_notice(UNSUPPORTED, cx);
-                        return None;
-                    }
                     Ok(Ok(DropSelection::Files(files))) => files,
                     _ => {
                         ws.insert_file_notice(UNREADABLE, cx);
