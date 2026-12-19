@@ -679,6 +679,9 @@ while the pane has input focus. `rex-tui` pauses program copies after the
 outer terminal reports focus loss and resumes them after it reports focus
 gain. If the outer terminal or a multiplexer sends no focus reports,
 `rex-tui` can check pane focus only. Program copies are limited to 16 MiB.
+It does not answer or forward OSC 52 reads. Use your terminal's paste
+command to send clipboard text to a pane. See the
+[OSC 52 lab study](lab-osc52.md).
 
 ## Outer-terminal checks
 

@@ -92,12 +92,12 @@ class ControlSocket:
             raise TimeoutError("Rex control deadline expired")
         self.sock.settimeout(remaining)
 
-    def upgrade(self, deadline):
+    def upgrade(self, deadline, *, path="/api/control", protocol=PROTOCOL):
         nonce = base64.b64encode(secrets.token_bytes(16))
         self.set_deadline(deadline)
-        self.sock.sendall(b"GET /api/control HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\n"
-                          b"Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
-                          b"Sec-WebSocket-Protocol: rex.control.v1\r\nSec-WebSocket-Key: " + nonce + b"\r\n\r\n")
+        self.sock.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\n"
+                          f"Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                          f"Sec-WebSocket-Protocol: {protocol}\r\nSec-WebSocket-Key: ".encode() + nonce + b"\r\n\r\n")
         head = bytearray()
         while len(head) < 8192 and not head.endswith(b"\r\n\r\n"):
             head.extend(self.read(1, deadline))
@@ -111,8 +111,8 @@ class ControlSocket:
         accept = base64.b64encode(hashlib.sha1(nonce + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest()).decode()
         if (status[:2] != [b"HTTP/1.1", b"101"] or headers.get("Upgrade", "").strip().lower() != "websocket"
                 or "upgrade" not in connection or headers.get("Sec-WebSocket-Accept") != accept
-                or headers.get("Sec-WebSocket-Protocol") != PROTOCOL or "Sec-WebSocket-Extensions" in headers):
-            raise ValueError("Rex did not upgrade the control probe")
+                or headers.get("Sec-WebSocket-Protocol") != protocol or "Sec-WebSocket-Extensions" in headers):
+            raise ValueError("Rex did not upgrade the probe WebSocket")
 
     def send(self, opcode, data, deadline):
         length = len(data)

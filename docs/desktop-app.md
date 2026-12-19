@@ -1220,7 +1220,9 @@ places out of **Insert Path…** and **Go to Directory…**. **Blink speed**'s
 Custom choice adds a **Blink interval** in milliseconds.
 
 A program's OSC 52 copy reaches the clipboard only from the focused pane in
-the front tab of the active window, with no palette or dialog open.
+the front tab of the active window, with no palette or dialog open. Programs
+cannot read your clipboard through OSC 52. Use **Paste into Pane** to send
+clipboard text to a pane. See the [OSC 52 lab study](lab-osc52.md).
 
 ## Program status, Activity and notifications
 
