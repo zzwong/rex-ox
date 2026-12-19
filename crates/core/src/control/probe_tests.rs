@@ -1,6 +1,7 @@
 use super::tests::{TempDir, answer, frame, next_request, select_protocol, welcome};
 use super::*;
 use anyhow::anyhow;
+use serde_json::json;
 use tokio_tungstenite::tungstenite;
 
 #[test]

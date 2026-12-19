@@ -6,8 +6,9 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::{
-    ConnectionInfo, ProbeError, RequestTooLarge, RpcFailure, RpcKind, classify_probe_error, encode_request,
+    ConnectionInfo, ProbeError, RequestTooLarge, RpcFailure, RpcKind, classify_probe_error,
     handshake::{Role, handshake},
+    request::encode_request,
 };
 use crate::{
     program_resume,
