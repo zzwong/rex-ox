@@ -25,6 +25,7 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
+- When two panes are equally near in the direction of **Focus Pane Left**, **Focus Pane Right**, **Focus Pane Up** or **Focus Pane Down**, `rex-gui` chooses the one focused most recently, as current Rex servers do.
 - In `rex-gui`, bar and underline cursors keep square ends, the character under a block cursor stays readable with **Improve text contrast** on when a program sets a cursor color close to the background, and a cursor in a selection of its own color gets a contrasting edge.
 - When the server lists file copying or port forwarding but has stopped it, both clients say it isn't available right now instead of starting an action that fails. `rex-gui` also updates its shortcuts and the actions it offers when the server reloads its configuration.
 - When two `rex-gui` processes show the same session on one desktop, a finished program sends one notification and plays one sound, and a terminal alert sends one notification, instead of one per process.

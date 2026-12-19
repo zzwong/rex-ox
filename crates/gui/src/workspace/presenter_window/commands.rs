@@ -381,12 +381,14 @@ impl Workspace {
                 } else {
                     crate::split::place_window(tab.raw(), self.surface.stage_area, self.gap())
                 };
+                let recent = tab.id().map(|tab| self.history.recent_panes(session, tab)).unwrap_or_default();
                 if let Some(next) = crate::workspace::pane_focus::relative::directional_pane(
                     &placement,
                     block,
                     direction,
                     matches!(cmd, Command::Focus(_)),
                     |pane| self.surface_presents(Presenter::Window(token), pane),
+                    &recent,
                 ) {
                     self.focus_presented_pane(next);
                 }

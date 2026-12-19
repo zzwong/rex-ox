@@ -70,6 +70,17 @@ impl History {
     pub fn recent(&self) -> impl Iterator<Item = &Location> {
         self.entries.iter().take(self.at).rev().chain(self.entries.iter().skip(self.at + 1))
     }
+
+    /// Pane IDs focused in one tab, most recent first and without the current pane.
+    pub(crate) fn recent_panes(&self, session: &str, tab: &str) -> Vec<&str> {
+        let mut panes = Vec::new();
+        for place in self.recent() {
+            if place.session == session && place.tab == tab && !panes.contains(&place.pane.as_str()) {
+                panes.push(place.pane.as_str());
+            }
+        }
+        panes
+    }
 }
 
 #[cfg(test)]
