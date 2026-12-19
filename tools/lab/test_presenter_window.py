@@ -14,7 +14,7 @@ from presenter_window import (LiveLab, PaneWindowLab, PresenterLab, check_bytes,
                               layout_panes, marker_windows, palette_frames, paste_race_suffix, raised_windows, read_frames)
 from resume_audit import block_tag
 from smoke import Rect
-from terminal_bench import Events
+from terminal_bench import BenchError, Events
 
 
 class PresenterWindowTests(unittest.TestCase):
@@ -89,6 +89,27 @@ class PresenterWindowTests(unittest.TestCase):
         self.assertEqual(grid_marker(56, 2, 10000025),
                          b"\x1b[2J\x1b[1;4HRXBENCH\x1b[2;1H\x1b[2K\x1b[9999;9999H\x1b[1A\x1b[45D10000025\x1b[H")
         self.assertIn(b"\x1b[3;4HRXBENCH\x1b[23;1H\x1b[2K\x1b[9999;9999H\x1b[20A", grid_marker(90, 23, 10000024))
+
+    def test_cold_relaunch_requires_the_pre_quit_workspace_grid(self):
+        app = object.__new__(PresenterLab)
+        fixture = Mock()
+        app.fixtures_by_name = {"Lab Beta": fixture}
+        app.lab, app.child = Mock(), Mock()
+
+        def wait(restored, timeout, what, child):
+            self.assertEqual(timeout, 3)
+            self.assertIs(child, app.child)
+            self.assertFalse(restored())
+            if not restored():
+                raise BenchError(f"timed out waiting for {what}")
+
+        app.lab.wait.side_effect = wait
+        small, workspace = SimpleNamespace(grid=(56, 2)), SimpleNamespace(grid=(89, 23))
+        fixture.sample.side_effect = [small, workspace]
+        app.wait_for_restored_grid("Lab Beta", workspace.grid)
+        fixture.sample.side_effect = [small, small]
+        with self.assertRaisesRegex(ProbeFailure, "expected PTY grid 89×23, last observed 56×2"):
+            app.wait_for_restored_grid("Lab Beta", workspace.grid)
 
     def test_split_window_checks_walk_the_current_tree_in_paint_order(self):
         def leaf(block):

@@ -36,6 +36,7 @@ from xtest import INT, XID
 from terminal_bench import BenchError, Events
 
 WAIT = 20
+COLD_GRID_WAIT = 3
 OPEN, RESTORE, OPEN_LAYER = "ctrl+shift+F8", "ctrl+shift+F9", "ctrl+shift+F10"
 LABELS = ("Lab Alpha", "Lab Beta")
 MINIMUM = (460, 96)
@@ -268,6 +269,23 @@ class PresenterLab(Trial):
             return time.monotonic() - since > 0.5
 
         self.wait(settled, "workspace PTY to settle after resize")
+
+    def wait_for_restored_grid(self, label, expected):
+        fixture = self.fixtures_by_name[label]
+        deadline = time.monotonic() + COLD_GRID_WAIT
+        last = None
+
+        def restored():
+            nonlocal last
+            last = fixture.sample(deadline, self.lab.check_interrupt).grid
+            return last == expected
+
+        try:
+            self.lab.wait(restored, COLD_GRID_WAIT, "restored workspace PTY grid", self.child)
+        except (BenchError, ValueError) as error:
+            actual = "no sample" if last is None else f"{last[0]}×{last[1]}"
+            raise ProbeFailure(f"cold-relaunch: expected PTY grid {expected[0]}×{expected[1]}, "
+                               f"last observed {actual}: {error}") from error
 
     def checkpoint(self, case, label=None, *, count=1, relay=True):
         self.wait(lambda: list(self.gui_clients().values()).count("connected") == count,
@@ -686,6 +704,8 @@ class PresenterLab(Trial):
         self.workspace_start()
         self.workspace_ready(LABELS[1])
         self.retired()
+        # The first paint can precede the workspace's first PTY resize.
+        self.wait_for_restored_grid(LABELS[1], tuple(self.samples["session-switch"]["grid"]))
         self.checkpoint("cold-relaunch", LABELS[1])
         self.open()
         self.close(self.workspace)
