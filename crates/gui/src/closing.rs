@@ -420,6 +420,23 @@ async fn idle_shell(
     Some((id.to_owned(), login_shell_pid(&process.ok()?, &status.ok()?)?))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulkKind {
+    Tabs,
+    Panes,
+}
+
+impl BulkKind {
+    pub(crate) fn noun(self, count: usize) -> &'static str {
+        match (self, count) {
+            (Self::Tabs, 1) => "tab",
+            (Self::Tabs, _) => "tabs",
+            (Self::Panes, 1) => "pane",
+            (Self::Panes, _) => "panes",
+        }
+    }
+}
+
 pub(crate) struct UndoableClose {
     idle: Option<(String, u64)>,
     method: &'static str,
@@ -436,6 +453,12 @@ pub(crate) struct UndoableClose {
     confirmed_inventory: Option<Option<Vec<String>>>,
     required_layer: Option<String>,
     group: Option<(Arc<AtomicBool>, bool)>,
+    bulk: Option<u64>,
+}
+
+pub(crate) struct CloseRun {
+    pub outcome_unknown: bool,
+    pub completed: bool,
 }
 
 struct CloseFailure {
@@ -474,12 +497,22 @@ impl UndoableClose {
             idle: None,
             required_layer: None,
             group: None,
+            bulk: None,
         }
     }
 
     fn in_group(mut self, gate: Arc<AtomicBool>, first: bool) -> Self {
         self.group = Some((gate, first));
         self
+    }
+
+    pub(crate) fn in_bulk(mut self, batch: u64) -> Self {
+        self.bulk = Some(batch);
+        self
+    }
+
+    pub(crate) fn bulk(&self) -> Option<u64> {
+        self.bulk
     }
 
     pub(crate) fn in_layer(mut self, layer: &str) -> Self {
@@ -500,7 +533,11 @@ impl UndoableClose {
     }
 
     pub(crate) fn needs_optional_prompt(&self) -> bool {
-        self.keep.is_none() && !self.empty_confirmed
+        !self.empty_confirmed
+    }
+
+    pub(crate) fn close_others_kind(&self) -> Option<BulkKind> {
+        self.keep.as_ref().map(|keep| if keep.pane.is_some() { BulkKind::Panes } else { BulkKind::Tabs })
     }
 
     pub(crate) fn prompt_address(&self) -> (&str, u64) {
@@ -612,6 +649,11 @@ impl UndoableClose {
         self.hold
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_bulk(&self) -> Option<(u64, BulkKind)> {
+        self.bulk.zip(self.close_others_kind())
+    }
+
     pub(crate) fn other(
         keep: CloseOthers,
         session: &str,
@@ -665,11 +707,11 @@ impl UndoableClose {
         }
     }
 
-    pub(crate) async fn run(
+    pub(crate) async fn run_close(
         self,
         replies: &mpsc::UnboundedSender<Msg>,
         attachments: &crate::attachments::Attachments,
-    ) -> bool {
+    ) -> CloseRun {
         let (method, connection, presenter) = (self.method, self.connection, self.presenter);
         let presenter_notice = presenter.is_some() || self.presenter_tab.is_some();
         let session = self.payload["session_id"].as_str().unwrap().to_owned();
@@ -682,7 +724,7 @@ impl UndoableClose {
                         let _ = replies.send(Msg::PresentedPaneClosed(ticket));
                     }
                 }
-                false
+                CloseRun { outcome_unknown: false, completed: submitted }
             }
             Err(CloseFailure { error, outcome_unknown }) => {
                 if let Some(ticket) = presenter.filter(|_| !outcome_unknown) {
@@ -697,7 +739,7 @@ impl UndoableClose {
                 if method == "session.destroy" {
                     let _ = replies.send(Msg::SessionKept { connection, session });
                 }
-                outcome_unknown
+                CloseRun { outcome_unknown, completed: false }
             }
         }
     }
@@ -736,13 +778,16 @@ impl UndoableClose {
             };
             if !self.payload[field].as_str().is_some_and(|id| targets.contains(&id)) {
                 attach.release_idle(session).await;
+                if let Some((gate, _)) = &self.group {
+                    gate.store(true, Ordering::SeqCst);
+                }
                 return Ok(false);
             }
-            return attach
-                .close(self.method, session, self.payload)
-                .await
-                .map(|_| true)
-                .map_err(CloseFailure::from_close);
+            attach.close(self.method, session, self.payload).await.map_err(CloseFailure::from_close)?;
+            if let Some((gate, _)) = &self.group {
+                gate.store(true, Ordering::SeqCst);
+            }
+            return Ok(true);
         }
         if self.method == "session.destroy" {
             if let Some(expected) = &self.confirmed_inventory {
@@ -915,7 +960,7 @@ impl Render for ClosePrompt {
                 &self.theme,
                 cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(answer))),
             )
-            .map_element(|element| crate::bounds::watching(element, id))
+            .map_element(|element| crate::bounds::watching(element, id).debug_selector(move || id.to_owned()))
         };
         div().size_full().occlude().bg(opaque_grey(0.0, 0.6)).flex().items_center().justify_center().px(px(16.0)).child(
             div()
@@ -970,8 +1015,10 @@ impl Workspace {
             }
             return;
         };
-        let check = (closes.len() == 1 && self.settings.close_policy == crate::settings::ClosePolicy::Busy)
-            .then(|| (first.method, first.payload.clone()));
+        let check = (closes.len() == 1
+            && self.settings.close_policy == crate::settings::ClosePolicy::Busy
+            && first.close_others_kind().is_none())
+        .then(|| (first.method, first.payload.clone()));
         let worker = self.rt.spawn(async move {
             let Ok(mut tx) = attachments.begin(connection).await else { return (None, None, None) };
             let view = tx.attach_without_ownership(&session).await.ok();
@@ -1014,7 +1061,13 @@ impl Workspace {
                 });
                 return;
             };
-            let detail = if closes.len() > 1 {
+            let detail = if let Some(kind) = closes.first().and_then(UndoableClose::close_others_kind) {
+                format!(
+                    "This will close {} {} and their programs. Programs can change before the close.",
+                    closes.len(),
+                    kind.noun(closes.len())
+                )
+            } else if closes.len() > 1 {
                 format!(
                     "This will end {} panes and their programs. Programs can change before the close.",
                     closes.len()
@@ -1032,7 +1085,16 @@ impl Workspace {
                         closes[0].idle = idle;
                         return Some(None);
                     }
-                    let title = if closes.len() > 1 {
+                    let title = if let Some(kind) = closes[0].close_others_kind() {
+                        let session = closes[0].prompt_address().0;
+                        let name = prompt_label(&ws.session_name(session));
+                        match (kind, closes.len()) {
+                            (BulkKind::Tabs, 1) => format!("Close the other tab in “{name}”?"),
+                            (BulkKind::Tabs, count) => format!("Close the {count} other tabs in “{name}”?"),
+                            (BulkKind::Panes, 1) => format!("Close the other pane in “{name}”?"),
+                            (BulkKind::Panes, count) => format!("Close the {count} other panes in “{name}”?"),
+                        }
+                    } else if closes.len() > 1 {
                         let session = closes[0].prompt_address().0;
                         format!("Close floating panes in “{}”?", prompt_label(&ws.session_name(session)))
                     } else {
@@ -1106,6 +1168,42 @@ impl Workspace {
 }
 
 impl Workspace {
+    pub(crate) fn close_others_command(&mut self, panes: bool) {
+        let Some((keep, targets)) = self.close_others_targets(panes) else { return };
+        let Some(connection) = self.close_connection() else { return };
+        let session = self.shown_id().to_owned();
+        self.queue_close_others(keep, targets, &session, connection);
+    }
+
+    pub(crate) fn close_others_targets(&mut self, panes: bool) -> Option<(CloseOthers, Vec<String>)> {
+        let tab = self.stage_tab()?;
+        let pane = panes.then(|| tab.focused_block_id().map(str::to_owned)).flatten();
+        if panes && pane.is_none() {
+            return None;
+        }
+        let keep = CloseOthers { tab: tab.id()?.to_owned(), pane };
+        let targets: Vec<String> = keep.targets(self.snapshot())?.into_iter().map(str::to_owned).collect();
+        if targets.is_empty() {
+            self.toast(if panes { "No other panes" } else { "No other tabs" }, false);
+            return None;
+        }
+        Some((keep, targets))
+    }
+
+    pub(crate) fn queue_close_others(
+        &mut self,
+        keep: CloseOthers,
+        targets: Vec<String>,
+        session: &str,
+        connection: u64,
+    ) -> bool {
+        let closes = targets
+            .into_iter()
+            .map(|target| UndoableClose::other(keep.clone(), session, &target, connection, self.implicit_end.clone()))
+            .collect();
+        self.queue_bulk_close(closes)
+    }
+
     pub(crate) fn needs_session_close_confirmation(&self, session: &str) -> bool {
         needs_session_confirmation(self.session_tab_count(session))
     }

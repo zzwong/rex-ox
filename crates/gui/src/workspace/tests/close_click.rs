@@ -3,13 +3,15 @@ use std::time::Duration;
 use gpui_kit::{Modifiers, VisualTestContext, point, px, size};
 use rex_core::session::{SessionEntry, close::UndoHold};
 use serde_json::{Value, json};
+use tokio::time::timeout;
 
-use super::{bootstrap_test_terminal_peer, install_test_switch};
+use super::{bootstrap_test_terminal_peer, drag_resize, install_test_switch, start_ordered_worker};
 use crate::{
     chrome::CLOSE_READY,
+    closing::BulkKind,
     motion::Style,
     settings::{ClosePolicy, ToolbarBehavior, ToolbarLayout},
-    workspace::{Msg, Ordered, ordered_queue},
+    workspace::{Command, Msg, Ordered, ordered_queue},
 };
 
 fn view(revision: u64) -> Value {
@@ -217,4 +219,189 @@ fn the_close_button_follows_the_close_policy() {
         assert_eq!(payload, &json!({"session_id": "fixture", "window_id": "fixture-tab-1"}));
         assert!(closes.try_recv().is_err(), "Always ask must not queue a close before confirmation");
     });
+}
+
+fn bulk_view(panes: bool) -> Value {
+    if panes {
+        let blocks: Vec<_> =
+            ["pane-a", "pane-b", "pane-c", "pane-d", "pane-e"].into_iter().map(|id| json!({"block_id": id})).collect();
+        json!({
+            "session_id": "fixture",
+            "revision": 1,
+            "active_window_id": "fixture-tab-0",
+            "windows": [{"window_id": "fixture-tab-0", "focused_block_id": "pane-a", "layers": [{"blocks": blocks}]}]
+        })
+    } else {
+        let windows: Vec<_> = ["fixture-tab-0", "fixture-tab-1", "fixture-tab-2", "fixture-tab-3", "fixture-tab-4"]
+            .into_iter()
+            .map(|id| json!({"window_id": id}))
+            .collect();
+        json!({"session_id": "fixture", "revision": 1, "active_window_id": "fixture-tab-0", "windows": windows})
+    }
+}
+
+fn close_others_standard(
+    name: &'static str,
+    panes: bool,
+    command: Command,
+    targets: &'static [&'static str],
+    kind: BulkKind,
+) {
+    super::with_test_workspace(module_path!(), name, move |workspace, app| {
+        let (_rt, _listener, _peer, mut closes, mut messages) = workspace
+            .update(app, |ws, window, cx| {
+                let (rt, listener, peer) = bootstrap_test_terminal_peer(ws);
+                ws.settings.close_policy = ClosePolicy::Existing;
+                assert!(install_test_switch(ws, "fixture", bulk_view(panes), cx));
+                let (tx, rx) = ordered_queue::channel();
+                ws.ordered_tx = Some(tx);
+                let (messages, msg_rx) = tokio::sync::mpsc::unbounded_channel();
+                ws.msg_tx = messages;
+                ws.command_in(command, window, cx);
+                (rt, listener, peer, rx, msg_rx)
+            })
+            .unwrap();
+        let mut batch = None;
+        for target in targets {
+            let Ordered::Close(close, _) = closes.try_recv().expect("every other target close is queued") else {
+                panic!("expected a close request");
+            };
+            let (method, payload) = close.test_request();
+            let (field, expected) = if panes { ("block_id", *target) } else { ("window_id", *target) };
+            assert_eq!(method, if panes { "block.close" } else { "session.close_window" });
+            assert_eq!(payload, &json!({"session_id": "fixture", field: expected}));
+            let (stamp, stamp_kind) = close.test_bulk().expect("Close Other stamps one bulk close");
+            assert_eq!(stamp_kind, kind);
+            assert_eq!(*batch.get_or_insert(stamp), stamp, "members share one batch");
+        }
+        assert!(closes.try_recv().is_err(), "no extra close is queued");
+        while let Ok(message) = messages.try_recv() {
+            assert!(!matches!(message, Msg::ClosePolicyPrompt(_)), "Standard undo must not ask");
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn close_other_tabs_queues_one_bulk_close_under_standard_undo() {
+    close_others_standard(
+        "close_other_tabs_queues_one_bulk_close_under_standard_undo",
+        false,
+        Command::CloseOtherTabs,
+        &["fixture-tab-1", "fixture-tab-2", "fixture-tab-3", "fixture-tab-4"],
+        BulkKind::Tabs,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn close_other_panes_queues_one_bulk_close_under_standard_undo() {
+    close_others_standard(
+        "close_other_panes_queues_one_bulk_close_under_standard_undo",
+        true,
+        Command::CloseOtherPanes,
+        &["pane-b", "pane-c", "pane-d", "pane-e"],
+        BulkKind::Panes,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn close_other_commands_ask_through_the_policy_prompt_when_asked() {
+    let name = "close_other_commands_ask_through_the_policy_prompt_when_asked";
+    super::with_test_workspace(module_path!(), name, |workspace, app| {
+        let (_rt, _listener, _peer) = workspace
+            .update(app, |ws, _, _| {
+                let (rt, listener, peer) = bootstrap_test_terminal_peer(ws);
+                (rt, listener, peer)
+            })
+            .unwrap();
+        for policy in [ClosePolicy::Busy, ClosePolicy::Always] {
+            workspace
+                .update(app, |ws, window, cx| {
+                    ws.settings.close_policy = policy;
+                    ws.close_policy_pending = false;
+                    assert!(install_test_switch(ws, "fixture", bulk_view(false), cx));
+                    let (tx, mut closes) = ordered_queue::channel();
+                    ws.ordered_tx = Some(tx);
+                    let (messages, mut msg_rx) = tokio::sync::mpsc::unbounded_channel();
+                    ws.msg_tx = messages;
+                    ws.command_in(Command::CloseOtherTabs, window, cx);
+                    assert!(closes.try_recv().is_err(), "the policy question comes before queueing closes");
+                    let Some(Msg::ClosePolicyPrompt(closes)) = msg_rx.try_recv().ok() else {
+                        panic!("{policy:?} must send a close policy prompt");
+                    };
+                    assert_eq!(closes.len(), 4);
+                    assert!(
+                        closes.iter().all(|close| close.test_bulk().is_some_and(|(_, kind)| kind == BulkKind::Tabs))
+                    );
+                })
+                .unwrap();
+        }
+    });
+}
+
+fn close_other_prompt_closes_all(policy: ClosePolicy, name: &'static str) {
+    super::with_test_native_input_workspace(module_path!(), name, move |workspace, cx| {
+        let (rt, _listener, mut peer, mut msg_rx, _replies) = workspace
+            .update(cx, |ws, window, cx| {
+                let (rt, listener, peer) = bootstrap_test_terminal_peer(ws);
+                ws.settings.close_policy = policy;
+                assert!(install_test_switch(ws, "fixture", bulk_view(false), cx));
+                let (messages, msg_rx) = tokio::sync::mpsc::unbounded_channel();
+                ws.msg_tx = messages;
+                let replies = start_ordered_worker(ws, &rt);
+                ws.command_in(Command::CloseOtherTabs, window, cx);
+                (rt, listener, peer, msg_rx, replies)
+            })
+            .unwrap();
+        let Msg::ClosePolicyPrompt(closes) = msg_rx.try_recv().expect("policy prompt") else {
+            panic!("{policy:?} must send a close policy prompt");
+        };
+        workspace.update(cx, |ws, _, cx| ws.on_msg(Msg::ClosePolicyPrompt(closes), cx)).unwrap();
+        rt.block_on(async {
+            let attach = drag_resize::next_request(&mut peer).await;
+            assert_eq!(attach["method"], "session.attach");
+            drag_resize::reply(&mut peer, attach["id"].clone(), json!({"view": bulk_view(false)})).await;
+            let blocks = drag_resize::next_request(&mut peer).await;
+            assert_eq!(blocks["method"], "session.list_blocks");
+            drag_resize::reply(&mut peer, blocks["id"].clone(), json!({"blocks": []})).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+        cx.run_until_parked();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.has_active_prompt(), "{policy:?} must show the close policy prompt");
+        });
+        let at = cx.debug_bounds("confirm-close-policy").expect("prompt Close button").center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        let targets = ["fixture-tab-1", "fixture-tab-2", "fixture-tab-3", "fixture-tab-4"];
+        rt.block_on(async {
+            for (index, target) in targets.into_iter().enumerate() {
+                let attach = drag_resize::next_request(&mut peer).await;
+                assert_eq!(attach["method"], "session.attach");
+                drag_resize::reply(&mut peer, attach["id"].clone(), json!({"view": bulk_view(false)})).await;
+                let close = drag_resize::next_request(&mut peer).await;
+                assert_eq!(close["method"], "session.close_window", "{policy:?} {target}");
+                assert_eq!(close["payload"]["window_id"], target, "{policy:?}");
+                drag_resize::reply(&mut peer, close["id"].clone(), json!({"revision": 6 + index})).await;
+            }
+            assert!(
+                timeout(Duration::from_millis(100), drag_resize::next_request(&mut peer)).await.is_err(),
+                "{policy:?} sent an extra close request"
+            );
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn accepting_the_busy_close_policy_prompt_closes_every_other_tab() {
+    close_other_prompt_closes_all(ClosePolicy::Busy, "accepting_the_busy_close_policy_prompt_closes_every_other_tab");
+}
+
+#[::core::prelude::v1::test]
+fn accepting_the_always_close_policy_prompt_closes_every_other_tab() {
+    close_other_prompt_closes_all(
+        ClosePolicy::Always,
+        "accepting_the_always_close_policy_prompt_closes_every_other_tab",
+    );
 }

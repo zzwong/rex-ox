@@ -898,6 +898,17 @@ tab or session closed from this window, with its terminal contents. Use
 Ctrl+Alt+Shift+T, or Super+Shift+T (the Mac chord) if your desktop passes it
 through. Repeat to reopen an earlier close.
 
+**Close Other Tabs** and **Close Other Panes** close without asking under
+**Standard undo** and **Longer undo**. **Ask if busy** and **Always ask**
+still ask first. After one of these commands, one **Undo Close** reopens
+the whole group in its original order and shows "Reopened 4 tabs" or, when
+some holds expired, "Reopened 2 of 4 tabs". If every hold expired, **Undo
+Close** says "Nothing to reopen". If the server stops answering partway, the
+notice says how many returned and that the server did not answer about the
+rest, and the app sends no more undo requests for that group. Any other
+close or **Undo Close** forgets the group, so the next **Undo Close** reopens
+one close as usual.
+
 **Undo Close** cannot help in four cases. The hold expires after about a
 minute, or up to ten minutes with **Longer undo** on API r33 and newer. The
 undo history belongs to this client's connection and is lost if the client
@@ -918,7 +929,8 @@ In **Settings > Interface > Closing tabs**, **Closing work** chooses how
   shell. Rex must report a recognized login shell as the foreground
   process and no program status records. The app checks again before
   closing. If the result changes, the close stops. Session closes,
-  floating panes and uncertain results still ask.
+  floating panes, **Close Other Tabs**, **Close Other Panes** and uncertain
+  results still ask.
 - **Always ask** shows the target and asks before closing its programs.
   Choose **Keep Running** to cancel. If the session changes while the
   question is open, choose **Close** again and review the new state.

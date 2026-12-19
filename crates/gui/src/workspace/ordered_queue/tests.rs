@@ -43,3 +43,349 @@ fn pane_write_overflow_records_one_failure_episode_and_keeps_one_toast() {
             .unwrap();
     });
 }
+
+mod bulk_undo {
+    use std::time::Duration;
+
+    use futures::{SinkExt, StreamExt};
+    use rex_core::control::Control;
+    use serde_json::{Value, json};
+    use tokio::{
+        net::TcpListener,
+        sync::{mpsc, oneshot, watch},
+        task::JoinHandle,
+        time::timeout,
+    };
+    use tokio_tungstenite::tungstenite::Message;
+
+    use crate::{
+        attachments::Attachments,
+        closing::{BulkKind, CloseOthers, ImplicitEnd, UndoableClose},
+        settings::LastTabClosing,
+        workspace::{
+            Msg, UndoOutcome,
+            ordered_queue::{Ordered, OrderedTx, channel, run_ordered},
+            tests::{TestPeer, connect_test_peer},
+        },
+    };
+
+    const SESSION: &str = "lab";
+
+    async fn next_call(peer: &mut TestPeer, wait: Duration) -> Value {
+        timeout(wait, async {
+            loop {
+                match peer.next().await.unwrap().unwrap() {
+                    Message::Text(text) => return serde_json::from_str(&text).unwrap(),
+                    Message::Ping(_) | Message::Pong(_) => (),
+                    other => panic!("expected a request, got {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("the test peer did not receive a request")
+    }
+
+    async fn reply(peer: &mut TestPeer, call: &Value, payload: Value) {
+        peer.send(Message::text(json!({"type": "response", "id": call["id"], "payload": payload}).to_string()))
+            .await
+            .unwrap();
+    }
+
+    async fn reply_not_found(peer: &mut TestPeer, call: &Value) {
+        peer.send(Message::text(
+            json!({"type": "response", "id": call["id"], "error": {"code": "not_found", "message": "expired"}})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+    }
+
+    async fn no_call(peer: &mut TestPeer, wait: Duration) {
+        assert!(timeout(wait, peer.next()).await.is_err(), "the worker sent an unexpected request");
+    }
+
+    fn close_others_view(panes: bool) -> Value {
+        if panes {
+            let blocks: Vec<_> = ["keep-pane", "pane-b", "pane-c", "pane-d", "pane-e"]
+                .into_iter()
+                .map(|id| json!({"block_id": id}))
+                .collect();
+            json!({
+                "session_id": SESSION,
+                "revision": 5,
+                "windows": [{"window_id": "tab-a", "layers": [{"blocks": blocks}]}]
+            })
+        } else {
+            let windows: Vec<_> =
+                ["tab-a", "tab-b", "tab-c", "tab-d", "tab-e"].into_iter().map(|id| json!({"window_id": id})).collect();
+            json!({"session_id": SESSION, "revision": 5, "windows": windows})
+        }
+    }
+
+    fn close_other(panes: bool, target: &str, connection: u64, batch: u64) -> UndoableClose {
+        let keep = CloseOthers { tab: "tab-a".into(), pane: panes.then(|| "keep-pane".to_owned()) };
+        UndoableClose::other(keep, SESSION, target, connection, ImplicitEnd::new(LastTabClosing::KeepSession))
+            .in_bulk(batch)
+    }
+
+    async fn queue(short: bool) -> (Control, TestPeer, OrderedTx, mpsc::UnboundedReceiver<Msg>, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (ctl, _events, peer) = connect_test_peer(&listener).await;
+        let ctl = if short { ctl.with_short_reply_deadline() } else { ctl };
+        let connection = ctl.connection();
+        let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
+        let (tx, rx) = channel();
+        let (replies, results) = mpsc::unbounded_channel();
+        let worker = tokio::spawn(run_ordered(rx, ctl.clone(), attachments, replies, 1));
+        (ctl, peer, tx, results, worker)
+    }
+
+    fn undo(tx: &OrderedTx, connection: u64) {
+        let (sent, _sent) = oneshot::channel();
+        let (settled, _settled) = watch::channel(());
+        tx.send(Ordered::UndoClose { connection, navigation: 1, sent, settled, focus: None }).unwrap();
+    }
+
+    async fn answer_closes(peer: &mut TestPeer, panes: bool, targets: &[&str], view: &Value) {
+        for (index, target) in targets.iter().enumerate() {
+            let attach = next_call(peer, Duration::from_secs(2)).await;
+            assert_eq!(attach["method"], "session.attach");
+            assert_eq!(attach["payload"], json!({"session_id": SESSION}));
+            reply(peer, &attach, json!({"view": view})).await;
+            let close = next_call(peer, Duration::from_secs(2)).await;
+            let (method, field) =
+                if panes { ("block.close", "block_id") } else { ("session.close_window", "window_id") };
+            assert_eq!(close["method"], method);
+            assert_eq!(close["payload"], json!({"session_id": SESSION, field: target, "undoable_for_secs": 60}));
+            reply(peer, &close, json!({"revision": 6 + index})).await;
+        }
+    }
+
+    fn restored_pair(outcome: &UndoOutcome) -> Option<(&str, Option<&str>)> {
+        match outcome {
+            UndoOutcome::Restored { session, tab } if session == SESSION => {
+                Some((tab.as_deref().unwrap_or_default(), None))
+            }
+            UndoOutcome::RestoredPane { session, block } if session == SESSION => Some(("tab-a", Some(block))),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_other_tabs_or_panes_reopens_the_group_with_one_undo_close_in_reverse_order() {
+        for panes in [false, true] {
+            let (ctl, mut peer, tx, mut results, _worker) = queue(false).await;
+            let connection = ctl.connection();
+            let view = close_others_view(panes);
+            let targets =
+                if panes { ["pane-b", "pane-c", "pane-d", "pane-e"] } else { ["tab-b", "tab-c", "tab-d", "tab-e"] };
+            for target in targets {
+                tx.send(Ordered::Close(close_other(panes, target, connection, 7), None)).unwrap();
+            }
+            undo(&tx, connection);
+            answer_closes(&mut peer, panes, &targets, &view).await;
+
+            // Each reply belongs to the next older close, so the next request waits for it.
+            for target in targets.into_iter().rev() {
+                let call = next_call(&mut peer, Duration::from_secs(2)).await;
+                assert_eq!(call["method"], "client.undo_close");
+                assert_eq!(call["payload"], json!({}));
+                no_call(&mut peer, Duration::from_millis(40)).await;
+                let restored = if panes {
+                    json!({"session_id": SESSION, "window_id": "tab-a", "block_id": target})
+                } else {
+                    json!({"session_id": SESSION, "window_id": target})
+                };
+                reply(&mut peer, &call, restored).await;
+            }
+            no_call(&mut peer, Duration::from_millis(100)).await;
+            let Msg::UndoFinished { outcome, .. } =
+                timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
+            else {
+                panic!("expected an undo result")
+            };
+            let UndoOutcome::Group { kind, total, restored, unanswered, failure } = outcome else {
+                panic!("expected a bulk undo result")
+            };
+            assert_eq!(kind, if panes { BulkKind::Panes } else { BulkKind::Tabs });
+            assert_eq!((total, restored.len()), (4, 4));
+            assert!(!unanswered && failure.is_none());
+            let ids: Vec<_> = restored.iter().filter_map(restored_pair).collect();
+            let expected: Vec<_> = targets
+                .into_iter()
+                .rev()
+                .map(|target| if panes { ("tab-a", Some(target)) } else { (target, None) })
+                .collect();
+            assert_eq!(ids, expected, "restored members keep the server's reverse close order");
+            ctl.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_intervening_close_clears_the_bulk_group_before_undo() {
+        let (ctl, mut peer, tx, mut results, _worker) = queue(false).await;
+        let connection = ctl.connection();
+        let view = close_others_view(false);
+        let targets = ["tab-b", "tab-c"];
+        for target in targets {
+            tx.send(Ordered::Close(close_other(false, target, connection, 3), None)).unwrap();
+        }
+        let single = UndoableClose::new(
+            "session.close_window",
+            json!({"session_id": SESSION, "window_id": "tab-d"}),
+            connection,
+            ImplicitEnd::new(LastTabClosing::KeepSession),
+        );
+        tx.send(Ordered::Close(single, None)).unwrap();
+        undo(&tx, connection);
+        answer_closes(&mut peer, false, &targets, &view).await;
+
+        let attach = next_call(&mut peer, Duration::from_secs(2)).await;
+        assert_eq!(attach["method"], "session.attach");
+        reply(&mut peer, &attach, json!({"view": close_others_view(false)})).await;
+        let close = next_call(&mut peer, Duration::from_secs(2)).await;
+        assert_eq!(close["method"], "session.close_window");
+        assert_eq!(close["payload"]["window_id"], "tab-d");
+        reply(&mut peer, &close, json!({"revision": 9})).await;
+
+        let undo_call = next_call(&mut peer, Duration::from_secs(2)).await;
+        assert_eq!(undo_call["method"], "client.undo_close");
+        reply(&mut peer, &undo_call, json!({"session_id": SESSION, "window_id": "tab-d"})).await;
+        no_call(&mut peer, Duration::from_millis(100)).await;
+        let Msg::UndoFinished { outcome: UndoOutcome::Restored { tab: Some(tab), .. }, .. } =
+            timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
+        else {
+            panic!("a single close must undo with one call")
+        };
+        assert_eq!(tab, "tab-d");
+        ctl.close();
+    }
+
+    #[tokio::test]
+    async fn a_not_found_member_is_counted_and_the_group_continues() {
+        for panes in [false, true] {
+            let (ctl, mut peer, tx, mut results, _worker) = queue(false).await;
+            let connection = ctl.connection();
+            let view = close_others_view(panes);
+            let targets =
+                if panes { ["pane-b", "pane-c", "pane-d", "pane-e"] } else { ["tab-b", "tab-c", "tab-d", "tab-e"] };
+            for target in targets {
+                tx.send(Ordered::Close(close_other(panes, target, connection, 9), None)).unwrap();
+            }
+            undo(&tx, connection);
+            answer_closes(&mut peer, panes, &targets, &view).await;
+
+            let mut undo_calls = 0;
+            for (index, target) in targets.into_iter().rev().enumerate() {
+                let call = next_call(&mut peer, Duration::from_secs(2)).await;
+                assert_eq!(call["method"], "client.undo_close");
+                undo_calls += 1;
+                if index == 1 {
+                    reply_not_found(&mut peer, &call).await;
+                } else {
+                    let restored = if panes {
+                        json!({"session_id": SESSION, "window_id": "tab-a", "block_id": target})
+                    } else {
+                        json!({"session_id": SESSION, "window_id": target})
+                    };
+                    reply(&mut peer, &call, restored).await;
+                }
+            }
+            assert_eq!(undo_calls, 4, "a missing hold must not skip the older members");
+            no_call(&mut peer, Duration::from_millis(100)).await;
+            let Msg::UndoFinished { outcome: UndoOutcome::Group { total, restored, .. }, .. } =
+                timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
+            else {
+                panic!("expected a bulk undo result")
+            };
+            assert_eq!((total, restored.len()), (4, 3));
+            ctl.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_undo_member_stops_the_group_without_retrying() {
+        let (ctl, mut peer, tx, mut results, _worker) = queue(true).await;
+        let connection = ctl.connection();
+        let view = close_others_view(false);
+        let targets = ["tab-b", "tab-c", "tab-d", "tab-e"];
+        for target in targets {
+            tx.send(Ordered::Close(close_other(false, target, connection, 11), None)).unwrap();
+        }
+        undo(&tx, connection);
+        answer_closes(&mut peer, false, &targets, &view).await;
+
+        let first = next_call(&mut peer, Duration::from_secs(2)).await;
+        assert_eq!(first["method"], "client.undo_close");
+        reply(&mut peer, &first, json!({"session_id": SESSION, "window_id": "tab-e"})).await;
+        let second = next_call(&mut peer, Duration::from_secs(2)).await;
+        assert_eq!(second["method"], "client.undo_close");
+
+        let Msg::UndoFinished { outcome: UndoOutcome::Group { total, restored, unanswered, failure, .. }, .. } =
+            timeout(Duration::from_secs(3), results.recv()).await.unwrap().unwrap()
+        else {
+            panic!("expected a bulk undo result")
+        };
+        assert_eq!((total, restored.len()), (4, 1));
+        assert!(unanswered && failure.is_none());
+        no_call(&mut peer, Duration::from_millis(150)).await;
+        ctl.close();
+    }
+
+    #[tokio::test]
+    async fn every_expired_hold_uses_the_empty_undo_path() {
+        let (ctl, mut peer, tx, mut results, _worker) = queue(false).await;
+        let connection = ctl.connection();
+        let view = close_others_view(false);
+        let targets = ["tab-b", "tab-c", "tab-d", "tab-e"];
+        for target in targets {
+            tx.send(Ordered::Close(close_other(false, target, connection, 13), None)).unwrap();
+        }
+        undo(&tx, connection);
+        answer_closes(&mut peer, false, &targets, &view).await;
+        for _ in 0..targets.len() {
+            let call = next_call(&mut peer, Duration::from_secs(2)).await;
+            assert_eq!(call["method"], "client.undo_close");
+            reply_not_found(&mut peer, &call).await;
+        }
+        no_call(&mut peer, Duration::from_millis(100)).await;
+        let Msg::UndoFinished { outcome: UndoOutcome::Empty, .. } =
+            timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
+        else {
+            panic!("all expired holds must use the empty undo outcome")
+        };
+        ctl.close();
+    }
+
+    #[tokio::test]
+    async fn a_new_bulk_close_replaces_the_previous_group() {
+        let (ctl, mut peer, tx, mut results, _worker) = queue(false).await;
+        let connection = ctl.connection();
+        let view = close_others_view(false);
+        for target in ["tab-b", "tab-c"] {
+            tx.send(Ordered::Close(close_other(false, target, connection, 1), None)).unwrap();
+        }
+        answer_closes(&mut peer, false, &["tab-b", "tab-c"], &view).await;
+        for target in ["tab-d", "tab-e"] {
+            tx.send(Ordered::Close(close_other(false, target, connection, 2), None)).unwrap();
+        }
+        undo(&tx, connection);
+        answer_closes(&mut peer, false, &["tab-d", "tab-e"], &view).await;
+        let mut calls = 0;
+        for _ in 0..2 {
+            let call = next_call(&mut peer, Duration::from_secs(2)).await;
+            assert_eq!(call["method"], "client.undo_close");
+            calls += 1;
+            reply(&mut peer, &call, json!({"session_id": SESSION, "window_id": "tab-e"})).await;
+        }
+        no_call(&mut peer, Duration::from_millis(100)).await;
+        assert_eq!(calls, 2);
+        let Msg::UndoFinished { outcome: UndoOutcome::Group { total, restored, .. }, .. } =
+            timeout(Duration::from_secs(2), results.recv()).await.unwrap().unwrap()
+        else {
+            panic!("expected the newer group result")
+        };
+        assert_eq!((total, restored.len()), (2, 2));
+        ctl.close();
+    }
+}

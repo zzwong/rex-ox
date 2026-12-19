@@ -19,7 +19,10 @@ use super::{
     tiled_drag, transfer_tab,
     undo_close::undo_result,
 };
-use crate::drag_resize::{DragUpdate, Gesture};
+use crate::{
+    closing::BulkKind,
+    drag_resize::{DragUpdate, Gesture},
+};
 
 /// Work for the queue of ordered requests.
 pub(super) enum Ordered {
@@ -550,6 +553,13 @@ fn reconcile_view(
     });
 }
 
+#[derive(Clone, Copy)]
+struct BulkMemory {
+    batch: u64,
+    kind: BulkKind,
+    completed: usize,
+}
+
 pub(super) async fn run_ordered(
     mut rx: OrderedRx,
     worker: Control,
@@ -558,6 +568,7 @@ pub(super) async fn run_ordered(
     control_id: u64,
 ) {
     let mut stall = Stall::default();
+    let mut last_bulk: Option<BulkMemory> = None;
     while let Some((Queued { job, route }, answer)) = rx
         .recv(|update| {
             let (method, payload) = update.request();
@@ -772,10 +783,22 @@ pub(super) async fn run_ordered(
                 continue;
             }
             Ordered::Close(close, focus) => {
-                let unknown = close.run(&replies, &attachments).await;
+                let stamp = close.bulk().zip(close.close_others_kind());
+                let run = close.run_close(&replies, &attachments).await;
                 rx.queue.lock().unwrap().close_active = false;
+                match stamp {
+                    Some((batch, kind)) => match &mut last_bulk {
+                        Some(memory) if memory.batch == batch => {
+                            memory.completed += usize::from(run.completed);
+                        }
+                        _ => {
+                            last_bulk = Some(BulkMemory { batch, kind, completed: usize::from(run.completed) });
+                        }
+                    },
+                    None => last_bulk = None,
+                }
                 if let Some(focus) = focus {
-                    focus.observe(&worker, &replies, unknown).await;
+                    focus.observe(&worker, &replies, run.outcome_unknown).await;
                 }
                 continue;
             }
@@ -819,20 +842,74 @@ pub(super) async fn run_ordered(
                 continue;
             }
             Ordered::UndoClose { connection, navigation, sent, settled, focus } => {
+                let memory = last_bulk.take().filter(|memory| memory.completed > 0);
+                let total = memory.map_or(1, |memory| memory.completed);
+                let kind = memory.map(|memory| memory.kind);
                 if let Ok(mut attach) = attachments.begin(connection).await {
-                    let answer = worker.request_on_connection(connection, session::close::UNDO_METHOD, json!({}));
-                    let _ = sent.send(());
-                    let result = answer.await;
-                    if let Some(focus) = focus {
-                        focus.observe(&worker, &replies, result.as_ref().is_err_and(control::is_outcome_unknown)).await;
-                    }
-                    let outcome = match result {
-                        Err(e) if control::is_unanswered(&e) => stall.toast("Undo Close", &e).map(UndoOutcome::Failed),
-                        result => {
-                            stall.clear();
-                            Some(undo_result(result))
+                    let mut sent = Some(sent);
+                    let mut unknown = false;
+                    let mut single = None;
+                    let mut restored = Vec::new();
+                    let mut unanswered = false;
+                    let mut failure = None;
+                    for _ in 0..total {
+                        let answer = worker.request_on_connection(connection, session::close::UNDO_METHOD, json!({}));
+                        if let Some(sent) = sent.take() {
+                            let _ = sent.send(());
                         }
+                        let result = answer.await;
+                        match result {
+                            Ok(value) => {
+                                stall.clear();
+                                let outcome = undo_result(Ok(value));
+                                if total == 1 {
+                                    single = Some(outcome);
+                                } else {
+                                    match outcome {
+                                        outcome @ (UndoOutcome::Restored { .. } | UndoOutcome::RestoredPane { .. }) => {
+                                            restored.push(outcome);
+                                        }
+                                        UndoOutcome::Failed(message) => {
+                                            failure = Some(message);
+                                            break;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            Err(e) if control::is_unanswered(&e) => {
+                                unknown = true;
+                                unanswered = true;
+                                if total == 1 {
+                                    single = stall.toast("Undo Close", &e).map(UndoOutcome::Failed);
+                                } else {
+                                    let _ = stall.toast("Undo Close", &e);
+                                }
+                                break;
+                            }
+                            Err(e) => {
+                                stall.clear();
+                                unknown |= control::is_outcome_unknown(&e);
+                                let outcome = undo_result(Err(e));
+                                if total == 1 {
+                                    single = Some(outcome);
+                                } else if let UndoOutcome::Failed(message) = outcome {
+                                    failure = Some(message);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let outcome = if total == 1 {
+                        single
+                    } else if restored.is_empty() && !unanswered && failure.is_none() {
+                        Some(UndoOutcome::Empty)
+                    } else {
+                        kind.map(|kind| UndoOutcome::Group { kind, total, restored, unanswered, failure })
                     };
+                    if let Some(focus) = focus {
+                        focus.observe(&worker, &replies, unknown).await;
+                    }
                     if let Some(outcome) = outcome {
                         let empty = matches!(outcome, UndoOutcome::Empty);
                         // Keep remote focus blocked until the workspace handles the restore.
