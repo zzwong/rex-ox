@@ -1,10 +1,12 @@
-use super::handshake::{MIN_MESSAGE_LIMIT, incompatible_close, offered_revision, parse_welcome};
+use super::handshake::{CompatibilityError, MIN_MESSAGE_LIMIT, incompatible_close, offered_revision, parse_welcome};
+use super::supervisor::{Ended, backoff, classify_close};
 use super::tests::{
     accept_revision, answer, connect_for_creation_tests, frame, next_request, select_protocol, serve_one, until_closed,
     welcome,
 };
 use super::*;
 use anyhow::anyhow;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 
 #[test]
