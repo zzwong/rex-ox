@@ -6,7 +6,7 @@ use gpui_kit::{prelude::*, *};
 use rex_core::{input::PhysicalKey, view::first_leaf};
 
 use super::{
-    CloseTicket, Msg, SurfaceKey,
+    Msg, SurfaceKey,
     drag_geometry::GeometryCapture,
     keyboard::{EmptyPreedit, TypedBy},
     presenters::{Identity, Presenter, Presenters, ResolvedScope, Scope, Token, layer_contains, visit_leaves},
@@ -221,20 +221,6 @@ pub(super) fn retire_closed_workspace(workspace: WeakEntity<Workspace>, cx: &mut
 }
 
 impl Workspace {
-    pub(in crate::workspace) fn settle_presenter_undo(
-        &mut self,
-        session: &str,
-        tab: Option<&str>,
-        block: Option<&str>,
-    ) {
-        if !self.presenter_closes.has_pending() {
-            return;
-        }
-        let attachment = Identity::new(self.incarnation(), self.endpoint(), session);
-        let endpoint = self.endpoint().to_owned();
-        self.presenter_closes.settle_undo(&endpoint, session, &attachment, tab, block);
-    }
-
     pub(crate) fn activate_presented_header(&mut self, hit: &crate::header::BtnHit, cx: &mut Context<Self>) {
         use crate::header::HeaderBtn;
         use serde_json::json;
@@ -355,16 +341,6 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn presented_tab_close_pending(&self, token: PresenterToken) -> bool {
-        matches!(self.presenters.scope(token), Some(Scope::Tab(tab))
-            if self.presenter_closes.tab_pending(self.endpoint(), self.shown_id(), tab))
-    }
-
-    pub(crate) fn presented_tab_close_enabled(&self, token: PresenterToken) -> bool {
-        matches!(self.presenters.scope(token), Some(Scope::Tab(tab))
-            if !self.presented_tab_close_pending(token) && self.presented_close_connection(token, tab).is_some())
-    }
-
     pub(crate) fn presented_close_focus(&self) -> Option<&FocusHandle> {
         // The last loan may have ended while this handle still owns focus in Main.
         (self.presenters.keeps_main_tab() || self.presenter_windows.used_close_focus)
@@ -385,81 +361,6 @@ impl Workspace {
             focus.focus(window, cx);
         }
         true
-    }
-
-    pub(crate) fn presented_close_settled(&mut self, ticket: CloseTicket, cx: &mut Context<Self>) {
-        if self.presenter_closes.settle(ticket) {
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn close_presented_tab(&mut self, tab: &str, token: PresenterToken, cx: &mut Context<Self>) {
-        // A close click painted for an old assignment must not close a restored tab.
-        if self.main_tab_id() == Some(tab)
-            && self.presented_tab(tab) == Some(token)
-            && self.presented_tab_close_enabled(token)
-        {
-            self.close_ordered(
-                "session.close_window",
-                serde_json::json!({"session_id": self.shown_id(), "window_id": tab}),
-            );
-            cx.notify();
-        }
-    }
-
-    fn presented_close_connection(&self, token: Token, tab: &str) -> Option<u64> {
-        let connection = self.close_connection()?;
-        let view = self.snapshot();
-        (self.presenters.is_active()
-            && self.last_direct_epoch() == connection
-            && !self.was_destroyed()
-            && self.presenter_identity().matches_view(view)
-            && view.window(tab).is_some()
-            && self.presented_tab(tab) == Some(token))
-        .then_some(connection)
-    }
-
-    pub(super) fn queue_presented_tab_close(&mut self, session: &str, tab: &str, connection: u64) -> bool {
-        if self.presenter_closes.tab_pending(self.endpoint(), session, tab) {
-            return true;
-        }
-        let Some(token) = (session == self.shown_id()).then(|| self.presented_tab(tab)).flatten() else { return false };
-        if self.presented_close_connection(token, tab) != Some(connection) {
-            return true;
-        }
-        let ticket = self.presenter_closes.next_ticket();
-        let close = crate::closing::UndoableClose::new(
-            "session.close_window",
-            serde_json::json!({"session_id": session, "window_id": tab}),
-            connection,
-            self.implicit_end.clone(),
-        )
-        .for_presenter(ticket);
-        if self.queue_close(close) {
-            let endpoint = self.endpoint().to_owned();
-            self.presenter_closes.track_tab(ticket, &endpoint, session.into(), tab.into());
-        }
-        true
-    }
-
-    fn queue_pane_window_close(&mut self, target: SurfaceTarget) {
-        let close = crate::closing::UndoableClose::new(
-            "block.close",
-            serde_json::json!({"session_id": target.session, "block_id": target.block}),
-            target.connection,
-            self.implicit_end.clone(),
-        )
-        .for_surface(target);
-        self.queue_close(close);
-    }
-
-    fn queue_presenter_pane_close(&mut self, connection: u64, block: &str) {
-        self.queue_close(crate::closing::UndoableClose::new(
-            "block.close",
-            serde_json::json!({"session_id": self.shown_id(), "block_id": block}),
-            connection,
-            self.implicit_end.clone(),
-        ));
     }
 
     pub(crate) fn queue_close(&mut self, close: crate::closing::UndoableClose) -> bool {
@@ -526,19 +427,6 @@ impl Workspace {
             self.presenter_closes.track_pane(ticket, attachment, block);
         }
         queued
-    }
-
-    fn reconcile_presenter_closes(&mut self) {
-        if self.presenter_closes.has_pending() && self.last_direct_epoch() == self.accepted_epoch() {
-            let attachment = self.presenter_identity();
-            let endpoint = self.endpoint().to_owned();
-            self.presenter_closes.admit(&endpoint, &attachment, self.displayed.snapshot());
-        }
-    }
-
-    pub(super) fn presented_pane_closed(&mut self, ticket: CloseTicket) {
-        self.presenter_closes.pane_closed(ticket);
-        self.reconcile_presenter_closes();
     }
 
     pub(super) fn presenters_view_installed(&mut self) {
