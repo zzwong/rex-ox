@@ -51,6 +51,7 @@ use crate::{
     input::{self, Input, InputTarget, KeyInfo, Received},
     keys,
     layout::{Border, Placement, Rect, place_window},
+    server_info,
     status_line::{StatusTabs, Tab, columns},
     text_edit, ui,
 };
@@ -213,6 +214,10 @@ enum AppMsg {
         result: Result<Value>,
     },
     ScriptQuestionReplyFailed(u64),
+    ServerVersion {
+        connection: u64,
+        reply: server_info::Reply,
+    },
     Status(String),
 }
 
@@ -393,6 +398,7 @@ struct App {
     prefix: Option<CommandContext>,
     copy_leader: bool,
     copy_mode: Option<CopySession>,
+    server_version: Option<(u64, server_info::Version)>,
     status: Option<String>,
     /// The clock that click times are measured on, for double clicks.
     clock: Instant,
@@ -901,6 +907,7 @@ impl App {
             prefix: None,
             copy_leader: false,
             copy_mode: None,
+            server_version: None,
             status,
             clock: Instant::now(),
             size,
@@ -910,6 +917,40 @@ impl App {
         // A pane can be unavailable from the first view on.
         app.settle_pane_availability(connection);
         app
+    }
+
+    fn ensure_server_version(&mut self) {
+        let connection = self.attachment.generation();
+        if !self.accepts(connection) {
+            return;
+        }
+        if self.server_version.as_ref().is_some_and(|(cached, _)| *cached == connection) {
+            return;
+        }
+        self.server_version = Some((connection, server_info::Version::Loading));
+        let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
+        self.tasks.spawn(async move {
+            let reply = ctl
+                .call_on_connection(connection, "server.version", json!({}))
+                .await
+                .map(|reply| session::ServerVersion::parse(&reply))
+                .map_err(|_| ());
+            let _ = tx.send(AppMsg::ServerVersion { connection, reply });
+        });
+    }
+
+    fn server_info_line(&self) -> String {
+        let connection = self
+            .attachment
+            .live_view_connection()
+            .filter(|&c| self.accepts(c))
+            .or_else(|| self.accepts(self.attachment.generation()).then_some(self.attachment.generation()));
+        let revision = connection.and_then(|_| self.attachment.control().connection_info()).map(|info| info.revision);
+        let version = match &self.server_version {
+            Some((_, version)) => version.clone(),
+            None => server_info::Version::Loading,
+        };
+        server_info::line(&version, revision)
     }
 
     fn pending_host(&self) -> Option<&str> {
@@ -1969,6 +2010,7 @@ impl App {
                 return None;
             }
             Command::Help => {
+                self.ensure_server_version();
                 self.show_overlay(Overlay::Commands { menu: Menu::default(), context });
                 return None;
             }
@@ -2472,6 +2514,13 @@ impl App {
             AppMsg::OpenStaged { id, result } => self.on_open_staged(id, result),
             AppMsg::OpenForwardPrepared { id, result } => self.on_open_forward_prepared(id, result),
             AppMsg::OpenAccepted { id, accepted } => self.finish_open(id, accepted),
+            AppMsg::ServerVersion { connection, reply } => {
+                if self.server_version.as_ref().is_some_and(|(cached, _)| *cached == connection) {
+                    self.server_version =
+                        Some((connection, server_info::Version::from_reply(reply)));
+                    self.dirty = true;
+                }
+            }
             AppMsg::Status(s) => self.status = Some(s),
             AppMsg::SwitchFailed { seq, status, report_if_stale } => {
                 if self.attach_attempts.finish_failed_selection(seq) || report_if_stale {
@@ -2794,6 +2843,9 @@ impl App {
     /// passed to other clients or none while it was gone.
     fn on_back(&mut self, connection: u64, resumed: bool) {
         let Some(recovery) = self.accept_control_back(connection, resumed) else { return };
+        if matches!(self.overlay, Some(Overlay::Commands { .. })) {
+            self.ensure_server_version();
+        }
         // The view still on screen is the authority until another arrives.
         self.settle_pane_availability(connection);
         if matches!(&self.overlay, Some(Overlay::Sessions(picker)) if picker.connection != connection) {
@@ -3111,10 +3163,11 @@ impl App {
         }
         let tabs = if h > 1 { self.draw_status(&mut f, h - 1) } else { StatusTabs::default() };
         let connection = self.accepts(self.attachment.generation()).then_some(self.attachment.generation());
+        let server_info = self.server_info_line();
         let mut confirm_visible = false;
         let mut ports_target = None;
         match &mut self.overlay {
-            Some(Overlay::Commands { menu, .. }) => menu.draw(&mut f, area, &self.bindings),
+            Some(Overlay::Commands { menu, .. }) => menu.draw(&mut f, area, &self.bindings, &server_info),
             Some(Overlay::PanePicker(picker)) => picker.draw(&mut f, area),
             Some(Overlay::ConfirmPaste(confirm)) => confirm_visible = confirm.draw(&mut f, area),
             Some(Overlay::CloseSession(confirm)) => {
@@ -4569,6 +4622,9 @@ mod tests {
             let (mut app, _, mut peer, _, _) = recovery_fixture().await;
             prefix(&mut app);
             key(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
+            let version = peer.next().await;
+            assert_eq!(version["method"], "server.version");
+            peer.answer(&version, json!({"rex_version": "1.0.1"})).await;
             app.render_to(&mut Vec::new()).unwrap();
             for c in "new-window".chars() {
                 key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
@@ -4597,6 +4653,138 @@ mod tests {
             assert_eq!(request["method"], "session.new_window");
             assert_eq!(request["payload"]["session_id"], "s");
             assert!(app.overlay.is_none());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn command_help_shows_the_server_version_and_negotiated_revision() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let view = json!({"session_id":"s", "revision":4, "label":"main", "windows":[]});
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture_at(33, view).await;
+            prefix(&mut app);
+            key(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
+            let request = peer.next().await;
+            assert_eq!(request["method"], "server.version");
+            assert_eq!(request["payload"], json!({}));
+            peer.answer(&request, json!({"rex_version":"1.0.2-snapshot.3317", "api_revision":47})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            app.render_to(&mut Vec::new()).unwrap();
+            let frame = app.prev.as_ref().unwrap();
+            let painted = (0..frame.rows)
+                .map(|y| (0..frame.cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(painted.contains("Rex Server 1.0.2-snapshot.3317 · API r33"), "{painted}");
+            app.attachment.control().close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn command_help_says_when_the_server_reports_no_version() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let view = json!({"session_id":"s", "revision":4, "label":"main", "windows":[]});
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture_at(31, view).await;
+            prefix(&mut app);
+            key(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
+            let request = peer.next().await;
+            assert_eq!(request["method"], "server.version");
+            peer.answer(&request, json!({"api_revision":31})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            app.render_to(&mut Vec::new()).unwrap();
+            let frame = app.prev.as_ref().unwrap();
+            let painted = (0..frame.rows)
+                .map(|y| (0..frame.cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(painted.contains("Rex Server version not reported · API r31"), "{painted}");
+            app.attachment.control().close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn command_help_says_when_the_server_version_is_unavailable() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let view = json!({"session_id":"s", "revision":4, "label":"main", "windows":[]});
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture_at(31, view).await;
+            prefix(&mut app);
+            key(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
+            let request = peer.next().await;
+            assert_eq!(request["method"], "server.version");
+            peer.send(json!({"type":"response", "id":request["id"], "error":{"code":"method_not_found"}})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            app.render_to(&mut Vec::new()).unwrap();
+            let frame = app.prev.as_ref().unwrap();
+            let painted = (0..frame.rows)
+                .map(|y| (0..frame.cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(painted.contains("Rex Server version unavailable · API r31"), "{painted}");
+            app.attachment.control().close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn command_help_ignores_a_stale_server_version_reply_after_reconnect() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let view = json!({"session_id":"s", "revision":4, "label":"main", "windows":[]});
+            let (mut app, mut msgs, mut old_peer, listener, mut events) = recovery_fixture_at(27, view).await;
+            let painted = |app: &mut App| {
+                app.render_to(&mut Vec::new()).unwrap();
+                let frame = app.prev.as_ref().unwrap();
+                (0..frame.rows)
+                    .map(|y| (0..frame.cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            prefix(&mut app);
+            key(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
+            let old_request = old_peer.next().await;
+            assert_eq!(old_request["method"], "server.version");
+            drop(old_peer);
+            let mut new_peer = Peer::accept(&listener, 27, true).await;
+            let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+            app.on_lost(why);
+            let Some(control::Event::Back { connection, resumed }) = events.recv().await else {
+                panic!("expected Back");
+            };
+            assert_eq!((connection, resumed), (2, true));
+            app.on_back(connection, resumed);
+            assert!(painted(&mut app).contains("Rex Server version reading… · API r27"));
+            let mut new_request = None;
+            while new_request.is_none() {
+                let request = new_peer.next().await;
+                match request["method"].as_str() {
+                    Some("server.version") => new_request = Some(request),
+                    Some("session.view") => {}
+                    other => panic!("unexpected request {other:?}"),
+                }
+            }
+            // The old socket is gone; deliver its late reply by its generation.
+            app.on_msg(AppMsg::ServerVersion {
+                connection: 1,
+                reply: Ok(session::ServerVersion { rex_version: "0.9.0-old".into(), ..Default::default() }),
+            });
+            assert!(painted(&mut app).contains("Rex Server version reading… · API r27"));
+            let new_request = new_request.unwrap();
+            new_peer.answer(&new_request, json!({"rex_version":"1.0.2-snapshot.3317"})).await;
+            loop {
+                let msg = tokio::time::timeout(Duration::from_secs(2), msgs.recv()).await.unwrap().unwrap();
+                let done = matches!(&msg, AppMsg::ServerVersion { connection: 2, .. });
+                app.on_msg(msg);
+                if done {
+                    break;
+                }
+            }
+            assert!(painted(&mut app).contains("Rex Server 1.0.2-snapshot.3317 · API r27"));
+            app.attachment.control().close();
         })
         .await
         .unwrap();

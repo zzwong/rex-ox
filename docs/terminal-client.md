@@ -121,9 +121,12 @@ writes test output and attempts to clean it up. It is not a read-only check.
 
 `rex-tui` never starts a server. If nothing is listening on a local socket,
 it prints the socket path, then says to start one with `rex server start`
-or to choose another server with `-S`. It shows neither the server version
-nor the negotiated API revision. Run `rex version` on the server, with
-`-S` for a remote one, or open **About Rex Ox** in the desktop app.
+or to choose another server with `-S`. Press Ctrl+] then `?` to open
+**Local commands**; its footer shows the Rex Server version and the
+negotiated API revision, such as `Rex Server 1.0.1 · API r31`. If the
+server reports no version, it says `Rex Server version not reported`. If
+the request fails or goes unanswered, it says
+`Rex Server version unavailable`.
 
 `attach` checks for a full ID first, then an exact label, then an ID suffix.
 If the first matching tier has more than one session, use a full ID to choose

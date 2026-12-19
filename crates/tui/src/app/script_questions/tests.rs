@@ -116,6 +116,9 @@ async fn waiting_notice_is_visible_under_command_help_and_blocks_clicks_on_hidde
         prefix(&mut app);
         key(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
         request(&mut app, &mut peer, &mut events, "waiting", json!({"kind": INPUT})).await;
+        let version = peer.next().await;
+        assert_eq!(version["method"], "server.version");
+        peer.answer(&version, json!({"rex_version": "1.0.1"})).await;
 
         let mut frame = Vec::new();
         app.render_to(&mut frame).unwrap();

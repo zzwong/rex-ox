@@ -15,6 +15,7 @@ mod layout;
 mod links;
 mod ports;
 mod saved_hosts;
+mod server_info;
 mod status_line;
 mod text_edit;
 mod ui;

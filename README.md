@@ -175,30 +175,6 @@ Replace `X.Y.Z` with the release version. To upgrade, install the newer package 
 
 If your system or release has no native package, use a per-user tarball: see [Install a fresh tarball](docs/releasing.md#install-a-fresh-tarball). To check a package's signature before installing it, see [Verify a Sigstore release offline](docs/releasing.md#verify-a-sigstore-release-offline). `v1.0.0` is source only.
 
-## Build from source
-
-To build `main`:
-
-```sh
-git clone https://github.com/zzwong/rex-ox.git
-cd rex-ox
-```
-
-To build a release, check out its exact tag with `git checkout vX.Y.Z` (replace `vX.Y.Z` with the tag), or use [Build from an archive](docs/building.md#build-from-an-archive).
-
-Install the [Linux development packages and the pinned Rust and Zig toolchains](docs/building.md#building). Then point `ZIG` at the Zig executable, build both clients, and check that `--version` prints the workspace version from `Cargo.toml` and the short commit hash for the commit or tag you checked out, followed by the libghostty-vt version:
-
-```sh
-export ZIG=/absolute/path/to/zig
-cargo build --locked -p rex-gui -p rex-tui
-./target/debug/rex-gui --version
-./target/debug/rex-tui --version
-```
-
-This builds both clients without installing them. The [build guide](docs/building.md#install-from-source) also covers installing them on your `PATH` and adding the desktop launcher.
-
-On x86-64, the [Nix recipe](packaging/nix/README.md) packages a pinned release tarball instead. Update a source or Nix install by rebuilding from a newer checkout.
-
 ## Quick start
 
 ### Start a server
@@ -240,7 +216,7 @@ rex version          # server version, commit and API revision
 
 Run `rex version` on the server. From another machine that has the `rex` command, add the address: `rex -S rex.example.test version`.
 
-In `rex-gui`, **About Rex Ox** shows the Rex Server version of the host on screen. **Copy Version Info** copies the client and server API ranges and the negotiated revision, such as `Negotiated API r41 (server supports r0–r47)`. `rex-tui` does not show the server version. Compare the `api:` line of `rex version` with the range under [Compatibility](#compatibility): both clients use the highest revision they share with the server.
+In `rex-gui`, **About Rex Ox** shows the Rex Server version of the host on screen. **Settings > Server** shows the server version, and **Details** adds the negotiated API revision. **Copy Version Info** copies the client and server API ranges and the negotiated revision, such as `Negotiated API r41 (server supports r0–r47)`. In `rex-tui`, press Ctrl+] then `?` to open **Local commands**; its footer shows the server version and negotiated API revision, such as `Rex Server 1.0.1 · API r31`. If the server reports no version, it says `Rex Server version not reported`. Compare the `api:` line of `rex version` with the range under [Compatibility](#compatibility): both clients use the highest revision they share with the server.
 
 ### More ways to launch
 
@@ -258,6 +234,30 @@ rex-tui -S rex.example.test
 With no arguments or server override, `rex-gui` raises an eligible open workspace on this desktop and profile, or tries the last eligible host and session by default (pass `--new-process` to start a separate process). See [Launching and session restore](docs/desktop-app.md#launching-and-session-restore) for fallback rules and how to turn reopening off. `rex-tui` attaches to a session in the terminal you run it from.
 
 `rex-tui attach work` requires an existing session, `rex-tui create work` creates one, and `rex-tui ls --json` lists session IDs and labels for scripts.
+
+## Build from source
+
+To build `main`:
+
+```sh
+git clone https://github.com/zzwong/rex-ox.git
+cd rex-ox
+```
+
+To build a release, check out its exact tag with `git checkout vX.Y.Z` (replace `vX.Y.Z` with the tag), or use [Build from an archive](docs/building.md#build-from-an-archive).
+
+Install the [Linux development packages and the pinned Rust and Zig toolchains](docs/building.md#building). Then point `ZIG` at the Zig executable, build both clients, and check that `--version` prints the workspace version from `Cargo.toml` and the short commit hash for the commit or tag you checked out, followed by the libghostty-vt version:
+
+```sh
+export ZIG=/absolute/path/to/zig
+cargo build --locked -p rex-gui -p rex-tui
+./target/debug/rex-gui --version
+./target/debug/rex-tui --version
+```
+
+This builds both clients without installing them. The [build guide](docs/building.md#install-from-source) also covers installing them on your `PATH` and adding the desktop launcher.
+
+On x86-64, the [Nix recipe](packaging/nix/README.md) packages a pinned release tarball instead. Update a source or Nix install by rebuilding from a newer checkout.
 
 ## Essential keys
 

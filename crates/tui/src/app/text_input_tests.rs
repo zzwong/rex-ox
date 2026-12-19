@@ -53,6 +53,11 @@ fn assert_field(app: &mut App, prompt: &str, expected: &str) {
 async fn edit_filter(open: impl FnOnce(&mut App), prompt: &str) {
     let (mut app, mut peer) = fixture().await;
     open(&mut app);
+    if matches!(app.overlay, Some(Overlay::Commands { .. })) {
+        let version = peer.next().await;
+        assert_eq!(version["method"], "server.version");
+        peer.answer(&version, json!({"rex_version": "1.0.1"})).await;
+    }
     assert_field(&mut app, prompt, "");
     type_bytes(&mut app, b"A\x1b[0;;101:769uZ");
     assert_field(&mut app, prompt, "Ae\u{301}Z");
