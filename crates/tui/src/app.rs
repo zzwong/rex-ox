@@ -78,6 +78,7 @@ mod pane_surface;
 mod pending_create;
 mod pointer;
 mod rearrange;
+mod relative_focus;
 mod render;
 mod resume;
 mod script_questions;
@@ -168,11 +169,7 @@ enum AppMsg {
         sample: Option<(Value, u64)>,
     },
     PointerFocus(pointer::FocusReply),
-    FocusFailed {
-        connection: u64,
-        session_id: String,
-        request: u64,
-    },
+    RelativeFocus(relative_focus::Reply),
     PointerPasteFinished(u64),
     MouseMode(pointer::ModeReply),
     OpenStaged {
@@ -264,13 +261,6 @@ enum Drag {
     Select { block: String, at: PanePoint },
 }
 
-struct PendingFocus {
-    request: u64,
-    connection: u64,
-    session: String,
-    block: String,
-}
-
 struct App {
     launch_server: String,
     host_name: Option<String>,
@@ -291,7 +281,9 @@ struct App {
     navigation: navigation::Navigation,
     terminals: Terminals,
     pane_availability: rex_core::availability::Reported,
-    pending_focus: Option<PendingFocus>,
+    relative_focus: Option<relative_focus::RelativeFocus>,
+    /// Connection, session and revision a relative move reached that the screen hasn't painted yet.
+    relative_floor: Option<(u64, String, u64)>,
     recent_panes: HashMap<String, rex_core::focus_direction::RecentPanes>,
     focus_requests: u64,
     pane_sizing: session::PaneSizing,
@@ -517,6 +509,7 @@ async fn drive(
                 let host = terminal.suspend(&mut continued).await?;
                 synchronized = host.synchronized;
                 app.host_key_events = host.key_events;
+                app.end_relative_focus(relative_focus::KEYS_UNCONFIRMED);
                 if !host.key_events {
                     app.held_keys.clear();
                 }
@@ -606,6 +599,7 @@ async fn drive(
             _ = autoscroll.tick() => app.autoscroll(),
             _ = tick.tick() => {
                 app.check_resume();
+                app.expire_relative_focus();
                 app.dirty |= app.display.refresh_notice_due();
                 app.expire_script_question();
                 app.check_open_offer();
@@ -759,7 +753,8 @@ impl App {
             terminals: Terminals::default(),
             pane_availability: Default::default(),
             recent_panes: HashMap::new(),
-            pending_focus: None,
+            relative_focus: None,
+            relative_floor: None,
             focus_requests: 0,
             pane_sizing,
             theme: None,
@@ -905,30 +900,21 @@ impl App {
     /// Calls a method in the background. Its effect comes back as events,
     /// and a failure shows in the status line.
     fn call(&mut self, method: &str, payload: Value) {
-        let _ = self.call_on(self.attachment.control().connection(), method, payload);
+        self.call_on(self.attachment.control().connection(), method, payload);
     }
 
-    fn call_on(&mut self, connection: u64, method: &str, payload: Value) -> Option<u64> {
-        let focus = method.starts_with("session.focus_");
-        if focus {
+    fn call_on(&mut self, connection: u64, method: &str, payload: Value) {
+        if method.starts_with("session.focus_") {
+            self.end_relative_focus(relative_focus::KEYS_UNCONFIRMED);
             self.reset_navigation();
         }
-        let request = focus.then(|| {
-            self.focus_requests = self.focus_requests.wrapping_add(1);
-            self.focus_requests
-        });
         let response = self.attachment.control().request_on_connection(connection, method, payload);
-        let session_id = focus.then(|| self.attachment.session().to_owned());
         let (tx, method) = (self.msg_tx.clone(), method.to_owned());
         self.tasks.spawn(async move {
             if let Err(e) = response.await {
                 let _ = tx.send(AppMsg::Status(format!("{method}: {e:#}")));
-                if let (Some(session_id), Some(request)) = (session_id, request) {
-                    let _ = tx.send(AppMsg::FocusFailed { connection, session_id, request });
-                }
             }
         });
-        request
     }
 
     fn copy(&mut self, text: &str) {
@@ -1014,6 +1000,7 @@ impl App {
                 | AppMsg::OpenForwardPrepared { .. }
                 | AppMsg::OpenAccepted { .. }
                 | AppMsg::PointerFocus(_)
+                | AppMsg::RelativeFocus(_)
                 | AppMsg::MouseMode(_)
                 | AppMsg::PaneResized { .. }
                 | AppMsg::SplitDone(_)
@@ -1099,18 +1086,7 @@ impl App {
                 }
             }
             AppMsg::PointerFocus(reply) => self.pointer_focus_replied(reply),
-            AppMsg::FocusFailed { connection, session_id, request } => {
-                if self.accepts(connection)
-                    && self.attachment.session() == session_id
-                    && self.pending_focus.as_ref().is_some_and(|pending| {
-                        pending.request == request
-                            && pending.connection == connection
-                            && pending.session == session_id
-                    })
-                {
-                    self.pending_focus = None;
-                }
-            }
+            AppMsg::RelativeFocus(reply) => self.relative_focus_replied(reply),
             AppMsg::PointerPasteFinished(id) => self.pointer_paste_finished(id),
             AppMsg::MouseMode(reply) => self.mouse_mode_replied(reply),
             AppMsg::Ports(reply) => self.on_ports(reply),
@@ -1345,6 +1321,7 @@ impl App {
     fn on_lost(&mut self, why: String) {
         self.status.take_if(|notice| notice == BARE_HTTP_NOTICE);
         self.cancel_rearrangement();
+        self.end_relative_focus(relative_focus::KEYS_UNCONFIRMED);
         self.held_keys.clear();
         self.clipboard.clear_view();
         self.retire_active_forwards();
@@ -1368,6 +1345,7 @@ impl App {
     }
 
     fn prepare_control_back(&mut self, connection: u64) {
+        self.end_relative_focus(relative_focus::KEYS_UNCONFIRMED);
         self.held_keys.clear();
         self.clipboard.clear_view();
         self.reset_navigation();

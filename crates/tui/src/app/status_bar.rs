@@ -70,6 +70,9 @@ impl App {
                     | KEY_NOT_SENT
                     | KEY_UNCONFIRMED
                     | PASTE_NOT_SENT
+                    | super::relative_focus::KEYS_UNCONFIRMED
+                    | super::relative_focus::KEYS_OVERFLOW
+                    | super::relative_focus::PASTE_UNCONFIRMED
             )
         };
         let status = match self.status.as_deref() {

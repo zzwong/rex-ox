@@ -5,7 +5,11 @@ use super::*;
 impl App {
     pub(super) fn prepare_creation(&mut self, connection: u64, failed: &'static str) -> Option<CreateAction> {
         match self.attachment.control().prepare_creation(connection) {
-            Ok(action) => Some(action),
+            Ok(action) => {
+                // Input to the new pane or the create's source must not overtake keys held for a focus move.
+                self.end_relative_focus(super::relative_focus::KEYS_UNCONFIRMED);
+                Some(action)
+            }
             Err(_) => {
                 self.status = Some(connection_status(self.attachment.control(), connection, failed));
                 self.dirty = true;
@@ -246,14 +250,9 @@ impl App {
         };
         if let Some(connection) = context.connection.filter(|&connection| self.accepts(connection)) {
             if method.starts_with("session.focus_") {
-                self.supersede_pointer_focus();
-                let target = self.relative_focus_target(method, &payload);
-                let session = self.attachment.session().to_owned();
-                let request = self.call_on(connection, method, payload);
-                self.pending_focus =
-                    target.zip(request).map(|(block, request)| PendingFocus { request, connection, session, block });
+                self.request_relative_focus(connection, method, payload);
             } else {
-                let _ = self.call_on(connection, method, payload);
+                self.call_on(connection, method, payload);
             }
         } else {
             self.connection_changed();

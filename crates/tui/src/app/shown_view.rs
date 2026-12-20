@@ -46,7 +46,7 @@ impl App {
 
     pub(super) fn reset_panes(&mut self) {
         self.cancel_rearrangement();
-        self.pending_focus = None;
+        self.end_relative_focus(super::relative_focus::KEYS_UNCONFIRMED);
         self.display.layout_changed();
         self.clear_pending_resize();
         self.clear_pending_split();
@@ -128,8 +128,8 @@ impl App {
         self.forget_pointer_targets(|block| !terminals.contains(block));
         let effects = self.attachment.apply_view(update);
         self.note_focus_view();
-        self.pending_focus = None;
         self.settle_pane_availability(connection);
+        self.relative_focus_viewed();
         self.cancel_ineligible_clipboard();
         self.check_recovered_mouse_modes();
         self.check_resume();

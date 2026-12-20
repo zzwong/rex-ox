@@ -105,6 +105,7 @@ impl App {
             self.transfer_details();
             return;
         }
+        self.end_relative_focus(super::relative_focus::KEYS_UNCONFIRMED);
         let Some(origin) = location(self.attachment.view(), self.attachment.session()) else { return };
         self.advance_navigation(connection, direction, origin, 0);
     }

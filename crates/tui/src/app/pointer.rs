@@ -537,6 +537,7 @@ impl App {
         }
         // A deliberate focus change takes over input routing, not the create's directory lookup.
         self.shell_creates.follow_pointer_focus();
+        self.end_relative_focus(super::relative_focus::KEYS_UNCONFIRMED);
         self.reset_navigation();
         let id = self.pointer.next_id();
         self.pointer.focus_id = id;
@@ -587,7 +588,7 @@ impl App {
     }
 
     pub(super) fn paste(&mut self, text: String, connection: Option<u64>) {
-        if self.reject_refresh_input() {
+        if self.refuse_paste_for_relative_focus() || self.reject_refresh_input() {
             return;
         }
         let Some(connection) = connection.filter(|&c| self.display.displayed() == Some(c) && self.accepts(c)) else {
