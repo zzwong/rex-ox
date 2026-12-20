@@ -27,3 +27,19 @@ async fn closed_screen_only_offers_undo_after_draw() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn closed_screen_session_name_opens_the_session_list() {
+    let (mut app, _, mut peer, _, _) = recovery_fixture().await;
+    let (mut reader, mut host) = host_reader(&mut app);
+    app.show_closed_session();
+    app.render_to(&mut Vec::new()).unwrap();
+    assert_eq!(app.display.target(), InputTarget::Pane(Some(1)));
+    assert!(app.painted_tabs.session_end > 0);
+    host_bytes(&mut app, &mut reader, &mut host, b"\x1b[<0;1;24M", 1).await;
+    assert!(matches!(app.overlay, Some(Overlay::Sessions(_))));
+    let list = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+    assert_eq!(list["method"], "session.list");
+    peer.answer(&list, json!({"sessions":[]})).await;
+    no_request(&mut peer).await;
+}

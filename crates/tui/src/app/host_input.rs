@@ -234,7 +234,19 @@ impl App {
                 }
             }
             Event::Mouse(m) if self.host_picker.is_none() && self.overlay.is_none() && self.copy_mode.is_none() => {
-                self.on_mouse(m)
+                use crossterm::event::MouseEventKind::{Down, ScrollDown, ScrollLeft, ScrollRight, ScrollUp};
+                let same_target = received.target == self.display.target();
+                let fresh = matches!(m.kind, Down(_) | ScrollUp | ScrollDown | ScrollLeft | ScrollRight);
+                // A repaint can put terminal content where the user clicked a heading.
+                if !fresh || (same_target && received.target.layout_epoch() == Some(self.display.epoch())) {
+                    self.on_mouse(m);
+                } else {
+                    let local_view = same_target
+                        && matches!(received.target, InputTarget::Pane(_))
+                        && self.current_input_view().is_none()
+                        && self.prev.is_some();
+                    self.on_unstamped_mouse(m, local_view);
+                }
             }
             _ => {}
         }
@@ -464,7 +476,7 @@ impl App {
     }
 
     pub(super) fn scroll_page(&mut self, block: &str, up: bool) {
-        let rows = self.placement.panes().find(|(b, _)| *b == block).map_or(1, |(_, r)| r.h.max(2) - 1);
+        let rows = self.placement.content_rect(block).map_or(1, |r| r.h.max(2) - 1);
         if let Some(mut surface) = self.terminals.surface(block) {
             surface.scroll(if up { -(rows as isize) } else { rows as isize });
             self.dirty = true;

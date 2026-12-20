@@ -355,7 +355,7 @@ under the revision that adds it.
 | r45 | The five creates accept `host` on a block to run it on another server from `hosts.list`. Below r45 the server ignores `host` and creates the block itself. Neither client sends it. |
 | r46 | According to the server's notes, requests accept `forwarded_for` and `data.connect` accepts `channel_nonce`. An invalid `channel_nonce` fails with `bad_request` from r46; an invalid `forwarded_for` failed only at r47. Neither client sends either. |
 | r47 | Blocks and flavors carry `ui`, the kinds of user interface a block presents, in order of preference. Terminal blocks list `["terminal"]`. Both clients follow it from r47; see [Block interfaces from r47](#block-interfaces-from-r47). |
-| r48 | A block that runs on another host carries `host`, the ID of its record in `hosts.list`. The two-server probe saw it in attach and bootstrap views, `session.view`, `session.list_blocks`, `session.describe_block` and `block_created`. The same remote pane omitted it at r47; local panes on stable 1.0.1 r30/r31 and on the newer fixtures omitted it too. Neither client reads it. See [Blocks on another host from r48](#blocks-on-another-host-from-r48). |
+| r48 | A block that runs on another host carries `host`, the ID of its record in `hosts.list`. The two-server probe saw it in attach and bootstrap views, `session.view`, `session.list_blocks`, `session.describe_block` and `block_created`. The same remote pane omitted it at r47; local panes on stable 1.0.1 r30/r31 and on the newer fixtures omitted it too. `rex-tui` shows a host label when the view includes this field. `rex-gui` does not show the label. See [Blocks on another host from r48](#blocks-on-another-host-from-r48). |
 | r49 | Blocks and flavors can carry `drag` and `drop`, what can be dragged out of a block and what it accepts. On snapshot.3468 terminal blocks list `drop: ["file", "directory"]`, and the file browser flavor lists `drag: true` as well. `com.superlogical.terminal.drop` and `com.superlogical.fs.drag` stop answering `revision_too_low`. Neither client reads the members or calls the methods. A file dropped on a pane in `rex-gui` still goes through the terminal upload of **Insert File…**. |
 | r50 | Nothing in those calls and events. According to the server's notes, a Tailscale `error` can be set while `state` is `starting`, as a notice rather than a failure, and a peer below r50 receives the same pair. `rex-gui` reports no Tailscale failure while `state` is `starting`, whatever `error` holds, at any revision. A unit test covers this; Tailscale was not enabled in the lab. |
 | r51 | Nothing in those calls and events. According to the server's notes, it changes details of drop content transfers. Neither client calls the drop methods. |
@@ -670,8 +670,15 @@ the pane from the session view and the block list. Typing and closing also
 passed on headless GNOME Wayland with a client that offered up to r52,
 where the revision was not read back. `rex-tui` passed the same check in a
 PTY at each of r48 through r52, closing the pane with **Close pane**, and
-its local help showed the negotiated revision. Neither client shows which
-host a pane runs on.
+its local help showed the negotiated revision.
+
+`rex-tui` reads `hosts.list` on the attached connection when an accepted
+view has a nonblank `host` ID. The pane shows the record's label or
+**Another host** when the label cannot be resolved. A `hosts_changed`
+notice updates the label without a new view. If the field is absent,
+there is no label. This includes the same remote pane at r47 and local
+panes on stable Rex Server 1.0.1 at r31. `rex-gui` does not show the pane's
+host label.
 
 ### Two-server pane host probe
 
@@ -731,6 +738,13 @@ change notices, and successful removal to exit zero.
 The probe exercised local Unix control sockets and the wire sequences
 used by the clients. It did not launch either client or qualify
 permission-restricted connections, display or PTY behavior.
+
+A separate `rex-tui` PTY check used the same fixture. The label appeared
+on 1.0.2-snapshot.3468 at r48 and r55, on 1.1.0-preview.1 at r55 and
+r57, and on 1.1.0-snapshot.3518 at r57. At all five pins, a rename
+updated the label and removal showed **Another host**. Neither edit
+changed the session view or sent a terminal resize. There was no label
+on 1.0.2-snapshot.3468 at r47 or on stable 1.0.1 at r30 and r31.
 
 ## Network plugins from r53
 

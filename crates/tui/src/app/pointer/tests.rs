@@ -15,6 +15,8 @@ use crate::{
     layout::place_window,
 };
 
+mod local;
+
 fn terminal() -> Terminal {
     Terminal::new(Options { cols: 40, rows: 19, ..Options::default() }).unwrap()
 }
@@ -43,7 +45,7 @@ async fn fixture() -> (App, Inbox, Peer, TcpListener, mpsc::UnboundedReceiver<co
     let inbox = Inbox { data, messages };
     app.placement = place_window(app.active_window().unwrap(), app.pane_area());
     app.display.frame_drawn(Some(1), 1);
-    app.display.publish_target(InputTarget::Pane(Some(1))).unwrap();
+    app.display.publish_target(InputTarget::Layout { connection: 1, epoch: app.display.epoch() }).unwrap();
     for block in ["left", "right"] {
         let stream = install_fixture_stream(&mut app, block);
         open_snapshot(&mut app, stream, block, &terminal());

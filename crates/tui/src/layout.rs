@@ -4,6 +4,8 @@
 //! ratios, rather than scaling each node's fractional rect, keeps exactly one
 //! border cell between neighbours at every size.
 
+use std::collections::HashMap;
+
 use rex_core::{
     session::{PaneResize, create::Direction},
     view::Window,
@@ -96,15 +98,85 @@ pub struct Layer {
     pub frame: Option<FloatFrame>,
     pub panes: Vec<(String, Rect)>,
     pub borders: Vec<Border>,
+    pub pane_headings: HashMap<String, PaneHeading>,
+}
+
+#[derive(Debug)]
+pub struct PaneHeading {
+    pub text: String,
+    pub content: Rect,
+}
+
+impl PaneHeading {
+    pub fn row(&self) -> Rect {
+        Rect { y: self.content.y - 1, h: 1, ..self.content }
+    }
 }
 
 #[derive(Debug)]
 pub struct FloatFrame {
     pub rect: Rect,
     pub label: String,
+    single_pane: Option<String>,
+    pub host_heading: Option<String>,
+}
+
+impl Layer {
+    fn content_rect(&self, id: &str, outer: Rect) -> Rect {
+        self.pane_headings.get(id).map_or(outer, |heading| heading.content)
+    }
 }
 
 impl Placement {
+    pub fn add_pane_headings(&mut self, mut heading: impl FnMut(&str, u16) -> Option<String>) {
+        for layer in &mut self.layers {
+            if let Some(frame) = &mut layer.frame
+                && let Some(id) = &frame.single_pane
+            {
+                frame.host_heading = heading(id, frame.rect.w.saturating_sub(2));
+            }
+            let framed_pane = layer.frame.as_ref().and_then(|frame| frame.single_pane.as_deref());
+            for (id, rect) in &layer.panes {
+                if rect.h > 1
+                    && framed_pane != Some(id)
+                    && let Some(text) = heading(id, rect.w)
+                {
+                    let content = Rect { y: rect.y + 1, h: rect.h - 1, ..*rect };
+                    layer.pane_headings.insert(id.clone(), PaneHeading { text, content });
+                }
+            }
+        }
+    }
+
+    pub fn content_rect(&self, block: &str) -> Option<Rect> {
+        self.layers.iter().find_map(|layer| {
+            let (_, outer) = layer.panes.iter().find(|(id, _)| id == block)?;
+            Some(layer.content_rect(block, *outer))
+        })
+    }
+
+    pub fn content_at(&self, x: u16, y: u16) -> Option<(&str, Rect)> {
+        // A float can cover the pane below even where the float has no content cell.
+        let (layer, (id, outer)) = self
+            .layers_at(x, y)
+            .find_map(|layer| Some((layer, layer.panes.iter().rev().find(|(_, r)| r.contains(x, y))?)))?;
+        let rect = layer.content_rect(id, *outer);
+        rect.contains(x, y).then_some((id, rect))
+    }
+
+    pub fn pane_heading_at(&self, x: u16, y: u16) -> Option<&str> {
+        self.layers_at(x, y).find_map(|layer| {
+            if let Some(frame) = &layer.frame
+                && frame.host_heading.is_some()
+                && frame.rect.y == y
+                && frame.rect.contains(x, y)
+            {
+                return frame.single_pane.as_deref();
+            }
+            layer.pane_headings.iter().find_map(|(id, heading)| heading.row().contains(x, y).then_some(id.as_str()))
+        })
+    }
+
     pub fn panes(&self) -> impl Iterator<Item = &(String, Rect)> {
         self.layers.iter().flat_map(|l| &l.panes)
     }
@@ -123,10 +195,6 @@ impl Placement {
         let zoomed = view.fullscreen_zoomed_block_id().is_some() || view.tiled_zoomed_block_id().is_some();
         // Focusing the new tile can end a zoom, so it must fit at the anchor's unzoomed size too.
         fits(self) && (!zoomed || fits(&place(window, area, false)))
-    }
-
-    pub fn pane_at(&self, x: u16, y: u16) -> Option<&(String, Rect)> {
-        self.layers_at(x, y).find_map(|l| l.panes.iter().rev().find(|(_, r)| r.contains(x, y)))
     }
 
     pub fn border_at(&self, x: u16, y: u16) -> Option<&Border> {
@@ -212,7 +280,8 @@ fn place(window: &Value, area: Rect, honor_zoom: bool) -> Placement {
                 .and_then(|b| b["label"].as_str())
                 .unwrap_or_default()
                 .to_owned();
-            placed.frame = Some(FloatFrame { rect, label });
+            let single_pane = node["block_id"].as_str().map(str::to_owned);
+            placed.frame = Some(FloatFrame { rect, label, single_pane, host_heading: None });
             // Keep the frame instead of rendering through it if no interior fits.
             if w >= 3 && h >= 3 {
                 place_node(node, Rect { x: rect.x + 1, y: rect.y + 1, w: w - 2, h: h - 2 }, &mut placed);
@@ -380,10 +449,10 @@ mod tests {
         let area = Rect { x: 0, y: 0, w: 20, h: 20 };
         for front in ["b", "a"] {
             let p = place_window(&w, area);
-            assert_eq!(p.pane_at(0, 0), Some(&("tile".to_owned(), area)));
-            assert_eq!(p.pane_at(8, 8).map(|(id, _)| id.as_str()), Some(front));
+            assert_eq!(p.content_at(0, 0), Some(("tile", area)));
+            assert_eq!(p.content_at(8, 8).map(|(id, _)| id), Some(front));
             let frame_x = if front == "b" { 6 } else { 4 };
-            assert!(p.pane_at(frame_x, 8).is_none());
+            assert!(p.content_at(frame_x, 8).is_none());
             w["layers"].as_array_mut().unwrap().swap(1, 2);
         }
     }
@@ -421,7 +490,7 @@ mod tests {
             assert_eq!(p.panes().cloned().collect::<Vec<_>>(), [("a".to_owned(), area), ("f".to_owned(), interior)]);
             assert_eq!(p.layers.len(), 2);
             assert_eq!(p.layers[1].frame.as_ref().unwrap().rect, frame);
-            assert_eq!(p.pane_at(45, 9).map(|(id, _)| id.as_str()), Some("f"));
+            assert_eq!(p.content_at(45, 9), Some(("f", interior)));
             assert!(p.border_at(44, 2).is_none());
         }
 
