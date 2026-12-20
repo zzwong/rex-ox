@@ -4,8 +4,7 @@
 use std::time::Instant;
 
 use gpui_kit::{prelude::*, *};
-use rex_core::session;
-use serde_json::{Value, json};
+use rex_core::session::{self, FocusRequest};
 
 use crate::{
     activity::{Progress, Record, State, TabMark, process_name},
@@ -35,12 +34,11 @@ pub enum Aim {
 }
 
 impl Aim {
-    /// The call that makes this what `session` shows. `session.focus_block`
-    /// also makes the pane's tab active, in the same revision.
-    pub fn focus(&self, session: &str) -> (&'static str, Value) {
+    /// Focusing a pane also makes its tab active in the same revision.
+    pub fn focus(self) -> FocusRequest {
         match self {
-            Aim::Tab(w) => ("session.focus_window", json!({"session_id": session, "window_id": w})),
-            Aim::Pane(b) => ("session.focus_block", json!({"session_id": session, "block_id": b})),
+            Aim::Tab(window) => FocusRequest::Window(window),
+            Aim::Pane(block) => FocusRequest::Block(block),
         }
     }
 }
@@ -952,10 +950,7 @@ mod tests {
         assert_eq!(p.action(), Action::Go("s".into(), Aim::Pane("s/p/p".into())));
         assert_eq!(tab("s", "t").action(), Action::Go("s".into(), Aim::Tab("s/t".into())));
         assert_eq!(place(Kind::Session, "s", "s").action(), Action::Switch("s".into()));
-        assert_eq!(
-            Aim::Pane("b".into()).focus("s"),
-            ("session.focus_block", json!({"session_id": "s", "block_id": "b"}))
-        );
+        assert_eq!(Aim::Pane("b".into()).focus(), FocusRequest::Block("b".into()));
     }
 
     #[::core::prelude::v1::test]

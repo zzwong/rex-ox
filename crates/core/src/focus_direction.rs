@@ -62,6 +62,15 @@ impl Direction {
         }
     }
 
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Up => "up",
+            Self::Down => "down",
+        }
+    }
+
     /// Mirrors left and up so every move goes toward larger coordinates.
     fn axes(self, r: Rect) -> Axes {
         let (start, end, low, high) = match self {

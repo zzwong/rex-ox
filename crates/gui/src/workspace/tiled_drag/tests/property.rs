@@ -355,8 +355,12 @@ fn property_tiled_drops() {
                     Ok(Ordered::Call(method, payload)) => {
                         panic!("{SUITE}, seed {seed}, {trace:?}: unexpected ordered call {method} {payload}")
                     }
-                    Ok(Ordered::Focus { method, payload, .. }) => {
-                        panic!("{SUITE}, seed {seed}, {trace:?}: unexpected ordered focus {method} {payload}")
+                    Ok(Ordered::Focus { call, .. }) => {
+                        panic!(
+                            "{SUITE}, seed {seed}, {trace:?}: unexpected ordered focus {} {}",
+                            call.method(),
+                            call.into_payload()
+                        )
                     }
                     Ok(job) => panic!(
                         "{SUITE}, seed {seed}, {trace:?}: unexpected ordered job {:?}",

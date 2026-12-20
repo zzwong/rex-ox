@@ -1,4 +1,7 @@
-use rex_core::{focus_direction, view::Window};
+use rex_core::{
+    focus_direction::{self, Direction},
+    view::Window,
+};
 
 use super::super::Workspace;
 
@@ -7,7 +10,7 @@ impl Workspace {
         &self,
         tab: Window<'v>,
         origin: &str,
-        direction: &str,
+        direction: Direction,
         wrap: bool,
         recent: &[&str],
     ) -> Option<&'v str> {
@@ -17,7 +20,7 @@ impl Workspace {
             tab,
             self.stage_layer().map(|(layer, _)| layer),
             origin,
-            focus_direction::Direction::parse(direction)?,
+            direction,
             wrap,
             |id| blocks.get(id) == Some(&surface),
             recent,

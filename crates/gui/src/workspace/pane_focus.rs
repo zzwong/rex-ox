@@ -2,7 +2,8 @@ use std::cell::{Cell, RefCell};
 
 use rex_core::{
     control::{self, Control},
-    session,
+    focus_direction::Direction,
+    session::{self, FocusRequest},
     view::SessionView,
 };
 use serde_json::{Value, json};
@@ -330,6 +331,56 @@ impl FocusCompletion {
     }
 }
 
+pub(super) enum FocusCall {
+    Select { session: String, request: FocusRequest },
+    Mutation { method: &'static str, payload: Value },
+}
+
+impl FocusCall {
+    pub(super) fn select(session: &str, request: FocusRequest) -> Self {
+        Self::Select { session: session.to_owned(), request }
+    }
+
+    pub(super) fn mutation(method: &'static str, payload: Value) -> Self {
+        Self::Mutation { method, payload }
+    }
+
+    pub(super) fn selection(&self) -> Option<&FocusRequest> {
+        match self {
+            Self::Select { request, .. } => Some(request),
+            Self::Mutation { .. } => None,
+        }
+    }
+
+    pub(super) fn method(&self) -> &'static str {
+        match self {
+            Self::Select { request, .. } => request.method(),
+            Self::Mutation { method, .. } => method,
+        }
+    }
+
+    pub(super) fn into_payload(self) -> Value {
+        match self {
+            Self::Select { session, request } => request.payload(&session),
+            Self::Mutation { payload, .. } => payload,
+        }
+    }
+
+    pub(super) fn uses_server_focus(&self) -> bool {
+        match self {
+            Self::Select { request, .. } => match request {
+                FocusRequest::Block(_) | FocusRequest::Window(_) => false,
+                FocusRequest::Direction { .. }
+                | FocusRequest::NextPane { .. }
+                | FocusRequest::PreviousPane { .. }
+                | FocusRequest::NextWindow { .. }
+                | FocusRequest::PreviousWindow { .. } => true,
+            },
+            Self::Mutation { method, payload } => uses_server_focus(method, payload),
+        }
+    }
+}
+
 /// The latest receipt covers earlier jobs because the worker submits them in FIFO order.
 #[derive(Default)]
 pub(super) struct FocusOrder(RefCell<Option<FocusReceipt>>);
@@ -363,21 +414,12 @@ impl FocusOrder {
         &mut self,
         tx: &OrderedTx,
         connection: u64,
-        method: &'static str,
-        payload: Value,
+        call: FocusCall,
         completed: Option<FocusCompletion>,
         ignore_missing: bool,
     ) {
         let sent = self.track(connection);
-        let _ = tx.send(Ordered::Focus {
-            connection,
-            method,
-            payload,
-            sent,
-            completed,
-            ignore_missing,
-            error_notice: None,
-        });
+        let _ = tx.send(Ordered::Focus { connection, call, sent, completed, ignore_missing, error_notice: None });
     }
 
     pub(super) fn pending(&self, connection: u64) -> bool {
@@ -399,8 +441,12 @@ pub(super) enum FocusErrors {
     AnythingTab(String),
 }
 
-pub(super) fn focus_direction_payload(session_id: &str, direction: &str, command: &Command) -> Value {
-    json!({"session_id": session_id, "direction": direction, "wrap": matches!(command, Command::Focus(_))})
+pub(super) fn command_direction(command: &Command) -> Option<(Direction, bool)> {
+    match command {
+        Command::Focus(name) => Some((Direction::parse(name)?, true)),
+        Command::FocusNoWrap(name) => Some((Direction::parse(name)?, false)),
+        _ => None,
+    }
 }
 
 impl Workspace {
@@ -563,61 +609,49 @@ impl Workspace {
                 && !self.announced_after(self.shown_id(), self.view_floor()))
     }
 
-    pub(super) fn submit_focus(&mut self, method: &'static str, payload: Value) {
-        if !self.main_stage_requires_address() {
-            return self.submit_focus_ordinary(method, payload);
-        }
+    pub(super) fn submit_focus(&mut self, request: FocusRequest) {
+        let call = FocusCall::select(self.shown_id(), request);
         self.selecting_focus();
-        self.submit_presenter_focus(method, payload, FocusErrors::Report);
+        self.submit_focus_call(call, FocusErrors::Report);
     }
 
-    fn submit_focus_ordinary(&mut self, method: &'static str, payload: Value) {
+    pub(super) fn submit_focus_mutation(&mut self, method: &'static str, payload: Value) {
         self.selecting_focus();
-        self.submit_selected_focus(method, payload, FocusErrors::Report);
+        self.submit_focus_call(FocusCall::mutation(method, payload), FocusErrors::Report);
     }
 
-    pub(super) fn submit_selected_focus(&mut self, method: &'static str, payload: Value, errors: FocusErrors) {
-        if !self.main_stage_requires_address() {
-            return self.submit_selected_focus_ordinary(method, payload, errors);
+    pub(super) fn submit_selected_focus(&mut self, session: &str, request: FocusRequest, errors: FocusErrors) {
+        self.submit_focus_call(FocusCall::select(session, request), errors);
+    }
+
+    fn submit_focus_call(&mut self, call: FocusCall, errors: FocusErrors) {
+        if self.main_stage_requires_address() {
+            self.submit_presenter_focus(call, errors);
+        } else {
+            self.submit_ordinary_focus(call, errors);
         }
-        self.submit_presenter_focus(method, payload, errors);
     }
 
-    fn submit_selected_focus_ordinary(&mut self, method: &'static str, payload: Value, errors: FocusErrors) {
+    fn submit_ordinary_focus(&mut self, call: FocusCall, errors: FocusErrors) {
         self.expect_focus_change();
         let navigation = self.navigation;
         let connection = self.accepted_epoch();
         let Some(ctl) = self.installed_control().cloned().filter(|_| self.current_control(connection)) else { return };
-        let block = (method == "session.focus_block")
-            .then(|| payload["block_id"].as_str())
-            .flatten()
-            .filter(|block| self.snapshot().block(block).is_some())
-            .map(str::to_owned);
-        let predicted = match method {
-            "session.focus_direction"
-            | "session.focus_next_pane"
-            | "session.focus_previous_pane"
-            | "session.focus_next_window"
-            | "session.focus_previous_window" => self.relative_focus_block(method, &payload),
-            _ => block.clone(),
-        };
+        let selection = call.selection();
+        let block = self.known_focus_block(selection);
+        let predicted = block.clone().or_else(|| self.relative_focus_block(selection?));
         if let Some(target) = predicted.as_deref() {
             self.set_input_focus(connection, self.shown_id(), Some(target));
         }
         let mut completed = self.expect_pane_focus(block, None);
-        let relative = matches!(method, "session.focus_next_window" | "session.focus_previous_window");
-        if (method == "session.focus_window" || relative)
-            && let Some(source) = self.main_tab_id()
-        {
+        if let Some(source) = self.main_tab_id() {
+            let has_other_tabs = self.snapshot().windows().nth(1).is_some();
             // Relative requests resolve on the server, possibly after a reorder.
-            let target = if relative {
-                (self.snapshot().windows().nth(1).is_some()).then_some(if method == "session.focus_next_window" {
-                    "next tab"
-                } else {
-                    "previous tab"
-                })
-            } else {
-                payload["window_id"].as_str().filter(|tab| *tab != source || self.snapshot().windows().nth(1).is_some())
+            let target = match selection {
+                Some(FocusRequest::NextWindow { .. }) if has_other_tabs => Some("next tab"),
+                Some(FocusRequest::PreviousWindow { .. }) if has_other_tabs => Some("previous tab"),
+                Some(FocusRequest::Window(tab)) if tab != source || has_other_tabs => Some(tab.as_str()),
+                _ => None,
             };
             if let Some(target) = target {
                 let choice = (navigation, source.to_owned(), target.to_owned());
@@ -633,11 +667,12 @@ impl Workspace {
             && self.focus_order.pending(connection)
         {
             // Keep later choices behind this one too, even once the first request has been sent.
-            self.focus_order.queue(tx, connection, method, payload, Some(completed), ignore_missing);
+            self.focus_order.queue(tx, connection, call, Some(completed), ignore_missing);
             return;
         }
         // Keep ordinary focus in input order without waiting for the ordered worker.
-        let answer = ctl.request_on_connection(connection, method, payload);
+        let method = call.method();
+        let answer = ctl.request_on_connection(connection, method, call.into_payload());
         let settled = self.navigation_after_focus();
         let tx = self.msg_tx.clone();
         self.rt.spawn(async move {
@@ -654,22 +689,23 @@ impl Workspace {
         });
     }
 
+    fn known_focus_block(&self, selection: Option<&FocusRequest>) -> Option<String> {
+        let Some(FocusRequest::Block(block)) = selection else { return None };
+        self.snapshot().block(block).is_some().then(|| block.clone())
+    }
+
     /// Predicts a relative focus target for availability checks while the server resolves the request.
-    fn relative_focus_block(&self, method: &'static str, payload: &Value) -> Option<String> {
-        let wrap = payload["wrap"].as_bool().unwrap_or(false);
+    fn relative_focus_block(&self, request: &FocusRequest) -> Option<String> {
         let displayed = |pane: &str| self.surface_presents(super::presenters::Presenter::Main, pane);
-        match method {
-            "session.focus_direction" | "session.focus_next_pane" | "session.focus_previous_pane" => {
-                let origin = self.stage_focused_block()?;
-                if !displayed(origin) {
-                    return None;
-                }
-                if method == "session.focus_direction" {
-                    let tab = self.stage_tab()?;
-                    let recent = self.history.recent_panes(self.shown_id(), tab.id()?);
-                    let direction = payload["direction"].as_str()?;
-                    return self.directional_pane(tab, origin, direction, wrap, &recent).map(str::to_owned);
-                }
+        match *request {
+            FocusRequest::Direction { direction, wrap } => {
+                let origin = self.stage_focused_block().filter(|id| displayed(id))?;
+                let tab = self.stage_tab()?;
+                let recent = self.history.recent_panes(self.shown_id(), tab.id()?);
+                self.directional_pane(tab, origin, direction, wrap, &recent).map(str::to_owned)
+            }
+            FocusRequest::NextPane { wrap } | FocusRequest::PreviousPane { wrap } => {
+                let origin = self.stage_focused_block().filter(|id| displayed(id))?;
                 let area = self.surface.stage_area;
                 let area = if area.size.width.as_f32() > 0.0 && area.size.height.as_f32() > 0.0 {
                     area
@@ -681,114 +717,110 @@ impl Workspace {
                 };
                 let stage = crate::split::place_window(self.stage_tab()?.raw(), area, self.gap());
                 let ids = stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
-                relative::cycle(&ids, origin, method == "session.focus_next_pane", wrap).map(str::to_owned)
+                relative::cycle(&ids, origin, matches!(request, FocusRequest::NextPane { .. }), wrap).map(str::to_owned)
             }
-            "session.focus_next_window" | "session.focus_previous_window" => {
-                let tab = relative::cycle(
-                    &self.shown_tab_order(),
-                    self.main_tab_id()?,
-                    method == "session.focus_next_window",
-                    wrap,
-                )?;
-                self.snapshot().window(tab)?.focused_block_id().map(str::to_owned)
+            FocusRequest::NextWindow { wrap } | FocusRequest::PreviousWindow { wrap } => {
+                let tab = self.relative_tab_choice(request, wrap)?;
+                self.snapshot().window(&tab)?.focused_block_id().map(str::to_owned)
             }
-            _ => None,
+            FocusRequest::Block(_) | FocusRequest::Window(_) => None,
         }
     }
 
-    fn addressed_focus(&self, method: &'static str, payload: Value) -> Option<(&'static str, Value)> {
-        let wrap = payload["wrap"].as_bool().unwrap_or(false);
-        match method {
-            "session.focus_next_window" | "session.focus_previous_window" => {
-                let tab = relative::cycle(
-                    &self.shown_tab_order(),
-                    self.main_tab_id()?,
-                    method == "session.focus_next_window",
-                    wrap,
-                )?;
-                Some(("session.focus_window", json!({"session_id": self.shown_id(), "window_id": tab})))
+    fn relative_tab_choice(&self, request: &FocusRequest, wrap: bool) -> Option<String> {
+        relative::cycle(
+            &self.shown_tab_order(),
+            self.main_tab_id()?,
+            matches!(request, FocusRequest::NextWindow { .. }),
+            wrap,
+        )
+        .map(str::to_owned)
+    }
+
+    fn addressed_focus(&self, request: FocusRequest) -> Option<FocusRequest> {
+        match request {
+            FocusRequest::Block(_) | FocusRequest::Window(_) => Some(request),
+            FocusRequest::NextWindow { wrap } | FocusRequest::PreviousWindow { wrap } => {
+                self.relative_tab_choice(&request, wrap).map(FocusRequest::Window)
             }
-            "session.focus_direction" | "session.focus_next_pane" | "session.focus_previous_pane" => {
-                if self.main_window_input_pending() {
-                    return None;
-                }
-                let block = if method == "session.focus_direction" {
-                    self.relative_focus_block(method, &payload)?
-                } else {
-                    let origin = self.stage_focused_block()?;
-                    let displayed = |pane: &str| self.surface_presents(super::presenters::Presenter::Main, pane);
-                    if !displayed(origin) {
-                        return None;
-                    }
-                    let stage =
-                        crate::split::place_window(self.stage_tab()?.raw(), self.surface.stage_area, self.gap());
-                    let ids =
-                        stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
-                    relative::cycle(&ids, origin, method == "session.focus_next_pane", wrap)?.to_owned()
-                };
-                Some(("session.focus_block", json!({"session_id": self.shown_id(), "block_id": block})))
+            _ if self.main_window_input_pending() => None,
+            FocusRequest::Direction { .. } => self.relative_focus_block(&request).map(FocusRequest::Block),
+            FocusRequest::NextPane { wrap } | FocusRequest::PreviousPane { wrap } => {
+                let displayed = |pane: &str| self.surface_presents(super::presenters::Presenter::Main, pane);
+                let origin = self.stage_focused_block().filter(|id| displayed(id))?;
+                let stage = crate::split::place_window(self.stage_tab()?.raw(), self.surface.stage_area, self.gap());
+                let ids = stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
+                relative::cycle(&ids, origin, matches!(request, FocusRequest::NextPane { .. }), wrap)
+                    .map(|block| FocusRequest::Block(block.to_owned()))
             }
-            _ if uses_server_focus(method, &payload) => None,
-            _ => Some((method, payload)),
         }
     }
 
-    fn submit_presenter_focus(&mut self, method: &'static str, payload: Value, errors: FocusErrors) {
+    fn submit_presenter_focus(&mut self, call: FocusCall, errors: FocusErrors) {
         if self.post_restore.is_some() {
             return;
         }
-        let directional = method == "session.focus_direction";
-        let relative_pane = directional || matches!(method, "session.focus_next_pane" | "session.focus_previous_pane");
-        let Some((method, payload)) = self.addressed_focus(method, payload) else { return };
-        let surface = if directional {
-            let Some(target) = payload["block_id"]
-                .as_str()
-                .and_then(|id| self.directional_block_target(super::presenters::Presenter::Main, id))
-            else {
-                return;
-            };
-            Some(target)
-        } else {
-            if !self.allows_quick_rpc(method, &payload) {
-                return;
+        let directional = matches!(call.selection(), Some(FocusRequest::Direction { .. }));
+        let relative_pane = directional
+            || matches!(call.selection(), Some(FocusRequest::NextPane { .. } | FocusRequest::PreviousPane { .. }));
+        let call = match call {
+            FocusCall::Select { session, request } => {
+                let Some(request) = self.addressed_focus(request) else { return };
+                FocusCall::Select { session, request }
             }
-            if self.is_quick_terminal()
-                && let Some(id) = payload["block_id"].as_str()
-            {
-                let Some(target) = self.quick_pane_target(id) else { return };
+            mutation if mutation.uses_server_focus() => return,
+            mutation => mutation,
+        };
+        let surface = if directional {
+            let Some(FocusRequest::Block(block)) = call.selection() else { return };
+            let Some(target) = self.directional_block_target(super::presenters::Presenter::Main, block) else { return };
+            Some(target)
+        } else if self.is_quick_terminal() {
+            let block = match &call {
+                FocusCall::Select { session, request: FocusRequest::Block(block) }
+                    if session == self.shown_id()
+                        && self.surface_presents(super::presenters::Presenter::Main, block) =>
+                {
+                    Some(block.as_str())
+                }
+                FocusCall::Mutation { method, payload } if self.allows_quick_rpc(method, payload) => {
+                    payload["block_id"].as_str()
+                }
+                _ => return,
+            };
+            if let Some(block) = block {
+                let Some(target) = self.quick_pane_target(block) else { return };
                 Some(target)
             } else {
                 None
             }
+        } else {
+            None
         };
         self.expect_focus_change();
         let navigation = self.navigation;
         let connection = self.accepted_epoch();
         let Some(ctl) = self.installed_control().cloned().filter(|_| self.current_control(connection)) else { return };
-        let block = (method == "session.focus_block")
-            .then(|| payload["block_id"].as_str())
-            .flatten()
-            .filter(|block| self.snapshot().block(block).is_some())
-            .map(str::to_owned);
-        let explicit = matches!(method, "session.focus_block" | "session.focus_window");
-        let target = if method == "session.focus_block" {
-            let block = payload["block_id"].as_str();
-            let tab = block.and_then(|block| self.snapshot().window_of(block)?.id());
-            (tab, block)
-        } else if method == "session.focus_window" {
-            (payload["window_id"].as_str(), None)
-        } else {
-            (self.main_tab_id(), None)
+        let selection = call.selection();
+        let block = self.known_focus_block(selection);
+        let (tab, addressed_block) = match selection {
+            Some(FocusRequest::Block(block)) => {
+                (self.snapshot().window_of(block).and_then(|tab| tab.id()), Some(block.as_str()))
+            }
+            Some(FocusRequest::Window(tab)) => (Some(tab.as_str()), None),
+            _ => (self.main_tab_id(), None),
         };
         let main = MainFocus {
             since: self.view_floor(),
-            tab: target.0.map(str::to_owned),
-            block: target.1.map(str::to_owned),
-            explicit,
-            require_active: method != "session.focus_window" && method.starts_with("session.focus_"),
+            tab: tab.map(str::to_owned),
+            block: addressed_block.map(str::to_owned),
+            explicit: selection.is_some(),
+            require_active: addressed_block.is_some(),
             allow_fallback: false,
         };
-        if explicit && let Some(tab) = main.tab.as_deref() {
+        if main.explicit
+            && let Some(tab) = main.tab.as_deref()
+        {
             self.choose_main_tab(tab);
             self.sync_main_tab_shelf();
         }
@@ -812,9 +844,10 @@ impl Workspace {
         }
         // Restore reads behind presenter choices in the same worker.
         if let Some(tx) = &self.ordered_tx {
-            self.presenter_focus_order.queue(tx, connection, method, payload, Some(completed), ignore_missing);
+            self.presenter_focus_order.queue(tx, connection, call, Some(completed), ignore_missing);
         } else {
-            let answer = ctl.request_on_connection(connection, method, payload);
+            let method = call.method();
+            let answer = ctl.request_on_connection(connection, method, call.into_payload());
             let tx = self.msg_tx.clone();
             let quiet = completed.hold.as_ref().map(super::directional_hold::HoldLink::quiet);
             self.rt.spawn(async move {
@@ -877,14 +910,20 @@ impl Workspace {
             && let Some(tx) = self.ordered_tx.clone()
         {
             let completed = self.expect_compound_focus().unwrap();
-            self.presenter_focus_order.queue(&tx, connection, method, payload, Some(completed), false);
+            self.presenter_focus_order.queue(
+                &tx,
+                connection,
+                FocusCall::mutation(method, payload),
+                Some(completed),
+                false,
+            );
         }
     }
 
     pub(super) fn queue_moved_pane_focus(&mut self, tab: &str, block: &str) {
-        let payload = json!({"session_id": self.shown_id(), "block_id": block});
+        let call = FocusCall::select(self.shown_id(), FocusRequest::Block(block.to_owned()));
         if !self.presenters.has_assignments() {
-            self.call_ordered("session.focus_block", payload);
+            self.call_ordered(call.method(), call.into_payload());
             return;
         }
         let Some(connection) = self.forward_connection() else { return };
@@ -900,7 +939,7 @@ impl Workspace {
             allow_fallback: false,
         };
         let completed = self.expect_focus_target(Some(block.to_owned()), None, Some(main));
-        self.presenter_focus_order.queue(&tx, connection, "session.focus_block", payload, Some(completed), false);
+        self.presenter_focus_order.queue(&tx, connection, call, Some(completed), false);
     }
 
     pub(super) fn queue_script_action(&mut self, payload: Value, target: Option<SurfaceTarget>) {
@@ -912,7 +951,13 @@ impl Workspace {
         let Some(connection) = self.forward_connection() else { return };
         let mut completed = self.expect_binding_focus();
         completed.surface = target;
-        self.presenter_focus_order.queue(&tx, connection, "client.action", payload, Some(completed), false);
+        self.presenter_focus_order.queue(
+            &tx,
+            connection,
+            FocusCall::mutation("client.action", payload),
+            Some(completed),
+            false,
+        );
     }
 
     pub(super) fn expect_binding_focus(&mut self) -> FocusCompletion {
@@ -1015,8 +1060,7 @@ impl Workspace {
         self.presenter_focus_order.queue(
             &tx,
             target.connection,
-            "session.focus_block",
-            json!({"session_id": target.session, "block_id": block}),
+            FocusCall::Select { session: target.session, request: FocusRequest::Block(block.to_owned()) },
             Some(completed),
             true,
         );

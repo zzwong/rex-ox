@@ -1,6 +1,6 @@
 use super::{
     test_peer::Peer,
-    tests::{answer_program_status, key, no_request, prefix, received_key},
+    tests::{answer_program_status, expect_focus_wire, key, no_request, prefix, received_key},
     *,
 };
 
@@ -127,13 +127,14 @@ async fn relative_focus_wire_matches_each_command() {
         let (mut app, mut peer, ..) = fixture(false).await;
         app.command(command, context, KeyEventKind::Press);
         let payload = r#"{"session_id":"s","wrap":true}"#;
-        peer.expect_focus_wire(method, payload, payload).await;
+        expect_focus_wire(&mut peer, method, payload, payload).await;
         app.attachment.control().close();
     }
 }
 
 async fn expect_direction_wire(peer: &mut Peer, direction: &str) -> Value {
-    peer.expect_focus_wire(
+    expect_focus_wire(
+        peer,
         "session.focus_direction",
         &format!(r#"{{"session_id":"s","direction":"{direction}","wrap":true}}"#),
         &format!(r#"{{"direction":"{direction}","session_id":"s","wrap":true}}"#),

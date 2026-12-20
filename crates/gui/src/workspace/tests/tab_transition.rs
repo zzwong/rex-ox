@@ -1148,7 +1148,7 @@ fn announced_view_blocks_quick_terminal_keys_and_paste_until_a_new_focus_is_pain
         let payload = json!({"session_id":"source","block_id":"left"});
         let mut reply = handle
             .update(app, |ws, _, _| {
-                ws.submit_focus("session.focus_block", payload.clone());
+                ws.submit_focus(session::FocusRequest::Block("left".into()));
                 ws.local_pane_focus.as_ref().unwrap().revision.clone()
             })
             .unwrap();

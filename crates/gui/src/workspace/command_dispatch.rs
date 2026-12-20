@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use gpui_kit::{Context, Window};
-use rex_core::session::{self, PaneResize};
+use rex_core::session::{self, FocusRequest, PaneResize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -10,7 +10,7 @@ use super::{
     clipboard::write_explicit_clipboard,
     file_transfer, image_paste, open_workspace,
     ordered_queue::Ordered,
-    pane_focus::focus_direction_payload,
+    pane_focus::{FocusCall, command_direction},
     shell_creation::ShellPlace,
     switching::{SwitchIntent, TabTarget},
 };
@@ -632,6 +632,10 @@ impl Workspace {
         if !self.surface.key.allows_stage_input() || !self.allows_quick_command(&cmd) {
             return;
         }
+        let direction = command_direction(&cmd);
+        if matches!(cmd, Command::Focus(_) | Command::FocusNoWrap(_)) && direction.is_none() {
+            return;
+        }
         // Paste refuses itself during a hold; any other command ends the hold before it acts.
         if cmd != Command::Paste {
             self.end_directional_hold(self.surface.key);
@@ -754,7 +758,7 @@ impl Workspace {
             Command::Zoom => {
                 if self.main_stage_requires_address() {
                     let Some(block) = self.displayed_command_block() else { return };
-                    self.submit_focus("session.zoom_block", json!({"session_id": s, "block_id": block}));
+                    self.submit_focus_mutation("session.zoom_block", json!({"session_id": s, "block_id": block}));
                     return;
                 }
                 let payload = match &self.surface.target {
@@ -762,13 +766,15 @@ impl Workspace {
                     None => json!({"session_id": s}),
                 };
                 if self.surface.target.is_some() && self.surface.target != self.focused_block() {
-                    self.submit_focus("session.zoom_block", payload);
+                    self.submit_focus_mutation("session.zoom_block", payload);
                     return;
                 }
                 ("session.zoom_block", payload)
             }
-            Command::Focus(d) | Command::FocusNoWrap(d) => {
-                self.submit_focus("session.focus_direction", focus_direction_payload(self.shown_id(), d, &cmd));
+            Command::Focus(_) | Command::FocusNoWrap(_) => {
+                if let Some((direction, wrap)) = direction {
+                    self.submit_focus(FocusRequest::Direction { direction, wrap });
+                }
                 return;
             }
             Command::ResizePane(direction, amount) => {
@@ -795,24 +801,17 @@ impl Workspace {
                 cx.notify();
                 return;
             }
-            Command::NextTab | Command::PrevTab | Command::CyclePane(_) => {
-                let method = match cmd {
-                    Command::NextTab => "session.focus_next_window",
-                    Command::PrevTab => "session.focus_previous_window",
-                    Command::CyclePane(true) => "session.focus_next_pane",
-                    Command::CyclePane(false) => "session.focus_previous_pane",
-                    _ => unreachable!(),
-                };
-                self.submit_focus(method, json!({"session_id": s, "wrap": true}));
-                return;
-            }
+            Command::NextTab => return self.submit_focus(FocusRequest::NextWindow { wrap: true }),
+            Command::PrevTab => return self.submit_focus(FocusRequest::PreviousWindow { wrap: true }),
+            Command::CyclePane(true) => return self.submit_focus(FocusRequest::NextPane { wrap: true }),
+            Command::CyclePane(false) => return self.submit_focus(FocusRequest::PreviousPane { wrap: true }),
             Command::GoToTab(window) => {
                 self.go_to_tab(TabTarget::Id(window), SwitchIntent::Chosen);
                 return;
             }
             Command::FocusBlock(block) => {
                 if self.is_quick_terminal() {
-                    self.submit_focus("session.focus_block", json!({"session_id": s, "block_id": block}));
+                    self.submit_focus(FocusRequest::Block(block));
                     return;
                 }
                 self.switch_to_place(self.shown_id().to_owned(), Some(Aim::Pane(block)));
@@ -969,7 +968,7 @@ impl Workspace {
                     }
                     return;
                 }
-                self.submit_focus(
+                self.submit_focus_mutation(
                     "session.float_block",
                     json!({"session_id": s, "block_id": block, "bounds": super::float_tab::FLOAT_BOUNDS}),
                 );
@@ -1019,7 +1018,7 @@ impl Workspace {
                     return;
                 };
                 let payload = json!({"session_id": s, "layer_id": layer, "state": "minimized"});
-                self.submit_focus("session.set_layer_state", payload);
+                self.submit_focus_mutation("session.set_layer_state", payload);
                 return;
             }
             Command::RestoreFloat(layer) => {
@@ -1040,8 +1039,10 @@ impl Workspace {
                     self.focus_order.queue(
                         &tx,
                         tab.connection,
-                        "session.set_layer_state",
-                        json!({"session_id": s, "layer_id": layer, "state": "normal", "focus": true}),
+                        FocusCall::mutation(
+                            "session.set_layer_state",
+                            json!({"session_id": s, "layer_id": layer, "state": "normal", "focus": true}),
+                        ),
                         Some(completed),
                         false,
                     );

@@ -39,7 +39,8 @@ async fn run_attach(
 ) -> Result<(Value, Option<String>)> {
     let sessions = inventory(&[("new", "Build"), ("concurrent", "Build")]);
     let mut script = script.into_iter();
-    let result = attach("new", "w", "Build", &sessions, |method, args| {
+    let result = attach("new", "w", "Build", &sessions, |call| {
+        let (method, args) = call.request("new");
         let (expected, reply) = script.next().expect("unexpected request");
         assert_eq!(method, expected);
         assert_eq!(

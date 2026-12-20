@@ -80,11 +80,11 @@ impl Reply {
 }
 
 impl App {
-    pub(super) fn request_relative_focus(&mut self, connection: u64, method: &str, payload: Value) {
+    pub(super) fn request_relative_focus(&mut self, connection: u64, focus: FocusRequest) {
         self.supersede_pointer_focus();
         // Typing after the move belongs to the move, not to a pending create's source pane.
         self.shell_creates.follow_pointer_focus();
-        let prediction = self.relative_focus_target(method, &payload);
+        let prediction = self.relative_focus_target(&focus);
         self.end_relative_focus(KEYS_UNCONFIRMED);
         self.reset_navigation();
         self.focus_requests = self.focus_requests.wrapping_add(1);
@@ -107,7 +107,9 @@ impl App {
         if self.attachment.accepted_on(connection) {
             hold.seen.push_back(self.seen_now());
         }
+        let payload = focus.payload(&hold.session);
         self.relative_focus = Some(hold);
+        let method = focus.method();
         let response = self.attachment.control().request_on_connection(connection, method, payload);
         let (tx, method) = (self.msg_tx.clone(), method.to_owned());
         self.tasks.spawn(async move {

@@ -5,7 +5,7 @@ use ghostty_vt::{key::Mods, mouse};
 use rex_core::{
     input::{MouseHold, MouseRelease, PasteReservation},
     pane::{MouseMode, PanePoint, Wheel},
-    session::PaneResize,
+    session::{FocusRequest, PaneResize},
 };
 use serde_json::{Value, json};
 
@@ -540,30 +540,28 @@ impl App {
     fn focus_pointer_pane(&mut self, block: &str) {
         let current = self.pending_pointer_focus().map(str::to_owned).or_else(|| self.focused_block());
         if current.as_deref() != Some(block) {
-            self.request_pointer_focus(
-                block.to_owned(),
-                "session.focus_block",
-                json!({"session_id": self.attachment.session(), "block_id": block}),
-            );
+            self.request_pointer_focus(block.to_owned(), FocusRequest::Block(block.to_owned()));
         }
     }
 
     pub(super) fn focus_pointer_window(&mut self, window: String) {
-        if let Some(block) = self.attachment.view().window(&window).and_then(|w| w.focused_block_id()) {
-            self.request_pointer_focus(
-                block.to_owned(),
-                "session.focus_window",
-                json!({"session_id": self.attachment.session(), "window_id": window}),
-            );
+        let block = self.attachment.view().window(&window).and_then(|w| w.focused_block_id()).map(str::to_owned);
+        let request = FocusRequest::Window(window);
+        if let Some(block) = block {
+            self.request_pointer_focus(block, request);
         } else {
             if self.accepts(self.attachment.generation()) {
                 self.shell_creates.follow_pointer_focus();
             }
-            self.call("session.focus_window", json!({"session_id": self.attachment.session(), "window_id": window}));
+            let connection = self.attachment.control().connection();
+            let payload = request.payload(self.attachment.session());
+            self.end_relative_focus(super::relative_focus::KEYS_UNCONFIRMED);
+            self.reset_navigation();
+            self.call_on(connection, request.method(), payload);
         }
     }
 
-    fn request_pointer_focus(&mut self, block: String, method: &'static str, payload: Value) {
+    fn request_pointer_focus(&mut self, block: String, focus: FocusRequest) {
         let connection = self.attachment.generation();
         if !self.accepts(connection) {
             return;
@@ -580,9 +578,9 @@ impl App {
         let id = self.pointer.next_id();
         self.pointer.focus_id = id;
         self.pointer.focus.insert(id, Focus { block, pastes: Vec::new() });
-        let request = self.attachment.control().request_on_connection(connection, method, payload);
         let (ctl, tx, session) =
             (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
+        let request = ctl.request_on_connection(connection, focus.method(), focus.payload(&session));
         self.tasks.spawn(async move {
             let result = match request.await {
                 Ok(_) => Ok(read_view(&ctl, connection, &session).await.ok()),

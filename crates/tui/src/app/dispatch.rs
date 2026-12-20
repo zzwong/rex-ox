@@ -1,5 +1,7 @@
 //! Carries out a bound `Command` as a local action or a Rex request.
 
+use rex_core::focus_direction::Direction;
+
 use super::*;
 
 impl App {
@@ -92,8 +94,7 @@ impl App {
             ));
             return None;
         }
-        let s = json!(self.attachment.session());
-        let dir = |d: &str| json!({"session_id": s, "direction": d, "wrap": true});
+        let direction = |direction| FocusRequest::Direction { direction, wrap: true };
         let (method, payload) = match command {
             Command::Detach => {
                 if !self.transfer.running() {
@@ -154,13 +155,17 @@ impl App {
                 self.enter_copy_mode();
                 return None;
             }
-            Command::FocusLeft => ("session.focus_direction", dir("left")),
-            Command::FocusRight => ("session.focus_direction", dir("right")),
-            Command::FocusUp => ("session.focus_direction", dir("up")),
-            Command::FocusDown => ("session.focus_direction", dir("down")),
-            Command::NextPane => ("session.focus_next_pane", json!({"session_id": s, "wrap": true})),
-            Command::NextWindow => ("session.focus_next_window", json!({"session_id": s, "wrap": true})),
-            Command::PreviousWindow => ("session.focus_previous_window", json!({"session_id": s, "wrap": true})),
+            Command::FocusLeft => return self.dispatch_relative_focus(context, direction(Direction::Left)),
+            Command::FocusRight => return self.dispatch_relative_focus(context, direction(Direction::Right)),
+            Command::FocusUp => return self.dispatch_relative_focus(context, direction(Direction::Up)),
+            Command::FocusDown => return self.dispatch_relative_focus(context, direction(Direction::Down)),
+            Command::NextPane => return self.dispatch_relative_focus(context, FocusRequest::NextPane { wrap: true }),
+            Command::NextWindow => {
+                return self.dispatch_relative_focus(context, FocusRequest::NextWindow { wrap: true });
+            }
+            Command::PreviousWindow => {
+                return self.dispatch_relative_focus(context, FocusRequest::PreviousWindow { wrap: true });
+            }
             Command::Window(index) => {
                 let windows = self.attachment.raw_view()["windows"].as_array()?;
                 let id = windows.get(index)?["window_id"].as_str()?;
@@ -179,7 +184,7 @@ impl App {
                 self.split_pane(context, command);
                 return None;
             }
-            Command::Zoom => ("session.zoom_block", json!({"session_id": s})),
+            Command::Zoom => ("session.zoom_block", json!({"session_id": self.attachment.session()})),
             Command::ClosePane | Command::CloseWindow | Command::CloseSession => {
                 if kind == KeyEventKind::Press {
                     let target = match command {
@@ -249,11 +254,16 @@ impl App {
             }
         };
         if let Some(connection) = context.connection.filter(|&connection| self.accepts(connection)) {
-            if method.starts_with("session.focus_") {
-                self.request_relative_focus(connection, method, payload);
-            } else {
-                self.call_on(connection, method, payload);
-            }
+            self.call_on(connection, method, payload);
+        } else {
+            self.connection_changed();
+        }
+        None
+    }
+
+    fn dispatch_relative_focus(&mut self, context: CommandContext, request: FocusRequest) -> Option<String> {
+        if let Some(connection) = context.connection.filter(|&connection| self.accepts(connection)) {
+            self.request_relative_focus(connection, request);
         } else {
             self.connection_changed();
         }

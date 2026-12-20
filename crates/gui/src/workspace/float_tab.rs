@@ -4,7 +4,8 @@
 use std::{collections::HashSet, future::Future, pin::Pin, sync::Arc};
 
 use rex_core::{
-    control, session,
+    control,
+    session::{self, FocusRequest},
     view::{SessionView, Window},
 };
 use serde_json::{Value, json};
@@ -17,7 +18,6 @@ use gpui_kit::Context;
 pub(super) const FLOAT_BOUNDS: [f64; 4] = [0.15, 0.12, 0.7, 0.72];
 
 const VIEW: &str = "session.view";
-const SELECT: &str = "session.focus_window";
 const MOVE: &str = "session.move_block";
 const FLOAT: &str = "session.float_block";
 
@@ -468,9 +468,10 @@ impl Plan {
         let source = initial.source.as_ref()?.tiled()?;
         let mut writes = Vec::new();
         if selects {
+            let focus = FocusRequest::Window(targets.destination.clone());
             writes.push(Step {
-                method: SELECT,
-                payload: json!({"session_id":ticket.session,"window_id":targets.destination}),
+                method: focus.method(),
+                payload: focus.payload(&ticket.session),
                 action: Action::Write(Mutation::Select),
             });
         }

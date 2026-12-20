@@ -201,8 +201,8 @@ impl CrossPlan {
             return (Some(raw), Some(anyhow!("Rex did not show the pane in the destination tab")));
         };
         let Some(block) = self.focus.correction(job, view, landed) else { return (Some(raw), None) };
-        let focused =
-            ctl.call_on_connection(job.connection, FOCUS, json!({"session_id": job.session, "block_id": block})).await;
+        let focus = session::FocusRequest::Block(block.to_owned());
+        let focused = ctl.call_on_connection(job.connection, focus.method(), focus.payload(&job.session)).await;
         if focused.is_err() {
             return (Some(raw), Some(FocusUnconfirmed.into()));
         }

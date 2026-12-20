@@ -12,8 +12,8 @@ use super::list::{
     SessionEntry, bootstrap_inventory, entries, entry, list_sessions, list_sessions_on_connection, list_sessions_seq,
 };
 use super::{
-    SOURCE_READ_TIMEOUT, block_cwd_on_connection, create_session_on_connection, create_session_with_command,
-    focused_terminal, shell_layout, shell_layout_with_command, unwrap_view,
+    FocusRequest, SOURCE_READ_TIMEOUT, block_cwd_on_connection, create_session_on_connection,
+    create_session_with_command, focused_terminal, shell_layout, shell_layout_with_command, unwrap_view,
 };
 
 /// Attaches the control connection and returns the session view.
@@ -74,10 +74,8 @@ pub async fn select_attached_pane(
     if SessionView::of(attached_view).block(block).is_none() {
         return Ok(false);
     }
-    match ctl
-        .call_on_connection(connection, "session.focus_block", json!({"session_id": session_id, "block_id": block}))
-        .await
-    {
+    let focus = FocusRequest::Block(block.to_owned());
+    match ctl.call_on_connection(connection, focus.method(), focus.payload(session_id)).await {
         Ok(_) => Ok(true),
         Err(e)
             if matches!(control::rpc_error_code(&e), Some("not_found" | "session_not_found" | "block_not_found")) =>
@@ -411,13 +409,8 @@ pub async fn connect_host_target_with_shell(
             }
             HostTarget::ExactTab { label, window, .. } => {
                 deadline_error = HostSwitchError::FocusFailed;
-                let focused = ctl
-                    .call_on_connection(
-                        connection,
-                        "session.focus_window",
-                        json!({"session_id": session_id, "window_id": window}),
-                    )
-                    .await;
+                let focus = FocusRequest::Window(window.clone());
+                let focused = ctl.call_on_connection(connection, focus.method(), focus.payload(&session_id)).await;
                 Some((label, window, focused.map(|_| ())))
             }
             HostTarget::ExactPane { block, .. } => {

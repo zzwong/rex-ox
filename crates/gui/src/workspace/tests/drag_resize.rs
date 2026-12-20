@@ -5,7 +5,10 @@ use gpui_kit::{
     App, AppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
     WindowHandle, point, px,
 };
-use rex_core::control::{self, Control, Event};
+use rex_core::{
+    control::{self, Control, Event},
+    session::FocusRequest,
+};
 use serde_json::{Value, json};
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -22,6 +25,7 @@ use crate::{
     workspace::{
         Drag, FocusCompletion, FocusOrder, Msg, Ordered, Workspace,
         ordered_queue::{self, OrderedRx, OrderedTx, run_ordered},
+        pane_focus::FocusCall,
     },
 };
 
@@ -274,8 +278,8 @@ async fn identical_release_reuses_the_receipt_or_queues_a_final_resize_before_re
     let restore = json!({"session_id":SESSION, "layer_id":"float", "state":"normal", "focus":true});
     let focus = json!({"session_id":SESSION, "wrap":true});
     let mut order = FocusOrder::default();
-    order.queue(&tx, generation, "session.set_layer_state", restore.clone(), None, false);
-    order.queue(&tx, generation, "session.focus_next_pane", focus.clone(), None, false);
+    order.queue(&tx, generation, FocusCall::mutation("session.set_layer_state", restore.clone()), None, false);
+    order.queue(&tx, generation, FocusCall::select(SESSION, FocusRequest::NextPane { wrap: true }), None, false);
     drop(tx);
 
     let id = request(&mut peer, "session.set_label", rename).await;
@@ -312,8 +316,7 @@ async fn a_new_drag_position_does_not_overtake_theme_focus_keyboard_resize_or_cl
     order.queue(
         &tx,
         generation,
-        "session.focus_block",
-        focus.clone(),
+        FocusCall::select(SESSION, FocusRequest::Block("right".into())),
         Some(FocusCompletion {
             reply: watch::channel(None).0,
             from_revision: 0,
@@ -1228,11 +1231,17 @@ fn a_final_float_position_without_replacement_stays_before_restore_and_focus() {
     preview.released = true;
     assert!(submit(&tx, &mut preview, 1, 1));
     let mut order = FocusOrder::default();
-    order.queue(&tx, 1, "session.set_layer_state", json!({"state":"normal"}), None, false);
-    order.queue(&tx, 1, "session.focus_next_pane", json!({}), None, false);
+    order.queue(&tx, 1, FocusCall::mutation("session.set_layer_state", json!({"state":"normal"})), None, false);
+    order.queue(&tx, 1, FocusCall::select(SESSION, FocusRequest::NextPane { wrap: false }), None, false);
     assert!(matches!(rx.try_recv().unwrap(), Ordered::DragResize(update) if update.geometry == preview.geometry));
-    assert!(matches!(rx.try_recv().unwrap(), Ordered::Focus { method: "session.set_layer_state", .. }));
-    assert!(matches!(rx.try_recv().unwrap(), Ordered::Focus { method: "session.focus_next_pane", .. }));
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        Ordered::Focus { call: FocusCall::Mutation { method: "session.set_layer_state", .. }, .. }
+    ));
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        Ordered::Focus { call: FocusCall::Select { request: FocusRequest::NextPane { .. }, .. }, .. }
+    ));
     assert!(rx.try_recv().is_err());
 }
 
@@ -1258,7 +1267,7 @@ fn cancel_drags_keeps_ordinary_jobs_and_dropping_the_receiver_drops_focus_receip
         directional: false,
         hold: None,
     };
-    focus.queue(&tx, 1, "session.focus_block", json!({}), Some(done), false);
+    focus.queue(&tx, 1, FocusCall::select(SESSION, FocusRequest::Block("left".into())), Some(done), false);
     tx.cancel_drags();
     assert!(split.gesture.is_cancelled() && float.gesture.is_cancelled());
     assert_eq!(tx.serial(), 4);

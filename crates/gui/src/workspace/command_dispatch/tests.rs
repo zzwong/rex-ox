@@ -3,6 +3,7 @@ use crate::workspace::{
     Ordered,
     tests::{show_test_snapshot, with_test_workspace},
 };
+use rex_core::session::FocusRequest;
 use serde_json::json;
 
 mod quick_submission;
@@ -340,8 +341,8 @@ fn quick_commands_reject_navigation_from_shortcuts_menus_and_queued_picks() {
                     assert!(!ws.move_block_to_tab("left", "peer"));
                     assert!(ws.tab_for_new_window(Some("main")).is_err());
                     ws.command_on("hidden", Command::ClosePane, window, cx);
-                    ws.submit_focus("session.focus_block", json!({"block_id":"hidden"}));
-                    ws.submit_focus("session.focus_window", json!({"window_id":"peer"}));
+                    ws.submit_focus(FocusRequest::Block("hidden".into()));
+                    ws.submit_focus(FocusRequest::Window("peer".into()));
                     ws.call("session.move_window", json!({"window_id":"main"}));
                     ws.call_ordered("session.new_window", json!({"session_id":"fixture"}));
                     ws.close_ordered("session.close_window", json!({"session_id":"fixture", "window_id":"main"}));

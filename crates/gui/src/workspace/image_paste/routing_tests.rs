@@ -19,6 +19,7 @@ use rex_core::{
     input::TerminalInput,
     keys::RexKey,
     pane::Pane,
+    session::FocusRequest,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -966,7 +967,7 @@ fn gated_copy_mode_paste(
                     .unwrap();
                     workspace
                         .update(cx, |ws, _, _| {
-                            ws.submit_focus("session.focus_block", json!({"session_id": SESSION, "block_id": B}));
+                            ws.submit_focus(FocusRequest::Block(B.into()));
                         })
                         .unwrap();
                 }
@@ -1353,7 +1354,7 @@ fn mouse_reports_follow_paste_awaiting_focus_without_retargeting_it() {
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, _, cx| {
-                        ws.submit_focus("session.focus_block", json!({"session_id": SESSION, "block_id": A}));
+                        ws.submit_focus(FocusRequest::Block(A.into()));
                         // The mouse gesture is addressed to B regardless of the later focus choice.
                         ws.write(B, b"\x1b[<0;1;1M");
                         ws.write(B, b"\x1b[<0;1;1m");
@@ -2715,7 +2716,7 @@ fn relative_focus_keeps_the_physical_key_release() {
                     let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                     terminal.vt_write(b"\x1b[>2u");
                     install_test_mirror(ws, B, Pane::for_terminal(terminal).unwrap());
-                    ws.submit_focus("session.focus_next_pane", json!({"session_id": SESSION}));
+                    ws.submit_focus(FocusRequest::NextPane { wrap: false });
                     ws.send_key_with_prefix(
                         RexKey::named("enter"),
                         &[],
@@ -2780,7 +2781,7 @@ fn dropped_paste_does_not_pin_keys(test: &'static str, discarded: bool) {
                         input.write(SESSION, A, b"earlier input");
                         ws.input = Some(input);
                     }
-                    ws.submit_focus("session.focus_next_pane", json!({"session_id": SESSION}));
+                    ws.submit_focus(FocusRequest::NextPane { wrap: false });
                     ws.command_in(Command::Paste, window, cx);
                 })
                 .unwrap();
@@ -2843,7 +2844,7 @@ fn focus_cannot_overtake_key(test: &'static str, queued: bool) {
                     let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                     terminal.vt_write(b"\x1b[>2u");
                     install_test_mirror(ws, B, Pane::for_terminal(terminal).unwrap());
-                    ws.submit_focus("session.focus_next_pane", json!({"session_id": SESSION}));
+                    ws.submit_focus(FocusRequest::NextPane { wrap: false });
                     ws.send_key_with_prefix(
                         RexKey::named("f5"),
                         &[],
@@ -2854,7 +2855,7 @@ fn focus_cannot_overtake_key(test: &'static str, queued: bool) {
                     ws.release_terminal_key();
                     TEST_UP.set(None);
                     ws.send_key(RexKey::named("enter"), cx);
-                    ws.submit_focus("session.focus_next_pane", json!({"session_id": SESSION}));
+                    ws.submit_focus(FocusRequest::NextPane { wrap: false });
                 })
                 .unwrap();
         });
@@ -2904,10 +2905,10 @@ fn review_returning_to_the_cached_pane_pins_keys_until_the_focus_request_is_sent
             });
             let focus = peer.request("session.focus_block");
             assert_eq!(focus["payload"]["block_id"], B);
-            let crate::workspace::Ordered::Focus { payload, .. } = worker.try_recv().unwrap() else {
+            let crate::workspace::Ordered::Focus { call, .. } = worker.try_recv().unwrap() else {
                 panic!("expected focus back to A to be queued");
             };
-            assert_eq!(payload["block_id"], A);
+            assert_eq!(call.selection(), Some(&FocusRequest::Block(A.into())));
             let key = peer.request("client.key");
             assert_eq!(key["payload"]["block_id"], A);
             peer.reply(&focus, json!({"payload": {}}));

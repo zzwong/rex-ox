@@ -699,18 +699,21 @@ async fn attempt_with_shell(
             InitialSession::Transfer { id, tab, name } => {
                 phase = Phase::Attach;
                 let transfer_outcome = Mutex::new(None);
-                let result = move_tab::attach(id, tab, name, &sessions, |method, args| {
+                let result = move_tab::attach(id, tab, name, &sessions, |call| {
+                    use move_tab::AttachCall;
                     let (ctl, progress) = (&ctl, &progress);
                     let transfer_outcome = &transfer_outcome;
                     async move {
-                        let previous = match method {
-                            "session.set_label" | "session.own_block" | "session.focus_window" => {
+                        let previous = match &call {
+                            AttachCall::Rename(_) | AttachCall::Focus(_) => {
                                 Some(progress.begin(Unconfirmed::Transfer)?)
                             }
-                            _ => None,
+                            AttachCall::Attach | AttachCall::View => None,
                         };
+                        let attaches = matches!(call, AttachCall::Attach);
+                        let (method, args) = call.request(id);
                         let reply = ctl.request_on_connection(connection, method, args).await;
-                        if method == "session.attach" {
+                        if attaches {
                             *transfer_outcome.lock().unwrap() = Some(AttachOutcome::from_result(&reply));
                         }
                         if let Some(previous) = previous

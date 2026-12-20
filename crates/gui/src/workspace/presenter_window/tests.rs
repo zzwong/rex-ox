@@ -1160,10 +1160,7 @@ fn ordinary_keys_and_relative_focus_use_server_routing() {
             Command::CyclePane(false),
             r#""method":"session.focus_previous_pane","payload":{"session_id":"fixture","wrap":true}}"#,
         ),
-        (
-            Command::NextTab,
-            r#""method":"session.focus_next_window","payload":{"session_id":"fixture","wrap":true}}"#,
-        ),
+        (Command::NextTab, r#""method":"session.focus_next_window","payload":{"session_id":"fixture","wrap":true}}"#),
         (
             Command::PrevTab,
             r#""method":"session.focus_previous_window","payload":{"session_id":"fixture","wrap":true}}"#,
@@ -1281,11 +1278,11 @@ fn click_orders_focus(name: &str, floating: bool) {
                 ws.with_surface(key, |ws| ws.focus_pane("next", cx)).unwrap();
             })
             .unwrap();
-        let Ordered::Focus { method, payload, completed: Some(focus), .. } = jobs.try_recv().unwrap() else {
+        let Ordered::Focus { call, completed: Some(focus), .. } = jobs.try_recv().unwrap() else {
             panic!("the click did not enqueue a pane choice");
         };
-        assert_eq!(method, "session.focus_block");
-        assert_eq!(payload["block_id"], "next");
+        assert_eq!(call.method(), "session.focus_block");
+        assert_eq!(call.into_payload()["block_id"], "next");
         let write = |cx: &mut App, letter| {
             presenter
                 .update(cx, |this, _, cx| {

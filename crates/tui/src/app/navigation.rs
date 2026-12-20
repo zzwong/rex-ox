@@ -330,10 +330,11 @@ impl App {
     }
 
     fn replay_navigation_target(&mut self, connection: u64, seq: u64, target: Target) {
+        let focus = FocusRequest::Block(target.location.pane.clone());
         let response = self.attachment.control().request_on_connection(
             connection,
-            "session.focus_block",
-            json!({"session_id": target.location.session, "block_id": target.location.pane}),
+            focus.method(),
+            focus.payload(&target.location.session),
         );
         let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
         self.tasks.spawn(async move {
