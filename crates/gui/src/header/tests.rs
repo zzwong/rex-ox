@@ -112,13 +112,13 @@ fn compact_titles_use_the_icon_slot_without_moving_the_controls() {
                         let buttons = button_rects(hb, controls);
                         let max = title_max(hb, &buttons);
                         let title = HeaderTitle::plain("sleep ~");
-                        let label = title_line(hb, title, color(0), max, false, window).unwrap();
+                        let label = title_line(hb, title, [color(0); 2], max, false, window).unwrap();
                         assert!(!label.beside_icon);
                         assert_eq!(label.at.x, hb.left() + px(TITLE_ICON_PAD));
                         assert!(label.line.text.starts_with('s'));
                         assert!(label.at.x + label.line.width < buttons[0].1.left());
                         assert!(buttons.iter().all(|(_, b)| b.size.width == px(BTN)));
-                        assert!(title_line(hb, title, color(0), max, true, window).is_none());
+                        assert!(title_line(hb, title, [color(0); 2], max, true, window).is_none());
                         assert!(drag_handle_rect(hb, max).unwrap().right() <= buttons[0].1.left());
                     }
                     for title in ["Tests", "Build queue", "数据更新"] {
@@ -126,7 +126,7 @@ fn compact_titles_use_the_icon_slot_without_moving_the_controls() {
                         for width in 165..=280 {
                             let hb = bar(b(0., 0., width as f32, 100.));
                             let max = title_max(hb, &button_rects(hb, TILED));
-                            let label = title_line(hb, HeaderTitle::plain(title), color(0), max, false, window);
+                            let label = title_line(hb, HeaderTitle::plain(title), [color(0); 2], max, false, window);
                             let len = label.map_or(0, |l| l.line.text.trim_end_matches('…').len());
                             assert!(len >= shown, "{title} lost text at width {width}");
                             shown = len;
@@ -135,11 +135,11 @@ fn compact_titles_use_the_icon_slot_without_moving_the_controls() {
                     }
                     let hb = bar(b(0., 0., 400., 100.));
                     let title = HeaderTitle::plain("sleep ~");
-                    let wide = title_line(hb, title, color(0), 200., false, window).unwrap();
+                    let wide = title_line(hb, title, [color(0); 2], 200., false, window).unwrap();
                     assert!(wide.beside_icon);
                     assert_eq!(wide.at.x, px(TITLE_START));
                     assert_eq!(wide.line.text.as_ref(), "sleep ~");
-                    assert!(title_line(hb, title, color(0), 4., false, window).is_none());
+                    assert!(title_line(hb, title, [color(0); 2], 4., false, window).is_none());
                 })
                 .unwrap();
         },
@@ -157,7 +157,7 @@ fn pane_titles_truncate_at_complete_graphemes() {
                     let title = "e\u{301}quipe 👩‍💻 数据 — Lab";
                     let mut saw_shortened = false;
                     for width in (12..180).step_by(3) {
-                        let Some(line) = HeaderTitle::plain(title).shape(width as f32, color(0), window) else {
+                        let Some(line) = HeaderTitle::plain(title).shape(width as f32, [color(0); 2], window) else {
                             continue;
                         };
                         assert!(line.width <= px(width as f32));

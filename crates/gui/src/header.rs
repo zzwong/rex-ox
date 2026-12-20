@@ -59,7 +59,7 @@ pub enum HeaderBtn {
 
 mod accessibility;
 pub(crate) use accessibility::{HeaderAction, HeaderNode};
-mod title;
+pub(crate) mod title;
 use title::HeaderTitle;
 #[cfg(test)]
 mod window_controls_tests;
@@ -498,7 +498,7 @@ struct TitleLine {
 fn title_line(
     bar: Bounds<Pixels>,
     title: HeaderTitle<'_>,
-    ink: Hsla,
+    ink: [Hsla; 2],
     max: f32,
     reserve_icon: bool,
     window: &mut Window,
@@ -518,7 +518,7 @@ fn paint_title(
     bar: Bounds<Pixels>,
     title: HeaderTitle<'_>,
     icon: TitleIcon,
-    ink: Hsla,
+    ink: [Hsla; 2],
     max: f32,
     window: &mut Window,
     cx: &mut App,
@@ -534,7 +534,7 @@ fn paint_title(
     match icon {
         TitleIcon::Program(tile) if tile.colour => Some(HeaderArtwork { tile, slot, clip: window.content_mask() }),
         _ => {
-            icon.paint(slot, ink, window, cx);
+            icon.paint(slot, ink[0], window, cx);
             None
         }
     }
@@ -608,7 +608,7 @@ impl Workspace {
             bar,
             HeaderTitle::plain(&title),
             icon,
-            alpha(self.theme.text, opacity),
+            [alpha(self.theme.text, opacity), alpha(self.theme.muted, opacity)],
             r.size.width.as_f32() - 18.0,
             window,
             cx,
@@ -1049,8 +1049,11 @@ impl Workspace {
         let title_max = layout.title_max();
         let HeaderLayout { title, toggle, buttons } = layout;
         let presentation = self.block_presentation(block);
-        let mut ink = header_ink(color(if is_focus { theme.text } else { theme.muted }), contrast_bg, 4.5);
-        ink.a *= shown;
+        let ink = [if is_focus { theme.text } else { theme.muted }, theme.muted].map(|color_rgb| {
+            let mut ink = header_ink(color(color_rgb), contrast_bg, 4.5);
+            ink.a *= shown;
+            ink
+        });
         let icon = if self.shows_drag_handle(block, hb, hovered)
             && let Some(bounds) = drag_handle_rect(title, title_max)
         {
@@ -1160,7 +1163,8 @@ impl Workspace {
         let header_veil = fade.header_veil();
         let veil = (header_veil > 0.0).then_some((theme.chrome, header_veil));
         let contrast_bg = tint.map(|_| HeaderBackdrop { veil, ..HeaderBackdrop::solid(surface) });
-        let ink = header_ink(color(if focused { theme.text } else { theme.muted }), contrast_bg, 4.5);
+        let ink = [if focused { theme.text } else { theme.muted }, theme.muted]
+            .map(|color_rgb| header_ink(color(color_rgb), contrast_bg, 4.5));
         let animating = self.surface.float_shelf.animating(&f.layer);
         let look = MarkLook { focused, fade: 1.0, show_artwork: show_artwork && !animating };
         let icon = self.header_mark(&block, presentation.view, look).unwrap_or(TitleIcon::glyph(presentation.icon));

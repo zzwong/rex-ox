@@ -392,6 +392,7 @@ impl Workspace {
     /// Drops this window's connection to its host, leaving nothing to draw
     /// until something connects again.
     pub(super) fn drop_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.control_events = None;
         self.reset_pane_hosts(None);
         self.presenters_transition(presenter_window::Transition::Gone, cx);
         if !self.has_chosen_host_switch() {

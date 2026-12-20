@@ -6,7 +6,10 @@
 //! terminals are streamed, sized and colored; others may stay attached for Undo.
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
+    future::poll_fn,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
@@ -168,6 +171,8 @@ use ordered_queue::{Ordered, OrderedTx, focus_target_gone, run_ordered};
 use pane_focus::{FocusCompletion, FocusOrder, FocusView, LocalPaneFocus};
 use switching::{NotificationRaise, SessionCompletion, SwitchIntent, SwitchReply, SwitchState};
 
+type ControlEvents = RefCell<mpsc::UnboundedReceiver<control::Event>>;
+
 pub struct Workspace {
     role: WorkspaceRole,
     quick_generation: Option<u64>,
@@ -193,6 +198,7 @@ pub struct Workspace {
     diagnostics_destination_epoch: u64,
     connection_receipt: WorkspaceReceipt,
     control_state: ControlState,
+    control_events: Option<Weak<ControlEvents>>,
     pane_hosts: pane_hosts::PaneHostState,
     /// Keys, mouse reports and pastes for the terminals, in order.
     input: Option<TerminalInput>,
@@ -797,6 +803,7 @@ impl Workspace {
             diagnostics_destination_epoch: 0,
             connection_receipt: Default::default(),
             control_state: ControlState::opening(server),
+            control_events: None,
             pane_hosts: Default::default(),
             tab_transfers: Default::default(),
             local_pane_focus: None,
@@ -977,9 +984,9 @@ impl Workspace {
         let origin = cx.entity_id();
         cx.spawn(async move |this, cx| {
             while let Some(msg) = rx.recv().await {
-                let is_keymap =
-                    matches!(&msg, Msg::Keymap { .. }) || matches!(&msg, Msg::Repaired(reply) if reply.is_keymap());
-                let apply = |ws: &mut Self, cx: &mut Context<Self>| {
+                let needs_window = matches!(&msg, Msg::Keymap { .. } | Msg::PaneHosts(_))
+                    || matches!(&msg, Msg::Repaired(reply) if reply.is_keymap());
+                let apply = |ws: &mut Self, window: Option<&mut Window>, cx: &mut Context<Self>| {
                     let front_changed =
                         matches!(msg, Msg::TabOrderView { .. } | Msg::Activity { .. } | Msg::SessionActivity { .. });
                     let inventory_changed = matches!(
@@ -990,7 +997,11 @@ impl Workspace {
                             | Msg::HostLinks
                             | Msg::BadgeObserversChanged
                     );
-                    ws.on_msg(msg, cx);
+                    if let Some(window) = window {
+                        ws.on_window_msg(msg, window, cx);
+                    } else {
+                        ws.on_msg(msg, cx);
+                    }
                     if front_changed {
                         ws.badge_front_changed(cx);
                     } else if inventory_changed {
@@ -1000,14 +1011,14 @@ impl Workspace {
                         p.stale = true;
                     }
                 };
-                let handled = if is_keymap {
+                let handled = if needs_window {
                     cx.update_window(window, |_, window, cx| {
                         if let Some(root) = window.root::<Self>().flatten().filter(|root| root.entity_id() == origin) {
-                            root.update(cx, apply);
+                            root.update(cx, |ws, cx| apply(ws, Some(window), cx));
                         }
                     })
                 } else {
-                    this.update(cx, apply)
+                    this.update(cx, |ws, cx| apply(ws, None, cx))
                 };
                 if handled.is_err() {
                     break;
@@ -1067,13 +1078,14 @@ impl Workspace {
         .detach();
     }
 
-    fn pump_events(&self, mut events: mpsc::UnboundedReceiver<control::Event>, cx: &mut Context<Self>) {
+    fn pump_events(&mut self, events: mpsc::UnboundedReceiver<control::Event>, cx: &mut Context<Self>) {
+        let events = Rc::new(RefCell::new(events));
+        self.control_events = Some(Rc::downgrade(&events));
         let window = self.surface.window_handle;
         let origin = cx.entity_id();
         let incarnation = self.incarnation();
         cx.spawn(async move |_, cx| {
-            while let Some(ev) = events.recv().await {
-                let gone = matches!(ev, control::Event::Gone(_));
+            while let Some(ev) = poll_fn(|task| events.borrow_mut().poll_recv(task)).await {
                 if !matches!(
                     cx.update_window(window, |_, window, cx| {
                         // A host swap replaces the root in this window. Its connection numbers can repeat.
@@ -1085,17 +1097,11 @@ impl Workspace {
                             if ws.installed_control().is_none() || ws.incarnation() != incarnation {
                                 return false;
                             }
-                            let relevant = badge_sources::badge_event(&ev);
-                            ws.on_event(ev, window, cx);
-                            if relevant {
-                                ws.badge_front_changed(cx);
-                            }
-                            true
+                            ws.dispatch_control_event(ev, window, cx)
                         })
                     }),
                     Ok(true)
-                ) || gone
-                {
+                ) {
                     break;
                 }
             }
@@ -1201,6 +1207,22 @@ impl Workspace {
             }
         }
         installed
+    }
+
+    fn on_window_msg(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        if let Msg::PaneHosts(ref reply) = msg
+            && reply.is_current(self)
+            && let Some(events) = self.control_events.as_ref().and_then(Weak::upgrade)
+        {
+            // A reply can wake the UI before a notice that already invalidated its list.
+            let next = || events.borrow_mut().try_recv();
+            while let Ok(ev) = next() {
+                if !self.dispatch_control_event(ev, window, cx) {
+                    break;
+                }
+            }
+        }
+        self.on_msg(msg, cx);
     }
 
     fn on_msg(&mut self, msg: Msg, cx: &mut Context<Self>) {
@@ -1698,6 +1720,16 @@ impl Workspace {
         cx.notify();
     }
 
+    fn dispatch_control_event(&mut self, ev: control::Event, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let gone = matches!(ev, control::Event::Gone(_));
+        let relevant = badge_sources::badge_event(&ev);
+        self.on_event(ev, window, cx);
+        if relevant {
+            self.badge_front_changed(cx);
+        }
+        !gone
+    }
+
     fn on_event(&mut self, ev: control::Event, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.status(), Link::Paused { .. }) {
             return;
@@ -1769,6 +1801,7 @@ impl Workspace {
                 self.suspend_open_forwards();
                 self.switches.cancel_session();
                 self.control_state.gone(why);
+                self.control_events = None;
                 self.reset_pane_hosts(None);
                 self.presenters_transition(presenter_window::Transition::Gone, cx);
                 self.recover_switch_input(false, cx);

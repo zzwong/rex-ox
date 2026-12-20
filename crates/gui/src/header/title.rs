@@ -1,13 +1,13 @@
 use std::borrow::Cow;
 
-use gpui_kit::{FontWeight, Hsla, ShapedLine, Window, px};
+use gpui_kit::{FontWeight, Hsla, Pixels, ShapedLine, TextRun, Window, px};
 use rex_core::hosts::pane;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{TITLE_SIZE, ui_run};
 
 #[derive(Clone, Copy)]
-pub(super) struct HeaderTitle<'a> {
+pub(crate) struct HeaderTitle<'a> {
     pub base: &'a str,
     pub host: Option<&'a str>,
 }
@@ -17,36 +17,67 @@ impl<'a> HeaderTitle<'a> {
         Self { base, host: None }
     }
 
-    pub(super) fn full(self) -> Cow<'a, str> {
+    pub(crate) fn full(self) -> Cow<'a, str> {
         pane::title(self.base, self.host)
     }
 
-    pub(super) fn shape(self, max: f32, ink: Hsla, window: &mut Window) -> Option<ShapedLine> {
-        self.fit(
-            |text| {
-                let run = ui_run(&text, ink, FontWeight::MEDIUM);
-                let line = window.text_system().shape_line(text.into(), px(TITLE_SIZE), &[run], None);
-                (line.width.as_f32() <= max).then_some(line)
-            },
-            max,
-        )
+    pub(super) fn shape(self, max: f32, [ink, muted]: [Hsla; 2], window: &mut Window) -> Option<ShapedLine> {
+        self.shape_with_style(px(max), px(TITLE_SIZE), ui_run("", ink, FontWeight::MEDIUM), muted, "", window)
     }
 
-    fn fit<T>(self, mut measure: impl FnMut(String) -> Option<T>, max: f32) -> Option<T> {
+    pub(crate) fn shape_with_style(
+        self,
+        max: Pixels,
+        size: Pixels,
+        style: TextRun,
+        muted: Hsla,
+        trailing: &str,
+        window: &mut Window,
+    ) -> Option<ShapedLine> {
+        let shape = |base: &str, suffix: &str, tail: &str, window: &mut Window| {
+            let text = format!("{base}{suffix}{tail}");
+            let runs = [(base, style.color), (suffix, muted), (tail, style.color)]
+                .into_iter()
+                .filter(|(part, _)| !part.is_empty())
+                .map(|(part, color)| TextRun { len: part.len(), color, ..style.clone() })
+                .collect::<Vec<_>>();
+            let line = window.text_system().shape_line(text.into(), size, &runs, None);
+            (line.width <= max).then_some(line)
+        };
+        if !trailing.is_empty() && max > px(0.0) {
+            let (base, suffix) = self.parts();
+            if let Some(line) = shape(base, &suffix, trailing, window) {
+                return Some(line);
+            }
+        }
+        self.fit(|base, suffix| shape(base, suffix, "", window), max.as_f32())
+    }
+
+    fn parts(self) -> (&'a str, Cow<'a, str>) {
+        let suffix = match self.host {
+            None => Cow::Borrowed(""),
+            Some(host) if self.base.is_empty() => Cow::Borrowed(host),
+            Some(host) => Cow::Owned(format!(" · {host}")),
+        };
+        (self.base, suffix)
+    }
+
+    fn fit<T>(self, mut measure: impl FnMut(&str, &str) -> Option<T>, max: f32) -> Option<T> {
         if max <= 0.0 || (self.host.is_none() && (max < 12.0 || self.base.is_empty())) {
             return None;
         }
-        if let Some(line) = measure(self.full().into_owned()) {
+        let (base, suffix) = self.parts();
+        if let Some(line) = measure(base, &suffix) {
             return Some(line);
         }
         let Some(host) = self.host else {
-            return ellipsized(self.base, |prefix| measure(format!("{prefix}…")));
+            return ellipsized(base, |prefix| measure(&format!("{prefix}…"), ""));
         };
-        let Some(host_only) = measure(host.to_owned()) else {
-            return ellipsized(host, |prefix| measure(format!("{prefix}…"))).or_else(|| measure("…".into()));
-        };
-        ellipsized(self.base, |prefix| measure(pane::title(&format!("{prefix}…"), Some(host)).into_owned()))
-            .or(Some(host_only))
+        if let Some(host_only) = measure("", suffix.trim_start()) {
+            return ellipsized(base, |prefix| measure(&format!("{prefix}…"), &suffix)).or(Some(host_only));
+        }
+        let marker = if base.is_empty() { "" } else { "· " };
+        ellipsized(host, |prefix| measure("", &format!("{marker}{prefix}…"))).or_else(|| measure("", host))
     }
 }
 
@@ -75,17 +106,25 @@ mod tests {
     use super::*;
 
     fn cells(title: HeaderTitle<'_>, max: usize) -> Option<String> {
-        title.fit(|text| (text.graphemes(true).count() <= max).then_some(text), max as f32)
+        title.fit(
+            |base, suffix| {
+                let text = format!("{base}{suffix}");
+                (text.graphemes(true).count() <= max).then_some(text)
+            },
+            max as f32,
+        )
     }
 
     #[test]
     fn pane_host_header_keeps_the_label_before_the_base_title() {
         let title = HeaderTitle { base: "Long shell title", host: Some("Lab Beta") };
         assert_eq!(title.full(), "Long shell title · Lab Beta");
-        for (width, expected) in [(15, "Lon… · Lab Beta"), (12, "Lab Beta"), (8, "Lab Beta"), (4, "Lab…"), (1, "…")]
+        for (width, expected) in
+            [(15, "Lon… · Lab Beta"), (12, "· Lab Beta"), (10, "· Lab Beta"), (8, "· Lab B…"), (4, "· L…")]
         {
             assert_eq!(cells(title, width).as_deref(), Some(expected));
         }
+        assert!(cells(title, 1).is_none());
         assert!(cells(title, 0).is_none());
     }
 

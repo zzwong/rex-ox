@@ -1543,11 +1543,12 @@ hidden, and panes without a reported host look the same.
 
 Choose **Show Pane in Its Own Window** from a floating pane’s right-click menu
 or from the palette. It opens the whole card, including any splits made by
-**Float Tab**. The window takes its title and any host label from the
-first pane in the card's layout, even if you focus another pane. A host
-record rename updates the header and any open pane window. Click a pane
-to type in it. Drag a divider to resize the panes,
-or use **Split Right**, **Split Down**, and **Close Pane** in a pane’s header.
+**Float Tab**. The window takes its title and any host label from the first
+pane in the card's layout, even if you focus another pane. Its title strip
+keeps the host label ahead of the pane title when space is tight. A host
+record rename updates the header and any open pane window. Click a pane to
+type in it. Drag a divider to resize the panes, or use **Split Right**,
+**Split Down**, and **Close Pane** in a pane’s header.
 If Rex can’t confirm your pane choice, click the pane again before typing.
 If the pane you opened the window from leaves the card, click a pane to
 resume typing. The window doesn’t send keys to the replacement pane.
@@ -2452,7 +2453,7 @@ one they're drawn on.
 
 Rex Ox gives screen readers names for some workspace controls. The
 following checks used an AT-SPI inspector on X11 and GNOME Wayland with
-Rex Server 1.0.1 (API r31). Pane host names were checked separately on
+Rex Server 1.0.1 (API r31). Pane host labels were checked separately on
 X11 at r55 and GNOME Wayland at r57. The checks did not cover daily use
 with a screen reader.
 

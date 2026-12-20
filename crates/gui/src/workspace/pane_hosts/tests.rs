@@ -256,6 +256,43 @@ fn pane_host_scope_rejects_old_sockets_and_equal_epochs_on_replacement_controls(
 }
 
 #[test]
+fn pane_host_reply_waits_for_a_queued_dropped_notice() {
+    run("pane_host_reply_waits_for_a_queued_dropped_notice", |ws, window, cx, lab| {
+        let mut snapshot = view(2, Value::Null);
+        snapshot["windows"][0]["layers"].as_array_mut().unwrap().push(json!({
+            "layer_id":"float", "kind":"floating", "bounds":[0.1,0.1,0.4,0.4],
+            "layout":{"block_id":"remote"},
+            "blocks":[{"block_id":"remote","label":"Shell","flavor":SHELL,"host":HOST}]
+        }));
+        let scope = Scope::Layer { tab: "w1".into(), layer: "float".into() };
+        assert!(ws.apply_view(snapshot));
+        let handle = ws.open_test_presenter_scope(scope, cx).downcast::<PresenterWindow>().unwrap();
+        handle.update(cx, |presenter, _, _| presenter.title_updates = Some(Vec::new())).unwrap();
+        let (send, events) = mpsc::unbounded_channel();
+        ws.pump_events(events, cx);
+        let read = lab.read();
+        send.send(notice(
+            ws.accepted_epoch(),
+            12,
+            json!({
+                "type":"event_dropped", "payload":{"event_type":"hosts_changed"}
+            }),
+        ))
+        .unwrap();
+        let result = lab.reply(&read, record(11, "Lab Stale"));
+        ws.on_window_msg(result, window, cx);
+        assert_eq!(handle.update(cx, |_, window, _| window.window_title()).unwrap(), "Shell · Another host");
+        let repair = lab.read();
+        ws.on_window_msg(lab.reply(&repair, record(12, "Lab Beta")), window, cx);
+        assert_eq!(handle.update(cx, |_, window, _| window.window_title()).unwrap(), "Shell · Lab Beta");
+        assert_eq!(
+            handle.read(cx).unwrap().title_updates.as_deref().unwrap(),
+            ["Shell · Another host", "Shell · Lab Beta"]
+        );
+    });
+}
+
+#[test]
 fn pane_window_titles_refresh_without_a_view_install_or_terminal_output() {
     run("pane_window_titles_refresh_without_a_view_install_or_terminal_output", |ws, window, cx, lab| {
         let mut snapshot = view(2, Value::Null);

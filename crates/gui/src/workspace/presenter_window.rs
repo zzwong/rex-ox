@@ -11,7 +11,7 @@ use super::{
     presenters::{Identity, Presenter, Presenters, ResolvedScope, Scope, Token, layer_contains},
 };
 use super::{PresenterToken, Workspace};
-use crate::chrome;
+use crate::chrome::{self, PresenterTitle};
 use surface_target::SurfaceTarget;
 
 mod commands;
@@ -91,7 +91,7 @@ impl Windows {
         &mut self,
         retire: Vec<Token>,
         assignments: &Presenters,
-        pane_titles: BTreeMap<Token, SharedString>,
+        pane_titles: BTreeMap<Token, PresenterTitle>,
         cx: &mut App,
     ) {
         for token in retire {
@@ -115,7 +115,7 @@ impl Windows {
                 }
                 let label = presenter.label();
                 if previous != label {
-                    window.set_window_title(&label);
+                    presenter.publish_title(label, window);
                 }
                 cx.notify();
             });
@@ -410,10 +410,14 @@ impl Workspace {
         self.presenter_windows.reconcile(retire, &self.presenters, pane_titles, cx);
     }
 
-    fn pane_window_titles(&self) -> BTreeMap<Token, SharedString> {
+    fn pane_window_title(&self, block: &str) -> PresenterTitle {
+        PresenterTitle::pane(self.block_presentation(block).title, self.pane_host_label(block))
+    }
+
+    fn pane_window_titles(&self) -> BTreeMap<Token, PresenterTitle> {
         self.presenters
             .pane_windows(&self.presenter_identity(), self.snapshot())
-            .filter_map(|(token, _, _, layout)| Some((token, self.pane_title(first_leaf(layout)?).into())))
+            .filter_map(|(token, _, _, layout)| Some((token, self.pane_window_title(first_leaf(layout)?))))
             .collect()
     }
 
@@ -423,7 +427,7 @@ impl Workspace {
             let _ = handle.update(cx, |presenter, window, cx| {
                 if let Some(title) = titles.get(token).filter(|title| **title != presenter.title) {
                     presenter.title = title.clone();
-                    window.set_window_title(&presenter.label());
+                    presenter.publish_title(presenter.label(), window);
                 }
                 cx.notify();
             });
@@ -447,11 +451,11 @@ impl Workspace {
         else {
             return;
         };
-        let title = self.pane_title(block);
-        if handle.read(cx).is_ok_and(|presenter| presenter.title.as_ref() != title.as_str()) {
+        let title = self.pane_window_title(block);
+        if handle.read(cx).is_ok_and(|presenter| presenter.title != title) {
             let _ = handle.update(cx, |presenter, window, cx| {
-                presenter.title = title.into();
-                window.set_window_title(&presenter.label());
+                presenter.title = title;
+                presenter.publish_title(presenter.label(), window);
                 cx.notify();
             });
         }
@@ -601,7 +605,7 @@ impl Workspace {
         &mut self,
         scope: Scope,
         identity: Identity,
-        title: SharedString,
+        title: PresenterTitle,
         start: PresenterStart<'_>,
         cx: &mut Context<Self>,
     ) -> Option<WindowHandle<PresenterWindow>> {
@@ -690,7 +694,7 @@ impl Workspace {
         self.open_presenter(
             scope,
             self.presenter_identity(),
-            "Presenter — Fixture".into(),
+            PresenterTitle::plain("Presenter — Fixture"),
             PresenterStart { initial_pane: initial.as_deref(), ..Default::default() },
             cx,
         )

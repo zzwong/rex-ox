@@ -92,7 +92,7 @@ impl Workspace {
             let base = self.block_presentation(block).title;
             let title = HeaderTitle { base: &base, host: self.pane_host_label(block) };
             let title_bounds =
-                title_line(layout.title, title, transparent_black(), layout.title_max(), reserve_icon, window)
+                title_line(layout.title, title, [transparent_black(); 2], layout.title_max(), reserve_icon, window)
                     .map(|label| Bounds::new(label.at, size(label.line.width, layout.title.size.height)));
             let visible = |bounds: Bounds<Pixels>| {
                 let bounds = bounds.intersect(&clip);

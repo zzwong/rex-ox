@@ -17,6 +17,12 @@ pub struct ReadBack {
     reply: PaneHostReply,
 }
 
+impl ReadBack {
+    pub(super) fn is_current(&self, ws: &Workspace) -> bool {
+        self.incarnation == ws.incarnation() && ws.current_control(self.connection)
+    }
+}
+
 impl Workspace {
     pub(super) fn reset_pane_hosts(&mut self, connection: Option<u64>) {
         self.pane_hosts = PaneHostState::default();
@@ -32,7 +38,7 @@ impl Workspace {
     }
 
     /// Cached rows on the same server can need labels even when the shown session doesn't.
-    #[allow(dead_code, reason = "The tab hover card will report cached demand separately.")]
+    #[allow(dead_code, reason = "Cached-row demand is separate from the installed view's demand.")]
     pub(crate) fn observe_cached_pane_hosts(&mut self, demanded: bool) {
         self.pane_hosts.cached = demanded;
         self.request_pane_hosts();
@@ -66,7 +72,7 @@ impl Workspace {
     }
 
     pub(super) fn finish_pane_hosts(&mut self, result: ReadBack, cx: &mut Context<Self>) {
-        if result.incarnation != self.incarnation() || !self.current_control(result.connection) {
+        if !result.is_current(self) {
             return;
         }
         let read = self.pane_hosts.resolver.finish(result.reply);

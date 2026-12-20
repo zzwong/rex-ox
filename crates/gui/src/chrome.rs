@@ -38,7 +38,7 @@ pub use hover::hover_tracker;
 pub(crate) use hover::tip_text;
 pub(crate) use hover::{command_tip, hint_tip, plain_tip};
 pub use title_strip::TITLE_H;
-pub(crate) use title_strip::{PresenterStrip, presenter_title_strip};
+pub(crate) use title_strip::{PresenterStrip, PresenterTitle, presenter_title_strip};
 
 use std::time::{Duration, Instant};
 
