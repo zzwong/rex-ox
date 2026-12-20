@@ -173,10 +173,6 @@ impl App {
                     self.dirty = true;
                 }
             }
-            MouseEventKind::Drag(MouseButton::Left) if matches!(self.drag, Some(Drag::Select { .. })) => {
-                self.on_mouse(event);
-            }
-            MouseEventKind::Up(MouseButton::Left) => self.on_mouse(event),
             _ => {}
         }
     }
