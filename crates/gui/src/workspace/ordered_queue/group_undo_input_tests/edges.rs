@@ -45,6 +45,82 @@ fn fresh_key_after_return_but_before_return_view() {
     });
 }
 
+#[test]
+fn return_without_revision_does_not_keep_typing_paused_after_refresh() {
+    with_test_workspace(
+        module_path!(),
+        "return_without_revision_does_not_keep_typing_paused_after_refresh",
+        |stage, app| {
+            let mut lab = stage
+                .update(app, |ws, _, _| {
+                    let lab = Lab::start(ws, false);
+                    mirror(ws, "keep-pane");
+                    paint(ws, "keep-pane");
+                    ws.displayed.announce(SESSION, 11);
+                    ws.refresh_announced_view();
+                    assert!(ws.displayed.awaiting_view_paint());
+                    lab
+                })
+                .unwrap();
+            let read = lab.call("session.view");
+            queue_group(stage, app, &mut lab, false, &TABS[2..]);
+            let second = second_undo(&mut lab);
+            lab.answer(&second, restored(false, "tab-d"));
+            let focus = lab.call("session.focus_window");
+            assert_eq!(focus["payload"], json!({"session_id":SESSION,"window_id":"tab-a"}));
+            lab.answer(&focus, json!({}));
+            lab.finished();
+            lab.answer(&read, json!({"view": origin_view(15)}));
+            stage
+                .update(app, |ws, _, _| {
+                    assert!(ws.apply_view(origin_view(15)));
+                    paint(ws, "keep-pane");
+                    assert!(!ws.displayed.awaiting_view_paint());
+                })
+                .unwrap();
+            send(stage, app, 'y');
+            lab.key(None, "y", "press");
+            lab.quiet();
+        },
+    );
+}
+
+#[test]
+fn return_without_revision_does_not_block_a_painted_later_choice() {
+    with_test_workspace(
+        module_path!(),
+        "return_without_revision_does_not_block_a_painted_later_choice",
+        |stage, app| {
+            let mut lab = begin(stage, app, false, &TABS[2..], false);
+            let second = second_undo(&mut lab);
+            apply_intermediate(stage, app, false);
+            lab.answer(&second, restored(false, "tab-d"));
+            let focus = lab.call("session.focus_window");
+            stage.update(app, |ws, _, _| ws.submit_focus(FocusRequest::Block("pane-e".into()))).unwrap();
+            lab.quiet();
+            lab.answer(&focus, json!({}));
+            lab.finished();
+            let later = lab.call("session.focus_block");
+            assert_eq!(later["payload"], json!({"session_id":SESSION,"block_id":"pane-e"}));
+            lab.answer(&later, json!({"revision":16}));
+            lab.quiet();
+            stage
+                .update(app, |ws, _, _| {
+                    let mut landed = ws.snapshot().raw().clone();
+                    landed["revision"] = json!(16);
+                    assert!(ws.apply_view(landed));
+                    paint(ws, "pane-e");
+                    assert!(!ws.displayed.awaiting_view_paint());
+                    assert!(ws.pending_pane_focus().is_none());
+                })
+                .unwrap();
+            send(stage, app, 'y');
+            lab.key(None, "y", "press");
+            lab.quiet();
+        },
+    );
+}
+
 fn navigation_during_undo(name: &str, cancel_tab: bool) {
     with_test_workspace(module_path!(), name, move |stage, app| {
         let mut lab = begin(stage, app, false, &TABS[2..], false);
