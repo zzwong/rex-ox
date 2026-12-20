@@ -794,6 +794,16 @@ pub(super) async fn run_ordered(
                         continue;
                     }
                 } else {
+                    // A move's reply may have raised the floor while this binding waited behind it.
+                    let (clear, cleared) = oneshot::channel();
+                    let check = move |ws: &Workspace| {
+                        if !ws.binding_below_directional_floor(SurfaceKey::Main) {
+                            let _ = clear.send(());
+                        }
+                    };
+                    if replies.send(Msg::SubmitSurface(Box::new(check))).is_err() || cleared.await.is_err() {
+                        continue;
+                    }
                     key.send().await;
                 }
                 focus.observe(&worker, &replies, answered.await == Ok(false)).await;

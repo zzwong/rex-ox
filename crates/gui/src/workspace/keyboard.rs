@@ -661,7 +661,7 @@ impl Workspace {
             self.surface.typed_by = composing_target;
             if self.surface.typed_by.is_none() {
                 let mut by = TypedBy::new(None, false);
-                by.composition = Some(self.main_surface_target(cx));
+                by.composition = Some(self.main_composition_target(cx));
                 self.surface.typed_by = Some(by);
             }
         }
@@ -1275,7 +1275,7 @@ impl Workspace {
             .filter(|by| by.composition.is_some())
             .unwrap_or_else(|| TypedBy::new(None, false));
         if by.composition.is_none() {
-            by.composition = Some(self.main_surface_target(cx));
+            by.composition = Some(self.main_composition_target(cx));
         }
         self.surface.typed_by = Some(by);
         let had_preedit = self.surface.marked_text.is_some();

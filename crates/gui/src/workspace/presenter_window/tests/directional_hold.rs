@@ -1482,6 +1482,64 @@ fn main_forwarded_binding_waits_for_the_revision_floor() {
     });
 }
 
+fn binding_deferred_before_the_floor_waits_for_it(name: &str, quick: bool) {
+    with_hold_test(name, move |owner, app| {
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move_past_alt(owner, app, quick);
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, _, _| {
+                    ws.take_keymap(&json!({"bindings":[{"keys":["alt+f6"],"action":crate::actions::KEY_FORWARD}]}))
+                })
+                .unwrap()
+        });
+        age(app, owner, SurfaceKey::Main);
+        drain(app, owner);
+        main_key(app, owner, "alt-f6", 72, "press");
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "the binding waits behind the move");
+        rt.block_on(answer_request(&mut peer, &focus, json!({"revision": 4})));
+        // The worker takes the reply first, so the window has its floor when the binding's release arrives.
+        rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(200)).await });
+        app.run_until_parked();
+        pump(&rt, &mut messages, owner, app);
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "a deferred binding went to the pane Rex left");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_binding_deferred_before_the_floor_waits_for_it() {
+    binding_deferred_before_the_floor_waits_for_it(
+        "quick_terminal_binding_deferred_before_the_floor_waits_for_it",
+        true,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn main_binding_deferred_before_the_floor_waits_for_it() {
+    binding_deferred_before_the_floor_waits_for_it("main_binding_deferred_before_the_floor_waits_for_it", false);
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_composition_below_the_floor_commits_nowhere() {
+    with_hold_test("quick_terminal_composition_below_the_floor_commits_nowhere", |owner, app| {
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move_past_alt(owner, app, true);
+        reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 4}));
+        age(app, owner, SurfaceKey::Main);
+        drain(app, owner);
+        app.update(|cx| {
+            owner.update(cx, |ws, window, cx| ws.replace_and_mark_text_in_range(None, "´", None, window, cx)).unwrap()
+        });
+        admit(app, owner, main_view(4, ALT));
+        paint_main(app, owner);
+        drain(app, owner);
+        app.update(|cx| owner.update(cx, |ws, window, cx| ws.replace_text_in_range(None, "é", window, cx)).unwrap());
+        assert_eq!(
+            rt.block_on(keys_sent(&mut peer)),
+            key_list(&[]),
+            "a composition started below the floor reached a pane"
+        );
+    });
+}
+
 #[::core::prelude::v1::test]
 fn quick_terminal_late_reply_raises_the_revision_floor() {
     with_hold_test("quick_terminal_late_reply_raises_the_revision_floor", |owner, app| {

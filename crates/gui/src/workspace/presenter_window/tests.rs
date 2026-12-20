@@ -1812,6 +1812,9 @@ fn binding_waits_for_view(name: &str, forwarded: bool) {
                 (rt, peer, replies, changed)
             })
             .unwrap();
+        if forwarded {
+            release_binding(owner, cx, &rt, &mut replies);
+        }
         let action = rt.block_on(next_request(&mut peer));
         assert_eq!(action["method"], if forwarded { "client.key" } else { "client.action" });
         assert_eq!(action["payload"]["block_id"], "main-pane");
@@ -2148,6 +2151,20 @@ fn two_unusable_restore_reads_offer_refresh_without_opening_the_fence() {
     );
 }
 
+/// Main with presenters releases a forwarded binding only after the window checks its revision floor.
+fn release_binding(
+    owner: WindowHandle<Workspace>,
+    cx: &mut App,
+    rt: &tokio::runtime::Runtime,
+    replies: &mut tokio::sync::mpsc::UnboundedReceiver<crate::workspace::Msg>,
+) {
+    let check = rt.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(2), replies.recv()).await.unwrap().unwrap()
+    });
+    assert!(matches!(check, crate::workspace::Msg::SubmitSurface(_)));
+    owner.update(cx, |ws, _, cx| ws.on_msg(check, cx)).unwrap();
+}
+
 fn binding_press() -> KeyDownEvent {
     KeyDownEvent { keystroke: Keystroke::parse("alt-f6").unwrap(), is_held: false, prefer_character_input: false }
 }
@@ -2171,6 +2188,7 @@ fn cross_tab_forwarded_binding_does_not_block_a_fresh_key_after_restore() {
                     (rt, peer, replies, presenter)
                 })
                 .unwrap();
+            release_binding(owner, cx, &rt, &mut replies);
             let read = rt.block_on(async {
                 let binding = next_request(&mut peer).await;
                 assert_eq!(binding["method"], "client.key");

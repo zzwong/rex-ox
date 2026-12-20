@@ -33,6 +33,8 @@ pub enum Msg {
     DirectionalHold,
     /// A relative move's reply revision, which raises its surface's revision floor.
     DirectionalReply(super::directional_hold::FloorReply),
+    /// A deferred key binding refused below its surface's revision floor.
+    DirectionalFloorNotice(super::SurfaceKey),
     PaneWindowNotice {
         origin: SurfaceTarget,
         text: &'static str,

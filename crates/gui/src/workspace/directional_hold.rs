@@ -514,6 +514,23 @@ impl Workspace {
         true
     }
 
+    /// A composition keeps its target until it commits, which may be after the floor clears.
+    pub(super) fn main_composition_target(&mut self, cx: &mut Context<Self>) -> Option<SurfaceTarget> {
+        if self.refuse_below_directional_floor(SurfaceKey::Main, TEXT_NOT_SENT) {
+            return None;
+        }
+        self.main_surface_target(cx)
+    }
+
+    /// A released binding sees only `&Workspace`, so its notice waits for the next message.
+    pub(super) fn binding_below_directional_floor(&self, surface: SurfaceKey) -> bool {
+        let below = self.directional_floor_pending(surface);
+        if below {
+            let _ = self.msg_tx.send(Msg::DirectionalFloorNotice(surface));
+        }
+        below
+    }
+
     fn settle_directional_floors(&mut self) {
         let surfaces: Vec<SurfaceKey> = self.directional_floors.keys().copied().collect();
         for surface in surfaces {

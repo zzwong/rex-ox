@@ -1206,6 +1206,9 @@ impl Workspace {
             Msg::PresenterFocusCancelled(cancelled) => self.cancel_presenter_focus(cancelled, cx),
             Msg::DirectionalHold => self.drain_directional_holds(cx),
             Msg::DirectionalReply(reply) => self.raise_directional_floor(reply),
+            Msg::DirectionalFloorNotice(surface) => {
+                self.refuse_below_directional_floor(surface, directional_hold::KEYS_NOT_SENT);
+            }
             Msg::PaneWindowNotice { origin, text, fallback } => {
                 if origin.same_attachment(self)
                     && let SurfaceKey::Presenter(token) = origin.surface_key()

@@ -96,6 +96,7 @@ impl SurfaceTarget {
             let tab = target.quick_tab.as_deref()?;
             if !ws.server_stage_focus_matches(tab, &target.block)
                 || ws.pending_pane_focus().is_some_and(|pending| !pending.revision.same_channel(&own))
+                || ws.binding_below_directional_floor(target.surface_key())
             {
                 return None;
             }

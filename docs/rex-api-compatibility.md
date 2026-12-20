@@ -2159,7 +2159,9 @@ Typing, pastes and forwarded key bindings are refused until the window
 has painted a view at or after the floor, or the connection drops or
 the session changes. A later move, a refused move or a switch that fails
 leaves the floor in place. If Rex never answered, typing resumes 6
-seconds after the move. When the view Rex named hasn't arrived 3 seconds
+seconds after the move. Keys you type from then until a late reply
+reaches the window go to the pane the window shows, which may be the
+pane Rex left. When the view Rex named hasn't arrived 3 seconds
 after the move, `rex-gui` reads the session once, and a read that fails
 or returns an older view leaves the floor in place. Each notice shows
 once per hold. Releases and repeats of keys pressed before the move are
