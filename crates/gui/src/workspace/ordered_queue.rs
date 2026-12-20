@@ -14,17 +14,14 @@ use serde_json::{Value, json};
 use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 
 use super::{
-    Attachments, FocusCompletion, Msg, SurfaceKey, SurfaceTarget, UndoOutcome, Workspace, image_paste, move_tab,
-    navigation,
+    Attachments, FocusCompletion, Msg, SurfaceKey, SurfaceTarget, UndoOutcome, Workspace,
+    close_history::{CloseHistory, UndoFinish},
+    image_paste, move_tab, navigation,
     pane_focus::{CancelledPresenterFocus, FocusCall},
     pane_write::{self, FailedPaneInput, PaneWrite},
     tiled_drag, transfer_tab,
-    undo_close::undo_result,
 };
-use crate::{
-    closing::BulkKind,
-    drag_resize::{DragUpdate, Gesture},
-};
+use crate::drag_resize::{DragUpdate, Gesture};
 
 /// Work for the queue of ordered requests.
 pub(super) enum Ordered {
@@ -560,47 +557,6 @@ fn reconcile_view(
     });
 }
 
-#[derive(Clone, Copy)]
-struct BulkMemory {
-    batch: u64,
-    kind: BulkKind,
-    completed: usize,
-}
-
-fn group_focus_request<'a>(
-    origin: Option<&'a crate::history::Location>,
-    kind: Option<BulkKind>,
-    total: usize,
-    restored: &[UndoOutcome],
-    unanswered: bool,
-) -> Option<(&'a str, FocusRequest)> {
-    if total <= 1 || restored.is_empty() || unanswered {
-        return None;
-    }
-    let origin = origin?;
-    let same_session = restored.iter().all(|outcome| {
-        matches!(
-            outcome,
-            UndoOutcome::Restored { session, .. } | UndoOutcome::RestoredPane { session, .. }
-                if session == &origin.session
-        )
-    });
-    // An origin taken before the closes settled can name a member; focusing it would undo nothing.
-    let origin_restored = restored.iter().any(|outcome| match outcome {
-        UndoOutcome::Restored { tab: Some(tab), .. } => tab == &origin.tab,
-        UndoOutcome::RestoredPane { block, .. } => block == &origin.pane,
-        _ => false,
-    });
-    if !same_session || origin_restored {
-        return None;
-    }
-    let request = match kind? {
-        BulkKind::Tabs => FocusRequest::Window(origin.tab.clone()),
-        BulkKind::Panes => FocusRequest::Block(origin.pane.clone()),
-    };
-    Some((&origin.session, request))
-}
-
 pub(super) async fn run_ordered(
     mut rx: OrderedRx,
     worker: Control,
@@ -609,7 +565,7 @@ pub(super) async fn run_ordered(
     control_id: u64,
 ) {
     let mut stall = Stall::default();
-    let mut last_bulk: Option<BulkMemory> = None;
+    let mut close_history = CloseHistory::default();
     while let Some((Queued { job, route }, answer)) = rx
         .recv(|update| {
             let (method, payload) = update.request();
@@ -859,20 +815,10 @@ pub(super) async fn run_ordered(
                 continue;
             }
             Ordered::Close(close, focus) => {
-                let stamp = close.bulk().zip(close.close_others_kind());
+                let batch = close.batch().cloned();
                 let run = close.run_close(&replies, &attachments).await;
                 rx.queue.lock().unwrap().close_active = false;
-                match stamp {
-                    Some((batch, kind)) => match &mut last_bulk {
-                        Some(memory) if memory.batch == batch => {
-                            memory.completed += usize::from(run.completed);
-                        }
-                        _ => {
-                            last_bulk = Some(BulkMemory { batch, kind, completed: usize::from(run.completed) });
-                        }
-                    },
-                    None => last_bulk = None,
-                }
+                close_history.record_close(batch, run.completed);
                 if let Some(focus) = focus {
                     focus.observe(&worker, &replies, run.outcome_unknown).await;
                 }
@@ -918,76 +864,34 @@ pub(super) async fn run_ordered(
                 continue;
             }
             Ordered::UndoClose { connection, navigation, sent, settled, focus, origin } => {
-                let memory = last_bulk.take().filter(|memory| memory.completed > 0);
-                let total = memory.map_or(1, |memory| memory.completed);
-                let kind = memory.map(|memory| memory.kind);
+                let mut undo = close_history.take_undo(origin);
                 if let Ok(mut attach) = attachments.begin(connection).await {
                     let mut sent = Some(sent);
                     let mut unknown = false;
-                    let mut single = None;
-                    let mut restored = Vec::new();
-                    let mut unanswered = false;
-                    let mut failure = None;
-                    for _ in 0..total {
+                    for _ in 0..undo.attempts() {
                         let answer = worker.request_on_connection(connection, session::close::UNDO_METHOD, json!({}));
                         if let Some(sent) = sent.take() {
                             let _ = sent.send(());
                         }
                         let result = answer.await;
-                        match result {
-                            Ok(value) => {
-                                stall.clear();
-                                let outcome = undo_result(Ok(value));
-                                if total == 1 {
-                                    single = Some(outcome);
-                                } else {
-                                    match outcome {
-                                        outcome @ (UndoOutcome::Restored { .. } | UndoOutcome::RestoredPane { .. }) => {
-                                            restored.push(outcome);
-                                        }
-                                        UndoOutcome::Failed(message) => {
-                                            failure = Some(message);
-                                            break;
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            Err(e) if control::is_unanswered(&e) => {
-                                unknown = true;
-                                unanswered = true;
-                                if total == 1 {
-                                    single = stall.toast("Undo Close", &e).map(UndoOutcome::Failed);
-                                } else {
-                                    let _ = stall.toast("Undo Close", &e);
-                                }
-                                break;
-                            }
-                            Err(e) => {
-                                stall.clear();
-                                unknown |= control::is_outcome_unknown(&e);
-                                let outcome = undo_result(Err(e));
-                                if total == 1 {
-                                    single = Some(outcome);
-                                } else if let UndoOutcome::Failed(message) = outcome {
-                                    failure = Some(message);
-                                    break;
-                                }
-                            }
+                        if let Err(e) = &result
+                            && control::is_unanswered(e)
+                        {
+                            unknown = true;
+                            undo.unanswered(stall.toast("Undo Close", e));
+                            break;
+                        }
+                        stall.clear();
+                        unknown |= result.as_ref().is_err_and(control::is_outcome_unknown);
+                        if !undo.accept(result) {
+                            break;
                         }
                     }
-                    let focus_request = group_focus_request(origin.as_ref(), kind, total, &restored, unanswered);
-                    let outcome = if total == 1 {
-                        single
-                    } else if restored.is_empty() && !unanswered && failure.is_none() {
-                        Some(UndoOutcome::Empty)
-                    } else {
-                        kind.map(|kind| UndoOutcome::Group { kind, total, restored, unanswered, failure })
-                    };
-                    if let Some((session, request)) = focus_request {
+                    let UndoFinish { focus: return_focus, outcome } = undo.finish();
+                    if let Some((session, request)) = return_focus {
                         // Best effort: if it fails, focus stays on what the last undo reopened.
                         let focused =
-                            worker.request_on_connection(connection, request.method(), request.payload(session)).await;
+                            worker.request_on_connection(connection, request.method(), request.payload(&session)).await;
                         unknown |= focused.as_ref().is_err_and(control::is_outcome_unknown);
                     }
                     if let Some(focus) = focus {

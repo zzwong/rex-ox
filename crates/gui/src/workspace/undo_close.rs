@@ -1,64 +1,7 @@
 use gpui_kit::Context;
-use rex_core::session::close;
 use serde_json::Value;
 
-use super::{Ordered, Workspace, switching::SessionTarget};
-
-pub enum UndoOutcome {
-    Restored {
-        session: String,
-        tab: Option<String>,
-    },
-    RestoredPane {
-        session: String,
-        block: String,
-    },
-    Empty,
-    Failed(String),
-    Group {
-        kind: crate::closing::BulkKind,
-        total: usize,
-        restored: Vec<UndoOutcome>,
-        unanswered: bool,
-        failure: Option<String>,
-    },
-}
-
-pub(super) fn undo_result(result: anyhow::Result<Value>) -> UndoOutcome {
-    match close::restored(result) {
-        Ok(Some(restored)) => match restored.block {
-            Some(block) => UndoOutcome::RestoredPane { session: restored.session, block },
-            None => UndoOutcome::Restored { session: restored.session, tab: restored.window },
-        },
-        Ok(None) => UndoOutcome::Empty,
-        Err(e) => UndoOutcome::Failed(format!("Undo Close: {e:#}")),
-    }
-}
-
-fn group_message(
-    kind: crate::closing::BulkKind,
-    total: usize,
-    returned: usize,
-    unanswered: bool,
-    failure: Option<String>,
-) -> (String, bool) {
-    if unanswered {
-        return (
-            format!("Reopened {returned} {}. The server did not answer about the rest.", kind.noun(returned)),
-            true,
-        );
-    }
-    if let Some(failure) = failure {
-        let message =
-            if returned == 0 { failure } else { format!("Reopened {returned} {}. {failure}", kind.noun(returned)) };
-        return (message, true);
-    }
-    if returned == total {
-        (format!("Reopened {total} {}", kind.noun(total)), false)
-    } else {
-        (format!("Reopened {returned} of {total} {}", kind.noun(total)), false)
-    }
-}
+use super::{Ordered, UndoOutcome, Workspace, close_history::group_message, switching::SessionTarget};
 
 impl Workspace {
     fn settle_undo_restored(&mut self, outcome: UndoOutcome, cx: &mut Context<Self>) -> Option<String> {

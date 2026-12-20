@@ -41,6 +41,9 @@ pub(crate) mod attach_failure;
 mod badge_sources;
 mod clipboard;
 pub(crate) use clipboard::{mark_explicit_clipboard_write, write_explicit_clipboard};
+pub(crate) mod close_history;
+use close_history::CloseBatchIssuer;
+pub use close_history::UndoOutcome;
 mod command_dispatch;
 pub use command_dispatch::Command;
 use command_dispatch::NO_SIDEBAR;
@@ -156,7 +159,6 @@ use terminal_streams::{StreamData, TerminalStreams};
 pub(crate) mod tiled_drag;
 mod transfer_tab;
 mod undo_close;
-pub use undo_close::UndoOutcome;
 mod window_resize;
 pub(crate) use window_resize::WindowResize;
 pub(crate) mod window_state;
@@ -223,7 +225,7 @@ pub struct Workspace {
     pub ends: crate::closing::Ends,
     pub(crate) implicit_end: crate::closing::ImplicitEnd,
     pub(crate) close_policy_pending: bool,
-    bulk_batch: u64,
+    close_batches: CloseBatchIssuer,
     /// Bytes `write` was given, for tests of what reaches a program.
     #[cfg(test)]
     pub(crate) test_writes: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
@@ -871,7 +873,7 @@ impl Workspace {
             palette_snapshot: None,
             palette_flash: None,
             close_policy_pending: false,
-            bulk_batch: 0,
+            close_batches: CloseBatchIssuer::default(),
             pending_action: None,
             pending_transfer_input: None,
             palette_tab_move_time: None,

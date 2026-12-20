@@ -64,6 +64,7 @@ pub(super) mod bulk_undo {
         settings::LastTabClosing,
         workspace::{
             Msg, UndoOutcome,
+            close_history::CloseBatch,
             ordered_queue::{Ordered, OrderedTx, channel, run_ordered},
             tests::{TestPeer, connect_test_peer},
         },
@@ -133,8 +134,8 @@ pub(super) mod bulk_undo {
         batch: u64,
     ) -> UndoableClose {
         let keep = CloseOthers { tab: "tab-a".into(), pane: panes.then(|| "keep-pane".to_owned()) };
-        UndoableClose::other(keep, SESSION, target, connection, ImplicitEnd::new(LastTabClosing::KeepSession))
-            .in_bulk(batch)
+        let batch = CloseBatch::for_test(batch, SESSION, keep);
+        UndoableClose::other(batch, target, connection, ImplicitEnd::new(LastTabClosing::KeepSession))
     }
 
     pub(in crate::workspace::ordered_queue) async fn queue(
