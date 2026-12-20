@@ -87,6 +87,14 @@ worker consumes the group before it checks the attachment, even if the
 check fails. Rex still owns which closed items can be restored, and the
 worker uses the replies to decide whether to request return focus.
 
+[`HoverTips`](../crates/gui/src/tooltip/hover_tips.rs) keeps the shown tip and
+its dismissed key in the workspace. Element callbacks share one store in
+the GPUI app for ordered tooltip hovers, per-window layout marks, and the
+separate row highlight. A frame drops hovers missing from the preceding
+layout, then prepaint marks the controls that can show a tip in the new
+frame. The app drops the window's hovers and layout marks on close, even
+if its workspace is gone.
+
 [`ControlState`](../crates/gui/src/workspace/control_state.rs) owns its
 handle, an incarnation that changes on every installation, the last handshake
 the window accepted, and the first handshake of the current server-side

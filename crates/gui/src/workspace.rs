@@ -262,11 +262,7 @@ pub struct Workspace {
     pub clock: Instant,
 
     pub autobalance: crate::autobalance::Autobalance,
-    /// The toolbar, sidebar or find bar control whose tooltip is due.
-    pub hover_tip: Option<crate::tooltip::Shown>,
-    /// A tab's card that a press or a key took down, which stays down until
-    /// the pointer leaves the tab.
-    pub tip_dismissed: Option<String>,
+    pub(crate) hover_tips: crate::tooltip::HoverTips,
     resume_card: Option<resume_card::Card>,
     pending_resume_focus: Option<resume_card::PendingResumeFocus>,
     resume_request_id: u64,
@@ -702,12 +698,12 @@ impl Workspace {
                 }
             })
         };
+        let hover_tips = crate::tooltip::HoverTips::bind(cx);
         cx.on_release(|ws, cx| ws.retire_presenters(cx)).detach();
         let window_id = window.window_handle().window_id();
         let workspace = cx.weak_entity();
         subscriptions.push(cx.on_window_closed(move |cx, closed| {
             if closed == window_id {
-                crate::tooltip::forget_window(closed.as_u64());
                 if role == WorkspaceRole::Quick {
                     crate::quick_terminal::closed(closed, cx);
                 }
@@ -845,8 +841,7 @@ impl Workspace {
             clock: Instant::now(),
             surface: crate::stage::Surface::new(focus, window),
             autobalance: Default::default(),
-            hover_tip: None,
-            tip_dismissed: None,
+            hover_tips,
             resume_card: None,
             pending_resume_focus: None,
             resume_request_id: 0,

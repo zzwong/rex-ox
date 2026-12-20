@@ -724,7 +724,7 @@ impl Workspace {
             let rows = host_filter_menu_rows(&hosts, ws.sidebar_state.host_filter(), &online);
             ws.open_context_menu(rows, None, point(at.x, at.y - px(16.0)), cx);
             ws.host_filter_menu = true;
-            crate::tooltip::forget("show-tab-filter");
+            ws.hover_tips.forget("show-tab-filter");
         });
     }
 
@@ -815,7 +815,7 @@ mod tests {
                 draw(cx);
                 let shown = workspace
                     .update(cx, |ws, _, _| {
-                        ws.hover_tip.as_ref().map(|shown| {
+                        ws.hover_tips.shown().map(|shown| {
                             matches!(&shown.hover.body, crate::tooltip::Body::Text { label, .. } if label == crate::toolbar::CLOSE_TAB)
                         })
                     })
@@ -823,17 +823,18 @@ mod tests {
                 assert_eq!(shown, Some(true));
                 workspace
                     .update(cx, |ws, _, _| {
-                        ws.hover_tip.as_mut().expect("the close tooltip").at -=
-                            crate::tooltip::DELAY + std::time::Duration::from_millis(20);
+                        ws.hover_tips.make_due_for_test();
                     })
                     .unwrap();
 
                 workspace.update(cx, |ws, _, _| ws.on_view(view(2, &["fixture-tab-0"]))).unwrap();
                 draw_once(cx);
-                let hovered = cx.update(|window, _| crate::tooltip::hovered(window).map(|hover| hover.key));
+                let hovered = workspace
+                    .update(cx, |ws, window, _| ws.hover_tips.latest_for_test(window).map(|hover| hover.key))
+                    .unwrap();
                 assert!(hovered.is_none_or(|key| !key.ends_with("close:fixture:fixture-tab-1")));
                 draw_once(cx);
-                assert!(workspace.update(cx, |ws, _, _| ws.hover_tip.is_none()).unwrap());
+                assert!(workspace.update(cx, |ws, _, _| ws.hover_tips.shown().is_none()).unwrap());
             },
         );
     }
@@ -884,10 +885,9 @@ mod tests {
                 draw(cx);
                 let at = workspace
                     .update(cx, |ws, _, _| {
-                        let shown = ws.hover_tip.as_mut().expect("the sidebar card");
+                        let shown = ws.hover_tips.shown().expect("the sidebar card");
                         assert!(matches!(&shown.hover.body, Body::SidebarTab(tab) if tab.title == "Lab Alpha"));
-                        shown.at -= crate::tooltip::DELAY;
-                        shown.at
+                        ws.hover_tips.make_due_for_test()
                     })
                     .unwrap();
                 draw(cx);
@@ -896,19 +896,19 @@ mod tests {
                 draw(cx);
                 workspace
                     .update(cx, |ws, _, _| {
-                        let shown = ws.hover_tip.as_ref().expect("the card stays open during a rename");
+                        let shown = ws.hover_tips.shown().expect("the card stays open during a rename");
                         assert!(matches!(&shown.hover.body, Body::SidebarTab(tab) if tab.title == "Lab Beta"));
                         assert_eq!(shown.at, at, "the rename does not restart the delay");
                         assert!(ws.dismiss_card());
                     })
                     .unwrap();
                 draw(cx);
-                assert!(workspace.update(cx, |ws, _, _| ws.hover_tip.is_none()).unwrap());
+                assert!(workspace.update(cx, |ws, _, _| ws.hover_tips.shown().is_none()).unwrap());
                 cx.simulate_mouse_move(gpui_kit::point(px(700.0), px(450.0)), None, Modifiers::default());
                 draw(cx);
                 cx.simulate_mouse_move(row, None, Modifiers::default());
                 draw(cx);
-                assert!(workspace.update(cx, |ws, _, _| ws.hover_tip.is_some()).unwrap());
+                assert!(workspace.update(cx, |ws, _, _| ws.hover_tips.shown().is_some()).unwrap());
             },
         );
     }

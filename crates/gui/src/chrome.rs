@@ -107,9 +107,7 @@ impl Render for Workspace {
         let now = Instant::now();
         self.close_guard.begin_frame(now);
         self.sync_hover_tip(window, cx);
-        if let Some(sidebar) = self.hover_tip.as_ref().and_then(|shown| shown.sidebar.as_ref()) {
-            sidebar.anchor.set(None);
-        }
+        self.hover_tips.reset_sidebar_anchor();
         let mut animating = false;
         let interface = self.interface_theme();
         let base = interface.high_contrast.then(|| self.base_interface_theme());
@@ -524,11 +522,7 @@ impl Render for Workspace {
         // The Activity popover's filter holds the keys, but its rows still
         // show their cards; every other popup takes every tooltip down.
         let activity_open = self.activity_panel.as_ref().is_some_and(|p| !p.reveal.closing);
-        let activity_card = activity_open
-            && self
-                .hover_tip
-                .as_ref()
-                .is_some_and(|shown| matches!(shown.hover.body, crate::tooltip::Body::Activity(_)));
+        let activity_card = activity_open && self.hover_tips.shows_activity();
         let popup_open = self.pane_drag_captures_pointer()
             || resume_open
             || consent_open
@@ -537,10 +531,7 @@ impl Render for Workspace {
             || self.tab_menu.as_ref().is_some_and(|m| !m.reveal.closing)
             || (self.popover_has_keys() && !activity_card);
         let tooltip = if popup_open {
-            if let Some(sidebar) = self.hover_tip.as_mut().and_then(|shown| shown.sidebar.as_mut()) {
-                sidebar.card = None;
-                sidebar.button_tip = None;
-            }
+            self.hover_tips.suppress_sidebar_overlay();
             None
         } else {
             self.tooltip_overlay(&interface, now, &mut animating, window, cx)
