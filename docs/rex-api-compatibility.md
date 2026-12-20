@@ -2004,7 +2004,7 @@ and in the main window while a tab or pane window is open. Both clients
 also predict the pane Rex will focus while a move is in flight.
 `rex_core::focus_direction` holds the rule for both.
 
-The [focus probe](lab.md#record-where-directional-focus-lands) ran 52
+The [focus probe](lab.md#record-where-directional-focus-lands) ran 54
 cases on 1.0.2-snapshot.3468 at r55 and 1.1.0-preview.1 at r57, with
 identical answers. Rex resolved every move the same way:
 
@@ -2022,7 +2022,7 @@ identical answers. Rex resolved every move the same way:
   edge across the move is closest to the origin's, and on a tie the last
   in pane order. Recency does not count here.
 
-Stable Rex Server 1.0.1 at r31 answered 5 of the 52 cases differently. It
+Stable Rex Server 1.0.1 at r31 answered 5 of the 54 cases differently. It
 ignores recency on a tie: of two panes at the same distance, it took the
 first in pane order, except that a float exactly covering a tile won over
 the tile. In a column O, N, F, a wrapped move down from F went to N, the
@@ -2030,14 +2030,16 @@ nearest pane behind, rather than O. Where `rex-gui` picks the target
 itself, it follows the newer servers, so on 1.0.1 those moves can land on
 a different pane than the ordinary main window would.
 
-The clients compare rectangles in pixels or cells, while Rex compares
-layout fractions. Edges within one pixel or cell count as equal. `rex-gui`
-places panes without the gap between them, ignoring zoom, so a tiled and a
-floating edge at the same fraction tie. It draws a floating pane at least
-80 by 60 pixels, and a smaller float compares at its drawn size. `rex-tui`
-rounds floating panes to whole cells, so a float edge can miss a tie with a
-tiled edge by one cell. `rex-tui` does not track recent focus, so its
-prediction of a tie uses pane order until the next view arrives.
+Both clients compare layout fractions from the server view. Pane gaps,
+minimum drawn sizes and cell rounding do not change the result. A pane
+window compares only the panes in its layer. Other windows skip panes
+shown in another window, but keep panes hidden by zoom.
+
+Rex remembers focus for the session. `rex-tui` tracks the most recent
+confirmed focus in each tab from the views it applies. `rex-gui` uses the
+main window's visits for its tabs and tracks confirmed visits separately
+in each detached window. A client can miss visits between views and break
+a tie differently from Rex.
 
 ## Verification
 

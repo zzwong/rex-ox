@@ -221,6 +221,7 @@ pub(super) struct FocusCompletion {
     pub(super) _ordered_until_view: Option<oneshot::Sender<()>>,
     pub(super) failure_notice: Option<&'static str>,
     pub(super) surface: Option<SurfaceTarget>,
+    pub(super) directional: bool,
 }
 
 impl FocusCompletion {
@@ -652,6 +653,12 @@ impl Workspace {
                 if !displayed(origin) {
                     return None;
                 }
+                if method == "session.focus_direction" {
+                    let tab = self.stage_tab()?;
+                    let recent = self.history.recent_panes(self.shown_id(), tab.id()?);
+                    let direction = payload["direction"].as_str()?;
+                    return self.directional_pane(tab, origin, direction, wrap, &recent).map(str::to_owned);
+                }
                 let area = self.surface.stage_area;
                 let area = if area.size.width.as_f32() > 0.0 && area.size.height.as_f32() > 0.0 {
                     area
@@ -661,16 +668,7 @@ impl Workspace {
                         gpui_kit::size(gpui_kit::px(1000.0), gpui_kit::px(1000.0)),
                     )
                 };
-                let tab = self.stage_tab()?;
-                if method == "session.focus_direction" {
-                    let stage = relative::directional_stage(tab.raw(), area);
-                    let recent =
-                        tab.id().map(|tab| self.history.recent_panes(self.shown_id(), tab)).unwrap_or_default();
-                    let direction = payload["direction"].as_str()?;
-                    return relative::directional_pane(&stage, origin, direction, wrap, displayed, &recent)
-                        .map(str::to_owned);
-                }
-                let stage = crate::split::place_window(tab.raw(), area, self.gap());
+                let stage = crate::split::place_window(self.stage_tab()?.raw(), area, self.gap());
                 let ids = stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
                 relative::cycle(&ids, origin, method == "session.focus_next_pane", wrap).map(str::to_owned)
             }
@@ -703,20 +701,16 @@ impl Workspace {
                 if self.main_window_input_pending() {
                     return None;
                 }
-                let origin = self.stage_focused_block()?;
-                let displayed = |pane: &str| self.surface_presents(super::presenters::Presenter::Main, pane);
-                if !displayed(origin) {
-                    return None;
-                }
-                let tab = self.stage_tab()?;
                 let block = if method == "session.focus_direction" {
-                    let stage = relative::directional_stage(tab.raw(), self.surface.stage_area);
-                    let recent =
-                        tab.id().map(|tab| self.history.recent_panes(self.shown_id(), tab)).unwrap_or_default();
-                    let direction = payload["direction"].as_str()?;
-                    relative::directional_pane(&stage, origin, direction, wrap, displayed, &recent)?.to_owned()
+                    self.relative_focus_block(method, &payload)?
                 } else {
-                    let stage = crate::split::place_window(tab.raw(), self.surface.stage_area, self.gap());
+                    let origin = self.stage_focused_block()?;
+                    let displayed = |pane: &str| self.surface_presents(super::presenters::Presenter::Main, pane);
+                    if !displayed(origin) {
+                        return None;
+                    }
+                    let stage =
+                        crate::split::place_window(self.stage_tab()?.raw(), self.surface.stage_area, self.gap());
                     let ids =
                         stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
                     relative::cycle(&ids, origin, method == "session.focus_next_pane", wrap)?.to_owned()
@@ -732,17 +726,28 @@ impl Workspace {
         if self.post_restore.is_some() {
             return;
         }
+        let directional = method == "session.focus_direction";
         let Some((method, payload)) = self.addressed_focus(method, payload) else { return };
-        if !self.allows_quick_rpc(method, &payload) {
-            return;
-        }
-        let surface = if self.is_quick_terminal()
-            && let Some(id) = payload["block_id"].as_str()
-        {
-            let Some(target) = self.quick_pane_target(id) else { return };
+        let surface = if directional {
+            let Some(target) = payload["block_id"]
+                .as_str()
+                .and_then(|id| self.directional_block_target(super::presenters::Presenter::Main, id))
+            else {
+                return;
+            };
             Some(target)
         } else {
-            None
+            if !self.allows_quick_rpc(method, &payload) {
+                return;
+            }
+            if self.is_quick_terminal()
+                && let Some(id) = payload["block_id"].as_str()
+            {
+                let Some(target) = self.quick_pane_target(id) else { return };
+                Some(target)
+            } else {
+                None
+            }
         };
         self.expect_focus_change();
         let navigation = self.navigation;
@@ -777,6 +782,7 @@ impl Workspace {
         }
         let mut completed = self.expect_focus_target(block, None, Some(main));
         completed.surface = surface;
+        completed.directional = directional;
         let ignore_missing = matches!(errors, FocusErrors::IgnoreMissing);
         if let FocusErrors::AnythingTab(tab) = errors {
             completed.tab_pick = Some((connection, navigation, self.shown_id().to_owned(), tab));
@@ -902,6 +908,14 @@ impl Workspace {
     }
 
     pub(crate) fn focus_presented_pane(&mut self, block: &str) {
+        self.focus_presented_pane_inner(block, false);
+    }
+
+    pub(super) fn focus_directional_presented_pane(&mut self, block: &str) {
+        self.focus_presented_pane_inner(block, true);
+    }
+
+    fn focus_presented_pane_inner(&mut self, block: &str, directional: bool) {
         if self.is_layer_stage()
             && self.stage_layer().is_some_and(|(_, layout)| layout["split"].is_null())
             && self.surface.presenter_pane_focus.is_none()
@@ -912,7 +926,13 @@ impl Workspace {
         }
         use super::{SurfaceKey, presenters::Presenter};
         let SurfaceKey::Presenter(token) = self.surface.key else { return };
-        let Some(target) = self.presented_block_target(Presenter::Window(token), block) else { return };
+        let surface = Presenter::Window(token);
+        let target = if directional {
+            self.directional_block_target(surface, block)
+        } else {
+            self.presented_block_target(surface, block)
+        };
+        let Some(target) = target else { return };
         let Some(tab) = self.stage_tab().and_then(|tab| tab.id()).map(str::to_owned) else { return };
         let Some(tx) = self.ordered_tx.clone() else { return };
         let view = self.snapshot();
@@ -941,8 +961,9 @@ impl Workspace {
         }
         completed.read = Some((self.incarnation(), target.connection, target.session.clone()));
         completed.failure_notice = Some("Couldn't confirm which pane is selected. Check the pane before typing.");
-        if self.is_layer_stage() {
+        if directional || self.is_layer_stage() {
             completed.surface = Some(target.clone());
+            completed.directional = directional;
         }
         self.reset_cursor_blink_at(std::time::Instant::now());
         self.presenter_focus_order.queue(
@@ -991,10 +1012,11 @@ impl Workspace {
             _ordered_until_view: None,
             failure_notice: None,
             surface: None,
+            directional: false,
         }
     }
 }
 
-pub(super) mod relative;
+mod relative;
 #[cfg(test)]
 mod tests;

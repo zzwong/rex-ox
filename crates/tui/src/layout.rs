@@ -174,10 +174,6 @@ pub fn place_window(window: &Value, area: Rect) -> Placement {
     place(window, area, true)
 }
 
-pub fn place_window_unzoomed(window: &Value, area: Rect) -> Placement {
-    place(window, area, false)
-}
-
 fn place(window: &Value, area: Rect, honor_zoom: bool) -> Placement {
     let mut p = Placement::default();
     if area.w == 0 || area.h == 0 {

@@ -292,6 +292,7 @@ struct App {
     terminals: Terminals,
     pane_availability: rex_core::availability::Reported,
     pending_focus: Option<PendingFocus>,
+    recent_panes: HashMap<String, rex_core::focus_direction::RecentPanes>,
     focus_requests: u64,
     pane_sizing: session::PaneSizing,
     /// The host terminal's colors, which programs in the session's
@@ -757,6 +758,7 @@ impl App {
             navigation: navigation::Navigation::default(),
             terminals: Terminals::default(),
             pane_availability: Default::default(),
+            recent_panes: HashMap::new(),
             pending_focus: None,
             focus_requests: 0,
             pane_sizing,
@@ -803,6 +805,7 @@ impl App {
             dirty: true,
         };
         // A pane can be unavailable from the first view on.
+        app.note_focus_view();
         app.settle_pane_availability(connection);
         app
     }

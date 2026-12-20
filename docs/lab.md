@@ -1633,6 +1633,8 @@ tools/lab/focus_direction_probe.py focus-r31 \
     --rex "$REX_FIXTURES/1.0.1/rex" --revision 31
 tools/lab/focus_direction_probe.py focus-r55 \
     --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" --revision 55
+tools/lab/focus_direction_probe.py focus-r57 \
+    --rex "$REX_FIXTURES/1.1.0-preview.1/rex" --revision 57
 ```
 
 Use a fresh lab name for each run. Add `--case NAME` to run one case;

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rex_core::{
+    focus_direction::RecentPanes,
     server::canonical_address,
     view::{SessionView, first_leaf},
 };
@@ -76,6 +77,22 @@ pub(crate) enum Presenter {
 struct Assignment {
     scope: Scope,
     identity: Identity,
+    recent: RecentPanes,
+}
+
+impl Assignment {
+    fn note_focus(&mut self, view: SessionView<'_>) {
+        let Some(scope) = self.scope.resolve_in(view) else { return };
+        let (tab, layer) = match scope {
+            ResolvedScope::Tab(tab) => (tab, None),
+            ResolvedScope::Layer { tab, layout, .. } => (tab, Some(layout)),
+        };
+        if let Some(block) = view.window(tab).and_then(|window| window.focused_block_id())
+            && layer.is_none_or(|layout| layer_contains(layout, block))
+        {
+            self.recent.note(block);
+        }
+    }
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -117,8 +134,14 @@ impl Presenters {
         let token = Token(self.last_token.checked_add(1).expect("presenter token exhausted"));
         let window = open(token)?;
         self.last_token = token.0;
-        self.assignments.insert(token, Assignment { scope, identity });
+        let mut assignment = Assignment { scope, identity, recent: RecentPanes::default() };
+        assignment.note_focus(view);
+        self.assignments.insert(token, assignment);
         Some((token, window))
+    }
+
+    pub(super) fn recent_panes(&self, token: Token) -> Vec<&str> {
+        self.assignments.get(&token).map_or_else(Vec::new, |a| a.recent.ids())
     }
 
     pub(super) fn is_active(&self) -> bool {
@@ -258,6 +281,25 @@ impl Presenters {
         view: SessionView<'a>,
         main_tab: Option<&str>,
     ) -> HashMap<&'a str, Presenter> {
+        self.blocks_by_surface(identity, view, main_tab, true)
+    }
+
+    pub(super) fn directional_blocks<'a>(
+        &self,
+        identity: &Identity,
+        view: SessionView<'a>,
+        main_tab: Option<&str>,
+    ) -> HashMap<&'a str, Presenter> {
+        self.blocks_by_surface(identity, view, main_tab, false)
+    }
+
+    fn blocks_by_surface<'a>(
+        &self,
+        identity: &Identity,
+        view: SessionView<'a>,
+        main_tab: Option<&str>,
+        honor_zoom: bool,
+    ) -> HashMap<&'a str, Presenter> {
         let mut blocks = HashMap::new();
         if !identity.matches_view(view) {
             return blocks;
@@ -288,7 +330,7 @@ impl Presenters {
                     blocks.insert(block, presenter);
                 }
             };
-            if let Some(block) = tab.fullscreen_zoomed_block_id() {
+            if honor_zoom && let Some(block) = tab.fullscreen_zoomed_block_id() {
                 present(block);
                 continue;
             }
@@ -296,7 +338,8 @@ impl Presenters {
                 if layer["state"] == "minimized" {
                     continue;
                 }
-                if layer["kind"] == "tiled"
+                if honor_zoom
+                    && layer["kind"] == "tiled"
                     && let Some(block) = tab.tiled_zoomed_block_id()
                 {
                     present(block);
@@ -340,6 +383,8 @@ impl Presenters {
             if !valid {
                 before_retire(token);
                 close.push(token);
+            } else {
+                a.note_focus(view);
             }
             valid
         });

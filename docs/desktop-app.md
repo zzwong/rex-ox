@@ -1197,20 +1197,21 @@ in that direction. Tiled and floating panes count as one set, so a move can
 go from a tiled pane into a floating card and back. Of two panes at the same
 distance, the one you focused most recently wins. With nothing ahead, the
 move wraps to the far side. In a single row, **Focus Pane Down** moves to a
-pane beside the current one. A zoomed pane does not change the target.
+pane beside the current one. Zoom does not change the target. If a move
+lands on a pane hidden by zoom, the zoom ends.
 
 In the ordinary main window Rex picks the target. In a window opened with
 **Show Tab in Its Own Window** or **Show Pane in Its Own Window**, in the
 Quick Terminal, and in the main window while such a window is open, Rex Ox
-picks it with the same rule, from the panes that window shows.
+picks it with the same rule. It compares layout fractions, so gaps and
+minimum drawn sizes do not affect the target. It skips minimized cards and
+panes in other windows.
 
 Known limits:
 
-- Rex remembers focus for the whole session, while Rex Ox counts only the
-  panes its own window visited. A focus change made by another client does
-  not affect a tie that Rex Ox breaks.
-- Rex Ox draws a floating pane at least 80 by 60 pixels. A smaller float
-  counts at its drawn size.
+- Rex remembers focus for the whole session. Rex Ox breaks local ties with
+  the confirmed visits it sees in that window. It can miss visits between
+  updates from Rex.
 - Stable Rex Server 1.0.1 breaks ties by pane order and wraps a column to
   the nearest pane behind. Where Rex Ox picks the target, it follows newer
   servers.

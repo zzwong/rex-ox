@@ -30,6 +30,7 @@ SIDES = ("horizontal", 1 / 3, ("vertical", 0.5, "a", "c"), ("horizontal", 0.5, "
 UNEVEN = ("horizontal", 0.1, "a", ("horizontal", 5 / 9, "b", "c"))
 UNEVEN_RIGHT = ("horizontal", 0.4, "a", ("horizontal", 5 / 6, "b", "c"))
 OVER_THREE = ("vertical", 0.5, "o", ROW3)
+GRID = ("vertical", 0.5, ("horizontal", 0.5, "tl", "tr"), ("horizontal", 0.5, "bl", "br"))
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,8 @@ CASES = [
     Case("cover-float-wrap", HALVES, ("l", "r", "f"), "right", floats=COVER),
     Case("zoom-from-tiled", HALVES, ("r", "f", "l"), "right", floats=(("f", (0.6, 0.1, 0.2, 0.3)),), zoom="l"),
     Case("zoom-from-float", HALVES, ("r", "l", "f"), "left", floats=(("f", (0.6, 0.1, 0.2, 0.3)),), zoom="l"),
+    Case("grid-right-no-wrap", GRID, ("tl",), "right", wrap=False),
+    Case("grid-right-wrap", GRID, ("tl",), "right"),
 ]
 
 

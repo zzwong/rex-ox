@@ -51,13 +51,29 @@ impl SurfaceTarget {
         messages: &mpsc::UnboundedSender<Msg>,
         request: impl FnOnce(&Workspace, &Self) -> Option<T> + Send + 'static,
     ) -> Option<T> {
+        self.submit_checked(messages, Self::is_current, request).await
+    }
+
+    pub(in crate::workspace) async fn submit_directional_focus<T: Send + 'static>(
+        self,
+        messages: &mpsc::UnboundedSender<Msg>,
+        request: impl FnOnce() -> Option<T> + Send + 'static,
+    ) -> Option<T> {
+        self.submit_checked(messages, Self::is_directional_target, |_, _| request()).await
+    }
+
+    async fn submit_checked<T: Send + 'static>(
+        self,
+        messages: &mpsc::UnboundedSender<Msg>,
+        check: fn(&Self, &Workspace) -> bool,
+        request: impl FnOnce(&Workspace, &Self) -> Option<T> + Send + 'static,
+    ) -> Option<T> {
         let (reply, response) = oneshot::channel();
-        // Check and submit on the thread that admits the view. A standalone
-        // preflight would leave another gap for a move or retirement.
+        // Check and submit on the thread that admits the view so a move or retirement cannot intervene.
         messages
             .send(Msg::SubmitSurface(Box::new(move |ws| {
                 if !reply.is_closed()
-                    && self.is_current(ws)
+                    && check(&self, ws)
                     && let Some(answer) = request(ws, &self)
                 {
                     let _ = reply.send(answer);
@@ -89,9 +105,15 @@ impl SurfaceTarget {
     }
 
     pub(in crate::workspace) fn is_current(&self, ws: &Workspace) -> bool {
-        self.is_live(ws)
-            && self.quick_tab.as_deref().is_none_or(|tab| ws.main_tab_id() == Some(tab))
-            && ws.surface_presents(self.surface, &self.block)
+        self.is_on_current_tab(ws) && ws.surface_presents(self.surface, &self.block)
+    }
+
+    fn is_directional_target(&self, ws: &Workspace) -> bool {
+        self.is_on_current_tab(ws) && ws.directional_blocks().get(self.block.as_str()) == Some(&self.surface)
+    }
+
+    fn is_on_current_tab(&self, ws: &Workspace) -> bool {
+        self.is_live(ws) && self.quick_tab.as_deref().is_none_or(|tab| ws.main_tab_id() == Some(tab))
     }
 
     pub(in crate::workspace) fn can_release(&self, ws: &Workspace) -> bool {
@@ -156,6 +178,10 @@ impl Workspace {
         self.presenters.presents(&self.presenter_identity(), view, main, surface, block)
     }
 
+    pub(in crate::workspace) fn directional_blocks(&self) -> std::collections::HashMap<&str, Presenter> {
+        self.presenters.directional_blocks(&self.presenter_identity(), self.snapshot(), self.main_tab_id())
+    }
+
     pub(in crate::workspace) fn surface_target(&self, surface: Presenter, block: &str) -> Option<SurfaceTarget> {
         self.is_terminal_block(block).then(|| self.presented_block_target(surface, block)).flatten()
     }
@@ -170,7 +196,21 @@ impl Workspace {
         surface: Presenter,
         block: &str,
     ) -> Option<SurfaceTarget> {
-        let target = SurfaceTarget {
+        let target = self.block_target(surface, block)?;
+        target.is_current(self).then_some(target)
+    }
+
+    pub(in crate::workspace) fn directional_block_target(
+        &self,
+        surface: Presenter,
+        block: &str,
+    ) -> Option<SurfaceTarget> {
+        let target = self.block_target(surface, block)?;
+        target.is_directional_target(self).then_some(target)
+    }
+
+    fn block_target(&self, surface: Presenter, block: &str) -> Option<SurfaceTarget> {
+        Some(SurfaceTarget {
             block: block.into(),
             session: self.shown_id().into(),
             connection: self.accepted_epoch(),
@@ -178,8 +218,7 @@ impl Workspace {
             quick_tab: if self.is_quick_terminal() { Some(self.main_tab_id()?.into()) } else { None },
             incarnation: self.incarnation(),
             direct: self.last_direct_epoch(),
-        };
-        target.is_current(self).then_some(target)
+        })
     }
 
     pub(in crate::workspace) fn entered_presenter(&self) -> Presenter {

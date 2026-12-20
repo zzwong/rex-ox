@@ -702,7 +702,9 @@ pub(super) async fn run_ordered(
                     let worker = worker.clone();
                     let submit =
                         move || FocusRoute::submit(route, || worker.request_on_connection(connection, method, payload));
-                    if method == "client.action" {
+                    if method == "session.focus_block" && focus.directional {
+                        target.submit_directional_focus(&replies, submit).await
+                    } else if method == "client.action" {
                         target.submit_binding(&replies, focus, submit).await
                     } else {
                         target.submit(&replies, move |_, _| submit()).await

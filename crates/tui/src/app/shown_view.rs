@@ -11,6 +11,10 @@ impl App {
         }
         self.attach_attempts.showing(&session_id);
         let previous = self.attachment.show_opened(connection, session_id, view);
+        if previous.id != self.attachment.session() {
+            self.recent_panes.clear();
+        }
+        self.note_focus_view();
         self.settle_pane_availability(connection);
         if previous.id != self.attachment.session() {
             self.pane_sizing.new_attachment();
@@ -123,6 +127,7 @@ impl App {
         }
         self.forget_pointer_targets(|block| !terminals.contains(block));
         let effects = self.attachment.apply_view(update);
+        self.note_focus_view();
         self.pending_focus = None;
         self.settle_pane_availability(connection);
         self.cancel_ineligible_clipboard();
