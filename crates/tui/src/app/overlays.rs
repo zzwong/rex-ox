@@ -150,14 +150,13 @@ impl App {
                 }
                 // An empty label restores the name Rex generated.
                 if let Some(window) = window {
-                    let _ = self.call_on(
+                    self.call_on(
                         connection,
                         "session.set_window_label",
                         json!({"session_id": session, "window_id": window, "label": text}),
                     );
                 } else {
-                    let _ =
-                        self.call_on(connection, "session.set_label", json!({"session_id": session, "label": text}));
+                    self.call_on(connection, "session.set_label", json!({"session_id": session, "label": text}));
                 }
             }
             PromptKind::NewSession { picker, connection } => {

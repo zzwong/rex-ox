@@ -2037,9 +2037,23 @@ The two newer builds still used recency at both pins; stable 1.0.1 did not.
 
 Both clients predict in-flight focus with the newer rule, and `rex-gui`
 uses it when it picks a local target, so on 1.0.1 those moves can land on
-a different pane than the ordinary main window would. On 1.0.1, text typed
-into `rex-tui` before the next view can go to the predicted pane instead
-of the one Rex selects. Wait for the new pane to get focus before typing.
+a different pane than the ordinary main window would.
+
+`rex-tui` doesn't send keys to its prediction. After **Focus pane left**,
+**Focus pane right**, **Focus pane up**, **Focus pane down**, **Next pane**,
+**Next window** or **Previous window**, it holds the keys you type until
+Rex confirms the pane. The reply to the `session.focus_*` request carries
+a `revision`, and the view at that revision names the focused pane. The
+keys then go to that pane in the order you typed them. A newer view on its
+own isn't proof, because another client may have moved focus. If Rex
+refuses the move, no view at that revision arrives, 3 seconds pass, or the
+connection or session changes, `rex-tui` discards the held keys and says
+so in the status line. A paste during the wait is not sent, and the keys
+typed before it or after it during the wait are discarded too. The
+replies to all seven `session.focus_*` requests carried `revision` on
+1.0.1 at r30 and r31 and on 1.1.0-preview.1 at r57. The prediction still
+picks the origin of a further move and discards typing toward an
+unavailable pane.
 
 Both clients compare layout fractions from the server view. Pane gaps,
 minimum drawn sizes and cell rounding do not change the result. A pane

@@ -17,7 +17,17 @@ pub(super) enum LocalKeyTarget {
 
 pub(super) enum KeyPress {
     Local(LocalKeyTarget),
-    Terminal { hold: KeyHold, block: String, name: String, unshifted: u32 },
+    Terminal {
+        hold: KeyHold,
+        block: String,
+        name: String,
+        unshifted: u32,
+    },
+    /// Held until Rex confirms the pane a relative focus request moved to.
+    Relative {
+        name: String,
+        unshifted: u32,
+    },
 }
 
 impl App {
@@ -223,7 +233,7 @@ impl App {
         None
     }
 
-    fn kitty_code(&self, info: &KeyInfo) -> Option<u32> {
+    pub(super) fn kitty_code(&self, info: &KeyInfo) -> Option<u32> {
         info.kitty_code.filter(|_| self.host_key_events)
     }
 
@@ -296,15 +306,29 @@ impl App {
                     }
                     false
                 }
+                Some(KeyPress::Relative { name, unshifted }) => {
+                    if let Some(mut key) = keys::to_rex(k, info) {
+                        key.key.clone_from(name);
+                        key.unshifted = *unshifted;
+                        self.hold_relative(Some(code), k.kind, key);
+                    }
+                    false
+                }
                 None => false,
             },
             KeyEventKind::Release => {
-                if let Some(KeyPress::Terminal { hold, name, unshifted, .. }) = self.held_keys.remove(&code)
-                    && let Some(mut key) = keys::to_rex(k, info)
-                {
-                    key.key = name;
-                    key.unshifted = unshifted;
-                    hold.release(key.to_json());
+                match (self.held_keys.remove(&code), keys::to_rex(k, info)) {
+                    (Some(KeyPress::Terminal { hold, name, unshifted, .. }), Some(mut key)) => {
+                        key.key = name;
+                        key.unshifted = unshifted;
+                        hold.release(key.to_json());
+                    }
+                    (Some(KeyPress::Relative { name, unshifted }), Some(mut key)) => {
+                        key.key = name;
+                        key.unshifted = unshifted;
+                        self.hold_relative(Some(code), k.kind, key);
+                    }
+                    _ => {}
                 }
                 false
             }
@@ -456,8 +480,8 @@ impl App {
             block.to_owned()
         } else if let Some(block) = self.pending_pointer_focus() {
             block.to_owned()
-        } else if let Some(block) = self.pending_focus_block() {
-            block.to_owned()
+        } else if self.relative_focus.is_some() {
+            return None;
         } else if let Some(target) = &self.navigation.painted_target {
             // A peer can move Rex focus before the updated view is painted.
             if target.session != self.attachment.session() || !self.display.displayed().is_some_and(|c| self.accepts(c))
@@ -492,6 +516,9 @@ impl App {
     }
 
     pub(super) fn send_key(&mut self, k: &KeyEvent, info: &KeyInfo, connection: Option<u64>) {
+        if self.hold_relative_key(k, info, connection) {
+            return;
+        }
         if self.reject_refresh_input() {
             return;
         }

@@ -30,12 +30,6 @@ impl App {
         self.connection_revision(connection).is_some_and(rex_core::availability::supports)
     }
 
-    pub(super) fn pending_focus_block(&self) -> Option<&str> {
-        let pending = self.pending_focus.as_ref()?;
-        (pending.connection == self.attachment.generation() && pending.session == self.attachment.session())
-            .then_some(pending.block.as_str())
-    }
-
     pub(super) fn note_focus_view(&mut self) {
         let view = self.attachment.view();
         let mut live = HashSet::new();
@@ -273,7 +267,7 @@ mod tests {
         let mut failed = false;
         while !failed {
             let msg = tokio::time::timeout(Duration::from_secs(3), msgs.recv()).await.unwrap().unwrap();
-            failed = matches!(msg, AppMsg::FocusFailed { .. });
+            failed = matches!(msg, AppMsg::RelativeFocus(_));
             app.on_msg(msg);
         }
     }
@@ -298,7 +292,7 @@ mod tests {
         let mut failed = false;
         while !failed {
             let msg = tokio::time::timeout(Duration::from_secs(3), msgs.recv()).await.unwrap().unwrap();
-            failed = matches!(msg, AppMsg::FocusFailed { .. });
+            failed = matches!(msg, AppMsg::RelativeFocus(_));
             app.on_msg(msg);
         }
     }
@@ -507,16 +501,32 @@ mod tests {
 
     #[tokio::test]
     async fn relative_focus_away_from_an_unavailable_pane_leaves_typing_for_the_new_pane() {
-        let (mut app, mut peer, _msgs) = connect(47, two_terminal_view(1, "pane", Some(crashed()))).await;
+        let (mut app, mut peer, mut msgs) = connect(47, two_terminal_view(1, "pane", Some(crashed()))).await;
         app.dispatch_command(
             Command::NextPane,
             CommandContext { connection: Some(1), layout_epoch: None },
             KeyEventKind::Press,
         );
         type_bytes(&mut app, b"x");
+        let focus = next_focus_request(&mut peer).await;
+        peer.answer(&focus, json!({"revision": 2})).await;
+        let read = loop {
+            let msg = tokio::time::timeout(Duration::from_secs(3), msgs.recv()).await.unwrap().unwrap();
+            let replied = matches!(msg, AppMsg::RelativeFocus(_));
+            app.on_msg(msg);
+            if replied {
+                break next(&mut peer).await;
+            }
+        };
+        assert_eq!(read["method"], "session.view");
+        peer.answer(&read, two_terminal_view(2, "shell", Some(crashed()))).await;
+        while app.attachment.revision() != 2 {
+            app.on_msg(tokio::time::timeout(Duration::from_secs(3), msgs.recv()).await.unwrap().unwrap());
+        }
         let key = next(&mut peer).await;
         assert_eq!(key["method"], "client.key");
         assert_eq!(key["payload"]["key"]["text"], "x");
+        assert_eq!(key["payload"]["block_id"], "shell", "{key}");
         peer.answer(&key, json!({})).await;
         nothing_sent(&mut peer).await;
     }
@@ -645,7 +655,7 @@ mod tests {
         refuse_request(&mut peer, &old_focus).await;
         let old_failed = loop {
             let msg = tokio::time::timeout(Duration::from_secs(3), msgs.recv()).await.unwrap().unwrap();
-            if matches!(msg, AppMsg::FocusFailed { connection: 1, .. }) {
+            if matches!(msg, AppMsg::RelativeFocus(_)) {
                 break msg;
             }
             app.on_msg(msg);
@@ -682,14 +692,15 @@ mod tests {
         app.dispatch_command(Command::NextPane, context(), KeyEventKind::Press);
         assert_eq!(app.pending_focus_block(), Some("pane"));
         let old_focus = next_focus_request(&mut peer).await;
+        // A view on its own may show a peer's move, so the move stays pending.
         app.on_view(1, two_terminal_view(2, "shell", None));
-        assert_eq!(app.pending_focus_block(), None);
-        app.dispatch_command(Command::NextPane, context(), KeyEventKind::Press);
         assert_eq!(app.pending_focus_block(), Some("pane"));
+        app.dispatch_command(Command::NextPane, context(), KeyEventKind::Press);
+        assert_eq!(app.pending_focus_block(), Some("shell"));
         let new_focus = next_focus_request(&mut peer).await;
         refuse_request(&mut peer, &old_focus).await;
         wait_for_focus_failed(&mut app, &mut msgs).await;
-        assert_eq!(app.pending_focus_block(), Some("pane"));
+        assert_eq!(app.pending_focus_block(), Some("shell"));
         refuse_request(&mut peer, &new_focus).await;
         wait_for_focus_failed(&mut app, &mut msgs).await;
         assert_eq!(app.pending_focus_block(), None);

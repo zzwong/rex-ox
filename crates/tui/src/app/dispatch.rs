@@ -246,14 +246,9 @@ impl App {
         };
         if let Some(connection) = context.connection.filter(|&connection| self.accepts(connection)) {
             if method.starts_with("session.focus_") {
-                self.supersede_pointer_focus();
-                let target = self.relative_focus_target(method, &payload);
-                let session = self.attachment.session().to_owned();
-                let request = self.call_on(connection, method, payload);
-                self.pending_focus =
-                    target.zip(request).map(|(block, request)| PendingFocus { request, connection, session, block });
+                self.request_relative_focus(connection, method, payload);
             } else {
-                let _ = self.call_on(connection, method, payload);
+                self.call_on(connection, method, payload);
             }
         } else {
             self.connection_changed();
