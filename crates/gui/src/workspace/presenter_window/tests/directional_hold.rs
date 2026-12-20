@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::workspace::{
-    directional_hold::{HOLD_LIMIT, KEYS_NOT_SENT, OTHER_PANE, PASTE_NOT_SENT, TOO_MANY},
+    directional_hold::{HOLD_LIMIT, KEYS_NOT_SENT, OTHER_PANE, PASTE_NOT_SENT, TEXT_NOT_SENT, TOO_MANY},
     tests::pin_test_quick_tab,
 };
 use gpui_kit::TestApp;
@@ -187,9 +187,13 @@ fn key_list(keys: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
 }
 
 async fn refuse_request(peer: &mut Peer, request: &Value) {
+    refuse_request_with(peer, request, "not_found").await;
+}
+
+async fn refuse_request_with(peer: &mut Peer, request: &Value, code: &str) {
     use futures::SinkExt;
     use tokio_tungstenite::tungstenite::Message;
-    let reply = json!({"type":"response", "id":request["id"], "seq":0, "error":{"code":"not_found", "message":"gone"}});
+    let reply = json!({"type":"response", "id":request["id"], "seq":0, "error":{"code":code, "message":"synthetic"}});
     peer.send(Message::text(reply.to_string())).await.unwrap();
 }
 
@@ -206,7 +210,13 @@ fn without_alt(revision: u64) -> Value {
 }
 
 fn paint(app: &mut TestApp, presenter: WindowHandle<PresenterWindow>) {
-    app.update(|cx| cx.update_window(presenter.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap());
+    app.update(|cx| {
+        cx.update_window(presenter.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            while window.simulate_next_frame(cx) > 0 {}
+        })
+        .unwrap()
+    });
 }
 
 async fn expect_nothing(peer: &mut Peer) {
@@ -220,6 +230,12 @@ fn pane_notice(app: &mut TestApp, owner: WindowHandle<Workspace>, surface: Surfa
 
 fn hold_len(app: &mut TestApp, owner: WindowHandle<Workspace>, surface: SurfaceKey) -> Option<usize> {
     app.update(|cx| owner.read(cx).unwrap().directional_hold_len(surface))
+}
+
+/// The hold discarded what it held and refuses more input until the move settles.
+fn assert_refusing(app: &mut TestApp, owner: WindowHandle<Workspace>, surface: SurfaceKey) {
+    assert_eq!(hold_len(app, owner, surface), Some(0));
+    assert!(app.update(|cx| owner.read(cx).unwrap().directional_hold_refusing(surface)), "the hold must refuse input");
 }
 
 fn with_hold_test(name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut TestApp)) {
@@ -367,7 +383,7 @@ fn paste_during_hold(name: &str, text: String) {
         };
         app.update(|cx| press(presenter, cx, &paste));
         tab_key(app, presenter, "f6", 72, false);
-        assert_eq!(hold_len(app, owner, surface), None);
+        assert_refusing(app, owner, surface);
         assert_eq!(pane_notice(app, owner, surface), Some(PASTE_NOT_SENT));
         rt.block_on(answer_request(&mut peer, &focus, json!({"revision": 2})));
         admit(app, owner, hold_view(2, ALT));
@@ -375,6 +391,11 @@ fn paste_during_hold(name: &str, text: String) {
             assert!(keys_sent(&mut peer).await.is_empty(), "keys around a refused paste are not sent");
             expect_nothing(&mut peer).await;
         });
+        // Once the move settles and its view is painted, typing reaches the confirmed pane.
+        paint(app, presenter);
+        tab_key(app, presenter, "f7", 73, false);
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f7", "press")]));
+        assert_eq!(hold_len(app, owner, surface), None);
     });
 }
 
@@ -395,7 +416,7 @@ fn tab_window_discards_keys_past_the_bound() {
         for _ in 0..=256 {
             tab_key(app, presenter, "f5", 71, false);
         }
-        assert_eq!(hold_len(app, owner, surface), None);
+        assert_refusing(app, owner, surface);
         assert_eq!(pane_notice(app, owner, surface), Some(TOO_MANY));
         rt.block_on(answer_request(&mut peer, &focus, json!({"revision": 2})));
         admit(app, owner, hold_view(2, ALT));
@@ -412,15 +433,19 @@ fn tab_window_repeat_of_an_earlier_key_does_not_fill_the_hold() {
             tab_key(app, presenter, "f7", 73, true);
         }
         tab_key(app, presenter, "f5", 71, false);
-        assert_eq!(hold_len(app, owner, surface), Some(1));
-        // The earlier key's release keeps its original pane.
+        for _ in 0..300 {
+            tab_key(app, presenter, "f7", 73, true);
+        }
         tab_release(app, presenter, "f7", 73);
-        let before = rt.block_on(keys_sent(&mut peer));
-        assert!(before.iter().all(|(block, key, _)| block == TARGET && key == "f7"), "{before:?}");
-        assert_eq!(before.last(), Some(&(TARGET.to_owned(), "f7".to_owned(), "release".to_owned())));
+        assert_eq!(hold_len(app, owner, surface), Some(302));
+        // Repeats before anything was held keep reaching the earlier key's pane.
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(TARGET, "f7", "repeat"); 300]));
         reply(&rt, &mut peer, &mut messages, owner, app, surface, &focus, json!({"revision": 2}));
         admit(app, owner, hold_view(2, ALT));
-        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f5", "press")]));
+        let mut sent = key_list(&[(ALT, "f5", "press")]);
+        sent.extend(key_list(&[(TARGET, "f7", "repeat"); 300]));
+        sent.extend(key_list(&[(TARGET, "f7", "release")]));
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), sent);
         assert_eq!(pane_notice(app, owner, surface), None);
     });
 }
@@ -433,7 +458,7 @@ fn tab_window_refuses_fresh_input_until_the_late_view_arrives() {
         reply(&rt, &mut peer, &mut messages, owner, app, surface, &focus, json!({"revision": 2}));
         age(app, owner, surface);
         tab_key(app, presenter, "f6", 72, false);
-        assert_eq!(hold_len(app, owner, surface), None);
+        assert_refusing(app, owner, surface);
         assert_eq!(pane_notice(app, owner, surface), Some(KEYS_NOT_SENT));
         assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "the old pane must not take fresh input");
         admit(app, owner, hold_view(2, ALT));
@@ -451,7 +476,7 @@ fn tab_window_pointer_choice_ends_the_hold() {
         app.update(|cx| {
             owner.update(cx, |ws, _, _| ws.with_surface(surface, |ws| ws.focus_presented_pane(TARGET))).unwrap()
         });
-        assert_eq!(hold_len(app, owner, surface), None);
+        assert_refusing(app, owner, surface);
         assert_eq!(pane_notice(app, owner, surface), Some(KEYS_NOT_SENT));
         rt.block_on(answer_request(&mut peer, &focus, json!({"revision": 2})));
         admit(app, owner, hold_view(2, ALT));
@@ -465,7 +490,7 @@ fn tab_window_second_move_ends_the_hold_without_another_request() {
         let TabWindow { rt, mut peer, presenter, surface, .. } = tab_window_move(owner, app);
         tab_key(app, presenter, "f5", 71, false);
         app.update(|cx| press(presenter, cx, &binding_press()));
-        assert_eq!(hold_len(app, owner, surface), None);
+        assert_refusing(app, owner, surface);
         assert_eq!(pane_notice(app, owner, surface), Some(KEYS_NOT_SENT));
         rt.block_on(expect_nothing(&mut peer));
     });
@@ -490,6 +515,7 @@ struct MainMove {
     messages: tokio::sync::mpsc::UnboundedReceiver<Msg>,
     peer: Peer,
     focus: Value,
+    listener: tokio::net::TcpListener,
 }
 
 fn main_view(revision: u64, focused: &str) -> Value {
@@ -500,10 +526,20 @@ fn main_view(revision: u64, focused: &str) -> Value {
 
 /// Main addresses its move when it is the Quick Terminal or keeps its tab beside presenters.
 fn main_move(owner: WindowHandle<Workspace>, app: &mut TestApp, quick: bool) -> MainMove {
-    let (rt, mut peer, mut messages) = app.update(|cx| {
+    main_move_after(owner, app, quick, &[])
+}
+
+/// Presses each key on TARGET first, so the move starts with those keys down.
+fn main_move_after(
+    owner: WindowHandle<Workspace>,
+    app: &mut TestApp,
+    quick: bool,
+    before: &[(&'static str, u32)],
+) -> MainMove {
+    let (rt, listener, mut peer, mut messages) = app.update(|cx| {
         owner
             .update(cx, |ws, _, cx| {
-                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let (rt, listener, peer) = bootstrap_test_terminal_peer(ws);
                 show_test_snapshot(ws, main_view(1, TARGET));
                 for block in [TARGET, ALT] {
                     reports_releases(ws, block);
@@ -514,17 +550,21 @@ fn main_move(owner: WindowHandle<Workspace>, app: &mut TestApp, quick: bool) -> 
                 } else {
                     present(ws, "peer", cx);
                 }
-                ws.command(Command::Focus("right"), cx);
-                (rt, peer, messages)
+                (rt, listener, peer, messages)
             })
             .unwrap()
     });
+    for &(key, code) in before {
+        main_key(app, owner, key, code, "press");
+        rt.block_on(expect_key(&mut peer, TARGET, key, "press"));
+    }
+    app.update(|cx| owner.update(cx, |ws, _, cx| ws.command(Command::Focus("right"), cx)).unwrap());
     app.update(|cx| admit_surface_submission(owner, cx, &rt, &mut messages));
     let focus = rt.block_on(next_routing_request(&mut peer));
     assert_eq!(focus["method"], "session.focus_block");
     assert_eq!(focus["payload"], json!({"session_id":"fixture", "block_id":ALT}));
     assert_eq!(hold_len(app, owner, SurfaceKey::Main), Some(0), "the move starts a hold");
-    MainMove { rt, messages, peer, focus }
+    MainMove { rt, messages, peer, focus, listener }
 }
 
 fn main_key(app: &mut TestApp, owner: WindowHandle<Workspace>, name: &'static str, code: u32, action: &str) {
@@ -546,14 +586,21 @@ fn main_key(app: &mut TestApp, owner: WindowHandle<Workspace>, name: &'static st
     });
 }
 
+/// Draws Main and runs the frame callbacks that confirm the drawn focus reached the screen.
 fn paint_main(app: &mut TestApp, owner: WindowHandle<Workspace>) {
-    app.update(|cx| cx.update_window(owner.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap());
+    app.update(|cx| {
+        cx.update_window(owner.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            while window.simulate_next_frame(cx) > 0 {}
+        })
+        .unwrap()
+    });
 }
 
 fn main_keys_wait_for_proof(name: &str, quick: bool) {
     with_hold_test(name, move |owner, app| {
         paint_main(app, owner);
-        let MainMove { rt, mut messages, mut peer, focus } = main_move(owner, app, quick);
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move(owner, app, quick);
         main_key(app, owner, "f5", 71, "press");
         main_key(app, owner, "f5", 71, "release");
         main_key(app, owner, "f6", 72, "press");
@@ -587,7 +634,7 @@ fn main_with_presenters_keys_wait_for_the_reply_and_matching_view() {
 fn quick_terminal_discards_keys_when_rex_focuses_another_pane() {
     with_hold_test("quick_terminal_discards_keys_when_rex_focuses_another_pane", |owner, app| {
         paint_main(app, owner);
-        let MainMove { rt, mut messages, mut peer, focus } = main_move(owner, app, true);
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move(owner, app, true);
         main_key(app, owner, "f5", 71, "press");
         reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 2}));
         admit(app, owner, main_view(2, TARGET));
@@ -603,7 +650,7 @@ fn quick_terminal_discards_keys_when_rex_focuses_another_pane() {
 fn quick_terminal_discards_keys_once_a_peer_moved_focus_away() {
     with_hold_test("quick_terminal_discards_keys_once_a_peer_moved_focus_away", |owner, app| {
         paint_main(app, owner);
-        let MainMove { rt, mut messages, mut peer, focus } = main_move(owner, app, true);
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move(owner, app, true);
         main_key(app, owner, "f5", 71, "press");
         admit(app, owner, main_view(2, ALT));
         admit(app, owner, main_view(3, TARGET));
@@ -613,15 +660,10 @@ fn quick_terminal_discards_keys_once_a_peer_moved_focus_away() {
         paint_main(app, owner);
         reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 2}));
         drain(app, owner);
-        // Main refuses input to a choice a peer contradicted, so the hold runs out instead.
-        assert!(rt.block_on(keys_sent(&mut peer)).is_empty());
-        age(app, owner, SurfaceKey::Main);
-        drain(app, owner);
+        // The key typed before the peer's move was meant for the confirmed pane; the one typed after was not.
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f5", "press")]));
         assert_eq!(hold_len(app, owner, SurfaceKey::Main), None);
-        app.update(|cx| {
-            assert_eq!(owner.read(cx).unwrap().toast.as_ref().map(|t| t.text.as_ref()), Some(KEYS_NOT_SENT))
-        });
-        assert!(rt.block_on(keys_sent(&mut peer)).is_empty());
+        assert_eq!(toast(app, owner).as_deref(), Some(OTHER_PANE));
     });
 }
 
@@ -666,7 +708,7 @@ fn quick_terminal_refuses_a_paste_during_the_hold() {
         app.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("synthetic paste".into())));
         app.update(|cx| owner.update(cx, |ws, _, cx| ws.command(Command::Paste, cx)).unwrap());
         main_key(app, owner, "f6", 72, "press");
-        assert_eq!(hold_len(app, owner, SurfaceKey::Main), None);
+        assert_refusing(app, owner, SurfaceKey::Main);
         app.update(|cx| {
             assert_eq!(owner.read(cx).unwrap().toast.as_ref().map(|t| t.text.as_ref()), Some(PASTE_NOT_SENT))
         });
@@ -677,5 +719,459 @@ fn quick_terminal_refuses_a_paste_during_the_hold() {
             assert!(keys_sent(&mut peer).await.is_empty(), "keys around a refused paste are not sent");
             expect_nothing(&mut peer).await;
         });
+    });
+}
+
+/// Runs the worker briefly and hands every message it sent back to the window.
+fn pump(
+    rt: &Runtime,
+    messages: &mut tokio::sync::mpsc::UnboundedReceiver<Msg>,
+    owner: WindowHandle<Workspace>,
+    app: &mut TestApp,
+) {
+    while let Some(msg) = rt.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_millis(150), messages.recv()).await.ok().flatten()
+    }) {
+        app.update(|cx| owner.update(cx, |ws, _, cx| ws.on_msg(msg, cx)).unwrap());
+    }
+    drain(app, owner);
+}
+
+fn toast(app: &mut TestApp, owner: WindowHandle<Workspace>) -> Option<String> {
+    app.update(|cx| owner.read(cx).unwrap().toast.as_ref().map(|t| t.text.to_string()))
+}
+
+fn availability(app: &mut TestApp, owner: WindowHandle<Workspace>, block: &str, unavailable: bool) {
+    let mut payload = json!({"block_id": block});
+    if unavailable {
+        payload["availability"] = json!({"state": "unavailable", "reason": "plugin_crashed", "message": "synthetic"});
+    }
+    let event = json!({"type": "session_event", "payload": {"session_id": "fixture",
+        "event": {"type": "block_availability_changed", "payload": payload}}});
+    app.update(|cx| {
+        owner
+            .update(cx, |ws, window, cx| {
+                let connection = ws.accepted_epoch();
+                ws.on_server_event(1, &event, (connection, std::time::Instant::now(), window), cx);
+                ws.drain_directional_holds(cx);
+            })
+            .unwrap()
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_discards_keys_for_a_pane_that_was_unavailable_before_the_reply() {
+    with_hold_test("tab_window_discards_keys_for_a_pane_that_was_unavailable_before_the_reply", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } = tab_window_move(owner, app);
+        tab_key(app, presenter, "f5", 71, false);
+        admit(app, owner, hold_view(2, ALT));
+        availability(app, owner, ALT, true);
+        availability(app, owner, ALT, false);
+        reply(&rt, &mut peer, &mut messages, owner, app, surface, &focus, json!({"revision": 2}));
+        drain(app, owner);
+        assert!(rt.block_on(keys_sent(&mut peer)).iter().all(|(_, key, _)| key != "f5"), "keys survived the outage");
+        assert_eq!(pane_notice(app, owner, surface), Some(KEYS_NOT_SENT));
+    });
+}
+
+fn split_float_view(revision: u64, focused: &str, alt_in_layer: bool) -> Value {
+    let mut view = commands_view(false);
+    view["revision"] = json!(revision);
+    view["active_window_id"] = json!("presented");
+    let shell = |id: &str| json!({"block_id": id, "flavor": "com.superlogical.terminal.shell"});
+    let presented = &mut view["windows"][1];
+    presented["focused_block_id"] = json!(focused);
+    let (tiled, float) = if alt_in_layer {
+        (
+            json!({"layer_id": "presented-tiled", "kind": "tiled", "layout": {"block_id": "presented-third"},
+                "blocks": [shell("presented-third")]}),
+            json!({"layer_id": "presented-float", "kind": "floating", "bounds": [0.1, 0.1, 0.8, 0.8],
+                "layout": {"split": {"direction": "horizontal", "ratio": 0.5,
+                    "before": {"block_id": TARGET}, "after": {"block_id": ALT}}},
+                "blocks": [shell(TARGET), shell(ALT)]}),
+        )
+    } else {
+        (
+            json!({"layer_id": "presented-tiled", "kind": "tiled",
+                "layout": {"split": {"direction": "horizontal", "ratio": 0.5,
+                    "before": {"block_id": "presented-third"}, "after": {"block_id": ALT}}},
+                "blocks": [shell("presented-third"), shell(ALT)]}),
+            json!({"layer_id": "presented-float", "kind": "floating", "bounds": [0.1, 0.1, 0.8, 0.8],
+                "layout": {"block_id": TARGET}, "blocks": [shell(TARGET)]}),
+        )
+    };
+    presented["layers"] = json!([tiled, float]);
+    view
+}
+
+/// A pane window for a floating split of TARGET and ALT chooses ALT, and its request reaches the peer.
+fn pane_window_move(owner: WindowHandle<Workspace>, app: &mut TestApp) -> TabWindow {
+    let (rt, mut peer, presenter, mut messages) = app.update(|cx| {
+        owner
+            .update(cx, |ws, _, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                show_test_snapshot(ws, split_float_view(1, TARGET, true));
+                for block in [TARGET, ALT] {
+                    reports_releases(ws, block);
+                }
+                ws.terminals.set_size_presenters(Default::default());
+                ws.take_keymap(&json!({"bindings":[{"keys":["alt+f6"],"action":"pane.focus.right"}]}));
+                let messages = start_ordered_worker(ws, &rt);
+                let scope = Scope::Layer { tab: "presented".into(), layer: "presented-float".into() };
+                let presenter: WindowHandle<PresenterWindow> =
+                    ws.open_test_presenter_scope(scope, cx).downcast().unwrap();
+                let token = ws.presenters.assigned(&ws.presenter_identity(), &float_scope_split()).unwrap();
+                ws.with_surface(SurfaceKey::Presenter(token), |ws| {
+                    ws.surface.stage_area = Bounds::new(point(px(0.), px(0.)), size(px(640.), px(480.)));
+                });
+                (rt, peer, presenter, messages)
+            })
+            .unwrap()
+    });
+    app.update(|cx| presenter.update(cx, |_, window, _| window.activate_window()).unwrap());
+    app.run_until_parked();
+    let surface = app.update(|cx| SurfaceKey::Presenter(presenter.read(cx).unwrap().token));
+    app.update(|cx| press(presenter, cx, &binding_press()));
+    app.update(|cx| admit_surface_submission(owner, cx, &rt, &mut messages));
+    let focus = rt.block_on(next_input(&mut peer));
+    assert_eq!(focus["method"], "session.focus_block");
+    assert_eq!(focus["payload"], json!({"session_id":"fixture", "block_id":ALT}));
+    assert_eq!(hold_len(app, owner, surface), Some(0), "the move starts a hold");
+    TabWindow { rt, messages, peer, presenter, surface, focus }
+}
+
+fn float_scope_split() -> Scope {
+    Scope::Layer { tab: "presented".into(), layer: "presented-float".into() }
+}
+
+#[::core::prelude::v1::test]
+fn pane_window_discards_keys_for_a_pane_that_left_its_layer_and_returned() {
+    with_hold_test("pane_window_discards_keys_for_a_pane_that_left_its_layer_and_returned", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } = pane_window_move(owner, app);
+        tab_key(app, presenter, "f5", 71, false);
+        admit(app, owner, split_float_view(2, ALT, false));
+        admit(app, owner, split_float_view(3, ALT, true));
+        paint(app, presenter);
+        reply(&rt, &mut peer, &mut messages, owner, app, surface, &focus, json!({"revision": 3}));
+        drain(app, owner);
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "keys followed the pane back into the window");
+        assert_eq!(pane_notice(app, owner, surface), Some(KEYS_NOT_SENT));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_window_second_move_sends_no_second_request() {
+    with_hold_test("pane_window_second_move_sends_no_second_request", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } = pane_window_move(owner, app);
+        app.update(|cx| press(presenter, cx, &binding_press()));
+        pump(&rt, &mut messages, owner, app);
+        rt.block_on(answer_request(&mut peer, &focus, json!({"revision": 2})));
+        pump(&rt, &mut messages, owner, app);
+        rt.block_on(expect_nothing(&mut peer));
+        tab_key(app, presenter, "f5", 71, false);
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "keys after the second move went to the old route");
+        assert_eq!(pane_notice(app, owner, surface), Some(KEYS_NOT_SENT));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_second_move_refuses_later_keys_with_a_notice() {
+    with_hold_test("tab_window_second_move_refuses_later_keys_with_a_notice", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } = tab_window_move(owner, app);
+        app.update(|cx| press(presenter, cx, &binding_press()));
+        tab_key(app, presenter, "f6", 72, false);
+        assert_eq!(pane_notice(app, owner, surface), Some(KEYS_NOT_SENT), "a refused key must say so");
+        rt.block_on(expect_nothing(&mut peer));
+        reply(&rt, &mut peer, &mut messages, owner, app, surface, &focus, json!({"revision": 2}));
+        admit(app, owner, hold_view(2, ALT));
+        paint(app, presenter);
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "a refused key arrived later");
+        // Once the first move settles, typing reaches the pane Rex confirmed.
+        tab_key(app, presenter, "f7", 73, false);
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f7", "press")]));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_second_move_refuses_later_keys_with_a_notice() {
+    with_hold_test("quick_terminal_second_move_refuses_later_keys_with_a_notice", |owner, app| {
+        paint_main(app, owner);
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move(owner, app, true);
+        app.update(|cx| owner.update(cx, |ws, _, cx| ws.command(Command::Focus("right"), cx)).unwrap());
+        main_key(app, owner, "f6", 72, "press");
+        rt.block_on(expect_nothing(&mut peer));
+        assert_eq!(toast(app, owner).as_deref(), Some(KEYS_NOT_SENT), "a refused key must say so");
+        reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 2}));
+        admit(app, owner, main_view(2, ALT));
+        paint_main(app, owner);
+        drain(app, owner);
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "a refused key arrived later");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_keeps_refusing_after_a_paste_until_the_move_settles() {
+    with_hold_test("quick_terminal_keeps_refusing_after_a_paste_until_the_move_settles", |owner, app| {
+        paint_main(app, owner);
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move(owner, app, true);
+        main_key(app, owner, "f5", 71, "press");
+        admit(app, owner, main_view(2, ALT));
+        paint_main(app, owner);
+        drain(app, owner);
+        app.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("synthetic paste".into())));
+        app.update(|cx| owner.update(cx, |ws, _, cx| ws.command(Command::Paste, cx)).unwrap());
+        main_key(app, owner, "f6", 72, "press");
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "a key after the refused paste was sent");
+        rt.block_on(refuse_request(&mut peer, &focus));
+        pump(&rt, &mut messages, owner, app);
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_refuses_fresh_input_until_the_reply_view_is_painted() {
+    with_hold_test("quick_terminal_refuses_fresh_input_until_the_reply_view_is_painted", |owner, app| {
+        paint_main(app, owner);
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move(owner, app, true);
+        admit(app, owner, main_view(2, ALT));
+        admit(app, owner, main_view(3, TARGET));
+        paint_main(app, owner);
+        reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 4}));
+        age(app, owner, SurfaceKey::Main);
+        drain(app, owner);
+        paint_main(app, owner);
+        main_key(app, owner, "f6", 72, "press");
+        let sent = rt.block_on(keys_sent(&mut peer));
+        assert!(sent.is_empty(), "fresh input went out before the reply's view was painted: {sent:?}");
+        admit(app, owner, main_view(4, ALT));
+        paint_main(app, owner);
+        drain(app, owner);
+        main_key(app, owner, "f7", 73, "press");
+        let sent = rt.block_on(keys_sent(&mut peer));
+        assert!(sent.iter().all(|(block, ..)| block == ALT), "{sent:?}");
+    });
+}
+
+/// A view as Rex sends it at r47 and later, which names each block's interface.
+fn wire_view(mut view: Value) -> Value {
+    for window in view["windows"].as_array_mut().unwrap() {
+        for layer in window["layers"].as_array_mut().unwrap() {
+            for block in layer["blocks"].as_array_mut().unwrap() {
+                block["ui"] = json!(["terminal"]);
+            }
+        }
+    }
+    view
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_does_not_take_a_read_as_the_reply_revision() {
+    with_hold_test("tab_window_does_not_take_a_read_as_the_reply_revision", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } = tab_window_move(owner, app);
+        tab_key(app, presenter, "f5", 71, false);
+        rt.block_on(async {
+            answer_request(&mut peer, &focus, json!({})).await;
+            let read = next_routing_request(&mut peer).await;
+            assert_eq!(read["method"], "session.view", "{read}");
+            answer_request(&mut peer, &read, wire_view(hold_view(2, ALT))).await;
+        });
+        pump(&rt, &mut messages, owner, app);
+        paint(app, presenter);
+        drain(app, owner);
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "a read released the held keys");
+        assert_eq!(pane_notice(app, owner, surface), Some(KEYS_NOT_SENT));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_refuses_a_commit_that_no_key_typed() {
+    with_hold_test("tab_window_refuses_a_commit_that_no_key_typed", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } = tab_window_move(owner, app);
+        app.update(|cx| {
+            presenter
+                .update(cx, |this, window, cx| {
+                    this.focus.focus(window, cx);
+                    terminal_keys::TEST_DOWN.set(Some(38));
+                    let mut keystroke = Keystroke::parse("a").unwrap();
+                    keystroke.key_char = Some("a".into());
+                    this.key_down(
+                        &KeyDownEvent { keystroke, is_held: false, prefer_character_input: false },
+                        window,
+                        cx,
+                    );
+                    this.replace_text_in_range(None, "xy", window, cx);
+                    terminal_keys::TEST_DOWN.set(None);
+                })
+                .unwrap()
+        });
+        reply(&rt, &mut peer, &mut messages, owner, app, surface, &focus, json!({"revision": 2}));
+        admit(app, owner, hold_view(2, ALT));
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "an IME commit was held and sent");
+        assert_eq!(pane_notice(app, owner, surface), Some(TEXT_NOT_SENT));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn main_choosing_the_predicted_pane_again_ends_the_hold() {
+    with_hold_test("main_choosing_the_predicted_pane_again_ends_the_hold", |owner, app| {
+        paint_main(app, owner);
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move(owner, app, false);
+        main_key(app, owner, "f5", 71, "press");
+        app.update(|cx| owner.update(cx, |ws, _, cx| ws.focus_pane(ALT, cx)).unwrap());
+        rt.block_on(answer_request(&mut peer, &focus, json!({"revision": 2})));
+        pump(&rt, &mut messages, owner, app);
+        admit(app, owner, main_view(2, ALT));
+        paint_main(app, owner);
+        drain(app, owner);
+        let sent = rt.block_on(keys_sent(&mut peer));
+        assert!(sent.iter().all(|(_, key, _)| key != "f5"), "keys survived the new choice: {sent:?}");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn main_session_choice_ends_the_hold_even_if_the_switch_fails() {
+    with_hold_test("main_session_choice_ends_the_hold_even_if_the_switch_fails", |owner, app| {
+        paint_main(app, owner);
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move(owner, app, false);
+        main_key(app, owner, "f5", 71, "press");
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, _, _| {
+                    ws.choose_switch_target();
+                    // The switch fails before the hold wakes again.
+                    ws.switches.cancel_session();
+                })
+                .unwrap()
+        });
+        rt.block_on(answer_request(&mut peer, &focus, json!({"revision": 2})));
+        pump(&rt, &mut messages, owner, app);
+        admit(app, owner, main_view(2, ALT));
+        paint_main(app, owner);
+        drain(app, owner);
+        let sent = rt.block_on(keys_sent(&mut peer));
+        assert!(sent.iter().all(|(_, key, _)| key != "f5"), "keys survived the session choice: {sent:?}");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_earlier_release_waits_behind_held_keys() {
+    with_hold_test("tab_window_earlier_release_waits_behind_held_keys", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } =
+            tab_window_move_after(owner, app, &[("f7", 73)]);
+        tab_key(app, presenter, "f5", 71, false);
+        tab_release(app, presenter, "f7", 73);
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "the earlier release overtook a held press");
+        reply(&rt, &mut peer, &mut messages, owner, app, surface, &focus, json!({"revision": 2}));
+        admit(app, owner, hold_view(2, ALT));
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f5", "press"), (TARGET, "f7", "release")]));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_earlier_release_waits_behind_held_keys() {
+    with_hold_test("quick_terminal_earlier_release_waits_behind_held_keys", |owner, app| {
+        paint_main(app, owner);
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move_after(owner, app, true, &[("f7", 73)]);
+        main_key(app, owner, "f5", 71, "press");
+        main_key(app, owner, "f7", 73, "release");
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "the earlier release overtook a held press");
+        reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 2}));
+        admit(app, owner, main_view(2, ALT));
+        paint_main(app, owner);
+        drain(app, owner);
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f5", "press"), (TARGET, "f7", "release")]));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_earlier_repeats_reach_their_pane_while_nothing_is_held() {
+    with_hold_test("tab_window_earlier_repeats_reach_their_pane_while_nothing_is_held", |owner, app| {
+        let TabWindow { rt, mut peer, presenter, .. } = tab_window_move_after(owner, app, &[("f7", 73)]);
+        for _ in 0..3 {
+            tab_key(app, presenter, "f7", 73, true);
+        }
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(TARGET, "f7", "repeat"); 3]));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_releases_count_toward_the_event_bound() {
+    with_hold_test("tab_window_releases_count_toward_the_event_bound", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } = tab_window_move(owner, app);
+        for _ in 0..127 {
+            tab_key(app, presenter, "f5", 71, false);
+            tab_release(app, presenter, "f5", 71);
+        }
+        tab_key(app, presenter, "f6", 72, false);
+        tab_key(app, presenter, "f8", 74, false);
+        tab_release(app, presenter, "f6", 72);
+        tab_release(app, presenter, "f8", 74);
+        assert_eq!(pane_notice(app, owner, surface), Some(TOO_MANY));
+        reply(&rt, &mut peer, &mut messages, owner, app, surface, &focus, json!({"revision": 2}));
+        admit(app, owner, hold_view(2, ALT));
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_auto_repeat_fits_the_byte_bound() {
+    with_hold_test("tab_window_auto_repeat_fits_the_byte_bound", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } = tab_window_move(owner, app);
+        tab_key(app, presenter, "f5", 71, false);
+        for _ in 0..180 {
+            tab_key(app, presenter, "f5", 71, true);
+        }
+        assert_eq!(pane_notice(app, owner, surface), None);
+        reply(&rt, &mut peer, &mut messages, owner, app, surface, &focus, json!({"revision": 2}));
+        admit(app, owner, hold_view(2, ALT));
+        let sent = rt.block_on(keys_sent(&mut peer));
+        assert_eq!(sent.len(), 181);
+        assert!(sent.iter().all(|(block, key, _)| block == ALT && key == "f5"));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_failed_move_without_keys_reports_the_usual_error() {
+    with_hold_test("tab_window_failed_move_without_keys_reports_the_usual_error", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, surface, focus, .. } = tab_window_move(owner, app);
+        rt.block_on(refuse_request_with(&mut peer, &focus, "busy"));
+        pump(&rt, &mut messages, owner, app);
+        assert_eq!(
+            toast(app, owner).as_deref(),
+            Some("Couldn't confirm which pane is selected. Check the pane before typing.")
+        );
+        assert_eq!(pane_notice(app, owner, surface), None);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_failed_move_with_keys_shows_one_notice() {
+    with_hold_test("tab_window_failed_move_with_keys_shows_one_notice", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } = tab_window_move(owner, app);
+        tab_key(app, presenter, "f5", 71, false);
+        rt.block_on(refuse_request_with(&mut peer, &focus, "busy"));
+        pump(&rt, &mut messages, owner, app);
+        assert_eq!(pane_notice(app, owner, surface), Some(KEYS_NOT_SENT));
+        assert_eq!(toast(app, owner), None, "the move's failure must not add a second wording");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_discards_held_keys_across_a_reconnect() {
+    with_hold_test("quick_terminal_discards_held_keys_across_a_reconnect", |owner, app| {
+        paint_main(app, owner);
+        let MainMove { rt, mut messages, peer, listener, .. } = main_move(owner, app, true);
+        main_key(app, owner, "f5", 71, "press");
+        let ctl = app.update(|cx| owner.read(cx).unwrap().installed_control().unwrap().clone());
+        drop(peer);
+        let mut peer = rt.block_on(crate::workspace::tests::reconnect_test_peer(&listener, &ctl, true));
+        pump(&rt, &mut messages, owner, app);
+        assert_eq!(hold_len(app, owner, SurfaceKey::Main), None);
+        assert_eq!(toast(app, owner).as_deref(), Some(KEYS_NOT_SENT));
+        admit(app, owner, main_view(2, ALT));
+        paint_main(app, owner);
+        drain(app, owner);
+        let sent = rt.block_on(keys_sent(&mut peer));
+        assert!(sent.iter().all(|(_, key, _)| key != "f5"), "a held key crossed the reconnect: {sent:?}");
     });
 }

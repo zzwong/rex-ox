@@ -727,6 +727,7 @@ pub(super) async fn run_ordered(
                 };
                 let presenter = completed.as_ref().is_some_and(|focus| focus.read.is_some());
                 let failure_notice = completed.as_ref().and_then(|focus| focus.failure_notice);
+                let quiet = completed.as_ref().and_then(|focus| focus.hold.as_ref()).map(|hold| hold.quiet());
                 // A script can change focus any time before it finishes running.
                 let script = if presenter && method == "client.action" {
                     Some(sent)
@@ -754,6 +755,13 @@ pub(super) async fn run_ordered(
                     continue;
                 }
                 let report = !reported && (!ignore_missing || !result.as_ref().is_err_and(focus_target_gone));
+                // A directional hold that held keys says the move failed in its own notice.
+                if report
+                    && result.is_err()
+                    && quiet.is_some_and(|quiet| quiet.load(std::sync::atomic::Ordering::Relaxed))
+                {
+                    continue;
+                }
                 if report
                     && result.is_err()
                     && let Some(notice) = failure_notice

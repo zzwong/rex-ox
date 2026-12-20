@@ -2140,13 +2140,22 @@ under the pointer.
 When `rex-gui` picks the target itself, it holds keys typed after the
 move until Rex confirms that pane. A `session.focus_*` reply carries
 only a revision, so the view at exactly that revision must show the
-chosen pane focused, and in the main window its tab active. The window's
-own input route must then name the same pane. If Rex focuses another
-pane, does not answer, refuses, or the pane leaves the view, the held
-keys are discarded with a notice and never go to another pane. The
-same happens after 3 seconds, 256 events or 16 KiB of held keys. A paste
-or composed text is refused and discards the held keys. A pointer
-choice, another command or leaving the window ends the hold.
+chosen pane focused, and in the main window its tab active. A view read
+after a reply without a revision shows what Rex focused, not that this
+move did it, so it confirms nothing. The window's own input route must
+then name the same pane. If Rex focuses another pane, does not answer,
+refuses, or the pane leaves the window or becomes unavailable, even for
+a moment, the held keys are discarded with a notice and never go to
+another pane. The same happens after 3 seconds, or past 256 events or
+16 KiB, where releases count toward both limits and repeats of a key
+pressed before the move count only toward bytes. A paste or text that
+no key press typed is refused and discards the held keys. A pointer
+choice, another command, another move or leaving the window ends the
+hold too. Whatever ends it, the window then refuses typing until the
+move settles: Rex answers or the wait runs out, and when Rex named a
+revision, the window has painted that view. A release or repeat of a
+key pressed before the move waits behind held keys and still goes to
+the pane that took the press.
 
 Both clients compare layout fractions from the server view. Pane gaps,
 minimum drawn sizes and cell rounding do not change the result. A pane

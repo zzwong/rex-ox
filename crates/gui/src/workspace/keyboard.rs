@@ -1299,14 +1299,14 @@ impl Workspace {
         let had_mark = self.surface.marked_text.take().is_some();
         self.surface.empty_preedit = if had_mark { EmptyPreedit::AfterVisibleCommit } else { EmptyPreedit::Idle };
         let mut by = self.surface.typed_by.take();
-        // Only text from a key press can wait for a directional choice.
-        let composed = had_mark || by.as_ref().is_none_or(|by| by.composition.is_some());
+        let physical =
+            by.as_ref().filter(|_| !had_mark).and_then(|by| by.physical_key(text, terminal_keys::down_code()));
+        // Only a key's own commit can wait for a directional choice; other text has no key behind it.
+        let composed = physical.is_none() || by.as_ref().is_some_and(|by| by.composition.is_some());
         if composed && self.refuse_during_directional_hold(super::SurfaceKey::Main, directional_hold::TEXT_NOT_SENT) {
             cx.notify();
             return;
         }
-        let physical =
-            by.as_ref().filter(|_| !had_mark).and_then(|by| by.physical_key(text, terminal_keys::down_code()));
         let target = by
             .as_mut()
             .and_then(|by| by.composition.take().or_else(|| by.target.take()))
@@ -1317,8 +1317,14 @@ impl Workspace {
             for key in keys {
                 if server_binding {
                     self.send_forwarded_binding(key, &prefix, physical, Some(target.clone()), cx);
-                } else if !self.hold_directional_key(super::SurfaceKey::Main, &key, &prefix, physical, cx) {
-                    self.send_main_surface_key(target.clone(), key, &prefix, physical, cx);
+                } else {
+                    let mut held = std::mem::take(&mut self.surface.held_terminal_keys);
+                    let taken =
+                        self.hold_directional_key(super::SurfaceKey::Main, &mut held, &key, &prefix, physical, cx);
+                    self.surface.held_terminal_keys.extend(held);
+                    if !taken {
+                        self.send_main_surface_key(target.clone(), key, &prefix, physical, cx);
+                    }
                 }
             }
         }

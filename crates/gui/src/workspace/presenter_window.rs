@@ -548,7 +548,7 @@ impl Workspace {
         // The hold ends with this window, not with Main's post-Restore input
         // check. Once Main presents the pane it can size it like any inline pane.
         self.remove_surface(SurfaceKey::Presenter(token), cx);
-        self.end_directional_hold(SurfaceKey::Presenter(token));
+        self.discard_directional_hold(SurfaceKey::Presenter(token), super::directional_hold::KEYS_NOT_SENT);
         if self.native_presenter_closed(token) {
             self.reconcile_size_presenters();
             self.refresh_parked_frames();
@@ -591,7 +591,7 @@ impl Workspace {
 
     pub(super) fn deliver_presenter_hold(&mut self, token: Token, cx: &mut Context<Self>) {
         let Some(&handle) = self.presenter_windows.handles.get(&token) else {
-            self.end_directional_hold(SurfaceKey::Presenter(token));
+            self.discard_directional_hold(SurfaceKey::Presenter(token), super::directional_hold::KEYS_NOT_SENT);
             return;
         };
         // The window owns its pressed keys, so later releases pair with the ones delivered here.
@@ -599,7 +599,7 @@ impl Workspace {
             let _ = handle.update(cx, |window, _, cx| {
                 let owner = window.owner.clone();
                 let held = &mut window.held;
-                let _ = owner.update(cx, |ws, cx| ws.deliver_directional_hold(SurfaceKey::Presenter(token), held, cx));
+                let _ = owner.update(cx, |ws, cx| ws.settle_directional_hold(SurfaceKey::Presenter(token), held, cx));
             });
         });
     }

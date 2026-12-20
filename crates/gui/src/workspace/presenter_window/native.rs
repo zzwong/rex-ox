@@ -315,7 +315,7 @@ impl PresenterWindow {
                     let refused = if composed.is_some() {
                         ws.refuse_during_directional_hold(surface, directional_hold::TEXT_NOT_SENT)
                     } else {
-                        ws.hold_directional_key(surface, &key, &[], None, cx)
+                        ws.hold_directional_key(surface, &mut self.held, &key, &[], None, cx)
                     };
                     if !refused {
                         ws.send_surface_key(&mut self.held, composed.unwrap_or(target), key, &[], None, cx);
@@ -328,7 +328,7 @@ impl PresenterWindow {
             Route::Key(key) => {
                 let surface = SurfaceKey::Presenter(self.token);
                 let _ = self.owner.update(cx, |ws, cx| {
-                    if !ws.hold_directional_key(surface, &key, &[], position, cx) {
+                    if !ws.hold_directional_key(surface, &mut self.held, &key, &[], position, cx) {
                         ws.send_surface_key(&mut self.held, target, key, &[], position, cx);
                     }
                 });
@@ -347,11 +347,11 @@ impl PresenterWindow {
     pub(super) fn key_up(&mut self, _: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some((code, mods)) = terminal_keys::up_info() else { return };
         let Some(owner) = self.owner.upgrade() else { return };
-        if let Some(held) = self.held.remove(&code) {
+        let surface = SurfaceKey::Presenter(self.token);
+        if !owner.update(cx, |ws, _| ws.hold_directional_release(surface, &mut self.held, code, mods))
+            && let Some(held) = self.held.remove(&code)
+        {
             held.release_surface(owner.read(cx), mods);
-        } else {
-            let surface = SurfaceKey::Presenter(self.token);
-            owner.update(cx, |ws, _| ws.hold_directional_release(surface, code, mods));
         }
     }
 
@@ -513,8 +513,8 @@ impl EntityInputHandler for PresenterWindow {
             (self.capture_input_target(cx), None)
         };
         let physical = by.as_ref().and_then(|by| by.physical_key(text, terminal_keys::down_code()));
-        // Only text from a key press can wait for a directional choice.
-        let pressed = by.is_some();
+        // Only a key's own commit can wait for a directional choice; other text has no key behind it.
+        let pressed = physical.is_some();
         let (keys, prefix) = TypedBy::commit(by, text);
         let surface = SurfaceKey::Presenter(self.token);
         let _ = self.owner.update(cx, |ws, cx| {
@@ -522,7 +522,7 @@ impl EntityInputHandler for PresenterWindow {
                 return;
             }
             for key in keys {
-                if !(pressed && ws.hold_directional_key(surface, &key, &prefix, physical, cx)) {
+                if !(pressed && ws.hold_directional_key(surface, &mut self.held, &key, &prefix, physical, cx)) {
                     ws.send_surface_key(&mut self.held, target.clone(), key, &prefix, physical, cx);
                 }
             }

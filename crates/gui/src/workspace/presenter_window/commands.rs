@@ -237,6 +237,10 @@ impl Workspace {
             if self.presenter_windows.pending_focus.get(&token).is_some_and(|focus| focus.waits_for_view(self)) {
                 return;
             }
+            // Until the last move settles, Rex's focus is its origin too, so another request would repeat it.
+            if self.directional_hold_pending(surface) {
+                return;
+            }
             let block = view.window(tab).and_then(|tab| tab.focused_block_id());
             block
                 .filter(|block| self.server_stage_focus_matches(tab, block))
@@ -588,6 +592,7 @@ impl Workspace {
             failure_notice: None,
             surface: None,
             directional: false,
+            hold: None,
         }
     }
 

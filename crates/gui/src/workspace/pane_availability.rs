@@ -98,7 +98,8 @@ impl Workspace {
         cx.notify();
     }
 
-    fn sync_unavailable_input(&self) {
+    fn sync_unavailable_input(&mut self) {
+        self.note_directional_hold_availability();
         let Some(input) = &self.input else { return };
         let connection = self.accepted_epoch();
         let shown = self.displayed.shown_id();

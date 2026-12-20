@@ -227,6 +227,7 @@ pub(super) struct FocusCompletion {
     pub(super) failure_notice: Option<&'static str>,
     pub(super) surface: Option<SurfaceTarget>,
     pub(super) directional: bool,
+    pub(super) hold: Option<super::directional_hold::HoldLink>,
 }
 
 impl FocusCompletion {
@@ -271,6 +272,8 @@ impl FocusCompletion {
     }
 
     pub(super) async fn observe(mut self, ctl: &Control, replies: &mpsc::UnboundedSender<Msg>, unknown: bool) {
+        // A read shows what Rex focused, not that this request did it.
+        self.hold = None;
         let Some((control_id, connection, session)) = self.read.take() else { return };
         if self.reply.is_closed() {
             return;
@@ -318,6 +321,9 @@ impl FocusCompletion {
             }
             Err(_) => None,
         };
+        if let (Some(hold), Ok(Some(revision))) = (&self.hold, result) {
+            hold.replied(revision);
+        }
         if let Some(revision) = needed_revision {
             let _ = self.reply.send(Some(revision));
         }
@@ -795,18 +801,14 @@ impl Workspace {
             })
             .flatten();
         let mut completed = self.expect_focus_target(block, None, Some(main));
-        let hold = hold_target.map(|target| (target, completed.reply.subscribe()));
-        if hold.is_some() {
-            completed.failure_notice = Some(super::directional_hold::MOVE_NOT_CONFIRMED);
-        }
         completed.surface = surface;
         completed.directional = directional;
         let ignore_missing = matches!(errors, FocusErrors::IgnoreMissing);
         if let FocusErrors::AnythingTab(tab) = errors {
             completed.tab_pick = Some((connection, navigation, self.shown_id().to_owned(), tab));
         }
-        if let Some((target, reply)) = hold {
-            self.start_directional_hold(target, reply, true);
+        if let Some(target) = hold_target {
+            self.start_directional_hold(target, &mut completed, true);
         }
         // Restore reads behind presenter choices in the same worker.
         if let Some(tx) = &self.ordered_tx {
@@ -814,11 +816,13 @@ impl Workspace {
         } else {
             let answer = ctl.request_on_connection(connection, method, payload);
             let tx = self.msg_tx.clone();
+            let quiet = completed.hold.as_ref().map(super::directional_hold::HoldLink::quiet);
             self.rt.spawn(async move {
                 let result = answer.await;
                 let reported = completed.finish_presenter(method, &result, &ctl, &tx).await;
                 if let Err(e) = result
                     && !reported
+                    && !quiet.is_some_and(|quiet| quiet.load(std::sync::atomic::Ordering::Relaxed))
                     && (!ignore_missing || !focus_target_gone(&e))
                 {
                     let error = format!("{method}: {e:#}");
@@ -999,17 +1003,13 @@ impl Workspace {
             return;
         }
         completed.read = Some((self.incarnation(), target.connection, target.session.clone()));
-        completed.failure_notice = Some(if directional {
-            super::directional_hold::MOVE_NOT_CONFIRMED
-        } else {
-            "Couldn't confirm which pane is selected. Check the pane before typing."
-        });
+        completed.failure_notice = Some("Couldn't confirm which pane is selected. Check the pane before typing.");
         if directional || self.is_layer_stage() {
             completed.surface = Some(target.clone());
             completed.directional = directional;
         }
         if directional {
-            self.start_directional_hold(target.clone(), completed.reply.subscribe(), false);
+            self.start_directional_hold(target.clone(), &mut completed, false);
         }
         self.reset_cursor_blink_at(std::time::Instant::now());
         self.presenter_focus_order.queue(
@@ -1058,6 +1058,7 @@ impl Workspace {
             _ordered_until_view: None,
             failure_notice: None,
             surface: None,
+            hold: None,
             directional: false,
         }
     }

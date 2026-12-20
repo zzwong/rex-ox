@@ -37,6 +37,10 @@ impl HeldKey {
         }
     }
 
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
     fn release_key(&self, mods: Modifiers) -> RexKey {
         RexKey {
             key: self.name.clone(),
@@ -174,7 +178,10 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
-        if self.hold_directional_key(super::SurfaceKey::Main, &key, prefix, physical, cx) {
+        let mut held = std::mem::take(&mut self.surface.held_terminal_keys);
+        let taken = self.hold_directional_key(super::SurfaceKey::Main, &mut held, &key, prefix, physical, cx);
+        self.surface.held_terminal_keys.extend(held);
+        if taken {
             return;
         }
         if !self.main_stage_requires_address() {
@@ -349,6 +356,21 @@ impl Workspace {
         let mut held = std::mem::take(&mut self.surface.held_terminal_keys);
         self.send_surface_key(&mut held, target, key, prefix, physical, cx);
         self.surface.held_terminal_keys = held;
+    }
+
+    /// Repeats a press sent before a directional move at that press's own address.
+    pub(super) fn repeat_earlier_key(
+        &mut self,
+        prior: &HeldKey,
+        key: &RexKey,
+        prefix: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = prior.surface.clone().filter(|target| target.is_current(self)) else { return };
+        self.prepare_addressed_terminal_input(&target, cx);
+        prior.repeat(key, prefix, false);
+        self.note_pane_key();
+        self.ends.typed(&target.block, Instant::now());
     }
 
     pub(super) fn send_surface_key(
@@ -550,7 +572,10 @@ impl Workspace {
             pending.quick_keys.push(QuickKey::Up(code, mods));
             return;
         }
-        if self.hold_directional_release(super::SurfaceKey::Main, code, mods) {
+        let mut held = std::mem::take(&mut self.surface.held_terminal_keys);
+        let taken = self.hold_directional_release(super::SurfaceKey::Main, &mut held, code, mods);
+        self.surface.held_terminal_keys.extend(held);
+        if taken {
             return;
         }
         let Some(held) = self.surface.held_terminal_keys.remove(&code) else { return };
