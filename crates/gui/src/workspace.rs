@@ -199,6 +199,7 @@ pub struct Workspace {
     tab_transfers: transfer_tab::Transfers,
     local_pane_focus: Option<LocalPaneFocus>,
     directional_holds: HashMap<SurfaceKey, directional_hold::DirectionalHold>,
+    directional_floors: HashMap<SurfaceKey, directional_hold::DirectionalFloor>,
     badge_list_at: Option<Instant>,
     badge_views: HashMap<String, Instant>,
     pub sessions: session::SessionList,
@@ -795,6 +796,7 @@ impl Workspace {
             tab_transfers: Default::default(),
             local_pane_focus: None,
             directional_holds: HashMap::new(),
+            directional_floors: HashMap::new(),
             badge_list_at: None,
             badge_views: HashMap::new(),
             sessions: Default::default(),
@@ -1203,6 +1205,7 @@ impl Workspace {
             Msg::SubmitSurface(submit) => submit(self),
             Msg::PresenterFocusCancelled(cancelled) => self.cancel_presenter_focus(cancelled, cx),
             Msg::DirectionalHold => self.drain_directional_holds(cx),
+            Msg::DirectionalReply(reply) => self.raise_directional_floor(reply),
             Msg::PaneWindowNotice { origin, text, fallback } => {
                 if origin.same_attachment(self)
                     && let SurfaceKey::Presenter(token) = origin.surface_key()

@@ -31,6 +31,8 @@ pub enum Msg {
     PresenterFocusCancelled(CancelledPresenterFocus),
     /// A reply, view or paint that can settle a directional key hold.
     DirectionalHold,
+    /// A relative move's reply revision, which raises its surface's revision floor.
+    DirectionalReply(super::directional_hold::FloorReply),
     PaneWindowNotice {
         origin: SurfaceTarget,
         text: &'static str,

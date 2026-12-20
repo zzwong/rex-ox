@@ -127,6 +127,8 @@ fn reply(
     while let Ok(msg) = messages.try_recv() {
         app.update(|cx| owner.update(cx, |ws, _, cx| ws.on_msg(msg, cx)).unwrap());
     }
+    // The window's own channel carries the reply's revision floor.
+    app.run_until_parked();
 }
 
 fn admit(app: &mut TestApp, owner: WindowHandle<Workspace>, view: Value) {
@@ -238,7 +240,7 @@ fn hold_len(app: &mut TestApp, owner: WindowHandle<Workspace>, surface: SurfaceK
 
 /// The hold discarded what it held and refuses more input until the move settles.
 fn assert_refusing(app: &mut TestApp, owner: WindowHandle<Workspace>, surface: SurfaceKey) {
-    assert_eq!(hold_len(app, owner, surface), Some(0));
+    assert_eq!(hold_len(app, owner, surface).unwrap_or(0), 0);
     assert!(app.update(|cx| owner.read(cx).unwrap().directional_hold_refusing(surface)), "the hold must refuse input");
 }
 
@@ -1297,12 +1299,12 @@ fn missing_view_read(name: &str, answer: fn(&Runtime, &mut Peer, &Value)) {
         paint_main(app, owner);
         main_key(app, owner, "f6", 72, "press");
         assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "fresh input reached a pane Rex didn't confirm");
-        assert_refusing(app, owner, SurfaceKey::Main);
         // The deadline doesn't end a refusal while the confirmed revision is still missing.
         age(app, owner, SurfaceKey::Main);
         drain(app, owner);
         main_key(app, owner, "f7", 73, "press");
         assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "fresh input went out after the deadline");
+        assert_refusing(app, owner, SurfaceKey::Main);
         assert!(next_request(&rt, &mut peer).is_none(), "the move or the read was sent again");
         admit(app, owner, main_view(4, ALT));
         paint_main(app, owner);
@@ -1393,5 +1395,125 @@ fn quick_terminal_refusal_ends_on_a_reconnect() {
         let _peer = rt.block_on(crate::workspace::tests::reconnect_test_peer(&listener, &ctl, true));
         pump(&rt, &mut messages, owner, app);
         assert_eq!(hold_len(app, owner, SurfaceKey::Main), None, "a reconnect clears the refusal");
+    });
+}
+
+/// Hands the window every message the worker sent, without draining holds itself.
+fn pump_messages(
+    rt: &Runtime,
+    messages: &mut tokio::sync::mpsc::UnboundedReceiver<Msg>,
+    owner: WindowHandle<Workspace>,
+    app: &mut TestApp,
+) {
+    while let Some(msg) = rt.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_millis(300), messages.recv()).await.ok().flatten()
+    }) {
+        app.update(|cx| owner.update(cx, |ws, _, cx| ws.on_msg(msg, cx)).unwrap());
+    }
+}
+
+/// Rex has focused ALT at 2 and TARGET at 3, so the window shows TARGET; the move's own view comes later.
+fn main_move_past_alt(owner: WindowHandle<Workspace>, app: &mut TestApp, quick: bool) -> MainMove {
+    paint_main(app, owner);
+    let main = main_move(owner, app, quick);
+    admit(app, owner, main_view(2, ALT));
+    admit(app, owner, main_view(3, TARGET));
+    paint_main(app, owner);
+    main
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_second_refused_move_keeps_the_revision_floor() {
+    with_hold_test("quick_terminal_second_refused_move_keeps_the_revision_floor", |owner, app| {
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move_past_alt(owner, app, true);
+        reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 4}));
+        app.update(|cx| owner.update(cx, |ws, _, cx| ws.command(Command::Focus("right"), cx)).unwrap());
+        app.update(|cx| admit_surface_submission(owner, cx, &rt, &mut messages));
+        let second = rt.block_on(next_routing_request(&mut peer));
+        assert_eq!(second["method"], "session.focus_block", "{second}");
+        rt.block_on(refuse_request_with(&mut peer, &second, "busy"));
+        pump(&rt, &mut messages, owner, app);
+        main_key(app, owner, "f6", 72, "press");
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "the refused second move dropped revision 4");
+        admit(app, owner, main_view(4, ALT));
+        paint_main(app, owner);
+        drain(app, owner);
+        main_key(app, owner, "f7", 73, "press");
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f7", "press")]));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn main_failed_session_switch_keeps_the_revision_floor() {
+    with_hold_test("main_failed_session_switch_keeps_the_revision_floor", |owner, app| {
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move_past_alt(owner, app, false);
+        reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 4}));
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, _, cx| {
+                    ws.switches.begin_session(ws.navigation).unwrap();
+                    assert!(ws.is_switching());
+                    ws.drain_directional_holds(cx);
+                    ws.switches.cancel_session();
+                })
+                .unwrap()
+        });
+        drain(app, owner);
+        main_key(app, owner, "f6", 72, "press");
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "a failed switch dropped revision 4");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn main_forwarded_binding_waits_for_the_revision_floor() {
+    with_hold_test("main_forwarded_binding_waits_for_the_revision_floor", |owner, app| {
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move_past_alt(owner, app, false);
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, _, _| {
+                    ws.take_keymap(&json!({"bindings":[{"keys":["alt+f6"],"action":crate::actions::KEY_FORWARD}]}))
+                })
+                .unwrap()
+        });
+        reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 4}));
+        main_key(app, owner, "alt-f6", 72, "press");
+        pump(&rt, &mut messages, owner, app);
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "a forwarded key went to the pane Rex left");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_late_reply_raises_the_revision_floor() {
+    with_hold_test("quick_terminal_late_reply_raises_the_revision_floor", |owner, app| {
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move_past_alt(owner, app, true);
+        age(app, owner, SurfaceKey::Main);
+        drain(app, owner);
+        assert_eq!(hold_len(app, owner, SurfaceKey::Main), None, "an unanswered hold ends at the deadline");
+        rt.block_on(answer_request(&mut peer, &focus, json!({"revision": 4})));
+        pump(&rt, &mut messages, owner, app);
+        main_key(app, owner, "f6", 72, "press");
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "a key after the late reply went to the pane Rex left");
+        admit(app, owner, main_view(4, ALT));
+        paint_main(app, owner);
+        drain(app, owner);
+        main_key(app, owner, "f7", 73, "press");
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f7", "press")]));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_reply_after_the_read_time_wakes_the_hold() {
+    with_hold_test("tab_window_reply_after_the_read_time_wakes_the_hold", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, focus, .. } = tab_window_move(owner, app);
+        tab_key(app, presenter, "f5", 71, false);
+        admit(app, owner, hold_view(2, ALT));
+        paint(app, presenter);
+        // Real time, so the hold's own timer has already fired and only the reply can wake it.
+        std::thread::sleep(RECOVERY_AFTER + std::time::Duration::from_millis(200));
+        pump_messages(&rt, &mut messages, owner, app);
+        rt.block_on(answer_request(&mut peer, &focus, json!({"revision": 2})));
+        pump_messages(&rt, &mut messages, owner, app);
+        app.run_until_parked();
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f5", "press")]));
     });
 }

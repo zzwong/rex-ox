@@ -138,6 +138,9 @@ impl Workspace {
         if !self.main_stage_requires_address() {
             return self.send_key_with_prefix_ordinary(key, prefix, physical, cx);
         }
+        if self.refuse_during_directional_hold(super::SurfaceKey::Main, super::directional_hold::KEYS_NOT_SENT, cx) {
+            return;
+        }
         if self.reject_pending_session_input(cx)
             || self.main_window_input_pending()
             || !self.server_focus_matches_main()
@@ -368,6 +371,10 @@ impl Workspace {
             held.remove(&physical.code);
         }
         let Some(mut target) = target else { return };
+        if !repeat && self.refuse_below_directional_floor(target.surface_key(), super::directional_hold::KEYS_NOT_SENT)
+        {
+            return;
+        }
         let prior = if repeat {
             let Some(prior) = physical.and_then(|key| held.get(&key.code)) else { return };
             let Some(original) = &prior.surface else { return };

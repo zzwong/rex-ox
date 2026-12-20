@@ -12,7 +12,7 @@ use std::{
 use gpui_kit::{Context, Modifiers};
 use rex_core::{input::PhysicalKey, keys::RexKey, session, view::SessionView};
 use serde_json::json;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use super::{
     FocusView, Msg, SurfaceKey, Workspace,
@@ -24,7 +24,7 @@ use super::{
 
 /// Held keys go or are dropped by this time after the move, whatever else the hold waits on.
 pub(super) const DEADLINE: Duration = Duration::from_secs(6);
-/// When a view Rex named but never sent is read once.
+/// When a view Rex named but never sent is read once, counted from the move.
 pub(super) const RECOVERY_AFTER: Duration = Duration::from_secs(3);
 const MAX_EVENTS: usize = 256;
 const MAX_BYTES: usize = 16 * 1024;
@@ -47,10 +47,16 @@ enum Held {
 pub(super) struct HoldLink {
     reply: watch::Sender<Option<FocusView>>,
     typed: Arc<AtomicBool>,
+    tx: mpsc::UnboundedSender<Msg>,
+    target: SurfaceTarget,
+    started: Instant,
 }
 
 impl HoldLink {
     pub(super) fn replied(&self, revision: u64) {
+        // The floor outlives the hold, so a reply after the deadline or a later move still counts.
+        let reply = FloorReply { target: self.target.clone(), revision, started: self.started };
+        let _ = self.tx.send(Msg::DirectionalReply(reply));
         let _ = self.reply.send(Some(FocusView::Confirmed(revision)));
     }
 
@@ -58,6 +64,22 @@ impl HoldLink {
     pub(super) fn quiet(&self) -> Arc<AtomicBool> {
         self.typed.clone()
     }
+}
+
+/// A revision Rex named for a move on the target's surface.
+pub struct FloorReply {
+    target: SurfaceTarget,
+    revision: u64,
+    started: Instant,
+}
+
+/// Fresh input on a surface waits until the window paints the last revision a move's reply named.
+pub(super) struct DirectionalFloor {
+    target: SurfaceTarget,
+    revision: u64,
+    read_at: Instant,
+    read: bool,
+    noticed: Vec<&'static str>,
 }
 
 struct SeenView {
@@ -77,8 +99,6 @@ enum Outcome {
     Deliver(u64, SurfaceTarget),
     /// Discards held input and refuses more until the move settles.
     Refuse(&'static str),
-    /// Reads the view Rex named once, since no event brought it.
-    Recover,
     End(&'static str),
 }
 
@@ -99,7 +119,6 @@ pub(super) struct DirectionalHold {
     gone: bool,
     refused: Option<&'static str>,
     noticed: Vec<&'static str>,
-    recovery: Option<Arc<AtomicBool>>,
 }
 
 impl DirectionalHold {
@@ -142,10 +161,6 @@ impl DirectionalHold {
             Some(FocusView::Confirmed(revision)) => Some(revision),
             _ => None,
         }
-    }
-
-    fn read_done(&self) -> bool {
-        self.recovery.as_ref().is_some_and(|done| done.load(Ordering::Acquire))
     }
 
     // A key typed after a later view showed another pane was meant for that pane.
@@ -200,8 +215,9 @@ impl Workspace {
             && self.pane_availability(&target.block).is_none();
         let (sender, reply) = watch::channel(None);
         let typed = Arc::new(AtomicBool::new(false));
-        completed.hold = Some(HoldLink { reply: sender, typed: typed.clone() });
         let started = Instant::now();
+        let tx = self.msg_tx.clone();
+        completed.hold = Some(HoldLink { reply: sender, typed: typed.clone(), tx, target: target.clone(), started });
         let mut hold = DirectionalHold {
             target,
             tab,
@@ -217,7 +233,6 @@ impl Workspace {
             gone: false,
             refused: None,
             noticed: Vec::new(),
-            recovery: None,
         };
         // The shown view can already be the matching one for a choice Rex has made before.
         if view.supersedes(&hold.target.session, 0) {
@@ -225,14 +240,10 @@ impl Workspace {
         }
         self.discard_directional_hold(key, KEYS_NOT_SENT);
         self.directional_holds.insert(key, hold);
-        let (tx, mut reply) = (self.msg_tx.clone(), reply);
+        let tx = self.msg_tx.clone();
         self.rt.spawn(async move {
-            let _ = tokio::time::timeout(RECOVERY_AFTER, reply.changed()).await;
+            tokio::time::sleep_until((started + DEADLINE).into()).await;
             let _ = tx.send(Msg::DirectionalHold);
-            for limit in [RECOVERY_AFTER, DEADLINE] {
-                tokio::time::sleep_until((started + limit).into()).await;
-                let _ = tx.send(Msg::DirectionalHold);
-            }
         });
     }
 
@@ -275,14 +286,14 @@ impl Workspace {
     }
 
     pub(super) fn wake_directional_holds(&self) {
-        if !self.directional_holds.is_empty() {
+        if !self.directional_holds.is_empty() || !self.directional_floors.is_empty() {
             let _ = self.msg_tx.send(Msg::DirectionalHold);
         }
     }
 
     /// Whether an earlier move on this surface still holds or refuses input, once whatever can settle has.
     pub(super) fn directional_hold_pending(&mut self, surface: SurfaceKey, cx: &mut Context<Self>) -> bool {
-        self.settle_directional_hold_now(surface, cx)
+        self.settle_directional_hold_now(surface, cx) || self.directional_floor_pending(surface)
     }
 
     /// Returns whether the hold took or refused the key.
@@ -296,7 +307,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.settle_directional_hold(surface, held, cx) {
-            return false;
+            return key.action != "repeat" && self.refuse_below_directional_floor(surface, KEYS_NOT_SENT);
         }
         let typed_at = self.view_floor();
         let hold = self.directional_holds.get_mut(&surface).unwrap();
@@ -348,7 +359,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.settle_directional_hold_now(surface, cx) {
-            return false;
+            return self.refuse_below_directional_floor(surface, notice);
         }
         // Keys Rex confirmed go first; this input can't pass them, so only it is refused.
         if matches!(self.hold_outcome(surface), Outcome::Deliver(..)) {
@@ -375,7 +386,10 @@ impl Workspace {
         if self.directional_holds.get(&surface).is_some_and(DirectionalHold::holds_keys) {
             self.directional_hold_notice(surface, notice);
         }
-        self.directional_holds.remove(&surface);
+        let Some(hold) = self.directional_holds.remove(&surface) else { return };
+        if let Some(revision) = hold.replied() {
+            self.raise_directional_floor(FloorReply { target: hold.target, revision, started: hold.started });
+        }
     }
 
     pub(super) fn end_directional_holds(&mut self) {
@@ -420,24 +434,24 @@ impl Workspace {
         if !self.hold_live(hold, surface) {
             return Outcome::End(KEYS_NOT_SENT);
         }
+        let expired = hold.started.elapsed() >= DEADLINE;
         if hold.refused.is_some() {
-            return self.refusal_outcome(hold, surface);
+            // Once Rex answers, the surface's revision floor refuses what the hold did.
+            let settled = hold.reply.borrow().is_some() || hold.reply.has_changed().is_err();
+            return if settled || expired { Outcome::End(KEYS_NOT_SENT) } else { Outcome::Wait };
         }
-        let read_missed = hold.read_done() && hold.replied().is_some_and(|revision| self.view_floor() < revision);
-        if hold.started.elapsed() >= DEADLINE || read_missed {
+        if expired {
             return Outcome::Refuse(KEYS_NOT_SENT);
         }
         let present = !self.pane_is_closed(&hold.target.block) && self.snapshot().block(&hold.target.block).is_some();
         if hold.gone || !present {
             return Outcome::Refuse(KEYS_NOT_SENT);
         }
-        if self.view_missing(hold) {
-            return Outcome::Recover;
-        }
         match hold.proof() {
             Proof::Wait => Outcome::Wait,
             Proof::Missing => Outcome::Refuse(KEYS_NOT_SENT),
             Proof::Other => Outcome::Refuse(OTHER_PANE),
+            Proof::At(_) if self.directional_floor_pending(surface) => Outcome::Wait,
             Proof::At(revision) => match self.hold_route(surface) {
                 None => Outcome::Wait,
                 Some(route) if route.block == hold.target.block => Outcome::Deliver(revision, route),
@@ -447,57 +461,86 @@ impl Workspace {
         }
     }
 
-    // Until the reply's view is painted, the screen may show a pane Rex no longer focuses.
-    fn refusal_outcome(&self, hold: &DirectionalHold, surface: SurfaceKey) -> Outcome {
-        let Some(revision) = hold.replied() else {
-            let settled = matches!(*hold.reply.borrow(), Some(FocusView::Unanswered(_)))
-                || hold.reply.has_changed().is_err()
-                || hold.started.elapsed() >= DEADLINE;
-            return if settled { Outcome::End(KEYS_NOT_SENT) } else { Outcome::Wait };
-        };
-        let painted = self.view_floor() >= revision
+    pub(super) fn raise_directional_floor(&mut self, reply: FloorReply) {
+        let FloorReply { target, revision, started } = reply;
+        let surface = target.surface_key();
+        if !target.same_connection(self) || !self.has_surface(surface) {
+            return;
+        }
+        let stale = self.directional_floor_cleared(surface);
+        let floor = self.directional_floors.get(&surface);
+        if stale || floor.is_none_or(|floor| floor.revision < revision) {
+            let read_at = started + RECOVERY_AFTER;
+            let floor = DirectionalFloor { target, revision, read_at, read: false, noticed: Vec::new() };
+            self.directional_floors.insert(surface, floor);
+            let tx = self.msg_tx.clone();
+            self.rt.spawn(async move {
+                tokio::time::sleep_until(read_at.into()).await;
+                let _ = tx.send(Msg::DirectionalHold);
+            });
+        }
+        self.wake_directional_holds();
+    }
+
+    // Until a view at the floor is painted, the screen may show a pane Rex no longer focuses.
+    fn directional_floor_cleared(&self, surface: SurfaceKey) -> bool {
+        let Some(floor) = self.directional_floors.get(&surface) else { return true };
+        let painted = self.view_floor() >= floor.revision
             && match surface {
                 SurfaceKey::Main => !self.displayed.awaiting_view_paint(),
                 SurfaceKey::Presenter(token) => !self.presenter_awaits_focus_paint(token),
             };
-        if painted {
-            Outcome::End(KEYS_NOT_SENT)
-        } else if self.view_missing(hold) {
-            Outcome::Recover
-        } else {
-            Outcome::Wait
+        painted || !floor.target.same_connection(self) || !self.has_surface(surface)
+    }
+
+    /// Whether fresh input on the surface waits for the view of a revision Rex named.
+    pub(super) fn directional_floor_pending(&self, surface: SurfaceKey) -> bool {
+        // Ordinary Main sends keys to Rex's own focus, which a stale view can't misdirect.
+        let addressed = surface != SurfaceKey::Main || self.main_stage_requires_address();
+        addressed && !self.directional_floor_cleared(surface)
+    }
+
+    /// Returns whether the floor refused the input, showing each notice once per floor.
+    pub(super) fn refuse_below_directional_floor(&mut self, surface: SurfaceKey, notice: &'static str) -> bool {
+        if !self.directional_floor_pending(surface) {
+            return false;
+        }
+        let floor = self.directional_floors.get_mut(&surface).unwrap();
+        if !floor.noticed.contains(&notice) {
+            floor.noticed.push(notice);
+            let connection = floor.target.connection;
+            self.show_directional_hold_notice(surface, connection, notice);
+        }
+        true
+    }
+
+    fn settle_directional_floors(&mut self) {
+        let surfaces: Vec<SurfaceKey> = self.directional_floors.keys().copied().collect();
+        for surface in surfaces {
+            if self.directional_floor_cleared(surface) {
+                self.directional_floors.remove(&surface);
+                continue;
+            }
+            let floor = &self.directional_floors[&surface];
+            if !floor.read && Instant::now() >= floor.read_at && self.view_floor() < floor.revision {
+                self.recover_directional_view(surface);
+            }
         }
     }
 
-    // Rex named a revision whose view no event has brought in time.
-    fn view_missing(&self, hold: &DirectionalHold) -> bool {
-        hold.recovery.is_none()
-            && hold.started.elapsed() >= RECOVERY_AFTER
-            && hold.replied().is_some_and(|revision| self.view_floor() < revision)
-    }
-
-    /// Reads the session once. A read only observes, so it never repeats the move.
+    /// Reads the session once. A read only observes, so it never repeats the move or clears the floor.
     fn recover_directional_view(&mut self, surface: SurfaceKey) {
-        let done = Arc::new(AtomicBool::new(false));
         let ctl = self.installed_control().cloned();
         let (tx, control_id) = (self.msg_tx.clone(), self.incarnation());
-        let hold = self.directional_holds.get_mut(&surface).unwrap();
-        hold.recovery = Some(done.clone());
-        let (connection, session) = (hold.target.connection, hold.target.session.clone());
-        let Some(ctl) = ctl else {
-            done.store(true, Ordering::Release);
-            return;
-        };
+        let floor = self.directional_floors.get_mut(&surface).unwrap();
+        floor.read = true;
+        let (connection, session) = (floor.target.connection, floor.target.session.clone());
+        let Some(ctl) = ctl else { return };
         self.rt.spawn(async move {
             let read = ctl.call_on_connection(connection, "session.view", json!({"session_id": session}));
             if let Ok(Ok(view)) = tokio::time::timeout(RECOVERY_AFTER, read).await {
                 let _ = tx.send(Msg::View { control_id, connection, session, view });
             }
-            // Marked in message order, so a read's view is applied before the read counts as done.
-            let _ = tx.send(Msg::SubmitSurface(Box::new(move |ws| {
-                done.store(true, Ordering::Release);
-                ws.wake_directional_holds();
-            })));
         });
     }
 
@@ -533,7 +576,6 @@ impl Workspace {
             match self.hold_outcome(surface) {
                 Outcome::Refuse(notice) => self.refuse_directional_input(surface, notice, false),
                 Outcome::End(notice) => self.discard_directional_hold(surface, notice),
-                Outcome::Recover => self.recover_directional_view(surface),
                 outcome => return Some(outcome),
             }
             cx.notify();
@@ -601,6 +643,7 @@ impl Workspace {
                 }
             }
         }
+        self.settle_directional_floors();
     }
 
     /// Sends the whole queue in one pass, so no hold is ever partly delivered.
@@ -635,8 +678,12 @@ impl Workspace {
 
     #[cfg(test)]
     pub(super) fn age_directional_hold(&mut self, surface: SurfaceKey, by: Duration) {
-        let hold = self.directional_holds.get_mut(&surface).unwrap();
-        hold.started -= by;
+        if let Some(hold) = self.directional_holds.get_mut(&surface) {
+            hold.started -= by;
+        }
+        if let Some(floor) = self.directional_floors.get_mut(&surface) {
+            floor.read_at -= by;
+        }
     }
 
     #[cfg(test)]
@@ -647,6 +694,7 @@ impl Workspace {
     #[cfg(test)]
     pub(super) fn directional_hold_refusing(&self, surface: SurfaceKey) -> bool {
         self.directional_holds.get(&surface).is_some_and(|hold| hold.refused.is_some())
+            || self.directional_floor_pending(surface)
     }
 
     #[cfg(test)]
