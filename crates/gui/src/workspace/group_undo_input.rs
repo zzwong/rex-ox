@@ -18,7 +18,7 @@ pub(super) struct UndoInput {
     invalid: AtomicBool,
     moved: AtomicBool,
     delivery: OnceLock<Delivery>,
-    return_floor: OnceLock<Option<u64>>,
+    return_floor: OnceLock<u64>,
 }
 
 enum Delivery {
@@ -64,12 +64,7 @@ impl UndoInput {
     }
 
     pub(super) fn guards_input(&self, ws: &Workspace) -> bool {
-        self.same_attachment(ws)
-            && match self.return_floor.get() {
-                Some(Some(revision)) => !ws.displayed.painted_at(*revision),
-                Some(None) => !self.origin.as_ref().is_some_and(|origin| ws.displayed.focus_painted(&origin.pane)),
-                None => true,
-            }
+        self.same_attachment(ws) && self.return_floor.get().is_none_or(|revision| !ws.displayed.painted_at(*revision))
     }
 
     pub(super) fn valid_origin(&self, ws: &Workspace) -> Option<&Location> {
@@ -175,9 +170,10 @@ pub(super) struct ActiveUndoInput {
 impl ActiveUndoInput {
     pub(super) fn finish(self, outcome: Option<&UndoOutcome>, returned: Option<&Value>, unknown: bool) {
         self.run.confirm(outcome, returned.is_some(), unknown);
-        if let Some(reply) = returned {
+        // Without a revision no paint can prove the return, so the fence ends with the job.
+        if let Some(revision) = returned.and_then(|reply| reply["revision"].as_u64()) {
             let mut state = self.gate.0.lock().unwrap();
-            let _ = self.run.return_floor.set(reply["revision"].as_u64());
+            let _ = self.run.return_floor.set(revision);
             state.returning = Some(self.run.clone());
         }
     }

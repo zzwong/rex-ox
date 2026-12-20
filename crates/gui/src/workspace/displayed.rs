@@ -257,10 +257,6 @@ impl Displayed {
         self.painted_revision.is_some_and(|painted| painted >= revision)
     }
 
-    pub(super) fn focus_painted(&self, block: &str) -> bool {
-        self.painted_focus.is_visible(Some(block)) && !self.awaiting_view_paint()
-    }
-
     fn finish_paint(&mut self) {
         if matches!(self.painted_focus, PaintedFocus::Visible(_)) {
             self.painted_revision = Some(self.drawn_revision);
