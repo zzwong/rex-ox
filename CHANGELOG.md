@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Added
+
+- `rex-tui` shows the host label on panes that run on another server when Rex reports their host. It shows **Another host** when the label is unavailable. Local panes look the same.
+
 ### Changed
 
 - Both clients now offer Rex API revisions r20 to r57, up from r20 to r52. They use r57 with Rex 1.1.0-preview.1 and 1.1.0-snapshot.3518 and r55 with Rex 1.0.2-snapshot.3468. Stable Rex Server 1.0.1 still uses r31. **Copy Version Info** shows "API r20–r57".

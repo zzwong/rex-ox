@@ -464,7 +464,7 @@ impl App {
     }
 
     pub(super) fn scroll_page(&mut self, block: &str, up: bool) {
-        let rows = self.placement.panes().find(|(b, _)| *b == block).map_or(1, |(_, r)| r.h.max(2) - 1);
+        let rows = self.placement.content_rect(block).map_or(1, |r| r.h.max(2) - 1);
         if let Some(mut surface) = self.terminals.surface(block) {
             surface.scroll(if up { -(rows as isize) } else { rows as isize });
             self.dirty = true;

@@ -275,6 +275,7 @@ impl super::App {
         self.prepare_control_back(generation);
         self.attachment.generation = generation;
         self.attachment.offline = None;
+        self.pane_hosts.reset(Some(generation));
         Some(recovery)
     }
 }

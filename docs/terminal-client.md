@@ -300,6 +300,20 @@ With Rex API r20, focusing a float shows the unzoomed tiles behind it.
 The tiled zoom returns when focus returns to the zoomed tile. API r21 and
 later show the zoomed tile behind the float.
 
+## Panes on another host
+
+When Rex reports that a pane runs on another server, its top edge shows
+its title and the host label, for example **Shell · Lab Beta**. The label
+comes from the session server's host list. It can differ from the name
+the shell reports. **Another host** appears while the list loads or when
+no usable label is available. Panes without host information keep their
+usual appearance, including on stable Rex Server 1.0.1 at API r31.
+
+A single-pane float uses its existing frame. A tiled pane, an unframed
+zoomed pane, or a pane in a split float uses its first row for the label,
+leaving one fewer row for content. If the pane has only one row, that row
+keeps its content. Renaming a host does not resize its panes.
+
 ## Prefix keys
 
 The default local prefix is Ctrl+]. Press it, then `?` to open **Local

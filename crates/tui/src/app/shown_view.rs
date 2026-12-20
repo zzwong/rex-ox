@@ -11,6 +11,7 @@ impl App {
         }
         self.attach_attempts.showing(&session_id);
         let previous = self.attachment.show_opened(connection, session_id, view);
+        self.observe_pane_hosts(connection);
         if previous.id != self.attachment.session() {
             self.recent_panes.clear();
         }
@@ -127,6 +128,7 @@ impl App {
         }
         self.forget_pointer_targets(|block| !terminals.contains(block));
         let effects = self.attachment.apply_view(update);
+        self.observe_pane_hosts(connection);
         self.note_focus_view();
         self.settle_pane_availability(connection);
         self.relative_focus_viewed();

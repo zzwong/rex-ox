@@ -104,14 +104,7 @@ pub fn draw_box(f: &mut Frame, r: Rect, label: &str, style: &Cell) {
     }
     put(f, r.x, r.y, if r.h == 1 { "╶" } else { "╭" });
     put(f, x1, r.y, if r.h == 1 { "╴" } else { "╮" });
-    if !label.is_empty() {
-        let width = r.w - 2;
-        if label.width() + 2 <= usize::from(width) {
-            f.put_clipped(r.x + 1, r.y, width, &format!(" {label} "), style);
-        } else {
-            f.put_clipped(r.x + 1, r.y, width, label, style);
-        }
-    }
+    draw_border_label(f, r.x + 1, r.y, r.w - 2, label, style);
     if r.h == 1 {
         return;
     }
@@ -124,6 +117,16 @@ pub fn draw_box(f: &mut Frame, r: Rect, label: &str, style: &Cell) {
     }
     put(f, r.x, y1, "╰");
     put(f, x1, y1, "╯");
+}
+
+pub fn draw_border_label(f: &mut Frame, x: u16, y: u16, width: u16, label: &str, style: &Cell) {
+    if !label.is_empty() {
+        if label.width() + 2 <= usize::from(width) {
+            f.put_clipped(x, y, width, &format!(" {label} "), style);
+        } else {
+            f.put_clipped(x, y, width, label, style);
+        }
+    }
 }
 
 /// Recolors the border cells next to `r` that a split drew.

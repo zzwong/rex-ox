@@ -120,10 +120,10 @@ impl App {
                     }
                 }
                 Some(Drag::Select { block, at }) => {
-                    if let Some((_, rect)) = self.placement.panes().find(|(b, _)| b == block)
+                    if let Some(rect) = self.placement.content_rect(block)
                         && let Some(mut surface) = self.terminals.surface(block)
                     {
-                        *at = pane_point(*rect, x, y);
+                        *at = pane_point(rect, x, y);
                         surface.select_drag(*at);
                         self.dirty = true;
                     }
@@ -154,6 +154,9 @@ impl App {
     }
 
     fn mouse_down(&mut self, x: u16, y: u16, button: MouseButton, modifiers: KeyModifiers) {
+        if self.placement.pane_heading_at(x, y) {
+            return;
+        }
         let shift = modifiers.contains(KeyModifiers::SHIFT);
         if !shift && let Some(capture) = &self.pointer.capture {
             let block = capture.block.clone();
@@ -194,6 +197,9 @@ impl App {
     }
 
     fn mouse_wheel(&mut self, x: u16, y: u16, up: bool, mods: Mods) {
+        if self.placement.pane_heading_at(x, y) {
+            return;
+        }
         let target = match &self.pointer.capture {
             Some(capture) => self.pointer_rect(&capture.block).map(|rect| (capture.block.clone(), rect)),
             None => self.pane_at(x, y),
@@ -218,7 +224,7 @@ impl App {
     }
 
     fn pointer_rect(&self, block: &str) -> Option<Rect> {
-        self.placement.panes().find(|(id, _)| id == block).map(|(_, rect)| *rect)
+        self.placement.content_rect(block)
     }
 
     fn write_pointer(&mut self, block: &str, bytes: &[u8]) {
@@ -700,8 +706,7 @@ impl App {
     }
 
     fn pane_at(&self, x: u16, y: u16) -> Option<(String, Rect)> {
-        // Floating layers come later in draw order, so search back to front.
-        self.placement.pane_at(x, y).cloned()
+        self.placement.content_at(x, y).map(|(id, rect)| (id.to_owned(), rect))
     }
 
     /// A click on a window tab switches to that window; one on the session

@@ -25,6 +25,7 @@ use unicode_width::UnicodeWidthStr as _;
 use rex_core::{
     control::{self, Control},
     copy_mode::Outcome,
+    hosts::pane::{PaneHostReply, PaneHosts},
     input::{KEY_NOT_SENT, KEY_UNCONFIRMED, KeyHold, TerminalInput},
     pane::{Pane, PanePoint, Wheel},
     program_resume::{Inspection, Record, Refusal, Source, State},
@@ -72,6 +73,7 @@ mod navigation;
 mod open_offer;
 mod overlays;
 mod pane_availability;
+mod pane_hosts;
 mod pane_resize;
 mod pane_split;
 mod pane_surface;
@@ -149,6 +151,7 @@ enum AppMsg {
         reply: refresh::Reply,
     },
     Repaired(dropped_events::Repaired),
+    PaneHosts(PaneHostReply),
     ClosedStreamView {
         connection: u64,
         block: String,
@@ -281,6 +284,7 @@ struct App {
     navigation: navigation::Navigation,
     terminals: Terminals,
     pane_availability: rex_core::availability::Reported,
+    pane_hosts: PaneHosts,
     relative_focus: Option<relative_focus::RelativeFocus>,
     /// Connection, session and revision a relative move reached that the screen hasn't painted yet.
     relative_floor: Option<(u64, String, u64)>,
@@ -752,6 +756,7 @@ impl App {
             navigation: navigation::Navigation::default(),
             terminals: Terminals::default(),
             pane_availability: Default::default(),
+            pane_hosts: PaneHosts::default(),
             recent_panes: HashMap::new(),
             relative_focus: None,
             relative_floor: None,
@@ -802,6 +807,8 @@ impl App {
         // A pane can be unavailable from the first view on.
         app.note_focus_view();
         app.settle_pane_availability(connection);
+        app.pane_hosts.reset(Some(connection));
+        app.observe_pane_hosts(connection);
         app
     }
 
@@ -969,7 +976,10 @@ impl App {
             },
             control::Event::Lost(why) => self.on_lost(why),
             control::Event::Back { resumed, connection } => self.on_back(connection, resumed),
-            control::Event::Gone(why) => return Some(why),
+            control::Event::Gone(why) => {
+                self.pane_hosts.reset(None);
+                return Some(why);
+            }
         }
         None
     }
@@ -1010,8 +1020,10 @@ impl App {
                 | AppMsg::ClosedStreamView { .. }
                 | AppMsg::Refreshed { .. }
                 | AppMsg::Repaired(_)
+                | AppMsg::PaneHosts(_)
         ) && let Some(reason) = self.drain_control(events)
         {
+            self.pane_hosts.reset(None);
             return Some(reason);
         }
         if let AppMsg::Repaired(repaired) = msg {
@@ -1025,6 +1037,7 @@ impl App {
         self.check_resume();
         match msg {
             AppMsg::Repaired(_) => {}
+            AppMsg::PaneHosts(reply) => self.finish_pane_hosts(reply),
             AppMsg::CloseFinished { connection, action, reply } => self.finish_close(connection, action, reply),
             AppMsg::FloatDone(reply) => self.float_done(reply),
             AppMsg::Navigation(reply) => self.on_navigation(reply),
@@ -1224,6 +1237,7 @@ impl App {
         }
         match ev["type"].as_str() {
             Some("event_dropped") => self.recover_dropped_event(connection, seq, ev),
+            Some("hosts_changed") => self.pane_hosts_changed(connection, seq, ev),
             // A timed-out attach can join after an inventory has already reported it absent.
             Some("session_event") if ev["payload"]["event"]["type"] == "client_connected" => {
                 let event = &ev["payload"]["event"]["payload"];
@@ -1329,6 +1343,7 @@ impl App {
         self.transfer_lost();
         self.cancel_open_for_context_change();
         self.attachment.lost(why);
+        self.pane_hosts.reset(None);
         self.pointer_lost();
         if matches!(self.overlay, Some(Overlay::Sessions(_))) {
             self.overlay = None;

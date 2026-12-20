@@ -49,7 +49,8 @@ impl App {
         let mut f = Frame::new(w, h);
         let area = self.pane_area();
         let focused = self.focused_block();
-        let placement = self.active_window().map(|win| place_window(win, area)).unwrap_or_default();
+        let mut placement = self.active_window().map(|win| place_window(win, area)).unwrap_or_default();
+        placement.add_pane_headings(|block, base, width| self.pane_host_heading(block, base, width));
 
         draw_window(&mut f, &placement, area, focused.as_deref(), |block, rect, f| {
             self.render_pane(block, rect, f, focused.as_deref() == Some(block), rich_output);

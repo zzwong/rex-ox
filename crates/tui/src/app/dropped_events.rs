@@ -65,6 +65,7 @@ impl App {
     pub(super) fn recover_dropped_event(&mut self, connection: u64, seq: u64, event: &Value) {
         self.repairs.scope(connection, self.attachment.session());
         let projection = match DroppedState::from_event(event) {
+            Some(DroppedState::Hosts) => return self.pane_hosts_changed(connection, seq, event),
             Some(DroppedState::SessionLabel(session) | DroppedState::View(session))
                 if session == self.attachment.session() =>
             {

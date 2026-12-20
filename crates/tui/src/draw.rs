@@ -32,7 +32,7 @@ pub fn draw_window(
     for (index, layer) in placement.layers.iter().enumerate() {
         if let Some(frame) = &layer.frame {
             ui::fill(f, frame.rect, border.bg);
-            ui::draw_box(f, frame.rect, &frame.label, &border);
+            ui::draw_box(f, frame.rect, frame.host_heading.as_deref().unwrap_or(&frame.label), &border);
         }
         for b in &layer.borders {
             let (x, y, len, dx, dy, text) = match b.line {
@@ -44,7 +44,18 @@ pub fn draw_window(
             }
         }
         for (id, rect) in &layer.panes {
-            draw(id, *rect, f);
+            let content = match layer.pane_headings.get(id) {
+                Some(heading) => {
+                    let row = heading.row();
+                    for x in row.x..row.x + row.w {
+                        f.set(x, row.y, Cell { text: "─".into(), ..border.clone() });
+                    }
+                    ui::draw_border_label(f, row.x, row.y, row.w, &heading.text, &border);
+                    heading.content
+                }
+                None => *rect,
+            };
+            draw(id, content, f);
         }
         if multiple_panes && let Some((_, rect)) = layer.panes.iter().find(|(id, _)| Some(id.as_str()) == focused) {
             ui::highlight_edges(f, *rect, area, Color::Cyan);
@@ -339,9 +350,9 @@ mod tests {
             }
         }
         assert_eq!(f.cursor, None);
-        assert!(placement.pane_at(outer.x, outer.y).is_none());
+        assert!(placement.content_at(outer.x, outer.y).is_none());
         assert!(placement.border_at(40, outer.y).is_none());
-        assert_eq!(placement.pane_at(outer.x + 1, outer.y + 1).unwrap().0, "float");
+        assert_eq!(placement.content_at(outer.x + 1, outer.y + 1).unwrap().0, "float");
         f
     }
 
@@ -373,7 +384,7 @@ mod tests {
                     let after = right.get(x, y).unwrap();
                     if before.text != after.text {
                         assert!(placement.border_at(x, y).is_some());
-                        assert!(placement.pane_at(x, y).is_none());
+                        assert!(placement.content_at(x, y).is_none());
                         assert_eq!((before.fg, after.fg), (Color::Cyan, Color::Cyan));
                         changed.push([before.text.as_str(), after.text.as_str()]);
                     }
