@@ -50,7 +50,7 @@ class OutputTests(unittest.TestCase):
             "remote": {"host": "string", "matches_fixture_id": True, "matches_list_id": True},
         }})
         self.assertEqual(listed, {"seq": 1, "error": None, "hosts": "array", "hash": "string",
-                                  "hash_nonblank": True, "count": 1, "matching_records": 1, "record": {
+                                  "hash_nonblank": True, "count": 1, "matching_records": 1, "other_fields": 0, "record": {
                                       "id": "string", "label": "string", "endpoints": "array", "updated_at": "string",
                                       "host_id": "absent", "synthetic_label": probe.BETA, "endpoint_matches": True,
                                   }})
@@ -103,7 +103,10 @@ class OutputTests(unittest.TestCase):
     def test_unknown_label_and_error_details_do_not_escape(self):
         unexpected = host_list("unexpected user label")
         unexpected["payload"]["hosts"][0]["endpoints"].append("ssh://example.invalid")
+        unexpected["payload"]["permissions"] = ENDPOINT
         listed, _ = probe.describe_list(unexpected, ENDPOINT)
+        self.assertEqual(listed["other_fields"], 1)
+        self.assertNotIn("permissions", listed)
         self.assertIsNone(listed["record"]["synthetic_label"])
         self.assertFalse(listed["record"]["endpoint_matches"])
         self.assertFalse(probe.usable_list(listed, probe.BETA))
@@ -159,7 +162,7 @@ class ReaderTests(unittest.TestCase):
         peer = Mock()
         peer.rpc.return_value = reply(view(rows()))
         with self.assertRaises(TimeoutError):
-            probe.check_changes(fixture, {"gui": peer}, ENDPOINT, Mock())
+            probe.check_changes(fixture, {"gui": peer}, ENDPOINT, {"local": "absent", "remote": "string"}, Mock())
         fixture.setup.rpc.assert_called_once()
         self.assertEqual(fixture.setup.rpc.call_args.args, ("hosts.put",))
 
@@ -168,6 +171,104 @@ class ReaderTests(unittest.TestCase):
         peer = probe.Peer(lab, 48, "gui", probe.Interrupt())
         with self.assertRaisesRegex(probe.ProbeFailure, "wrong API revision"):
             peer.accept_welcome({"type": "welcome", "protocol": "rex.control.v1", "api_revision": 47})
+
+
+    def test_setup_and_beta_peers_do_not_queue_events(self):
+        message = {"type": "event", "seq": 1, "payload": {"type": "hosts_changed", "payload": {"hash": HASH}}}
+        for role in ("setup", "beta"):
+            peer = probe.Peer(Mock(), 48, role, probe.Interrupt())
+            for _ in range(257):
+                peer.note_event(message)
+            self.assertEqual(peer.take_events(), [])
+
+    def test_stable_rejects_unexpected_creation(self):
+        fixture = SimpleNamespace(session=SESSION, blocks={"local": LOCAL}, observer=Mock(selected_revision=31))
+        fixture.observer.rpc.side_effect = [reply(view(rows()[:1])), reply({"hosts": [], "hash": HASH})] * 2
+        fixture.observer.take_events.side_effect = [[], [("block_created", 2, SESSION, {"block_id": REMOTE})]]
+        emit = Mock()
+        self.assertTrue(probe.check_creation(fixture, {"local": "absent"}, ENDPOINT, emit))
+        self.assertFalse(probe.check_creation(fixture, {"local": "absent"}, ENDPOINT, emit))
+        self.assertFalse(emit.call_args.kwargs["matches"])
+
+
+class ChangeTests(unittest.TestCase):
+    expected = {"local": "absent", "remote": "string"}
+    notice = ("hosts_changed", 3, None, {"hash": HASH})
+
+    def change_report(self, label=None, *, events=None, list_seq=3, before=None, after=None):
+        listed = host_list(label) if label else reply({"hosts": [], "hash": HASH})
+        listed["seq"] = list_seq
+        peer = Mock()
+        peer.rpc.side_effect = [reply(view(rows()) if before is None else before), listed,
+                                reply(view(rows()) if after is None else after)]
+        peer.take_events.return_value = [self.notice] if events is None else events
+        return probe.change_reads(peer, SimpleNamespace(session=SESSION, blocks=BLOCKS), ENDPOINT, 2)
+
+    def test_change_requires_one_matching_notice_with_a_covered_sequence(self):
+        for label in (probe.GAMMA, None):
+            self.assertTrue(probe.change_matches(self.change_report(label), self.expected, label))
+            for events, list_seq in (
+                ([], 3), ([self.notice, self.notice], 3),
+                ([("hosts_changed", 3, None, {})], 3),
+                ([("hosts_changed", 3, None, {"hash": "different-hash"})], 3),
+                ([("hosts_changed", None, None, {"hash": HASH})], 3),
+                ([self.notice], None), ([self.notice], 2),
+            ):
+                with self.subTest(label=label, events=events, list_seq=list_seq):
+                    report = self.change_report(label, events=events, list_seq=list_seq)
+                    self.assertFalse(probe.change_matches(report, self.expected, label))
+            self.assertTrue(probe.change_matches(self.change_report(label, list_seq=4), self.expected, label))
+
+    def test_change_rejects_view_event_or_revision_advance(self):
+        changed = dict(view(rows()), revision=3)
+        for report in (
+            self.change_report(events=[self.notice, ("session_view_changed", 2, SESSION, {"revision": 3})]),
+            self.change_report(before=changed), self.change_report(after=changed),
+            self.change_report(before=changed, after=changed),
+        ):
+            self.assertFalse(probe.change_matches(report, self.expected, None))
+
+    def test_remove_requires_same_pane_and_host_id_at_positive_pins(self):
+        local, remote = rows()
+        for invalid in (view([local]), view([local, {"block_id": REMOTE}]),
+                        view([local, dict(remote, host="different-host")])):
+            for changes in ({"before": invalid}, {"after": invalid}):
+                self.assertFalse(probe.change_matches(self.change_report(**changes), self.expected, None))
+        omitted = view([local, {"block_id": REMOTE}])
+        self.assertTrue(probe.change_matches(self.change_report(before=omitted, after=omitted),
+                                             {"local": "absent", "remote": "absent"}, None))
+
+    def check_edits(self, removal, *, missing_reader_notice=False):
+        setup = Mock()
+        fixture = SimpleNamespace(session=SESSION, blocks=BLOCKS, setup=setup, beta=Mock(sock=ENDPOINT))
+        setup.rpc.side_effect = [reply({"hash": HASH}), removal]
+        peers = {"gui": Mock(), "tui-direct": Mock()}
+        for peer in peers.values():
+            peer.rpc.return_value = reply(view(rows()))
+        emit = Mock()
+        reports = [self.change_report(probe.GAMMA), self.change_report(probe.GAMMA), self.change_report(),
+                   self.change_report(events=[] if missing_reader_notice else [self.notice])]
+        with patch.object(probe.time, "sleep"), patch.object(probe, "change_reads", side_effect=reports):
+            matches = probe.check_changes(fixture, peers, ENDPOINT, self.expected, emit)
+        return matches, emit
+
+    def test_remove_requires_success_and_boolean_true(self):
+        self.assertTrue(self.check_edits(reply({"removed": True}))[0])
+        for removal in (reply({"removed": False}), reply({}), reply({"removed": 1}),
+                        {**reply({"removed": True}), "error": {"code": "forbidden"}}):
+            with self.subTest(removal=removal):
+                matches, emit = self.check_edits(removal)
+                self.assertFalse(matches)
+                self.assertFalse(emit.call_args_list[3].kwargs["matches"])
+
+    def test_one_failed_reader_changes_the_exit_status(self):
+        matches, emit = self.check_edits(reply({"removed": True}), missing_reader_notice=True)
+        self.assertFalse(matches)
+        self.assertEqual(emit.call_args.kwargs["reader"], "tui-direct")
+        self.assertFalse(emit.call_args.kwargs["matches"])
+        with patch.object(probe, "run", return_value=matches), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(probe.main(["x-offline", "--rex", "fixture", "--revision", "48"]), 1)
+        self.assertEqual(json.loads(out.getvalue()), {"phase": "result", "matches": False, "teardown": "clean"})
 
 
 class CleanupTests(unittest.TestCase):

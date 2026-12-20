@@ -727,7 +727,7 @@ for row in '1.0.1 30 31' '1.0.2-snapshot.3468 47 55' \
            '1.1.0-preview.1 55 57' '1.1.0-snapshot.3518 55 57'; do
     read -r build first last <<< "$row"
     for ((pin=first; pin<=last; pin++)); do
-        python3 tools/lab/pane_host_probe.py "x-pane-$build-r$pin" \
+        tools/lab/pane_host_probe.py "x-pane-$build-r$pin" \
             --rex "$REX_FIXTURES/$build/rex" --revision "$pin" \
             > "$TMPDIR/$build-r$pin.jsonl" || printf 'Probe failed: %s r%s\n' "$build" "$pin"
     done
@@ -750,23 +750,43 @@ in a minimized float. It checks these first-request paths separately:
 The probe compares the attach or embedded view with a separate exact
 view. It also reads `session.list_blocks` and `session.describe_block`
 and watches `block_created` on a separate subscribed peer. For rename
-and removal, it records events and their sequence numbers, a view before
-and after `hosts.list`, and whether any `host` still matches the list.
-Missing events are observations within a one-second wait plus the reads,
-not proof that a subscription can never receive them. The probe does not
-poll for changes or retry a mutation with an unknown outcome.
+and removal, it requires one `hosts_changed` per reader. The next list
+must cover that notice's sequence number and match its hash. Removal
+must succeed. The probe checks that neither edit changes the view revision
+or sends `session_view_changed` during the one-second wait and subsequent
+reads. It checks that the same pane keeps its `host` at pins that report
+it, even after the record is gone. A mismatch exits nonzero. The probe
+does not poll for changes or retry a mutation with an unknown outcome.
 
 The JSON lines keep only scrubbed observations. See the
 [measured results](rex-api-compatibility.md#two-server-pane-host-probe).
-For GUI or PTY drivers, use `pane_fixture()` from `pane_host_probe.py`
-as a context manager. Use the yielded `alpha` profile and `session` ID
-with the in-process lab launch helpers while the context is open. Both
-names stay reserved until teardown.
+GUI and PTY drivers can launch clients inside the fixture's context:
+
+```python
+from pane_host_probe import Interrupt, pane_fixture
+
+with pane_fixture(name, rex_path, revision, Interrupt()) as (fixture, build):
+    ...
+```
+
+Pass `fixture.alpha` and `fixture.session` to the in-process lab launch
+helpers. Both lab names stay reserved until teardown. Pass
+`observe_creation=True` if you need a subscribed observer.
 
 The probe stops both labs and checks for remaining processes before
 removing their directories, even if a check fails. If it reports a
-teardown failure, keep the directory and use `lab.py NAME check` with the
-same `TMPDIR`. Save any scrubbed reports you need before deleting scratch.
+teardown failure, keep any remaining directories and use the same
+`TMPDIR`. Replace `NAME` with your run's name stem:
+
+```sh
+for lab in NAME-a NAME-b; do
+    python3 -I tools/lab/lab.py "$lab" check || true
+    python3 -I tools/lab/lab.py "$lab" down
+    python3 -I tools/lab/lab.py "$lab" check
+done
+```
+
+Save any scrubbed reports you need before deleting scratch.
 
 ## Check keys addressed to unfocused panes
 

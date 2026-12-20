@@ -703,9 +703,13 @@ observer received no `block_created` for the initial pane in
 `hosts.list` succeeded on all four reader paths at every pin, including
 r47. It returned an empty array on stable. On the paired fixtures its
 one record supplied string `id` and `label` fields and an `endpoints`
-array. All replies had a nonblank string `hash`. Matching `host` to
-`hosts[].id` resolved the synthetic label **Lab Beta** at the 14 positive
-pins. The record's label does not verify a machine's name.
+array. Matching `host` to `hosts[].id` resolved the synthetic label
+**Lab Beta** at the 14 positive pins. The record's label does not verify
+a machine's name.
+
+The JSON lines record 188 successful list replies. Their payloads contain
+only `hosts` and a nonblank string `hash`. The calls confirm read access
+for these local Unix clients. The replies do not describe permissions.
 
 On all 15 remote pairs, renaming the record to **Lab Gamma** preserved
 its ID and endpoint. `hosts.remove` then returned `removed: true` and
@@ -717,11 +721,12 @@ after its notice's `seq` on that socket. The direct terminal path did
 not need a bootstrap to receive either notice.
 
 No reader saw `session_view_changed` after either host-list edit during
-the observation window. The remote pane remained in the same view
-revision before and after the list refresh. After removal it still
+the observation window. The view revision did not advance from before
+each edit through the list refresh. After removal the same pane still
 carried the same `host` string at all 14 positive pins, even though there
 was no longer a matching record. At r47 the pane stayed present without
-`host` throughout.
+`host` throughout. The probe requires these results, the creation and
+change notices, and successful removal to exit zero.
 
 The probe exercised local Unix control sockets and the wire sequences
 used by the clients. It did not launch either client or qualify

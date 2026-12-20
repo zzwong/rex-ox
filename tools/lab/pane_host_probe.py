@@ -119,6 +119,7 @@ class Peer(ControlPeer):
         super().__init__(lab.sock, revision, role, expected_pid=lab.server.pid, check_interrupt=interrupt.check)
         self.name = "pane-host-probe-" + role
         self.app = role in READERS
+        self.collect_events = self.app or role == "observer"
 
     def send_json(self, message, deadline):
         if self.app and message.get("type") == "hello":
@@ -130,6 +131,8 @@ class Peer(ControlPeer):
         self.maximum = watermark(message, "api_server_revision")
 
     def note_event(self, message):
+        if not self.collect_events:
+            return
         outer = message.get("payload") or {}
         data = outer.get("payload") or {}
         kind = outer.get("type")
@@ -270,7 +273,7 @@ def describe_list(reply, endpoint):
     record = [r for r in records if isinstance(r, dict) and r.get("id") == HOST_ID]
     out = {**reply_summary(reply), "hosts": field(body, "hosts"), "hash": field(body, "hash"),
            "hash_nonblank": nonblank(body.get("hash")), "count": len(records), "matching_records": len(record),
-           "record": None}
+           "other_fields": len(body.keys() - {"hosts", "hash"}), "record": None}
     if len(record) == 1:
         r = record[0]
         out["record"] = {
@@ -352,14 +355,15 @@ def event_summary(events, session, blocks, ids, list_hash):
     return {"hosts_changed": hosts, "session_view_changed": views, "block_created": creates}
 
 
-def expected_rows(summary, expected):
+def expected_rows(summary, expected, *, listed=True):
     return (summary is not None and summary["count"] == len(expected)
-            and all(matches_field(summary["panes"][alias], field_type) for alias, field_type in expected.items()))
+            and all(matches_field(summary["panes"][alias], field_type, listed=listed)
+                    for alias, field_type in expected.items()))
 
 
-def matches_field(row, field_type):
+def matches_field(row, field_type, *, listed=True):
     return (row is not None and row["host"] == field_type
-            and (field_type != "string" or (row["matches_fixture_id"] and row["matches_list_id"])))
+            and (field_type != "string" or (row["matches_fixture_id"] and row["matches_list_id"] is listed)))
 
 
 def usable_list(hosts, label):
@@ -401,9 +405,13 @@ def check_creation(fixture, expected, endpoint, emit):
     _, ids = describe_list(peer.rpc("hosts.list"), endpoint)
     events = event_summary(peer.take_events(), fixture.session, fixture.blocks, ids, None)
     created = events["block_created"]
-    emit("creation", reader="observer", selected_revision=peer.selected_revision, events=events)
-    return "remote" not in expected or (len(created) == 1 and created[0]["pane"] == "remote"
-                                        and matches_field(created[0], expected["remote"]))
+    if "remote" in expected:
+        matches = (len(created) == 1 and created[0]["pane"] == "remote"
+                   and matches_field(created[0], expected["remote"]))
+    else:
+        matches = not created
+    emit("creation", reader="observer", selected_revision=peer.selected_revision, matches=matches, events=events)
+    return matches
 
 
 def check_minimized(fixture, revision, interrupt, expected, endpoint, emit):
@@ -429,7 +437,22 @@ def check_minimized(fixture, revision, interrupt, expected, endpoint, emit):
     return ok
 
 
-def check_changes(fixture, peers, endpoint, emit):
+def change_matches(report, expected, label):
+    hosts, events = report["hosts.list"], report["events"]
+    notices = events["hosts_changed"]
+    if not usable_list(hosts, label) or len(notices) != 1 or events["session_view_changed"]:
+        return False
+    notice = notices[0]
+    if not notice["matches_list_hash"] or notice["seq"] is None or hosts["seq"] is None:
+        return False
+    if hosts["seq"] < notice["seq"]:
+        return False
+    return all(expected_rows(view, expected, listed=label is not None)
+               and view["revision"] == report["previous_view_revision"]
+               for view in (report["before_list"]["view"], report["after_list"]["view"]))
+
+
+def check_changes(fixture, peers, endpoint, expected, emit):
     ok = True
     for phase in ("rename", "remove"):
         previous = {}
@@ -443,18 +466,16 @@ def check_changes(fixture, peers, endpoint, emit):
         result = {**reply_summary(reply), "hash": field(body, "hash")}
         if phase == "remove":
             result["removed"] = body.get("removed") if type(body.get("removed")) is bool else None
-        emit(phase + "-mutation", **result)
+        matches = result["error"] is None and (phase == "rename" or result["removed"] is True)
+        emit(phase + "-mutation", matches=matches, **result)
+        ok &= matches
         # Give asynchronous notices one shared window without polling or timing out any reader.
         time.sleep(EVENT_WAIT)
         for role, peer in peers.items():
             changed = change_reads(peer, fixture, endpoint, previous[role])
-            emit(phase, reader=role, **changed)
-            if phase == "rename":
-                ok &= usable_list(changed["hosts.list"], GAMMA)
-            elif result["removed"] is True:
-                ok &= usable_list(changed["hosts.list"], None)
-        if phase == "rename":
-            ok &= result["error"] is None
+            matches = change_matches(changed, expected, GAMMA if phase == "rename" else None)
+            emit(phase, reader=role, matches=matches, **changed)
+            ok &= matches
     return ok
 
 
@@ -475,7 +496,7 @@ def run(name, rex, revision, interrupt, emit):
                 ok &= matches
             if remote:
                 ok &= check_minimized(fixture, revision, interrupt, expected, endpoint, emit)
-                ok &= check_changes(fixture, peers, endpoint, emit)
+                ok &= check_changes(fixture, peers, endpoint, expected, emit)
         return ok
 
 
