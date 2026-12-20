@@ -9,7 +9,8 @@ use rex_core::input::PhysicalKey;
 use serde_json::Value;
 
 use super::{
-    ActionOrigin, Command, Msg, SwitchIntent, Workspace, presenter_window::surface_target::SurfaceTarget, terminal_keys,
+    ActionOrigin, Command, Msg, SwitchIntent, Workspace, directional_hold,
+    presenter_window::surface_target::SurfaceTarget, terminal_keys,
 };
 use crate::{
     find::FindDirection,
@@ -660,7 +661,7 @@ impl Workspace {
             self.surface.typed_by = composing_target;
             if self.surface.typed_by.is_none() {
                 let mut by = TypedBy::new(None, false);
-                by.composition = Some(self.main_surface_target(cx));
+                by.composition = Some(self.main_composition_target(cx));
                 self.surface.typed_by = Some(by);
             }
         }
@@ -747,7 +748,13 @@ impl Workspace {
                     if dispatch == KeyDispatch::Forwarded {
                         self.send_forwarded_binding(key, &[], physical_key, target, cx);
                     } else if let Some(target) = target {
-                        self.send_main_surface_key(target, key, &[], None, cx);
+                        if !self.refuse_during_directional_hold(
+                            super::SurfaceKey::Main,
+                            directional_hold::TEXT_NOT_SENT,
+                            cx,
+                        ) {
+                            self.send_main_surface_key(target, key, &[], None, cx);
+                        }
                     } else {
                         self.send_key_with_prefix(key, &[], KeyDispatch::Unpaired.physical_key(ev), cx);
                     }
@@ -1268,7 +1275,7 @@ impl Workspace {
             .filter(|by| by.composition.is_some())
             .unwrap_or_else(|| TypedBy::new(None, false));
         if by.composition.is_none() {
-            by.composition = Some(self.main_surface_target(cx));
+            by.composition = Some(self.main_composition_target(cx));
         }
         self.surface.typed_by = Some(by);
         let had_preedit = self.surface.marked_text.is_some();
@@ -1296,6 +1303,13 @@ impl Workspace {
         let mut by = self.surface.typed_by.take();
         let physical =
             by.as_ref().filter(|_| !had_mark).and_then(|by| by.physical_key(text, terminal_keys::down_code()));
+        // Only a key's own commit can wait for a directional choice; other text has no key behind it.
+        let composed = physical.is_none() || by.as_ref().is_some_and(|by| by.composition.is_some());
+        if composed && self.refuse_during_directional_hold(super::SurfaceKey::Main, directional_hold::TEXT_NOT_SENT, cx)
+        {
+            cx.notify();
+            return;
+        }
         let target = by
             .as_mut()
             .and_then(|by| by.composition.take().or_else(|| by.target.take()))
@@ -1307,7 +1321,13 @@ impl Workspace {
                 if server_binding {
                     self.send_forwarded_binding(key, &prefix, physical, Some(target.clone()), cx);
                 } else {
-                    self.send_main_surface_key(target.clone(), key, &prefix, physical, cx);
+                    let mut held = std::mem::take(&mut self.surface.held_terminal_keys);
+                    let taken =
+                        self.hold_directional_key(super::SurfaceKey::Main, &mut held, &key, &prefix, physical, cx);
+                    self.surface.held_terminal_keys.extend(held);
+                    if !taken {
+                        self.send_main_surface_key(target.clone(), key, &prefix, physical, cx);
+                    }
                 }
             }
         }

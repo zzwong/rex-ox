@@ -302,6 +302,10 @@ impl Workspace {
     }
 
     pub(super) fn paste_on_surface(&mut self, surface: SurfaceTarget, content: PasteContent, cx: &mut Context<Self>) {
+        if self.refuse_during_directional_hold(surface.surface_key(), super::directional_hold::PASTE_NOT_SENT, cx) {
+            cx.notify();
+            return;
+        }
         let target = PasteTarget {
             block: surface.block.clone(),
             session: surface.session.clone(),
@@ -344,6 +348,10 @@ impl Workspace {
     }
 
     pub(super) fn queue_pane_paste(&mut self, block: Option<String>, content: PasteContent, cx: &mut Context<Self>) {
+        if self.refuse_during_directional_hold(self.surface.key, super::directional_hold::PASTE_NOT_SENT, cx) {
+            cx.notify();
+            return;
+        }
         if !self.surface.key.allows_stage_input()
             || self.main_window_input_pending()
             || self.reject_pending_session_input(cx)

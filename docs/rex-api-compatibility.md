@@ -2137,6 +2137,36 @@ prediction still picks the origin of a further move and discards typing
 toward an unavailable pane. Mouse reports aren't held: they go to the pane
 under the pointer.
 
+When `rex-gui` picks the target itself, it holds keys typed after the
+move until Rex confirms that pane. A `session.focus_*` reply carries
+only a revision, so the view at exactly that revision must show the
+chosen pane focused, and in the main window its tab active. A view read
+after a reply without a revision shows what Rex focused, not that this
+move did it, so it confirms nothing. The window's own input route must
+then name the same pane, and the held keys go there in one pass. A pane
+hidden by zoom can be the chosen pane; Rex ends the zoom when it focuses
+it. If Rex focuses another pane, does not answer, refuses, or the pane
+leaves the window or becomes unavailable, even for a moment, the held
+keys are discarded with a notice and never go to another pane. The same
+happens 6 seconds after the move, or past 256 events or 16 KiB, where
+releases count toward both limits. A paste or text that no key press
+typed is refused and discards the held keys. A pointer choice, another
+command, another move or leaving the window ends the hold too. Whatever
+ends it, the window then refuses typing until the move settles. Every
+revision a move's reply names raises a floor for that window, even when
+the reply comes after 6 seconds or a later move has replaced the hold.
+Typing, pastes and forwarded key bindings are refused until the window
+has painted a view at or after the floor, or the connection drops or
+the session changes. A later move, a refused move or a switch that fails
+leaves the floor in place. If Rex never answered, typing resumes 6
+seconds after the move. Keys you type from then until a late reply
+reaches the window go to the pane the window shows, which may be the
+pane Rex left. When the view Rex named hasn't arrived 3 seconds
+after the move, `rex-gui` reads the session once, and a read that fails
+or returns an older view leaves the floor in place. Each notice shows
+once per hold. Releases and repeats of keys pressed before the move are
+not held: they take the route they would take without the hold.
+
 Both clients compare layout fractions from the server view. Pane gaps,
 minimum drawn sizes and cell rounding do not change the result. A pane
 window compares only the panes in its layer. Other windows skip panes

@@ -29,6 +29,12 @@ pub enum Msg {
     PresenterLayout(presenter_layout::Ready),
     SubmitSurface(presenter_window::surface_target::SurfaceSubmission),
     PresenterFocusCancelled(CancelledPresenterFocus),
+    /// A reply, view or paint that can settle a directional key hold.
+    DirectionalHold,
+    /// A relative move's reply revision, which raises its surface's revision floor.
+    DirectionalReply(super::directional_hold::FloorReply),
+    /// A deferred key binding refused below its surface's revision floor.
+    DirectionalFloorNotice(super::SurfaceKey),
     PaneWindowNotice {
         origin: SurfaceTarget,
         text: &'static str,

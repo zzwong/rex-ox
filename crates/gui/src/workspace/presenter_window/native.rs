@@ -8,7 +8,7 @@ use rex_core::input::PhysicalKey;
 use super::{commands, surface_target::SurfaceTarget};
 use crate::keys::{self, Route};
 use crate::workspace::{
-    SurfaceKey, Workspace,
+    SurfaceKey, Workspace, directional_hold,
     keyboard::{EmptyPreedit, TypedBy},
     presenters::Token,
     terminal_keys::{self, HeldKeys},
@@ -190,6 +190,9 @@ impl PresenterWindow {
                             for (_, key) in held {
                                 key.release_surface(ws, Modifiers::default());
                             }
+                            if !active {
+                                ws.end_directional_hold(SurfaceKey::Presenter(token));
+                            }
                             if ws
                                 .with_surface(SurfaceKey::Presenter(token), |ws| {
                                     ws.surface.window_active = active;
@@ -306,17 +309,28 @@ impl PresenterWindow {
             Route::LiteralText(key) => {
                 self.marked = None;
                 self.empty_preedit = EmptyPreedit::Idle;
-                let target = self.composition.take().unwrap_or(target);
+                let composed = self.composition.take();
+                let surface = SurfaceKey::Presenter(self.token);
                 let _ = self.owner.update(cx, |ws, cx| {
-                    ws.send_surface_key(&mut self.held, target, key, &[], None, cx);
+                    let refused = if composed.is_some() {
+                        ws.refuse_during_directional_hold(surface, directional_hold::TEXT_NOT_SENT, cx)
+                    } else {
+                        ws.hold_directional_key(surface, &mut self.held, &key, &[], None, cx)
+                    };
+                    if !refused {
+                        ws.send_surface_key(&mut self.held, composed.unwrap_or(target), key, &[], None, cx);
+                    }
                 });
                 window.prevent_default();
                 cx.stop_propagation();
             }
             _ if composing => {}
             Route::Key(key) => {
+                let surface = SurfaceKey::Presenter(self.token);
                 let _ = self.owner.update(cx, |ws, cx| {
-                    ws.send_surface_key(&mut self.held, target, key, &[], position, cx);
+                    if !ws.hold_directional_key(surface, &mut self.held, &key, &[], position, cx) {
+                        ws.send_surface_key(&mut self.held, target, key, &[], position, cx);
+                    }
                 });
                 window.prevent_default();
                 cx.stop_propagation();
@@ -331,9 +345,11 @@ impl PresenterWindow {
     }
 
     pub(super) fn key_up(&mut self, _: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some((code, mods)) = terminal_keys::up_info()
+        let Some((code, mods)) = terminal_keys::up_info() else { return };
+        let Some(owner) = self.owner.upgrade() else { return };
+        let surface = SurfaceKey::Presenter(self.token);
+        if !owner.update(cx, |ws, _| ws.hold_directional_release(surface, code, mods))
             && let Some(held) = self.held.remove(&code)
-            && let Some(owner) = self.owner.upgrade()
         {
             held.release_surface(owner.read(cx), mods);
         }
@@ -497,10 +513,18 @@ impl EntityInputHandler for PresenterWindow {
             (self.capture_input_target(cx), None)
         };
         let physical = by.as_ref().and_then(|by| by.physical_key(text, terminal_keys::down_code()));
+        // Only a key's own commit can wait for a directional choice; other text has no key behind it.
+        let pressed = physical.is_some();
         let (keys, prefix) = TypedBy::commit(by, text);
+        let surface = SurfaceKey::Presenter(self.token);
         let _ = self.owner.update(cx, |ws, cx| {
+            if !pressed && ws.refuse_during_directional_hold(surface, directional_hold::TEXT_NOT_SENT, cx) {
+                return;
+            }
             for key in keys {
-                ws.send_surface_key(&mut self.held, target.clone(), key, &prefix, physical, cx);
+                if !(pressed && ws.hold_directional_key(surface, &mut self.held, &key, &prefix, physical, cx)) {
+                    ws.send_surface_key(&mut self.held, target.clone(), key, &prefix, physical, cx);
+                }
             }
         });
     }

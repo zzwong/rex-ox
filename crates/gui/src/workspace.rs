@@ -53,6 +53,7 @@ pub(crate) use connection_receipt::{ReceiptStamp, revoke_other_receipt};
 mod control_state;
 pub use control_state::Link;
 use control_state::{Back, ControlState};
+mod directional_hold;
 mod displayed;
 use displayed::{Displayed, RecoveredDisplay, RecoveryRejected};
 mod copy_feedback;
@@ -197,6 +198,8 @@ pub struct Workspace {
     _host_links: gpui_kit::Task<()>,
     tab_transfers: transfer_tab::Transfers,
     local_pane_focus: Option<LocalPaneFocus>,
+    directional_holds: HashMap<SurfaceKey, directional_hold::DirectionalHold>,
+    directional_floors: HashMap<SurfaceKey, directional_hold::DirectionalFloor>,
     badge_list_at: Option<Instant>,
     badge_views: HashMap<String, Instant>,
     pub sessions: session::SessionList,
@@ -646,6 +649,7 @@ impl Workspace {
                 ws.cancel_shelf_press();
                 ws.cancel_tiled_drag();
                 ws.cancel_geometry_capture();
+                ws.end_directional_hold(SurfaceKey::Main);
                 ws.close_resume_card(window, cx);
                 ws.tab_reorder.cancel();
             }
@@ -791,6 +795,8 @@ impl Workspace {
             control_state: ControlState::opening(server),
             tab_transfers: Default::default(),
             local_pane_focus: None,
+            directional_holds: HashMap::new(),
+            directional_floors: HashMap::new(),
             badge_list_at: None,
             badge_views: HashMap::new(),
             sessions: Default::default(),
@@ -1198,6 +1204,11 @@ impl Workspace {
             Msg::PresenterLayout(layout) => layout.submit(self),
             Msg::SubmitSurface(submit) => submit(self),
             Msg::PresenterFocusCancelled(cancelled) => self.cancel_presenter_focus(cancelled, cx),
+            Msg::DirectionalHold => self.drain_directional_holds(cx),
+            Msg::DirectionalReply(reply) => self.raise_directional_floor(reply),
+            Msg::DirectionalFloorNotice(surface) => {
+                self.refuse_below_directional_floor(surface, directional_hold::KEYS_NOT_SENT);
+            }
             Msg::PaneWindowNotice { origin, text, fallback } => {
                 if origin.same_attachment(self)
                     && let SurfaceKey::Presenter(token) = origin.surface_key()

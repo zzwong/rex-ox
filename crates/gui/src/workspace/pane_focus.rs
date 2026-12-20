@@ -227,6 +227,7 @@ pub(super) struct FocusCompletion {
     pub(super) failure_notice: Option<&'static str>,
     pub(super) surface: Option<SurfaceTarget>,
     pub(super) directional: bool,
+    pub(super) hold: Option<super::directional_hold::HoldLink>,
 }
 
 impl FocusCompletion {
@@ -271,6 +272,8 @@ impl FocusCompletion {
     }
 
     pub(super) async fn observe(mut self, ctl: &Control, replies: &mpsc::UnboundedSender<Msg>, unknown: bool) {
+        // A read shows what Rex focused, not that this request did it.
+        self.hold = None;
         let Some((control_id, connection, session)) = self.read.take() else { return };
         if self.reply.is_closed() {
             return;
@@ -318,6 +321,9 @@ impl FocusCompletion {
             }
             Err(_) => None,
         };
+        if let (Some(hold), Ok(Some(revision))) = (&self.hold, result) {
+            hold.replied(revision);
+        }
         if let Some(revision) = needed_revision {
             let _ = self.reply.send(Some(revision));
         }
@@ -732,6 +738,7 @@ impl Workspace {
             return;
         }
         let directional = method == "session.focus_direction";
+        let relative_pane = directional || matches!(method, "session.focus_next_pane" | "session.focus_previous_pane");
         let Some((method, payload)) = self.addressed_focus(method, payload) else { return };
         let surface = if directional {
             let Some(target) = payload["block_id"]
@@ -785,6 +792,14 @@ impl Workspace {
             self.choose_main_tab(tab);
             self.sync_main_tab_shelf();
         }
+        let hold_target = relative_pane
+            .then(|| {
+                surface.clone().or_else(|| {
+                    let block = block.as_deref()?;
+                    self.directional_block_target(super::presenters::Presenter::Main, block)
+                })
+            })
+            .flatten();
         let mut completed = self.expect_focus_target(block, None, Some(main));
         completed.surface = surface;
         completed.directional = directional;
@@ -792,17 +807,22 @@ impl Workspace {
         if let FocusErrors::AnythingTab(tab) = errors {
             completed.tab_pick = Some((connection, navigation, self.shown_id().to_owned(), tab));
         }
+        if let Some(target) = hold_target {
+            self.start_directional_hold(target, &mut completed, true);
+        }
         // Restore reads behind presenter choices in the same worker.
         if let Some(tx) = &self.ordered_tx {
             self.presenter_focus_order.queue(tx, connection, method, payload, Some(completed), ignore_missing);
         } else {
             let answer = ctl.request_on_connection(connection, method, payload);
             let tx = self.msg_tx.clone();
+            let quiet = completed.hold.as_ref().map(super::directional_hold::HoldLink::quiet);
             self.rt.spawn(async move {
                 let result = answer.await;
                 let reported = completed.finish_presenter(method, &result, &ctl, &tx).await;
                 if let Err(e) = result
                     && !reported
+                    && !quiet.is_some_and(|quiet| quiet.load(std::sync::atomic::Ordering::Relaxed))
                     && (!ignore_missing || !focus_target_gone(&e))
                 {
                     let error = format!("{method}: {e:#}");
@@ -936,6 +956,9 @@ impl Workspace {
     }
 
     fn focus_presented_pane_inner(&mut self, block: &str, directional: bool) {
+        if let super::SurfaceKey::Presenter(_) = self.surface.key {
+            self.end_directional_hold(self.surface.key);
+        }
         if self.is_layer_stage()
             && self.stage_layer().is_some_and(|(_, layout)| layout["split"].is_null())
             && self.surface.presenter_pane_focus.is_none()
@@ -985,6 +1008,9 @@ impl Workspace {
             completed.surface = Some(target.clone());
             completed.directional = directional;
         }
+        if directional {
+            self.start_directional_hold(target.clone(), &mut completed, false);
+        }
         self.reset_cursor_blink_at(std::time::Instant::now());
         self.presenter_focus_order.queue(
             &tx,
@@ -1032,6 +1058,7 @@ impl Workspace {
             _ordered_until_view: None,
             failure_notice: None,
             surface: None,
+            hold: None,
             directional: false,
         }
     }

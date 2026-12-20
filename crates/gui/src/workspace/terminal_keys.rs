@@ -133,8 +133,13 @@ impl Workspace {
         captured: Option<Option<SurfaceTarget>>,
         cx: &mut Context<Self>,
     ) {
+        // Rex may run a binding on its own focus, so it can't wait behind held keys.
+        self.end_directional_hold(super::SurfaceKey::Main);
         if !self.main_stage_requires_address() {
             return self.send_key_with_prefix_ordinary(key, prefix, physical, cx);
+        }
+        if self.refuse_during_directional_hold(super::SurfaceKey::Main, super::directional_hold::KEYS_NOT_SENT, cx) {
+            return;
         }
         if self.reject_pending_session_input(cx)
             || self.main_window_input_pending()
@@ -172,6 +177,12 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        let mut held = std::mem::take(&mut self.surface.held_terminal_keys);
+        let taken = self.hold_directional_key(super::SurfaceKey::Main, &mut held, &key, prefix, physical, cx);
+        self.surface.held_terminal_keys.extend(held);
+        if taken {
+            return;
+        }
         if !self.main_stage_requires_address() {
             return self.send_key_with_prefix_ordinary(key, prefix, physical, cx);
         }
@@ -360,6 +371,10 @@ impl Workspace {
             held.remove(&physical.code);
         }
         let Some(mut target) = target else { return };
+        if !repeat && self.refuse_below_directional_floor(target.surface_key(), super::directional_hold::KEYS_NOT_SENT)
+        {
+            return;
+        }
         let prior = if repeat {
             let Some(prior) = physical.and_then(|key| held.get(&key.code)) else { return };
             let Some(original) = &prior.surface else { return };
@@ -543,6 +558,9 @@ impl Workspace {
             && QuickKey::holds(&pending.quick_keys, code)
         {
             pending.quick_keys.push(QuickKey::Up(code, mods));
+            return;
+        }
+        if self.hold_directional_release(super::SurfaceKey::Main, code, mods) {
             return;
         }
         let Some(held) = self.surface.held_terminal_keys.remove(&code) else { return };

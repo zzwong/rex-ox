@@ -195,9 +195,20 @@ impl Workspace {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        let surface = SurfaceKey::Presenter(token);
+        if cmd == Command::Paste {
+            if self.refuse_during_directional_hold(surface, crate::workspace::directional_hold::PASTE_NOT_SENT, cx) {
+                cx.notify();
+                return;
+            }
+        } else {
+            self.end_directional_hold(surface);
+        }
         if cmd == Command::Paste && target.is_none() && self.reject_unpainted_presenter_input(token, cx) {
             return;
         }
+        let hold_pending =
+            matches!(cmd, Command::Focus(_) | Command::FocusNoWrap(_)) && self.directional_hold_pending(surface, cx);
         let view = self.snapshot();
         let Some(scope) = self.presenters.scope(token).and_then(|scope| scope.resolve_in(view)) else { return };
         let (tab, loan) = match scope {
@@ -226,6 +237,10 @@ impl Workspace {
         let target = if loan.is_some() && matches!(cmd, Command::Focus(_) | Command::FocusNoWrap(_)) {
             // Relative focus starts at Rex's focus, not at a previous local click.
             if self.presenter_windows.pending_focus.get(&token).is_some_and(|focus| focus.waits_for_view(self)) {
+                return;
+            }
+            // Until the last move settles, Rex's focus is its origin too, so another request would repeat it.
+            if hold_pending {
                 return;
             }
             let block = view.window(tab).and_then(|tab| tab.focused_block_id());
@@ -557,7 +572,7 @@ impl Workspace {
         )
     }
 
-    pub(super) fn presenter_command_target(&self, token: Token) -> Option<SurfaceTarget> {
+    pub(in crate::workspace) fn presenter_command_target(&self, token: Token) -> Option<SurfaceTarget> {
         let block = self.presenter_input_block(token)?;
         self.surface_target(Presenter::Window(token), block)
     }
@@ -579,6 +594,7 @@ impl Workspace {
             failure_notice: None,
             surface: None,
             directional: false,
+            hold: None,
         }
     }
 

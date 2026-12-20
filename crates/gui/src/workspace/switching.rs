@@ -870,6 +870,8 @@ impl Workspace {
         }
         self.reset_navigation();
         self.cancel_host_switch();
+        // Held keys belong to the session the user is leaving, even if this switch fails.
+        self.end_directional_holds();
         self.connection_receipt.supersede(AttemptKind::Session);
         if let Some(fallback) = self.switches.restore_fallback.take() {
             self.control_state.startup_failed(fallback.failure);
