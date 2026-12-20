@@ -77,6 +77,16 @@ assignment is local to the running workspace and is not saved. Close
 receipts belong to the workspace because a submitted close can still be
 pending after its native window is gone.
 
+The workspace gives each group of **Close Other Tabs** or **Close Other
+Panes** jobs one shared batch descriptor. Its kept address tells close
+preflight what must still be in place. The ordered worker's
+[`CloseHistory`](../crates/gui/src/workspace/close_history.rs) counts only
+confirmed closes in the latest group. **Undo Close** captures a separate
+return address from the tab and pane shown when the user queues it. The
+worker consumes the group before it checks the attachment, even if the
+check fails. Rex still owns which closed items can be restored, and the
+worker uses the replies to decide whether to request return focus.
+
 [`ControlState`](../crates/gui/src/workspace/control_state.rs) owns its
 handle, an incarnation that changes on every installation, the last handshake
 the window accepted, and the first handshake of the current server-side

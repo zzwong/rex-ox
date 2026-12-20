@@ -307,10 +307,20 @@ impl Workspace {
         self.queue_close_batch(vec![close])
     }
 
-    pub(crate) fn queue_bulk_close(&mut self, closes: Vec<crate::closing::UndoableClose>) -> bool {
-        let batch = self.bulk_batch;
-        self.bulk_batch = self.bulk_batch.wrapping_add(1);
-        let closes = closes.into_iter().map(|close| close.in_bulk(batch)).collect();
+    pub(crate) fn queue_bulk_close(
+        &mut self,
+        keep: crate::closing::CloseOthers,
+        targets: Vec<String>,
+        session: &str,
+        connection: u64,
+    ) -> bool {
+        let batch = self.close_batches.issue(session, keep);
+        let closes = targets
+            .into_iter()
+            .map(|target| {
+                crate::closing::UndoableClose::other(batch.clone(), &target, connection, self.implicit_end.clone())
+            })
+            .collect();
         self.queue_close_batch(closes)
     }
 

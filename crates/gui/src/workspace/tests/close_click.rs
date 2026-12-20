@@ -270,9 +270,12 @@ fn close_others_standard(
             let (field, expected) = if panes { ("block_id", *target) } else { ("window_id", *target) };
             assert_eq!(method, if panes { "block.close" } else { "session.close_window" });
             assert_eq!(payload, &json!({"session_id": "fixture", field: expected}));
-            let (stamp, stamp_kind) = close.test_bulk().expect("Close Other stamps one bulk close");
-            assert_eq!(stamp_kind, kind);
-            assert_eq!(*batch.get_or_insert(stamp), stamp, "members share one batch");
+            let stamp = close.batch().expect("Close Other stamps one bulk close");
+            assert_eq!(stamp.kind(), kind);
+            assert!(
+                std::sync::Arc::ptr_eq(batch.get_or_insert_with(|| stamp.clone()), stamp),
+                "members share one batch"
+            );
         }
         assert!(closes.try_recv().is_err(), "no extra close is queued");
         while let Ok(message) = messages.try_recv() {
@@ -330,7 +333,7 @@ fn close_other_commands_ask_through_the_policy_prompt_when_asked() {
                     };
                     assert_eq!(closes.len(), 4);
                     assert!(
-                        closes.iter().all(|close| close.test_bulk().is_some_and(|(_, kind)| kind == BulkKind::Tabs))
+                        closes.iter().all(|close| close.batch().is_some_and(|batch| batch.kind() == BulkKind::Tabs))
                     );
                 })
                 .unwrap();

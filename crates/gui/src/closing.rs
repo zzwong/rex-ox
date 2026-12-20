@@ -17,7 +17,7 @@ use crate::{
     attachments::Socket,
     settings::LastTabClosing,
     theme::{Theme, alpha, color},
-    workspace::{CloseTicket, Command, Msg, SurfaceTarget, Workspace},
+    workspace::{CloseTicket, Command, Msg, SurfaceTarget, Workspace, close_history::CloseBatch},
 };
 
 #[cfg(test)]
@@ -327,8 +327,45 @@ impl CloseOthers {
         }
     }
 
-    pub(crate) fn address(&self) -> (&'static str, &'static str) {
+    fn address(&self) -> (&'static str, &'static str) {
         if self.pane.is_some() { ("block.close", "block_id") } else { ("session.close_window", "window_id") }
+    }
+
+    pub(crate) fn kind(&self) -> BulkKind {
+        if self.pane.is_some() { BulkKind::Panes } else { BulkKind::Tabs }
+    }
+}
+
+pub(crate) enum CloseKeeper {
+    Standalone { keep: CloseOthers, session: String },
+    Batch(Arc<CloseBatch>),
+}
+
+impl CloseKeeper {
+    fn kept(&self) -> &CloseOthers {
+        match self {
+            Self::Standalone { keep, .. } => keep,
+            Self::Batch(batch) => batch.keep(),
+        }
+    }
+
+    fn session(&self) -> &str {
+        match self {
+            Self::Standalone { session, .. } => session,
+            Self::Batch(batch) => batch.session(),
+        }
+    }
+}
+
+impl From<(CloseOthers, &str)> for CloseKeeper {
+    fn from((keep, session): (CloseOthers, &str)) -> Self {
+        Self::Standalone { keep, session: session.to_owned() }
+    }
+}
+
+impl From<Arc<CloseBatch>> for CloseKeeper {
+    fn from(batch: Arc<CloseBatch>) -> Self {
+        Self::Batch(batch)
     }
 }
 
@@ -447,13 +484,12 @@ pub(crate) struct UndoableClose {
     presenter: Option<CloseTicket>,
     presenter_tab: Option<String>,
     surface: Option<SurfaceTarget>,
-    keep: Option<CloseOthers>,
+    keep: Option<CloseKeeper>,
     hold: UndoHold,
     confirmed_revision: Option<u64>,
     confirmed_inventory: Option<Option<Vec<String>>>,
     required_layer: Option<String>,
     group: Option<(Arc<AtomicBool>, bool)>,
-    bulk: Option<u64>,
 }
 
 pub(crate) struct CloseRun {
@@ -497,7 +533,6 @@ impl UndoableClose {
             idle: None,
             required_layer: None,
             group: None,
-            bulk: None,
         }
     }
 
@@ -506,13 +541,11 @@ impl UndoableClose {
         self
     }
 
-    pub(crate) fn in_bulk(mut self, batch: u64) -> Self {
-        self.bulk = Some(batch);
-        self
-    }
-
-    pub(crate) fn bulk(&self) -> Option<u64> {
-        self.bulk
+    pub(crate) fn batch(&self) -> Option<&Arc<CloseBatch>> {
+        match &self.keep {
+            Some(CloseKeeper::Batch(batch)) => Some(batch),
+            _ => None,
+        }
     }
 
     pub(crate) fn in_layer(mut self, layer: &str) -> Self {
@@ -537,7 +570,10 @@ impl UndoableClose {
     }
 
     pub(crate) fn close_others_kind(&self) -> Option<BulkKind> {
-        self.keep.as_ref().map(|keep| if keep.pane.is_some() { BulkKind::Panes } else { BulkKind::Tabs })
+        match self.keep.as_ref()? {
+            CloseKeeper::Standalone { keep, .. } => Some(keep.kind()),
+            CloseKeeper::Batch(batch) => Some(batch.kind()),
+        }
     }
 
     pub(crate) fn prompt_address(&self) -> (&str, u64) {
@@ -649,23 +685,16 @@ impl UndoableClose {
         self.hold
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_bulk(&self) -> Option<(u64, BulkKind)> {
-        self.bulk.zip(self.close_others_kind())
-    }
-
     pub(crate) fn other(
-        keep: CloseOthers,
-        session: &str,
+        keep: impl Into<CloseKeeper>,
         target: &str,
         connection: u64,
         implicit_end: ImplicitEnd,
     ) -> Self {
-        let (method, field) = keep.address();
-        Self {
-            keep: Some(keep),
-            ..Self::new(method, json!({"session_id": session, (field): target}), connection, implicit_end)
-        }
+        let keep = keep.into();
+        let (method, field) = keep.kept().address();
+        let payload = json!({"session_id": keep.session(), (field): target});
+        Self { keep: Some(keep), ..Self::new(method, payload, connection, implicit_end) }
     }
 
     pub(crate) fn for_presenter(mut self, ticket: CloseTicket) -> Self {
@@ -767,7 +796,7 @@ impl UndoableClose {
             attach.release_idle(session).await;
             return Ok(false);
         }
-        if let Some(keep) = &self.keep {
+        if let Some(keep) = self.keep.as_ref().map(CloseKeeper::kept) {
             // The queue can wait behind another mutation. Check both IDs in Rex's view, not its focus.
             let view = rex_core::view::SessionView::of(&view);
             let (_, field) = keep.address();
@@ -1197,11 +1226,7 @@ impl Workspace {
         session: &str,
         connection: u64,
     ) -> bool {
-        let closes = targets
-            .into_iter()
-            .map(|target| UndoableClose::other(keep.clone(), session, &target, connection, self.implicit_end.clone()))
-            .collect();
-        self.queue_bulk_close(closes)
+        self.queue_bulk_close(keep, targets, session, connection)
     }
 
     pub(crate) fn needs_session_close_confirmation(&self, session: &str) -> bool {

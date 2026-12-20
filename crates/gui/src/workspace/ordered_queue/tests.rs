@@ -44,7 +44,7 @@ fn pane_write_overflow_records_one_failure_episode_and_keeps_one_toast() {
     });
 }
 
-mod bulk_undo {
+pub(super) mod bulk_undo {
     use std::time::Duration;
 
     use futures::{SinkExt, StreamExt};
@@ -64,18 +64,19 @@ mod bulk_undo {
         settings::LastTabClosing,
         workspace::{
             Msg, UndoOutcome,
+            close_history::CloseBatch,
             ordered_queue::{Ordered, OrderedTx, channel, run_ordered},
             tests::{TestPeer, connect_test_peer},
         },
     };
 
-    const SESSION: &str = "lab";
+    pub(in crate::workspace::ordered_queue) const SESSION: &str = "lab";
 
-    async fn next_call(peer: &mut TestPeer, wait: Duration) -> Value {
+    pub(in crate::workspace::ordered_queue) async fn next_call(peer: &mut TestPeer, wait: Duration) -> Value {
         serde_json::from_str(&next_wire(peer, wait).await).unwrap()
     }
 
-    async fn next_wire(peer: &mut TestPeer, wait: Duration) -> String {
+    pub(in crate::workspace::ordered_queue) async fn next_wire(peer: &mut TestPeer, wait: Duration) -> String {
         timeout(wait, async {
             loop {
                 match peer.next().await.unwrap().unwrap() {
@@ -89,7 +90,7 @@ mod bulk_undo {
         .expect("the test peer did not receive a request")
     }
 
-    async fn reply(peer: &mut TestPeer, call: &Value, payload: Value) {
+    pub(in crate::workspace::ordered_queue) async fn reply(peer: &mut TestPeer, call: &Value, payload: Value) {
         peer.send(Message::text(json!({"type": "response", "id": call["id"], "payload": payload}).to_string()))
             .await
             .unwrap();
@@ -104,11 +105,11 @@ mod bulk_undo {
         .unwrap();
     }
 
-    async fn no_call(peer: &mut TestPeer, wait: Duration) {
+    pub(in crate::workspace::ordered_queue) async fn no_call(peer: &mut TestPeer, wait: Duration) {
         assert!(timeout(wait, peer.next()).await.is_err(), "the worker sent an unexpected request");
     }
 
-    fn close_others_view(panes: bool) -> Value {
+    pub(in crate::workspace::ordered_queue) fn close_others_view(panes: bool) -> Value {
         if panes {
             let blocks: Vec<_> = ["keep-pane", "pane-b", "pane-c", "pane-d", "pane-e"]
                 .into_iter()
@@ -126,13 +127,20 @@ mod bulk_undo {
         }
     }
 
-    fn close_other(panes: bool, target: &str, connection: u64, batch: u64) -> UndoableClose {
+    pub(in crate::workspace::ordered_queue) fn close_other(
+        panes: bool,
+        target: &str,
+        connection: u64,
+        batch: u64,
+    ) -> UndoableClose {
         let keep = CloseOthers { tab: "tab-a".into(), pane: panes.then(|| "keep-pane".to_owned()) };
-        UndoableClose::other(keep, SESSION, target, connection, ImplicitEnd::new(LastTabClosing::KeepSession))
-            .in_bulk(batch)
+        let batch = CloseBatch::for_test(batch, SESSION, keep);
+        UndoableClose::other(batch, target, connection, ImplicitEnd::new(LastTabClosing::KeepSession))
     }
 
-    async fn queue(short: bool) -> (Control, TestPeer, OrderedTx, mpsc::UnboundedReceiver<Msg>, JoinHandle<()>) {
+    pub(in crate::workspace::ordered_queue) async fn queue(
+        short: bool,
+    ) -> (Control, TestPeer, OrderedTx, mpsc::UnboundedReceiver<Msg>, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (ctl, _events, peer) = connect_test_peer(&listener).await;
         let ctl = if short { ctl.with_short_reply_deadline() } else { ctl };
@@ -163,7 +171,12 @@ mod bulk_undo {
         crate::workspace::tests::assert_focus_wire(&next_wire(peer, Duration::from_secs(2)).await, expected)
     }
 
-    async fn answer_closes(peer: &mut TestPeer, panes: bool, targets: &[&str], view: &Value) {
+    pub(in crate::workspace::ordered_queue) async fn answer_closes(
+        peer: &mut TestPeer,
+        panes: bool,
+        targets: &[&str],
+        view: &Value,
+    ) {
         for (index, target) in targets.iter().enumerate() {
             let attach = next_call(peer, Duration::from_secs(2)).await;
             assert_eq!(attach["method"], "session.attach");

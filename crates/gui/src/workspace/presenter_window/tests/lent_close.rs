@@ -60,8 +60,7 @@ fn held_close(name: &str, lost_reply: bool) {
                 let keep = crate::closing::CloseOthers { tab: "presented".into(), pane: Some(ALT.into()) };
                 assert!(
                     !ws.queue_close(crate::closing::UndoableClose::other(
-                        keep,
-                        "fixture",
+                        (keep, "fixture"),
                         TARGET,
                         ws.accepted_epoch(),
                         ws.implicit_end.clone()

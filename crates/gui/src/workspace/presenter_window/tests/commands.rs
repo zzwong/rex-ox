@@ -886,7 +886,7 @@ fn only_a_confirmed_pane_restore_releases_the_presenter_close_guard() {
                 assert!(jobs.try_recv().is_err(), "a detached pane can reappear without Undo Close");
 
                 for (block, may_close) in [(ALT, false), (TARGET, true)] {
-                    let undone = super::super::super::undo_close::undo_result(Ok(
+                    let undone = super::super::super::close_history::undo_result(Ok(
                         json!({"session_id":"fixture", "block_id":block}),
                     ));
                     ws.finish_undo_close(ws.navigation + 1, undone, cx);
@@ -969,8 +969,7 @@ fn bulk_then_presented_close(name: &str, keeper_removed: bool) {
                 show_test_snapshot(ws, before.clone());
                 let keep = CloseOthers { tab: "main".into(), pane: None };
                 assert!(ws.queue_close(UndoableClose::other(
-                    keep,
-                    "fixture",
+                    (keep, "fixture"),
                     "presented",
                     ws.accepted_epoch(),
                     ws.implicit_end.clone()

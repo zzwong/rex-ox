@@ -83,8 +83,7 @@ async fn bulk_close_rechecks_the_keeper_on_the_ordered_worker() {
             ("vanished", TAB, vec![tab(TAB, PANE)])
         };
         let close = UndoableClose::other(
-            CloseOthers { tab: keep.into(), pane: keeper },
-            SESSION,
+            (CloseOthers { tab: keep.into(), pane: keeper }, SESSION),
             victim,
             connection,
             ImplicitEnd::new(LastTabClosing::CloseSession),
@@ -123,7 +122,7 @@ async fn a_gated_other_close_that_is_already_gone_lets_the_next_member_close() {
     let permit = ImplicitEnd::new(LastTabClosing::KeepSession);
     let gate = Arc::new(AtomicBool::new(false));
     let first =
-        UndoableClose::other(keep.clone(), SESSION, "gone", connection, permit.clone()).in_group(gate.clone(), true);
+        UndoableClose::other((keep.clone(), SESSION), "gone", connection, permit.clone()).in_group(gate.clone(), true);
     let first_replies = replies.clone();
     let first_attachments = attachments.clone();
     let worker = tokio::spawn(async move { first.run_close(&first_replies, &first_attachments).await });
@@ -134,7 +133,7 @@ async fn a_gated_other_close_that_is_already_gone_lets_the_next_member_close() {
     let first = timeout(wait, worker).await.unwrap().unwrap();
     assert!(!first.outcome_unknown && !first.completed);
     assert!(gate.load(Ordering::SeqCst), "an already-gone member must open the gate for the next close");
-    let next = UndoableClose::other(keep, SESSION, PEER_TAB, connection, permit).in_group(gate, false);
+    let next = UndoableClose::other((keep, SESSION), PEER_TAB, connection, permit).in_group(gate, false);
     let worker = tokio::spawn(async move { next.run_close(&replies, &attachments).await });
     let attach = next_request(&mut peer, wait).await;
     assert_eq!(attach["method"], "session.attach");
