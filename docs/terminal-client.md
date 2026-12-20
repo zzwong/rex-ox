@@ -643,7 +643,10 @@ The client asks again when the host terminal reports a switch between light
 and dark (mode 2031), and when it regains focus. A script question does not
 pause color updates. A theme changed in a terminal without mode 2031 reaches
 the panes when you come back to it, if the terminal reports focus and answers
-color queries.
+color queries. `rex-tui` handles outer focus locally, so a program in a pane
+does not get a report when only the host terminal loses or gains focus.
+[Rex's pane and tab switches](lab-terminal-focus.md) can still send reports
+to a program that requests them.
 
 The client asks the outer terminal about synchronized output (DEC mode 2026)
 at startup. When the terminal reports that the mode is supported and off,

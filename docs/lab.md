@@ -24,6 +24,7 @@ NAME picks a lab, and several can run side by side.
 | `network_plugin_probe.py` | headless comparison of what a server with network plugins sends at each pinned revision |
 | `device_policy_probe.py` | headless comparison of what a server sends at each pinned revision before and after a device policy change |
 | `ownership_probe.py` | headless check of shared PTY size, focus and Undo Close with two control clients |
+| [`focus_report_probe.py`](lab-terminal-focus.md) | headless check of terminal focus reports from pane switches and addressed input |
 | `ownership_close.py` | headless reproduction of the last-tab close interleavings with two control clients |
 | `float_tab_probe.py` | headless check of what a second client sees while a tab's panes move into a float |
 | `float_tab_gui.py` | Float Tab from the menu, palette and a shortcut, with an independent reader and reply faults |
