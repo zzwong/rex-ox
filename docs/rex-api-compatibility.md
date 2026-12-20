@@ -355,7 +355,7 @@ under the revision that adds it.
 | r45 | The five creates accept `host` on a block to run it on another server from `hosts.list`. Below r45 the server ignores `host` and creates the block itself. Neither client sends it. |
 | r46 | According to the server's notes, requests accept `forwarded_for` and `data.connect` accepts `channel_nonce`. An invalid `channel_nonce` fails with `bad_request` from r46; an invalid `forwarded_for` failed only at r47. Neither client sends either. |
 | r47 | Blocks and flavors carry `ui`, the kinds of user interface a block presents, in order of preference. Terminal blocks list `["terminal"]`. Both clients follow it from r47; see [Block interfaces from r47](#block-interfaces-from-r47). |
-| r48 | A block that runs on another host carries `host`, the ID of its record in `hosts.list`. The lab saw it in `session.view` and `session.list_blocks`; according to the server's notes, `session.describe_block` and `block_created` carry it too. Rows of local blocks are unchanged. Neither client reads it. See [Blocks on another host from r48](#blocks-on-another-host-from-r48). |
+| r48 | A block that runs on another host carries `host`, the ID of its record in `hosts.list`. The two-server probe saw it in attach and bootstrap views, `session.view`, `session.list_blocks`, `session.describe_block` and `block_created`. The same remote pane omitted it at r47; local panes on stable 1.0.1 r30/r31 and on the newer fixtures omitted it too. Neither client reads it. See [Blocks on another host from r48](#blocks-on-another-host-from-r48). |
 | r49 | Blocks and flavors can carry `drag` and `drop`, what can be dragged out of a block and what it accepts. On snapshot.3468 terminal blocks list `drop: ["file", "directory"]`, and the file browser flavor lists `drag: true` as well. `com.superlogical.terminal.drop` and `com.superlogical.fs.drag` stop answering `revision_too_low`. Neither client reads the members or calls the methods. A file dropped on a pane in `rex-gui` still goes through the terminal upload of **Insert File…**. |
 | r50 | Nothing in those calls and events. According to the server's notes, a Tailscale `error` can be set while `state` is `starting`, as a notice rather than a failure, and a peer below r50 receives the same pair. `rex-gui` reports no Tailscale failure while `state` is `starting`, whatever `error` holds, at any revision. A unit test covers this; Tailscale was not enabled in the lab. |
 | r51 | Nothing in those calls and events. According to the server's notes, it changes details of drop content transfers. Neither client calls the drop methods. |
@@ -672,6 +672,65 @@ where the revision was not read back. `rex-tui` passed the same check in a
 PTY at each of r48 through r52, closing the pane with **Close pane**, and
 its local help showed the negotiated revision. Neither client shows which
 host a pane runs on.
+
+### Two-server pane host probe
+
+The [pane host probe](lab.md#check-pane-hosts-on-two-servers) ran 17 pairs
+of private servers from four verified Linux x86-64 fixtures. Each pair
+used the same build on Lab Alpha and Lab Beta. The setup peer used the
+server maximum. Each reader confirmed its exact pin in WELCOME. A marker
+in each shell's private home verified where it ran.
+
+| Rex Server build | Reader pins | Remote `host` |
+| --- | --- | --- |
+| 1.0.1 | r30, r31 | No remote pane created. The local pane omitted `host`. |
+| 1.0.2-snapshot.3468 | r47 | Omitted on the pane running on Lab Beta. |
+| 1.0.2-snapshot.3468 | r48–r55 | String equal to the Lab Beta record's `id`. |
+| 1.1.0-preview.1 | r55–r57 | String equal to the Lab Beta record's `id`. |
+| 1.1.0-snapshot.3518 | r55–r57 | String equal to the Lab Beta record's `id`. |
+
+All 68 initial reader paths agreed on `host` by block ID in the attach
+or selected bootstrap view, a separate exact `session.view`, the block
+list and the block descriptions. In all 60 minimized-float checks, both
+the embedded and exact views still included the remote row with the same
+`host` result as the tiled split. Local rows always omitted
+`host`. A separate first-request `all` observer received one
+`block_created` for each of the 15 remote splits. Its row omitted `host`
+at r47 and carried the matching string at the other 14 pins. The stable
+observer received no `block_created` for the initial pane in
+`session.create`.
+
+`hosts.list` succeeded on all four reader paths at every pin, including
+r47. It returned an empty array on stable. On the paired fixtures its
+one record supplied string `id` and `label` fields and an `endpoints`
+array. Matching `host` to `hosts[].id` resolved the synthetic label
+**Lab Beta** at the 14 positive pins. The record's label does not verify
+a machine's name.
+
+The JSON lines record 188 successful list replies. Their payloads contain
+only `hosts` and a nonblank string `hash`. The calls confirm read access
+for these local Unix clients. The replies do not describe permissions.
+
+On all 15 remote pairs, renaming the record to **Lab Gamma** preserved
+its ID and endpoint. `hosts.remove` then returned `removed: true` and
+the next list was empty. Each reader received one `hosts_changed` per
+edit: 30 events each for desktop `all`, direct terminal attach, terminal
+picker `session`, and selected bootstrap. All 120 notices had a string
+hash equal to the next list's hash. Each list reply's `seq` was at or
+after its notice's `seq` on that socket. The direct terminal path did
+not need a bootstrap to receive either notice.
+
+No reader saw `session_view_changed` after either host-list edit during
+the observation window. The view revision did not advance from before
+each edit through the list refresh. After removal the same pane still
+carried the same `host` string at all 14 positive pins, even though there
+was no longer a matching record. At r47 the pane stayed present without
+`host` throughout. The probe requires these results, the creation and
+change notices, and successful removal to exit zero.
+
+The probe exercised local Unix control sockets and the wire sequences
+used by the clients. It did not launch either client or qualify
+permission-restricted connections, display or PTY behavior.
 
 ## Network plugins from r53
 
