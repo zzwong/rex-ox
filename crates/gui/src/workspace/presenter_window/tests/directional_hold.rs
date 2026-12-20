@@ -64,7 +64,7 @@ fn tab_window_move_after(
     }
     app.update(|cx| press(presenter, cx, &binding_press()));
     app.update(|cx| admit_surface_submission(owner, cx, &rt, &mut messages));
-    let focus = rt.block_on(next_routing_request(&mut peer));
+    let focus = rt.block_on(next_input(&mut peer));
     assert_eq!(focus["method"], "session.focus_block");
     assert_eq!(focus["payload"], json!({"session_id":"fixture", "block_id":ALT}));
     assert_eq!(hold_len(app, owner, surface), Some(0), "the move starts a hold");
@@ -148,7 +148,7 @@ fn drain(app: &mut TestApp, owner: WindowHandle<Workspace>) {
     app.run_until_parked();
 }
 
-/// Terminal input requests, skipping size and ownership traffic from the view.
+/// The next request other than the size and ownership traffic a paint sends.
 async fn next_input(peer: &mut Peer) -> Value {
     loop {
         let request = next_routing_request(peer).await;
@@ -245,7 +245,12 @@ fn assert_refusing(app: &mut TestApp, owner: WindowHandle<Workspace>, surface: S
 }
 
 fn with_hold_test(name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut TestApp)) {
-    with_test_clipboard_workspace(module_path!(), name, test);
+    with_test_clipboard_workspace(module_path!(), name, |owner, app| {
+        // A slow machine passes the settle time before the first paint, so every run sends sizes at once.
+        let settled = std::time::Instant::now() - crate::workspace::terminal_streams::RESIZE_SETTLE;
+        app.update(|cx| owner.update(cx, |ws, _, _| ws.clock = settled).unwrap());
+        test(owner, app);
+    });
 }
 
 #[::core::prelude::v1::test]
@@ -551,7 +556,7 @@ fn main_move_from(
     }
     app.update(|cx| owner.update(cx, |ws, _, cx| ws.command(Command::Focus("right"), cx)).unwrap());
     app.update(|cx| admit_surface_submission(owner, cx, &rt, &mut messages));
-    let focus = rt.block_on(next_routing_request(&mut peer));
+    let focus = rt.block_on(next_input(&mut peer));
     assert_eq!(focus["method"], "session.focus_block");
     assert_eq!(focus["payload"], json!({"session_id":"fixture", "block_id":ALT}));
     assert_eq!(hold_len(app, owner, SurfaceKey::Main), Some(0), "the move starts a hold");
@@ -678,7 +683,7 @@ fn ordinary_main_lets_rex_route_keys_after_a_server_resolved_move() {
         });
         assert_eq!(hold_len(app, owner, SurfaceKey::Main), None, "Rex resolves this move itself");
         main_key(app, owner, "f5", 71, "press");
-        let focus = rt.block_on(next_routing_request(&mut peer));
+        let focus = rt.block_on(next_input(&mut peer));
         assert_eq!(focus["method"], "session.focus_direction");
         // Rex keeps TARGET focused although the client would have predicted ALT.
         admit(app, owner, main_view(2, TARGET));
@@ -962,7 +967,7 @@ fn tab_window_does_not_take_a_read_as_the_reply_revision() {
         tab_key(app, presenter, "f5", 71, false);
         rt.block_on(async {
             answer_request(&mut peer, &focus, json!({})).await;
-            let read = next_routing_request(&mut peer).await;
+            let read = next_input(&mut peer).await;
             assert_eq!(read["method"], "session.view", "{read}");
             answer_request(&mut peer, &read, wire_view(hold_view(2, ALT))).await;
         });
@@ -1429,7 +1434,7 @@ fn quick_terminal_second_refused_move_keeps_the_revision_floor() {
         reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 4}));
         app.update(|cx| owner.update(cx, |ws, _, cx| ws.command(Command::Focus("right"), cx)).unwrap());
         app.update(|cx| admit_surface_submission(owner, cx, &rt, &mut messages));
-        let second = rt.block_on(next_routing_request(&mut peer));
+        let second = rt.block_on(next_input(&mut peer));
         assert_eq!(second["method"], "session.focus_block", "{second}");
         rt.block_on(refuse_request_with(&mut peer, &second, "busy"));
         pump(&rt, &mut messages, owner, app);
