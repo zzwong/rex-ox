@@ -302,7 +302,7 @@ impl Workspace {
     }
 
     pub(super) fn paste_on_surface(&mut self, surface: SurfaceTarget, content: PasteContent, cx: &mut Context<Self>) {
-        if self.refuse_during_directional_hold(surface.surface_key(), super::directional_hold::PASTE_NOT_SENT) {
+        if self.refuse_during_directional_hold(surface.surface_key(), super::directional_hold::PASTE_NOT_SENT, cx) {
             cx.notify();
             return;
         }
@@ -348,7 +348,7 @@ impl Workspace {
     }
 
     pub(super) fn queue_pane_paste(&mut self, block: Option<String>, content: PasteContent, cx: &mut Context<Self>) {
-        if self.refuse_during_directional_hold(self.surface.key, super::directional_hold::PASTE_NOT_SENT) {
+        if self.refuse_during_directional_hold(self.surface.key, super::directional_hold::PASTE_NOT_SENT, cx) {
             cx.notify();
             return;
         }

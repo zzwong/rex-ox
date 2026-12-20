@@ -313,7 +313,7 @@ impl PresenterWindow {
                 let surface = SurfaceKey::Presenter(self.token);
                 let _ = self.owner.update(cx, |ws, cx| {
                     let refused = if composed.is_some() {
-                        ws.refuse_during_directional_hold(surface, directional_hold::TEXT_NOT_SENT)
+                        ws.refuse_during_directional_hold(surface, directional_hold::TEXT_NOT_SENT, cx)
                     } else {
                         ws.hold_directional_key(surface, &mut self.held, &key, &[], None, cx)
                     };
@@ -518,7 +518,7 @@ impl EntityInputHandler for PresenterWindow {
         let (keys, prefix) = TypedBy::commit(by, text);
         let surface = SurfaceKey::Presenter(self.token);
         let _ = self.owner.update(cx, |ws, cx| {
-            if !pressed && ws.refuse_during_directional_hold(surface, directional_hold::TEXT_NOT_SENT) {
+            if !pressed && ws.refuse_during_directional_hold(surface, directional_hold::TEXT_NOT_SENT, cx) {
                 return;
             }
             for key in keys {

@@ -136,13 +136,16 @@ impl SurfaceTarget {
     }
 
     pub(in crate::workspace) fn is_live(&self, ws: &Workspace) -> bool {
+        self.same_connection(ws) && !ws.pane_is_closed(&self.block) && ws.snapshot().block(&self.block).is_some()
+    }
+
+    /// The attachment and connection that took this address, whether or not the pane is still there.
+    pub(in crate::workspace) fn same_connection(&self, ws: &Workspace) -> bool {
         self.same_attachment(ws)
             && self.connection == ws.accepted_epoch()
             && self.direct == ws.last_direct_epoch()
             && self.connection == self.direct
             && ws.current_control(self.connection)
-            && !ws.pane_is_closed(&self.block)
-            && ws.snapshot().block(&self.block).is_some()
     }
 }
 

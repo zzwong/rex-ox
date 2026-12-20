@@ -748,9 +748,11 @@ impl Workspace {
                     if dispatch == KeyDispatch::Forwarded {
                         self.send_forwarded_binding(key, &[], physical_key, target, cx);
                     } else if let Some(target) = target {
-                        if !self
-                            .refuse_during_directional_hold(super::SurfaceKey::Main, directional_hold::TEXT_NOT_SENT)
-                        {
+                        if !self.refuse_during_directional_hold(
+                            super::SurfaceKey::Main,
+                            directional_hold::TEXT_NOT_SENT,
+                            cx,
+                        ) {
                             self.send_main_surface_key(target, key, &[], None, cx);
                         }
                     } else {
@@ -1303,7 +1305,8 @@ impl Workspace {
             by.as_ref().filter(|_| !had_mark).and_then(|by| by.physical_key(text, terminal_keys::down_code()));
         // Only a key's own commit can wait for a directional choice; other text has no key behind it.
         let composed = physical.is_none() || by.as_ref().is_some_and(|by| by.composition.is_some());
-        if composed && self.refuse_during_directional_hold(super::SurfaceKey::Main, directional_hold::TEXT_NOT_SENT) {
+        if composed && self.refuse_during_directional_hold(super::SurfaceKey::Main, directional_hold::TEXT_NOT_SENT, cx)
+        {
             cx.notify();
             return;
         }

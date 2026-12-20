@@ -41,6 +41,10 @@ impl HeldKey {
         &self.name
     }
 
+    pub(super) fn origin(&self) -> Option<&SurfaceTarget> {
+        self.surface.as_ref()
+    }
+
     fn release_key(&self, mods: Modifiers) -> RexKey {
         RexKey {
             key: self.name.clone(),
@@ -364,11 +368,25 @@ impl Workspace {
         prior: &HeldKey,
         key: &RexKey,
         prefix: &[String],
+        physical: PhysicalKey,
         cx: &mut Context<Self>,
     ) {
         let Some(target) = prior.surface.clone().filter(|target| target.is_current(self)) else { return };
         self.prepare_addressed_terminal_input(&target, cx);
-        prior.repeat(key, prefix, false);
+        if prior.input.is_some() {
+            prior.repeat(key, prefix, false);
+        } else if let Some(input) = &self.input {
+            // A pane that doesn't report releases has no key hold, so its repeats go like the press did.
+            let physical = PhysicalKey { pair_release: false, ..physical };
+            input.physical_key_on_connection(
+                &target.session,
+                (target.connection, &target.block),
+                key.to_json(),
+                prefix,
+                physical,
+                true,
+            );
+        }
         self.note_pane_key();
         self.ends.typed(&target.block, Instant::now());
     }

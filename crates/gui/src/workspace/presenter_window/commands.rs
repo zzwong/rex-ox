@@ -197,7 +197,7 @@ impl Workspace {
     ) {
         let surface = SurfaceKey::Presenter(token);
         if cmd == Command::Paste {
-            if self.refuse_during_directional_hold(surface, crate::workspace::directional_hold::PASTE_NOT_SENT) {
+            if self.refuse_during_directional_hold(surface, crate::workspace::directional_hold::PASTE_NOT_SENT, cx) {
                 cx.notify();
                 return;
             }
@@ -207,6 +207,8 @@ impl Workspace {
         if cmd == Command::Paste && target.is_none() && self.reject_unpainted_presenter_input(token, cx) {
             return;
         }
+        let hold_pending =
+            matches!(cmd, Command::Focus(_) | Command::FocusNoWrap(_)) && self.directional_hold_pending(surface, cx);
         let view = self.snapshot();
         let Some(scope) = self.presenters.scope(token).and_then(|scope| scope.resolve_in(view)) else { return };
         let (tab, loan) = match scope {
@@ -238,7 +240,7 @@ impl Workspace {
                 return;
             }
             // Until the last move settles, Rex's focus is its origin too, so another request would repeat it.
-            if self.directional_hold_pending(surface) {
+            if hold_pending {
                 return;
             }
             let block = view.window(tab).and_then(|tab| tab.focused_block_id());
