@@ -903,13 +903,6 @@ impl TerminalInput {
         receipt
     }
 
-    /// Input on another lane must not pass what was already submitted to this pane.
-    pub fn block_fence(&self, connection: u64, session: &str, block: &str) -> oneshot::Receiver<()> {
-        let (done, receipt) = oneshot::channel();
-        self.shared.submit_to(LaneId::block(connection, block), session, vec![Item::Fence(done)]);
-        receipt
-    }
-
     /// Sends `key` by server focus, after any typing `prefix` completes.
     /// `focused` names the block whose earlier input the key must follow.
     pub fn key(&self, session_id: &str, focused: Option<&str>, key: Value, prefix: &[String]) {

@@ -1,7 +1,7 @@
 //! Keys typed after a directional pane choice wait until Rex confirms that exact pane.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -19,12 +19,13 @@ use super::{
     pane_focus::{FocusCompletion, FocusReply},
     presenter_window::surface_target::SurfaceTarget,
     presenters::Presenter,
-    terminal_keys::{HeldKey, HeldKeys},
+    terminal_keys::HeldKeys,
 };
 
-pub(super) const HOLD_LIMIT: Duration = Duration::from_secs(3);
-/// How long a refusal waits, after the hold's own limit, for one read of a view Rex named but never sent.
-const RECOVERY_LIMIT: Duration = Duration::from_secs(3);
+/// Held keys go or are dropped by this time after the move, whatever else the hold waits on.
+pub(super) const DEADLINE: Duration = Duration::from_secs(6);
+/// When a view Rex named but never sent is read once.
+pub(super) const RECOVERY_AFTER: Duration = Duration::from_secs(3);
 const MAX_EVENTS: usize = 256;
 const MAX_BYTES: usize = 16 * 1024;
 const MAX_VIEWS: usize = 512;
@@ -38,41 +39,8 @@ pub(super) const TEXT_NOT_SENT: &str =
     "Text not sent. Rex has not confirmed the pane you moved to, so the keys around it were not sent either.";
 
 enum Held {
-    Key {
-        key: RexKey,
-        prefix: Vec<String>,
-        physical: Option<PhysicalKey>,
-        typed_at: u64,
-    },
-    Release {
-        code: u32,
-        mods: Modifiers,
-        size: usize,
-    },
-    /// A repeat of a press sent before the move, which keeps that press's pane.
-    EarlierRepeat {
-        code: u32,
-        key: RexKey,
-        prefix: Vec<String>,
-        physical: PhysicalKey,
-        origin: SurfaceTarget,
-    },
-    /// A release of a press sent before the move; the press is in `DirectionalHold::earlier`.
-    EarlierRelease {
-        code: u32,
-        mods: Modifiers,
-        size: usize,
-        origin: SurfaceTarget,
-    },
-}
-
-impl Held {
-    fn size(&self) -> usize {
-        match self {
-            Self::Key { key, prefix, .. } | Self::EarlierRepeat { key, prefix, .. } => key_size(key, prefix),
-            Self::Release { size, .. } | Self::EarlierRelease { size, .. } => *size,
-        }
-    }
+    Key { key: RexKey, prefix: Vec<String>, physical: Option<PhysicalKey>, typed_at: u64 },
+    Release { code: u32, mods: Modifiers },
 }
 
 /// The mutation's own reply, kept apart from reads that only observe the session.
@@ -107,15 +75,12 @@ enum Proof {
 enum Outcome {
     Wait,
     Deliver(u64, SurfaceTarget),
-    /// Discards held input and refuses more until the request settles.
+    /// Discards held input and refuses more until the move settles.
     Refuse(&'static str),
     /// Reads the view Rex named once, since no event brought it.
     Recover,
     End(&'static str),
 }
-
-/// A pane and the connection that took input for it, which is one input lane.
-type Lane = (u64, String);
 
 pub(super) struct DirectionalHold {
     target: SurfaceTarget,
@@ -126,27 +91,15 @@ pub(super) struct DirectionalHold {
     typed: Arc<AtomicBool>,
     started: Instant,
     events: VecDeque<Held>,
-    /// Held events other than earlier repeats, which a key held down for the whole wait can fill.
     counted: usize,
     bytes: usize,
     /// Held presses, with the size their release counts.
     down: HashMap<u32, usize>,
-    earlier: HashMap<u32, HeldKey>,
     views: Vec<SeenView>,
     gone: bool,
-    /// Panes the window could take input for when the move started.
-    known: HashSet<String>,
-    /// Known panes that have since left the window or become unavailable, even if they came back.
-    lost: HashSet<String>,
     refused: Option<&'static str>,
     noticed: Vec<&'static str>,
     recovery: Option<Arc<AtomicBool>>,
-    /// The confirmed revision once delivery has started.
-    delivering: Option<u64>,
-    /// Where the last delivered event went, so the next one on another lane waits for it.
-    lane: Option<Lane>,
-    fence: Option<watch::Receiver<bool>>,
-    moved_away: bool,
 }
 
 impl DirectionalHold {
@@ -184,41 +137,40 @@ impl DirectionalHold {
         }
     }
 
-    // A key typed after a later view or frame showed another pane was meant for that pane.
+    fn replied(&self) -> Option<u64> {
+        match *self.reply.borrow() {
+            Some(FocusView::Confirmed(revision)) => Some(revision),
+            _ => None,
+        }
+    }
+
+    fn read_done(&self) -> bool {
+        self.recovery.as_ref().is_some_and(|done| done.load(Ordering::Acquire))
+    }
+
+    // A key typed after a later view showed another pane was meant for that pane.
     fn moved_away(&self, confirmed: u64, typed_at: u64) -> bool {
         self.views.iter().any(|seen| seen.revision > confirmed && seen.revision <= typed_at && !seen.focused)
     }
 
-    fn admit(&mut self, bytes: usize, counted: bool) -> bool {
-        if (counted && self.counted >= MAX_EVENTS) || bytes > MAX_BYTES - self.bytes {
+    fn admit(&mut self, bytes: usize) -> bool {
+        if self.counted >= MAX_EVENTS || bytes > MAX_BYTES - self.bytes {
             return false;
         }
         self.bytes += bytes;
-        self.counted += usize::from(counted);
+        self.counted += 1;
         true
-    }
-
-    fn recount(&mut self) {
-        self.counted = self.events.iter().filter(|held| !matches!(held, Held::EarlierRepeat { .. })).count();
-        self.bytes = self.events.iter().map(Held::size).sum();
     }
 
     fn holds_keys(&self) -> bool {
         self.events.iter().any(|held| matches!(held, Held::Key { .. }))
     }
 
-    fn fence_pending(&self) -> bool {
-        self.fence.as_ref().is_some_and(|done| !*done.borrow() && done.has_changed().is_ok())
-    }
-
-    fn reaches(&self, origin: &SurfaceTarget) -> bool {
-        self.known.contains(&origin.block) && !self.lost.contains(&origin.block)
-    }
-
-    fn panes_to_check(&self) -> Vec<String> {
-        let mut blocks: Vec<String> = self.known.difference(&self.lost).cloned().collect();
-        blocks.push(self.target.block.clone());
-        blocks
+    fn drop_events(&mut self) {
+        self.events.clear();
+        self.down.clear();
+        self.counted = 0;
+        self.bytes = 0;
     }
 }
 
@@ -243,17 +195,13 @@ impl Workspace {
         let view = self.snapshot();
         let Some(tab) = view.window_of(&target.block).and_then(|tab| tab.id()).map(str::to_owned) else { return };
         let key = target.surface_key();
-        let known: HashSet<String> = self
-            .directional_blocks()
-            .into_iter()
-            .filter(|(block, shown)| *shown == presenter(key) && self.pane_availability(block).is_none())
-            .map(|(block, _)| block.to_owned())
-            .collect();
+        // A zoom-hidden pane still counts, as in directional choice.
+        let usable = self.directional_blocks().get(target.block.as_str()) == Some(&presenter(key))
+            && self.pane_availability(&target.block).is_none();
         let (sender, reply) = watch::channel(None);
         let typed = Arc::new(AtomicBool::new(false));
         completed.hold = Some(HoldLink { reply: sender, typed: typed.clone() });
         let started = Instant::now();
-        let usable = known.contains(&target.block);
         let mut hold = DirectionalHold {
             target,
             tab,
@@ -265,18 +213,11 @@ impl Workspace {
             counted: 0,
             bytes: 0,
             down: HashMap::new(),
-            earlier: HashMap::new(),
             views: Vec::new(),
             gone: false,
-            known,
-            lost: HashSet::new(),
             refused: None,
             noticed: Vec::new(),
             recovery: None,
-            delivering: None,
-            lane: None,
-            fence: None,
-            moved_away: false,
         };
         // The shown view can already be the matching one for a choice Rex has made before.
         if view.supersedes(&hold.target.session, 0) {
@@ -286,35 +227,31 @@ impl Workspace {
         self.directional_holds.insert(key, hold);
         let (tx, mut reply) = (self.msg_tx.clone(), reply);
         self.rt.spawn(async move {
-            let _ = tokio::time::timeout(HOLD_LIMIT, reply.changed()).await;
+            let _ = tokio::time::timeout(RECOVERY_AFTER, reply.changed()).await;
             let _ = tx.send(Msg::DirectionalHold);
-            for limit in [HOLD_LIMIT, HOLD_LIMIT + RECOVERY_LIMIT] {
+            for limit in [RECOVERY_AFTER, DEADLINE] {
                 tokio::time::sleep_until((started + limit).into()).await;
                 let _ = tx.send(Msg::DirectionalHold);
             }
         });
     }
 
-    /// Marks panes the window lost, even briefly; a zoom-hidden pane still counts, as in directional choice.
-    fn note_lost_panes(&mut self) {
+    /// Marks a chosen pane the window lost, even briefly; a zoom-hidden pane still counts.
+    fn note_lost_targets(&mut self) {
         let shown = self.directional_blocks();
-        let lost: Vec<(SurfaceKey, String)> = self
+        let lost: Vec<SurfaceKey> = self
             .directional_holds
             .iter()
-            .flat_map(|(&surface, hold)| hold.panes_to_check().into_iter().map(move |block| (surface, block)))
-            .filter(|(surface, block)| {
-                shown.get(block.as_str()) != Some(&presenter(*surface))
+            .filter(|&(&surface, hold)| {
+                let block = hold.target.block.as_str();
+                shown.get(block) != Some(&presenter(surface))
                     || self.pane_availability(block).is_some()
                     || self.pane_is_closed(block)
             })
+            .map(|(&surface, _)| surface)
             .collect();
-        for (surface, block) in lost {
-            let hold = self.directional_holds.get_mut(&surface).unwrap();
-            if block == hold.target.block {
-                hold.gone = true;
-            } else {
-                hold.lost.insert(block);
-            }
+        for surface in lost {
+            self.directional_holds.get_mut(&surface).unwrap().gone = true;
         }
     }
 
@@ -322,7 +259,7 @@ impl Workspace {
         if self.directional_holds.is_empty() {
             return;
         }
-        self.note_lost_panes();
+        self.note_lost_targets();
         let view = self.displayed.snapshot();
         for hold in self.directional_holds.values_mut() {
             if view.session_id().is_none_or(|id| id == hold.target.session) {
@@ -333,7 +270,7 @@ impl Workspace {
     }
 
     pub(super) fn note_directional_hold_availability(&mut self) {
-        self.note_lost_panes();
+        self.note_lost_targets();
         self.wake_directional_holds();
     }
 
@@ -363,42 +300,15 @@ impl Workspace {
         }
         let typed_at = self.view_floor();
         let hold = self.directional_holds.get_mut(&surface).unwrap();
+        // A repeat goes wherever its press went; one the hold took waits with it.
+        if key.action == "repeat" && !physical.is_some_and(|physical| hold.down.contains_key(&physical.code)) {
+            return false;
+        }
         if let Some(notice) = hold.refused {
             self.directional_hold_notice(surface, notice);
             return true;
         }
-        if key.action == "repeat"
-            && let Some(physical) = physical
-            && !hold.down.contains_key(&physical.code)
-        {
-            let code = physical.code;
-            let Some(prior) = held.get(&code).or_else(|| hold.earlier.get(&code)) else { return false };
-            if hold.events.is_empty() {
-                if let Some(prior) = held.get(&code) {
-                    self.repeat_earlier_key(prior, key, prefix, physical, cx);
-                }
-                return true;
-            }
-            let Some(origin) = prior.origin().filter(|origin| hold.reaches(origin)).cloned() else { return true };
-            // Earlier repeats count toward the byte limit only.
-            if !hold.admit(key_size(key, prefix), false) {
-                self.refuse_directional_input(surface, TOO_MANY, true);
-                return true;
-            }
-            hold.events.push_back(Held::EarlierRepeat {
-                code,
-                key: key.clone(),
-                prefix: prefix.to_vec(),
-                physical,
-                origin,
-            });
-            return true;
-        }
-        if key.action == "repeat" && physical.is_none() {
-            return false;
-        }
-        let size = key_size(key, prefix);
-        if !hold.admit(size, true) {
+        if !hold.admit(key_size(key, prefix)) {
             self.refuse_directional_input(surface, TOO_MANY, true);
             return true;
         }
@@ -413,39 +323,15 @@ impl Workspace {
         true
     }
 
-    /// Returns whether the hold took the release, or dropped it with the press it pairs with.
-    pub(super) fn hold_directional_release(
-        &mut self,
-        surface: SurfaceKey,
-        held: &mut HeldKeys,
-        code: u32,
-        mods: Modifiers,
-    ) -> bool {
+    /// Returns whether the hold took the release because it holds the press.
+    pub(super) fn hold_directional_release(&mut self, surface: SurfaceKey, code: u32, mods: Modifiers) -> bool {
         let Some(hold) = self.directional_holds.get_mut(&surface) else { return false };
-        if let Some(size) = hold.down.remove(&code) {
-            if !hold.admit(size, true) {
-                self.refuse_directional_input(surface, TOO_MANY, true);
-            } else {
-                hold.events.push_back(Held::Release { code, mods, size });
-            }
-            return true;
-        }
-        // An earlier press's release waits behind held keys so Rex sees them in typing order.
-        if hold.events.is_empty() || hold.refused.is_some() {
-            return false;
-        }
-        let Some(prior) = held.remove(&code) else { return false };
-        let Some(origin) = prior.origin().cloned() else { return true };
-        let size = prior.name().len();
-        if !hold.admit(size, true) {
+        let Some(size) = hold.down.remove(&code) else { return false };
+        if hold.admit(size) {
+            hold.events.push_back(Held::Release { code, mods });
+        } else {
             self.refuse_directional_input(surface, TOO_MANY, true);
-            if self.directional_holds[&surface].reaches(&origin) {
-                prior.release_surface(self, mods);
-            }
-            return true;
         }
-        hold.earlier.insert(code, prior);
-        hold.events.push_back(Held::EarlierRelease { code, mods, size, origin });
         true
     }
 
@@ -474,16 +360,12 @@ impl Workspace {
     }
 
     fn refuse_directional_input(&mut self, surface: SurfaceKey, notice: &'static str, always: bool) {
-        let Some(mut hold) = self.directional_holds.remove(&surface) else { return };
+        let Some(hold) = self.directional_holds.get_mut(&surface) else { return };
         let shown = always || hold.holds_keys();
-        self.release_earlier(&mut hold);
+        hold.drop_events();
         hold.refused.get_or_insert(notice);
-        hold.delivering = None;
         if shown {
             hold.typed.store(true, Ordering::Relaxed);
-        }
-        self.directional_holds.insert(surface, hold);
-        if shown {
             self.directional_hold_notice(surface, notice);
         }
     }
@@ -493,8 +375,7 @@ impl Workspace {
         if self.directional_holds.get(&surface).is_some_and(DirectionalHold::holds_keys) {
             self.directional_hold_notice(surface, notice);
         }
-        let Some(mut hold) = self.directional_holds.remove(&surface) else { return };
-        self.release_earlier(&mut hold);
+        self.directional_holds.remove(&surface);
     }
 
     pub(super) fn end_directional_holds(&mut self) {
@@ -502,36 +383,6 @@ impl Workspace {
         for surface in surfaces {
             self.end_directional_hold(surface);
         }
-    }
-
-    // Earlier presses already reached their pane, so their releases go even when held keys don't.
-    fn release_earlier(&mut self, hold: &mut DirectionalHold) {
-        let fence = hold.fence.take().filter(|_| hold.fence_pending());
-        for held in std::mem::take(&mut hold.events) {
-            if let Held::EarlierRelease { code, mods, origin, .. } = held
-                && let Some(prior) = hold.earlier.remove(&code)
-                && hold.reaches(&origin)
-            {
-                match &fence {
-                    None => prior.release_surface(self, mods),
-                    Some(done) => self.release_after_fence(done.clone(), prior, mods),
-                }
-            }
-        }
-        hold.earlier.clear();
-        hold.down.clear();
-        hold.lane = None;
-        hold.counted = 0;
-        hold.bytes = 0;
-    }
-
-    // Keys already sent to the chosen pane are still ahead of this release on another lane.
-    fn release_after_fence(&self, mut done: watch::Receiver<bool>, prior: HeldKey, mods: Modifiers) {
-        let tx = self.msg_tx.clone();
-        self.rt.spawn(async move {
-            let _ = done.wait_for(|done| *done).await;
-            let _ = tx.send(Msg::SubmitSurface(Box::new(move |ws| prior.release_surface(ws, mods))));
-        });
     }
 
     /// Shows each notice once per hold, so a run of refused keys doesn't repeat it.
@@ -570,74 +421,59 @@ impl Workspace {
             return Outcome::End(KEYS_NOT_SENT);
         }
         if hold.refused.is_some() {
-            return if self.refusal_over(hold, surface) {
-                Outcome::End(KEYS_NOT_SENT)
-            } else if self.view_missing(hold) {
-                Outcome::Recover
-            } else {
-                Outcome::Wait
-            };
+            return self.refusal_outcome(hold, surface);
         }
-        // A pane that left keeps the reply's revision fence: its keys go, but fresh input still waits.
+        let read_missed = hold.read_done() && hold.replied().is_some_and(|revision| self.view_floor() < revision);
+        if hold.started.elapsed() >= DEADLINE || read_missed {
+            return Outcome::Refuse(KEYS_NOT_SENT);
+        }
         let present = !self.pane_is_closed(&hold.target.block) && self.snapshot().block(&hold.target.block).is_some();
         if hold.gone || !present {
             return Outcome::Refuse(KEYS_NOT_SENT);
         }
-        if let Some(confirmed) = hold.delivering {
-            if hold.fence_pending() {
-                return Outcome::Wait;
-            }
-            return self.hold_route_outcome(hold, surface, confirmed);
-        }
-        if hold.started.elapsed() >= HOLD_LIMIT {
-            return Outcome::Refuse(KEYS_NOT_SENT);
+        if self.view_missing(hold) {
+            return Outcome::Recover;
         }
         match hold.proof() {
             Proof::Wait => Outcome::Wait,
             Proof::Missing => Outcome::Refuse(KEYS_NOT_SENT),
             Proof::Other => Outcome::Refuse(OTHER_PANE),
-            Proof::At(revision) => self.hold_route_outcome(hold, surface, revision),
-        }
-    }
-
-    fn hold_route_outcome(&self, hold: &DirectionalHold, surface: SurfaceKey, confirmed: u64) -> Outcome {
-        match self.hold_route(surface) {
-            None => Outcome::Wait,
-            Some(route) if route.block == hold.target.block => Outcome::Deliver(confirmed, route),
-            // Never redirect held keys to a pane the user didn't choose.
-            Some(_) => Outcome::Refuse(OTHER_PANE),
+            Proof::At(revision) => match self.hold_route(surface) {
+                None => Outcome::Wait,
+                Some(route) if route.block == hold.target.block => Outcome::Deliver(revision, route),
+                // Never redirect held keys to a pane the user didn't choose.
+                Some(_) => Outcome::Refuse(OTHER_PANE),
+            },
         }
     }
 
     // Until the reply's view is painted, the screen may show a pane Rex no longer focuses.
-    fn refusal_over(&self, hold: &DirectionalHold, surface: SurfaceKey) -> bool {
-        // Nothing can keep a refusal past this, however later choices try to renew it.
-        if hold.started.elapsed() >= HOLD_LIMIT + RECOVERY_LIMIT {
-            return true;
-        }
-        match *hold.reply.borrow() {
-            Some(FocusView::Confirmed(revision)) => {
-                let seen = self.view_floor() >= revision;
-                let read = hold.recovery.as_ref().is_some_and(|done| done.load(Ordering::Acquire));
-                if seen {
-                    match surface {
-                        SurfaceKey::Main => !self.displayed.awaiting_view_paint(),
-                        SurfaceKey::Presenter(token) => !self.presenter_awaits_focus_paint(token),
-                    }
-                } else {
-                    read
-                }
-            }
-            Some(FocusView::Unanswered(_)) => true,
-            None => hold.reply.has_changed().is_err() || hold.started.elapsed() >= HOLD_LIMIT,
+    fn refusal_outcome(&self, hold: &DirectionalHold, surface: SurfaceKey) -> Outcome {
+        let Some(revision) = hold.replied() else {
+            let settled = matches!(*hold.reply.borrow(), Some(FocusView::Unanswered(_)))
+                || hold.reply.has_changed().is_err()
+                || hold.started.elapsed() >= DEADLINE;
+            return if settled { Outcome::End(KEYS_NOT_SENT) } else { Outcome::Wait };
+        };
+        let painted = self.view_floor() >= revision
+            && match surface {
+                SurfaceKey::Main => !self.displayed.awaiting_view_paint(),
+                SurfaceKey::Presenter(token) => !self.presenter_awaits_focus_paint(token),
+            };
+        if painted {
+            Outcome::End(KEYS_NOT_SENT)
+        } else if self.view_missing(hold) {
+            Outcome::Recover
+        } else {
+            Outcome::Wait
         }
     }
 
-    // Rex named a revision whose view no event has brought by the hold's limit.
+    // Rex named a revision whose view no event has brought in time.
     fn view_missing(&self, hold: &DirectionalHold) -> bool {
         hold.recovery.is_none()
-            && hold.started.elapsed() >= HOLD_LIMIT
-            && matches!(*hold.reply.borrow(), Some(FocusView::Confirmed(revision)) if self.view_floor() < revision)
+            && hold.started.elapsed() >= RECOVERY_AFTER
+            && hold.replied().is_some_and(|revision| self.view_floor() < revision)
     }
 
     /// Reads the session once. A read only observes, so it never repeats the move.
@@ -654,11 +490,14 @@ impl Workspace {
         };
         self.rt.spawn(async move {
             let read = ctl.call_on_connection(connection, "session.view", json!({"session_id": session}));
-            if let Ok(Ok(view)) = tokio::time::timeout(RECOVERY_LIMIT, read).await {
+            if let Ok(Ok(view)) = tokio::time::timeout(RECOVERY_AFTER, read).await {
                 let _ = tx.send(Msg::View { control_id, connection, session, view });
             }
-            done.store(true, Ordering::Release);
-            let _ = tx.send(Msg::DirectionalHold);
+            // Marked in message order, so a read's view is applied before the read counts as done.
+            let _ = tx.send(Msg::SubmitSurface(Box::new(move |ws| {
+                done.store(true, Ordering::Release);
+                ws.wake_directional_holds();
+            })));
         });
     }
 
@@ -709,16 +548,14 @@ impl Workspace {
         held: &mut HeldKeys,
         cx: &mut Context<Self>,
     ) -> bool {
-        loop {
-            match self.settle_hold_outcome(surface, cx) {
-                None => return false,
-                Some(Outcome::Deliver(confirmed, target)) => {
-                    let hold = self.directional_holds.remove(&surface).unwrap();
-                    self.deliver_directional_hold(surface, hold, held, confirmed, target, cx);
-                    cx.notify();
-                }
-                Some(_) => return true,
+        match self.settle_hold_outcome(surface, cx) {
+            None => false,
+            Some(Outcome::Deliver(confirmed, target)) => {
+                let hold = self.directional_holds.remove(&surface).unwrap();
+                self.deliver_directional_hold(surface, hold, held, confirmed, target, cx);
+                false
             }
+            Some(_) => true,
         }
     }
 
@@ -766,95 +603,31 @@ impl Workspace {
         }
     }
 
-    // The input lane an event goes to, or None if it will be dropped.
-    fn held_lane(&self, hold: &DirectionalHold, event: &Held, held: &HeldKeys, target: &SurfaceTarget) -> Option<Lane> {
-        let origin = match event {
-            Held::Key { typed_at, .. } => {
-                let confirmed = hold.delivering?;
-                return (!hold.moved_away(confirmed, *typed_at)).then(|| (target.connection, target.block.clone()));
-            }
-            Held::Release { code, .. } => held.get(code)?.origin()?,
-            Held::EarlierRepeat { origin, .. } | Held::EarlierRelease { origin, .. } => {
-                if !hold.reaches(origin) {
-                    return None;
-                }
-                origin
-            }
-        };
-        Some((origin.connection, origin.block.clone()))
-    }
-
-    // Lanes send independently, so input for another pane waits until this one has drained.
-    fn fence_lane(&self, hold: &mut DirectionalHold, (connection, block): Lane) {
-        let (done, wait) = watch::channel(false);
-        hold.fence = Some(wait);
-        hold.lane = None;
-        let receipt = self.input.as_ref().map(|input| input.block_fence(connection, &hold.target.session, &block));
-        let tx = self.msg_tx.clone();
-        self.rt.spawn(async move {
-            if let Some(receipt) = receipt {
-                let _ = receipt.await;
-            }
-            let _ = done.send(true);
-            let _ = tx.send(Msg::DirectionalHold);
-        });
-    }
-
+    /// Sends the whole queue in one pass, so no hold is ever partly delivered.
     fn deliver_directional_hold(
         &mut self,
         surface: SurfaceKey,
-        mut hold: DirectionalHold,
+        hold: DirectionalHold,
         held: &mut HeldKeys,
         confirmed: u64,
         target: SurfaceTarget,
         cx: &mut Context<Self>,
     ) {
-        hold.delivering = Some(confirmed);
-        hold.fence = None;
-        while let Some(event) = hold.events.front() {
-            let lane = self.held_lane(&hold, event, held, &target);
-            if let (Some(next), Some(last)) = (&lane, &hold.lane)
-                && next != last
-            {
-                let last = last.clone();
-                self.fence_lane(&mut hold, last);
-                hold.recount();
-                self.directional_holds.insert(surface, hold);
-                return;
-            }
-            match hold.events.pop_front().unwrap() {
+        let mut moved_away = false;
+        for event in &hold.events {
+            match event {
+                Held::Key { typed_at, .. } if hold.moved_away(confirmed, *typed_at) => moved_away = true,
                 Held::Key { key, prefix, physical, .. } => {
-                    if lane.is_none() {
-                        hold.moved_away = true;
-                        continue;
-                    }
-                    self.send_surface_key(held, Some(target.clone()), key, &prefix, physical, cx);
+                    self.send_surface_key(held, Some(target.clone()), key.clone(), prefix, *physical, cx);
                 }
-                Held::Release { code, mods, .. } => {
-                    if let Some(key) = held.remove(&code) {
-                        key.release_surface(self, mods);
+                Held::Release { code, mods } => {
+                    if let Some(key) = held.remove(code) {
+                        key.release_surface(self, *mods);
                     }
                 }
-                Held::EarlierRepeat { code, key, prefix, physical, .. } => {
-                    if lane.is_some()
-                        && let Some(prior) = hold.earlier.get(&code).or_else(|| held.get(&code))
-                    {
-                        self.repeat_earlier_key(prior, &key, &prefix, physical, cx);
-                    }
-                }
-                Held::EarlierRelease { code, mods, .. } => {
-                    if let Some(prior) = hold.earlier.remove(&code)
-                        && lane.is_some()
-                    {
-                        prior.release_surface(self, mods);
-                    }
-                }
-            }
-            if lane.is_some() {
-                hold.lane = lane;
             }
         }
-        if hold.moved_away {
+        if moved_away {
             self.show_directional_hold_notice(surface, target.connection, OTHER_PANE);
         }
         cx.notify();

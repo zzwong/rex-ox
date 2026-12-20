@@ -348,7 +348,7 @@ impl PresenterWindow {
         let Some((code, mods)) = terminal_keys::up_info() else { return };
         let Some(owner) = self.owner.upgrade() else { return };
         let surface = SurfaceKey::Presenter(self.token);
-        if !owner.update(cx, |ws, _| ws.hold_directional_release(surface, &mut self.held, code, mods))
+        if !owner.update(cx, |ws, _| ws.hold_directional_release(surface, code, mods))
             && let Some(held) = self.held.remove(&code)
         {
             held.release_surface(owner.read(cx), mods);

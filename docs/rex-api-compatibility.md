@@ -2143,25 +2143,23 @@ only a revision, so the view at exactly that revision must show the
 chosen pane focused, and in the main window its tab active. A view read
 after a reply without a revision shows what Rex focused, not that this
 move did it, so it confirms nothing. The window's own input route must
-then name the same pane. A pane hidden by zoom can be the chosen pane;
-Rex ends the zoom when it focuses it. If Rex focuses another pane, does
-not answer, refuses, or the pane leaves the window or becomes
-unavailable, even for a moment, the held keys are discarded with a
-notice and never go to another pane. The same happens after 3 seconds,
-or past 256 events or 16 KiB, where releases count toward both limits
-and repeats of a key pressed before the move count only toward bytes. A
-paste or text that no key press typed is refused and discards the held
-keys. A pointer choice, another command, another move or leaving the
-window ends the hold too. Whatever ends it, the window then refuses
-typing until the move settles: Rex answers or the wait runs out, and
-when Rex named a revision, the window has painted that view. If that
-view hasn't arrived after 3 seconds, `rex-gui` reads the session once,
-and it stops refusing 6 seconds after the move whatever the read
-returns. Each notice shows once per hold. A release or repeat of a key
-pressed before the move waits behind held keys and still goes to the
-pane that took the press, once Rex has answered the keys ahead of it.
-It is dropped if that pane left the window or became unavailable during
-the wait.
+then name the same pane, and the held keys go there in one pass. A pane
+hidden by zoom can be the chosen pane; Rex ends the zoom when it focuses
+it. If Rex focuses another pane, does not answer, refuses, or the pane
+leaves the window or becomes unavailable, even for a moment, the held
+keys are discarded with a notice and never go to another pane. The same
+happens 6 seconds after the move, or past 256 events or 16 KiB, where
+releases count toward both limits. A paste or text that no key press
+typed is refused and discards the held keys. A pointer choice, another
+command, another move or leaving the window ends the hold too. Whatever
+ends it, the window then refuses typing until the move settles. If Rex
+named a revision, the refusal lasts until the window has painted a view
+at or after it, or the connection drops. If Rex never answered, it ends
+6 seconds after the move. When the view Rex named hasn't arrived after
+3 seconds, `rex-gui` reads the session once, and a read that fails or
+returns an older view leaves the refusal in place. Each notice shows
+once per hold. Releases and repeats of keys pressed before the move are
+not held: they take the route they would take without the hold.
 
 Both clients compare layout fractions from the server view. Pane gaps,
 minimum drawn sizes and cell rounding do not change the result. A pane

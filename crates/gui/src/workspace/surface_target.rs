@@ -135,7 +135,7 @@ impl SurfaceTarget {
             && ws.surface_target(self.surface, &self.block).is_some()
     }
 
-    pub(in crate::workspace) fn is_live(&self, ws: &Workspace) -> bool {
+    fn is_live(&self, ws: &Workspace) -> bool {
         self.same_connection(ws) && !ws.pane_is_closed(&self.block) && ws.snapshot().block(&self.block).is_some()
     }
 
