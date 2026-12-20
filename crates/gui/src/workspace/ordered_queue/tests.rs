@@ -72,10 +72,14 @@ mod bulk_undo {
     const SESSION: &str = "lab";
 
     async fn next_call(peer: &mut TestPeer, wait: Duration) -> Value {
+        serde_json::from_str(&next_wire(peer, wait).await).unwrap()
+    }
+
+    async fn next_wire(peer: &mut TestPeer, wait: Duration) -> String {
         timeout(wait, async {
             loop {
                 match peer.next().await.unwrap().unwrap() {
-                    Message::Text(text) => return serde_json::from_str(&text).unwrap(),
+                    Message::Text(text) => return text.to_string(),
                     Message::Ping(_) | Message::Pong(_) => (),
                     other => panic!("expected a request, got {other:?}"),
                 }
@@ -151,15 +155,12 @@ mod bulk_undo {
     }
 
     async fn expect_focus(peer: &mut TestPeer, panes: bool) -> Value {
-        let focus = next_call(peer, Duration::from_secs(2)).await;
-        if panes {
-            assert_eq!(focus["method"], "session.focus_block");
-            assert_eq!(focus["payload"], json!({"session_id": SESSION, "block_id": "keep-pane"}));
+        let expected = if panes {
+            r#""method":"session.focus_block","payload":{"session_id":"lab","block_id":"keep-pane"}}"#
         } else {
-            assert_eq!(focus["method"], "session.focus_window");
-            assert_eq!(focus["payload"], json!({"session_id": SESSION, "window_id": "tab-a"}));
-        }
-        focus
+            r#""method":"session.focus_window","payload":{"session_id":"lab","window_id":"tab-a"}}"#
+        };
+        crate::workspace::tests::assert_focus_wire(&next_wire(peer, Duration::from_secs(2)).await, expected)
     }
 
     async fn answer_closes(peer: &mut TestPeer, panes: bool, targets: &[&str], view: &Value) {

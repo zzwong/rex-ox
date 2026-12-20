@@ -44,9 +44,13 @@ impl Peer {
     }
 
     pub async fn next(&mut self) -> Value {
+        serde_json::from_str(&self.next_wire().await).unwrap()
+    }
+
+    pub async fn next_wire(&mut self) -> String {
         loop {
             if let Message::Text(text) = self.0.next().await.unwrap().unwrap() {
-                return serde_json::from_str(&text).unwrap();
+                return text.to_string();
             }
         }
     }

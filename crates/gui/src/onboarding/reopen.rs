@@ -8,7 +8,7 @@ use std::future::Future;
 use rex_core::{
     control,
     session::{
-        self, SessionEntry,
+        self, FocusRequest, SessionEntry,
         create::{CreateSession, InitialWindow, NewWindow},
     },
 };
@@ -118,8 +118,8 @@ impl Workspace {
                 Reopen::Found { session, block } => {
                     // Its tab need not be the session's active one. If the
                     // focus fails, the session still opens on its own tab.
-                    let focus = json!({"session_id": session, "block_id": block});
-                    let _ = socket.call("session.focus_block", focus).await;
+                    let focus = FocusRequest::Block(block);
+                    let _ = socket.call(focus.method(), focus.payload(&session)).await;
                     Ok(session)
                 }
                 Reopen::AddTo(session) => {

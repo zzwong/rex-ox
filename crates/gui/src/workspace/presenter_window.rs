@@ -217,7 +217,13 @@ impl Workspace {
         };
         let mut completed = self.focus_completion();
         completed.failure_notice = Some("Couldn't change this pane. Check that it is still open.");
-        self.presenter_focus_order.queue(&tx, target.connection, method, payload, Some(completed), false);
+        self.presenter_focus_order.queue(
+            &tx,
+            target.connection,
+            super::pane_focus::FocusCall::mutation(method, payload),
+            Some(completed),
+            false,
+        );
     }
 
     pub(crate) fn presented_tab(&self, tab: &str) -> Option<PresenterToken> {

@@ -1,6 +1,8 @@
 use super::*;
+use crate::workspace::pane_focus::FocusCall;
 use futures::{SinkExt, StreamExt};
 use ghostty_vt::{Terminal, terminal::Options};
+use rex_core::{focus_direction::Direction, session::FocusRequest};
 use tokio_tungstenite::tungstenite::Message;
 
 fn install_input(workspace: WindowHandle<Workspace>, cx: &mut App, ctl: &Control, rt: &Handle) {
@@ -601,7 +603,9 @@ fn back_keeps_a_press_already_accepted_on_the_resumed_connection() {
                 let _ = report.send(notice);
             }));
             let focus = ws.expect_pane_focus(None, None);
-            ws.focus_order.queue(&tx, 1, "session.focus_direction", json!({"direction":"right"}), Some(focus), false);
+            let call =
+                FocusCall::select(ws.shown_id(), FocusRequest::Direction { direction: Direction::Right, wrap: false });
+            ws.focus_order.queue(&tx, 1, call, Some(focus), false);
             ws.ordered_tx = Some(tx);
         })
         .unwrap();
@@ -646,15 +650,12 @@ fn back_keeps_a_press_already_accepted_on_the_resumed_connection() {
                 ws.ordered_tx = Some(tx);
                 // Keep focus on the ordered worker rather than taking its immediate path.
                 let pending = ws.focus_order.track(2);
-                ws.submit_focus(
-                    "session.focus_direction",
-                    json!({"session_id": ws.shown_id(), "direction": "right", "wrap": true}),
-                );
+                ws.submit_focus(FocusRequest::Direction { direction: Direction::Right, wrap: true });
                 pending
             })
             .unwrap();
         key(ws, cx, "f6", 72, "press");
-        let Ordered::Focus { connection, method, payload, sent, .. } = worker.try_recv().unwrap() else {
+        let Ordered::Focus { connection, call, sent, .. } = worker.try_recv().unwrap() else {
             panic!("expected relative focus first");
         };
         assert_eq!(connection, 2);
@@ -664,7 +665,7 @@ fn back_keeps_a_press_already_accepted_on_the_resumed_connection() {
         };
         rt.block_on(async {
             quiet(&mut peer).await;
-            let answer_future = ctl.request_on_connection(connection, method, payload);
+            let answer_future = ctl.request_on_connection(connection, call.method(), call.into_payload());
             let _ = sent.send(());
             let focus = request(&mut peer).await;
             assert_eq!(focus["method"], "session.focus_direction");
@@ -762,7 +763,7 @@ fn unanswered_click_discards_keys_without_a_paste_or_view() {
                 ws.focus_pane("b2", cx);
                 ws.send_key(RexKey::typed('x'), cx);
                 ws.send_key(RexKey::named("enter"), cx);
-                ws.submit_focus("session.focus_next_pane", json!({"session_id": ws.shown_id()}));
+                ws.submit_focus(FocusRequest::NextPane { wrap: false });
                 ws.send_key(RexKey::named("f7"), cx);
                 ws.call_ordered("fixture.after-keys", json!({}));
             })

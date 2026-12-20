@@ -83,12 +83,12 @@ impl App {
                 json!({"session_id": session, "layer_id": layer}),
             )
         });
-        let focus = json!({"session_id": session, "block_id": block});
+        let focus = FocusRequest::Block(block);
         self.submit_float(connection, "Could not focus the float", async move {
             if let Some(reply) = raise {
                 reply.await?;
             }
-            ctl.call_on_connection(connection, "session.focus_block", focus).await
+            ctl.call_on_connection(connection, focus.method(), focus.payload(&session)).await
         });
     }
 

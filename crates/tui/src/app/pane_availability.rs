@@ -4,7 +4,8 @@ use std::collections::HashSet;
 
 use rex_core::{
     availability::{Availability, Change},
-    focus_direction::{self, Direction, RecentPanes},
+    focus_direction::{self, RecentPanes},
+    session::FocusRequest,
     view::Window,
 };
 use serde_json::Value;
@@ -44,12 +45,11 @@ impl App {
     }
 
     /// Predicts where a relative focus request lands, for availability checks and the origin of a further move.
-    pub(super) fn relative_focus_target(&self, method: &str, payload: &Value) -> Option<String> {
+    pub(super) fn relative_focus_target(&self, request: &FocusRequest) -> Option<String> {
         let view = self.attachment.raw_view();
         let window = self.active_window()?;
         let origin = self.pending_focus_block().map(str::to_owned).or_else(|| self.focused_block())?;
-        let wrap = payload["wrap"].as_bool().unwrap_or(false);
-        let cycle = |ids: &[&str], forward: bool| -> Option<String> {
+        let cycle = |ids: &[&str], forward: bool, wrap: bool| -> Option<String> {
             let at = ids.iter().position(|id| *id == origin)?;
             if ids.len() < 2 {
                 return None;
@@ -61,21 +61,20 @@ impl App {
             };
             next.map(|id| (*id).to_owned())
         };
-        match method {
-            "session.focus_next_pane" | "session.focus_previous_pane" => {
+        match *request {
+            FocusRequest::NextPane { wrap } | FocusRequest::PreviousPane { wrap } => {
                 let placement = crate::layout::place_window(window, self.pane_area());
                 let ids: Vec<&str> =
                     placement.layers.iter().flat_map(|l| l.panes.iter().map(|(id, _)| id.as_str())).collect();
-                cycle(&ids, method == "session.focus_next_pane")
+                cycle(&ids, matches!(request, FocusRequest::NextPane { .. }), wrap)
             }
-            "session.focus_direction" => {
-                let direction = Direction::parse(payload["direction"].as_str()?)?;
+            FocusRequest::Direction { direction, wrap } => {
                 let window = Window::of(window);
                 let recent =
                     window.id().and_then(|tab| self.recent_panes.get(tab)).map_or_else(Vec::new, RecentPanes::ids);
                 focus_direction::target(window, None, &origin, direction, wrap, |_| true, &recent).map(str::to_owned)
             }
-            "session.focus_next_window" | "session.focus_previous_window" => {
+            FocusRequest::NextWindow { wrap } | FocusRequest::PreviousWindow { wrap } => {
                 let windows = view["windows"].as_array()?;
                 let ids: Vec<&str> = windows.iter().filter_map(|w| w["window_id"].as_str()).collect();
                 let active = view["active_window_id"].as_str()?;
@@ -83,7 +82,7 @@ impl App {
                 if ids.len() < 2 {
                     return None;
                 }
-                let forward = method == "session.focus_next_window";
+                let forward = matches!(request, FocusRequest::NextWindow { .. });
                 let next = if forward {
                     ids.get(at + 1).or_else(|| wrap.then(|| ids.first()).flatten())?
                 } else {
@@ -95,7 +94,7 @@ impl App {
                     .and_then(|w| w["focused_block_id"].as_str())
                     .map(str::to_owned)
             }
-            _ => None,
+            FocusRequest::Block(_) | FocusRequest::Window(_) => None,
         }
     }
 
@@ -171,6 +170,8 @@ mod tests {
     };
     use rex_core::{
         control::{self, Control},
+        focus_direction::Direction,
+        session::FocusRequest,
         stream,
     };
 
@@ -767,12 +768,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_directional_prediction_crosses_layers_and_ignores_zoom() {
-        let left = json!({"direction": "left", "wrap": true});
-        let right = json!({"direction": "right", "wrap": true});
+        let left = FocusRequest::Direction { direction: Direction::Left, wrap: true };
+        let right = FocusRequest::Direction { direction: Direction::Right, wrap: true };
         let (app, _peer, _msgs) = connect(47, float_view("f", None)).await;
-        assert_eq!(app.relative_focus_target("session.focus_direction", &left).as_deref(), Some("l"));
+        assert_eq!(app.relative_focus_target(&left).as_deref(), Some("l"));
         let (app, _peer, _msgs) = connect(47, float_view("l", Some("l"))).await;
-        assert_eq!(app.relative_focus_target("session.focus_direction", &right).as_deref(), Some("r"));
+        assert_eq!(app.relative_focus_target(&right).as_deref(), Some("r"));
     }
 
     fn split(direction: &str, ratio: f64, before: Value, after: Value) -> Value {
@@ -830,12 +831,8 @@ mod tests {
                 let placement = crate::layout::place_window(app.active_window().unwrap(), app.pane_area());
                 assert_eq!(placement.panes().map(|(_, r)| r.h).collect::<Vec<_>>(), [1; 4]);
             }
-            let payload = json!({"direction": direction, "wrap": wrap});
-            assert_eq!(
-                app.relative_focus_target("session.focus_direction", &payload).as_deref(),
-                Some(expected),
-                "{name}"
-            );
+            let request = FocusRequest::Direction { direction: Direction::parse(direction).unwrap(), wrap };
+            assert_eq!(app.relative_focus_target(&request).as_deref(), Some(expected), "{name}");
         }
     }
 
@@ -844,15 +841,15 @@ mod tests {
         let abc = split("vertical", 0.5, split("horizontal", 0.5, leaf("a"), leaf("b")), leaf("c"));
         let mut view = layout_view(abc, "b");
         let (mut app, _peer, _msgs) = connect_raw(47, view.clone()).await;
-        let down = json!({"direction": "down", "wrap": true});
-        let up = json!({"direction": "up", "wrap": true});
-        assert_eq!(app.relative_focus_target("session.focus_direction", &down).as_deref(), Some("c"));
+        let down = FocusRequest::Direction { direction: Direction::Down, wrap: true };
+        let up = FocusRequest::Direction { direction: Direction::Up, wrap: true };
+        assert_eq!(app.relative_focus_target(&down).as_deref(), Some("c"));
         view["revision"] = json!(2);
         view["windows"][0]["focused_block_id"] = json!("c");
         app.on_view(1, view.clone());
         view["revision"] = json!(1);
         view["windows"][0]["focused_block_id"] = json!("a");
         app.on_view(1, view);
-        assert_eq!(app.relative_focus_target("session.focus_direction", &up).as_deref(), Some("b"));
+        assert_eq!(app.relative_focus_target(&up).as_deref(), Some("b"));
     }
 }

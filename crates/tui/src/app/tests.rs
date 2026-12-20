@@ -9,6 +9,22 @@ pub(super) async fn expect_rpc(peer: &mut Peer, method: &str, payload: Value, re
     peer.answer(&request, reply).await;
 }
 
+pub(super) async fn expect_focus_wire(peer: &mut Peer, method: &str, ordered: &str, sorted: &str) -> Value {
+    let text = tokio::time::timeout(Duration::from_secs(4), peer.next_wire()).await.unwrap();
+    let request: Value = serde_json::from_str(&text).unwrap();
+    let id = &request["id"];
+    assert!(id.is_string(), "{text}");
+    // The workspace enables serde_json's preserve_order feature through the GUI.
+    let order = json!({"b": 0, "a": 0});
+    let expected = if order.as_object().unwrap().keys().next().is_some_and(|key| key == "b") {
+        format!(r#"{{"type":"request","id":{id},"method":"{method}","payload":{ordered}}}"#)
+    } else {
+        format!(r#"{{"id":{id},"method":"{method}","payload":{sorted},"type":"request"}}"#)
+    };
+    assert_eq!(text, expected);
+    request
+}
+
 pub(super) async fn expect_block_method(peer: &mut Peer, block: &str, method: &str, args: Value) {
     expect_rpc(
         peer,

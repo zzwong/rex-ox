@@ -1,7 +1,10 @@
 use std::time::Instant;
 
 use gpui_kit::prelude::*;
-use rex_core::{control, session};
+use rex_core::{
+    control,
+    session::{self, FocusRequest},
+};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -186,23 +189,18 @@ impl Workspace {
         if id == self.shown_id() && !self.was_destroyed() {
             match target {
                 SessionTarget::Show(aim) => {
-                    if let Some((method, payload)) = aim.map(|a| a.focus(&id)) {
-                        self.submit_selected_focus(method, payload, FocusErrors::Report);
+                    if let Some(aim) = aim {
+                        self.submit_selected_focus(&id, aim.focus(), FocusErrors::Report);
                     }
                     return;
                 }
                 SessionTarget::ExactTab(tab) => {
-                    let (method, payload) = crate::anything::Aim::Tab(tab.clone()).focus(&id);
-                    self.submit_selected_focus(method, payload, FocusErrors::AnythingTab(tab));
+                    self.submit_selected_focus(&id, FocusRequest::Window(tab.clone()), FocusErrors::AnythingTab(tab));
                     return;
                 }
                 SessionTarget::ExactPane(block) => {
                     // The server knows where the pane is, even if this window's view is behind.
-                    self.submit_selected_focus(
-                        "session.focus_block",
-                        json!({"session_id": id, "block_id": block}),
-                        FocusErrors::IgnoreMissing,
-                    );
+                    self.submit_selected_focus(&id, FocusRequest::Block(block), FocusErrors::IgnoreMissing);
                     return;
                 }
                 SessionTarget::Restored => {}
@@ -270,11 +268,11 @@ impl Workspace {
                 let mut view = match &destination {
                     SessionTarget::ExactTab(tab) => {
                         let result = async {
-                            let (method, payload) = crate::anything::Aim::Tab(tab.clone()).focus(&id);
+                            let focus = FocusRequest::Window(tab.clone());
                             let selected =
                                 match attach.attach_without_ownership_observed(&id, &mut attach_outcome).await {
                                     Ok(_) if !focus_wanted() => anyhow::bail!(TAB_PICK_FAILED),
-                                    Ok(_) => attach.socket.call(method, payload).await,
+                                    Ok(_) => attach.socket.call(focus.method(), focus.payload(&id)).await,
                                     Err(error) => Err(error),
                                 };
                             let focused = match selected {
@@ -309,9 +307,9 @@ impl Workspace {
                     }
                     SessionTarget::Show(aim) => {
                         // Retry a definite refusal after attaching, never an unknown result.
-                        let focus = aim.as_ref().filter(|_| focus_wanted()).map(|aim| aim.focus(&id));
+                        let focus = aim.as_ref().filter(|_| focus_wanted()).cloned().map(crate::anything::Aim::focus);
                         let refused = match &focus {
-                            Some((method, payload)) => match attach.socket.call(method, payload.clone()).await {
+                            Some(focus) => match attach.socket.call(focus.method(), focus.payload(&id)).await {
                                 Ok(_) => false,
                                 Err(e) if control::is_unanswered(&e) => {
                                     anyhow::bail!("Could not confirm the selection: {e}")
@@ -323,8 +321,8 @@ impl Workspace {
                         let view = attach.attach_without_ownership_observed(&id, &mut attach_outcome).await?;
                         if refused
                             && focus_wanted()
-                            && let Some((method, payload)) = focus
-                            && attach.socket.call(method, payload).await.is_ok()
+                            && let Some(focus) = focus
+                            && attach.socket.call(focus.method(), focus.payload(&id)).await.is_ok()
                             && let Ok(updated) = attach.socket.call("session.view", json!({"session_id": id})).await
                         {
                             session::unwrap_view(updated)

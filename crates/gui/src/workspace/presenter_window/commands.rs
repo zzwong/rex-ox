@@ -14,7 +14,7 @@ use crate::{
     workspace::{
         Command, Ordered,
         image_paste::PasteContent,
-        pane_focus::{FocusCompletion, FocusView},
+        pane_focus::{FocusCall, FocusCompletion, FocusView, command_direction},
     },
 };
 
@@ -195,6 +195,10 @@ impl Workspace {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        let direction = command_direction(&cmd);
+        if matches!(cmd, Command::Focus(_) | Command::FocusNoWrap(_)) && direction.is_none() {
+            return;
+        }
         let surface = SurfaceKey::Presenter(token);
         if cmd == Command::Paste {
             if self.refuse_during_directional_hold(surface, crate::workspace::directional_hold::PASTE_NOT_SENT, cx) {
@@ -207,8 +211,7 @@ impl Workspace {
         if cmd == Command::Paste && target.is_none() && self.reject_unpainted_presenter_input(token, cx) {
             return;
         }
-        let hold_pending =
-            matches!(cmd, Command::Focus(_) | Command::FocusNoWrap(_)) && self.directional_hold_pending(surface, cx);
+        let hold_pending = direction.is_some() && self.directional_hold_pending(surface, cx);
         let view = self.snapshot();
         let Some(scope) = self.presenters.scope(token).and_then(|scope| scope.resolve_in(view)) else { return };
         let (tab, loan) = match scope {
@@ -380,16 +383,14 @@ impl Workspace {
                     );
                 }
             }
-            Command::Focus(direction) | Command::FocusNoWrap(direction) => {
+            Command::Focus(_) | Command::FocusNoWrap(_) => {
+                let Some((direction, wrap)) = direction else { return };
                 if self.announced_after(session, self.view_floor()) {
                     return;
                 }
                 let Some(tab) = view.window(tab) else { return };
                 let recent = self.presenters.recent_panes(token);
-                if let Some(next) = self
-                    .directional_pane(tab, block, direction, matches!(cmd, Command::Focus(_)), &recent)
-                    .map(str::to_owned)
-                {
+                if let Some(next) = self.directional_pane(tab, block, direction, wrap, &recent).map(str::to_owned) {
                     self.focus_directional_presented_pane(&next);
                 }
             }
@@ -614,8 +615,7 @@ impl Workspace {
         let (sent, _) = tokio::sync::oneshot::channel();
         let _ = tx.send(Ordered::Focus {
             connection: target.connection,
-            method,
-            payload,
+            call: FocusCall::mutation(method, payload),
             sent,
             completed,
             ignore_missing: false,

@@ -1,5 +1,6 @@
 use super::*;
 use crate::workspace::tests::pin_test_quick_tab;
+use rex_core::focus_direction::Direction;
 
 fn zoom_view(field: &str) -> Value {
     let mut view = commands_view(false);
@@ -43,7 +44,10 @@ fn focus_out_of_zoom(name: &str, surface: &'static str, field: &'static str) {
                 let messages = start_ordered_worker(ws, &rt);
                 let detached = match surface {
                     "main" => {
-                        assert_eq!(ws.directional_pane(ws.stage_tab().unwrap(), TARGET, "right", true, &[]), Some(ALT));
+                        assert_eq!(
+                            ws.directional_pane(ws.stage_tab().unwrap(), TARGET, Direction::Right, true, &[]),
+                            Some(ALT)
+                        );
                         present(ws, "peer", cx);
                         None
                     }
@@ -211,12 +215,15 @@ fn directional_focus_crosses_layers_and_skips_lent_and_minimized_panes() {
                 view["windows"][1]["layers"][1]["bounds"][0] = json!(0.5);
                 show_test_snapshot(ws, view.clone());
                 let right = |ws: &Workspace| {
-                    ws.directional_pane(ws.stage_tab().unwrap(), TARGET, "right", true, &["card-pane"])
+                    ws.directional_pane(ws.stage_tab().unwrap(), TARGET, Direction::Right, true, &["card-pane"])
                         .unwrap()
                         .to_owned()
                 };
                 assert_eq!(right(ws), "card-pane");
-                assert_eq!(ws.directional_pane(ws.stage_tab().unwrap(), "card-pane", "left", true, &[]), Some(TARGET));
+                assert_eq!(
+                    ws.directional_pane(ws.stage_tab().unwrap(), "card-pane", Direction::Left, true, &[]),
+                    Some(TARGET)
+                );
                 let scope = Scope::Layer { tab: "presented".into(), layer: "card".into() };
                 ws.open_test_presenter_scope(scope, cx);
                 assert!(ws.lent_pane_presenter("card-pane").is_some());

@@ -14,7 +14,7 @@ use rex_core::{
         dropped::{DroppedState, SnapshotRecovery, TerminalState},
     },
     program::Process,
-    session::{self, SessionEntry, SessionList},
+    session::{self, FocusRequest, SessionEntry, SessionList},
     view::{Announced, SessionView},
 };
 use serde_json::{Value, json};
@@ -100,12 +100,8 @@ impl Target {
         match &self.location {
             Location::Session => {}
             Location::Window(window) => {
-                ctl.call_on_connection(
-                    connection,
-                    "session.focus_window",
-                    json!({"session_id": self.session, "window_id": window}),
-                )
-                .await?;
+                let focus = FocusRequest::Window(window.clone());
+                ctl.call_on_connection(connection, focus.method(), focus.payload(&self.session)).await?;
             }
             Location::Pane { block, .. } => {
                 ensure!(

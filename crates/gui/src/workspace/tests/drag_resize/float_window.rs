@@ -1358,9 +1358,9 @@ fn vacancy_after_drop_stays_fenced_until_client_edge_resize() {
 }
 
 fn check_focus(job: Ordered, block: &str) {
-    let Ordered::Focus { method, payload, .. } = job else { panic!("expected a focus request") };
-    assert_eq!(method, "session.focus_block");
-    assert_eq!(payload, json!({"session_id":SESSION,"block_id":block}));
+    let Ordered::Focus { call, .. } = job else { panic!("expected a focus request") };
+    assert_eq!(call.method(), "session.focus_block");
+    assert_eq!(call.into_payload(), json!({"session_id":SESSION,"block_id":block}));
 }
 
 macro_rules! release_tests {

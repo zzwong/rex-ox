@@ -1101,9 +1101,10 @@ fn held_peer_view_cannot_redirect_main_window_relative_focus() {
                         (rt, peer)
                     })
                     .unwrap();
-                let focus = rt.block_on(next_request(&mut peer));
-                assert_eq!(focus["method"], "session.focus_block", "must not start at the peer's focus");
-                assert_eq!(focus["payload"]["block_id"], "next");
+                rt.block_on(next_focus_wire(
+                    &mut peer,
+                    r#""method":"session.focus_block","payload":{"session_id":"fixture","block_id":"next"}}"#,
+                ));
             },
         );
     }
@@ -1142,10 +1143,28 @@ fn presenter_history_replays_only_a_displayed_pane() {
 
 #[::core::prelude::v1::test]
 fn ordinary_keys_and_relative_focus_use_server_routing() {
-    for (method, command) in [
-        ("session.focus_direction", Command::Focus("right")),
-        ("session.focus_next_pane", Command::CyclePane(true)),
-        ("session.focus_previous_pane", Command::CyclePane(false)),
+    for (command, expected) in [
+        (
+            Command::Focus("right"),
+            r#""method":"session.focus_direction","payload":{"session_id":"fixture","direction":"right","wrap":true}}"#,
+        ),
+        (
+            Command::FocusNoWrap("left"),
+            r#""method":"session.focus_direction","payload":{"session_id":"fixture","direction":"left","wrap":false}}"#,
+        ),
+        (
+            Command::CyclePane(true),
+            r#""method":"session.focus_next_pane","payload":{"session_id":"fixture","wrap":true}}"#,
+        ),
+        (
+            Command::CyclePane(false),
+            r#""method":"session.focus_previous_pane","payload":{"session_id":"fixture","wrap":true}}"#,
+        ),
+        (Command::NextTab, r#""method":"session.focus_next_window","payload":{"session_id":"fixture","wrap":true}}"#),
+        (
+            Command::PrevTab,
+            r#""method":"session.focus_previous_window","payload":{"session_id":"fixture","wrap":true}}"#,
+        ),
     ] {
         with_test_workspace(module_path!(), "ordinary_keys_and_relative_focus_use_server_routing", move |owner, cx| {
             let (rt, mut peer) = owner
@@ -1156,8 +1175,10 @@ fn ordinary_keys_and_relative_focus_use_server_routing() {
                     window.activate_window();
                     ws.take_keymap(&json!({"bindings":[{"keys":["alt+f6"],"action":crate::actions::KEY_FORWARD}]}));
                     ws.on_key_down(&binding_press(), window, cx);
-                    ws.command(command, cx);
-                    physical_text(ws, 'x', cx);
+                    ws.command(command.clone(), cx);
+                    if !matches!(command, Command::NextTab | Command::PrevTab) {
+                        physical_text(ws, 'x', cx);
+                    }
                     (rt, peer)
                 })
                 .unwrap();
@@ -1165,14 +1186,14 @@ fn ordinary_keys_and_relative_focus_use_server_routing() {
                 let binding = next_request(&mut peer).await;
                 assert_eq!(binding["method"], "client.key");
                 assert!(binding["payload"]["block_id"].is_null());
-                let focus = next_request(&mut peer).await;
-                assert_eq!(focus["method"], method);
-                assert!(focus["payload"]["block_id"].is_null());
+                let focus = next_focus_wire(&mut peer, expected).await;
                 answer_request(&mut peer, &focus, json!({"revision":2})).await;
-                let key = next_request(&mut peer).await;
-                assert_eq!(key["method"], "client.key");
-                assert!(key["payload"]["block_id"].is_null());
-                assert_eq!(key["payload"]["key"]["text"], "x");
+                if !matches!(command, Command::NextTab | Command::PrevTab) {
+                    let key = next_request(&mut peer).await;
+                    assert_eq!(key["method"], "client.key");
+                    assert!(key["payload"]["block_id"].is_null());
+                    assert_eq!(key["payload"]["key"]["text"], "x");
+                }
             });
         });
     }
@@ -1257,11 +1278,11 @@ fn click_orders_focus(name: &str, floating: bool) {
                 ws.with_surface(key, |ws| ws.focus_pane("next", cx)).unwrap();
             })
             .unwrap();
-        let Ordered::Focus { method, payload, completed: Some(focus), .. } = jobs.try_recv().unwrap() else {
+        let Ordered::Focus { call, completed: Some(focus), .. } = jobs.try_recv().unwrap() else {
             panic!("the click did not enqueue a pane choice");
         };
-        assert_eq!(method, "session.focus_block");
-        assert_eq!(payload["block_id"], "next");
+        assert_eq!(call.method(), "session.focus_block");
+        assert_eq!(call.into_payload()["block_id"], "next");
         let write = |cx: &mut App, letter| {
             presenter
                 .update(cx, |this, _, cx| {
@@ -1683,6 +1704,12 @@ async fn next_request(peer: &mut super::super::tests::TestPeer) -> Value {
     use futures::StreamExt;
     let message = tokio::time::timeout(std::time::Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap();
     serde_json::from_str(&message.into_text().unwrap()).unwrap()
+}
+
+async fn next_focus_wire(peer: &mut super::super::tests::TestPeer, expected: &str) -> Value {
+    use futures::StreamExt;
+    let message = tokio::time::timeout(std::time::Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap();
+    super::super::tests::assert_focus_wire(&message.into_text().unwrap(), expected)
 }
 
 async fn answer_request(peer: &mut super::super::tests::TestPeer, request: &Value, payload: Value) {

@@ -250,9 +250,15 @@ fn review_focus_minimize_finds_the_main_float_under_peer_focus() {
                 ws.ordered_tx = Some(tx);
                 let _earlier = ws.focus_order.track(ws.accepted_epoch());
                 ws.command(crate::workspace::Command::MinimizePane, cx);
-                assert!(matches!(rx.try_recv(), Ok(crate::workspace::Ordered::Focus { method: "session.set_layer_state", payload, .. })
-                    if payload["layer_id"] == "stays" && payload["state"] == "minimized"),
-                    "minimizing the visible float must enqueue a mutation for its layer");
+                let Ok(crate::workspace::Ordered::Focus { call, .. }) = rx.try_recv() else {
+                    panic!("expected a focus mutation")
+                };
+                assert_eq!(call.method(), "session.set_layer_state");
+                let payload = call.into_payload();
+                assert!(
+                    payload["layer_id"] == "stays" && payload["state"] == "minimized",
+                    "minimizing the visible float must enqueue a mutation for its layer"
+                );
                 fixture
             })
             .unwrap();

@@ -510,7 +510,7 @@ fn a_named_local_pane_in_the_pinned_main_window_needs_no_extra_frame() {
         cx.update_window(owner.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
         let mut reply = owner
             .update(cx, |ws, _, _| {
-                ws.submit_focus("session.focus_block", json!({"session_id":"fixture", "block_id":"main-pane"}));
+                ws.submit_focus(rex_core::session::FocusRequest::Block("main-pane".into()));
                 ws.local_pane_focus.as_ref().unwrap().revision.clone()
             })
             .unwrap();

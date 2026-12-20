@@ -8,7 +8,7 @@ use futures::FutureExt as _;
 use rex_core::{
     control::{self, Control},
     input::QueuedKeyTarget,
-    session,
+    session::{self, FocusRequest},
 };
 use serde_json::{Value, json};
 use tokio::sync::{OnceCell, mpsc, oneshot, watch};
@@ -16,7 +16,7 @@ use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 use super::{
     Attachments, FocusCompletion, Msg, SurfaceKey, SurfaceTarget, UndoOutcome, Workspace, image_paste, move_tab,
     navigation,
-    pane_focus::CancelledPresenterFocus,
+    pane_focus::{CancelledPresenterFocus, FocusCall},
     pane_write::{self, FailedPaneInput, PaneWrite},
     tiled_drag, transfer_tab,
     undo_close::undo_result,
@@ -48,8 +48,7 @@ pub(super) enum Ordered {
     CancelledTab(oneshot::Sender<()>),
     Focus {
         connection: u64,
-        method: &'static str,
-        payload: Value,
+        call: FocusCall,
         sent: oneshot::Sender<()>,
         completed: Option<FocusCompletion>,
         ignore_missing: bool,
@@ -269,7 +268,7 @@ impl OrderedTx {
             Ordered::Call(method, payload) | Ordered::RemoteCall(_, method, payload) => {
                 uses_server_focus(method, payload)
             }
-            Ordered::Focus { method, payload, .. } => uses_server_focus(method, payload),
+            Ordered::Focus { call, .. } => call.uses_server_focus(),
             _ => false,
         }
         .then(|| queue.focus_route.clone());
@@ -286,7 +285,12 @@ impl OrderedTx {
         let mut queue = self.queue.lock().unwrap();
         let Some(Queued { job, .. }) = queue.jobs.back_mut() else { return false };
         let Ordered::Focus {
-            method: "session.focus_window" | "session.focus_next_window" | "session.focus_previous_window",
+            call:
+                FocusCall::Select {
+                    request:
+                        FocusRequest::Window(_) | FocusRequest::NextWindow { .. } | FocusRequest::PreviousWindow { .. },
+                    ..
+                },
             completed: Some(focus),
             sent,
             ..
@@ -563,13 +567,13 @@ struct BulkMemory {
     completed: usize,
 }
 
-fn group_focus_request(
-    origin: Option<&crate::history::Location>,
+fn group_focus_request<'a>(
+    origin: Option<&'a crate::history::Location>,
     kind: Option<BulkKind>,
     total: usize,
     restored: &[UndoOutcome],
     unanswered: bool,
-) -> Option<(&'static str, Value)> {
+) -> Option<(&'a str, FocusRequest)> {
     if total <= 1 || restored.is_empty() || unanswered {
         return None;
     }
@@ -590,14 +594,11 @@ fn group_focus_request(
     if !same_session || origin_restored {
         return None;
     }
-    match kind? {
-        BulkKind::Tabs => {
-            Some(("session.focus_window", json!({"session_id": &origin.session, "window_id": &origin.tab})))
-        }
-        BulkKind::Panes => {
-            Some(("session.focus_block", json!({"session_id": &origin.session, "block_id": &origin.pane})))
-        }
-    }
+    let request = match kind? {
+        BulkKind::Tabs => FocusRequest::Window(origin.tab.clone()),
+        BulkKind::Panes => FocusRequest::Block(origin.pane.clone()),
+    };
+    Some((&origin.session, request))
 }
 
 pub(super) async fn run_ordered(
@@ -697,14 +698,19 @@ pub(super) async fn run_ordered(
                 let _ = sent.send(());
                 continue;
             }
-            Ordered::Focus { connection, method, payload, sent, completed, ignore_missing, error_notice } => {
+            Ordered::Focus { connection, call, sent, completed, ignore_missing, error_notice } => {
+                let selects_block = matches!(call.selection(), Some(FocusRequest::Block(_)));
+                let method = call.method();
                 let answer = if let Some(focus) = completed.as_ref()
                     && let Some(target) = focus.surface.clone()
                 {
                     let worker = worker.clone();
-                    let submit =
-                        move || FocusRoute::submit(route, || worker.request_on_connection(connection, method, payload));
-                    if method == "session.focus_block" && focus.directional {
+                    let submit = move || {
+                        FocusRoute::submit(route, || {
+                            worker.request_on_connection(connection, method, call.into_payload())
+                        })
+                    };
+                    if selects_block && focus.directional {
                         target.submit_directional_focus(&replies, submit).await
                     } else if method == "client.action" {
                         target.submit_binding(&replies, focus, submit).await
@@ -712,10 +718,10 @@ pub(super) async fn run_ordered(
                         target.submit(&replies, move |_, _| submit()).await
                     }
                 } else {
-                    FocusRoute::submit(route, || worker.request_on_connection(connection, method, payload))
+                    FocusRoute::submit(route, || worker.request_on_connection(connection, method, call.into_payload()))
                 };
                 let Some(answer) = answer else {
-                    if method == "session.focus_block"
+                    if selects_block
                         && let Some(focus) = completed
                         && let Some(SurfaceKey::Presenter(token)) =
                             focus.surface.as_ref().map(SurfaceTarget::surface_key)
@@ -978,9 +984,10 @@ pub(super) async fn run_ordered(
                     } else {
                         kind.map(|kind| UndoOutcome::Group { kind, total, restored, unanswered, failure })
                     };
-                    if let Some((method, payload)) = focus_request {
+                    if let Some((session, request)) = focus_request {
                         // Best effort: if it fails, focus stays on what the last undo reopened.
-                        let focused = worker.request_on_connection(connection, method, payload).await;
+                        let focused =
+                            worker.request_on_connection(connection, request.method(), request.payload(session)).await;
                         unknown |= focused.as_ref().is_err_and(control::is_outcome_unknown);
                     }
                     if let Some(focus) = focus {

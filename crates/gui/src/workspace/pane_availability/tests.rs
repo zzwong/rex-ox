@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use futures::{SinkExt, StreamExt};
 use gpui_kit::{App, WindowHandle};
-use rex_core::keys::RexKey;
+use rex_core::{keys::RexKey, session::FocusRequest};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio_tungstenite::tungstenite::Message;
@@ -318,7 +318,7 @@ fn relative_focus_away_from_an_unavailable_pane_leaves_typing_for_the_new_pane()
             let (rt, mut peer) = attach(owner, cx, two_pane_view(1, "pane", Some(crashed())));
             owner
                 .update(cx, |ws, _, cx| {
-                    ws.submit_focus("session.focus_next_pane", json!({"session_id": "fixture", "wrap": true}));
+                    ws.submit_focus(FocusRequest::NextPane { wrap: true });
                     ws.send_key(RexKey::typed('x'), cx);
                 })
                 .unwrap();
@@ -346,7 +346,7 @@ fn relative_focus_toward_an_unavailable_pane_discards_typing() {
         let (rt, mut peer) = attach(owner, cx, two_pane_view(1, "shell", Some(crashed())));
         owner
             .update(cx, |ws, _, cx| {
-                ws.submit_focus("session.focus_next_pane", json!({"session_id": "fixture", "wrap": true}));
+                ws.submit_focus(FocusRequest::NextPane { wrap: true });
                 ws.send_key(RexKey::typed('x'), cx);
             })
             .unwrap();

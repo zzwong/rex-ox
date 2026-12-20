@@ -31,7 +31,7 @@ use rex_core::{
     program_resume::{Inspection, Record, Refusal, Source, State},
     prompt::Answer,
     session::{
-        self, LaunchTarget, attach_on_connection, checked_list_sessions_on_connection,
+        self, FocusRequest, LaunchTarget, attach_on_connection, checked_list_sessions_on_connection,
         create::{CreateAction, CreateSession, NewWindow, ShellCreate, is_create_unconfirmed},
         create_session_on_connection, list_sessions, pick_launch_target, pick_session_on_connection,
     },
@@ -911,10 +911,6 @@ impl App {
     }
 
     fn call_on(&mut self, connection: u64, method: &str, payload: Value) {
-        if method.starts_with("session.focus_") {
-            self.end_relative_focus(relative_focus::KEYS_UNCONFIRMED);
-            self.reset_navigation();
-        }
         let response = self.attachment.control().request_on_connection(connection, method, payload);
         let (tx, method) = (self.msg_tx.clone(), method.to_owned());
         self.tasks.spawn(async move {

@@ -1,6 +1,6 @@
 use super::{
     test_peer::Peer,
-    tests::{answer_program_status, key, no_request, prefix, received_key},
+    tests::{answer_program_status, expect_focus_wire, key, no_request, prefix, received_key},
     *,
 };
 
@@ -106,6 +106,43 @@ async fn create_after_click_targets_clicked_pane_before_focus_reply() {
 }
 
 #[tokio::test]
+async fn relative_focus_wire_matches_each_command() {
+    let context = CommandContext { connection: Some(1), layout_epoch: None };
+    for (command, direction) in [
+        (Command::FocusLeft, "left"),
+        (Command::FocusRight, "right"),
+        (Command::FocusUp, "up"),
+        (Command::FocusDown, "down"),
+    ] {
+        let (mut app, mut peer, ..) = fixture(false).await;
+        app.command(command, context, KeyEventKind::Press);
+        expect_direction_wire(&mut peer, direction).await;
+        app.attachment.control().close();
+    }
+    for (command, method) in [
+        (Command::NextPane, "session.focus_next_pane"),
+        (Command::NextWindow, "session.focus_next_window"),
+        (Command::PreviousWindow, "session.focus_previous_window"),
+    ] {
+        let (mut app, mut peer, ..) = fixture(false).await;
+        app.command(command, context, KeyEventKind::Press);
+        let payload = r#"{"session_id":"s","wrap":true}"#;
+        expect_focus_wire(&mut peer, method, payload, payload).await;
+        app.attachment.control().close();
+    }
+}
+
+async fn expect_direction_wire(peer: &mut Peer, direction: &str) -> Value {
+    expect_focus_wire(
+        peer,
+        "session.focus_direction",
+        &format!(r#"{{"session_id":"s","direction":"{direction}","wrap":true}}"#),
+        &format!(r#"{{"direction":"{direction}","session_id":"s","wrap":true}}"#),
+    )
+    .await
+}
+
+#[tokio::test]
 async fn focus_command_waits_for_the_new_window() {
     let (mut app, mut peer, mut msgs) = fixture(false).await;
     let directory = start(&mut app, &mut peer, 'c', "Opening a window…").await;
@@ -129,8 +166,7 @@ async fn focus_command_waits_for_the_new_window() {
     receive(&mut app, &mut msgs).await;
     assert!(!paint(&mut app).contains("Opening a window"));
     assert!(app.replay_shell_commands().is_none());
-    let focus = expect(&mut peer, "session.focus_direction").await;
-    assert_eq!(focus["payload"], json!({"session_id":"s", "direction":"left", "wrap":true}));
+    let focus = expect_direction_wire(&mut peer, "left").await;
     assert_eq!(server_view["active_window_id"], "new");
     server_view["windows"][0]["focused_block_id"] = json!("new-left");
     server_view["revision"] = json!(3);

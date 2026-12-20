@@ -10,7 +10,10 @@ use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 
 use super::*;
 use crate::{
-    app::{Inbox, data_chunk, install_fixture_stream, open_snapshot, snapshot_chunk, test_peer::Peer},
+    app::{
+        Inbox, data_chunk, install_fixture_stream, open_snapshot, snapshot_chunk, test_peer::Peer,
+        tests::expect_focus_wire,
+    },
     input::{Input, InputTarget, KeyInfo, Received},
     layout::place_window,
 };
@@ -211,8 +214,13 @@ async fn paste_guard_rechecks_mode_when_focus_finishes_after_approval() {
     let (mut app, mut inbox, mut peer, _, mut events) = fixture().await;
     data_chunk(&mut app, 2, "right", b"\x1b[?2004l");
     app.focus_pointer_pane("right");
-    let focus = peer.next().await;
-    assert_eq!(focus["method"], "session.focus_block");
+    let focus = expect_focus_wire(
+        &mut peer,
+        "session.focus_block",
+        r#"{"session_id":"s","block_id":"right"}"#,
+        r#"{"block_id":"right","session_id":"s"}"#,
+    )
+    .await;
     input(&mut app, Event::Paste("Alpha\nBeta".into()));
     app.render_to(&mut Vec::new()).unwrap();
     answer_first_frame(&mut peer).await;
@@ -228,6 +236,16 @@ async fn paste_guard_rechecks_mode_when_focus_finishes_after_approval() {
     peer.answer(&call, view).await;
     deliver(&mut app, &mut inbox, &mut events).await;
     expect_write(&mut peer, "right", "\x1b[200~Alpha\nBeta\x1b[201~").await;
+}
+
+#[tokio::test]
+async fn pointer_window_focus_wire_names_only_the_window() {
+    for window in ["w", "missing"] {
+        let (mut app, _, mut peer, ..) = fixture().await;
+        app.focus_pointer_window(window.into());
+        let payload = format!(r#"{{"session_id":"s","window_id":"{window}"}}"#);
+        expect_focus_wire(&mut peer, "session.focus_window", &payload, &payload).await;
+    }
 }
 
 #[tokio::test]

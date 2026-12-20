@@ -333,12 +333,30 @@ fn collision_label(id: &str, name: &str, sessions: &[SessionEntry]) -> Option<St
     Some(session_name(&(prefix + &suffix), &sessions.iter().map(|s| s.label.as_str()).collect()))
 }
 
+pub(super) enum AttachCall {
+    Attach,
+    View,
+    Rename(String),
+    Focus(session::FocusRequest),
+}
+
+impl AttachCall {
+    pub(super) fn request(self, session: &str) -> (&'static str, Value) {
+        match self {
+            Self::Attach => ("session.attach", json!({"session_id": session})),
+            Self::View => ("session.view", json!({"session_id": session})),
+            Self::Rename(label) => ("session.set_label", json!({"session_id": session, "label": label})),
+            Self::Focus(focus) => (focus.method(), focus.payload(session)),
+        }
+    }
+}
+
 pub(super) async fn attach<F: Future<Output = Result<Value>>>(
     id: &str,
     tab: &str,
     name: &str,
     sessions: &[SessionEntry],
-    mut call: impl FnMut(&'static str, Value) -> F,
+    mut call: impl FnMut(AttachCall) -> F,
 ) -> Result<(Value, Option<String>)> {
     fn exact_window<'v>(raw: &'v Value, id: &str, tab: &str) -> Result<rex_core::view::Window<'v>> {
         let view = SessionView::of(raw);
@@ -346,22 +364,22 @@ pub(super) async fn attach<F: Future<Output = Result<Value>>>(
         view.window(tab).context("The tab is no longer in its destination")
     }
 
-    let target = json!({"session_id": id});
-    let initial = session::unwrap_view(call("session.attach", target.clone()).await?);
+    let initial = session::unwrap_view(call(AttachCall::Attach).await?);
     exact_window(&initial, id, tab)?;
     let mut warnings = Vec::new();
     if initial["label"].as_str() == Some(name)
         && let Some(label) = collision_label(id, name, sessions)
-        && let Err(e) = call("session.set_label", json!({"session_id":id, "label":label})).await
+        && let Err(e) = call(AttachCall::Rename(label)).await
     {
         warnings.push(format!("Session rename not confirmed: {e:#}"));
     }
     // The moved tab may have closed or lost focus before the new window opens.
-    let mut fresh = session::unwrap_view(call("session.view", target.clone()).await?);
+    let mut fresh = session::unwrap_view(call(AttachCall::View).await?);
     exact_window(&fresh, id, tab)?;
     if SessionView::of(&fresh).active_window_id() != Some(tab) {
-        let focused = call("session.focus_window", json!({"session_id":id, "window_id":tab})).await;
-        fresh = session::unwrap_view(call("session.view", target).await?);
+        let focus = session::FocusRequest::Window(tab.to_owned());
+        let focused = call(AttachCall::Focus(focus)).await;
+        fresh = session::unwrap_view(call(AttachCall::View).await?);
         exact_window(&fresh, id, tab)?;
         if SessionView::of(&fresh).active_window_id() != Some(tab) {
             focused.context("Could not confirm the moved tab is active")?;

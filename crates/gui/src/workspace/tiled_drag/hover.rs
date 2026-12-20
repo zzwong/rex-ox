@@ -256,13 +256,8 @@ impl Focus {
             return Ok(false);
         }
         let answer = self.gate.submit(|| {
-            ctl.request_on_connection(
-                self.connection,
-                "session.focus_window",
-                json!({
-                    "session_id": self.session, "window_id": self.to,
-                }),
-            )
+            let focus = session::FocusRequest::Window(self.to.clone());
+            ctl.request_on_connection(self.connection, focus.method(), focus.payload(&self.session))
         });
         let Some(answer) = answer else { return Ok(false) };
         let result = answer.await;

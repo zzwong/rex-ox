@@ -2372,6 +2372,15 @@ fn view_activity_reopens_a_collapsed_sidebar_and_focuses_its_list() {
 
 mod picker_install_tests;
 
+pub(in crate::workspace) fn assert_focus_wire(text: &str, expected: &str) -> Value {
+    let request: Value = serde_json::from_str(text).unwrap();
+    let id = &request["id"];
+    assert!(id.is_string(), "{text}");
+    let prefix = format!(r#"{{"type":"request","id":{id},"#);
+    assert_eq!(text.strip_prefix(&prefix), Some(expected), "{text}");
+    request
+}
+
 #[::core::prelude::v1::test]
 fn quick_switcher_routes_only_when_both_settings_are_on() {
     use crate::palette::{Action, Mode};

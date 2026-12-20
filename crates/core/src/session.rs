@@ -9,6 +9,7 @@ use crate::view::{Block, SessionView, Window};
 mod attachment;
 pub mod close;
 pub mod create;
+mod focus;
 mod list;
 mod pairing;
 mod resize;
@@ -23,6 +24,7 @@ pub use attachment::{
     read_exact_host_view, select_attached_pane, switch,
 };
 use create::{CreateSession, NewWindow, is_create_unconfirmed};
+pub use focus::FocusRequest;
 pub use list::bootstrap_inventory;
 pub use list::{
     SessionEntry, SessionList, attach_all, attach_all_on_connection, bootstrap, bootstrap_on_connection,
