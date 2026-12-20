@@ -154,7 +154,12 @@ impl App {
     }
 
     fn mouse_down(&mut self, x: u16, y: u16, button: MouseButton, modifiers: KeyModifiers) {
-        if self.placement.pane_heading_at(x, y) {
+        if let Some(block) = self.placement.pane_heading_at(x, y) {
+            if button == MouseButton::Left && self.drag.is_none() {
+                let block = block.to_owned();
+                self.clear_selection();
+                self.focus_pointer_pane(&block);
+            }
             return;
         }
         let shift = modifiers.contains(KeyModifiers::SHIFT);
@@ -197,7 +202,7 @@ impl App {
     }
 
     fn mouse_wheel(&mut self, x: u16, y: u16, up: bool, mods: Mods) {
-        if self.placement.pane_heading_at(x, y) {
+        if self.placement.pane_heading_at(x, y).is_some() {
             return;
         }
         let target = match &self.pointer.capture {

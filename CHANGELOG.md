@@ -11,7 +11,7 @@ releases, see [stable recipe pins][pins].
 
 ### Added
 
-- `rex-tui` shows the host label on panes that run on another server when Rex reports their host. It shows **Another host** when the label is unavailable. Local panes look the same.
+- `rex-tui` shows the host label on panes that run on another server when Rex reports their host. Click the label to focus the pane. When the label is unavailable, the pane shows **Another host**. Local panes look the same.
 
 ### Changed
 

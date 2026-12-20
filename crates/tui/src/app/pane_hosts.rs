@@ -35,13 +35,12 @@ impl App {
         });
     }
 
-    pub(super) fn pane_host_heading(&self, block: &str, frame_label: Option<&str>, width: u16) -> Option<String> {
+    pub(super) fn pane_host_heading(&self, block: &str, width: u16) -> Option<String> {
         let row = self.attachment.view().block(block)?;
         let id = row.host()?;
         let host =
             if self.accepts(self.attachment.generation()) { self.pane_hosts.label(Some(id))? } else { ANOTHER_HOST };
-        let title = frame_label.or_else(|| session::block_label(row));
-        let base = match title {
+        let base = match session::block_label(row) {
             Some(title) => title.to_owned(),
             None => {
                 let interface = rex_core::block_view::Interface::of_row(row.raw());
@@ -57,7 +56,7 @@ impl App {
 fn fit_heading(base: &str, host: &str, width: usize) -> String {
     let host = cell_prefix(host, width);
     let base = base.replace(|ch| !display_text::safe_character(ch), " ");
-    let base = cell_prefix(base.trim(), width.saturating_sub(host.width() + " · ".width())).trim_end();
+    let base = cell_prefix(base.trim(), width.saturating_sub(columns(host) + columns(" · "))).trim_end();
     title(base, Some(host)).into_owned()
 }
 

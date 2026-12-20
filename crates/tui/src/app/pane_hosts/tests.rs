@@ -9,6 +9,8 @@ use crate::app::{
     tests::{BrokenFrame, no_request, recovery_fixture_at, send_call_event},
 };
 
+mod paint;
+
 const HOST: &str = "host:fixture";
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -242,11 +244,11 @@ async fn pane_host_headings_follow_zoom_float_layers_and_tiny_grids() {
     assert!(screen_row(&app, one.y - 1).contains("Shell · Another host"));
     assert!(screen_row(&app, remote.y - 1).contains("Shell · Another host"));
     assert_eq!(far.y, top + 2);
-    assert!(app.placement.pane_heading_at(far.x, far.y - 1));
+    assert_eq!(app.placement.pane_heading_at(far.x, far.y - 1), Some("far"));
     assert_eq!(app.placement.content_at(far.x, far.y - 1), None);
     assert_eq!(app.placement.content_at(far.x, far.y), Some(("far", far)));
     assert_eq!(app.placement.content_at(one.x, one.y), Some(("one", one)));
-    assert!(!app.placement.pane_heading_at(one.x, remote.y - 1));
+    assert_eq!(app.placement.pane_heading_at(one.x, remote.y - 1), None);
     assert_eq!(app.placement.content_at(one.x, remote.y - 1), Some(("one", one)));
     assert_eq!(app.placement.content_rect("near").unwrap().y, top + 1);
     assert_eq!(app.placement.content_rect("local").unwrap().y, 0);
@@ -280,8 +282,8 @@ async fn pane_host_headings_follow_zoom_float_layers_and_tiny_grids() {
     paint(&mut app);
     assert_eq!(app.placement.panes().count(), 1);
     assert_eq!(app.placement.content_rect("far").unwrap().y, 2);
-    assert!(app.placement.pane_heading_at(1, 1));
-    assert!(!app.placement.pane_heading_at(1, 0));
+    assert_eq!(app.placement.pane_heading_at(1, 1), Some("far"));
+    assert_eq!(app.placement.pane_heading_at(1, 0), None);
 }
 
 #[tokio::test]

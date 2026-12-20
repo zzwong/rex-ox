@@ -312,7 +312,8 @@ usual appearance, including on stable Rex Server 1.0.1 at API r31.
 A single-pane float uses its existing frame. A tiled pane, an unframed
 zoomed pane, or a pane in a split float uses its first row for the label,
 leaving one fewer row for content. If the pane has only one row, that row
-keeps its content. Renaming a host does not resize its panes.
+keeps its content. Click a pane's label to focus the pane without sending
+a mouse press to the terminal. Renaming a host does not resize its panes.
 
 ## Prefix keys
 

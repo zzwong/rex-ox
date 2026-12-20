@@ -1,11 +1,11 @@
 //! Pieces of the client's own interface drawn over the panes.
 
 use crossterm::style::Color;
-use unicode_width::UnicodeWidthStr as _;
 
 use crate::{
     frame::{Cell, Frame},
     layout::Rect,
+    status_line::columns,
 };
 
 pub use rex_core::session::has_default_label;
@@ -121,7 +121,7 @@ pub fn draw_box(f: &mut Frame, r: Rect, label: &str, style: &Cell) {
 
 pub fn draw_border_label(f: &mut Frame, x: u16, y: u16, width: u16, label: &str, style: &Cell) {
     if !label.is_empty() {
-        if label.width() + 2 <= usize::from(width) {
+        if columns(label) + 2 <= usize::from(width) {
             f.put_clipped(x, y, width, &format!(" {label} "), style);
         } else {
             f.put_clipped(x, y, width, label, style);

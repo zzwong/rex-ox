@@ -128,18 +128,18 @@ impl Layer {
 }
 
 impl Placement {
-    pub fn add_pane_headings(&mut self, mut heading: impl FnMut(&str, Option<&str>, u16) -> Option<String>) {
+    pub fn add_pane_headings(&mut self, mut heading: impl FnMut(&str, u16) -> Option<String>) {
         for layer in &mut self.layers {
             if let Some(frame) = &mut layer.frame
                 && let Some(id) = &frame.single_pane
             {
-                frame.host_heading = heading(id, Some(&frame.label), frame.rect.w.saturating_sub(2));
+                frame.host_heading = heading(id, frame.rect.w.saturating_sub(2));
             }
             let framed_pane = layer.frame.as_ref().and_then(|frame| frame.single_pane.as_deref());
             for (id, rect) in &layer.panes {
                 if rect.h > 1
                     && framed_pane != Some(id)
-                    && let Some(text) = heading(id, None, rect.w)
+                    && let Some(text) = heading(id, rect.w)
                 {
                     let content = Rect { y: rect.y + 1, h: rect.h - 1, ..*rect };
                     layer.pane_headings.insert(id.clone(), PaneHeading { text, content });
@@ -156,6 +156,7 @@ impl Placement {
     }
 
     pub fn content_at(&self, x: u16, y: u16) -> Option<(&str, Rect)> {
+        // A float can cover the pane below even where the float has no content cell.
         let (layer, (id, outer)) = self
             .layers_at(x, y)
             .find_map(|layer| Some((layer, layer.panes.iter().rev().find(|(_, r)| r.contains(x, y))?)))?;
@@ -163,10 +164,16 @@ impl Placement {
         rect.contains(x, y).then_some((id, rect))
     }
 
-    pub fn pane_heading_at(&self, x: u16, y: u16) -> bool {
-        self.layers_at(x, y).any(|layer| {
-            layer.frame.as_ref().is_some_and(|f| f.host_heading.is_some() && f.rect.y == y && f.rect.contains(x, y))
-                || layer.pane_headings.values().any(|h| h.row().contains(x, y))
+    pub fn pane_heading_at(&self, x: u16, y: u16) -> Option<&str> {
+        self.layers_at(x, y).find_map(|layer| {
+            if let Some(frame) = &layer.frame
+                && frame.host_heading.is_some()
+                && frame.rect.y == y
+                && frame.rect.contains(x, y)
+            {
+                return frame.single_pane.as_deref();
+            }
+            layer.pane_headings.iter().find_map(|(id, heading)| heading.row().contains(x, y).then_some(id.as_str()))
         })
     }
 

@@ -234,7 +234,14 @@ impl App {
                 }
             }
             Event::Mouse(m) if self.host_picker.is_none() && self.overlay.is_none() && self.copy_mode.is_none() => {
-                self.on_mouse(m)
+                use crossterm::event::MouseEventKind::{Down, ScrollDown, ScrollLeft, ScrollRight, ScrollUp};
+                // A repaint can put terminal content where the user clicked a heading.
+                if !matches!(m.kind, Down(_) | ScrollUp | ScrollDown | ScrollLeft | ScrollRight)
+                    || (received.target.layout_epoch() == Some(self.display.epoch())
+                        && received.target == self.display.target())
+                {
+                    self.on_mouse(m);
+                }
             }
             _ => {}
         }

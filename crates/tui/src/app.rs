@@ -976,10 +976,7 @@ impl App {
             },
             control::Event::Lost(why) => self.on_lost(why),
             control::Event::Back { resumed, connection } => self.on_back(connection, resumed),
-            control::Event::Gone(why) => {
-                self.pane_hosts.reset(None);
-                return Some(why);
-            }
+            control::Event::Gone(why) => return Some(why),
         }
         None
     }
@@ -1023,7 +1020,6 @@ impl App {
                 | AppMsg::PaneHosts(_)
         ) && let Some(reason) = self.drain_control(events)
         {
-            self.pane_hosts.reset(None);
             return Some(reason);
         }
         if let AppMsg::Repaired(repaired) = msg {
