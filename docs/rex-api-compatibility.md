@@ -2036,9 +2036,10 @@ nine tie cases gave the same answers at r30 and r31 within each build.
 The two newer builds still used recency at both pins; stable 1.0.1 did not.
 
 Both clients predict in-flight focus with the newer rule, and `rex-gui`
-uses it when it picks a local target. On 1.0.1, text typed into `rex-tui`
-before the next view can go to the predicted pane instead of the one Rex
-selects. Wait for the new pane to get focus before typing.
+uses it when it picks a local target, so on 1.0.1 those moves can land on
+a different pane than the ordinary main window would. On 1.0.1, text typed
+into `rex-tui` before the next view can go to the predicted pane instead
+of the one Rex selects. Wait for the new pane to get focus before typing.
 
 Both clients compare layout fractions from the server view. Pane gaps,
 minimum drawn sizes and cell rounding do not change the result. A pane

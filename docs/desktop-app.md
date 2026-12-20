@@ -1205,9 +1205,9 @@ In the ordinary main window Rex picks the target. In a window opened with
 Quick Terminal, and in the main window while such a window is open, Rex Ox
 picks it with the same rule. It compares layout fractions, so gaps and
 minimum drawn sizes do not affect the target. It skips minimized cards and
-panes in other windows. If a move in a tab window is cancelled because its
-destination is no longer available there, select a pane when you see
-“Select a pane to resume typing.”
+panes in other windows. If a move in a tab or pane window is cancelled
+because its destination is no longer available there, select a pane when
+you see “Select a pane to resume typing.”
 
 Known limits:
 
