@@ -29,6 +29,55 @@ fn directional_focus_only_disables_wrap_when_asked() {
 }
 
 #[::core::prelude::v1::test]
+fn explicit_focus_wire_keeps_the_choice_and_its_session() {
+    use crate::{anything::Aim, workspace::tests::*};
+    use futures::StreamExt;
+
+    for (session, aim, queued, expected) in [
+        (
+            "fixture",
+            Aim::Pane("b1".into()),
+            false,
+            r#""method":"session.focus_block","payload":{"session_id":"fixture","block_id":"b1"}}"#,
+        ),
+        (
+            "fixture",
+            Aim::Tab("w1".into()),
+            true,
+            r#""method":"session.focus_window","payload":{"session_id":"fixture","window_id":"w1"}}"#,
+        ),
+        (
+            "lab-beta",
+            Aim::Tab("other".into()),
+            false,
+            r#""method":"session.focus_window","payload":{"session_id":"lab-beta","window_id":"other"}}"#,
+        ),
+    ] {
+        with_test_workspace(module_path!(), "explicit_focus_wire_keeps_the_choice_and_its_session", move |owner, cx| {
+            let (rt, mut peer) = owner
+                .update(cx, |ws, _, _| {
+                    let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                    let _held = queued.then(|| ws.focus_order.track(ws.accepted_epoch()));
+                    if queued {
+                        start_ordered_worker(ws, &rt);
+                    }
+                    ws.switch_to_place(session.into(), Some(aim));
+                    (rt, peer)
+                })
+                .unwrap();
+            rt.block_on(async {
+                let message = tokio::time::timeout(std::time::Duration::from_secs(2), peer.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_focus_wire(&message.into_text().unwrap(), expected);
+            });
+        });
+    }
+}
+
+#[::core::prelude::v1::test]
 fn tab_choices_wait_for_submission_of_queued_undo_and_focus() {
     let mut order = FocusOrder::default();
     assert!(!order.pending(1));
