@@ -302,6 +302,63 @@ impl CloseGuard {
     }
 }
 
+/// An `on_hover` handler that marks `key` as under the pointer, for
+/// [`Workspace::hover_amount`].
+pub fn hover_tracker(key: String) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    move |hovered, window, cx| {
+        // With motion off, nothing else redraws for a hover alone.
+        if HoverCallbacks::for_app(cx).track_highlight(&key, *hovered) {
+            window.refresh();
+        }
+    }
+}
+
+/// A tooltip for `element`, labelled `label` with the keys that do the same,
+/// anchored to the control rather than the pointer.
+pub(crate) fn hint_tip(
+    element: Stateful<Div>,
+    key: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    hint: Option<String>,
+    above: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let side = if above { crate::tooltip::Side::Above } else { crate::tooltip::Side::Below };
+    crate::tooltip::anchor(element, key, label, hint, side, theme)
+}
+
+/// The name and key a control's tooltip shows: the action's name, and the
+/// key the user's bindings give it, if they give it one.
+pub(crate) fn tip_text(label: &str, cmd: &Command, keys: &crate::keybind::Keymap) -> (String, Option<String>) {
+    (label.to_owned(), keys.hint(cmd))
+}
+
+/// A tooltip for a control that runs `cmd`, after the same rest as a pane
+/// header's button.
+pub(crate) fn command_tip(
+    element: Stateful<Div>,
+    key: impl Into<SharedString>,
+    label: &str,
+    cmd: &Command,
+    keys: &crate::keybind::Keymap,
+    above: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let (label, hint) = tip_text(label, cmd, keys);
+    hint_tip(element, key, label, hint, above, theme)
+}
+
+/// A tooltip that only names the control, for one with no action to run.
+pub(crate) fn plain_tip(
+    element: Stateful<Div>,
+    key: impl Into<SharedString>,
+    label: &str,
+    above: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    hint_tip(element, key, label, None, above, theme)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,61 +418,4 @@ mod tests {
         assert!(guard.press("tab", start + ms(210) + crate::chrome::DOUBLE_CLICK));
         assert!(guard.take_press("tab"));
     }
-}
-
-/// An `on_hover` handler that marks `key` as under the pointer, for
-/// [`Workspace::hover_amount`].
-pub fn hover_tracker(key: String) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
-    move |hovered, window, cx| {
-        // With motion off, nothing else redraws for a hover alone.
-        if HoverCallbacks::for_app(cx).track_highlight(&key, *hovered) {
-            window.refresh();
-        }
-    }
-}
-
-/// A tooltip for `element`, labelled `label` with the keys that do the same,
-/// anchored to the control rather than the pointer.
-pub(crate) fn hint_tip(
-    element: Stateful<Div>,
-    key: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    hint: Option<String>,
-    above: bool,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let side = if above { crate::tooltip::Side::Above } else { crate::tooltip::Side::Below };
-    crate::tooltip::anchor(element, key, label, hint, side, theme)
-}
-
-/// The name and key a control's tooltip shows: the action's name, and the
-/// key the user's bindings give it, if they give it one.
-pub(crate) fn tip_text(label: &str, cmd: &Command, keys: &crate::keybind::Keymap) -> (String, Option<String>) {
-    (label.to_owned(), keys.hint(cmd))
-}
-
-/// A tooltip for a control that runs `cmd`, after the same rest as a pane
-/// header's button.
-pub(crate) fn command_tip(
-    element: Stateful<Div>,
-    key: impl Into<SharedString>,
-    label: &str,
-    cmd: &Command,
-    keys: &crate::keybind::Keymap,
-    above: bool,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let (label, hint) = tip_text(label, cmd, keys);
-    hint_tip(element, key, label, hint, above, theme)
-}
-
-/// A tooltip that only names the control, for one with no action to run.
-pub(crate) fn plain_tip(
-    element: Stateful<Div>,
-    key: impl Into<SharedString>,
-    label: &str,
-    above: bool,
-    theme: &Theme,
-) -> Stateful<Div> {
-    hint_tip(element, key, label, None, above, theme)
 }
