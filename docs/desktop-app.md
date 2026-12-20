@@ -1197,15 +1197,17 @@ in that direction. Tiled and floating panes count as one set, so a move can
 go from a tiled pane into a floating card and back. Of two panes at the same
 distance, the one you focused most recently wins. With nothing ahead, the
 move wraps to the far side. In a single row, **Focus Pane Down** moves to a
-pane beside the current one. Zoom does not change the target. If a move
-lands on a pane hidden by zoom, the zoom ends.
+pane beside the current one. Moving from a zoomed tile or fullscreen
+floating card to a hidden tile ends the zoom.
 
 In the ordinary main window Rex picks the target. In a window opened with
 **Show Tab in Its Own Window** or **Show Pane in Its Own Window**, in the
 Quick Terminal, and in the main window while such a window is open, Rex Ox
 picks it with the same rule. It compares layout fractions, so gaps and
 minimum drawn sizes do not affect the target. It skips minimized cards and
-panes in other windows.
+panes in other windows. If a move in a tab window is cancelled because its
+destination is no longer available there, select a pane when you see
+“Select a pane to resume typing.”
 
 Known limits:
 

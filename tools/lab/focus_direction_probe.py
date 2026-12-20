@@ -7,7 +7,7 @@ import json
 import signal
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -43,6 +43,7 @@ class Case:
     floats: tuple = ()
     minimized: tuple = ()
     zoom: str | None = None
+    fullscreen: bool = False
     origin: str | None = None
 
     @property
@@ -96,6 +97,8 @@ CASES = [
     Case("cover-float-wrap", HALVES, ("l", "r", "f"), "right", floats=COVER),
     Case("zoom-from-tiled", HALVES, ("r", "f", "l"), "right", floats=(("f", (0.6, 0.1, 0.2, 0.3)),), zoom="l"),
     Case("zoom-from-float", HALVES, ("r", "l", "f"), "left", floats=(("f", (0.6, 0.1, 0.2, 0.3)),), zoom="l"),
+    Case("fullscreen-zoom-from-float", HALVES, ("r", "l", "f"), "left",
+         floats=(("f", (0.6, 0.1, 0.2, 0.3)),), zoom="f", fullscreen=True),
     Case("grid-right-no-wrap", GRID, ("tl",), "right", wrap=False),
     Case("grid-right-wrap", GRID, ("tl",), "right"),
 ]
@@ -117,6 +120,14 @@ def rects(tree, x=0.0, y=0.0, w=1.0, h=1.0):
 
 def geometry(case):
     return {alias: [round(v, 6) for v in bounds] for alias, bounds in {**rects(case.tree), **dict(case.floats)}.items()}
+
+
+def zoom_state(window):
+    tiled = window.get("tiled_zoomed_block_id")
+    fullscreen = window.get("zoomed_block_id")
+    if fullscreen and fullscreen != tiled:
+        return "fullscreen", fullscreen
+    return ("tiled", tiled) if tiled else (None, None)
 
 
 class FocusPeer(ControlPeer):
@@ -180,15 +191,18 @@ class Scenario:
             window = self.view()
         before = window
         require(before["focused_block_id"] == panes[case.start], "the probe could not focus the origin")
+        zoom_kind, zoomed = zoom_state(before)
+        if case.fullscreen:
+            require(zoom_kind == "fullscreen" and zoomed == panes[case.zoom], "the probe could not set fullscreen zoom")
         self.peer.send_request("session.focus_direction", session_id=self.sid, direction=case.direction, wrap=case.wrap)
         error = self.peer.receive_response().get("error")
         after = self.view()
         moved = after["focused_block_id"]
-        zoomed = before.get("tiled_zoomed_block_id") or before.get("zoomed_block_id")
+        _, zoomed_after = zoom_state(after)
         self.emit("case", case=case.name, initial=initial, order=list(case.order), origin=case.start, direction=case.direction,
                   wrap=case.wrap, panes=geometry(case), floating=[alias for alias, _ in case.floats],
-                  minimized=list(case.minimized), zoomed=names.get(zoomed),
-                  zoomed_after=names.get(after.get("tiled_zoomed_block_id") or after.get("zoomed_block_id")),
+                  minimized=list(case.minimized), zoomed=names.get(zoomed), zoom_kind=zoom_kind,
+                  zoomed_after=names.get(zoomed_after),
                   result=names[moved] if moved != panes[case.start] else None,
                   error=(error or {}).get("code"))
         self.peer.call("session.destroy", session_id=self.sid)

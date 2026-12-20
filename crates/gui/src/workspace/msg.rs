@@ -11,8 +11,9 @@ use tokio::sync::{oneshot, watch};
 
 use super::{
     Attachment, CloseTicket, ExactSwitch, PresenterToken, SurfaceTarget, SwitchHandoff, TerminalSample, UndoOutcome,
-    attach_failure, dropped_events, float_tab, image_paste, mouse_reports, navigation, presenter_layout,
-    presenter_window, presenters, shell_creation, terminal_streams::FollowerHandle, tiled_drag, transfer_tab,
+    attach_failure, dropped_events, float_tab, image_paste, mouse_reports, navigation,
+    pane_focus::CancelledPresenterFocus, presenter_layout, presenter_window, presenters, shell_creation,
+    terminal_streams::FollowerHandle, tiled_drag, transfer_tab,
 };
 use crate::{
     activity::StatusSample,
@@ -27,6 +28,7 @@ pub enum Msg {
     SubmitPresenterSplit(shell_creation::PresenterSplit),
     PresenterLayout(presenter_layout::Ready),
     SubmitSurface(presenter_window::surface_target::SurfaceSubmission),
+    PresenterFocusCancelled(CancelledPresenterFocus),
     PaneWindowNotice {
         origin: SurfaceTarget,
         text: &'static str,

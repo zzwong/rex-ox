@@ -2004,13 +2004,12 @@ and in the main window while a tab or pane window is open. Both clients
 also predict the pane Rex will focus while a move is in flight.
 `rex_core::focus_direction` holds the rule for both.
 
-The [focus probe](lab.md#record-where-directional-focus-lands) ran 54
+The [focus probe](lab.md#record-where-directional-focus-lands) ran 55
 cases on 1.0.2-snapshot.3468 at r55 and 1.1.0-preview.1 at r57, with
 identical answers. Rex resolved every move the same way:
 
 - Tiled and non-minimized floating panes compete as one set. A minimized
-  float is never chosen. Zoom is ignored: from a zoomed tile, a move can
-  land on a tile the zoom hides, and the zoom ends.
+  float is never chosen. Zoom does not enter the target comparison.
 - The candidates must overlap the origin across the move. The nearest
   near edge ahead wins. A tie goes to the pane focused most recently,
   then to pane order. A pane that starts inside the origin's span is
@@ -2022,13 +2021,24 @@ identical answers. Rex resolved every move the same way:
   edge across the move is closest to the origin's, and on a tie the last
   in pane order. Recency does not count here.
 
-Stable Rex Server 1.0.1 at r31 answered 5 of the 54 cases differently. It
+In the zoom cases, all three builds (1.0.1 at r31, 1.0.2-snapshot.3468 at
+r55 and 1.1.0-preview.1 at r57) ended zoom on a move from a tiled zoom to a
+hidden tile or from a fullscreen floating pane to a hidden tile. Moving
+from an unzoomed float to the tile that was already zoomed kept that tile
+zoomed.
+
+Stable Rex Server 1.0.1 at r31 answered 5 of the 55 cases differently. It
 ignores recency on a tie: of two panes at the same distance, it took the
 first in pane order, except that a float exactly covering a tile won over
 the tile. In a column O, N, F, a wrapped move down from F went to N, the
-nearest pane behind, rather than O. Where `rex-gui` picks the target
-itself, it follows the newer servers, so on 1.0.1 those moves can land on
-a different pane than the ordinary main window would.
+nearest pane behind, rather than O. The tie rule follows the server build:
+nine tie cases gave the same answers at r30 and r31 within each build.
+The two newer builds still used recency at both pins; stable 1.0.1 did not.
+
+Both clients predict in-flight focus with the newer rule, and `rex-gui`
+uses it when it picks a local target. On 1.0.1, text typed into `rex-tui`
+before the next view can go to the predicted pane instead of the one Rex
+selects. Wait for the new pane to get focus before typing.
 
 Both clients compare layout fractions from the server view. Pane gaps,
 minimum drawn sizes and cell rounding do not change the result. A pane

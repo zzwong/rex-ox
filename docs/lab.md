@@ -1640,8 +1640,11 @@ tools/lab/focus_direction_probe.py focus-r57 \
 Use a fresh lab name for each run. Add `--case NAME` to run one case;
 repeat it for more. The cases cover ties broken by recent focus, wrapped
 moves with and without a pane in line with the origin, moves between tiled
-and floating panes, a minimized float, a float that covers a tile, and a
-zoomed tile with a float. The probe tears down its lab on exit.
+and floating panes, a minimized float, a float that covers a tile, and
+moves with tiled or fullscreen zoom. The zoom cases report the zoom kind
+before the move and the zoomed pane, if any, afterward. To compare tie
+rules across API revisions, run the same cases at r30 and r31 on each
+build. The probe tears down its lab on exit.
 
 `every_probed_case_matches_the_server` in
 `crates/core/src/focus_direction.rs` lists every case with the answer

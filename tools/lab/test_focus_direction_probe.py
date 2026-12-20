@@ -1,6 +1,6 @@
 import unittest
 
-from focus_direction_probe import CASES, Case, geometry, leaves, rects, variants
+from focus_direction_probe import CASES, Case, geometry, leaves, rects, variants, zoom_state
 
 
 class FocusDirectionProbeChecks(unittest.TestCase):
@@ -16,6 +16,12 @@ class FocusDirectionProbeChecks(unittest.TestCase):
         self.assertEqual(case.start, "l")
         forward, reverse = variants("v", "t", "o", "up", ("a", "b"))
         self.assertEqual((forward.order, reverse.order), (("a", "b", "o"), ("b", "a", "o")))
+
+    def test_zoom_kind_distinguishes_fullscreen_from_the_tiled_zoom_alias(self):
+        self.assertEqual(zoom_state({}), (None, None))
+        self.assertEqual(zoom_state({"zoomed_block_id": "f"}), ("fullscreen", "f"))
+        self.assertEqual(zoom_state({"tiled_zoomed_block_id": "l", "zoomed_block_id": "l"}), ("tiled", "l"))
+        self.assertEqual(zoom_state({"tiled_zoomed_block_id": "l", "zoomed_block_id": "f"}), ("fullscreen", "f"))
 
     def test_every_case_has_a_unique_name_and_known_panes(self):
         self.assertEqual(len({case.name for case in CASES}), len(CASES))

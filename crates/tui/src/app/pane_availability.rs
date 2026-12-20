@@ -1,5 +1,7 @@
 //! Unavailable panes (Rex API r42+): keep place and focus, discard input, never restart the plugin.
 
+use std::collections::HashSet;
+
 use rex_core::{
     availability::{Availability, Change},
     focus_direction::{self, Direction, RecentPanes},
@@ -36,12 +38,15 @@ impl App {
 
     pub(super) fn note_focus_view(&mut self) {
         let view = self.attachment.view();
-        self.recent_panes.retain(|tab, _| view.window(tab).is_some());
+        let mut live = HashSet::new();
         for window in view.windows() {
-            if let Some((tab, block)) = window.id().zip(window.focused_block_id()) {
+            let Some(tab) = window.id() else { continue };
+            live.insert(tab);
+            if let Some(block) = window.focused_block_id() {
                 self.recent_panes.entry(tab.to_owned()).or_default().note(block);
             }
         }
+        self.recent_panes.retain(|tab, _| live.contains(tab.as_str()));
     }
 
     /// Predicts a relative focus target to route input while the request is in flight.

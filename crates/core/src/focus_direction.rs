@@ -282,10 +282,19 @@ mod tests {
         ("grid-right-wrap", &GRID, "tl", Right, true, Some("tr"), &[], false, false),
     ];
 
+    #[rustfmt::skip]
+    const FULLSCREEN_PROBED: &[Row] = &[
+        ("fullscreen-zoom-from-float", &HALVES, "r l f", Left, true, Some("l"), &[("f", [0.6, 0.1, 0.2, 0.3])], false, true),
+    ];
+
     #[test]
     fn every_probed_case_matches_the_server() {
-        assert_eq!(PROBED.len(), 54);
-        for &(name, tree, visits, direction, wrap, expected, floats, minimized, zoom) in PROBED {
+        assert_eq!(PROBED.len() + FULLSCREEN_PROBED.len(), 55);
+        let rows = PROBED
+            .iter()
+            .map(|row| (row, "tiled_zoomed_block_id", "l"))
+            .chain(FULLSCREEN_PROBED.iter().map(|row| (row, "zoomed_block_id", "f")));
+        for (&(name, tree, visits, direction, wrap, expected, floats, minimized, zoom), field, pane) in rows {
             let recent: Vec<_> = visits.split_whitespace().rev().collect();
             let origin = recent[0];
             let mut layers = vec![json!({"kind": "tiled", "layout": tree.view()})];
@@ -295,7 +304,10 @@ mod tests {
                     "state": if minimized { "minimized" } else { "normal" },
                 })
             }));
-            let window = json!({"layers": layers, "tiled_zoomed_block_id": zoom.then_some("l")});
+            let mut window = json!({"layers": layers});
+            if zoom {
+                window[field] = json!(pane);
+            }
             assert_eq!(
                 target(Window::of(&window), None, origin, direction, wrap, |_| true, &recent),
                 expected,

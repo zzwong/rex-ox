@@ -90,8 +90,114 @@ fn quick_terminal_directional_focus_reaches_a_zoom_hidden_tile() {
 }
 
 #[::core::prelude::v1::test]
-fn tab_window_directional_focus_reaches_a_fullscreen_hidden_tile() {
-    focus_out_of_zoom("tab_window_directional_focus_reaches_a_fullscreen_hidden_tile", "tab", "zoomed_block_id");
+fn tab_window_directional_focus_reaches_a_tile_from_a_fullscreen_float() {
+    with_focus_test("tab_window_directional_focus_reaches_a_tile_from_a_fullscreen_float", |owner, cx| {
+        let (rt, mut peer, messages, detached) = owner
+            .update(cx, |ws, _, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let mut view = zoom_view("zoomed_block_id");
+                view["windows"][1]["zoomed_block_id"] = json!("card-pane");
+                view["windows"][1]["focused_block_id"] = json!("card-pane");
+                show_test_snapshot(ws, view);
+                ws.take_keymap(&json!({"bindings":[{"keys":["alt+f6"], "action":"pane.focus.left"}]}));
+                let detached = present(ws, "presented", cx);
+                let surface = Presenter::Window(detached.read(cx).unwrap().token);
+                assert!(ws.presented_block_target(surface, TARGET).is_none());
+                let messages = start_ordered_worker(ws, &rt);
+                (rt, peer, messages, detached)
+            })
+            .unwrap();
+        press(detached, cx, &binding_press());
+        check_focus_request(owner, cx, &rt, &mut peer, messages, TARGET);
+    });
+}
+
+fn cancelled_direction(name: &str, reselect_before_notice: bool) {
+    with_focus_test(name, move |owner, cx| {
+        let (rt, mut peer, mut messages, detached, mut view) = owner
+            .update(cx, |ws, _, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let mut view = commands_view(true);
+                view["active_window_id"] = json!("presented");
+                view["windows"][1]["focused_block_id"] = json!(ALT);
+                show_test_snapshot(ws, view.clone());
+                ws.take_keymap(&json!({"bindings":[{"keys":["alt+f6"], "action":"pane.focus.right"}]}));
+                let detached = present(ws, "presented", cx);
+                let messages = start_ordered_worker(ws, &rt);
+                (rt, peer, messages, detached, view)
+            })
+            .unwrap();
+        let token = detached.read(cx).unwrap().token;
+        let stage = SurfaceKey::Presenter(token);
+        press(detached, cx, &binding_press());
+        owner
+            .update(cx, |ws, _, _| {
+                let choice = ws.surface_for(stage).unwrap().presenter_pane_focus.as_ref().unwrap();
+                assert_eq!(choice.block(), TARGET);
+                view["revision"] = json!(2);
+                view["windows"][1]["layers"][1]["state"] = json!("minimized");
+                show_test_snapshot(ws, view.clone());
+                ws.presenters_view_installed();
+            })
+            .unwrap();
+        admit_surface_submission(owner, cx, &rt, &mut messages);
+        let cancelled = rt.block_on(async {
+            let notice =
+                tokio::time::timeout(std::time::Duration::from_secs(3), messages.recv()).await.unwrap().unwrap();
+            assert!(matches!(&notice, Msg::PresenterFocusCancelled(cancelled) if cancelled.token == token));
+            no_input(&mut peer).await;
+            notice
+        });
+        let reselect = |ws: &mut Workspace| ws.with_surface(stage, |ws| ws.focus_presented_pane(ALT)).unwrap();
+        owner
+            .update(cx, |ws, _, cx| {
+                if reselect_before_notice {
+                    reselect(ws);
+                }
+                ws.on_msg(cancelled, cx);
+                view["revision"] = json!(3);
+                show_test_snapshot(ws, view.clone());
+                ws.presenters_view_installed();
+                let choice = ws.surface_for(stage).unwrap().presenter_pane_focus.as_ref().unwrap();
+                assert_eq!(choice.needs_reselection, !reselect_before_notice);
+                if !reselect_before_notice {
+                    assert_eq!(ws.presenter_input_block(token), None);
+                    reselect(ws);
+                }
+                let choice = ws.surface_for(stage).unwrap().presenter_pane_focus.as_ref().unwrap();
+                assert!(!choice.needs_reselection);
+                assert_eq!(choice.block(), ALT);
+            })
+            .unwrap();
+        rt.block_on(async {
+            let rpc = next_routing_request(&mut peer).await;
+            assert_eq!(rpc["method"], "session.focus_block");
+            assert_eq!(rpc["payload"]["block_id"], ALT);
+            answer_request(&mut peer, &rpc, json!({"revision": 4})).await;
+            no_input(&mut peer).await;
+        });
+        owner
+            .update(cx, |ws, _, _| {
+                view["revision"] = json!(4);
+                view["windows"][1]["layers"][1]["state"] = json!("normal");
+                show_test_snapshot(ws, view);
+                ws.presenters_view_installed();
+                assert_eq!(ws.presenter_input_block(token), Some(ALT));
+            })
+            .unwrap();
+        press(detached, cx, &binding_press());
+        check_focus_request(owner, cx, &rt, &mut peer, messages, TARGET);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_detached_tab_prompts_for_reselection_when_directional_focus_is_cancelled() {
+    cancelled_direction("a_detached_tab_prompts_for_reselection_when_directional_focus_is_cancelled", false);
+}
+
+#[::core::prelude::v1::test]
+fn a_cancelled_directional_move_does_not_invalidate_a_newer_pane_choice() {
+    cancelled_direction("a_cancelled_directional_move_does_not_invalidate_a_newer_pane_choice", true);
 }
 
 #[::core::prelude::v1::test]

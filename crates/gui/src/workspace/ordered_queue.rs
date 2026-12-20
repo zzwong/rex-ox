@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 
 use super::{
-    Attachments, FocusCompletion, Msg, SurfaceTarget, UndoOutcome, Workspace, image_paste, move_tab, navigation,
+    Attachments, FocusCompletion, Msg, SurfaceKey, SurfaceTarget, UndoOutcome, Workspace, image_paste, move_tab,
+    navigation,
+    pane_focus::CancelledPresenterFocus,
     pane_write::{self, FailedPaneInput, PaneWrite},
     tiled_drag, transfer_tab,
     undo_close::undo_result,
@@ -712,7 +714,17 @@ pub(super) async fn run_ordered(
                 } else {
                     FocusRoute::submit(route, || worker.request_on_connection(connection, method, payload))
                 };
-                let Some(answer) = answer else { continue };
+                let Some(answer) = answer else {
+                    if method == "session.focus_block"
+                        && let Some(focus) = completed
+                        && let Some(SurfaceKey::Presenter(token)) =
+                            focus.surface.as_ref().map(SurfaceTarget::surface_key)
+                    {
+                        let cancelled = CancelledPresenterFocus { token, receipt: focus.reply.subscribe() };
+                        let _ = replies.send(Msg::PresenterFocusCancelled(cancelled));
+                    }
+                    continue;
+                };
                 let presenter = completed.as_ref().is_some_and(|focus| focus.read.is_some());
                 let failure_notice = completed.as_ref().and_then(|focus| focus.failure_notice);
                 // A script can change focus any time before it finishes running.

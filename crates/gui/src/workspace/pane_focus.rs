@@ -151,7 +151,7 @@ impl PresenterPaneFocus {
     }
 
     pub(super) fn input_block(&self, connection: u64, view: SessionView<'_>) -> Option<&str> {
-        if self.connection != connection {
+        if self.connection != connection || self.needs_reselection {
             return None;
         }
         if self.layer.as_ref().is_some_and(|layer| layer.confirmed.get()) {
@@ -210,6 +210,11 @@ impl LocalPaneFocus {
             None => self.revision.has_changed().is_ok(),
         }
     }
+}
+
+pub(crate) struct CancelledPresenterFocus {
+    pub(super) token: super::PresenterToken,
+    pub(super) receipt: FocusReply,
 }
 
 pub(super) struct FocusCompletion {
@@ -905,6 +910,21 @@ impl Workspace {
         let mut completed = self.expect_focus_target(None, None, Some(main));
         completed._ordered_until_view = Some(self.presenter_focus_order.track(self.accepted_epoch()));
         completed
+    }
+
+    pub(super) fn cancel_presenter_focus(
+        &mut self,
+        cancelled: CancelledPresenterFocus,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.with_surface(super::SurfaceKey::Presenter(cancelled.token), |ws| {
+            if let Some(choice) = ws.surface.presenter_pane_focus.as_mut()
+                && choice.revision.same_channel(&cancelled.receipt)
+            {
+                choice.needs_reselection = true;
+                ws.redraw_entered_stage(cx);
+            }
+        });
     }
 
     pub(crate) fn focus_presented_pane(&mut self, block: &str) {
