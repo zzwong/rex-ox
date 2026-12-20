@@ -22,7 +22,7 @@ pub const ANOTHER_HOST: &str = "Another host";
 
 type Labels = HashMap<String, String>;
 
-/// Finish each read once, on the same owner that started it.
+/// Pass each read's reply to `finish` on its owner, or call `reset`; until then no other read starts.
 #[must_use]
 pub struct PaneHostRead {
     connection: u64,
