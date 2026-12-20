@@ -1183,4 +1183,6 @@ impl Workspace {
 }
 
 #[cfg(test)]
+mod bulk_undo_tests;
+#[cfg(test)]
 mod tests;

@@ -44,6 +44,30 @@ fn a_bulk_undo_reports_one_counted_message() {
 }
 
 #[::core::prelude::v1::test]
+fn undo_close_shows_one_counted_notice_for_a_group() {
+    let name = "undo_close_shows_one_counted_notice_for_a_group";
+    with_test_workspace(module_path!(), name, |workspace, app| {
+        workspace
+            .update(app, |ws, _, cx| {
+                let outcome = UndoOutcome::Group {
+                    kind: BulkKind::Tabs,
+                    total: 4,
+                    restored: (1..=2)
+                        .map(|id| UndoOutcome::Restored { session: "fixture".into(), tab: Some(format!("tab-{id}")) })
+                        .collect(),
+                    unanswered: false,
+                    failure: None,
+                };
+                ws.finish_undo_close(ws.navigation.wrapping_add(1), outcome, cx);
+                let toast = ws.toast.as_ref().unwrap();
+                assert_eq!(toast.text.as_ref(), "Reopened 2 of 4 tabs");
+                assert!(!toast.danger);
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn undo_close_records_the_current_tab_and_pane_as_its_origin() {
     with_test_workspace(
         module_path!(),
