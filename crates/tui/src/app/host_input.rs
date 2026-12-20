@@ -314,7 +314,8 @@ impl App {
                         hold.repeat(key.to_json(), &[]);
                         return false;
                     }
-                    self.queue_earlier_repeat(code, key.to_json());
+                    let block = block.clone();
+                    self.queue_earlier_repeat(code, block, key);
                     false
                 }
                 Some(KeyPress::Relative { name, unshifted }) => {
@@ -329,17 +330,10 @@ impl App {
             },
             KeyEventKind::Release => {
                 match (self.held_keys.remove(&code), keys::to_rex(k, info)) {
-                    (Some(KeyPress::Terminal { hold, name, unshifted, .. }), Some(mut key)) => {
+                    (Some(KeyPress::Terminal { hold, name, unshifted, block }), Some(mut key)) => {
                         key.key = name;
                         key.unshifted = unshifted;
-                        let press = if self.queues_earlier() {
-                            self.queue_earlier_release(code, hold, key.to_json())
-                        } else {
-                            Some(hold)
-                        };
-                        if let Some(press) = press {
-                            press.release(key.to_json());
-                        }
+                        self.release_earlier_press(code, block, hold, key);
                     }
                     (Some(KeyPress::Relative { name, unshifted }), Some(mut key)) => {
                         key.key = name;

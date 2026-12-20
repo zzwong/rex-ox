@@ -596,3 +596,182 @@ async fn a_view_from_an_earlier_connection_is_no_proof() {
     let hold = app.relative_focus.as_ref().expect("the move should start a hold");
     assert!(hold.seen.is_empty(), "the shown view came from the earlier connection");
 }
+
+fn placeholder_view(revision: u64, focused: &str) -> Value {
+    let mut shown = view(revision, focused);
+    shown["windows"][0]["layers"][0]["blocks"][0] =
+        json!({"block_id": "a", "flavor": "com.example.placeholder", "ui": [], "owner": "fixture"});
+    shown
+}
+
+/// Like `view`, without pane c.
+fn view_without_c(revision: u64, focused: &str) -> Value {
+    json!({"session_id": "s", "revision": revision, "active_window_id": "w", "windows": [
+        {"window_id": "w", "focused_block_id": focused, "layers": [{"kind": "tiled",
+            "layout": {"split": {"direction": "horizontal", "ratio": 0.5,
+                "before": {"block_id": "a"}, "after": {"block_id": "b"}}},
+            "blocks": [row("a"), row("b")]}]}
+    ]})
+}
+
+#[tokio::test]
+async fn a_key_typed_on_an_older_painted_frame_is_dropped() {
+    let (mut app, mut peer, mut msgs) = connect().await;
+    next_pane(&mut app);
+    let focus = expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"x");
+    app.on_view(1, view(2, "c"));
+    app.on_view(1, view(3, "a"));
+    paint(&mut app);
+    app.on_view(1, view(4, "c"));
+    // The screen still shows a focused when y is typed.
+    key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
+    let sent = keys_in(&collect(&mut peer).await);
+    assert_eq!(sent, [("key_x".into(), Some("c".into()), "press".into())]);
+    assert_eq!(app.status.as_deref(), Some(KEYS_UNCONFIRMED));
+}
+
+#[tokio::test]
+async fn a_key_typed_before_a_peer_view_is_painted_is_dropped() {
+    let (mut app, mut peer, mut msgs) = connect().await;
+    next_pane(&mut app);
+    let focus = expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"x");
+    app.on_view(1, view(2, "c"));
+    paint(&mut app);
+    app.on_view(1, view(3, "a"));
+    // The screen still shows c, but Rex has moved focus to a.
+    key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
+    let sent = keys_in(&collect(&mut peer).await);
+    assert_eq!(sent, [("key_x".into(), Some("c".into()), "press".into())]);
+}
+
+#[tokio::test]
+async fn queued_earlier_events_do_not_reach_a_restored_pane() {
+    let closed = json!({"type": "session_event", "payload": {"session_id": "s",
+        "event": {"type": "block_closed", "payload": {"block_id": "a"}}}});
+    for case in ["confirmed", "refused"] {
+        let (mut app, mut peer, mut msgs) = connect().await;
+        app.host_key_events = true;
+        type_bytes(&mut app, b"\x1b[119u");
+        typed(&mut peer, "w", Some("a"), "press").await;
+        next_pane(&mut app);
+        let focus = expect(&mut peer, "session.focus_next_pane").await;
+        type_bytes(&mut app, b"\x1b[120u\x1b[119;1:2u\x1b[119;1:3u");
+        app.on_server_event(1, 10, &closed);
+        app.on_view(1, view(2, "b"));
+        if case == "confirmed" {
+            reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
+        } else {
+            peer.send(
+                json!({"type": "response", "id": focus["id"], "error": {"code": "conflict", "message": "fixture"}}),
+            )
+            .await;
+            receive(&mut app, &mut msgs).await;
+        }
+        let sent = keys_in(&collect(&mut peer).await);
+        assert!(sent.iter().all(|(key, ..)| key != "key_w"), "{case}: {sent:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_pane_missing_or_unavailable_in_a_later_view_takes_no_held_keys() {
+    for case in ["unavailable", "missing"] {
+        let (mut app, mut peer, mut msgs) = connect().await;
+        next_pane(&mut app);
+        let focus = expect(&mut peer, "session.focus_next_pane").await;
+        type_bytes(&mut app, b"x");
+        app.on_view(1, view(2, "c"));
+        app.on_view(1, if case == "missing" { view_without_c(3, "a") } else { view_with(3, "c", &["c"]) });
+        app.on_view(1, view(4, "c"));
+        reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
+        assert!(keys_in(&collect(&mut peer).await).is_empty(), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn an_expired_hold_with_a_known_revision_fences_fresh_input() {
+    let (mut app, mut peer, mut msgs) = connect().await;
+    next_pane(&mut app);
+    let focus = expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"x");
+    reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
+    app.relative_focus.as_mut().unwrap().deadline = std::time::Instant::now();
+    app.expire_relative_focus();
+    assert_eq!(app.status.as_deref(), Some(KEYS_UNCONFIRMED));
+    key(&mut app, KeyCode::Char('z'), KeyModifiers::NONE);
+    let requests = collect(&mut peer).await;
+    assert!(requests.iter().any(|r| r["method"] == "session.view"), "{requests:?}");
+    // Rex is past the shown view, so a key that follows Rex's focus could reach a pane the screen doesn't show.
+    assert!(keys_in(&requests).iter().all(|(_, block, _)| block.is_some()), "{requests:?}");
+}
+
+#[tokio::test]
+async fn a_create_from_a_placeholder_ends_the_hold() {
+    for command in [Command::NewWindow, Command::SplitDown] {
+        let (mut app, mut peer, mut msgs) = connect_with(placeholder_view(1, "a")).await;
+        next_pane(&mut app);
+        let focus = expect(&mut peer, "session.focus_next_pane").await;
+        let context = CommandContext { connection: Some(1), layout_epoch: Some(app.display.epoch()) };
+        app.dispatch_command(command, context, KeyEventKind::Press);
+        type_bytes(&mut app, b"x");
+        reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
+        app.on_view(1, placeholder_view(2, "b"));
+        let sent = keys_in(&collect(&mut peer).await);
+        assert!(sent.iter().all(|(key, ..)| key != "key_x"), "{command:?}: {sent:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_move_during_a_pending_create_holds_keys() {
+    let (mut app, mut peer, _msgs) = connect().await;
+    let context = CommandContext { connection: Some(1), layout_epoch: Some(app.display.epoch()) };
+    app.dispatch_command(Command::SplitDown, context, KeyEventKind::Press);
+    assert!(app.shell_creates.pending());
+    next_pane(&mut app);
+    type_bytes(&mut app, b"x");
+    let sent = keys_in(&collect(&mut peer).await);
+    assert!(sent.iter().all(|(key, ..)| key != "key_x"), "{sent:?}");
+    assert!(!app.relative_focus.as_ref().unwrap().keys.is_empty());
+}
+
+#[tokio::test]
+async fn earlier_repeats_count_toward_the_byte_bound() {
+    let (mut app, mut peer, _msgs) = connect().await;
+    app.host_key_events = true;
+    type_bytes(&mut app, b"\x1b[119u");
+    typed(&mut peer, "w", Some("a"), "press").await;
+    next_pane(&mut app);
+    expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"\x1b[120u");
+    let repeat = RexKey { key: "key_w".into(), text: "w".repeat(100), ..RexKey::default() };
+    for _ in 0..200 {
+        app.queue_earlier_repeat(119, "a".into(), repeat.clone());
+    }
+    assert_eq!(app.status.as_deref(), Some(KEYS_OVERFLOW));
+    type_bytes(&mut app, b"\x1b[119;1:3u");
+    let sent = keys_in(&collect(&mut peer).await);
+    assert_eq!(sent.last(), Some(&("key_w".into(), Some("a".into()), "release".into())), "{sent:?}");
+}
+
+#[tokio::test]
+async fn auto_repeat_of_an_earlier_key_does_not_overflow_the_hold() {
+    let (mut app, mut peer, mut msgs) = connect().await;
+    app.host_key_events = true;
+    type_bytes(&mut app, b"\x1b[119u");
+    typed(&mut peer, "w", Some("a"), "press").await;
+    next_pane(&mut app);
+    let focus = expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"\x1b[120u");
+    let repeat = RexKey { key: "key_w".into(), text: "w".into(), ..RexKey::default() };
+    for _ in 0..super::MOST_HELD_KEYS + 50 {
+        app.queue_earlier_repeat(119, "a".into(), repeat.clone());
+    }
+    assert!(app.status.is_none(), "{:?}", app.status);
+    reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 1})).await;
+    let sent = keys_in(&collect(&mut peer).await);
+    assert_eq!(sent.first(), Some(&("key_x".into(), Some("a".into()), "press".into())));
+    assert_eq!(sent.len(), super::MOST_HELD_KEYS + 51);
+}

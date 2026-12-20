@@ -112,8 +112,6 @@ impl App {
         kind: ShellKind,
         create: Creation<T>,
     ) {
-        // Input to the create's source must not overtake keys still held for a focus move.
-        self.end_relative_focus(super::relative_focus::KEYS_UNCONFIRMED);
         self.reset_navigation();
         self.shell_creates.serial += 1;
         let serial = self.shell_creates.serial;

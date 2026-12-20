@@ -5,7 +5,11 @@ use super::*;
 impl App {
     pub(super) fn prepare_creation(&mut self, connection: u64, failed: &'static str) -> Option<CreateAction> {
         match self.attachment.control().prepare_creation(connection) {
-            Ok(action) => Some(action),
+            Ok(action) => {
+                // Input to the new pane or the create's source must not overtake keys held for a focus move.
+                self.end_relative_focus(super::relative_focus::KEYS_UNCONFIRMED);
+                Some(action)
+            }
             Err(_) => {
                 self.status = Some(connection_status(self.attachment.control(), connection, failed));
                 self.dirty = true;
