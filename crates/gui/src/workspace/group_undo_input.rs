@@ -3,6 +3,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering::Relaxed},
 };
 
+use serde_json::Value;
+
 use super::{UndoOutcome, Workspace, ordered_queue::FocusRoute};
 use crate::history::Location;
 
@@ -16,6 +18,7 @@ pub(super) struct UndoInput {
     invalid: AtomicBool,
     moved: AtomicBool,
     delivery: OnceLock<Delivery>,
+    return_floor: OnceLock<Option<u64>>,
 }
 
 enum Delivery {
@@ -43,6 +46,7 @@ impl UndoInput {
             invalid: AtomicBool::new(false),
             moved: AtomicBool::new(false),
             delivery: OnceLock::new(),
+            return_floor: OnceLock::new(),
         }
     }
 
@@ -57,6 +61,15 @@ impl UndoInput {
 
     pub(super) fn owns_input(&self, ws: &Workspace) -> bool {
         self.navigation == ws.navigation && self.same_attachment(ws)
+    }
+
+    pub(super) fn guards_input(&self, ws: &Workspace) -> bool {
+        self.same_attachment(ws)
+            && match self.return_floor.get() {
+                Some(Some(revision)) => !ws.displayed.painted_at(*revision),
+                Some(None) => !self.origin.as_ref().is_some_and(|origin| ws.displayed.focus_painted(&origin.pane)),
+                None => true,
+            }
     }
 
     pub(super) fn valid_origin(&self, ws: &Workspace) -> Option<&Location> {
@@ -120,24 +133,34 @@ pub(super) struct UndoInputGate(Arc<Mutex<Gate>>);
 struct Gate {
     running: bool,
     last: Weak<UndoInput>,
+    returning: Option<Arc<UndoInput>>,
 }
 
 impl UndoInputGate {
     pub(super) fn start(&self, run: Arc<UndoInput>) -> ActiveUndoInput {
         let mut state = self.0.lock().unwrap();
         state.running = true;
+        state.returning = None;
         state.last = Arc::downgrade(&run);
         ActiveUndoInput { gate: self.clone(), run }
     }
 
     pub(super) fn admit<T>(&self, key: impl FnOnce(Option<Arc<UndoInput>>) -> T) -> T {
         let state = self.0.lock().unwrap();
-        key(state.running.then(|| state.last.upgrade()).flatten())
+        let run = if state.running { state.last.upgrade() } else { state.returning.clone() };
+        key(run)
+    }
+
+    pub(super) fn retire_returned(&self, ws: &Workspace) {
+        self.0.lock().unwrap().returning.take_if(|run| !run.guards_input(ws));
     }
 
     pub(super) fn observe(&self, ws: &Workspace) {
-        // A queued key may still be waiting behind earlier input after the undo settles.
-        let last = self.0.lock().unwrap().last.upgrade();
+        let last = {
+            let mut state = self.0.lock().unwrap();
+            state.returning.take_if(|run| !run.guards_input(ws));
+            state.last.upgrade()
+        };
         if let Some(run) = last {
             run.observe(ws);
         }
@@ -150,8 +173,13 @@ pub(super) struct ActiveUndoInput {
 }
 
 impl ActiveUndoInput {
-    pub(super) fn finish(self, outcome: Option<&UndoOutcome>, returned: bool, unknown: bool) {
-        self.run.confirm(outcome, returned, unknown);
+    pub(super) fn finish(self, outcome: Option<&UndoOutcome>, returned: Option<&Value>, unknown: bool) {
+        self.run.confirm(outcome, returned.is_some(), unknown);
+        if let Some(reply) = returned {
+            let mut state = self.gate.0.lock().unwrap();
+            let _ = self.run.return_floor.set(reply["revision"].as_u64());
+            state.returning = Some(self.run.clone());
+        }
     }
 }
 

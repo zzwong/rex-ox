@@ -21,6 +21,8 @@ use crate::{
     },
 };
 
+mod edges;
+
 const WAIT: Duration = Duration::from_secs(2);
 const QUIET: Duration = Duration::from_millis(35);
 const TABS: [&str; 4] = ["tab-b", "tab-c", "tab-d", "tab-e"];
@@ -31,7 +33,13 @@ fn block(id: &str) -> Value {
 }
 
 fn tab(id: &str, focused: Option<&str>, blocks: Vec<Value>) -> Value {
-    json!({"window_id": id, "focused_block_id": focused, "layers":[{"blocks": blocks}]})
+    let leaf = |i: usize| json!({"block_id": blocks[i]["block_id"]});
+    let layout = if blocks.len() == 1 {
+        leaf(0)
+    } else {
+        json!({"split":{"direction":"horizontal", "ratio":0.5, "before":leaf(0), "after":leaf(1)}})
+    };
+    json!({"window_id": id, "focused_block_id": focused, "layers":[{"kind":"tiled", "layout":layout, "blocks":blocks}]})
 }
 
 fn view(revision: u64, active: &str, windows: Vec<Value>) -> Value {
@@ -151,13 +159,22 @@ fn begin(stage: Stage, app: &mut App, panes: bool, targets: &[&str], short: bool
             let lab = Lab::start(ws, short);
             mirror(ws, "keep-pane");
             ws.surface.focus.focus(window, cx);
-            for target in targets {
-                assert!(ws.enqueue_close(close_other(panes, target, lab.ctl.connection(), 1)));
-            }
             lab
         })
         .unwrap();
-    stage.update(app, |ws, _, cx| ws.undo_close(cx)).unwrap();
+    queue_group(stage, app, &mut lab, panes, targets);
+    lab
+}
+
+fn queue_group(stage: Stage, app: &mut App, lab: &mut Lab, panes: bool, targets: &[&str]) {
+    stage
+        .update(app, |ws, _, cx| {
+            for target in targets {
+                assert!(ws.enqueue_close(close_other(panes, target, lab.ctl.connection(), 1)));
+            }
+            ws.undo_close(cx);
+        })
+        .unwrap();
     let (existing, missing) =
         targets.split_at(targets.iter().position(|target| *target == "gone").unwrap_or(targets.len()));
     let snapshot = close_others_view(panes);
@@ -166,7 +183,6 @@ fn begin(stage: Stage, app: &mut App, panes: bool, targets: &[&str], short: bool
         let attach = lab.call("session.attach");
         lab.answer(&attach, json!({"view": snapshot}));
     }
-    lab
 }
 
 fn key_down(stage: Stage, app: &mut App, repeat: bool) {
@@ -295,6 +311,14 @@ fn run_group(name: &str, panes: bool) {
         lab.answer(&later, json!({"revision":16}));
         lab.key(Some("pane-e"), "d", "press");
         lab.finished();
+        stage
+            .update(app, |ws, _, _| {
+                let mut landed = ws.snapshot().raw().clone();
+                landed["revision"] = json!(16);
+                assert!(ws.apply_view(landed));
+                paint(ws, "pane-e");
+            })
+            .unwrap();
         send(stage, app, 'e');
         lab.key(None, "e", "press");
         lab.quiet();

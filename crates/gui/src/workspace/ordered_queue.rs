@@ -902,16 +902,16 @@ pub(super) async fn run_ordered(
                         }
                     }
                     let UndoFinish { focus: return_focus, outcome, malformed_reply } = undo.finish();
-                    let mut returned = false;
+                    let mut returned = None;
                     if let Some((session, request)) = return_focus {
                         // Best effort: if it fails, focus stays on what the last undo reopened.
                         let focused =
                             worker.request_on_connection(connection, request.method(), request.payload(&session)).await;
                         unknown |= focused.as_ref().is_err_and(control::is_outcome_unknown);
-                        returned = focused.is_ok();
+                        returned = focused.ok();
                     }
                     if let Some(hold) = hold {
-                        hold.finish(outcome.as_ref(), returned, unknown || malformed_reply);
+                        hold.finish(outcome.as_ref(), returned.as_ref(), unknown || malformed_reply);
                     }
                     if let Some(sent) = sent {
                         let _ = sent.send(());

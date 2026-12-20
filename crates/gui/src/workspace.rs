@@ -1893,6 +1893,7 @@ impl Workspace {
             Some("block_availability_changed") => self.on_block_availability(source.0, &ev["payload"], cx),
             Some("block_closed") => {
                 if let Some(b) = ev["payload"]["block_id"].as_str() {
+                    // The availability sync must see the closure before validating the undo origin.
                     self.terminals.control_closed(b);
                     self.forget_pane_availability(b);
                     self.retire_file_targets_if_moved();

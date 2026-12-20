@@ -96,6 +96,8 @@ pub(super) struct Displayed {
     refresh: refresh::Refresh,
     paint: RefreshPaint,
     painted_focus: PaintedFocus,
+    drawn_revision: u64,
+    painted_revision: Option<u64>,
     paste_view: watch::Sender<u64>,
     destroyed: bool,
     restore: RestoreAttach,
@@ -116,6 +118,8 @@ impl Default for Displayed {
             refresh: Default::default(),
             paint: RefreshPaint::Current,
             painted_focus: PaintedFocus::Visible(None),
+            drawn_revision: 0,
+            painted_revision: None,
             paste_view: watch::Sender::new(0),
             destroyed: false,
             restore: RestoreAttach::Idle,
@@ -237,6 +241,7 @@ impl Displayed {
     }
 
     pub(super) fn painted(&mut self, focus: Option<String>) -> Option<Rc<()>> {
+        self.drawn_revision = self.revision;
         let frame = self.painted_focus.submit(focus);
         self.finish_paint();
         frame
@@ -248,9 +253,20 @@ impl Displayed {
         }
     }
 
+    pub(super) fn painted_at(&self, revision: u64) -> bool {
+        self.painted_revision.is_some_and(|painted| painted >= revision)
+    }
+
+    pub(super) fn focus_painted(&self, block: &str) -> bool {
+        self.painted_focus.is_visible(Some(block)) && !self.awaiting_view_paint()
+    }
+
     fn finish_paint(&mut self) {
-        if matches!(self.painted_focus, PaintedFocus::Visible(_)) && matches!(self.paint, RefreshPaint::Ready(_)) {
-            self.paint = RefreshPaint::Current;
+        if matches!(self.painted_focus, PaintedFocus::Visible(_)) {
+            self.painted_revision = Some(self.drawn_revision);
+            if matches!(self.paint, RefreshPaint::Ready(_)) {
+                self.paint = RefreshPaint::Current;
+            }
         }
     }
 
@@ -286,6 +302,7 @@ impl Displayed {
         self.refresh = Default::default();
         self.paint = RefreshPaint::Current;
         self.painted_focus = PaintedFocus::Visible(None);
+        self.painted_revision = None;
         self.session_id = landing.0;
         prepare_view();
         self.paste_view = watch::Sender::new(0);
@@ -295,6 +312,7 @@ impl Displayed {
     pub(super) fn begin_back(&mut self, back: AcceptedBack) -> Option<FreshDisplayBack> {
         self.refresh = Default::default();
         self.painted_focus = PaintedFocus::Visible(None);
+        self.painted_revision = None;
         let continuous = back.continuous();
         self.paste_view = watch::Sender::new(if continuous { self.revision } else { 0 });
         (!continuous).then_some(FreshDisplayBack(()))
@@ -477,6 +495,7 @@ impl Displayed {
         self.refresh = Default::default();
         self.paint = RefreshPaint::Current;
         self.painted_focus = PaintedFocus::Visible(None);
+        self.painted_revision = None;
         self.session_id = landing.0;
         ShownSwitch(())
     }

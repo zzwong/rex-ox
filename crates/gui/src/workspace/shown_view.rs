@@ -20,7 +20,13 @@ impl Workspace {
         let key = self.surface.key;
         let fenced = self.displayed.awaiting_view_paint();
         let frame = match key {
-            SurfaceKey::Main => self.displayed.painted(focus),
+            SurfaceKey::Main => {
+                let frame = self.displayed.painted(focus);
+                if frame.is_none() {
+                    self.retire_painted_undo_return();
+                }
+                frame
+            }
             SurfaceKey::Presenter(_) => {
                 // A Pane Window or a locally selected pane has its own addressed input route.
                 if self.is_layer_stage() || self.surface.presenter_pane_focus.is_some() {
@@ -44,6 +50,7 @@ impl Workspace {
                 ws.with_surface_in(key, window, |ws, _| match key {
                     SurfaceKey::Main => {
                         ws.displayed.finish_focus_frame(frame);
+                        ws.retire_painted_undo_return();
                         ws.wake_directional_holds();
                     }
                     SurfaceKey::Presenter(_) => {
@@ -53,6 +60,12 @@ impl Workspace {
                 });
             });
         });
+    }
+
+    fn retire_painted_undo_return(&self) {
+        if let Some(tx) = &self.ordered_tx {
+            tx.undo_input.retire_returned(self);
+        }
     }
 
     pub(super) fn refresh_announced_view(&mut self) {

@@ -229,8 +229,29 @@ impl Workspace {
         };
         gate.admit(|active| {
             // A temporary view can fence unaddressed input without changing this captured address.
-            let active = active.filter(|run| run.owns_input(self));
+            let active = active.filter(|run| run.guards_input(self));
             let repeat = key.action == "repeat";
+            if active.as_ref().is_some_and(|run| !run.owns_input(self)) {
+                if !self.reject_pending_session_input(cx) {
+                    if !repeat
+                        && !self.focus_navigation.in_flight()
+                        && let Some(reply) =
+                            self.pending_pane_focus().filter(|p| p.block.is_some()).and_then(|p| p.pending_reply())
+                    {
+                        self.send_key_after_focus_on(
+                            self.terminal_key_connection(),
+                            key,
+                            prefix,
+                            physical,
+                            Some(reply),
+                        );
+                        self.note_pane_key();
+                    } else {
+                        self.reject_refreshing_input(cx);
+                    }
+                }
+                return;
+            }
             let press = self.key_repeat.as_ref().and_then(|(press, _)| press.undo.as_ref());
             match (active, press.filter(|_| repeat)) {
                 (Some(run), prior) if !repeat || prior.is_some_and(|prior| Arc::ptr_eq(&run, prior)) => {
@@ -347,11 +368,7 @@ impl Workspace {
         {
             return;
         }
-        if self.session_input_paused()
-            || self.has_chosen_host_switch()
-            || self.is_switching()
-            || self.switch_input_waiting()
-        {
+        if self.session_input_paused() || self.has_chosen_host_switch() || self.switch_input_waiting() {
             self.reject_pending_session_input(cx);
             return;
         }
@@ -667,11 +684,26 @@ impl Workspace {
         }
         let release = held.release_key(mods);
         let Some(input) = held.input else { return };
-        if self.focus_order.pane_input_pending(self.accepted_epoch()) {
-            let release = input.release_ordered(release.to_json());
-            self.queue_ordered_key(release);
+        let submit = |ws: &mut Self, fenced| {
+            let ordered = ws.focus_order.pane_input_pending(ws.accepted_epoch());
+            let release = release.to_json();
+            if fenced {
+                let release = input.release_for_focus_change(release, ordered);
+                ws.queue_ordered_key(release);
+            } else if ordered {
+                let release = input.release_ordered(release);
+                ws.queue_ordered_key(release);
+            } else {
+                input.release(release);
+            }
+        };
+        if let Some(gate) = self.ordered_tx.as_ref().map(|tx| tx.undo_input.clone()) {
+            gate.admit(|run| {
+                let fenced = run.is_some_and(|run| run.guards_input(self));
+                submit(self, fenced);
+            });
         } else {
-            input.release(release.to_json());
+            submit(self, false);
         }
     }
 
