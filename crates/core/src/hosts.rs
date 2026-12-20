@@ -22,6 +22,8 @@ use crate::{
     server::{self, Target},
 };
 
+pub mod pane;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HomeSource {
     Env,
