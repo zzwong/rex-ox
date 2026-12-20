@@ -1,9 +1,21 @@
+import io
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from osc52_probe import (
-    BEL_QUERY, ST_QUERY, TEST_WRITE, OuterOsc52, Peer, end_marker, markers_pass,
-    phase_passes, stream_counts,
+    HERE, BEL_QUERY, ST_QUERY, TEST_WRITE, TUI_DRAINED, TUI_PAINT, TUI_READY,
+    OuterOsc52, Peer, continuous_tui_stream, count_input, create_session, dispatch,
+    end_marker, marker_tag, markers_pass, phase_passes, stream_counts,
 )
+
+PRIVATE_PATH = "/private/lab/fixture"
 
 
 class Osc52ProbeTests(unittest.TestCase):
@@ -65,6 +77,69 @@ class Osc52ProbeTests(unittest.TestCase):
         outer.feed(b"\x9d52;")
         outer.feed(b"?")
         self.assertEqual(outer.count, 3)
+
+    def test_data_restart_or_reconnect_invalidates_the_tui_sample(self):
+        pid = 42
+        trace = "10:00:00 conn 2 data opened\n10:00:00 conn 2 data down perf data welcome peer=pid:42\n"
+        for value in (TUI_READY, TUI_PAINT, TUI_DRAINED):
+            trace += f"10:00:01 conn 2 data down perf data marker={marker_tag(value)} peer=pid:42\n"
+        self.assertTrue(continuous_tui_stream(trace, pid))
+        self.assertFalse(continuous_tui_stream(trace, 43))
+        self.assertFalse(continuous_tui_stream(trace.replace(marker_tag(TUI_DRAINED), "missing"), pid))
+        for event in ("2 data closed", "3 data opened"):
+            self.assertFalse(continuous_tui_stream(trace + f"10:00:02 conn {event}\n", pid))
+
+    def test_delayed_reader_drains_queued_input_even_if_stop_already_exists(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or "/var/tmp") as path:
+            stop, ack = (Path(path) / name for name in ("stop", "started"))
+            stop.touch()
+            incoming, writer = os.pipe()
+            try:
+                os.write(writer, b"XY")
+                actual = count_input(0.5, stop=stop, started=ack, fd=incoming)
+            finally:
+                os.close(incoming)
+                os.close(writer)
+            self.assertTrue(ack.exists())
+            self.assertEqual(actual, {"a": 1, "b": 1, "bytes": 2})
+
+    def test_argument_errors_do_not_echo_paths(self):
+        for argv in (("fixtures", PRIVATE_PATH), ("--fixture", PRIVATE_PATH, "invalid")):
+            with self.subTest(argv=argv):
+                result = subprocess.run([sys.executable, "-IB", str(HERE), *argv], capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(result.stderr, b"osc52_probe: invalid arguments; see --help\n")
+
+    def test_closed_stdout_has_no_traceback_on_error_or_help(self):
+        for arg in (PRIVATE_PATH, "--help"):
+            with self.subTest(arg=arg):
+                reader, writer = os.pipe()
+                os.close(reader)
+                try:
+                    result = subprocess.run([sys.executable, "-IB", str(HERE), arg], stdout=writer,
+                                            stderr=subprocess.PIPE, timeout=5)
+                finally:
+                    os.close(writer)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, b"")
+
+    def test_empty_initial_windows_is_a_sanitized_probe_error(self):
+        peer = Mock()
+        peer.call.return_value = {"session_id": "lab-session", "initial_windows": []}
+        with patch("osc52_probe.signal.signal"), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            with patch("osc52_probe.verified_fixture", side_effect=lambda *_: create_session(
+                    peer, SimpleNamespace(home=PRIVATE_PATH), [])):
+                self.assertEqual(dispatch([PRIVATE_PATH]), 1)
+        self.assertEqual(err.getvalue(), "")
+        self.assertIn("expected exactly one initial window", out.getvalue())
+        self.assertNotIn(PRIVATE_PATH, out.getvalue())
+
+    def test_unexpected_fixture_error_has_no_traceback_or_paths(self):
+        with patch("osc52_probe.fixture", side_effect=IndexError(PRIVATE_PATH)):
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(dispatch(["--fixture", PRIVATE_PATH, "tui"]), 1)
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
 
 
 if __name__ == "__main__":

@@ -4,32 +4,36 @@
 import argparse
 import base64
 import hashlib
+import io
 import json
 import os
+import re
 import secrets
 import select
 import signal
 import socket
 import struct
-import subprocess
 import sys
 import time
 import tty
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from pathlib import Path
 
 HERE = Path(__file__).resolve()
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE.parent))
 
-from lab import API_MAX_REVISION, endpoint  # noqa: E402
+from core import Lab, reap_owned_group  # noqa: E402
+from lab import API_MAX_REVISION, endpoint, relay_start  # noqa: E402
 from ownership_probe import (  # noqa: E402
     Cancelled, ControlPeer, Interrupt, ProbeFailure, ProbeLab, View, block_method,
     dedicated_server, direct_attachments, private_server, require, single_block,
     welcome_identity,
 )
+from perf_wire import marker_tag  # noqa: E402
 from terminal_link import ControlSocket, TIMEOUT  # noqa: E402
-from tui import Pty, TuiError  # noqa: E402
+from terminal_workload import marker  # noqa: E402
+from tui import Pty  # noqa: E402
 
 FIXTURES = {
     "0.1.0-snapshot.2683": (20, 20, "76979b6aaf54f495a849fd5c9a8fe6095092720e4e9e7d98c1cbaf25e2fc13f3"),
@@ -45,8 +49,7 @@ PHASES = (("focused", BEL_QUERY), ("background", ST_QUERY), ("write", TEST_WRITE
 MARKERS = (b"X", b"Y")
 WIRE_WINDOW = 0.2
 TUI_WINDOW = 0.5
-TUI_READY = b"LABOSCREADY"
-TUI_PAINT = b"LABOSCPAINT"
+TUI_READY, TUI_PAINT, TUI_DRAINED = (marker(token) for token in (1, 2, 3))
 DATA_PROTOCOL = "rex.data.terminal.v1"
 STREAM_LIMIT = 4 * 1024 * 1024
 
@@ -59,23 +62,31 @@ def wait_for(path, check_interrupt=lambda: None):
         time.sleep(0.005)
 
 
-def count_input(window, *, stop=None):
+def count_input(window, *, stop=None, started=None, fd=0):
     total = 0
-    markers = [0, 0]
+    counts = [0, 0]
     deadline = time.monotonic() + window
-    while stop is None or not stop.exists():
+    while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             require(stop is None, "TUI did not complete the sample within its deadline")
             break
-        if not select.select([0], [], [], remaining if stop is None else min(0.05, remaining))[0]:
-            continue
-        chunk = os.read(0, 4096)
-        require(chunk, "fixture lost its PTY input")
-        total += len(chunk)
-        for i, marker in enumerate(MARKERS):
-            markers[i] += chunk.count(marker)
-    return {"a": markers[0], "b": markers[1], "bytes": total}
+        stopping = stop is not None and stop.exists()
+        # A reader that wakes after stop still owes a drain of pending input.
+        wait = 0 if stopping else min(0.05, remaining) if stop is not None else remaining
+        readable = select.select([fd], [], [], wait)[0]
+        if readable:
+            chunk = os.read(fd, 4096)
+            require(chunk, "fixture lost its PTY input")
+            total += len(chunk)
+            for i, value in enumerate(MARKERS):
+                counts[i] += chunk.count(value)
+        if started is not None:
+            started.touch()
+            started = None
+        if stopping and not readable:
+            break
+    return {"a": counts[0], "b": counts[1], "bytes": total}
 
 
 def publish(box, name, counts):
@@ -116,7 +127,9 @@ def fixture(box, role):
         os.write(1, TUI_READY + b"\r\n")
         wait_for(box / "query")
         os.write(1, BEL_QUERY + TUI_PAINT + b"\r\n")
-        publish(box, "tui", count_input(TIMEOUT + TUI_WINDOW, stop=box / "stop-tui"))
+        counts = count_input(2 * TIMEOUT + TUI_WINDOW, stop=box / "stop-tui", started=box / "tui-reader-started")
+        publish(box, "tui", counts)
+        os.write(1, TUI_DRAINED + b"\r\n")
     while (box / "active").exists():
         time.sleep(0.1)
 
@@ -262,7 +275,9 @@ def terminal_layout(lab, command):
 
 def create_session(peer, lab, command):
     made = peer.call("session.create", label="Lab Alpha", initial_windows=[{"layout": terminal_layout(lab, command)}])
-    return made["session_id"], single_block(made["initial_windows"][0])
+    windows = made["initial_windows"]
+    require(isinstance(windows, list) and len(windows) == 1, "expected exactly one initial window")
+    return made["session_id"], single_block(windows[0])
 
 
 def measure_markers(peers, session, block, box, name, interrupt):
@@ -339,12 +354,35 @@ def wire_trial(lab, box, cap, revision, interrupt):
         return results, passed and markers_pass(results["replacement"])
 
 
+@contextmanager
+def tui_relay(lab):
+    # ProbeLab retains the server process; borrow the same lab by name for the relay.
+    with redirect_stdout(io.StringIO()):
+        child = relay_start(Lab(lab.name), audit_resume=False, audit_perf=True)
+    try:
+        yield lab.dir / "logs/relay.log"
+    finally:
+        reap_owned_group(child)
+        lab.forget("relay", child.pid)
+
+
+def continuous_tui_stream(trace, pid):
+    connections = re.findall(r" conn (\d+) data opened$", trace, re.M)
+    if len(connections) != 1 or re.search(r" conn \d+ data closed$", trace, re.M):
+        return False
+    prefix = f" conn {connections[0]} data down perf data "
+    peer = f"peer=pid:{pid}"
+    events = [line.split(prefix, 1)[1] for line in trace.splitlines() if prefix in line]
+    return events == [f"welcome {peer}", *(f"marker={marker_tag(value)} {peer}"
+                                            for value in (TUI_READY, TUI_PAINT, TUI_DRAINED))]
+
+
 def tui_trial(lab, box, binary, cap, revision, interrupt):
-    with Peer(lab, cap, revision, "observer", interrupt) as observer:
+    with Peer(lab, cap, revision, "observer", interrupt) as observer, tui_relay(lab) as relay_log:
         session, _ = create_session(observer, lab, fixture_command(box, "tui"))
         outer = OuterOsc52()
         # A silent outer PTY cannot read or answer from a desktop clipboard.
-        argv = [str(binary), "-S", endpoint(lab, False), session]
+        argv = [str(binary), "-S", endpoint(lab, True), session]
         pty = Pty(argv, lab.env() | {"TERM": "xterm-256color"}, 80, 24, None, on_read=outer.feed,
                   checkpoint=interrupt.check, own_group=True)
         try:
@@ -358,16 +396,20 @@ def tui_trial(lab, box, binary, cap, revision, interrupt):
                 pump(deadline)
             (box / "query").touch()
             deadline = time.monotonic() + TIMEOUT
-            while TUI_PAINT not in pty.tail:
-                require(time.monotonic() < deadline, "rex-tui did not paint after the query")
+            while TUI_PAINT not in pty.tail or not (box / "tui-reader-started").exists():
+                require(time.monotonic() < deadline, "post-query paint or PTY reader start was not confirmed")
                 pump(deadline)
             deadline = time.monotonic() + TUI_WINDOW
             while time.monotonic() < deadline:
                 pump(deadline)
             (box / "stop-tui").touch()
-            wait_for(box / "tui", interrupt.check)
+            deadline = time.monotonic() + TIMEOUT
+            while TUI_DRAINED not in pty.tail:
+                require(time.monotonic() < deadline, "rex-tui did not paint after the reader drained")
+                pump(deadline)
+            require(continuous_tui_stream(relay_log.read_text(), pty.pid), "TUI data stream continuity was not confirmed")
             counts = {"inner_pty_input_bytes": json.loads((box / "tui").read_text())["bytes"],
-                      "outer_osc52": outer.count, "post_query_paint": True}
+                      "outer_osc52": outer.count, "post_query_paint": True, "continuous_data_streams": 1}
             # Open Local commands after the passive sample to verify the negotiated revision.
             deadline = time.monotonic() + TIMEOUT
             pty.send(b"\x1d?", deadline)
@@ -387,20 +429,39 @@ def verified_fixture(root, build):
     return rex
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("fixtures", type=Path, help="root of the verified Linux x86-64 server fixtures")
-    parser.add_argument("--tui-bin", type=Path, help="run only the stable r31 TUI check with this checkout binary")
-    args = parser.parse_args()
+class InvalidArguments(ValueError):
+    pass
+
+
+class ProbeParser(argparse.ArgumentParser):
+    def error(self, _message):
+        raise InvalidArguments
+
+
+def dispatch(argv):
+    row = {}
     interrupt = Interrupt()
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, interrupt.request)
-    builds = ("1.0.1",) if args.tui_bin else FIXTURES
-    passed = True
-    for build in builds:
-        cap, revision, _ = FIXTURES[build]
-        row = {"build": build, "cap": cap, "revision": revision, "trial": "tui" if args.tui_bin else "wire"}
+    fixture_mode = argv[:1] == ["--fixture"]
+    try:
+        if fixture_mode:
+            if len(argv) != 3 or argv[2] not in ("source", "replacement", "tui"):
+                raise InvalidArguments
+            fixture(Path(argv[1]), argv[2])
+            return 0
+
+        parser = ProbeParser(prog="osc52_probe", description=__doc__)
+        parser.add_argument("fixtures", type=Path, help="root of the verified Linux x86-64 server fixtures")
+        parser.add_argument("--tui-bin", type=Path, help="run only the stable r31 TUI check with this checkout binary")
         try:
+            args = parser.parse_args(argv)
+        except SystemExit:
+            return 0  # --help
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, interrupt.request)
+        passed = True
+        for build in (("1.0.1",) if args.tui_bin else FIXTURES):
+            cap, revision, _ = FIXTURES[build]
+            row = {"build": build, "cap": cap, "revision": revision, "trial": "tui" if args.tui_bin else "wire"}
             rex = verified_fixture(args.fixtures, build)
             lab = ProbeLab("osc" + secrets.token_hex(4))
             with private_server(lab, rex, interrupt) as box:
@@ -411,19 +472,33 @@ def main():
             interrupt.check()
             print(json.dumps(row | {"status": "PASS" if ok else "FAIL", "counts": counts}), flush=True)
             passed &= ok
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError, TuiError,
-                SystemExit) as error:
+        return 0 if passed else 1
+    except InvalidArguments:
+        print("osc52_probe: invalid arguments; see --help", file=sys.stderr, flush=True)
+        return 2
+    except BrokenPipeError:
+        raise
+    except KeyboardInterrupt:
+        return 130
+    except (Exception, SystemExit) as error:
+        # Peer errors, OS errors and tracebacks can contain private paths and identities.
+        if not fixture_mode:
             reason = str(error) if type(error) in (ProbeFailure, Cancelled) else "lab, connection or PTY failed"
             print(json.dumps(row | {"status": "ERROR", "reason": reason}), flush=True)
-            return 128 + interrupt.signum if interrupt.signum else 1
-    return 0 if passed else 1
+        return 128 + interrupt.signum if interrupt.signum else 1
+
+
+def main():
+    try:
+        status = dispatch(sys.argv[1:])
+        sys.stdout.flush()
+        return status
+    except BrokenPipeError:
+        # A second write during exception handling or exit would expose a traceback.
+        with open(os.devnull, "wb") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+        return 1
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--fixture":
-        try:
-            fixture(Path(sys.argv[2]), sys.argv[3])
-        except (OSError, ProbeFailure):
-            sys.exit(1)
-        sys.exit(0)
     sys.exit(main())

@@ -25,7 +25,7 @@ and after each sample.
    The focused source emits another BEL query. A sees it live. After the
    source's input sample ends, B resumes with its saved byte offset. The
    source then uses `exec` to replace its reader in the same PTY. Both peers
-    each send one new marker to the unchanged pane address.
+   each send one new marker to the unchanged pane address.
 
 Each phase checks the bytes between live output boundaries and reads
 control messages through a subsequent `session.view` reply on each peer.
@@ -57,11 +57,17 @@ python3 -IB tools/lab/osc52_probe.py "$REX_FIXTURES" --tui-bin target/debug/rex-
 
 This mode runs only stable 1.0.1. It waits for `rex-tui` to paint a readiness
 marker, then has the inner PTY emit a BEL query followed by another visible
-marker. The inner PTY counts input from emission. The probe counts OSC 52
-introductions in memory on the outer PTY from launch. Both samples end
-500 ms after the marker following the query appears. No outer terminal
-emulator, display or clipboard service participates.
-After sampling, **Local commands** confirms the client's negotiated revision.
+marker. The inner PTY confirms it has started counting input. The probe
+waits at least 500 ms after that confirmation and the post-query paint,
+then asks the reader to drain pending input. The reader emits a final
+marker after the drain. The relay must see all three markers on the same
+TUI data connection, with no close or second connection. A new snapshot
+cannot establish that the TUI received the query live.
+
+The probe counts OSC 52 introductions in memory on the outer PTY from
+launch through the final paint. No outer terminal emulator, display or
+clipboard service participates. After sampling, **Local commands** confirms
+the client's negotiated revision.
 
 For an X11 spot check, use the [X11 lab setup][x11-lab] with stable 1.0.1
 and the lab's recording relay. Wait for `rex-gui` to paint a colored
@@ -94,23 +100,25 @@ counted zero input bytes in every 200 ms sample, before any markers. The
 synthetic write appeared once in each stream and produced one
 `clipboard_written` per peer on all four builds.
 
-In the separate stable 1.0.1 run, `rex-tui` selected r31 and painted the
-marker after the query. The inner PTY counted zero input bytes from
-emission through 500 ms after that paint. The outer PTY counted zero OSC 52
-introductions in its observation window.
+In the separate stable 1.0.1 run, `rex-tui` selected r31. One data connection
+carried all three markers with no reconnect during the sample. The inner
+PTY counted zero input bytes, including its final drain. The outer PTY
+counted zero OSC 52 introductions.
 
 Two separate `rex-gui` runs on Xvfb used stable 1.0.1 at r31. Each
 painted the marker after one focused BEL query. The inner PTY counted
-zero input bytes in both runs. The checks did not monitor clipboard access.
+zero input bytes in both runs. The X11 checks did not verify stream
+continuity or monitor clipboard access.
 
 ## User paste and program requests
 
 The two clipboard directions have different entry points. A user starts
 **Paste into Pane** in `rex-gui` or a paste marked by the outer terminal in
-`rex-tui`. Both clients check the original target and confirm pastes with
-line breaks or other risky controls by default when bracketed paste is off. **Cancel** drops that pending paste. This check protects
-against executing commands. It does not authorize reading clipboard text
-on behalf of a program.
+`rex-tui`. Both clients check the original target. By default, when
+bracketed paste is off, they confirm pastes with line breaks or other risky
+controls. **Cancel** drops that pending paste. This check protects against
+executing commands. It does not authorize reading clipboard text on behalf
+of a program.
 
 In both clients, the shared terminal mirror feeds program bytes to the
 emulator and separates Rex records by stream nonce. The nonce labels a
