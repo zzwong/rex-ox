@@ -402,9 +402,7 @@ impl Workspace {
     /// where the user meant to type. Reconnect has its own input lifetime.
     pub(super) fn reject_pending_session_input(&mut self, cx: &mut Context<Self>) -> bool {
         if self.displayed.awaiting_view_paint() {
-            self.clear_key_repeat();
-            self.toast_wrapped("Input wasn’t sent while refreshing the session.", true);
-            cx.notify();
+            self.reject_refreshing_input(cx);
             return true;
         }
         if !self.session_input_paused() {
@@ -419,6 +417,12 @@ impl Workspace {
         self.toast_wrapped(message, true);
         cx.notify();
         true
+    }
+
+    pub(super) fn reject_refreshing_input(&mut self, cx: &mut Context<Self>) {
+        self.clear_key_repeat();
+        self.toast_wrapped("Input wasn’t sent while refreshing the session.", true);
+        cx.notify();
     }
 
     pub(super) fn switch_input_waiting(&self) -> bool {
@@ -865,7 +869,11 @@ impl Workspace {
     }
 
     pub(crate) fn choose_switch_target(&mut self) -> u64 {
-        if self.session_input_paused() {
+        if self.session_input_paused()
+            || self.ordered_tx.as_ref().is_some_and(|tx| {
+                tx.undo_input.admit(|run| run.is_some_and(|run| run.guards_input(self) && run.owns_input(self)))
+            })
+        {
             self.retire_session_composition();
         }
         self.reset_navigation();

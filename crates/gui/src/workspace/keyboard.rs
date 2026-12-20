@@ -842,6 +842,7 @@ fn is_modifier(key: &str) -> bool {
 pub(super) struct RepeatKey {
     identity: RepeatIdentity,
     pub(super) focus: Option<super::pane_focus::FocusReply>,
+    pub(super) undo: Option<std::sync::Arc<super::group_undo_input::UndoInput>>,
 }
 
 enum RepeatIdentity {
@@ -854,7 +855,7 @@ impl RepeatKey {
         let identity = physical
             .and_then(|p| p.name)
             .map_or_else(|| RepeatIdentity::Logical(k.key.clone()), RepeatIdentity::Physical);
-        Self { identity, focus: None }
+        Self { identity, focus: None, undo: None }
     }
 
     // A shell without release reports has no KeyHold. Until the press is accepted,

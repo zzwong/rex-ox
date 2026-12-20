@@ -100,6 +100,9 @@ impl Workspace {
 
     fn sync_unavailable_input(&mut self) {
         self.note_directional_hold_availability();
+        if let Some(tx) = &self.ordered_tx {
+            tx.undo_input.observe(self);
+        }
         let Some(input) = &self.input else { return };
         let connection = self.accepted_epoch();
         let shown = self.displayed.shown_id();

@@ -61,7 +61,7 @@ fn bulk_undo_returns_to_the_undo_pane_after_a_partial_failure() {
     let mut undo = history.take_undo(Some(Location::new("lab", "tab-a", "later")));
     assert!(undo.accept(Ok(json!({"session_id": "lab", "block_id": "returned"}))));
     assert!(!undo.accept(Err(anyhow::anyhow!("refused"))));
-    let UndoFinish { focus, outcome } = undo.finish();
+    let UndoFinish { focus, outcome, .. } = undo.finish();
     let (session, request) = focus.expect("partial failure can still return focus");
     assert_eq!(request.method(), "session.focus_block");
     assert_eq!(request.payload(&session), json!({"session_id": "lab", "block_id": "later"}));

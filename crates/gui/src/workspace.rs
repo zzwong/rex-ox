@@ -58,6 +58,7 @@ pub use control_state::Link;
 use control_state::{Back, ControlState};
 mod directional_hold;
 mod displayed;
+mod group_undo_input;
 use displayed::{Displayed, RecoveredDisplay, RecoveryRejected};
 mod copy_feedback;
 pub use copy_feedback::{Chip, Shine};
@@ -1892,8 +1893,9 @@ impl Workspace {
             Some("block_availability_changed") => self.on_block_availability(source.0, &ev["payload"], cx),
             Some("block_closed") => {
                 if let Some(b) = ev["payload"]["block_id"].as_str() {
-                    self.forget_pane_availability(b);
+                    // The availability sync must see the closure before validating the undo origin.
                     self.terminals.control_closed(b);
+                    self.forget_pane_availability(b);
                     self.retire_file_targets_if_moved();
                     self.retire_resume_if_moved();
                     self.terminals.forget_closed_mirror(b);

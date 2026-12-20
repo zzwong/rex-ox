@@ -317,10 +317,7 @@ impl KeyHold {
     }
 
     pub fn release(self, key: Value) {
-        if self.press.reached_terminal.get() != Some(&false) {
-            let payload = focus_key_payload(&self.session, key, &[]);
-            self.submit(self.held_key(payload, KeyPair::Release(self.press.clone()), None));
-        }
+        self.finish_release(key, false, false);
     }
 
     pub fn repeat_ordered(&self, key: Value, prefix: &[String]) -> Option<DeferredFocusKey> {
@@ -328,23 +325,42 @@ impl KeyHold {
     }
 
     pub fn release_ordered(self, key: Value) -> Option<DeferredFocusKey> {
+        self.finish_release(key, true, false)
+    }
+
+    /// Uses the press lane when focus may have changed before the client heard about it.
+    pub fn release_for_focus_change(self, key: Value, ordered: bool) -> Option<DeferredFocusKey> {
+        self.finish_release(key, ordered, true)
+    }
+
+    fn finish_release(self, key: Value, ordered: bool, pin: bool) -> Option<DeferredFocusKey> {
         if self.press.reached_terminal.get() == Some(&false) {
             return None;
         }
-        self.defer(focus_key_payload(&self.session, key, &[]), KeyPair::Release(self.press.clone()))
+        let mut payload = focus_key_payload(&self.session, key, &[]);
+        if pin && let LaneTarget::Block(block) = &self.lane.target {
+            payload["block_id"] = json!(block);
+        }
+        let pair = KeyPair::Release(self.press.clone());
+        if ordered {
+            self.defer(payload, pair)
+        } else {
+            self.submit(self.held_key(payload, pair, None));
+            None
+        }
     }
 
     fn defer(&self, payload: Value, pair: KeyPair) -> Option<DeferredFocusKey> {
         let (sent, submitted) = oneshot::channel();
+        let mut key = self.held_key(payload, pair, None);
         let mut job = DeferredFocusKey {
             input: self.input.clone(),
             lane: self.lane.clone(),
-            addressed: self.press.block.clone(),
+            addressed: key.payload["block_id"].as_str().map(str::to_owned),
             ready: None,
             submitted: Some(submitted),
             pending: None,
         };
-        let mut key = self.held_key(payload, pair, None);
         key.submitted = Some(sent);
         match &self.lane.target {
             LaneTarget::Focus(_) => {

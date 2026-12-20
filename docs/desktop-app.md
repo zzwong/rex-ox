@@ -911,6 +911,16 @@ one you kept, unless you moved to another since. Any other close or **Undo
 Close** forgets the group, so the next **Undo Close** reopens one close as
 usual.
 
+In the main window with no separate tab or pane windows, keys typed during
+a group **Undo Close** wait. They go to the pane you were in when you chose
+**Undo Close**, once Rex confirms the return. If every hold expired and
+that pane stayed focused, the keys go there too. If the pane is no longer
+available or Rex cannot confirm a safe return, the keys are discarded.
+When Rex reports the return view’s revision, new keys still go to the
+original pane until the window shows that view or a newer one. If you
+navigate while the group is still reopening, the app discards new keys
+unless it can queue them behind an explicit pane choice.
+
 **Undo Close** cannot help in four cases. The hold expires after about a
 minute, or up to ten minutes with **Longer undo** on API r33 and newer. The
 undo history belongs to this client's connection and is lost if the client
