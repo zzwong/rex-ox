@@ -1189,6 +1189,35 @@ out a tab's panes when one opens or closes, as **Balance Splits** does, and
 keeps any divider that was dragged until **Balance Splits** or a drag puts it
 back at its even share.
 
+### Directional focus
+
+**Focus Pane Left**, **Focus Pane Right**, **Focus Pane Up** and
+**Focus Pane Down** (Ctrl+Shift and an arrow key) move to the nearest pane
+in that direction. Tiled and floating panes count as one set, so a move can
+go from a tiled pane into a floating card and back. Of two panes at the same
+distance, the one you focused most recently wins. With nothing ahead, the
+move wraps to the far side. In a single row, **Focus Pane Down** moves to a
+pane beside the current one. Moving from a zoomed tile or fullscreen
+floating card to a hidden tile ends the zoom.
+
+In the ordinary main window Rex picks the target. In a window opened with
+**Show Tab in Its Own Window** or **Show Pane in Its Own Window**, in the
+Quick Terminal, and in the main window while such a window is open, Rex Ox
+picks it with the same rule. It compares layout fractions, so gaps and
+minimum drawn sizes do not affect the target. It skips minimized cards and
+panes in other windows. If a move in a tab or pane window is cancelled
+because its destination is no longer available there, select a pane when
+you see “Select a pane to resume typing.”
+
+Known limits:
+
+- Rex remembers focus for the whole session. Rex Ox breaks local ties with
+  the confirmed visits it sees in that window. It can miss visits between
+  updates from Rex.
+- Stable Rex Server 1.0.1 breaks ties by pane order and wraps a column to
+  the nearest pane behind. Where Rex Ox picks the target, it follows newer
+  servers.
+
 ### Motion
 
 The active pane highlight fades between panes or switches at once, as set in

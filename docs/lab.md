@@ -29,6 +29,7 @@ NAME picks a lab, and several can run side by side.
 | `ownership_close.py` | headless reproduction of the last-tab close interleavings with two control clients |
 | `float_tab_probe.py` | headless check of what a second client sees while a tab's panes move into a float |
 | `float_tab_gui.py` | Float Tab from the menu, palette and a shortcut, with an independent reader and reply faults |
+| `focus_direction_probe.py` | headless record of where `session.focus_direction` lands across floating panes, wraps and zoom |
 | `addressed_key_probe.py` | headless check of keys sent to panes that don't have session focus |
 | `ownership_gui.py` | two GUI profiles sharing one session, with paint, PTY, late-reply and Close Tab checks |
 | `ownership_tui.py` | `rex-gui` and `rex-tui` sharing one session, with live PTY grid and input checks |
@@ -1618,6 +1619,38 @@ The reader checks that two panes are already floating and the remaining
 pane is still in the source tab. The lab saves the GUI notice with
 `--shots DIR` and checks that releasing the reply neither changes the
 layout nor sends another move.
+
+## Record where directional focus lands
+
+The focus probe records which pane Rex focuses for
+`session.focus_direction`. It needs no display and does not launch a
+client. For each case it creates a session with synthetic panes, focuses
+them in a set order, sends one move from the last one, and prints a JSON
+line with the layout fractions, the focus order and the pane Rex chose.
+
+```sh
+tools/lab/focus_direction_probe.py focus-r31 \
+    --rex "$REX_FIXTURES/1.0.1/rex" --revision 31
+tools/lab/focus_direction_probe.py focus-r55 \
+    --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" --revision 55
+tools/lab/focus_direction_probe.py focus-r57 \
+    --rex "$REX_FIXTURES/1.1.0-preview.1/rex" --revision 57
+```
+
+Use a fresh lab name for each run. Add `--case NAME` to run one case;
+repeat it for more. The cases cover ties broken by recent focus, wrapped
+moves with and without a pane in line with the origin, moves between tiled
+and floating panes, a minimized float, a float that covers a tile, and
+moves with tiled or fullscreen zoom. The zoom cases report the zoom kind
+before the move and the zoomed pane, if any, afterward. To compare tie
+rules across API revisions, run the same cases at r30 and r31 on each
+build. The probe tears down its lab on exit.
+
+`every_probed_case_matches_the_server` in
+`crates/core/src/focus_direction.rs` lists every case with the answer
+recorded on 1.0.2-snapshot.3468 at r55 and 1.1.0-preview.1 at r57. When a
+server build answers differently, record it in
+[Rex API compatibility](rex-api-compatibility.md#directional-pane-focus).
 
 ## Fonts
 

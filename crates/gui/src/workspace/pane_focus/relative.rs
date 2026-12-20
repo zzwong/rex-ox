@@ -1,44 +1,28 @@
-use crate::split::Placement;
+use rex_core::{focus_direction, view::Window};
 
-/// Compare panes in the origin's layer using the stage's geometry, not Rex's current focus.
-pub(in crate::workspace) fn directional_pane<'a>(
-    stage: &'a Placement,
-    origin: &str,
-    direction: &str,
-    wrap: bool,
-    displayed: impl Fn(&str) -> bool,
-    recent: &[&str],
-) -> Option<&'a str> {
-    use gpui_kit::{Bounds, Pixels};
-    let axes = |r: Bounds<Pixels>| {
-        let (x, y, w, h) = (r.origin.x.as_f32(), r.origin.y.as_f32(), r.size.width.as_f32(), r.size.height.as_f32());
-        match direction {
-            "left" => (-x - w, -x, y, y + h),
-            "right" => (x, x + w, y, y + h),
-            "up" => (-y - h, -y, x, x + w),
-            _ => (y, y + h, x, x + w),
-        }
-    };
-    let (_, end, cross_start, cross_end) = axes(stage.bounds_of(origin)?);
-    let layer = |pane: &str| stage.float_of(pane).map(|f| &f.layer);
-    let from_layer = layer(origin);
-    stage
-        .panes
-        .iter()
-        .filter_map(|(pane, rect)| {
-            if pane == origin || layer(pane) != from_layer || !displayed(pane) {
-                return None;
-            }
-            let (start, _, low, high) = axes(*rect);
-            if low >= cross_end || high <= cross_start {
-                return None;
-            }
-            let behind = start + 0.01 < end;
-            let rank = recent.iter().position(|seen| *seen == pane).unwrap_or(usize::MAX);
-            (!behind || wrap).then_some((behind, start, rank, pane.as_str()))
-        })
-        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then_with(|| a.2.cmp(&b.2)))
-        .map(|(_, _, _, pane)| pane)
+use super::super::Workspace;
+
+impl Workspace {
+    pub(in crate::workspace) fn directional_pane<'v>(
+        &self,
+        tab: Window<'v>,
+        origin: &str,
+        direction: &str,
+        wrap: bool,
+        recent: &[&str],
+    ) -> Option<&'v str> {
+        let blocks = self.directional_blocks();
+        let surface = self.entered_presenter();
+        focus_direction::target(
+            tab,
+            self.stage_layer().map(|(layer, _)| layer),
+            origin,
+            focus_direction::Direction::parse(direction)?,
+            wrap,
+            |id| blocks.get(id) == Some(&surface),
+            recent,
+        )
+    }
 }
 
 pub(super) fn cycle<'a>(ids: &[&'a str], origin: &str, forward: bool, wrap: bool) -> Option<&'a str> {
@@ -56,36 +40,26 @@ pub(super) fn cycle<'a>(ids: &[&'a str], origin: &str, forward: bool, wrap: bool
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Bounds, point, px, size};
+    use rex_core::focus_direction::{Direction, target};
+    use serde_json::{Value, json};
 
-    use super::directional_pane;
+    use super::Window;
     use crate::history::{History, Location};
-    use crate::split::Placement;
 
-    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<gpui_kit::Pixels> {
-        Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) }
+    fn tiled(layout: Value) -> Value {
+        json!({"layers": [{"kind": "tiled", "layout": layout}]})
     }
 
-    fn abc() -> Placement {
-        Placement {
-            panes: vec![
-                ("a".into(), bounds(0.0, 0.0, 100.0, 100.0)),
-                ("b".into(), bounds(100.0, 0.0, 100.0, 100.0)),
-                ("c".into(), bounds(0.0, 100.0, 200.0, 100.0)),
-            ],
-            ..Default::default()
-        }
+    fn leaf(id: &str) -> Value {
+        json!({"block_id": id})
     }
 
-    fn stack() -> Placement {
-        Placement {
-            panes: vec![
-                ("o".into(), bounds(0.0, 0.0, 200.0, 100.0)),
-                ("n".into(), bounds(0.0, 100.0, 200.0, 100.0)),
-                ("f".into(), bounds(0.0, 200.0, 200.0, 100.0)),
-            ],
-            ..Default::default()
-        }
+    fn split(direction: &str, ratio: f64, before: Value, after: Value) -> Value {
+        json!({"split": {"direction": direction, "ratio": ratio, "before": before, "after": after}})
+    }
+
+    fn abc() -> Value {
+        tiled(split("vertical", 0.5, split("horizontal", 0.5, leaf("a"), leaf("b")), leaf("c")))
     }
 
     fn walk_history(older: &str, last: &str) -> History {
@@ -96,38 +70,38 @@ mod tests {
         history
     }
 
-    #[::core::prelude::v1::test]
+    #[test]
     fn directional_focus_tie_prefers_the_recent_pane() {
-        let stage = abc();
+        let tab = abc();
         for (older, last, expected) in [("a", "b", "b"), ("b", "a", "a")] {
             let history = walk_history(older, last);
             let recent = history.recent_panes("s", "t");
-            assert_eq!(directional_pane(&stage, "c", "up", true, |_| true, &recent), Some(expected));
+            assert_eq!(target(Window::of(&tab), None, "c", Direction::Up, true, |_| true, &recent), Some(expected));
         }
     }
 
-    #[::core::prelude::v1::test]
+    #[test]
     fn directional_focus_tie_uses_the_current_history_entry() {
-        let stage = abc();
+        let tab = abc();
         let mut history = History::default();
         history.note(Some(Location::new("s", "t", "b")));
         let recent = history.recent_panes("s", "t");
-        assert_eq!(directional_pane(&stage, "c", "up", true, |_| true, &recent), Some("b"));
+        assert_eq!(target(Window::of(&tab), None, "c", Direction::Up, true, |_| true, &recent), Some("b"));
     }
 
-    #[::core::prelude::v1::test]
+    #[test]
     fn directional_focus_tie_without_history_keeps_pane_order() {
-        let stage = abc();
-        assert_eq!(directional_pane(&stage, "c", "up", true, |_| true, &[]), Some("a"));
+        let tab = abc();
+        assert_eq!(target(Window::of(&tab), None, "c", Direction::Up, true, |_| true, &[]), Some("a"));
     }
 
-    #[::core::prelude::v1::test]
+    #[test]
     fn directional_focus_prefers_a_nearer_pane_over_a_recent_one() {
-        let stage = stack();
+        let tab = tiled(split("vertical", 1.0 / 3.0, leaf("o"), split("vertical", 0.5, leaf("n"), leaf("f"))));
         let mut history = History::default();
         history.note(Some(Location::new("s", "t", "f")));
         history.note(Some(Location::new("s", "t", "o")));
         let recent = history.recent_panes("s", "t");
-        assert_eq!(directional_pane(&stage, "o", "down", false, |_| true, &recent), Some("n"));
+        assert_eq!(target(Window::of(&tab), None, "o", Direction::Down, false, |_| true, &recent), Some("n"));
     }
 }

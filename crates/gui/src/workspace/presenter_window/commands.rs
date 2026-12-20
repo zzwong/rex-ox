@@ -370,27 +370,12 @@ impl Workspace {
                     return;
                 }
                 let Some(tab) = view.window(tab) else { return };
-                let placement = if let Some((layer, layout)) = loan {
-                    crate::split::place_stage_layer(
-                        layer,
-                        layout,
-                        self.surface.stage_area,
-                        self.gap(),
-                        &Default::default(),
-                    )
-                } else {
-                    crate::split::place_window(tab.raw(), self.surface.stage_area, self.gap())
-                };
-                let recent = tab.id().map(|tab| self.history.recent_panes(session, tab)).unwrap_or_default();
-                if let Some(next) = crate::workspace::pane_focus::relative::directional_pane(
-                    &placement,
-                    block,
-                    direction,
-                    matches!(cmd, Command::Focus(_)),
-                    |pane| self.surface_presents(Presenter::Window(token), pane),
-                    &recent,
-                ) {
-                    self.focus_presented_pane(next);
+                let recent = self.presenters.recent_panes(token);
+                if let Some(next) = self
+                    .directional_pane(tab, block, direction, matches!(cmd, Command::Focus(_)), &recent)
+                    .map(str::to_owned)
+                {
+                    self.focus_directional_presented_pane(&next);
                 }
             }
             // Mode changes and unreviewed commands, including synthetic Send Key, never run here.
@@ -593,6 +578,7 @@ impl Workspace {
             _ordered_until_view: None,
             failure_notice: None,
             surface: None,
+            directional: false,
         }
     }
 

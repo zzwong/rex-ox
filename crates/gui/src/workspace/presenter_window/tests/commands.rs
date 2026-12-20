@@ -2,6 +2,8 @@ use super::*;
 use crate::theme::{Theme, color};
 use crate::workspace::tests::with_test_workspace_using;
 
+#[path = "directional_focus.rs"]
+mod directional_focus;
 #[path = "lent_close.rs"]
 mod lent_close;
 
@@ -109,6 +111,19 @@ fn press(presenter: WindowHandle<PresenterWindow>, cx: &mut App, key: &KeyDownEv
             assert!(this.shortcut(key, window, cx), "fixture key must be recognized");
         })
         .unwrap();
+}
+
+fn admit_surface_submission(
+    owner: WindowHandle<Workspace>,
+    cx: &mut App,
+    rt: &tokio::runtime::Runtime,
+    messages: &mut tokio::sync::mpsc::UnboundedReceiver<Msg>,
+) {
+    let submission = rt.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(3), messages.recv()).await.unwrap().unwrap()
+    });
+    assert!(matches!(submission, Msg::SubmitSurface(_)));
+    owner.update(cx, |ws, _, cx| ws.on_msg(submission, cx)).unwrap();
 }
 
 fn rpc_test(
@@ -408,7 +423,9 @@ fn queued_pane_dock_submits_once_when_targets_still_match() {
 fn direction_waits_for_reply_and_admitted_focus() {
     with_presenter_test("direction_waits_for_reply_and_admitted_focus", |owner, cx| {
         let (rt, mut peer, presenter) = setup_commands(owner, cx, "pane.focus.right", false);
+        let mut messages = owner.update(cx, |ws, _, _| start_ordered_worker(ws, &rt)).unwrap();
         press(presenter, cx, &binding_press());
+        admit_surface_submission(owner, cx, &rt, &mut messages);
         let first = rt.block_on(next_routing_request(&mut peer));
         assert_eq!(first["method"], "session.focus_block");
         assert_eq!(first["payload"], json!({"session_id":"fixture", "block_id":ALT}));
@@ -419,6 +436,7 @@ fn direction_waits_for_reply_and_admitted_focus() {
         });
         press(presenter, cx, &binding_press());
         rt.block_on(no_input(&mut peer));
+        assert!(messages.try_recv().is_err());
         owner
             .update(cx, |ws, _, _| {
                 let mut next = commands_view(false);
@@ -428,6 +446,7 @@ fn direction_waits_for_reply_and_admitted_focus() {
             })
             .unwrap();
         press(presenter, cx, &binding_press());
+        admit_surface_submission(owner, cx, &rt, &mut messages);
         let next = rt.block_on(next_routing_request(&mut peer));
         assert_eq!(next["method"], "session.focus_block");
         assert_eq!(next["payload"]["block_id"], TARGET);
@@ -466,11 +485,7 @@ fn pane_window_direction_starts_at_server_focus_only_inside_its_layer() {
         view["revision"] = json!(4);
         owner.update(cx, |ws, _, _| show_test_snapshot(ws, view)).unwrap();
         press(presenter, cx, &binding_press());
-        let submit = rt.block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(3), messages.recv()).await.unwrap().unwrap()
-        });
-        assert!(matches!(submit, Msg::SubmitSurface(_)));
-        owner.update(cx, |ws, _, cx| ws.on_msg(submit, cx)).unwrap();
+        admit_surface_submission(owner, cx, &rt, &mut messages);
         let call = rt.block_on(next_routing_request(&mut peer));
         assert_eq!(call["method"], "session.focus_block");
         assert_eq!(call["payload"]["block_id"], TARGET);

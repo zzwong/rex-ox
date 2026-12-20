@@ -1253,6 +1253,7 @@ impl Workspace {
             Msg::SubmitPresenterSplit(split) => split.submit(self),
             Msg::PresenterLayout(layout) => layout.submit(self),
             Msg::SubmitSurface(submit) => submit(self),
+            Msg::PresenterFocusCancelled(cancelled) => self.cancel_presenter_focus(cancelled, cx),
             Msg::PaneWindowNotice { origin, text, fallback } => {
                 if origin.same_attachment(self)
                     && let SurfaceKey::Presenter(token) = origin.surface_key()

@@ -1,6 +1,12 @@
 //! Unavailable panes (Rex API r42+): keep place and focus, discard input, never restart the plugin.
 
-use rex_core::availability::{Availability, Change};
+use std::collections::HashSet;
+
+use rex_core::{
+    availability::{Availability, Change},
+    focus_direction::{self, Direction, RecentPanes},
+    view::Window,
+};
 use serde_json::Value;
 
 use super::App;
@@ -30,12 +36,24 @@ impl App {
             .then_some(pending.block.as_str())
     }
 
+    pub(super) fn note_focus_view(&mut self) {
+        let view = self.attachment.view();
+        let mut live = HashSet::new();
+        for window in view.windows() {
+            let Some(tab) = window.id() else { continue };
+            live.insert(tab);
+            if let Some(block) = window.focused_block_id() {
+                self.recent_panes.entry(tab.to_owned()).or_default().note(block);
+            }
+        }
+        self.recent_panes.retain(|tab, _| live.contains(tab.as_str()));
+    }
+
     /// Predicts a relative focus target to route input while the request is in flight.
     pub(super) fn relative_focus_target(&self, method: &str, payload: &Value) -> Option<String> {
         let view = self.attachment.raw_view();
         let window = self.active_window()?;
         let origin = self.pending_focus_block().map(str::to_owned).or_else(|| self.focused_block())?;
-        let placement = crate::layout::place_window(window, self.pane_area());
         let wrap = payload["wrap"].as_bool().unwrap_or(false);
         let cycle = |ids: &[&str], forward: bool| -> Option<String> {
             let at = ids.iter().position(|id| *id == origin)?;
@@ -51,41 +69,17 @@ impl App {
         };
         match method {
             "session.focus_next_pane" | "session.focus_previous_pane" => {
+                let placement = crate::layout::place_window(window, self.pane_area());
                 let ids: Vec<&str> =
                     placement.layers.iter().flat_map(|l| l.panes.iter().map(|(id, _)| id.as_str())).collect();
                 cycle(&ids, method == "session.focus_next_pane")
             }
             "session.focus_direction" => {
-                let direction = payload["direction"].as_str()?;
-                let from_layer = placement.layers.iter().position(|l| l.panes.iter().any(|(p, _)| p == &origin))?;
-                let origin_rect =
-                    placement.layers[from_layer].panes.iter().find_map(|(p, r)| (p == &origin).then_some(*r))?;
-                let axes = |r: crate::layout::Rect| {
-                    let (x, y, w, h) = (f32::from(r.x), f32::from(r.y), f32::from(r.w), f32::from(r.h));
-                    match direction {
-                        "left" => (-x - w, -x, y, y + h),
-                        "right" => (x, x + w, y, y + h),
-                        "up" => (-y - h, -y, x, x + w),
-                        _ => (y, y + h, x, x + w),
-                    }
-                };
-                let (_, end, cross_start, cross_end) = axes(origin_rect);
-                placement.layers[from_layer]
-                    .panes
-                    .iter()
-                    .filter_map(|(pane, rect)| {
-                        if pane == &origin {
-                            return None;
-                        }
-                        let (start, _, low, high) = axes(*rect);
-                        if low >= cross_end || high <= cross_start {
-                            return None;
-                        }
-                        let behind = start + 0.01 < end;
-                        (!behind || wrap).then_some((behind, start, pane.clone()))
-                    })
-                    .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))
-                    .map(|(_, _, pane)| pane)
+                let direction = Direction::parse(payload["direction"].as_str()?)?;
+                let window = Window::of(window);
+                let recent =
+                    window.id().and_then(|tab| self.recent_panes.get(tab)).map_or_else(Vec::new, RecentPanes::ids);
+                focus_direction::target(window, None, &origin, direction, wrap, |_| true, &recent).map(str::to_owned)
             }
             "session.focus_next_window" | "session.focus_previous_window" => {
                 let windows = view["windows"].as_array()?;
@@ -734,5 +728,109 @@ mod tests {
             peer.answer(&request, json!({})).await;
         };
         assert_eq!(request["payload"]["block_id"], "pane");
+    }
+
+    fn float_view(focused: &str, zoomed: Option<&str>) -> Value {
+        let row = |id: &str| json!({"block_id": id, "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"], "owner": "fixture"});
+        json!({"session_id": "s", "revision": 1, "active_window_id": "w", "windows": [
+            {"window_id": "w", "focused_block_id": focused, "tiled_zoomed_block_id": zoomed, "layers": [
+                {"layer_id": "tiles", "kind": "tiled",
+                    "layout": {"split": {"direction": "horizontal", "ratio": 0.5,
+                        "before": {"block_id": "l"}, "after": {"block_id": "r"}}},
+                    "blocks": [row("l"), row("r")]},
+                {"layer_id": "float", "kind": "floating", "bounds": [0.6, 0.1, 0.2, 0.5],
+                    "layout": {"block_id": "f"}, "blocks": [row("f")]}]}
+        ]})
+    }
+
+    #[tokio::test]
+    async fn a_directional_prediction_crosses_layers_and_ignores_zoom() {
+        let left = json!({"direction": "left", "wrap": true});
+        let right = json!({"direction": "right", "wrap": true});
+        let (app, _peer, _msgs) = connect(47, float_view("f", None)).await;
+        assert_eq!(app.relative_focus_target("session.focus_direction", &left).as_deref(), Some("l"));
+        let (app, _peer, _msgs) = connect(47, float_view("l", Some("l"))).await;
+        assert_eq!(app.relative_focus_target("session.focus_direction", &right).as_deref(), Some("r"));
+    }
+
+    fn split(direction: &str, ratio: f64, before: Value, after: Value) -> Value {
+        json!({"split": {"direction": direction, "ratio": ratio, "before": before, "after": after}})
+    }
+
+    fn leaf(id: &str) -> Value {
+        json!({"block_id": id})
+    }
+
+    fn layout_view(layout: Value, origin: &str) -> Value {
+        let mut view = float_view(origin, None);
+        let layers = view["windows"][0]["layers"].as_array_mut().unwrap();
+        layers.truncate(1);
+        layers[0]["layout"] = layout;
+        layers[0]["blocks"] = json!([]);
+        view
+    }
+
+    #[tokio::test]
+    async fn directional_prediction_uses_fractions_at_small_pty_sizes() {
+        let grid = split(
+            "vertical",
+            0.5,
+            split("horizontal", 0.5, leaf("tl"), leaf("tr")),
+            split("horizontal", 0.5, leaf("bl"), leaf("br")),
+        );
+        let uneven = split("horizontal", 0.4, leaf("a"), split("horizontal", 5.0 / 6.0, leaf("b"), leaf("c")));
+        let mut float_to_float = layout_view(leaf("t"), "f");
+        float_to_float["windows"][0]["layers"].as_array_mut().unwrap().extend([
+            json!({"kind":"floating", "layout":leaf("f"), "bounds":[0.1, 0.1, 0.2, 0.2]}),
+            json!({"kind":"floating", "layout":leaf("g"), "bounds":[0.6, 0.1, 0.2, 0.2]}),
+        ]);
+        let mut straddle = float_view("l", None);
+        straddle["windows"][0]["layers"][1]["bounds"] = json!([0.4, 0.1, 0.2, 0.3]);
+        for (name, size, view, visits, direction, wrap, expected) in [
+            ("float-to-float", (80, 15), float_to_float, "t g", "right", true, "g"),
+            ("float-straddle", (29, 23), straddle, "f r", "right", true, "r"),
+            ("uneven-right-wrap-b-forward", (30, 23), layout_view(uneven.clone(), "b"), "a c", "down", true, "a"),
+            ("uneven-right-wrap-b-reverse", (30, 23), layout_view(uneven, "b"), "c a", "down", true, "a"),
+            ("grid-right-no-wrap", (9, 4), layout_view(grid.clone(), "tl"), "", "right", false, "tr"),
+            ("grid-right-wrap", (9, 4), layout_view(grid, "tl"), "", "right", true, "tr"),
+        ] {
+            let (mut app, _peer, _msgs) = connect_raw(47, view.clone()).await;
+            app.size = size;
+            let mut revision = 1;
+            for block in visits.split_whitespace().chain(view["windows"][0]["focused_block_id"].as_str()) {
+                revision += 1;
+                let mut update = view.clone();
+                update["revision"] = json!(revision);
+                update["windows"][0]["focused_block_id"] = json!(block);
+                app.on_view(1, update);
+            }
+            if name.starts_with("grid-") {
+                let placement = crate::layout::place_window(app.active_window().unwrap(), app.pane_area());
+                assert_eq!(placement.panes().map(|(_, r)| r.h).collect::<Vec<_>>(), [1; 4]);
+            }
+            let payload = json!({"direction": direction, "wrap": wrap});
+            assert_eq!(
+                app.relative_focus_target("session.focus_direction", &payload).as_deref(),
+                Some(expected),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn directional_prediction_uses_the_tabs_confirmed_recency() {
+        let abc = split("vertical", 0.5, split("horizontal", 0.5, leaf("a"), leaf("b")), leaf("c"));
+        let mut view = layout_view(abc, "b");
+        let (mut app, _peer, _msgs) = connect_raw(47, view.clone()).await;
+        let down = json!({"direction": "down", "wrap": true});
+        let up = json!({"direction": "up", "wrap": true});
+        assert_eq!(app.relative_focus_target("session.focus_direction", &down).as_deref(), Some("c"));
+        view["revision"] = json!(2);
+        view["windows"][0]["focused_block_id"] = json!("c");
+        app.on_view(1, view.clone());
+        view["revision"] = json!(1);
+        view["windows"][0]["focused_block_id"] = json!("a");
+        app.on_view(1, view);
+        assert_eq!(app.relative_focus_target("session.focus_direction", &up).as_deref(), Some("b"));
     }
 }
