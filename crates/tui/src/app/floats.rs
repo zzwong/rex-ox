@@ -71,6 +71,7 @@ impl App {
             return;
         };
         let (layer, block) = (layer.to_owned(), block.to_owned());
+        self.end_relative_focus(super::relative_focus::KEYS_UNCONFIRMED);
         self.supersede_pointer_focus();
         self.reset_navigation();
         let session = self.attachment.session().to_owned();

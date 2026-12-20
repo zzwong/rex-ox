@@ -127,6 +127,14 @@ impl App {
             return None;
         }
         if matches!(received.input, Input::PasteTooLarge) {
+            if received.target.is_pane()
+                && self.host_picker.is_none()
+                && self.overlay.is_none()
+                && self.copy_mode.is_none()
+                && self.script_questions.open_stamp().is_none()
+            {
+                self.oversized_paste_for_relative_focus();
+            }
             self.paste_refused_until = Some(Instant::now() + Duration::from_secs(3));
             self.dirty = true;
             return None;
@@ -299,11 +307,14 @@ impl App {
                         self.note_refresh_refusal();
                         return false;
                     }
-                    if let Some(mut key) = keys::to_rex(k, info) {
-                        key.key.clone_from(name);
-                        key.unshifted = *unshifted;
+                    let Some(mut key) = keys::to_rex(k, info) else { return false };
+                    key.key.clone_from(name);
+                    key.unshifted = *unshifted;
+                    if !self.queues_earlier() {
                         hold.repeat(key.to_json(), &[]);
+                        return false;
                     }
+                    self.queue_earlier_repeat(code, key.to_json());
                     false
                 }
                 Some(KeyPress::Relative { name, unshifted }) => {
@@ -321,7 +332,14 @@ impl App {
                     (Some(KeyPress::Terminal { hold, name, unshifted, .. }), Some(mut key)) => {
                         key.key = name;
                         key.unshifted = unshifted;
-                        hold.release(key.to_json());
+                        let press = if self.queues_earlier() {
+                            self.queue_earlier_release(code, hold, key.to_json())
+                        } else {
+                            Some(hold)
+                        };
+                        if let Some(press) = press {
+                            press.release(key.to_json());
+                        }
                     }
                     (Some(KeyPress::Relative { name, unshifted }), Some(mut key)) => {
                         key.key = name;
@@ -549,6 +567,7 @@ impl App {
     }
 
     pub(super) fn forget_held_keys(&mut self, block: &str) {
+        self.relative_target_lost(block);
         self.held_keys.retain(|_, press| !matches!(press, KeyPress::Terminal { block: held, .. } if held == block));
     }
 }

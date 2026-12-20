@@ -2045,15 +2045,20 @@ a different pane than the ordinary main window would.
 Rex confirms the pane. The reply to the `session.focus_*` request carries
 a `revision`, and the view at that revision names the focused pane. The
 keys then go to that pane in the order you typed them. A newer view on its
-own isn't proof, because another client may have moved focus. If Rex
-refuses the move, no view at that revision arrives, 3 seconds pass, or the
-connection or session changes, `rex-tui` discards the held keys and says
-so in the status line. A paste during the wait is not sent, and the keys
-typed before it or after it during the wait are discarded too. The
-replies to all seven `session.focus_*` requests carried `revision` on
-1.0.1 at r30 and r31 and on 1.1.0-preview.1 at r57. The prediction still
-picks the origin of a further move and discards typing toward an
-unavailable pane.
+own isn't proof, because another client may have moved focus. A key you
+type while a later view shows another pane is discarded rather than sent
+to the confirmed pane. If Rex refuses the move, no view at that revision
+arrives, 3 seconds pass, the confirmed pane closes or becomes unavailable,
+or the connection or session changes, `rex-tui` discards the held keys
+and says so in the status line. **Focus and raise a float**, starting
+a shell pane and another focus move end the wait the same way. A paste
+during the wait is not sent, and the keys typed before it or after it
+during the wait are discarded too. The replies to all seven
+`session.focus_*` requests carried `revision` on 1.0.1 at r30 and r31,
+on 1.0.2-snapshot.3468 at r55 and on 1.1.0-preview.1 at r57. The
+prediction still picks the origin of a further move and discards typing
+toward an unavailable pane. Mouse reports aren't held: they go to the pane
+under the pointer.
 
 Both clients compare layout fractions from the server view. Pane gaps,
 minimum drawn sizes and cell rounding do not change the result. A pane

@@ -24,19 +24,27 @@ pub(super) struct RelativeFocus {
     prediction: Option<String>,
     deadline: Instant,
     replied: Option<u64>,
-    /// The focused pane of each view applied since the request, by revision.
-    seen: VecDeque<(u64, Option<String>)>,
-    read: bool,
-    keys: Vec<HeldKey>,
+    seen: VecDeque<Seen>,
+    keys: Vec<Held>,
     bytes: usize,
     /// Input after a refusal reaches no pane until this hold ends.
     refused: Option<&'static str>,
+    /// Presses sent before the move whose release waits behind held keys.
+    earlier: HashMap<u32, KeyHold>,
 }
 
-struct HeldKey {
-    code: Option<u32>,
-    kind: KeyEventKind,
-    key: RexKey,
+/// A view applied during the hold, as it stood when applied; recovery later must not make it eligible.
+struct Seen {
+    revision: u64,
+    focused: Option<String>,
+    eligible: bool,
+}
+
+enum Held {
+    /// `shown` is the revision on screen when the key was typed.
+    Key { code: Option<u32>, kind: KeyEventKind, key: RexKey, shown: u64 },
+    /// A repeat or release of a press sent before the move.
+    Earlier { code: u32, kind: KeyEventKind, key: Value },
 }
 
 pub(super) struct Reply {
@@ -44,6 +52,13 @@ pub(super) struct Reply {
     connection: u64,
     method: String,
     result: Result<Value>,
+}
+
+#[cfg(test)]
+impl Reply {
+    pub(super) fn refused(&self) -> bool {
+        self.result.is_err()
+    }
 }
 
 impl App {
@@ -54,25 +69,37 @@ impl App {
         self.reset_navigation();
         self.focus_requests = self.focus_requests.wrapping_add(1);
         let request = self.focus_requests;
-        self.relative_focus = Some(RelativeFocus {
+        let mut hold = RelativeFocus {
             request,
             connection,
             session: self.attachment.session().to_owned(),
             prediction,
             deadline: Instant::now() + HOLD_TIME,
             replied: None,
-            seen: VecDeque::from([(self.attachment.revision(), self.focused_block())]),
-            read: false,
+            seen: VecDeque::new(),
             keys: Vec::new(),
             bytes: 0,
             refused: None,
-        });
+            earlier: HashMap::new(),
+        };
+        // A view read on an earlier connection may come from a restarted server with reused revisions.
+        if self.attachment.accepted_on(connection) {
+            hold.seen.push_back(self.seen_now());
+        }
+        self.relative_focus = Some(hold);
         let response = self.attachment.control().request_on_connection(connection, method, payload);
         let (tx, method) = (self.msg_tx.clone(), method.to_owned());
         self.tasks.spawn(async move {
             let result = response.await;
             let _ = tx.send(AppMsg::RelativeFocus(Reply { request, connection, method, result }));
         });
+    }
+
+    fn seen_now(&self) -> Seen {
+        let focused = self.focused_block();
+        let eligible =
+            focused.as_deref().is_some_and(|block| self.is_terminal(block) && self.pane_availability(block).is_none());
+        Seen { revision: self.attachment.revision(), focused, eligible }
     }
 
     /// The predicted pane, for availability checks and the origin of a further move.
@@ -117,23 +144,51 @@ impl App {
     }
 
     pub(super) fn hold_relative(&mut self, code: Option<u32>, kind: KeyEventKind, key: RexKey) {
-        let Some(hold) = self.relative_focus.as_mut() else { return };
+        let bytes = key.key.len() + key.text.len();
+        let shown = self.attachment.revision();
+        if self.admit_held(bytes) {
+            if let (Some(code), KeyEventKind::Press) = (code, kind) {
+                self.held_keys.insert(code, KeyPress::Relative { name: key.key.clone(), unshifted: key.unshifted });
+            }
+            self.relative_focus.as_mut().unwrap().keys.push(Held::Key { code, kind, key, shown });
+        }
+    }
+
+    fn admit_held(&mut self, bytes: usize) -> bool {
+        let Some(hold) = self.relative_focus.as_mut() else { return false };
         if let Some(reason) = hold.refused {
             self.status = Some(reason.into());
             self.dirty = true;
-            return;
+            return false;
         }
-        let bytes = key.key.len() + key.text.len();
         if hold.keys.len() == MOST_HELD_KEYS || bytes > MOST_HELD_BYTES - hold.bytes {
-            self.refuse_relative_input(KEYS_OVERFLOW);
-            return;
-        }
-        if let (Some(code), KeyEventKind::Press) = (code, kind) {
-            self.held_keys.insert(code, KeyPress::Relative { name: key.key.clone(), unshifted: key.unshifted });
+            self.refuse_relative_input(KEYS_OVERFLOW, true);
+            return false;
         }
         hold.bytes += bytes;
-        hold.keys.push(HeldKey { code, kind, key });
-        self.settle_relative_focus();
+        true
+    }
+
+    /// Repeats and releases of earlier presses must not overtake held keys.
+    pub(super) fn queues_earlier(&self) -> bool {
+        self.relative_focus.as_ref().is_some_and(|hold| !hold.keys.is_empty())
+    }
+
+    pub(super) fn queue_earlier_repeat(&mut self, code: u32, key: Value) {
+        if self.admit_held(0) {
+            self.relative_focus.as_mut().unwrap().keys.push(Held::Earlier { code, kind: KeyEventKind::Repeat, key });
+        }
+    }
+
+    /// Returns the press if its release must go now.
+    pub(super) fn queue_earlier_release(&mut self, code: u32, press: KeyHold, key: Value) -> Option<KeyHold> {
+        if !self.admit_held(0) {
+            return Some(press);
+        }
+        let hold = self.relative_focus.as_mut().unwrap();
+        hold.earlier.insert(code, press);
+        hold.keys.push(Held::Earlier { code, kind: KeyEventKind::Release, key });
+        None
     }
 
     /// Returns true if a paste can't keep its place behind held keys.
@@ -142,27 +197,37 @@ impl App {
         if !self.relative_focus_holds_input() {
             return false;
         }
-        self.refuse_relative_input(PASTE_UNCONFIRMED);
+        self.refuse_relative_input(PASTE_UNCONFIRMED, true);
         true
     }
 
-    fn refuse_relative_input(&mut self, reason: &'static str) {
+    /// A paste too large to send still splits what was typed around it.
+    pub(super) fn oversized_paste_for_relative_focus(&mut self) {
+        if self.relative_focus_holds_input() {
+            self.refuse_relative_input(PASTE_UNCONFIRMED, false);
+        }
+    }
+
+    fn refuse_relative_input(&mut self, reason: &'static str, notice: bool) {
         let Some(hold) = self.relative_focus.as_mut() else { return };
-        hold.keys.clear();
+        release_earlier(hold);
         hold.refused = Some(reason);
         self.held_keys.retain(|_, press| !matches!(press, KeyPress::Relative { .. }));
-        self.status = Some(reason.into());
-        self.dirty = true;
+        if notice {
+            self.status = Some(reason.into());
+            self.dirty = true;
+        }
     }
 
     /// Discards held keys, saying why if any were typed.
     pub(super) fn end_relative_focus(&mut self, reason: &'static str) {
-        let Some(hold) = self.relative_focus.take() else { return };
+        let Some(mut hold) = self.relative_focus.take() else { return };
         self.held_keys.retain(|_, press| !matches!(press, KeyPress::Relative { .. }));
-        if !hold.keys.is_empty() {
+        if hold.keys.iter().any(|held| matches!(held, Held::Key { .. })) {
             self.status = Some(reason.into());
             self.dirty = true;
         }
+        release_earlier(&mut hold);
     }
 
     pub(super) fn expire_relative_focus(&mut self) {
@@ -195,7 +260,7 @@ impl App {
     }
 
     pub(super) fn relative_focus_viewed(&mut self) {
-        let seen = (self.attachment.revision(), self.focused_block());
+        let seen = self.seen_now();
         if let Some(hold) = self.relative_focus.as_mut() {
             if hold.seen.len() == MOST_SEEN_VIEWS {
                 hold.seen.pop_front();
@@ -203,6 +268,15 @@ impl App {
             hold.seen.push_back(seen);
         }
         self.settle_relative_focus();
+    }
+
+    /// A pane that closed or changed availability can't take keys held before it did.
+    pub(super) fn relative_target_lost(&mut self, block: &str) {
+        if let Some(hold) = self.relative_focus.as_mut() {
+            for seen in hold.seen.iter_mut().filter(|seen| seen.focused.as_deref() == Some(block)) {
+                seen.eligible = false;
+            }
+        }
     }
 
     /// Only the view at the reply's revision says which pane this request focused; a later one may show a peer's move.
@@ -216,58 +290,81 @@ impl App {
             return self.end_relative_focus(KEYS_UNCONFIRMED);
         }
         let Some(revision) = hold.replied else { return };
-        if let Some((_, focused)) = hold.seen.iter().find(|(seen, _)| *seen == revision) {
-            let target =
-                focused.clone().filter(|block| self.is_terminal(block) && self.pane_availability(block).is_none());
-            let hold = self.relative_focus.take().unwrap();
-            match target.filter(|_| hold.refused.is_none()) {
-                Some(block) => self.deliver_relative_keys(hold.connection, &block, hold.keys),
-                None => self.held_keys.retain(|_, press| !matches!(press, KeyPress::Relative { .. })),
+        let Some(confirmed) = hold.seen.iter().find(|seen| seen.revision == revision) else {
+            if self.attachment.revision() > revision {
+                self.end_relative_focus(KEYS_UNCONFIRMED);
             }
             return;
-        }
-        if self.attachment.revision() > revision {
-            return self.end_relative_focus(KEYS_UNCONFIRMED);
-        }
-        // A delayed announcement must not leave held keys waiting for the deadline.
-        if !hold.read
-            && !hold.keys.is_empty()
-            && !self.attachment.newer_announced(&hold.session, revision.saturating_sub(1))
-        {
-            let connection = hold.connection;
-            self.relative_focus.as_mut().unwrap().read = true;
-            self.refresh_view(connection);
+        };
+        let target = confirmed
+            .focused
+            .clone()
+            .filter(|block| confirmed.eligible && self.is_terminal(block) && self.pane_availability(block).is_none());
+        match target.filter(|_| hold.refused.is_none()) {
+            Some(block) => {
+                let hold = self.relative_focus.take().unwrap();
+                self.deliver_relative_keys(hold, revision, &block);
+            }
+            None => self.end_relative_focus(KEYS_UNCONFIRMED),
         }
     }
 
-    fn deliver_relative_keys(&mut self, connection: u64, block: &str, keys: Vec<HeldKey>) {
+    fn deliver_relative_keys(&mut self, hold: RelativeFocus, revision: u64, block: &str) {
+        let RelativeFocus { connection, keys, seen, mut earlier, .. } = hold;
+        // A key typed while a later view showed another pane was meant for that pane.
+        let meant_here = |shown: u64| {
+            shown <= revision
+                || seen.iter().any(|seen| seen.revision == shown && seen.focused.as_deref() == Some(block))
+        };
         let session = self.attachment.session().to_owned();
         let mut presses = HashMap::new();
-        for HeldKey { code, kind, key } in keys {
-            let Some(code) = code else {
-                self.input.key_to_block_on_connection(connection, &session, block, key.to_json(), &[]);
-                continue;
-            };
-            match kind {
-                KeyEventKind::Press => {
-                    let (name, unshifted) = (key.key.clone(), key.unshifted);
-                    if let Some(hold) =
-                        self.input.hold_key_on_connection(connection, &session, block, key.to_json(), code)
-                    {
-                        presses.insert(code, (hold, name, unshifted));
+        let mut dropped = false;
+        for held in keys {
+            match held {
+                Held::Earlier { code, kind: KeyEventKind::Release, key } => {
+                    if let Some(press) = earlier.remove(&code) {
+                        press.release(key);
                     }
                 }
-                KeyEventKind::Repeat => {
-                    if let Some((hold, ..)) = presses.get(&code) {
-                        hold.repeat(key.to_json(), &[]);
+                Held::Earlier { code, key, .. } => match (earlier.get(&code), self.held_keys.get(&code)) {
+                    (Some(press), _) | (None, Some(KeyPress::Terminal { hold: press, .. })) => press.repeat(key, &[]),
+                    _ => {}
+                },
+                Held::Key { code, kind, key, shown } => {
+                    if kind == KeyEventKind::Press && !meant_here(shown) {
+                        dropped = true;
+                        continue;
                     }
-                }
-                KeyEventKind::Release => {
-                    if let Some((hold, ..)) = presses.remove(&code) {
-                        hold.release(key.to_json());
+                    let Some(code) = code else {
+                        self.input.key_to_block_on_connection(connection, &session, block, key.to_json(), &[]);
+                        continue;
+                    };
+                    match kind {
+                        KeyEventKind::Press => {
+                            let (name, unshifted) = (key.key.clone(), key.unshifted);
+                            if let Some(press) =
+                                self.input.hold_key_on_connection(connection, &session, block, key.to_json(), code)
+                            {
+                                presses.insert(code, (press, name, unshifted));
+                            }
+                        }
+                        KeyEventKind::Repeat => {
+                            if let Some((press, ..)) = presses.get(&code) {
+                                press.repeat(key.to_json(), &[]);
+                            }
+                        }
+                        KeyEventKind::Release => {
+                            if let Some((press, ..)) = presses.remove(&code) {
+                                press.release(key.to_json());
+                            }
+                        }
                     }
                 }
             }
+        }
+        if dropped {
+            self.status = Some(KEYS_UNCONFIRMED.into());
+            self.dirty = true;
         }
         // Keys still down keep their confirmed pane for later repeats and the release.
         self.held_keys.retain(|code, press| {
@@ -279,4 +376,16 @@ impl App {
             true
         });
     }
+}
+
+/// Earlier presses already reached their pane, so their releases go even when held keys don't.
+fn release_earlier(hold: &mut RelativeFocus) {
+    for held in hold.keys.drain(..) {
+        if let Held::Earlier { code, kind: KeyEventKind::Release, key } = held
+            && let Some(press) = hold.earlier.remove(&code)
+        {
+            press.release(key);
+        }
+    }
+    hold.bytes = 0;
 }

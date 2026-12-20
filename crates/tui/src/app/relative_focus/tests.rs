@@ -9,7 +9,11 @@ use crate::app::{App, AppMsg, Command, CommandContext, terminal_key_tests::type_
 use crate::input::{Input, Received};
 use crossterm::event::Event;
 use crossterm::event::{KeyCode, KeyModifiers};
-use rex_core::{control::Control, stream};
+use rex_core::{
+    control::{self, Control},
+    keys::RexKey,
+    stream,
+};
 
 fn row(id: &str) -> Value {
     json!({"block_id": id, "flavor": "com.superlogical.terminal.shell", "ui": ["terminal"], "owner": "fixture"})
@@ -110,13 +114,6 @@ async fn reply(
     receive(app, msgs).await;
 }
 
-/// Answers the client's next view read with `shown`.
-async fn read(app: &mut App, peer: &mut Peer, msgs: &mut mpsc::UnboundedReceiver<AppMsg>, shown: Value) {
-    let request = expect(peer, "session.view").await;
-    peer.answer(&request, shown).await;
-    receive(app, msgs).await;
-}
-
 /// Checks a key's text and pane, then answers it.
 async fn typed(peer: &mut Peer, text: &str, block: Option<&str>, action: &str) {
     let key = expect(peer, "client.key").await;
@@ -136,7 +133,7 @@ async fn keys_after_a_reply_reach_the_pane_rex_confirms_in_order() {
     nothing_sent(&mut peer).await;
     reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
     type_bytes(&mut app, b"z");
-    read(&mut app, &mut peer, &mut msgs, view(2, "c")).await;
+    app.on_view(1, view(2, "c"));
     for text in ["x", "y", "z"] {
         typed(&mut peer, text, Some("c"), "press").await;
     }
@@ -175,7 +172,7 @@ async fn a_kitty_release_before_confirmation_stays_paired_with_its_press() {
     type_bytes(&mut app, b"\x1b[120u\x1b[120;1:3u");
     nothing_sent(&mut peer).await;
     reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
-    read(&mut app, &mut peer, &mut msgs, view(2, "c")).await;
+    app.on_view(1, view(2, "c"));
     typed(&mut peer, "x", Some("c"), "press").await;
     typed(&mut peer, "", Some("c"), "release").await;
     nothing_sent(&mut peer).await;
@@ -213,7 +210,7 @@ async fn without_proof_held_keys_reach_no_pane_and_fresh_input_works() {
             "no revision" => reply(&mut app, &mut peer, &mut msgs, &focus, json!({})).await,
             "stale view" => {
                 reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
-                read(&mut app, &mut peer, &mut msgs, view(3, "b")).await;
+                app.on_view(1, view(3, "b"));
             }
             "expired" => {
                 app.relative_focus.as_mut().unwrap().deadline = std::time::Instant::now();
@@ -251,7 +248,7 @@ async fn a_second_move_discards_keys_held_for_the_first() {
     app.on_view(1, view(2, "b"));
     nothing_sent(&mut peer).await;
     reply(&mut app, &mut peer, &mut msgs, &second, json!({"revision": 3})).await;
-    read(&mut app, &mut peer, &mut msgs, view(3, "a")).await;
+    app.on_view(1, view(3, "a"));
     typed(&mut peer, "y", Some("a"), "press").await;
     nothing_sent(&mut peer).await;
 }
@@ -314,4 +311,288 @@ async fn a_move_that_changes_nothing_confirms_the_shown_pane() {
     reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 1})).await;
     typed(&mut peer, "x", Some("a"), "press").await;
     nothing_sent(&mut peer).await;
+}
+
+fn crashed() -> Value {
+    json!({"state": "unavailable", "reason": "plugin_crashed", "message": "the plugin crashed"})
+}
+
+/// Like `view`, with the listed panes reported unavailable.
+fn view_with(revision: u64, focused: &str, unavailable: &[&str]) -> Value {
+    let mut shown = view(revision, focused);
+    for row in shown["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap() {
+        if unavailable.contains(&row["block_id"].as_str().unwrap()) {
+            row["availability"] = crashed();
+        }
+    }
+    shown
+}
+
+/// Tiles a and b with a floating pane f in front.
+fn float_view(revision: u64, focused: &str) -> Value {
+    json!({"session_id": "s", "revision": revision, "active_window_id": "w", "windows": [
+        {"window_id": "w", "focused_block_id": focused, "layers": [
+            {"layer_id": "tiles", "kind": "tiled",
+                "layout": {"split": {"direction": "horizontal", "ratio": 0.5,
+                    "before": {"block_id": "a"}, "after": {"block_id": "b"}}},
+                "blocks": [row("a"), row("b")]},
+            {"layer_id": "float", "kind": "floating", "bounds": [0.6, 0.1, 0.2, 0.5],
+                "layout": {"block_id": "f"}, "blocks": [row("f")]}]}
+    ]})
+}
+
+async fn connect_with(first: Value) -> (App, Peer, mpsc::UnboundedReceiver<AppMsg>) {
+    let (listener, endpoint) = Peer::listen().await;
+    let (connected, peer) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 47, false));
+    let (ctl, _events) = connected.unwrap();
+    let (msg_tx, msgs) = mpsc::unbounded_channel();
+    let mut app = App::new(endpoint, ctl, "s".into(), (1, first), (120, 24), stream::bounded_channel().0, msg_tx);
+    paint(&mut app);
+    (app, peer, msgs)
+}
+
+/// Every request for a while, answered, so a test can check what never arrived.
+async fn collect(peer: &mut Peer) -> Vec<Value> {
+    let mut seen = Vec::new();
+    while let Ok(request) = tokio::time::timeout(Duration::from_millis(200), peer.next()).await {
+        peer.answer(&request, json!({})).await;
+        seen.push(request);
+    }
+    seen
+}
+
+/// Text, pane and action of each key in `requests`.
+fn keys_in(requests: &[Value]) -> Vec<(String, Option<String>, String)> {
+    requests
+        .iter()
+        .filter(|request| request["method"] == "client.key")
+        .map(|request| {
+            let payload = &request["payload"];
+            (
+                payload["key"]["key"].as_str().unwrap_or_default().to_owned(),
+                payload["block_id"].as_str().map(str::to_owned),
+                payload["key"]["action"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn paste(app: &mut App, input: Input) {
+    let received = Received { input, target: app.display.target(), workspace: app.display.reader_generation() };
+    assert!(app.on_input(received).is_none());
+}
+
+fn status_line(app: &mut App) -> String {
+    paint(app);
+    let frame = app.prev.as_ref().unwrap();
+    (0..frame.cols).map(|x| frame.get(x, frame.rows - 1).unwrap().text.as_str()).collect()
+}
+
+#[tokio::test]
+async fn typing_on_a_later_peer_view_does_not_follow_a_late_reply() {
+    let (mut app, mut peer, mut msgs) = connect().await;
+    next_pane(&mut app);
+    let focus = expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"x");
+    app.on_view(1, view(2, "c"));
+    paint(&mut app);
+    app.on_view(1, view(3, "a"));
+    fresh_key(&mut app, 'y');
+    reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
+    let sent = keys_in(&collect(&mut peer).await);
+    assert_eq!(sent, [("key_x".into(), Some("c".into()), "press".into())]);
+    assert_eq!(app.status.as_deref(), Some(KEYS_UNCONFIRMED));
+}
+
+#[tokio::test]
+async fn focusing_a_float_ends_the_hold() {
+    let (mut app, mut peer, mut msgs) = connect_with(float_view(1, "a")).await;
+    next_pane(&mut app);
+    let focus = expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"x");
+    let context = CommandContext { connection: Some(1), layout_epoch: Some(app.display.epoch()) };
+    app.dispatch_command(Command::FocusFloat, context, KeyEventKind::Press);
+    let float = expect(&mut peer, "session.focus_block").await;
+    peer.answer(&float, json!({"revision": 3})).await;
+    app.on_view(1, float_view(2, "b"));
+    app.on_view(1, float_view(3, "f"));
+    fresh_key(&mut app, 'y');
+    reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
+    let sent = keys_in(&collect(&mut peer).await);
+    assert!(sent.iter().all(|(key, block, _)| key != "key_x" && block.as_deref() != Some("b")), "{sent:?}");
+}
+
+#[tokio::test]
+async fn a_shell_create_does_not_let_later_input_overtake_held_keys() {
+    let (mut app, mut peer, mut msgs) = connect().await;
+    next_pane(&mut app);
+    let focus = expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"x");
+    app.on_view(1, view(2, "b"));
+    paint(&mut app);
+    app.dispatch_command(
+        Command::NewWindow,
+        CommandContext { connection: Some(1), layout_epoch: None },
+        KeyEventKind::Press,
+    );
+    fresh_key(&mut app, 'y');
+    paint(&mut app);
+    paste(&mut app, Input::Event(Event::Paste("sample".into())));
+    reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
+    let requests = collect(&mut peer).await;
+    let sent = keys_in(&requests);
+    assert_eq!(sent, [("key_y".into(), Some("b".into()), "press".into())], "{requests:?}");
+    assert!(requests.iter().any(|r| r["payload"]["method"] == "write" && r["payload"]["block_id"] == "b"));
+}
+
+#[tokio::test]
+async fn a_pane_unavailable_at_the_matching_view_takes_no_keys_after_recovery() {
+    let (mut app, mut peer, mut msgs) = connect().await;
+    next_pane(&mut app);
+    let focus = expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"x");
+    app.on_view(1, view_with(2, "c", &["c"]));
+    app.on_view(1, view_with(3, "c", &[]));
+    reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
+    assert!(keys_in(&collect(&mut peer).await).is_empty());
+}
+
+#[tokio::test]
+async fn a_pane_closed_or_failed_after_the_matching_view_takes_no_held_keys() {
+    let closed = json!({"type": "session_event", "payload": {"session_id": "s",
+        "event": {"type": "block_closed", "payload": {"block_id": "c"}}}});
+    let failed = json!({"type": "session_event", "payload": {"session_id": "s",
+        "event": {"type": "block_availability_changed", "payload": {"block_id": "c", "availability": crashed()}}}});
+    let recovered = json!({"type": "session_event", "payload": {"session_id": "s",
+        "event": {"type": "block_availability_changed", "payload": {"block_id": "c"}}}});
+    for case in ["closed and restored", "failed and recovered", "failed"] {
+        let (mut app, mut peer, mut msgs) = connect().await;
+        next_pane(&mut app);
+        let focus = expect(&mut peer, "session.focus_next_pane").await;
+        type_bytes(&mut app, b"x");
+        app.on_view(1, view(2, "c"));
+        match case {
+            "closed and restored" => {
+                app.on_server_event(1, 10, &closed);
+                app.on_view(1, view(3, "c"));
+            }
+            "failed and recovered" => {
+                app.on_server_event(1, 10, &failed);
+                app.on_server_event(1, 11, &recovered);
+            }
+            _ => {
+                app.on_server_event(1, 10, &failed);
+            }
+        }
+        reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
+        assert!(keys_in(&collect(&mut peer).await).is_empty(), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn an_earlier_kitty_press_releases_behind_held_keys() {
+    let (mut app, mut peer, mut msgs) = connect().await;
+    app.host_key_events = true;
+    type_bytes(&mut app, b"\x1b[119u");
+    typed(&mut peer, "w", Some("a"), "press").await;
+    next_pane(&mut app);
+    let focus = expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"\x1b[120u\x1b[119;1:3u");
+    nothing_sent(&mut peer).await;
+    reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 1})).await;
+    let sent = keys_in(&collect(&mut peer).await);
+    let expected = [("key_x", "press"), ("key_w", "release")];
+    let sent: Vec<_> =
+        sent.iter().map(|(key, block, action)| (key.as_str(), block.as_deref(), action.as_str())).collect();
+    assert_eq!(sent, expected.map(|(key, action)| (key, Some("a"), action)));
+}
+
+#[tokio::test]
+async fn a_discarded_hold_still_releases_an_earlier_press() {
+    let (mut app, mut peer, mut msgs) = connect().await;
+    app.host_key_events = true;
+    type_bytes(&mut app, b"\x1b[119u");
+    typed(&mut peer, "w", Some("a"), "press").await;
+    next_pane(&mut app);
+    let focus = expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"\x1b[120u\x1b[119;1:3u");
+    peer.send(json!({"type": "response", "id": focus["id"], "error": {"code": "conflict", "message": "fixture"}}))
+        .await;
+    receive(&mut app, &mut msgs).await;
+    let sent = keys_in(&collect(&mut peer).await);
+    assert_eq!(sent, [("key_w".into(), Some("a".into()), "release".into())]);
+}
+
+#[tokio::test]
+async fn an_oversized_paste_discards_the_keys_around_it() {
+    let (mut app, mut peer, mut msgs) = connect().await;
+    next_pane(&mut app);
+    let focus = expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"x");
+    paste(&mut app, Input::PasteTooLarge);
+    assert!(app.paste_refused_until.is_some());
+    type_bytes(&mut app, b"y");
+    reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 1})).await;
+    assert!(keys_in(&collect(&mut peer).await).is_empty());
+}
+
+#[tokio::test]
+async fn the_discard_notice_shows_while_offline() {
+    let (mut app, mut peer, _msgs) = connect().await;
+    next_pane(&mut app);
+    expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"x");
+    app.on_lost("fixture".into());
+    let shown = status_line(&mut app);
+    assert!(shown.contains(KEYS_UNCONFIRMED), "{shown}");
+}
+
+#[tokio::test]
+async fn typing_past_the_byte_bound_discards_the_hold() {
+    let (mut app, mut peer, _msgs) = connect().await;
+    next_pane(&mut app);
+    expect(&mut peer, "session.focus_next_pane").await;
+    let key = RexKey { key: "key_x".into(), text: "x".repeat(super::MOST_HELD_BYTES), ..RexKey::default() };
+    app.hold_relative(None, KeyEventKind::Press, key);
+    assert_eq!(app.status.as_deref(), Some(KEYS_OVERFLOW));
+    assert!(app.relative_focus.as_ref().unwrap().keys.is_empty());
+}
+
+#[tokio::test]
+async fn a_kitty_repeat_during_the_hold_stays_with_its_press() {
+    let (mut app, mut peer, mut msgs) = connect().await;
+    app.host_key_events = true;
+    next_pane(&mut app);
+    let focus = expect(&mut peer, "session.focus_next_pane").await;
+    type_bytes(&mut app, b"\x1b[120u\x1b[120;1:2u\x1b[120;1:3u");
+    nothing_sent(&mut peer).await;
+    reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 1})).await;
+    typed(&mut peer, "x", Some("a"), "press").await;
+    typed(&mut peer, "x", Some("a"), "repeat").await;
+    typed(&mut peer, "", Some("a"), "release").await;
+}
+
+#[tokio::test]
+async fn a_view_from_an_earlier_connection_is_no_proof() {
+    let (listener, endpoint) = Peer::listen().await;
+    let (connected, peer) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 47, false));
+    let (ctl, mut events) = connected.unwrap();
+    let (msg_tx, _msgs) = mpsc::unbounded_channel();
+    let mut app =
+        App::new(endpoint, ctl, "s".into(), (1, view(1, "a")), (120, 24), stream::bounded_channel().0, msg_tx);
+    paint(&mut app);
+    drop(peer);
+    let _next_peer = Peer::accept(&listener, 47, true).await;
+    let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+    app.on_lost(why);
+    let Some(control::Event::Back { connection, resumed }) = events.recv().await else { panic!("expected Back") };
+    app.on_back(connection, resumed);
+    assert!(!app.attachment.accepted_on(connection));
+    app.dispatch_command(
+        Command::NextPane,
+        CommandContext { connection: Some(connection), layout_epoch: None },
+        KeyEventKind::Press,
+    );
+    let hold = app.relative_focus.as_ref().expect("the move should start a hold");
+    assert!(hold.seen.is_empty(), "the shown view came from the earlier connection");
 }
