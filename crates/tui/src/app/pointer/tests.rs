@@ -15,6 +15,8 @@ use crate::{
     layout::place_window,
 };
 
+mod local;
+
 fn terminal() -> Terminal {
     Terminal::new(Options { cols: 40, rows: 19, ..Options::default() }).unwrap()
 }

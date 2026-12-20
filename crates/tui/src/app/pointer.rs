@@ -153,6 +153,34 @@ impl App {
         }
     }
 
+    pub(super) fn on_unstamped_mouse(&mut self, event: MouseEvent, local_view: bool) {
+        let (x, y) = (event.column, event.row);
+        match event.kind {
+            MouseEventKind::Down(MouseButton::Left) if local_view && self.drag.is_none() => {
+                if self.size.1 > 1 && y == self.size.1 - 1 && x < self.painted_tabs.session_end {
+                    self.open_sessions();
+                } else if let Some((block, rect)) = self.pane_at(x, y) {
+                    self.clear_selection();
+                    self.begin_pointer_selection(block, pane_point(rect, x, y));
+                }
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if local_view => {
+                if let Some((block, _)) = self.pane_at(x, y)
+                    && let Some(mut surface) = self.terminals.surface(&block)
+                {
+                    let rows = WHEEL_ROWS as isize;
+                    surface.scroll(if event.kind == MouseEventKind::ScrollUp { -rows } else { rows });
+                    self.dirty = true;
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) if matches!(self.drag, Some(Drag::Select { .. })) => {
+                self.on_mouse(event);
+            }
+            MouseEventKind::Up(MouseButton::Left) => self.on_mouse(event),
+            _ => {}
+        }
+    }
+
     fn mouse_down(&mut self, x: u16, y: u16, button: MouseButton, modifiers: KeyModifiers) {
         if let Some(block) = self.placement.pane_heading_at(x, y) {
             if button == MouseButton::Left && self.drag.is_none() {
@@ -189,16 +217,19 @@ impl App {
         }
         let Some((block, rect)) = self.pane_at(x, y) else { return };
         self.focus_pointer_pane(&block);
-        let Some(mut surface) = self.terminals.surface(&block) else { return };
-        if !shift && surface.pane().mouse_tracking() {
+        if !shift && self.terminals.pane(&block).is_some_and(|pane| pane.mouse_tracking()) {
             self.press_mouse_report(block, cell(rect, x, y), button, mouse_mods(modifiers));
         } else if button == MouseButton::Left {
-            let at = pane_point(rect, x, y);
-            surface.select_press(at, self.clock.elapsed());
-            self.selection = Some(block.clone());
-            self.drag = Some(Drag::Select { block, at });
-            self.dirty = true;
+            self.begin_pointer_selection(block, pane_point(rect, x, y));
         }
+    }
+
+    fn begin_pointer_selection(&mut self, block: String, at: PanePoint) {
+        let Some(mut surface) = self.terminals.surface(&block) else { return };
+        surface.select_press(at, self.clock.elapsed());
+        self.selection = Some(block.clone());
+        self.drag = Some(Drag::Select { block, at });
+        self.dirty = true;
     }
 
     fn mouse_wheel(&mut self, x: u16, y: u16, up: bool, mods: Mods) {
