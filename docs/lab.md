@@ -22,6 +22,7 @@ NAME picks a lab, and several can run side by side.
 | `multi-host` | one window, two lab servers, host switching, stalled connections, background recovery, pending actions, and a recovery soak |
 | `alert_count.py` | desktop notifications, sounds and badge updates for one event across windows, processes and hosts |
 | `network_plugin_probe.py` | headless comparison of what a server with network plugins sends at each pinned revision |
+| `pane_host_probe.py` | headless check of pane host IDs, host-list reads and change events on two servers |
 | `device_policy_probe.py` | headless comparison of what a server sends at each pinned revision before and after a device policy change |
 | `ownership_probe.py` | headless check of shared PTY size, focus and Undo Close with two control clients |
 | [`focus_report_probe.py`](lab-terminal-focus.md) | headless check of terminal focus reports from pane switches and addressed input |
@@ -709,6 +710,63 @@ partial run, and 2 when it cannot verify the run. Use `--case CASE` to
 investigate particular cases; a partial run cannot qualify a pin. The real
 fixture runs are opt-in. CI runs the offline guard tests with the rest of
 `tools/lab/test_*.py`.
+
+## Check pane hosts on two servers
+
+Use two private Rex servers to check which wire replies identify a pane's
+host and which subscriptions receive host-list changes. The probe checks
+the executable against the fixture SHA-256 above and confirms each reader
+pin in WELCOME. It starts `NAME-a` and `NAME-b` from the same fixture. Use a
+fresh name stem and a short, private `TMPDIR` outside `/tmp`.
+
+Run the matrix from the repository root with Bash and `REX_FIXTURES` set:
+
+```bash
+export TMPDIR=$(mktemp -d /var/tmp/rex-pane.XXXXXXXX)
+for row in '1.0.1 30 31' '1.0.2-snapshot.3468 47 55' \
+           '1.1.0-preview.1 55 57' '1.1.0-snapshot.3518 55 57'; do
+    read -r build first last <<< "$row"
+    for ((pin=first; pin<=last; pin++)); do
+        python3 tools/lab/pane_host_probe.py "x-pane-$build-r$pin" \
+            --rex "$REX_FIXTURES/$build/rex" --revision "$pin" \
+            > "$TMPDIR/$build-r$pin.jsonl" || printf 'Probe failed: %s r%s\n' "$build" "$pin"
+    done
+done
+python3 -I -B -m unittest discover -s tools/lab -p test_pane_host_probe.py
+```
+
+Stable starts only a local pane. The later fixtures use the server's
+maximum revision to add a shell on Lab Beta beside the local shell. Each
+shell marks the private home where it started. The probe reads the same
+pane IDs at the selected pin, first tiled and then with the remote pane
+in a minimized float. It checks these first-request paths separately:
+
+- Desktop: `session.bootstrap` with `event_scope: "all"`, then attach.
+- Direct terminal launch: `session.list`, then attach.
+- Terminal host picker: `session.bootstrap` with `event_scope: "session"`,
+  then attach and an exact `session.view` read on the same connection.
+- Selected bootstrap: `session.bootstrap` with `preferred_session_id`.
+
+The probe compares the attach or embedded view with a separate exact
+view. It also reads `session.list_blocks` and `session.describe_block`
+and watches `block_created` on a separate subscribed peer. For rename
+and removal, it records events and their sequence numbers, a view before
+and after `hosts.list`, and whether any `host` still matches the list.
+Missing events are observations within a one-second wait plus the reads,
+not proof that a subscription can never receive them. The probe does not
+poll for changes or retry a mutation with an unknown outcome.
+
+The JSON lines keep only scrubbed observations. See the
+[measured results](rex-api-compatibility.md#two-server-pane-host-probe).
+For GUI or PTY drivers, use `pane_fixture()` from `pane_host_probe.py`
+as a context manager. Use the yielded `alpha` profile and `session` ID
+with the in-process lab launch helpers while the context is open. Both
+names stay reserved until teardown.
+
+The probe stops both labs and checks for remaining processes before
+removing their directories, even if a check fails. If it reports a
+teardown failure, keep the directory and use `lab.py NAME check` with the
+same `TMPDIR`. Save any scrubbed reports you need before deleting scratch.
 
 ## Check keys addressed to unfocused panes
 
