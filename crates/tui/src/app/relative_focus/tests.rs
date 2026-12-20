@@ -693,19 +693,43 @@ async fn a_pane_missing_or_unavailable_in_a_later_view_takes_no_held_keys() {
 
 #[tokio::test]
 async fn an_expired_hold_with_a_known_revision_fences_fresh_input() {
-    let (mut app, mut peer, mut msgs) = connect().await;
-    next_pane(&mut app);
-    let focus = expect(&mut peer, "session.focus_next_pane").await;
-    type_bytes(&mut app, b"x");
-    reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
-    app.relative_focus.as_mut().unwrap().deadline = std::time::Instant::now();
-    app.expire_relative_focus();
-    assert_eq!(app.status.as_deref(), Some(KEYS_UNCONFIRMED));
-    key(&mut app, KeyCode::Char('z'), KeyModifiers::NONE);
-    let requests = collect(&mut peer).await;
-    assert!(requests.iter().any(|r| r["method"] == "session.view"), "{requests:?}");
-    // Rex is past the shown view, so a key that follows Rex's focus could reach a pane the screen doesn't show.
-    assert!(keys_in(&requests).iter().all(|(_, block, _)| block.is_some()), "{requests:?}");
+    for kitty in [false, true] {
+        let (mut app, mut peer, mut msgs) = connect().await;
+        app.host_key_events = kitty;
+        // Types on the frame painted last.
+        let typed_key = |app: &mut App, c: u8| {
+            let bytes = if kitty { format!("\x1b[{c}u").into_bytes() } else { vec![c] };
+            let mut parsed = Vec::new();
+            crate::input::Parser::default().push(&bytes, app.display.target(), &mut parsed);
+            for mut received in parsed {
+                received.workspace = app.display.reader_generation();
+                assert!(app.on_input(received).is_none());
+            }
+        };
+        next_pane(&mut app);
+        let focus = expect(&mut peer, "session.focus_next_pane").await;
+        typed_key(&mut app, b'x');
+        reply(&mut app, &mut peer, &mut msgs, &focus, json!({"revision": 2})).await;
+        app.relative_focus.as_mut().unwrap().deadline = std::time::Instant::now();
+        app.expire_relative_focus();
+        assert_eq!(app.status.as_deref(), Some(KEYS_UNCONFIRMED));
+        let read = expect(&mut peer, "session.view").await;
+        // Rex is past the shown view: a key now could reach a pane the screen doesn't show.
+        typed_key(&mut app, b'y');
+        paste(&mut app, Input::Event(Event::Paste("sample".into())));
+        nothing_sent(&mut peer).await;
+        peer.answer(&read, view(2, "c")).await;
+        while app.attachment.revision() != 2 {
+            app.on_msg(tokio::time::timeout(Duration::from_secs(3), msgs.recv()).await.unwrap().unwrap());
+        }
+        typed_key(&mut app, b'y');
+        nothing_sent(&mut peer).await;
+        paint(&mut app);
+        typed_key(&mut app, b'z');
+        let sent = keys_in(&collect(&mut peer).await);
+        let block = kitty.then(|| "c".to_owned());
+        assert_eq!(sent, [("key_z".into(), block, "press".into())], "kitty: {kitty}");
+    }
 }
 
 #[tokio::test]

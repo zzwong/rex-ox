@@ -508,6 +508,10 @@ impl App {
     }
 
     pub(super) fn reject_refresh_input(&mut self) -> bool {
+        if self.relative_floor_refuses_input() {
+            self.note_refresh_refusal();
+            return true;
+        }
         if !self.display.awaiting_view_paint() {
             return false;
         }

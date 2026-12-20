@@ -10,6 +10,7 @@ use super::*;
 mod tests;
 
 const HOLD_TIME: Duration = Duration::from_secs(3);
+/// Earlier Kitty repeats count toward `MOST_HELD_BYTES` only.
 const MOST_HELD_KEYS: usize = 256;
 const MOST_HELD_BYTES: usize = 16 << 10;
 const MOST_SEEN_VIEWS: usize = 16;
@@ -258,14 +259,27 @@ impl App {
         let Some(hold) = self.relative_focus.as_ref().filter(|hold| Instant::now() >= hold.deadline) else { return };
         let (connection, session, replied) = (hold.connection, hold.session.clone(), hold.replied);
         self.end_relative_focus(KEYS_UNCONFIRMED);
-        // Rex is past the shown view, so fence fresh input as its announcement would.
+        // Rex is past the shown view, so refuse fresh input without the usual quick-refresh grace.
         if let Some(revision) = replied
             && self.accepts(connection)
             && self.attachment.note_change(connection, &session, revision)
-            && !self.navigation.pending()
         {
-            self.refresh_view(connection);
+            self.relative_floor = Some((connection, session, revision));
+            if !self.navigation.pending() {
+                self.refresh_view(connection);
+            }
         }
+    }
+
+    /// Until that revision is painted, the screen may show a pane Rex no longer focuses.
+    pub(super) fn relative_floor_refuses_input(&mut self) -> bool {
+        let Some((connection, session, revision)) = &self.relative_floor else { return false };
+        let painted = self.display.displayed() == Some(*connection) && self.display.painted_revision() >= *revision;
+        if painted || !self.accepts(*connection) || session != self.attachment.session() {
+            self.relative_floor = None;
+            return false;
+        }
+        true
     }
 
     pub(super) fn relative_focus_replied(&mut self, Reply { request, connection, method, result }: Reply) {

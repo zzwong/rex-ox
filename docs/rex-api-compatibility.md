@@ -2046,14 +2046,15 @@ Rex confirms the pane. The reply to the `session.focus_*` request carries
 a `revision`, and the view at that revision names the focused pane. The
 keys then go to that pane in the order you typed them. A newer view on its
 own isn't proof, because another client may have moved focus. A key you
-type while the screen or a later view shows another pane is discarded
-rather than sent to the confirmed pane. If Rex refuses the move, no view
-at that revision arrives, 3 seconds pass, the confirmed pane closes,
-disappears from a view or becomes unavailable, or the connection or
-session changes, `rex-tui` discards the held keys and says so in the
-status line. When the wait ends after Rex confirmed a revision that
-hasn't arrived, `rex-tui` reads the view and pauses input as it does
-for an announced change. **Focus and raise a float**, creating a pane and
+type while a later painted frame or applied view shows another pane is
+discarded rather than sent to the confirmed pane. If Rex refuses the
+move, no view at that revision arrives, 3 seconds pass, the confirmed
+pane closes, disappears from a view or becomes unavailable, or the
+connection or session changes, `rex-tui` discards the held keys and says
+so in the status line. When the wait ends after Rex confirmed a revision
+that hasn't arrived, `rex-tui` reads the view and refuses new keys and
+pastes until it has painted that revision. **Focus and raise a float**,
+creating a pane and
 another focus move end the wait the same way. A paste
 during the wait is not sent, and the keys typed before it or after it
 during the wait are discarded too. The replies to all seven

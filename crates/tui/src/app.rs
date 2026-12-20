@@ -282,6 +282,8 @@ struct App {
     terminals: Terminals,
     pane_availability: rex_core::availability::Reported,
     relative_focus: Option<relative_focus::RelativeFocus>,
+    /// Connection, session and revision a relative move reached that the screen hasn't painted yet.
+    relative_floor: Option<(u64, String, u64)>,
     recent_panes: HashMap<String, rex_core::focus_direction::RecentPanes>,
     focus_requests: u64,
     pane_sizing: session::PaneSizing,
@@ -752,6 +754,7 @@ impl App {
             pane_availability: Default::default(),
             recent_panes: HashMap::new(),
             relative_focus: None,
+            relative_floor: None,
             focus_requests: 0,
             pane_sizing,
             theme: None,
