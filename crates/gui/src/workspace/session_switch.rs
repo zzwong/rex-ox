@@ -2,20 +2,22 @@ use std::time::Instant;
 
 use gpui_kit::prelude::*;
 use rex_core::{control, session};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::attachments::Socket;
 
 use super::{
     CreatedThing, ExactOpening, ExactPlace, Msg, Workspace,
-    connection_receipt::AttemptKey,
+    connection_receipt::{AttemptKey, AttemptKind},
     creation_error_toast,
     pane_focus::FocusErrors,
+    presenter_window,
     switching::{
         SessionTarget, SwitchIntent, TAB_PICK_FAILED, TabAfterSwitch, TabChoice, TabTarget, tab_choice,
         tab_focus_missing, tab_pick_view,
     },
+    tiled_drag,
 };
 
 pub enum SwitchHandoff {
@@ -414,5 +416,97 @@ impl Workspace {
                 attach_outcome,
             });
         });
+    }
+}
+
+impl Workspace {
+    pub(super) fn reset_surface_for_switch(&mut self, different_session: bool) {
+        let surface = &mut self.surface;
+        if different_session {
+            // Tab order only applies within one session.
+            surface.stage_window = None;
+            surface.tab_shift.snap(0.0);
+            surface.tab_fade.snap(1.0);
+        }
+        surface.find = None;
+        surface.copy = None;
+        surface.note_bounds.clear();
+        surface.held_terminal_keys.clear();
+        surface.mouse_reports.forget(|_| true);
+        surface.pane_motion.clear();
+        surface.tiled_drop_presentation = tiled_drag::Presentation::default();
+        surface.dim.clear();
+        surface.progress.clear();
+        surface.drag = None;
+        surface.hovered_divider = None;
+        surface.ring.clear();
+        surface.last_click = None;
+        self.retire_session_composition();
+    }
+
+    pub(super) fn install_switched_view(
+        &mut self,
+        session_id: String,
+        view: Value,
+        cx: &mut Context<Self>,
+    ) -> Option<(Option<String>, bool)> {
+        let different_session = self.shown_id() != session_id;
+        let landing = self.displayed.begin_switch(session_id, self.accepted_epoch())?;
+        self.connection_receipt.supersede(AttemptKind::Recovery);
+        self.record_held = false;
+        let onboarding_done = self.onboarding_done.take_if(|done| done != landing.destination());
+        let shown = self.displayed.shown_id();
+        if self.sessions.lost(shown, false) || self.switches.is_handover_from(shown) {
+            self.ending.remove(shown);
+        }
+        self.ends = self.closes_with_session.fresh_ends(landing.destination());
+        let outgoing = (!shown.is_empty() && self.sessions.position(shown).is_some()).then(|| shown.to_owned());
+        let stale = outgoing.as_ref().is_some_and(|id| self.older_than_tab_transfer(id, self.snapshot().raw()));
+        if let Some(id) = &outgoing {
+            self.sidebar_state.snapshot_view(id, self.displayed.snapshot().raw());
+        }
+        self.sidebar_state.clear_refresh_needed(landing.destination());
+        self.leave_outcomes();
+        self.preview_theme(None, cx);
+        self.clear_geometry_drags();
+        self.switches.finish_attachment();
+        if different_session {
+            self.pane_sizing.new_attachment();
+            self.recover_switch_input(false, cx);
+            self.switcher.take_if(|s| s.reveal.closing);
+        }
+        self.sidebar_swipe.reset();
+        let shown = self.displayed.show_switch(landing);
+        self.presenters_transition(presenter_window::Transition::Switched { different_session }, cx);
+        if let Some(id) = outgoing.filter(|_| stale) {
+            self.request_session_view(&id, u64::MAX);
+        }
+        self.local_pane_focus = None;
+        let confirmed = self.displayed.confirm_switch(shown, self.control_state.accepted_epoch());
+        self.for_each_surface(|ws| ws.reset_surface_for_switch(different_session));
+        self.terminals.retire_for_switch();
+        self.theme_delivery.attached();
+        // Activity is kept: it covers every session, and the
+        // events for this one kept coming while it wasn't shown.
+        self.outcomes.clear();
+        self.rename = None;
+        // A question follows the attachment, not the session being shown.
+        if !self.has_script_question_card() {
+            self.leave_palette_sessions();
+            self.palette = None;
+        }
+        self.palette_snapshot = None;
+        self.tab_menu.take_if(|menu| menu.session.is_some() || menu.reveal.closing);
+        self.finish_session_shortcuts();
+        self.terminals.clear_size_candidates();
+        self.tab_reorder.cancel();
+        self.displayed.finish_switch(confirmed);
+        // Lifts the closed blocks too, so a same-ID restore can follow them again.
+        let (inbox, data_rx) = self.terminals.renew_for_switch();
+        Self::pump_data(inbox, data_rx, cx);
+        let installed = self.apply_view(view);
+        self.take_outcomes();
+        self.remember_shown();
+        Some((onboarding_done, installed))
     }
 }

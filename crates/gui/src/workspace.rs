@@ -29,7 +29,6 @@ use crate::{
     attachments::{Attachments, ShownLease},
     commands::Fold,
     desktop_a11y::SystemContrast,
-    drag_resize::DragUpdate,
     motion::{self, Feel, Spring, Style, SystemMotion},
     theme::{Theme, alpha, color},
 };
@@ -134,6 +133,7 @@ mod settings_adoption;
 use settings_adoption::{terminal_family, use_ssh_agent};
 mod settings_windows;
 mod shell_creation;
+mod shown_view;
 pub(crate) use shell_creation::allows_startup_argv;
 mod startup_command;
 mod startup_trim;
@@ -1245,11 +1245,6 @@ impl Workspace {
             }
         }
         installed
-    }
-
-    fn on_front_view(&mut self, view: Value, cx: &mut Context<Self>) {
-        self.on_view(view);
-        self.badge_front_changed(cx);
     }
 
     fn on_msg(&mut self, msg: Msg, cx: &mut Context<Self>) {
@@ -2377,203 +2372,6 @@ impl Workspace {
             && self.resume_card.is_none()
     }
 
-    pub(crate) fn note_view_painted(&mut self, focus: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.surface.key;
-        let frame = match key {
-            SurfaceKey::Main => self.displayed.painted(focus),
-            SurfaceKey::Presenter(_) => {
-                // A Pane Window or a locally selected pane has its own addressed input route.
-                if self.is_layer_stage() || self.surface.presenter_pane_focus.is_some() {
-                    return;
-                }
-                let painted = &mut self.surface.presenter_painted_focus;
-                painted.change(focus.as_deref(), false);
-                painted.submit(focus)
-            }
-        };
-        let Some(frame) = frame else { return };
-        // GPUI can draw synchronously before dispatching a key. The
-        // first frame callback can still precede presentation of that draw.
-        cx.on_next_frame(window, move |_, window, cx| {
-            cx.on_next_frame(window, move |ws, window, _| {
-                ws.with_surface_in(key, window, |ws, _| match key {
-                    SurfaceKey::Main => ws.displayed.finish_focus_frame(frame),
-                    SurfaceKey::Presenter(_) => {
-                        ws.surface.presenter_painted_focus.finish(frame);
-                    }
-                });
-            });
-        });
-    }
-
-    fn refresh_announced_view(&mut self) {
-        let Some(ctl) = self.installed_control().cloned() else { return };
-        let Some(read) = self.displayed.begin_refresh() else { return };
-        if let Some(input) = &self.input {
-            input.invalidate_unaddressed_keys();
-        }
-        let (tx, session, connection) = (self.msg_tx.clone(), self.shown_id().to_owned(), self.accepted_epoch());
-        let control_id = self.incarnation();
-        self.rt.spawn(async move {
-            let reply = read.run(&ctl, connection, &session).await;
-            let _ = tx.send(Msg::Refreshed { control_id, connection, session, reply });
-        });
-    }
-
-    pub(crate) fn refresh_view(&self) {
-        self.read_shown_view(None);
-    }
-
-    fn read_shown_view(&self, drag: Option<DragUpdate>) {
-        let Some(ctl) = self.installed_control().cloned() else { return };
-        let (tx, session, connection) =
-            (self.msg_tx.clone(), self.displayed.shown_id().to_owned(), self.accepted_epoch());
-        let control_id = self.incarnation();
-        self.rt.spawn(async move {
-            let result = ctl.call_on_connection(connection, "session.view", json!({"session_id": session})).await;
-            let msg = match (drag, result) {
-                (Some(update), result) => Msg::DragViewResult { control_id, update, result },
-                (None, Ok(view)) => Msg::View { control_id, connection, session, view },
-                (None, Err(_)) => return,
-            };
-            let _ = tx.send(msg);
-        });
-    }
-
-    pub(crate) fn on_view(&mut self, v: Value) {
-        self.apply_view(v);
-    }
-
-    fn apply_view(&mut self, v: Value) -> bool {
-        let Some(admitted) = self.displayed.admit(v, &self.sidebar_state) else { return false };
-        let arriving = admitted.snapshot();
-        if matches!(arriving.raw().get("windows"), Some(Value::Array(_) | Value::Null)) {
-            self.remote_control.accepted_view();
-            if self.role == WorkspaceRole::Quick {
-                self.resolve_quick_tab(arriving);
-            }
-        }
-        // An ordinary read can install a peer's new focus before the
-        // matching announcement arrives on the event channel.
-        let next_focus = self.stage_focus_in(arriving);
-        let local = self.local_pane_focus.as_ref().is_some_and(|focus| focus.confirmed_at(arriving, next_focus));
-        if self.displayed.fence_changed_focus(next_focus, local)
-            && let Some(input) = &self.input
-        {
-            input.invalidate_unaddressed_keys();
-        }
-        if self.displayed.awaiting_view_paint()
-            && next_focus != self.stage_focused_block()
-            && matches!(self.key_repeat, Some((_, KeyRepeat::Terminal { .. } | KeyRepeat::Forward { .. })))
-        {
-            // A held key cannot start repeating into the new pane.
-            self.clear_key_repeat();
-        }
-        let rev = arriving.revision();
-        self.reconcile_ordinary_pane_focus(rev);
-        crate::attention::reassign_pending_tabs(&mut self.outcomes, arriving);
-        let cleanup = self.ends.cleanup_revision(
-            &self.implicit_end,
-            self.displayed.shown_id(),
-            arriving.raw(),
-            self.displayed.snapshot().raw(),
-            Instant::now(),
-        );
-        self.for_each_surface(|ws| {
-            if ws.surface.marked_text.is_none()
-                && ws.surface.typed_by.is_none()
-                && ws.surface.empty_preedit == EmptyPreedit::Idle
-            {
-                return;
-            }
-            // A commit already carries its captured target while the main tab is pinned.
-            let focus_moved = (matches!(ws.surface.key, SurfaceKey::Presenter(_)) || !ws.main_stage_requires_address())
-                && ws.stage_focus_in(arriving) != ws.stage_focused_block();
-            if focus_moved {
-                ws.retire_session_composition();
-            }
-        });
-        let reset_swipe = self.surface.selected_tab_in(arriving) != self.main_tab_id();
-        self.displayed.install(admitted, |shown| {
-            self.badge_views.insert(shown.to_owned(), Instant::now());
-            if reset_swipe {
-                self.sidebar_swipe.reset();
-            }
-        });
-        self.settle_pane_availability();
-        self.reconcile_post_restore();
-        self.presenters_view_installed();
-        self.reconcile_main_focus();
-        self.reconcile_main_tab_creation();
-        self.note_pending_resume_view();
-        self.retire_file_targets_if_moved();
-        self.for_each_surface(Self::reconcile_surface_view);
-        self.retire_resume_if_moved();
-        let shown = self.displayed.shown_id().to_owned();
-        self.observe_tab_order(&shown);
-        if let Some(revision) = cleanup {
-            let shown = self.displayed.shown_id().to_owned();
-            self.close_if_emptied(shown, crate::closing::EmptyAfter::Shown(revision));
-        }
-        self.autobalance_view();
-        self.observe_pane_drop_view();
-        self.note_recent_view();
-        // Changes announced while switching here, before this view was
-        // shown, came in as another session's events.
-        if self.announced_after(self.shown_id(), rev) {
-            self.refresh_announced_view();
-        }
-        // Every pane's output is followed from the start, so switching to a
-        // tab shows its text at once instead of an empty card that fills in.
-        let terminals: Vec<String> = session::blocks(self.displayed.snapshot().raw())
-            .filter(|b| session::is_terminal(b))
-            .filter_map(|b| b["block_id"].as_str().map(str::to_owned))
-            .collect();
-        let alive: HashSet<&str> = terminals.iter().map(String::as_str).collect();
-        self.attention.keep_terminals(self.displayed.shown_id(), &alive);
-        let tabs: HashSet<&str> = self.displayed.snapshot().windows().filter_map(|w| w.id()).collect();
-        self.attention.keep_tabs(self.displayed.shown_id(), &tabs);
-        self.retire_pane_gestures(|b| !alive.contains(b));
-        self.terminals.retain_in_view(&alive);
-        self.theme_delivery.retain(&alive);
-        self.terminals.retain_size_candidates(&alive);
-        for block in &terminals {
-            self.ensure_stream(block);
-        }
-        self.observe_pane_sizes();
-        self.refresh_parked_frames();
-        self.send_theme();
-        self.read_onboarding_steps();
-        true
-    }
-
-    fn reconcile_surface_view(&mut self) {
-        let view = self.displayed.snapshot();
-        let tab = self.stage_tab_entry_in(view).filter(|_| !self.is_layer_stage()).and_then(|(_, window)| {
-            let tab = crate::float_shelf::Tab::new(
-                self.control_state.accepted_epoch(),
-                self.control_state.endpoint(),
-                self.displayed.shown_id(),
-                window.id()?,
-            );
-            self.surface.float_shelf.note_focus(&tab, window.raw());
-            Some(tab)
-        });
-        self.surface.float_shelf.accept_tab(tab);
-        self.validate_tiled_drag();
-        self.reconcile_geometry_previews();
-        if matches!(&self.surface.drag, Some(Drag::MinimizedFloat(press)) if !self.valid_shelf_press(press)) {
-            self.cancel_shelf_press();
-        }
-    }
-
-    fn clear_shelf_tabs(&mut self) {
-        self.for_each_surface(|ws| {
-            ws.surface.float_shelf.accept_tab(None);
-            ws.cancel_shelf_press();
-        });
-    }
-
     /// Records the shown session as the one to reopen on the next launch.
     fn remember_shown(&self) {
         if self.role == WorkspaceRole::Quick
@@ -2584,96 +2382,6 @@ impl Workspace {
             return;
         }
         crate::last_session::remember(self.endpoint(), self.displayed.shown_id(), &self.settings.remote_hosts);
-    }
-
-    fn reset_surface_for_switch(&mut self, different_session: bool) {
-        let surface = &mut self.surface;
-        if different_session {
-            // Tab order only applies within one session.
-            surface.stage_window = None;
-            surface.tab_shift.snap(0.0);
-            surface.tab_fade.snap(1.0);
-        }
-        surface.find = None;
-        surface.copy = None;
-        surface.note_bounds.clear();
-        surface.held_terminal_keys.clear();
-        surface.mouse_reports.forget(|_| true);
-        surface.pane_motion.clear();
-        surface.tiled_drop_presentation = tiled_drag::Presentation::default();
-        surface.dim.clear();
-        surface.progress.clear();
-        surface.drag = None;
-        surface.hovered_divider = None;
-        surface.ring.clear();
-        surface.last_click = None;
-        self.retire_session_composition();
-    }
-
-    fn install_switched_view(
-        &mut self,
-        session_id: String,
-        view: Value,
-        cx: &mut Context<Self>,
-    ) -> Option<(Option<String>, bool)> {
-        let different_session = self.shown_id() != session_id;
-        let landing = self.displayed.begin_switch(session_id, self.accepted_epoch())?;
-        self.connection_receipt.supersede(AttemptKind::Recovery);
-        self.record_held = false;
-        let onboarding_done = self.onboarding_done.take_if(|done| done != landing.destination());
-        let shown = self.displayed.shown_id();
-        if self.sessions.lost(shown, false) || self.switches.is_handover_from(shown) {
-            self.ending.remove(shown);
-        }
-        self.ends = self.closes_with_session.fresh_ends(landing.destination());
-        let outgoing = (!shown.is_empty() && self.sessions.position(shown).is_some()).then(|| shown.to_owned());
-        let stale = outgoing.as_ref().is_some_and(|id| self.older_than_tab_transfer(id, self.snapshot().raw()));
-        if let Some(id) = &outgoing {
-            self.sidebar_state.snapshot_view(id, self.displayed.snapshot().raw());
-        }
-        self.sidebar_state.clear_refresh_needed(landing.destination());
-        self.leave_outcomes();
-        self.preview_theme(None, cx);
-        self.clear_geometry_drags();
-        self.switches.finish_attachment();
-        if different_session {
-            self.pane_sizing.new_attachment();
-            self.recover_switch_input(false, cx);
-            self.switcher.take_if(|s| s.reveal.closing);
-        }
-        self.sidebar_swipe.reset();
-        let shown = self.displayed.show_switch(landing);
-        self.presenters_transition(presenter_window::Transition::Switched { different_session }, cx);
-        if let Some(id) = outgoing.filter(|_| stale) {
-            self.request_session_view(&id, u64::MAX);
-        }
-        self.local_pane_focus = None;
-        let confirmed = self.displayed.confirm_switch(shown, self.control_state.accepted_epoch());
-        self.for_each_surface(|ws| ws.reset_surface_for_switch(different_session));
-        self.terminals.retire_for_switch();
-        self.theme_delivery.attached();
-        // Activity is kept: it covers every session, and the
-        // events for this one kept coming while it wasn't shown.
-        self.outcomes.clear();
-        self.rename = None;
-        // A question follows the attachment, not the session being shown.
-        if !self.has_script_question_card() {
-            self.leave_palette_sessions();
-            self.palette = None;
-        }
-        self.palette_snapshot = None;
-        self.tab_menu.take_if(|menu| menu.session.is_some() || menu.reveal.closing);
-        self.finish_session_shortcuts();
-        self.terminals.clear_size_candidates();
-        self.tab_reorder.cancel();
-        self.displayed.finish_switch(confirmed);
-        // Lifts the closed blocks too, so a same-ID restore can follow them again.
-        let (inbox, data_rx) = self.terminals.renew_for_switch();
-        Self::pump_data(inbox, data_rx, cx);
-        let installed = self.apply_view(view);
-        self.take_outcomes();
-        self.remember_shown();
-        Some((onboarding_done, installed))
     }
 }
 
