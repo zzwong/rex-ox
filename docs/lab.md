@@ -780,6 +780,7 @@ teardown failure, keep any remaining directories and use the same
 
 ```sh
 for lab in NAME-a NAME-b; do
+    [ -d "$(python3 -I tools/lab/lab.py "$lab" path)" ] || continue
     python3 -I tools/lab/lab.py "$lab" check || true
     python3 -I tools/lab/lab.py "$lab" down
     python3 -I tools/lab/lab.py "$lab" check

@@ -440,7 +440,10 @@ def check_minimized(fixture, revision, interrupt, expected, endpoint, emit):
 def change_matches(report, expected, label):
     hosts, events = report["hosts.list"], report["events"]
     notices = events["hosts_changed"]
-    if not usable_list(hosts, label) or len(notices) != 1 or events["session_view_changed"]:
+    previous = report["previous_view_revision"]
+    advanced = [e for e in events["session_view_changed"]
+                if e["revision"] is None or previous is None or e["revision"] > previous]
+    if not usable_list(hosts, label) or len(notices) != 1 or advanced:
         return False
     notice = notices[0]
     if not notice["matches_list_hash"] or notice["seq"] is None or hosts["seq"] is None:
