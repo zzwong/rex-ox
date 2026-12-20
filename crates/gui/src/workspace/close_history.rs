@@ -91,8 +91,8 @@ pub(super) enum UndoRun {
 }
 
 pub(super) struct UndoFinish {
-    pub focus: Option<(String, FocusRequest)>,
-    pub outcome: Option<UndoOutcome>,
+    pub(super) focus: Option<(String, FocusRequest)>,
+    pub(super) outcome: Option<UndoOutcome>,
 }
 
 impl UndoRun {
@@ -156,7 +156,7 @@ impl GroupUndo {
         if self.restored.is_empty() || self.unanswered {
             return None;
         }
-        // An origin captured before the closes settled can name a restored member.
+        // An origin captured before the closes settled can name a restored member; focusing it would undo nothing.
         let can_return = self.restored.iter().all(|outcome| match outcome {
             UndoOutcome::Restored { session, tab } => session == &origin.session && tab.as_ref() != Some(&origin.tab),
             UndoOutcome::RestoredPane { session, block } => session == &origin.session && block != &origin.pane,
