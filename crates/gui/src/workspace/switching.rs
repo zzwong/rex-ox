@@ -865,7 +865,12 @@ impl Workspace {
     }
 
     pub(crate) fn choose_switch_target(&mut self) -> u64 {
-        if self.session_input_paused() {
+        if self.session_input_paused()
+            || self
+                .ordered_tx
+                .as_ref()
+                .is_some_and(|tx| tx.undo_input.admit(|run| run.is_some_and(|run| run.owns_input(self))))
+        {
             self.retire_session_composition();
         }
         self.reset_navigation();

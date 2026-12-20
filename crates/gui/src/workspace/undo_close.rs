@@ -1,7 +1,12 @@
+use std::sync::Arc;
+
 use gpui_kit::Context;
 use serde_json::Value;
 
-use super::{Ordered, UndoOutcome, Workspace, close_history::group_message, switching::SessionTarget};
+use super::{
+    Ordered, UndoOutcome, Workspace, close_history::group_message, group_undo_input::UndoInput,
+    switching::SessionTarget,
+};
 
 impl Workspace {
     fn settle_undo_restored(&mut self, outcome: UndoOutcome, cx: &mut Context<Self>) -> Option<String> {
@@ -71,8 +76,17 @@ impl Workspace {
             let sent = self.focus_order.track(connection);
             let settled = self.remote_control.track_undo();
             let origin = self.location();
-            let _ =
-                tx.send(Ordered::UndoClose { connection, navigation: self.navigation, sent, settled, focus, origin });
+            let input = (!self.main_stage_requires_address() && !self.has_presenter_windows())
+                .then(|| Arc::new(UndoInput::capture(self, connection, tx.focus_route(), origin.clone())));
+            let _ = tx.send(Ordered::UndoClose {
+                connection,
+                navigation: self.navigation,
+                sent,
+                settled,
+                focus,
+                origin,
+                input,
+            });
         }
     }
 

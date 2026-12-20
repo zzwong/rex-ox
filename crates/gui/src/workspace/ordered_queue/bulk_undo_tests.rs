@@ -18,7 +18,7 @@ fn submit_undo(tx: &OrderedTx, connection: u64, origin: &str) -> (oneshot::Recei
     let (sent, submitted) = oneshot::channel();
     let (settled, pending) = watch::channel(());
     let origin = Some(Location::new(SESSION, origin, "pane"));
-    tx.send(Ordered::UndoClose { connection, navigation: 1, sent, settled, focus: None, origin }).unwrap();
+    tx.send(Ordered::UndoClose { connection, navigation: 1, sent, settled, focus: None, origin, input: None }).unwrap();
     (submitted, pending)
 }
 

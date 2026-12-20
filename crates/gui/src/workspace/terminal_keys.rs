@@ -1,4 +1,4 @@
-use std::{collections::HashMap, time::Instant};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use ghostty_vt::key::KittyKeyFlags;
 use gpui_kit::{Context, Modifiers};
@@ -8,8 +8,8 @@ use rex_core::{
 };
 
 use super::{
-    Ordered, Workspace, pane_focus::FocusReply, presenter_window::surface_target::SurfaceTarget,
-    switching::ReconnectInput,
+    Ordered, Workspace, group_undo_input::UndoInput, pane_focus::FocusReply,
+    presenter_window::surface_target::SurfaceTarget, switching::ReconnectInput,
 };
 use crate::term::Term;
 
@@ -224,6 +224,40 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        let Some(gate) = self.ordered_tx.as_ref().map(|tx| tx.undo_input.clone()) else {
+            return self.send_ordinary_key(key, prefix, physical, cx);
+        };
+        gate.admit(|active| {
+            // A temporary view can fence unaddressed input without changing this captured address.
+            let active = active.filter(|run| run.owns_input(self));
+            let repeat = key.action == "repeat";
+            let press = self.key_repeat.as_ref().and_then(|(press, _)| press.undo.as_ref());
+            match (active, press.filter(|_| repeat)) {
+                (Some(run), prior) if !repeat || prior.is_some_and(|prior| Arc::ptr_eq(&run, prior)) => {
+                    self.queue_undo_key(run, key, prefix, physical, cx);
+                }
+                (None, Some(run))
+                    if run.owns_input(self)
+                        && run.can_deliver()
+                        && !self.displayed.awaiting_view_paint()
+                        && run.origin.as_ref().is_some_and(|origin| self.chosen_pane() == Some(&origin.pane)) =>
+                {
+                    self.queue_undo_key(run.clone(), key, prefix, physical, cx);
+                }
+                (None, None) => self.send_ordinary_key(key, prefix, physical, cx),
+                // A held repeat cannot begin a new press in another pane or run.
+                _ => {}
+            }
+        });
+    }
+
+    fn send_ordinary_key(
+        &mut self,
+        key: RexKey,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+        cx: &mut Context<Self>,
+    ) {
         let reply = self.local_pane_focus.as_ref().and_then(|focus| focus.pending_reply());
         if key.action == "repeat"
             && self.key_repeat.as_ref().is_some_and(|(held, _)| !held.can_repeat_after(reply.as_ref()))
@@ -297,6 +331,60 @@ impl Workspace {
             self.note_pane_key();
             self.ends.typed(&block, Instant::now());
         }
+    }
+
+    fn queue_undo_key(
+        &mut self,
+        run: Arc<UndoInput>,
+        key: RexKey,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.main_stage_requires_address()
+            || self.has_presenter_windows()
+            || self.surface.key != super::SurfaceKey::Main
+        {
+            return;
+        }
+        if self.session_input_paused()
+            || self.has_chosen_host_switch()
+            || self.is_switching()
+            || self.switch_input_waiting()
+        {
+            self.reject_pending_session_input(cx);
+            return;
+        }
+        let Some(input) = &self.input else { return };
+        let Some(origin) = run.valid_origin(self) else {
+            input.note_waiting_discarded(run.connection);
+            return;
+        };
+        let block = &origin.pane;
+        let repeat = key.action == "repeat";
+        let held = physical.and_then(|physical| self.surface.held_terminal_keys.get(&physical.code));
+        let (deferred, hold) = if repeat && let Some(held) = held {
+            (held.repeat(&key, prefix, true), None)
+        } else {
+            let physical = physical.map(|mut physical| {
+                physical.pair_release &= key.action == "press" && prefix.is_empty() && self.reports_key_releases(block);
+                physical
+            });
+            input.key_to_block_after_focus(run.connection, &run.session, block, key.to_json(), prefix, physical)
+        };
+        if !repeat
+            && physical.is_some()
+            && let Some((press, _)) = &mut self.key_repeat
+        {
+            press.undo = Some(run.clone());
+        }
+        self.queue_key(deferred, None, Some(run.clone()));
+        if let Some((hold, physical)) = hold.zip(physical) {
+            self.hold_terminal_key(physical.code, key, hold);
+        }
+        self.prepare_terminal_input(block, cx);
+        self.note_pane_key();
+        self.ends.typed(block, Instant::now());
     }
 
     pub(super) fn send_key_after_relative_focus(
@@ -482,14 +570,18 @@ impl Workspace {
     }
 
     fn queue_key_after_focus(&mut self, key: Option<DeferredFocusKey>, focus: Option<FocusReply>) {
+        self.queue_key(key, focus, None);
+    }
+
+    fn queue_key(&mut self, key: Option<DeferredFocusKey>, focus: Option<FocusReply>, undo: Option<Arc<UndoInput>>) {
         if let Some((key, worker)) = key.zip(self.ordered_tx.as_ref()) {
             // Later keys must stay behind this choice even when its pane is already named.
-            let sent = if focus.is_some() {
+            let sent = if focus.is_some() || undo.is_some() {
                 self.focus_order.track_pane_input(self.accepted_epoch())
             } else {
                 self.focus_order.track(self.accepted_epoch())
             };
-            let _queued = worker.send(Ordered::KeyAfterFocus { key, focus, sent, discard: Default::default() });
+            let _queued = worker.send(Ordered::KeyAfterFocus { key, focus, undo, sent, discard: Default::default() });
             #[cfg(feature = "terminal-bench")]
             if _queued.is_ok() {
                 crate::terminal_bench::handoff_input("ordered", "key");

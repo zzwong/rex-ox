@@ -16,6 +16,7 @@ use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 use super::{
     Attachments, FocusCompletion, Msg, SurfaceKey, SurfaceTarget, UndoOutcome, Workspace,
     close_history::{CloseHistory, UndoFinish},
+    group_undo_input::{UndoInput, UndoInputGate},
     image_paste, move_tab, navigation,
     pane_focus::{CancelledPresenterFocus, FocusCall},
     pane_write::{self, FailedPaneInput, PaneWrite},
@@ -64,6 +65,7 @@ pub(super) enum Ordered {
     KeyAfterFocus {
         key: rex_core::input::DeferredFocusKey,
         focus: Option<super::pane_focus::FocusReply>,
+        undo: Option<Arc<UndoInput>>,
         sent: oneshot::Sender<()>,
         discard: PasteKeyDiscard,
     },
@@ -90,6 +92,7 @@ pub(super) enum Ordered {
         settled: watch::Sender<()>,
         focus: Option<FocusCompletion>,
         origin: Option<crate::history::Location>,
+        input: Option<Arc<UndoInput>>,
     },
     /// Move Pane to New Tab, whose calls each need the one before's answer.
     MoveToNewTab {
@@ -135,6 +138,10 @@ impl Default for FocusRoute {
 }
 
 impl FocusRoute {
+    pub(super) fn is_live(&self) -> bool {
+        *self.0.lock().unwrap()
+    }
+
     pub(super) fn submit<T>(route: Option<Self>, request: impl FnOnce() -> T) -> Option<T> {
         match route {
             Some(route) => {
@@ -212,11 +219,13 @@ impl Queue {
 pub(super) struct OrderedTx {
     queue: Arc<Mutex<Queue>>,
     wake: mpsc::Sender<()>,
+    pub(super) undo_input: UndoInputGate,
 }
 
 pub(super) struct OrderedRx {
     queue: Arc<Mutex<Queue>>,
     wake: mpsc::Receiver<()>,
+    undo_input: UndoInputGate,
     #[cfg(test)]
     pub(super) before_drag_submit: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -230,11 +239,13 @@ pub(super) enum PaneWriteEnqueue {
 pub(super) fn channel() -> (OrderedTx, OrderedRx) {
     let queue = Arc::new(Mutex::new(Queue::default()));
     let (tx, rx) = mpsc::channel(1);
+    let undo_input = UndoInputGate::default();
     (
-        OrderedTx { queue: queue.clone(), wake: tx },
+        OrderedTx { queue: queue.clone(), wake: tx, undo_input: undo_input.clone() },
         OrderedRx {
             queue,
             wake: rx,
+            undo_input,
             #[cfg(test)]
             before_drag_submit: None,
         },
@@ -771,7 +782,7 @@ pub(super) async fn run_ordered(
                 focus.observe(&worker, &replies, answered.await == Ok(false)).await;
                 continue;
             }
-            Ordered::KeyAfterFocus { key, focus, sent, discard } => {
+            Ordered::KeyAfterFocus { key, focus, undo, sent, discard } => {
                 // The focus request may have gone directly to Rex, outside this queue.
                 let confirmed = match focus {
                     Some(mut reply) => {
@@ -780,7 +791,7 @@ pub(super) async fn run_ordered(
                     None => true,
                 };
                 // Keep a discarded key's receipt in order so later focus cannot pass surviving input.
-                if !confirmed || discard.should_discard(&worker).await {
+                if !confirmed || discard.should_discard(&worker).await || undo.is_some_and(|run| !run.can_deliver()) {
                     key.discard();
                 } else {
                     key.send().await;
@@ -863,14 +874,17 @@ pub(super) async fn run_ordered(
                 let _ = settled.send(());
                 continue;
             }
-            Ordered::UndoClose { connection, navigation, sent, settled, focus, origin } => {
+            Ordered::UndoClose { connection, navigation, sent, settled, focus, origin, input } => {
                 let mut undo = close_history.take_undo(origin);
                 if let Ok(mut attach) = attachments.begin(connection).await {
                     let mut sent = Some(sent);
                     let mut unknown = false;
+                    let hold = input.filter(|_| undo.attempts() > 1).map(|run| rx.undo_input.start(run));
                     for _ in 0..undo.attempts() {
                         let answer = worker.request_on_connection(connection, session::close::UNDO_METHOD, json!({}));
-                        if let Some(sent) = sent.take() {
+                        if hold.is_none()
+                            && let Some(sent) = sent.take()
+                        {
                             let _ = sent.send(());
                         }
                         let result = answer.await;
@@ -887,12 +901,20 @@ pub(super) async fn run_ordered(
                             break;
                         }
                     }
-                    let UndoFinish { focus: return_focus, outcome } = undo.finish();
+                    let UndoFinish { focus: return_focus, outcome, malformed_reply } = undo.finish();
+                    let mut returned = false;
                     if let Some((session, request)) = return_focus {
                         // Best effort: if it fails, focus stays on what the last undo reopened.
                         let focused =
                             worker.request_on_connection(connection, request.method(), request.payload(&session)).await;
                         unknown |= focused.as_ref().is_err_and(control::is_outcome_unknown);
+                        returned = focused.is_ok();
+                    }
+                    if let Some(hold) = hold {
+                        hold.finish(outcome.as_ref(), returned, unknown || malformed_reply);
+                    }
+                    if let Some(sent) = sent {
+                        let _ = sent.send(());
                     }
                     if let Some(focus) = focus {
                         focus.observe(&worker, &replies, unknown).await;
@@ -1088,5 +1110,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod bulk_undo_tests;
+#[cfg(test)]
+mod group_undo_input_tests;
 #[cfg(test)]
 mod tests;

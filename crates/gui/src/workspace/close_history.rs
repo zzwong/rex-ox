@@ -78,6 +78,7 @@ impl CloseHistory {
                 origin,
                 restored: Vec::new(),
                 unanswered: false,
+                malformed_reply: false,
                 failure: None,
             }),
             _ => UndoRun::Single(None),
@@ -93,6 +94,7 @@ pub(super) enum UndoRun {
 pub(super) struct UndoFinish {
     pub(super) focus: Option<(String, FocusRequest)>,
     pub(super) outcome: Option<UndoOutcome>,
+    pub(super) malformed_reply: bool,
 }
 
 impl UndoRun {
@@ -104,13 +106,17 @@ impl UndoRun {
     }
 
     pub(super) fn accept(&mut self, result: anyhow::Result<Value>) -> bool {
+        let replied_ok = result.is_ok();
         let outcome = undo_result(result);
         match self {
             Self::Single(single) => {
                 *single = Some(outcome);
                 false
             }
-            Self::Group(group) => group.accept(outcome),
+            Self::Group(group) => {
+                group.malformed_reply |= replied_ok && matches!(outcome, UndoOutcome::Failed(_));
+                group.accept(outcome)
+            }
         }
     }
 
@@ -123,7 +129,7 @@ impl UndoRun {
 
     pub(super) fn finish(self) -> UndoFinish {
         match self {
-            Self::Single(outcome) => UndoFinish { focus: None, outcome },
+            Self::Single(outcome) => UndoFinish { focus: None, outcome, malformed_reply: false },
             Self::Group(group) => group.finish(),
         }
     }
@@ -135,6 +141,7 @@ pub(super) struct GroupUndo {
     origin: Option<Location>,
     restored: Vec<UndoOutcome>,
     unanswered: bool,
+    malformed_reply: bool,
     failure: Option<String>,
 }
 
@@ -185,7 +192,7 @@ impl GroupUndo {
                 failure: self.failure,
             }
         };
-        UndoFinish { focus, outcome: Some(outcome) }
+        UndoFinish { focus, outcome: Some(outcome), malformed_reply: self.malformed_reply }
     }
 }
 

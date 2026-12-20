@@ -159,7 +159,8 @@ pub(super) mod bulk_undo {
     fn undo(tx: &OrderedTx, connection: u64, origin: Option<crate::history::Location>) {
         let (sent, _sent) = oneshot::channel();
         let (settled, _settled) = watch::channel(());
-        tx.send(Ordered::UndoClose { connection, navigation: 1, sent, settled, focus: None, origin }).unwrap();
+        tx.send(Ordered::UndoClose { connection, navigation: 1, sent, settled, focus: None, origin, input: None })
+            .unwrap();
     }
 
     async fn expect_focus(peer: &mut TestPeer, panes: bool) -> Value {

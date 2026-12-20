@@ -113,7 +113,10 @@ impl Workspace {
         }
         if self.displayed.awaiting_view_paint()
             && next_focus != self.stage_focused_block()
-            && matches!(self.key_repeat, Some((_, KeyRepeat::Terminal { .. } | KeyRepeat::Forward { .. })))
+            && self.key_repeat.as_ref().is_some_and(|(press, repeat)| {
+                matches!(repeat, KeyRepeat::Terminal { .. } | KeyRepeat::Forward { .. })
+                    && !press.undo.as_ref().is_some_and(|run| run.owns_input(self))
+            })
         {
             // A held key cannot start repeating into the new pane.
             self.clear_key_repeat();
