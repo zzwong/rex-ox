@@ -632,6 +632,10 @@ impl Workspace {
         if !self.surface.key.allows_stage_input() || !self.allows_quick_command(&cmd) {
             return;
         }
+        // Paste refuses itself during a hold; any other command ends the hold before it acts.
+        if cmd != Command::Paste {
+            self.end_directional_hold(self.surface.key);
+        }
         use crate::anything::Aim;
         self.leader = None;
         self.key_hints = None;

@@ -9,7 +9,8 @@ use rex_core::input::PhysicalKey;
 use serde_json::Value;
 
 use super::{
-    ActionOrigin, Command, Msg, SwitchIntent, Workspace, presenter_window::surface_target::SurfaceTarget, terminal_keys,
+    ActionOrigin, Command, Msg, SwitchIntent, Workspace, directional_hold,
+    presenter_window::surface_target::SurfaceTarget, terminal_keys,
 };
 use crate::{
     find::FindDirection,
@@ -747,7 +748,11 @@ impl Workspace {
                     if dispatch == KeyDispatch::Forwarded {
                         self.send_forwarded_binding(key, &[], physical_key, target, cx);
                     } else if let Some(target) = target {
-                        self.send_main_surface_key(target, key, &[], None, cx);
+                        if !self
+                            .refuse_during_directional_hold(super::SurfaceKey::Main, directional_hold::TEXT_NOT_SENT)
+                        {
+                            self.send_main_surface_key(target, key, &[], None, cx);
+                        }
                     } else {
                         self.send_key_with_prefix(key, &[], KeyDispatch::Unpaired.physical_key(ev), cx);
                     }
@@ -1294,6 +1299,12 @@ impl Workspace {
         let had_mark = self.surface.marked_text.take().is_some();
         self.surface.empty_preedit = if had_mark { EmptyPreedit::AfterVisibleCommit } else { EmptyPreedit::Idle };
         let mut by = self.surface.typed_by.take();
+        // Only text from a key press can wait for a directional choice.
+        let composed = had_mark || by.as_ref().is_none_or(|by| by.composition.is_some());
+        if composed && self.refuse_during_directional_hold(super::SurfaceKey::Main, directional_hold::TEXT_NOT_SENT) {
+            cx.notify();
+            return;
+        }
         let physical =
             by.as_ref().filter(|_| !had_mark).and_then(|by| by.physical_key(text, terminal_keys::down_code()));
         let target = by
@@ -1306,7 +1317,7 @@ impl Workspace {
             for key in keys {
                 if server_binding {
                     self.send_forwarded_binding(key, &prefix, physical, Some(target.clone()), cx);
-                } else {
+                } else if !self.hold_directional_key(super::SurfaceKey::Main, &key, &prefix, physical, cx) {
                     self.send_main_surface_key(target.clone(), key, &prefix, physical, cx);
                 }
             }

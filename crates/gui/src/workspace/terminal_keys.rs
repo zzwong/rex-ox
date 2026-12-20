@@ -133,6 +133,8 @@ impl Workspace {
         captured: Option<Option<SurfaceTarget>>,
         cx: &mut Context<Self>,
     ) {
+        // Rex may run a binding on its own focus, so it can't wait behind held keys.
+        self.end_directional_hold(super::SurfaceKey::Main);
         if !self.main_stage_requires_address() {
             return self.send_key_with_prefix_ordinary(key, prefix, physical, cx);
         }
@@ -172,6 +174,9 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        if self.hold_directional_key(super::SurfaceKey::Main, &key, prefix, physical, cx) {
+            return;
+        }
         if !self.main_stage_requires_address() {
             return self.send_key_with_prefix_ordinary(key, prefix, physical, cx);
         }
@@ -543,6 +548,9 @@ impl Workspace {
             && QuickKey::holds(&pending.quick_keys, code)
         {
             pending.quick_keys.push(QuickKey::Up(code, mods));
+            return;
+        }
+        if self.hold_directional_release(super::SurfaceKey::Main, code, mods) {
             return;
         }
         let Some(held) = self.surface.held_terminal_keys.remove(&code) else { return };

@@ -2137,6 +2137,17 @@ prediction still picks the origin of a further move and discards typing
 toward an unavailable pane. Mouse reports aren't held: they go to the pane
 under the pointer.
 
+When `rex-gui` picks the target itself, it holds keys typed after the
+move until Rex confirms that pane. A `session.focus_*` reply carries
+only a revision, so the view at exactly that revision must show the
+chosen pane focused, and in the main window its tab active. The window's
+own input route must then name the same pane. If Rex focuses another
+pane, does not answer, refuses, or the pane leaves the view, the held
+keys are discarded with a notice and never go to another pane. The
+same happens after 3 seconds, 256 events or 16 KiB of held keys. A paste
+or composed text is refused and discards the held keys. A pointer
+choice, another command or leaving the window ends the hold.
+
 Both clients compare layout fractions from the server view. Pane gaps,
 minimum drawn sizes and cell rounding do not change the result. A pane
 window compares only the panes in its layer. Other windows skip panes

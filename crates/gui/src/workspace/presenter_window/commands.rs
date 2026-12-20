@@ -195,6 +195,15 @@ impl Workspace {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        let surface = SurfaceKey::Presenter(token);
+        if cmd == Command::Paste {
+            if self.refuse_during_directional_hold(surface, crate::workspace::directional_hold::PASTE_NOT_SENT) {
+                cx.notify();
+                return;
+            }
+        } else {
+            self.end_directional_hold(surface);
+        }
         if cmd == Command::Paste && target.is_none() && self.reject_unpainted_presenter_input(token, cx) {
             return;
         }
@@ -557,7 +566,7 @@ impl Workspace {
         )
     }
 
-    pub(super) fn presenter_command_target(&self, token: Token) -> Option<SurfaceTarget> {
+    pub(in crate::workspace) fn presenter_command_target(&self, token: Token) -> Option<SurfaceTarget> {
         let block = self.presenter_input_block(token)?;
         self.surface_target(Presenter::Window(token), block)
     }

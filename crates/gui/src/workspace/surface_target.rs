@@ -135,7 +135,7 @@ impl SurfaceTarget {
             && ws.surface_target(self.surface, &self.block).is_some()
     }
 
-    fn is_live(&self, ws: &Workspace) -> bool {
+    pub(in crate::workspace) fn is_live(&self, ws: &Workspace) -> bool {
         self.same_attachment(ws)
             && self.connection == ws.accepted_epoch()
             && self.direct == ws.last_direct_epoch()

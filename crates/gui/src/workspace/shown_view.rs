@@ -18,6 +18,7 @@ impl Workspace {
 
     pub(crate) fn note_view_painted(&mut self, focus: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.surface.key;
+        let fenced = self.displayed.awaiting_view_paint();
         let frame = match key {
             SurfaceKey::Main => self.displayed.painted(focus),
             SurfaceKey::Presenter(_) => {
@@ -30,15 +31,24 @@ impl Workspace {
                 painted.submit(focus)
             }
         };
-        let Some(frame) = frame else { return };
+        let Some(frame) = frame else {
+            if fenced && !self.displayed.awaiting_view_paint() {
+                self.wake_directional_holds();
+            }
+            return;
+        };
         // GPUI can draw synchronously before dispatching a key. The
         // first frame callback can still precede presentation of that draw.
         cx.on_next_frame(window, move |_, window, cx| {
             cx.on_next_frame(window, move |ws, window, _| {
                 ws.with_surface_in(key, window, |ws, _| match key {
-                    SurfaceKey::Main => ws.displayed.finish_focus_frame(frame),
+                    SurfaceKey::Main => {
+                        ws.displayed.finish_focus_frame(frame);
+                        ws.wake_directional_holds();
+                    }
                     SurfaceKey::Presenter(_) => {
                         ws.surface.presenter_painted_focus.finish(frame);
+                        ws.wake_directional_holds();
                     }
                 });
             });
@@ -143,6 +153,7 @@ impl Workspace {
         self.reconcile_post_restore();
         self.presenters_view_installed();
         self.reconcile_main_focus();
+        self.note_directional_hold_view();
         self.reconcile_main_tab_creation();
         self.note_pending_resume_view();
         self.retire_file_targets_if_moved();

@@ -732,6 +732,7 @@ impl Workspace {
             return;
         }
         let directional = method == "session.focus_direction";
+        let relative_pane = directional || matches!(method, "session.focus_next_pane" | "session.focus_previous_pane");
         let Some((method, payload)) = self.addressed_focus(method, payload) else { return };
         let surface = if directional {
             let Some(target) = payload["block_id"]
@@ -785,12 +786,27 @@ impl Workspace {
             self.choose_main_tab(tab);
             self.sync_main_tab_shelf();
         }
+        let hold_target = relative_pane
+            .then(|| {
+                surface.clone().or_else(|| {
+                    let block = block.as_deref()?;
+                    self.directional_block_target(super::presenters::Presenter::Main, block)
+                })
+            })
+            .flatten();
         let mut completed = self.expect_focus_target(block, None, Some(main));
+        let hold = hold_target.map(|target| (target, completed.reply.subscribe()));
+        if hold.is_some() {
+            completed.failure_notice = Some(super::directional_hold::MOVE_NOT_CONFIRMED);
+        }
         completed.surface = surface;
         completed.directional = directional;
         let ignore_missing = matches!(errors, FocusErrors::IgnoreMissing);
         if let FocusErrors::AnythingTab(tab) = errors {
             completed.tab_pick = Some((connection, navigation, self.shown_id().to_owned(), tab));
+        }
+        if let Some((target, reply)) = hold {
+            self.start_directional_hold(target, reply, true);
         }
         // Restore reads behind presenter choices in the same worker.
         if let Some(tx) = &self.ordered_tx {
@@ -936,6 +952,9 @@ impl Workspace {
     }
 
     fn focus_presented_pane_inner(&mut self, block: &str, directional: bool) {
+        if let super::SurfaceKey::Presenter(_) = self.surface.key {
+            self.end_directional_hold(self.surface.key);
+        }
         if self.is_layer_stage()
             && self.stage_layer().is_some_and(|(_, layout)| layout["split"].is_null())
             && self.surface.presenter_pane_focus.is_none()
@@ -980,10 +999,17 @@ impl Workspace {
             return;
         }
         completed.read = Some((self.incarnation(), target.connection, target.session.clone()));
-        completed.failure_notice = Some("Couldn't confirm which pane is selected. Check the pane before typing.");
+        completed.failure_notice = Some(if directional {
+            super::directional_hold::MOVE_NOT_CONFIRMED
+        } else {
+            "Couldn't confirm which pane is selected. Check the pane before typing."
+        });
         if directional || self.is_layer_stage() {
             completed.surface = Some(target.clone());
             completed.directional = directional;
+        }
+        if directional {
+            self.start_directional_hold(target.clone(), completed.reply.subscribe(), false);
         }
         self.reset_cursor_blink_at(std::time::Instant::now());
         self.presenter_focus_order.queue(

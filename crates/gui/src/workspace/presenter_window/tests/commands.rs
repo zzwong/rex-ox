@@ -4,6 +4,8 @@ use crate::workspace::tests::with_test_workspace_using;
 
 #[path = "directional_focus.rs"]
 mod directional_focus;
+#[path = "directional_hold.rs"]
+mod directional_hold;
 #[path = "lent_close.rs"]
 mod lent_close;
 

@@ -52,6 +52,10 @@ fn rex_active_tab_reads_are_not_stage_queries() {
                 &["let tab = if ws.is_quick_terminal() { ws.stage_tab() } else { ws.snapshot().active_window() };"]
             }
             "workspace/switching.rs" => &["view.active_window().and_then(|w| w.id())"],
+            // A held Main move is proved only by the pane Rex focused in its own active tab.
+            "workspace/directional_hold.rs" => {
+                &["(!self.require_active || view.active_window_id() == Some(self.tab.as_str()))"]
+            }
             // Reconnect checks whether Rex already focused the exact target before sending another choice.
             "workspace/session_switch.rs" => &[
                 "ExactPlace::Tab(tab) => view.active_window().and_then(rex_core::view::Window::id)",
