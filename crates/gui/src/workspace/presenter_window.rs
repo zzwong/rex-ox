@@ -406,14 +406,28 @@ impl Workspace {
         // Restore (including misfit recovery) ends the surface's hold. Main
         // uses its ordinary sizing handoff, including claiming a vacant pane.
         self.reconcile_size_presenters();
-        let pane_titles = self
-            .presenters
-            .pane_windows(&self.presenter_identity(), self.snapshot())
-            .filter_map(|(token, _, _, layout)| {
-                Some((token, self.block_presentation(first_leaf(layout)?).title.into()))
-            })
-            .collect();
+        let pane_titles = self.pane_window_titles();
         self.presenter_windows.reconcile(retire, &self.presenters, pane_titles, cx);
+    }
+
+    fn pane_window_titles(&self) -> BTreeMap<Token, SharedString> {
+        self.presenters
+            .pane_windows(&self.presenter_identity(), self.snapshot())
+            .filter_map(|(token, _, _, layout)| Some((token, self.pane_title(first_leaf(layout)?).into())))
+            .collect()
+    }
+
+    pub(super) fn refresh_presenter_pane_titles(&self, cx: &mut App) {
+        let titles = self.pane_window_titles();
+        for (token, handle) in &self.presenter_windows.handles {
+            let _ = handle.update(cx, |presenter, window, cx| {
+                if let Some(title) = titles.get(token).filter(|title| **title != presenter.title) {
+                    presenter.title = title.clone();
+                    window.set_window_title(&presenter.label());
+                }
+                cx.notify();
+            });
+        }
     }
 
     pub(super) fn lent_pane_presenter(&self, block: &str) -> Option<Token> {
@@ -433,7 +447,7 @@ impl Workspace {
         else {
             return;
         };
-        let title = self.block_presentation(block).title;
+        let title = self.pane_title(block);
         if handle.read(cx).is_ok_and(|presenter| presenter.title.as_ref() != title.as_str()) {
             let _ = handle.update(cx, |presenter, window, cx| {
                 presenter.title = title.into();

@@ -107,6 +107,7 @@ mod pane_availability;
 mod pane_focus;
 pub(crate) mod pane_gestures;
 pub use pane_gestures::{Drag, SelectionDrag};
+mod pane_hosts;
 mod pane_layout;
 mod pane_write;
 pub(crate) use pane_write::PointerWriteTarget;
@@ -192,6 +193,7 @@ pub struct Workspace {
     diagnostics_destination_epoch: u64,
     connection_receipt: WorkspaceReceipt,
     control_state: ControlState,
+    pane_hosts: pane_hosts::PaneHostState,
     /// Keys, mouse reports and pastes for the terminals, in order.
     input: Option<TerminalInput>,
     // The window and global event sources outlive this root on a host switch.
@@ -795,6 +797,7 @@ impl Workspace {
             diagnostics_destination_epoch: 0,
             connection_receipt: Default::default(),
             control_state: ControlState::opening(server),
+            pane_hosts: Default::default(),
             tab_transfers: Default::default(),
             local_pane_focus: None,
             directional_holds: HashMap::new(),
@@ -1128,6 +1131,7 @@ impl Workspace {
         ));
         crate::sidebar_ssh::note_attachment(self.endpoint(), ctl.ssh_attachment(connection));
         self.control_state.install(bootstrap, ctl);
+        self.reset_pane_hosts(Some(connection));
         self.sync_pane_availability_control();
         self.bind_clipboard(instance_id.as_deref().unwrap_or_default(), connection, cx);
         self.fetch_pane_drop_methods();
@@ -1202,6 +1206,7 @@ impl Workspace {
     fn on_msg(&mut self, msg: Msg, cx: &mut Context<Self>) {
         match msg {
             Msg::ReconcilePresenters(retire) => self.reconcile_presenter_windows(retire, cx),
+            Msg::PaneHosts(result) => return self.finish_pane_hosts(result, cx),
             Msg::SubmitPresenterSplit(split) => split.submit(self),
             Msg::PresenterLayout(layout) => layout.submit(self),
             Msg::SubmitSurface(submit) => submit(self),
@@ -1740,6 +1745,7 @@ impl Workspace {
                 self.theme_delivery.suspend();
                 self.suspend_open_forwards();
                 self.control_state.lost(why);
+                self.reset_pane_hosts(None);
                 self.presenters_transition(presenter_window::Transition::Lost, cx);
                 self.retire_resume_if_moved();
                 self.tab_reorder.disconnect();
@@ -1763,6 +1769,7 @@ impl Workspace {
                 self.suspend_open_forwards();
                 self.switches.cancel_session();
                 self.control_state.gone(why);
+                self.reset_pane_hosts(None);
                 self.presenters_transition(presenter_window::Transition::Gone, cx);
                 self.recover_switch_input(false, cx);
                 self.show_pending_create_notices();
@@ -1804,7 +1811,12 @@ impl Workspace {
             Some("block_creators_changed") if self.current_control(source.0) => {
                 self.on_block_creators_changed(seq, ev, source.0)
             }
-            Some("hosts_changed") => self.on_home_hosts_changed(ev, cx),
+            Some("hosts_changed") => {
+                if self.current_control(source.0) {
+                    self.on_pane_hosts_changed(source.0, seq, ev, cx);
+                }
+                self.on_home_hosts_changed(ev, cx);
+            }
             Some("tailscale_status_changed") => self.on_tailscale_status(ev, cx),
             Some("session_created") => {
                 if let Some(id) = ev["payload"]["session"]["session_id"].as_str() {
@@ -2000,6 +2012,7 @@ impl Workspace {
         self.clear_geometry_drags();
         self.reset_navigation();
         let back = self.control_state.accept_back(admitted);
+        self.reset_pane_hosts(Some(connection));
         let continuous = back.continuous();
         // The view still on screen is the authority until another arrives.
         self.settle_pane_availability();

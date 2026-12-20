@@ -145,7 +145,7 @@ impl Workspace {
         let Some(ResolvedScope::Layer { layout, layer, .. }) = scope.resolve_in(self.snapshot()) else {
             return Err("Show the floating pane first");
         };
-        let title = self.block_presentation(first_leaf(layout).unwrap_or(block)).title;
+        let title = self.pane_title(first_leaf(layout).unwrap_or(block));
         let start = if self.presenters.assigned(&identity, &scope).is_some() {
             PresenterStart::default()
         } else if let Some(PaneDrop { capture, header, release }) = drop {

@@ -301,21 +301,24 @@ impl Workspace {
             moving,
             pointer,
             nodes,
-            panes: if window.is_a11y_active() { self.pane_nodes(window, interactive) } else { Vec::new() },
+            panes: if window.is_a11y_active() {
+                self.pane_nodes(window.content_mask().bounds, window.scale_factor(), interactive)
+            } else {
+                Vec::new()
+            },
             actions: Vec::new(),
             #[cfg(feature = "terminal-a11y-viewport-lab")]
             viewport_fixture,
         }
     }
 
-    fn pane_nodes(&self, window: &Window, interactive: bool) -> Vec<(String, accesskit::Node)> {
-        let scale = window.scale_factor();
+    fn pane_nodes(&self, clip: Bounds<Pixels>, scale: f32, interactive: bool) -> Vec<(String, accesskit::Node)> {
         let px = |p: Pixels| f64::from(p.as_f32() * scale);
         self.surface
             .painted
             .iter()
             .filter_map(|(block, bounds)| {
-                let r = bounds.intersect(&window.content_mask().bounds);
+                let r = bounds.intersect(&clip);
                 if r.is_empty() {
                     return None;
                 }
@@ -324,7 +327,7 @@ impl Workspace {
                     return None;
                 }
                 let mut node = accesskit::Node::new(Role::Group);
-                node.set_label(self.block_presentation(block).title);
+                node.set_label(self.pane_title(block));
                 if let Some(availability) = availability {
                     node.set_description(availability.description());
                 }

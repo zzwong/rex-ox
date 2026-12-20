@@ -89,9 +89,10 @@ impl Workspace {
             let clip = window.content_mask().bounds.intersect(&clip);
             let scale = window.scale_factor();
             let key = surface.key();
-            let title = self.block_presentation(block).title;
+            let base = self.block_presentation(block).title;
+            let title = HeaderTitle { base: &base, host: self.pane_host_label(block) };
             let title_bounds =
-                title_line(layout.title, &title, transparent_black(), layout.title_max(), reserve_icon, window)
+                title_line(layout.title, title, transparent_black(), layout.title_max(), reserve_icon, window)
                     .map(|label| Bounds::new(label.at, size(label.line.width, layout.title.size.height)));
             let visible = |bounds: Bounds<Pixels>| {
                 let bounds = bounds.intersect(&clip);
@@ -103,7 +104,7 @@ impl Workspace {
                 .then_some(bounds)
             };
             if let Some(bounds) = title_bounds.and_then(visible) {
-                let mut node = HeaderNode::new(surface, Item::Title, &title, bounds, None, None, scale);
+                let mut node = HeaderNode::new(surface, Item::Title, &title.full(), bounds, None, None, scale);
                 // The card in the pane is painted, so the title carries it for screen readers.
                 if let Some(availability) = self.pane_availability(block) {
                     node.node.set_description(availability.description());
