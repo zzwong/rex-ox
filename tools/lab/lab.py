@@ -227,15 +227,16 @@ def relay_start(lab: Lab, *, audit_resume: bool, hold=None, tcp_port=None, audit
     ready = lab.relay_sock if tcp_port is None else lab.dir / "relay.ready"
     ready.unlink(missing_ok=True)
     relay_settings(lab, stall=0, delay_ms=0, rate_kib=0, only="all", hold=hold, drop_reply=None, hold_bytes_close=False)
-    lab.spawn("relay", [sys.executable, "-I", str(Path(__file__).resolve().parent / "relay.py"),
-                        str(ready), str(lab.sock), str(lab.dir / "relay.json"),
-                        *(["--tcp-port", str(tcp_port)] if tcp_port is not None else []),
-                        *(["--audit-resume"] if audit_resume else []), *(["--audit-perf"] if audit_perf else []),
-                        *(["--tls-dir", str(tls_dir)] if tls_dir is not None else [])], lab.env())
+    child = lab.spawn("relay", [sys.executable, "-I", str(Path(__file__).resolve().parent / "relay.py"),
+                                str(ready), str(lab.sock), str(lab.dir / "relay.json"),
+                                *(["--tcp-port", str(tcp_port)] if tcp_port is not None else []),
+                                *(["--audit-resume"] if audit_resume else []), *(["--audit-perf"] if audit_perf else []),
+                                *(["--tls-dir", str(tls_dir)] if tls_dir is not None else [])], lab.env())
     wait_for(ready, 10, "the relay listener")
     scheme = "https" if tls_dir else "http"
     endpoint = f"unix://{ready}" if tcp_port is None else f"{scheme}://127.0.0.1:{tcp_port}"
     print(f"relay at {endpoint}")
+    return child
 
 
 def arm_drop_reply(lab: Lab, method: str):
