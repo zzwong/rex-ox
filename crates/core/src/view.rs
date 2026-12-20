@@ -242,6 +242,11 @@ impl<'v> Block<'v> {
         self.0["flavor"].as_str()
     }
 
+    /// The session server's host record ID, if reported. Absence doesn't prove locality.
+    pub fn host(self) -> Option<&'v str> {
+        self.0["host"].as_str().filter(|id| !id.trim().is_empty())
+    }
+
     /// The client that owns the block, if one does.
     pub fn owner(self) -> Option<&'v str> {
         self.0["owner"].as_str()
@@ -373,6 +378,18 @@ mod tests {
         let b = s.blocks().next().unwrap();
         assert_eq!((b.id(), b.creator(), b.flavor(), b.owner()), (None, None, None, None));
         assert!(s.block("5").is_none());
+    }
+
+    #[test]
+    fn pane_host_reads_only_nonblank_strings_and_preserves_the_id() {
+        let absent = json!({"host_id":"host:beta", "owner":"host:beta"});
+        assert_eq!(Block(&absent).host(), None);
+        for host in [Value::Null, json!(false), json!(47), json!({"id":"host:beta"}), json!([]), json!(" \t\u{2003}")] {
+            let row = json!({"host": host});
+            assert_eq!(Block(&row).host(), None);
+        }
+        let row = json!({"host":" Opaque ID ", "host_id":"physical-host-id"});
+        assert_eq!(Block(&row).host(), Some(" Opaque ID "));
     }
 
     #[test]
