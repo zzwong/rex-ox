@@ -1727,7 +1727,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(p) = self.palette_input(cx) else { return };
-        if (held && matches!(p.mode, Mode::MoveTabToSession(_)))
+        let held_tab_session = held
+            && (matches!(p.mode, Mode::MoveTabToSession(_))
+                || (!secondary
+                    && p.chosen_item()
+                        .is_some_and(|item| item.action == Action::Run(Command::MoveTabToChosenSession))));
+        if held_tab_session
             || (p.prompt.is_some() && !crate::workspace::script_questions::enter_allowed(p.opened, now, held))
         {
             return;

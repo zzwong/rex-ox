@@ -23,7 +23,7 @@ impl NotSent {
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Unavailable(why) => why.message(),
-            Self::NotReady => "Waiting for the session view",
+            Self::NotReady => "Waiting for the session to update",
             Self::Disconnected => NOT_CONNECTED,
         }
     }

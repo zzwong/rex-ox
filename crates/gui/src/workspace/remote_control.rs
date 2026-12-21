@@ -289,7 +289,10 @@ impl Workspace {
                 if self.script_question_submitting() {
                     return Err(refused("Wait for the script question’s answer to finish sending."));
                 }
-                self.open_palette(Mode::MoveTabToSession(source), window, cx);
+                let mode = Mode::MoveTabToSession(source);
+                if self.palette.as_ref().is_none_or(|p| p.mode != mode) {
+                    self.open_palette(mode, window, cx);
+                }
             }
             Plan::Command { command: Command::ShowTabWindow(tab), .. } => {
                 self.show_tab_window(tab.as_deref(), cx).map_err(refused)?;

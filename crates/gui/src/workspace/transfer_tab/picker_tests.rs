@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     keybind::{self, Chord, Keymap},
-    palette::{Action, Mode},
+    palette::{Action, Mode, PendingAction},
     remote::{Code, Plan},
     tab_menu::{Item, Place},
     workspace::tests::{
@@ -118,19 +118,32 @@ fn palette_picker_does_not_replace_a_closed_source_tab_before_opening() {
         search(ws, crate::commands::MOVE_TAB_TO_SESSION, window, cx);
         assert_eq!(ws.palette.as_ref().unwrap().chosen(), Some(Action::Run(Command::MoveTabToChosenSession)));
         assert_eq!(ws.main_tab_id(), Some("a"));
-        ws.palette_accept(window, cx);
+        let now = Instant::now();
+        let source_a = ws.tab_session_picker_source(None).unwrap();
+        ws.palette_enter_at(false, false, now, window, cx);
 
         ws.on_view(active_view("s", 7, &["b", "c"]));
         assert_eq!(ws.main_tab_id(), Some("b"));
+        ws.palette_enter_at(false, true, now, window, cx);
+        assert!(
+            matches!(&ws.pending_action, Some(PendingAction::TabSessionPicker { source, .. }) if *source == source_a),
+            "held Enter replaced the queued source"
+        );
         ws.run_pending(window, cx);
 
         assert_eq!(ws.palette.as_ref().map(|p| &p.mode), Some(&Mode::Commands));
         assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Tab move is no longer available");
+        ws.palette_enter_at(false, true, now, window, cx);
+        assert!(ws.pending_action.is_none(), "held Enter captured a new source");
+        ws.run_pending(window, cx);
+        assert_eq!(ws.palette.as_ref().map(|p| &p.mode), Some(&Mode::Commands));
         assert!(jobs.try_recv().is_err());
 
-        ws.palette_accept(window, cx);
+        let source_b = ws.tab_session_picker_source(None).unwrap();
+        ws.palette_enter_at(false, false, now, window, cx);
         ws.on_view(active_view("s", 8, &["c", "b"]));
         ws.run_pending(window, cx);
+        assert_eq!(ws.palette.as_ref().map(|p| &p.mode), Some(&Mode::MoveTabToSession(source_b)));
         search(ws, "Lab d", window, cx);
         assert_eq!(destination(ws).unwrap().0, "d");
         ws.palette_accept(window, cx);
