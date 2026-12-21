@@ -51,24 +51,6 @@ use gpui::{
 };
 use gpui_renderer_wgpu::{WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
-thread_local! {
-    static EXTERNAL_ACTIVATION_TOKEN: Cell<Option<String>> = const { Cell::new(None) };
-}
-
-/// Requests activation with a token from an external user gesture. Returns
-/// false without activating if this window is not on Wayland.
-pub fn activate_wayland_window(window: &gpui::Window, token: &str) -> bool {
-    if !rwh::HasWindowHandle::window_handle(window)
-        .is_ok_and(|handle| matches!(handle.as_raw(), rwh::RawWindowHandle::Wayland(_)))
-    {
-        return false;
-    }
-    // GPUI calls the platform window synchronously, where the token is taken.
-    EXTERNAL_ACTIVATION_TOKEN.set(Some(token.to_owned()));
-    window.activate_window();
-    true
-}
-
 #[derive(Default)]
 pub(crate) struct Callbacks {
     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
@@ -1952,15 +1934,25 @@ impl PlatformWindow for WaylandWindow {
         None
     }
 
-    fn activate(&self) {
-        let external = EXTERNAL_ACTIVATION_TOKEN.take();
+    fn supports_activation_token(&self) -> bool {
+        self.borrow().globals.activation.is_some()
+    }
+
+    fn activate_with_token(&self, token: String) -> bool {
         let state = self.borrow();
-        if let Some(token) = external {
-            if let Some(activation) = &state.globals.activation {
-                activation.activate(token, &state.surface);
-            }
-            return;
-        }
+        submit_external_activation(
+            token,
+            &state.surface,
+            state.globals.activation.as_ref().map(|activation| {
+                move |token: String, surface: &wl_surface::WlSurface| {
+                    activation.activate(token, surface)
+                }
+            }),
+        )
+    }
+
+    fn activate(&self) {
+        let state = self.borrow();
         if let (Some(activation), Some(app_id)) = (&state.globals.activation, state.app_id.clone())
         {
             let token = activation.get_activation_token(
@@ -2679,4 +2671,61 @@ fn inset_by_tiling(mut bounds: Bounds<Pixels>, inset: Pixels, tiling: Tiling) ->
     }
 
     bounds
+}
+
+// Uses only the existing activation global and target surface. In particular this
+// path neither creates a self-token nor touches unrelated pending activations.
+fn submit_external_activation<S>(
+    token: String,
+    surface: &S,
+    submit: Option<impl FnOnce(String, &S)>,
+) -> bool {
+    if token.is_empty() || token.contains('\0') {
+        return false;
+    }
+    let Some(submit) = submit else {
+        return false;
+    };
+    submit(token, surface);
+    // Submission is not compositor acceptance, attention, or focus.
+    true
+}
+
+#[cfg(test)]
+mod external_activation_tests {
+    use super::submit_external_activation;
+
+    #[test]
+    fn external_submission_preserves_the_entire_token_once() {
+        let token = "opaque \n token".repeat(500);
+        let expected = token.clone();
+        let mut calls = 0;
+        let target_surface = 42;
+        assert!(submit_external_activation(
+            token,
+            &target_surface,
+            Some(|actual, surface: &u32| {
+                assert!(actual == expected);
+                assert!(std::ptr::eq(surface, &target_surface));
+                calls += 1;
+            })
+        ));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn invalid_or_unsupported_context_never_calls_the_sink() {
+        for token in ["", "a\0b"] {
+            assert!(!submit_external_activation(
+                token.into(),
+                &42,
+                Some(|_, _: &u32| panic!("invalid submission"))
+            ));
+        }
+        assert!(!submit_external_activation(
+            "synthetic".into(),
+            &42,
+            None::<fn(String, &u32)>
+        ));
+    }
 }

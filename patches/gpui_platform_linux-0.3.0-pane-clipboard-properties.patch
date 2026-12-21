@@ -12,7 +12,7 @@ index 4855f2f..7e9cbef 100644
 +
  #[cfg(all(feature = "atlas-stats", any(feature = "x11", feature = "wayland")))]
  pub use linux::atlas_stats::{AtlasFrameStats, atlas_workload, set_atlas_frame_observer};
- #[cfg(feature = "wayland")]
+ #[cfg(feature = "x11")]
 diff --git a/vendor/gpui_platform_linux/src/linux/pane_clipboard.rs b/vendor/gpui_platform_linux/src/linux/pane_clipboard.rs
 index 9cae861..1be55c0 100644
 --- a/vendor/gpui_platform_linux/src/linux/pane_clipboard.rs

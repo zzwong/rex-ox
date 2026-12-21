@@ -7,7 +7,7 @@ gpui_platform_linux-0.3.0-x11-activation.patch
 gpui_platform_linux-0.3.0-atlas-stats.patch
 gpui_platform_linux-0.3.0-x11-file-drop.patch
 gpui_platform_linux-0.3.0-wayland-file-drop.patch
-gpui_platform_linux-0.3.0-notification-activation.patch
+gpui_platform_linux-0.3.0-external-activation.patch
 gpui_platform_linux-0.3.0-altgr.patch
 gpui_platform_linux-0.3.0-x11-min-size.patch
 gpui_platform_linux-0.3.0-late-file-drop.patch
@@ -60,6 +60,7 @@ gpui_platform_linux-0.3.0-file-drop-release.patch
 gpui-0.3.0-original-text-example.patch
 gpui-0.3.0-emoji-sprite-bounds.patch
 gpui-0.3.0-sync-open-window.patch
+gpui-0.3.0-activation.patch
 gpui_renderer_wgpu-0.3.0-startup-discovery.patch
 gpui_platform_linux-0.3.0-startup-discovery.patch
 gpui_platform_linux-0.3.0-defer-pointer-hide.patch

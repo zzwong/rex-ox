@@ -335,3 +335,20 @@ fn a_shared_claim_delivers_a_terminal_alert_once() {
         assert!(notifications.try_recv().is_err(), "a peer process does not repeat the terminal alert");
     });
 }
+
+#[test]
+fn only_missing_or_unsupported_tokens_allow_generic_activation() {
+    for (present, supported, submitted, attempted) in
+        [(false, true, false, false), (true, false, false, false), (true, true, false, true), (true, true, true, true)]
+    {
+        let mut calls = 0;
+        let token = present.then(|| "synthetic".to_owned());
+        let suppress_generic = use_external_activation(token, supported, |token| {
+            assert_eq!(token, "synthetic");
+            calls += 1;
+            submitted
+        });
+        assert_eq!(calls, usize::from(attempted));
+        assert_eq!(suppress_generic, attempted);
+    }
+}

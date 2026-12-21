@@ -1,5 +1,7 @@
 //! Desktop grants are local to the desktop, not part of the Rex keymap.
 
+#[cfg(test)]
+mod activation_tests;
 mod portal;
 
 use ashpd::WindowIdentifier;
@@ -74,7 +76,7 @@ pub fn install(rt: &tokio::runtime::Handle, cx: &mut App) {
                     controller.status = status;
                     cx.refresh_windows();
                 }
-                Event::Activate(token) if listening(cx) => toggle(&token, cx),
+                Event::Activate(token) if listening(cx) => toggle(token, cx),
                 Event::Activate(_) => (),
             });
         }
@@ -101,7 +103,7 @@ pub fn focused(window: &Window, cx: &mut App) {
     }
 }
 
-fn toggle(token: &str, cx: &mut App) {
+fn toggle(token: String, cx: &mut App) {
     let open = workspace_windows(cx);
     let handle = visibility_target(
         cx.active_window().and_then(|w| w.downcast::<Workspace>()),
@@ -114,7 +116,12 @@ fn toggle(token: &str, cx: &mut App) {
             if w.is_window_active() {
                 w.minimize_window();
             } else {
-                gpui_linux::activate_wayland_window(w, token);
+                if !w.activate_window_with_token(token) {
+                    let controller = cx.global_mut::<DesktopShortcut>();
+                    controller.awaiting_focus = None;
+                    let _ = controller.requests.send(Request::Disable("Could not request window activation."));
+                    return;
+                }
                 // xdg_activation has no success reply. Seeing focus arrive
                 // (even briefly) is different from just submitting the token.
                 let check = cx.spawn(async move |this, cx| {

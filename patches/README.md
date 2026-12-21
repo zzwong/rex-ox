@@ -100,6 +100,8 @@ Its unit tests cover both tree items and buttons with all three property values.
    platform scopes such as the X11 activation timestamp, so it needs the
    window created before the call returns. Remove the patch when `rex-gui`
    opens windows asynchronously and keeps the activation checks passing.
+8. `gpui-0.3.0-activation.patch` lets a window check support and submit a
+   caller-provided token. Debug output redacts the startup token.
 
 ## Linux platform
 
@@ -118,7 +120,10 @@ standalone `Cargo.lock`. The patch series is:
 9. `gpui_platform_linux-0.3.0-wayland-file-drop.patch`: accept URI offers with the drag's enter serial and keep coordinates current while reading the paths.
    The included `uri_read_uses_the_latest_drag_position` unit test is not run
    by `cargo test --workspace` because `gpui_platform_linux` is not a workspace member.
-10. `gpui_platform_linux-0.3.0-notification-activation.patch`: activate an existing Wayland window with a token from an external user gesture.
+10. `gpui_platform_linux-0.3.0-external-activation.patch`: submit an external
+    token directly to a Wayland surface. This patch and the core activation
+    patch match Diffz. The application chooses the target window and handles
+    fallback. A submitted request can still leave focus elsewhere.
 11. `gpui_platform_linux-0.3.0-altgr.patch`: report XKB LevelThree in key-down metadata on X11 and Wayland, and preserve the text it selects when Ctrl is held.
     The new unit tests in `src/linux/x11/client.rs` are not run by
     `cargo test --workspace` because `gpui_platform_linux` is not a workspace member.

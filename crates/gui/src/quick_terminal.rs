@@ -152,7 +152,7 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
             if window.is_window_active() {
                 request_hide(ws, window, cx);
             } else {
-                workspace::raise_window(window, trigger.wayland_token.as_deref(), cx);
+                workspace::raise_window(window, trigger.wayland_token, cx);
             }
         });
     });
@@ -311,7 +311,7 @@ fn show_failed(trigger: &Trigger, message: String, cx: &mut App) {
     }
 }
 
-fn finish_show(trigger: Trigger, target: Destination, cx: &mut App) {
+fn finish_show(mut trigger: Trigger, target: Destination, cx: &mut App) {
     let invalid = matches!(target, Destination::Invalid);
     let endpoint = match target {
         Destination::Remote(address) => address,
@@ -320,7 +320,7 @@ fn finish_show(trigger: Trigger, target: Destination, cx: &mut App) {
     if rex_core::server::permission_endpoint(&endpoint).is_none() {
         return show_failed(&trigger, "Quick Terminal needs an absolute server socket path.".into(), cx);
     }
-    if let Err(error) = open_workspace(&trigger, endpoint, invalid, cx) {
+    if let Err(error) = open_workspace(&mut trigger, endpoint, invalid, cx) {
         let message =
             if matches!(error.downcast_ref::<std::fs::TryLockError>(), Some(std::fs::TryLockError::WouldBlock)) {
                 "Quick Terminal is open in another Rex Ox process.".to_owned()
@@ -334,7 +334,7 @@ fn finish_show(trigger: Trigger, target: Destination, cx: &mut App) {
     }
 }
 
-fn open_workspace(trigger: &Trigger, endpoint: String, invalid: bool, cx: &mut App) -> Result<()> {
+fn open_workspace(trigger: &mut Trigger, endpoint: String, invalid: bool, cx: &mut App) -> Result<()> {
     let lock = lock_profile(&crate::last_session::state_dir().context("missing state directory")?)?;
     let display = trigger.source.and_then(|source| {
         source
@@ -359,7 +359,7 @@ fn open_workspace(trigger: &Trigger, endpoint: String, invalid: bool, cx: &mut A
         }
         activation_changed(window, cx);
         if cx.compositor_name() == "Wayland" {
-            workspace::raise_window(window, trigger.wayland_token.as_deref(), cx);
+            workspace::raise_window(window, trigger.wayland_token.take(), cx);
         }
     })
 }

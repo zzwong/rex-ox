@@ -54,8 +54,7 @@ impl Toast {
 }
 
 pub(crate) fn activate_notification(activation: crate::notify::NotificationActivation, cx: &mut App) {
-    let crate::notify::NotificationActivation { target, token } = activation;
-    let token = token.as_deref();
+    let crate::notify::NotificationActivation { target, mut token } = activation;
     // Quick Terminal cannot change hosts, sessions or tabs to follow an alert.
     // Exclude it before both live-view ranking and the fallback choices.
     let windows: Vec<_> = workspace_windows(cx)
@@ -89,7 +88,7 @@ pub(crate) fn activate_notification(activation: crate::notify::NotificationActiv
                 } else if target.session != ws.shown_id() {
                     ws.switch_to(target.session);
                 }
-            } else if ws.switch_to_notification_host(target, token, window, cx) {
+            } else if ws.switch_to_notification_host(target, &mut token, window, cx) {
                 return;
             }
             raise_window(window, token, cx);
@@ -97,8 +96,19 @@ pub(crate) fn activate_notification(activation: crate::notify::NotificationActiv
     }
 }
 
-pub(crate) fn raise_window(window: &mut Window, token: Option<&str>, cx: &mut App) {
-    if !token.is_some_and(|token| gpui_linux::activate_wayland_window(window, token)) {
+// Once attempted, the user gesture must not trigger another activation.
+fn use_external_activation(token: Option<String>, supported: bool, submit: impl FnOnce(String) -> bool) -> bool {
+    let Some(token) = token.filter(|_| supported) else { return false };
+    let _ = submit(token);
+    true
+}
+
+fn attempt_window_activation(window: &Window, token: Option<String>) -> bool {
+    use_external_activation(token, window.supports_activation_token(), |token| window.activate_window_with_token(token))
+}
+
+pub(crate) fn raise_window(window: &mut Window, token: Option<String>, cx: &mut App) {
+    if !attempt_window_activation(window, token) {
         activate_notification_window(window, cx);
     }
 }
@@ -277,7 +287,7 @@ impl Workspace {
     fn switch_to_notification_host(
         &mut self,
         target: crate::notify::NotificationTarget,
-        token: Option<&str>,
+        token: &mut Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -307,7 +317,7 @@ impl Workspace {
         self.switch_host_to(server, name, exact, window, cx);
         let Some(pending) = self.switches.host.as_mut() else { return false };
         // Use the compositor's grant before preflight can outlast the click.
-        if token.is_some_and(|token| gpui_linux::activate_wayland_window(window, token)) {
+        if attempt_window_activation(window, token.take()) {
             pending.notification_raise = Some(NotificationRaise::Requested);
         } else {
             pending.notification_raise.get_or_insert(NotificationRaise::OnFinish);

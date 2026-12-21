@@ -572,7 +572,7 @@ fn listen(
                     let mut submitted = false;
                     let result = cx.update(|cx| {
                         handle.update(cx, |ws, window, cx| {
-                            raise_workspace(ws, window, token.as_deref(), cx);
+                            raise_workspace(ws, window, token, cx);
                             submitted = true;
                         })
                     });
@@ -590,7 +590,7 @@ fn listen(
     Ok(entry)
 }
 
-fn raise_workspace(ws: &Workspace, window: &mut Window, token: Option<&str>, cx: &mut App) {
+fn raise_workspace(ws: &Workspace, window: &mut Window, token: Option<String>, cx: &mut App) {
     // The desktop token can activate only one Wayland surface. Other raises are best-effort.
     ws.raise_presenters(cx);
     crate::workspace::raise_window(window, token, cx);
