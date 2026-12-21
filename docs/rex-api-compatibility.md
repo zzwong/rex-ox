@@ -636,9 +636,10 @@ File…** and ordinary remote drops of up to 16 files unchanged.
   the first request. Send a path hint only if the block is proven to run
   on This Computer, not on a server listed through it.
 - Ask before a folder or large drop that may copy into the shell's current
-  directory. Use the existing transfer confirmation and cancellation
-  patterns in `crates/gui/src/workspace/file_transfer/`. Bound tar traversal and
-  concurrent streams. Isolate drop transfers in `rex-core` beside
+  directory. If a same-machine path hint still returns `send`, confirm the
+  copy before opening streams. Use the confirmation and cancellation
+  patterns in `crates/gui/src/workspace/file_transfer/`. Bound tar traversal
+  and concurrent streams. Isolate drop transfers in `rex-core` beside
   `upload.rs` and use its data connection helpers in `data.rs`. Keep the
   operation on the original connection. Show a refusal or an uncertain
   result without replaying the request or falling back after dispatch.
