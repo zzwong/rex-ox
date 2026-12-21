@@ -2203,8 +2203,7 @@ a tie differently from Rex.
 For current behavior checks, use 1.1.0-preview.1 and 1.1.0-snapshot.3518
 at the default r57 and pinned r55 and r56, 1.1.0-snapshot.3555 at the
 default r57, 1.0.2-snapshot.3468 at the default r55 and pinned r47 through
-r54, 1.0.2-snapshot.3416 at the
-default r50, 1.0.2-snapshot.3317 at the default r47 and pinned r41
+r54, 1.0.2-snapshot.3416 at the default r50, 1.0.2-snapshot.3317 at the default r47 and pinned r41
 through r46, 1.0.2-preview.3 at the default r41,
 1.0.2-snapshot.3126 at the default r40, 1.0.2-snapshot.3099 at the default
 r39 and pinned r32 and r33, stable 1.0.1 at the default r31 and pinned r28,
@@ -2386,11 +2385,13 @@ the extracted `rex` SHA-256 is
 Both clients selected r57 without a cap. At r57, `rex-gui` passed the
 smoke test on X11 and headless GNOME Wayland (32 of 32 each). Both clients
 passed the X11/PTY prompt check, the control, terminal and reconnect probe,
-the filesystem round trip, pairing wire checks with pairing off, replay
-restore with `undoable_for_secs`, addressed input (5 of 5), shared ownership
-(19 of 19), and the two-server pane host probe (19 assertions). Lower-pin
-matrices, ZIP, musl and arm64 artifacts, TLS, SSH, port forwards and live
-pairing were not run on this build.
+the filesystem round trip, replay restore with `undoable_for_secs`,
+addressed input (5 of 5), shared ownership (19 of 19), and the two-server
+pane host probe (19 assertions). `local_pairing_wire_contract` does not
+accept this build; a raw r57 peer saw the same pairing status, bootstrap
+and four non-opening replies with pairing off. Lower-pin matrices, ZIP,
+musl and arm64 artifacts, TLS, SSH, port forwards and live pairing were
+not run on this build.
 
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
 r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
@@ -2477,10 +2478,9 @@ The same file holds more opt-in probes, run the same way by name:
   snapshot.3126 at r30, r33, r36, r39 and r40, snapshot.3133 at r40 and
   r41, preview.3 at r41, snapshot.3317 at r41 through r47,
   snapshot.3416 at r47 and r50, snapshot.3468 at r47 through r55,
-  1.1.0-preview.1 at r55 through r57, 1.1.0-snapshot.3518 at r57 and
-  1.1.0-snapshot.3555 at r57. For the stable refusal controls, cap at r29
-  or r27. For servers without these methods, use snapshot.2742 at r27 or
-  snapshot.2683 capped at r20. Never
+  1.1.0-preview.1 at r55 through r57 and 1.1.0-snapshot.3518 at r57. For
+  the stable refusal controls, cap at r29 or r27. For servers without these
+  methods, use snapshot.2742 at r27 or snapshot.2683 capped at r20. Never
   run it on a server with a pairing window or paired devices.
 
 The relay path must be unused before each run. Finish with `lab down`, then
