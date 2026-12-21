@@ -77,7 +77,11 @@ impl<'a> HeaderTitle<'a> {
             return ellipsized(base, |prefix| measure(&format!("{prefix}…"), &suffix)).or(Some(host_only));
         }
         let marker = if base.is_empty() { "" } else { "· " };
-        ellipsized(host, |prefix| measure("", &format!("{marker}{prefix}…"))).or_else(|| measure("", host))
+        let first = host.graphemes(true).next().unwrap_or_default();
+        // The narrowest header still needs some sign that the pane is remote.
+        ellipsized(host, |prefix| measure("", &format!("{marker}{prefix}…")))
+            .or_else(|| measure("", &format!("{marker}{first}")))
+            .or_else(|| measure("", &format!("{first}…")))
     }
 }
 
@@ -119,9 +123,15 @@ mod tests {
     fn pane_host_header_keeps_the_label_before_the_base_title() {
         let title = HeaderTitle { base: "Long shell title", host: Some("Lab Beta") };
         assert_eq!(title.full(), "Long shell title · Lab Beta");
-        for (width, expected) in
-            [(15, "Lon… · Lab Beta"), (12, "· Lab Beta"), (10, "· Lab Beta"), (8, "· Lab B…"), (4, "· L…")]
-        {
+        for (width, expected) in [
+            (15, "Lon… · Lab Beta"),
+            (12, "· Lab Beta"),
+            (10, "· Lab Beta"),
+            (8, "· Lab B…"),
+            (4, "· L…"),
+            (3, "· L"),
+            (2, "L…"),
+        ] {
             assert_eq!(cells(title, width).as_deref(), Some(expected));
         }
         assert!(cells(title, 1).is_none());
