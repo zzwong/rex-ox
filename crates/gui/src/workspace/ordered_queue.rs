@@ -919,19 +919,19 @@ pub(super) async fn run_ordered(
                     }
                     let UndoFinish { focus: return_focus, outcome, malformed_reply } = undo.finish();
                     let mut returned = None;
-                    let mut return_unanswered = false;
+                    let mut return_failed = false;
                     if let Some((session, request)) = return_focus {
                         let focused =
                             worker.request_on_connection(connection, request.method(), request.payload(&session)).await;
-                        return_unanswered = focused.as_ref().is_err_and(control::is_outcome_unknown);
+                        unknown |= focused.as_ref().is_err_and(control::is_outcome_unknown);
+                        return_failed = focused.is_err();
                         returned = focused.ok();
                     }
-                    unknown |= return_unanswered;
                     let mut keys_discarded = false;
                     if let Some(hold) = hold {
                         hold.finish(outcome.as_ref(), returned.as_ref(), unknown || malformed_reply);
                         // Once admission closes, the remaining keys cannot be joined by more keys from this run.
-                        keys_discarded = return_unanswered && input.as_ref().is_some_and(|run| rx.has_undo_keys(run));
+                        keys_discarded = return_failed && input.as_ref().is_some_and(|run| rx.has_undo_keys(run));
                     }
                     if let Some(sent) = sent {
                         let _ = sent.send(());

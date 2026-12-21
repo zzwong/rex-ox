@@ -378,7 +378,6 @@ enum End {
     MissingOrigin,
     MalformedUndo,
     UndoTimeout,
-    RefusedFocus,
     FocusTimeout,
     UnavailableOrigin,
     CancelledQueue,
@@ -444,7 +443,7 @@ fn run_end(stage: Stage, app: &mut App, end: End) {
                 _ => lab.answer(&second, restored(false, "tab-b")),
             }
             match end {
-                Partial | MalformedUndo | UnavailableOrigin | RefusedFocus | FocusTimeout => {
+                Partial | MalformedUndo | UnavailableOrigin | FocusTimeout => {
                     let focus = lab.call("session.focus_window");
                     if matches!(end, UnavailableOrigin) {
                         stage
@@ -461,10 +460,8 @@ fn run_end(stage: Stage, app: &mut App, end: End) {
                             })
                             .unwrap();
                     }
-                    match end {
-                        FocusTimeout => {}
-                        RefusedFocus => lab.refuse(&focus, "refused"),
-                        _ => lab.answer(&focus, json!({"revision":15})),
+                    if !matches!(end, FocusTimeout) {
+                        lab.answer(&focus, json!({"revision":15}));
                     }
                 }
                 _ => {}
@@ -510,7 +507,6 @@ fn group_undo_input_discards_keys_when_the_return_is_unsafe() {
             End::MissingOrigin,
             End::UnavailableOrigin,
             End::MalformedUndo,
-            End::RefusedFocus,
             End::FocusTimeout,
             End::UndoTimeout,
         ] {

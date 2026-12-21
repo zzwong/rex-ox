@@ -228,7 +228,7 @@ pub(super) fn group_message(
         format!("Reopened {returned} of {total} {}", kind.noun(total))
     };
     if unanswered {
-        return (format!("{count}. The server did not answer about the rest."), true);
+        return (format!("{count}. Undo Close stopped because Rex did not answer."), true);
     }
     if let Some(failure) = failure {
         let message = if returned == 0 {
