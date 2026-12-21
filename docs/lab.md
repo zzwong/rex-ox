@@ -3299,11 +3299,12 @@ The GTK source offers the file list through the display backend. Native
 pointer movement crosses the focused pane and releases over the other pane.
 Raw PTY readers check that only the release pane gets the escaped paths,
 with one trailing space and no Enter. The driver reads the uploaded files
-back from the selected server, checks their bytes, and checks that a mixed
-file and folder drop asks before copying. It also holds the file list until
-after release, once on the same host and once across a host switch. Neither
-case has a drag-over event the app can use to confirm the target. Both must
-show a toast without reserving an upload or typing in either server's panes.
+back from the selected server and checks their bytes. For a folder-only or
+mixed drop, it checks both upload methods and the PTYs on both servers
+before confirmation and after **Cancel**. It also holds the file list
+until after release. If the host stays the same, Rex inserts the path
+once in the release pane. Across a host switch, Rex shows a toast
+without reserving an upload or typing in either server's panes.
 On r20 the folder drop still requires a newer server. To compare an older
 binary, `--baseline` expects file drops to open the copying confirmation
 remotely and to do nothing apart from a toast on This Computer. Both servers
@@ -3312,10 +3313,11 @@ sharing.
 
 ## Check the terminal drop method
 
-Use the verified Linux x86-64 fixtures above. The probe starts one fresh
-lab, confirms the exact control revision, and drives the terminal method
-and its byte streams without a display. Use a fresh name for each run and
-keep `TMPDIR` short and private:
+Use the verified Linux x86-64 fixtures above. The probe confirms the exact
+control revision and drives the terminal method and its byte streams
+without a display. It starts a fresh lab for each run and a separate
+`NAME-up` lab for the legacy interruption comparison at r31, r55 and r57.
+Use a fresh name and keep `TMPDIR` short and private:
 
 ```bash
 export TMPDIR=$(mktemp -d /var/tmp/rex-drop.XXXXXXXX)
@@ -3334,18 +3336,20 @@ done
 The probe checks the catalog, the terminal row and a pathless file at
 each pin. From r49 it also checks a same-machine path and an onboarding
 row without `drop`. From r51 it sends three files, a nested folder and
-17 files. It interrupts the second of two transfers after the first
-stream has reported success. It checks the copy location, contents and
-input in both the release pane and the pane with focus. At r55 and r57
-it also drops a file at a Bash prompt. At r31, r55 and r57 it interrupts
-an `upload_begin` batch for comparison.
+17 files. Every tar member uses fixed numeric IDs and blank owner names.
+For cancellation, each method runs first in its own lab. The probe
+records the server lock entries before the transfer, interrupts the
+second stream and checks both PTYs and the directory tree at one and
+65 seconds. At r55 and r57, it also drops a file at a Bash prompt and
+checks whether a drop with mixed path hints creates a directory before
+any stream opens.
 
-The JSON lines record counts, close codes and whether any files or empty
-directories remain. The probe stops its server, checks for remaining
-processes and removes the lab directory after teardown. To compare the
-current GUI behavior, run [`file_drop.py`](#check-insert-file-by-desktop-drop)
-with the same fixture and the desktop's default revision on both
-backends. See [the measured results](rex-api-compatibility.md#terminal-drops-from-r49).
+The JSON lines record copy locations, byte and PTY checks, close codes
+and directory counts. The probe checks for remaining processes and
+removes each lab directory after teardown. To compare the current GUI
+behavior, run [`file_drop.py`](#check-insert-file-by-desktop-drop) with
+the same fixture and the desktop's default revision on both backends.
+See [the measured results](rex-api-compatibility.md#terminal-drops-from-r49).
 
 ## Qualify transfer limits and interruptions
 

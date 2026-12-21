@@ -91,10 +91,16 @@ def finish(wire):
             require(fin and opcode == 2 and not data, "unexpected output on a drop data stream")
 
 
+def fixture_owner(member):
+    member.uid = member.gid = 0
+    member.uname = member.gname = ""
+    return member
+
+
 def archive(path):
     buf = BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-        tar.add(path, arcname=path.name)
+        tar.add(path, arcname=path.name, filter=fixture_owner)
     return buf.getvalue()
 
 
@@ -159,11 +165,14 @@ class Pane:
     def fs(self):
         return {"cwd": tree(self.cwd), "uploads": tree(self.uploads)}
 
-    def leftovers(self, before):
-        after = self.fs()
-        changed = [value for root, rows in after.items() for key, value in rows.items()
-                   if key not in before[root] or before[root][key] != value]
-        return {"files": sum(v is not None for v in changed), "directories": sum(v is None for v in changed)}
+    def upload_residue(self, baseline):
+        after = tree(self.uploads)
+        entries = {Path(name): value for name, value in after.items() if name not in baseline or baseline[name] != value}
+        directories = {path for path, value in entries.items() if value is None}
+        parents = {Path(name).parent for name in after}
+        return {"files": len(entries) - len(directories), "directories": len(directories),
+                "nested_directories": sum(path.parent in directories for path in directories),
+                "empty_directories": len(directories - parents)}
 
     def check_focus(self):
         view = View.read(self.peer, self.session)
@@ -229,8 +238,9 @@ def successful_drop(peer, lab, name, paths, *, local=False):
     emit(name, close_codes=statuses, refs=len(refs), **pane.verify_paths(paths, before, local=local))
 
 
-def shell_prompt_drop(peer, lab, source):
-    cwd = lab.home / "shell-prompt"
+def shell_prompt_drop(peer, lab, source, *, mixed_hints=False):
+    label = "shell-mixed-hint" if mixed_hints else "shell-prompt"
+    cwd = lab.home / label
     cwd.mkdir()
     rc = lab.home / "drop.bashrc"
     prompt = "DROP-PROMPT> "
@@ -238,7 +248,7 @@ def shell_prompt_drop(peer, lab, source):
     layout = {"block": {"flavor": "com.superlogical.terminal.shell", "options": {
         "cwd": str(cwd), "command": ["/bin/bash", "--noprofile", "--rcfile", str(rc), "-i"],
     }}}
-    created = peer.must("session.create", label="shell-prompt", initial_windows=[{"layout": layout}])
+    created = peer.must("session.create", label=label, initial_windows=[{"layout": layout}])
     dest = {"session_id": created["session_id"], "block_id": single_block(created["initial_windows"][0])}
     peer.must("session.attach", session_id=dest["session_id"])
 
@@ -246,6 +256,20 @@ def shell_prompt_drop(peer, lab, source):
         return peer.must("com.superlogical.terminal.format", **dest, args={"trim": True, "unwrap": True})["content"]
 
     wait(peer, lambda: prompt.strip() in capture(), "Bash did not show its prompt")
+    if mixed_hints:
+        require(not list(cwd.iterdir()), "Bash fixture's working directory was not empty")
+        missing = source.with_name("missing.txt")
+        require(not missing.exists(), "missing-path fixture exists")
+        unreadable = {**item(source), "name": missing.name, "path": str(missing)}
+        reply = peer.rpc(DROP, **dest, args={"items": [item(source, local=True), unreadable]})
+        require(error(reply) is None, f"mixed-hint drop returned {error(reply)}")
+        refs = reply["payload"].get("send") or []
+        require([ref["item"] for ref in refs] == [1], "the mixed drop did not request only the missing item")
+        directories = sum(p.is_dir() for p in cwd.iterdir())
+        require(directories > 0, "the mixed-hint drop did not create a working-directory entry")
+        emit(label, requested_items=[1], cwd_directories=directories, streams_opened=0)
+        return
+
     uploads = lab.dir / "server-state" / "uploads"
     before = tree(uploads)
     reply = peer.rpc(DROP, **dest, args={"items": [item(source)]})
@@ -262,9 +286,32 @@ def shell_prompt_drop(peer, lab, source):
     emit("shell-prompt", close_code=code, paths="relative", copy="cwd", bytes_match=True, enter=False)
 
 
+def cancellation_pane(peer, lab, name):
+    pane = Pane(peer, lab, name)
+    baseline = tree(pane.uploads)
+    # Rex can create server locks before any transfer.
+    require(not any(pane.cwd.iterdir()) and all(Path(name).parts[0] == ".locks" for name in baseline),
+            "cancellation did not start before all file transfers")
+    return pane, baseline
+
+
+def observe_cancellation(pane, baseline, label, **details):
+    started = time.monotonic()
+    for elapsed in (1, 65):
+        until = started + elapsed
+        while time.monotonic() < until:
+            pane.peer.check_interrupt()
+            require(not pane.io(), "cancelled transfer pasted paths")
+            time.sleep(min(0.1, max(0, until - time.monotonic())))
+        remaining = pane.upload_residue(baseline)
+        require(not pane.io() and not any(pane.cwd.iterdir()) and remaining["files"] == 0,
+                "cancelled transfer left new files or input")
+        pane.check_focus()
+        emit(label, elapsed_seconds=elapsed, pasted=0, **details, **remaining)
+
+
 def cancelled_drop(peer, lab, paths):
-    pane = Pane(peer, lab, "cancel-drop")
-    before = pane.fs()
+    pane, baseline = cancellation_pane(peer, lab, "cancel-drop")
     refs = transfers(pane.drop(paths), len(paths))
     with pane.stream(refs[0][1]) as wire:
         send(wire, archive(paths[0]))
@@ -272,26 +319,12 @@ def cancelled_drop(peer, lab, paths):
     require(first == 1000 and not pane.io(), "the first item did not finish without pasting paths")
     with pane.stream(refs[1][1]) as wire:
         send(wire, archive(paths[1])[:520])
-    started = time.monotonic()
-    for elapsed in (1, 65):
-        until = started + elapsed
-        while time.monotonic() < until:
-            peer.check_interrupt()
-            require(not pane.io(), "cancelled drop pasted paths")
-            time.sleep(min(0.1, max(0, until - time.monotonic())))
-        remaining = pane.leftovers(before)
-        require(pane.fs()["cwd"] == before["cwd"], "cancelled drop modified the running program's cwd")
-        emit("cancel-drop", elapsed_seconds=elapsed, completed_items=1, partial_items=1,
-             first_close=first, pasted=0, **remaining)
-        if remaining == {"files": 0, "directories": 0}:
-            break
-    require(remaining["files"] == 0, "cancelled drop left files behind")
-    pane.check_focus()
+    observe_cancellation(pane, baseline, "cancel-drop", completed_items=1, partial_items=1, first_close=first)
 
 
-def cancelled_upload(peer, lab, paths):
-    pane = Pane(peer, lab, "cancel-upload")
-    before = pane.fs()
+def cancelled_upload(peer, lab):
+    paths = sample_files(lab.dir / "source", 2)
+    pane, baseline = cancellation_pane(peer, lab, "cancel-upload")
     batch = str(uuid4())
     with ExitStack() as streams:
         opened = []
@@ -309,13 +342,7 @@ def cancelled_upload(peer, lab, paths):
         require(fin and opcode == 8 and len(data) >= 2, "the interrupted upload did not end its sibling stream")
         code = int.from_bytes(data[:2], "big")
         require(code != 1000, "the interrupted upload reported success")
-    time.sleep(1)
-    remaining = pane.leftovers(before)
-    require(not pane.io() and remaining["files"] == 0 and pane.fs()["cwd"] == before["cwd"],
-            "cancelled upload pasted paths or left files behind")
-    pane.check_focus()
-    emit("cancel-upload", elapsed_seconds=1, ended_items=1, partial_items=1,
-         sibling_close=code, pasted=0, **remaining)
+    observe_cancellation(pane, baseline, "cancel-upload", ended_items=1, partial_items=1, sibling_close=code)
 
 
 def capabilities(peer, lab, local, *, pre_copy):
@@ -368,9 +395,8 @@ def run(peer, lab, build):
     sample_files(folder, 1)
     sample_files(folder / "child", 1)
     (folder / "empty").mkdir()
-    # Use an empty upload tree so the legacy cleanup counts are comparable.
-    if peer.revision in (31, 55, 57):
-        cancelled_upload(peer, lab, three[:2])
+    if peer.revision >= 51:
+        cancelled_drop(peer, lab, three[:2])
     capabilities(peer, lab, three[0], pre_copy=build == "1.0.2-snapshot.3416")
     if peer.revision >= 49:
         successful_drop(peer, lab, "local-file", three[:1], local=True)
@@ -378,9 +404,9 @@ def run(peer, lab, build):
         successful_drop(peer, lab, "three-files", three)
         successful_drop(peer, lab, "directory", [folder])
         successful_drop(peer, lab, "seventeen-files", many)
-        cancelled_drop(peer, lab, three[:2])
     if peer.revision in (55, 57):
         shell_prompt_drop(peer, lab, three[0])
+        shell_prompt_drop(peer, lab, three[0], mixed_hints=True)
 
 
 def main():
@@ -403,7 +429,12 @@ def main():
         with start_lab(lab, rex, interrupt), Peer(lab, args.revision, "drop", interrupt) as peer:
             emit("welcome", build=build, revision=peer.selected_revision, server_max=peer.maximum)
             run(peer, lab, build)
-        emit("teardown", status="PASS")
+        compare_upload = args.revision in (31, 55, 57)
+        if compare_upload:
+            legacy = FixtureLab(args.name + "-up")
+            with start_lab(legacy, rex, interrupt), Peer(legacy, args.revision, "upload", interrupt) as peer:
+                cancelled_upload(peer, legacy)
+        emit("teardown", status="PASS", labs=1 + compare_upload)
     except (OSError, ValueError) as exc:
         emit("error", message=str(exc))
         return 1

@@ -495,12 +495,10 @@ of program status event or Tailscale sign-in and approval.
 
 ## Terminal drops from r49
 
-`rex-gui` still uses the **Insert File…** upload path for file-only drops.
-The server's `com.superlogical.terminal.drop` can copy a folder or more
-than 16 files and can paste a same-machine path without making a copy.
-Use it for those cases in a follow-up. Keep the existing path for ordinary
-remote file drops of up to 16 files: it works on stable Rex Server 1.0.1
-and puts the copies in terminal storage even at a shell prompt.
+`rex-gui` 1.8.0 keeps the **Insert File…** upload path for file-only
+terminal drops. The server's `com.superlogical.terminal.drop` can copy a
+folder or more than 16 files and can paste a same-machine path without
+making a copy.
 
 ### Method schemas
 
@@ -530,9 +528,11 @@ com.superlogical.fs.drag
   `name` is a basename, `mime` has no parameters, and `size` is in bytes
   when known. An empty file has size zero. `data` is base64 with up to
   64 KiB of content across one drag.
-- `path` is an absolute same-host hint. Send it only if the receiver runs
-  on the same machine as the source. Never send the source item's `ref`
-  in a drop. The target can still ask for content if it cannot read a path.
+- `path` is an absolute same-host hint. For a local shortcut, require
+  matching, nonempty `host_id` values for the live block and the trusted
+  local server. A local connection alone proves neither the block's
+  machine nor its account. Never send the source item's `ref` in a drop.
+  The target can still ask for content if it cannot read a path.
 - Each `send` entry is a zero-based item index and a target data ref. No
   `send` entries means the target needs no content. A `refused` error
   declines the drop before transfer and supplies a user-facing reason.
@@ -567,18 +567,12 @@ committed: interrupting the next stream discarded the earlier copy.
 | 1.0.2-snapshot.3468 r49, r50, r51, r52 and r55 | Yes | `file`, `directory` | Returned one ref and accepted the tar |
 | 1.1.0-snapshot.3518 and 1.1.0-snapshot.3555 r57 | Yes | `file`, `directory` | Returned one ref and accepted the tar |
 
-The newer build exposes its copy behavior even when pinned below r51.
-Do not infer copy support from that result, `help.all` alone, or the row
-alone: snapshot.3416 has both declarations and still refuses the copy.
-Gate the new path at negotiated r51 or later with the method in `help.all`
-and `file` on the current target row. Also require `directory` for any
-selection containing a folder. At r49 and later, a missing `drop` or a
-list without `file` means refuse before either upload path starts. A real
-onboarding block omitted `drop` and rejected the terminal method with
-`conflict`. No lab terminal advertised a list without `file`; use a
-synthetic row to cover that gate in the follow-up. Below r49 the server
-does not send the field, so its absence does not disable the existing
-path on a terminal.
+Snapshot.3468 exposes its copy behavior even when pinned below r51.
+`help.all` and the live row alone do not distinguish copy support:
+snapshot.3416 has both declarations and still refuses the copy. Below
+r49 the terminal row omits `drop`. At the newer pins, an onboarding block
+omitted `drop` and rejected the terminal method with `conflict`. No lab
+terminal advertised a list without `file`.
 
 ### Comparison with desktop drops
 
@@ -593,10 +587,15 @@ servers for This Computer and the saved remote host.
 | Selection | Current desktop path | `com.superlogical.terminal.drop` |
 | --- | --- | --- |
 | Three remote files | One `upload_begin` batch pastes three paths from terminal storage. | Three tar streams paste the same ordered names from terminal storage in a running program. |
-| One remote folder | Opens **Upload to Pane Folder…** confirmation. Cancel sends nothing and pastes nothing. This Computer does not offer this confirmation for a drop. | One tar stream copies the folder, including a nested file and empty subfolder, and pastes the folder path. |
+| One remote folder | Opens **Upload to Pane Folder…** confirmation. **Cancel** sends neither upload request and types nothing on either server. This Computer does not offer this confirmation for a drop. | One tar stream copies the folder, including a nested file and empty subfolder, and pastes the folder path. |
 | 17 remote files | Shows a notice and sends no upload. | 17 serial tar streams copy the files and paste all 17 paths together. |
 | One file on This Computer | Uploads a copy and pastes its server storage path. | Pastes the readable original path with no stream and no copy. |
-| Cancel after sending one item and part of the next | Closing the second upload stream before its end marker closed the sibling with 1001. At one second, there were no new files and no input. The initially empty upload tree had two new empty directories on each tested build. | The first stream had returned 1000. Closing the second before its end marker left no new files and no input at one and 65 seconds. One new empty directory remained in the upload tree at both samples. |
+| Interrupt after sending one item and part of the next | Closing the second upload stream before its end marker closed the sibling with 1001. | The first stream had returned 1000. The second was closed before its end marker. |
+
+Each interruption was the first transfer in a separate lab. The upload
+tree held only server lock entries before the transfer. Neither method
+left new files or input at one or 65 seconds. Both left two new nested
+directories at both samples: a parent directory and its empty child.
 
 The four raw drop cases matched on snapshot.3468 at r51, r52 and r55,
 and on snapshot.3518 and snapshot.3555 at r57. Copied bytes matched, and
@@ -604,60 +603,18 @@ both paths pasted shell-readable paths into the release pane, with a
 trailing space and no Enter or change of focus. At an idle Bash prompt,
 a separate pathless drop on the three snapshots at their default pins
 copied the file into the shell's working directory and pasted `./name`.
-The same copy in a running program went to terminal storage. A remote
-copy can therefore change the working directory's contents, even if all
-the user wanted was a path.
+The same copy in a running program went to terminal storage. On the same
+three snapshots, a drop with one readable path hint and one missing path
+hint returned a `send` ref for the missing item. Rex created a directory
+in the shell's working directory before any stream opened. A readable
+path can also paste immediately. Get the user's consent for that paste
+and possible working-directory write before calling
+`com.superlogical.terminal.drop`; waiting for `send` is too late.
 
 These are Linux Unix-socket results. The study did not test the Mac
 client, file browser content streams, or drops over SSH. Cancellation
 covers a running program and an interrupted data stream, not lost final
 confirmation, server restart or cleanup in a shell's working directory.
-
-### Draft implementation issue
-
-**Paste folder and large file drops on supported Rex servers**
-
-When you drop a folder or more than 16 files onto a terminal pane, send
-one drop and let Rex paste the paths. For a readable file on This Computer,
-paste the original path without uploading a second copy. Leave **Insert
-File…** and ordinary remote drops of up to 16 files unchanged.
-
-- Gate on negotiated r51 or later, `com.superlogical.terminal.drop` in
-  `help.all`, and `file` in the live row's `drop` list. Require `directory`
-  for folder selections. From r49, refuse a row with no `drop` or no `file`
-  before any upload. On older servers, or if the method is not advertised
-  on an eligible row, keep the existing 16-file upload and folder guidance.
-  A missing `directory` on a row that supports `file` must not start a
-  partial file drop.
-- Keep the release pane, session, tab, host and connection checks in
-  `crates/gui/src/insert_file.rs`. Read drop kinds through the block view
-  in `crates/core/src/view.rs` and qualify the revision in
-  `crates/core/src/revision.rs`. Check capability and target again before
-  the first request. Send a path hint only if the block is proven to run
-  on This Computer, not on a server listed through it.
-- Ask before a folder or large drop that may copy into the shell's current
-  directory. If a same-machine path hint still returns `send`, confirm the
-  copy before opening streams. Use the confirmation and cancellation
-  patterns in `crates/gui/src/workspace/file_transfer/`. Bound tar traversal
-  and concurrent streams. Isolate drop transfers in `rex-core` beside
-  `upload.rs` and use its data connection helpers in `data.rs`. Keep the
-  operation on the original connection. Show a refusal or an uncertain
-  result without replaying the request or falling back after dispatch.
-  Do not type paths in the client; the server does that on completion.
-- Extend `crates/gui/src/insert_file/tests.rs` and `tools/lab/file_drop.py`.
-  On X11 and Wayland, check a nested folder, 17 files, an ordinary
-  three-file remote drop, and a same-machine file on an unfocused pane.
-  Check exact bytes and order, the original path with no local copy, no
-  input before consent, no Enter, and no change of focus. Test a shell
-  prompt, a foreground program and a destination name collision.
-- Check stable 1.0.1 r31 and snapshot.3416 r50 for fallback, and at least
-  snapshot.3468 r51/r55 and snapshot.3518 r57 for the new path. Test
-  missing method, absent `drop`, empty `drop`, and a list lacking `file`
-  in synthetic replies. On cancellation or a lost reply, check no retry
-  or fallback. Check no pasted paths or files after interruption before
-  completion. When release becomes stale or the target changes during
-  confirmation, check that no request goes to the new target. Update the
-  desktop guide once the behavior ships. No TUI change.
 
 ## Block plugins from r42
 
