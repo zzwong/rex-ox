@@ -41,7 +41,7 @@ fn discarded_main_press_does_not_repeat_after_last_presenter_restores() {
         pump_messages(&main.rt, &mut main.messages, owner, app);
         drain(app, owner);
         assert_eq!(hold_len(app, owner, SurfaceKey::Main), None);
-        assert_main_press_does_not_repeat_after_restore(owner, app, main, "f5", 71);
+        assert_main_press_does_not_repeat_after_restore(owner, app, main, 3, "f5", 71);
     });
 }
 
@@ -87,7 +87,45 @@ fn floor_refused_main_press_does_not_repeat(name: &str, chord: &'static str, cod
         paint_main(app, owner);
         main.rt.block_on(refuse_request_with(&mut main.peer, &main.focus, "bad_request"));
         pump_messages(&main.rt, &mut main.messages, owner, app);
-        assert_main_press_does_not_repeat_after_restore(owner, app, main, chord, code);
+        assert_main_press_does_not_repeat_after_restore(owner, app, main, 3, chord, code);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn deferred_forwarded_press_refused_by_the_floor_does_not_repeat_after_restore() {
+    with_hold_test("deferred_forwarded_press_refused_by_the_floor_does_not_repeat_after_restore", |owner, app| {
+        paint_main(app, owner);
+        let mut main = main_move(owner, app, false);
+        paint_main(app, owner);
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, _, _| {
+                    ws.take_keymap(&json!({"bindings":[{"keys":["alt+f6"],"action":crate::actions::KEY_FORWARD}]}))
+                })
+                .unwrap()
+        });
+        age(app, owner, SurfaceKey::Main);
+        drain(app, owner);
+        main_key(app, owner, "alt-f6", 72, "press");
+        assert!(main.rt.block_on(keys_sent(&mut main.peer)).is_empty(), "the binding waits behind the move");
+        main.rt.block_on(answer_request(&mut main.peer, &main.focus, json!({"revision": 4})));
+        let submission = main.rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(3), main.messages.recv()).await.unwrap().unwrap()
+        });
+        assert!(matches!(submission, Msg::SubmitSurface(_)));
+        app.run_until_parked();
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, _, cx| {
+                    assert!(ws.directional_floor_pending(SurfaceKey::Main));
+                    ws.on_msg(submission, cx);
+                })
+                .unwrap()
+        });
+        assert!(main.rt.block_on(keys_sent(&mut main.peer)).is_empty(), "the floor refuses the deferred press");
+        admit(app, owner, main_view(4, TARGET));
+        paint_main(app, owner);
+        assert_main_press_does_not_repeat_after_restore(owner, app, main, 5, "alt-f6", 72);
     });
 }
 
@@ -95,6 +133,7 @@ fn assert_main_press_does_not_repeat_after_restore(
     owner: WindowHandle<Workspace>,
     app: &mut TestApp,
     main: MainMove,
+    restored_revision: u64,
     chord: &'static str,
     code: u32,
 ) {
@@ -109,7 +148,7 @@ fn assert_main_press_does_not_repeat_after_restore(
     });
     let restore = rt.block_on(next_input(&mut peer));
     assert_eq!(restore["method"], "session.view");
-    let mut restored = main_view(3, TARGET);
+    let mut restored = main_view(restored_revision, TARGET);
     for block in restored["windows"][1]["layers"][0]["blocks"].as_array_mut().unwrap() {
         block["ui"] = json!(["terminal"]);
     }
@@ -128,27 +167,28 @@ fn assert_main_press_does_not_repeat_after_restore(
             })
             .unwrap()
     });
-    let ordinary_key = |app: &mut TestApp, is_held| {
-        app.update(|cx| {
-            owner
-                .update(cx, |ws, window, cx| {
-                    terminal_keys::TEST_DOWN.set(Some(code));
-                    let keystroke = Keystroke::parse(chord).unwrap();
-                    ws.on_key_down(&KeyDownEvent { keystroke, is_held, prefer_character_input: false }, window, cx);
-                    terminal_keys::TEST_DOWN.set(None);
-                })
-                .unwrap()
-        });
-    };
-    ordinary_key(app, true);
+    main_raw_key(app, owner, chord, code, true);
     assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[]), "the discarded press must not repeat");
-    ordinary_key(app, false);
-    ordinary_key(app, true);
+    main_raw_key(app, owner, chord, code, false);
+    main_raw_key(app, owner, chord, code, true);
     let keys = rt.block_on(keys_sent(&mut peer));
     let name = Keystroke::parse(chord).unwrap().key;
     assert_eq!(keys.len(), 2);
     assert_eq!((&*keys[0].1, &*keys[0].2), (name.as_str(), "press"));
     assert_eq!((&*keys[1].1, &*keys[1].2), (name.as_str(), "repeat"));
+}
+
+fn main_raw_key(app: &mut TestApp, owner: WindowHandle<Workspace>, chord: &'static str, code: u32, is_held: bool) {
+    app.update(|cx| {
+        owner
+            .update(cx, |ws, window, cx| {
+                terminal_keys::TEST_DOWN.set(Some(code));
+                let keystroke = Keystroke::parse(chord).unwrap();
+                ws.on_key_down(&KeyDownEvent { keystroke, is_held, prefer_character_input: false }, window, cx);
+                terminal_keys::TEST_DOWN.set(None);
+            })
+            .unwrap()
+    });
 }
 
 #[::core::prelude::v1::test]
@@ -365,6 +405,47 @@ fn quick_terminal_held_repeats_follow_the_press() {
 #[::core::prelude::v1::test]
 fn main_with_presenters_held_repeats_follow_the_press() {
     main_held_repeats_follow_press("main_with_presenters_held_repeats_follow_the_press", false);
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_repress_repeats_after_discarding_an_older_press() {
+    with_hold_test("quick_terminal_repress_repeats_after_discarding_an_older_press", |owner, app| {
+        let MainMove { rt, mut peer, focus, .. } = main_move_past_alt(owner, app, true);
+        main_key(app, owner, "f6", 72, "press");
+        main_key(app, owner, "f6", 72, "release");
+        assert_eq!(hold_len(app, owner, SurfaceKey::Main), Some(2));
+        admit(app, owner, main_view(4, ALT));
+        paint_main(app, owner);
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, window, cx| {
+                    let mut reply = ws.directional_hold_reply(SurfaceKey::Main);
+                    // Keep the reply and the next press in one UI turn so the wakeup cannot drain the hold first.
+                    rt.block_on(async {
+                        answer_request(&mut peer, &focus, json!({"revision": 2})).await;
+                        tokio::time::timeout(std::time::Duration::from_secs(2), reply.wait_for(Option::is_some))
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    });
+                    assert_eq!(ws.directional_hold_len(SurfaceKey::Main), Some(2));
+                    terminal_keys::TEST_DOWN.set(Some(72));
+                    let keystroke = Keystroke::parse("f6").unwrap();
+                    ws.on_key_down(
+                        &KeyDownEvent { keystroke, is_held: false, prefer_character_input: false },
+                        window,
+                        cx,
+                    );
+                    terminal_keys::TEST_DOWN.set(None);
+                    assert_eq!(ws.directional_hold_len(SurfaceKey::Main), None);
+                })
+                .unwrap()
+        });
+        main_raw_key(app, owner, "f6", 72, true);
+        assert_eq!(hold_len(app, owner, SurfaceKey::Main), None);
+        assert_eq!(toast(app, owner).as_deref(), Some(OTHER_PANE));
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f6", "press"), (ALT, "f6", "repeat")]));
+    });
 }
 
 #[::core::prelude::v1::test]

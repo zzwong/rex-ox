@@ -9,10 +9,30 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::workspace::{
     FocusCompletion, Msg, SurfaceKey, Workspace,
+    directional_hold::KEYS_NOT_SENT,
+    keyboard::PressId,
     presenters::{Presenter, ResolvedScope, layer_contains},
 };
 
-pub(crate) type SurfaceSubmission = Box<dyn FnOnce(&Workspace) + Send>;
+pub(crate) type SurfaceSubmission = Box<dyn FnOnce(&mut Workspace) + Send>;
+
+pub(in crate::workspace) async fn submit_surface<T: Send + 'static>(
+    messages: &mpsc::UnboundedSender<Msg>,
+    request: impl FnOnce(&mut Workspace) -> Option<T> + Send + 'static,
+) -> Option<T> {
+    let (reply, response) = oneshot::channel();
+    // Check and submit on the thread that admits the view so a move or retirement cannot intervene.
+    messages
+        .send(Msg::SubmitSurface(Box::new(move |ws| {
+            if !reply.is_closed()
+                && let Some(answer) = request(ws)
+            {
+                let _ = reply.send(answer);
+            }
+        })))
+        .ok()?;
+    response.await.ok()
+}
 
 #[derive(Clone)]
 pub(crate) struct SurfaceTarget {
@@ -51,7 +71,7 @@ impl SurfaceTarget {
         messages: &mpsc::UnboundedSender<Msg>,
         request: impl FnOnce(&Workspace, &Self) -> Option<T> + Send + 'static,
     ) -> Option<T> {
-        self.submit_checked(messages, Self::is_current, request).await
+        submit_surface(messages, move |ws| self.is_current(ws).then(|| request(ws, &self)).flatten()).await
     }
 
     pub(in crate::workspace) async fn submit_directional_focus<T: Send + 'static>(
@@ -59,48 +79,28 @@ impl SurfaceTarget {
         messages: &mpsc::UnboundedSender<Msg>,
         request: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Option<T> {
-        self.submit_checked(messages, Self::is_directional_target, |_, _| request()).await
-    }
-
-    async fn submit_checked<T: Send + 'static>(
-        self,
-        messages: &mpsc::UnboundedSender<Msg>,
-        check: fn(&Self, &Workspace) -> bool,
-        request: impl FnOnce(&Workspace, &Self) -> Option<T> + Send + 'static,
-    ) -> Option<T> {
-        let (reply, response) = oneshot::channel();
-        // Check and submit on the thread that admits the view so a move or retirement cannot intervene.
-        messages
-            .send(Msg::SubmitSurface(Box::new(move |ws| {
-                if !reply.is_closed()
-                    && check(&self, ws)
-                    && let Some(answer) = request(ws, &self)
-                {
-                    let _ = reply.send(answer);
-                }
-            })))
-            .ok()?;
-        response.await.ok()
+        submit_surface(messages, move |ws| self.is_directional_target(ws).then(request).flatten()).await
     }
 
     pub(in crate::workspace) async fn submit_binding<T: Send + 'static>(
         self,
         messages: &mpsc::UnboundedSender<Msg>,
         focus: &FocusCompletion,
+        press: Option<PressId>,
         request: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Option<T> {
-        // This binding owns a pending focus receipt until its effects are observed.
-        // Don't mistake that receipt for a competing change of focus.
+        // This binding's own pending focus receipt should not count as a competing choice.
         let own = focus.reply.subscribe();
-        self.submit(messages, move |ws, target| {
-            let tab = target.quick_tab.as_deref()?;
-            if !ws.server_stage_focus_matches(tab, &target.block)
-                || ws.pending_pane_focus().is_some_and(|pending| !pending.revision.same_channel(&own))
-                || ws.binding_below_directional_floor(target.surface_key())
-            {
-                return None;
+        submit_surface(messages, move |ws| {
+            let current = self.is_current(ws)
+                && self.quick_tab.as_deref().is_some_and(|tab| ws.server_stage_focus_matches(tab, &self.block))
+                && ws.pending_pane_focus().is_none_or(|pending| pending.revision.same_channel(&own))
+                && !ws.refuse_below_directional_floor(self.surface_key(), KEYS_NOT_SENT);
+            let answer = current.then(request).flatten();
+            if answer.is_none() {
+                ws.clear_repeat_for_press(press);
             }
-            request()
+            answer
         })
         .await
     }

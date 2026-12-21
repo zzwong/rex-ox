@@ -455,6 +455,7 @@ pub struct Workspace {
     creators: rex_core::refresh::CreatorCache,
     pub key_state: crate::server_keymap::KeyState,
     key_repeat: Option<(RepeatKey, KeyRepeat)>,
+    key_press_generation: u64,
     /// Commands a script's action asked for. They run at the next frame,
     /// which has the window some of them need.
     pub queued: Vec<Command>,
@@ -811,9 +812,6 @@ impl Workspace {
             Msg::PresenterFocusCancelled(cancelled) => self.cancel_presenter_focus(cancelled, cx),
             Msg::DirectionalHold => self.drain_directional_holds(cx),
             Msg::DirectionalReply(reply) => self.raise_directional_floor(reply),
-            Msg::DirectionalFloorNotice(surface) => {
-                self.refuse_below_directional_floor(surface, directional_hold::KEYS_NOT_SENT);
-            }
             Msg::PaneWindowNotice { origin, text, fallback } => {
                 if origin.same_attachment(self)
                     && let SurfaceKey::Presenter(token) = origin.surface_key()
