@@ -12,9 +12,10 @@ the client range and says when the server did not report its range. If
 panel](desktop-app.md#startup-recovery) shows the server's range when it
 reports one below the client floor. Stable Rex Server
 1.0.1 advertises r0–r31 and selects r31 with both clients. A client capped
-at r30 selects r30. Rex 1.1.0-preview.1 and 1.1.0-snapshot.3518 advertise
-r0–r57 and select r57. Rex 1.0.2-snapshot.3468 advertises r0–r55 and
-selects r55. 1.0.2-snapshot.3416 advertises r0–r50 and selects r50, and
+at r30 selects r30. Rex 1.1.0-preview.1, 1.1.0-snapshot.3518 and
+1.1.0-snapshot.3555 advertise r0–r57 and select r57. Rex
+1.0.2-snapshot.3468 advertises r0–r55 and selects r55.
+1.0.2-snapshot.3416 advertises r0–r50 and selects r50, and
 1.0.2-snapshot.3317 advertises r0–r47 and selects r47. Rex
 1.0.2-preview.3 and 1.0.2-snapshot.3133 advertise r0–r41 and select r41;
 1.0.2-snapshot.3126 advertises r0–r40 and selects r40;
@@ -310,6 +311,15 @@ Every reply shape, error code and event shape, and the WELCOME fields apart
 from the revision, matched across the pins and between the two 1.1.0
 builds. 1.1.0-preview.1 at r55 also matched 1.0.2-snapshot.3468 at r55.
 Event counts differed only in `process_changed`.
+
+A separate comparison at r57 found only `server.version` metadata changed
+between 1.1.0-snapshot.3518 and 1.1.0-snapshot.3555. Pinned `help.all`, all
+113 CLI method descriptions, the method and event reference, and WELCOME
+fields matched, including `features: ["device_policy"]` and the 1,048,576-byte
+control limit. Two-peer replay shapes and counts matched for `server.status`,
+bootstrap, view and block rows: 63 app and 65 observer events. The managed
+policy probe matched at r55 through r57 (102 of 102 each), and the loopback
+network-plugin probe matched at r57 (13 of 13).
 
 The r54 to r57 rows cite the revision notes built into the server
 executable. The 1.0.2-snapshot.3468 and 1.1.0 executables file each note
@@ -2191,9 +2201,9 @@ a tie differently from Rex.
 ## Verification
 
 For current behavior checks, use 1.1.0-preview.1 and 1.1.0-snapshot.3518
-at the default r57 and pinned r55 and r56, 1.0.2-snapshot.3468 at the
-default r55 and pinned r47 through r54, 1.0.2-snapshot.3416 at the
-default r50, 1.0.2-snapshot.3317 at the default r47 and pinned r41
+at the default r57 and pinned r55 and r56, 1.1.0-snapshot.3555 at the
+default r57, 1.0.2-snapshot.3468 at the default r55 and pinned r47 through
+r54, 1.0.2-snapshot.3416 at the default r50, 1.0.2-snapshot.3317 at the default r47 and pinned r41
 through r46, 1.0.2-preview.3 at the default r41,
 1.0.2-snapshot.3126 at the default r40, 1.0.2-snapshot.3099 at the default
 r39 and pinned r32 and r33, stable 1.0.1 at the default r31 and pinned r28,
@@ -2221,6 +2231,7 @@ lists tested server builds, including builds below the r20 client floor.
 | `1.0.2-snapshot.3468` | `55819dab` | 0–55 | 20, 47, 48, 49, 50, 51, 52, 53, 54, 55 |
 | `1.1.0-preview.1` | `02a71f8d` | 0–57 | 55, 56, 57 |
 | `1.1.0-snapshot.3518` | `73131c72` | 0–57 | 55, 56, 57 |
+| `1.1.0-snapshot.3555` | `93207f86` | 0–57 | 57 |
 
 `snapshot.2819` is recorded here for two narrower scopes rather than a
 separate full client qualification: substitution probes at r20, r25, and r27
@@ -2365,6 +2376,23 @@ commands** overlay showed "API r57", or "API r56" when capped. The
 two-session input check, TLS, SSH, port forwards, Program Resume and
 **Show Pane in Its Own Window** were not run at r56 or r57.
 
+1.1.0-snapshot.3555 was built 2026-12-21 from commit
+`93207f86c449aad5287accf808781c9aa19e989a`. Its Linux x86-64 GNU
+`rex-linux-amd64.tar.gz` SHA-256 is
+`85d8571d1ccb916c122194bbfcb493d311d84aa97b7a9e69165ad6e3a076ccac`;
+the extracted `rex` SHA-256 is
+`8b23c932b5e19cbf2909addc65e04686f62f4f4c82c3649f9b724ca409ae5f4c`.
+Both clients selected r57 without a cap. At r57, `rex-gui` passed the
+smoke test on X11 and headless GNOME Wayland (32 of 32 each). Both clients
+passed the X11/PTY prompt check, the control, terminal and reconnect probe,
+the filesystem round trip, replay restore with `undoable_for_secs`,
+addressed input (5 of 5), shared ownership (19 of 19), and the two-server
+pane host probe (19 assertions). `local_pairing_wire_contract` does not
+accept this build; a raw r57 peer saw the same pairing status, bootstrap
+and four non-opening replies with pairing off. Lower-pin matrices, ZIP,
+musl and arm64 artifacts, TLS, SSH, port forwards and live pairing were
+not run on this build.
+
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
 r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
 bytes before and after half-close and left no detached block. The r30 GUI
@@ -2391,6 +2419,7 @@ server binary to probe and a fixture shell, then choose the expected revision.
 | --- | ---: | --- |
 | 1.1.0-preview.1 | 57 | 55, 56 |
 | 1.1.0-snapshot.3518 | 57 | — |
+| 1.1.0-snapshot.3555 | 57 | — |
 | snapshot.3468 | 55 | 47, 48, 49, 50, 51, 52, 53, 54 |
 | snapshot.3416 | 50 | — |
 | snapshot.3317 | 47 | 41, 42, 43, 44, 45, 46 |

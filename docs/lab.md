@@ -114,7 +114,7 @@ For **exact-pin qualification**, use stable 1.0.1 (r28 through r31),
 1.0.2-snapshot.3099 (r32 through r39), 1.0.2-snapshot.3126 (r40),
 1.0.2-preview.3 and 1.0.2-snapshot.3133 (r41), 1.0.2-snapshot.3317 (r42
 through r47), 1.0.2-snapshot.3468 (r48 through r55), 1.1.0-preview.1 and
-1.1.0-snapshot.3518 (r56 and r57), preview.25 (r24),
+1.1.0-snapshot.3518 and 1.1.0-snapshot.3555 (r56 and r57), preview.25 (r24),
 snapshot.2683 (r25 and the r20 floor), and snapshot.2742 (r26 and r27). Run
 stable without a cap to check the default r31 selection, snapshot.3126
 without a cap to check its r40 selection, preview.3 and snapshot.3133
@@ -122,9 +122,10 @@ without a cap to check their r41 selection, snapshot.3317 without a cap to
 check its r47 selection, 1.0.2-snapshot.3416 without a cap to check its r50
 selection, and snapshot.2742 without a cap to check its r27 selection.
 1.0.2-snapshot.3468 advertises r0–r55; run it without a cap to check that
-the clients select r55. 1.1.0-preview.1 and 1.1.0-snapshot.3518 advertise
-r0–r57; run them without a cap to check that the clients select r57. Use
-explicit caps for the lower pins on those builds, including r30 on stable.
+the clients select r55. 1.1.0-preview.1, 1.1.0-snapshot.3518 and
+1.1.0-snapshot.3555 advertise r0–r57; run them without a cap to check that
+the clients select r57. Use explicit caps for the lower pins on those
+builds, including r30 on stable.
 See [Rex API compatibility](rex-api-compatibility.md) for what those checks
 cover.
 The channel lists are not a historical index. The stable 1.0.1 Linux x86-64
@@ -147,6 +148,7 @@ build and report it as qualification.
 | `1.0.2-snapshot.3468` | `55819dab` | 55 | `9786dd867fad749de2e70900508a49ff1fdc1235a7f58e95362a4231bf3d8d91` |
 | `1.1.0-preview.1` | `02a71f8d` | 57 | `c3aed652fedbb66a292985b7e36a5cacc9cb2525688687046015ccda0439c70f` |
 | `1.1.0-snapshot.3518` | `73131c72` | 57 | `807815ed5f26f3657737110d781d8c6bf7b6cf9deb7e94e3fe2e5cb1889ce34e` |
+| `1.1.0-snapshot.3555` | `93207f86` | 57 | `8b23c932b5e19cbf2909addc65e04686f62f4f4c82c3649f9b724ca409ae5f4c` |
 
 For matrix commands below, set `REX_FIXTURES` to a directory you choose and
 put the verified executables in these version-named subdirectories:
@@ -172,6 +174,7 @@ $REX_FIXTURES/
   1.0.2-snapshot.3468/rex
   1.1.0-preview.1/rex
   1.1.0-snapshot.3518/rex
+  1.1.0-snapshot.3555/rex
 ```
 
 Some checks below also use snapshot.2819 (r30) with the client pinned to r20,
