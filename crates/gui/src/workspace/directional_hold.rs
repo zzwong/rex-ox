@@ -324,13 +324,10 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.settle_directional_hold(surface, held, cx) {
-            return key.action != "repeat" && self.refuse_below_directional_floor(surface, KEYS_NOT_SENT);
-        }
-        let typed_at = self.view_floor();
-        let hold = self.directional_holds.get_mut(&surface).unwrap();
-        // A repeat goes wherever its press went; one the hold took waits with it.
-        if key.action == "repeat" && !physical.is_some_and(|physical| hold.down.contains_key(&physical.code)) {
+        let holding = self.settle_directional_hold(surface, held, cx);
+        let floor_refused =
+            !holding && key.action != "repeat" && self.refuse_below_directional_floor(surface, KEYS_NOT_SENT);
+        if !holding && !floor_refused {
             return false;
         }
         let press = physical.filter(|_| key.action == "press");
@@ -339,6 +336,16 @@ impl Workspace {
             && let Some((repeat, _)) = self.key_repeat.as_mut().filter(|(repeat, _)| repeat.code == Some(press.code))
         {
             repeat.held_directionally = true;
+        }
+        if floor_refused {
+            self.clear_discarded_directional_repeat(surface, press);
+            return true;
+        }
+        let typed_at = self.view_floor();
+        let hold = self.directional_holds.get_mut(&surface).unwrap();
+        // A repeat goes wherever its press went; one the hold took waits with it.
+        if key.action == "repeat" && !physical.is_some_and(|physical| hold.down.contains_key(&physical.code)) {
+            return false;
         }
         if let Some(notice) = hold.refused {
             self.clear_discarded_directional_repeat(surface, press);
@@ -566,6 +573,7 @@ impl Workspace {
 
     /// A composition keeps its target until it commits, which may be after the floor clears.
     pub(super) fn main_composition_target(&mut self, cx: &mut Context<Self>) -> Option<SurfaceTarget> {
+        self.settle_directional_hold_now(SurfaceKey::Main, cx);
         if self.refuse_below_directional_floor(SurfaceKey::Main, TEXT_NOT_SENT) {
             return None;
         }

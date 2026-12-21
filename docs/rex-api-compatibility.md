@@ -2318,16 +2318,28 @@ hold ends.
 
 Every revision a move's reply names raises a floor for that window,
 even when the reply comes after 6 seconds or a later move has replaced
-the hold. Typing, pastes and forwarded key bindings are refused until
-the window has painted a view at or after the floor, or the connection
-drops or the session changes. A later move, a refused move or a switch
-that fails leaves the floor in place. If the hold expires before an
-announced newer view arrives, fresh typing waits for that view or a
-later one, even if the move has not answered. Without a pending view or
-reply floor, fresh keys can go to the pane the window shows, which may
-be the pane Rex left. If a move from a tab or pane window is cancelled
-before submission because the destination is no longer available, the
-window asks you to select a pane again, even after the hold expires.
+the hold. Fresh typing, pastes, IME compositions and forwarded key
+bindings wait for the client to admit a view at or above the floor. If
+the hold expires while an announced newer view is still pending, that
+revision also raises the floor. A late reply still applies. A later
+move, a refused move or a switch that fails leaves the floor in place.
+The floor no longer applies if the connection drops or the session
+changes.
+
+Admitting a view and painting its focus are separate checks. The main
+window and Quick Terminal also wait for any pending view paint. A tab
+window that follows Rex focus waits for its own frame to show that
+focus. A tab window whose local pane choice owns input and a pane
+window do not wait for a separate focus paint.
+
+After expiry, if no newer view or reply revision is pending, fresh
+keys in a tab window, the main window or the Quick Terminal can go to
+the pane shown there, which may be the pane Rex left. A pane window
+keeps its local pane choice after expiry. If that choice is still
+unconfirmed, typing waits for confirmation or a new selection. If a
+move from a tab or pane window is cancelled before submission because
+the destination is no longer available, the window asks you to select a
+pane again, even after the hold expires.
 
 When the view Rex named hasn't arrived 3 seconds after the move,
 `rex-gui` reads the session once. A failed read or an older view leaves

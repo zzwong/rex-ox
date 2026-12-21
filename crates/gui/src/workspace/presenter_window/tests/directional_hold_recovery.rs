@@ -34,61 +34,86 @@ fn tab_window_composition_below_the_floor_commits_nowhere() {
 fn discarded_main_press_does_not_repeat_after_last_presenter_restores() {
     with_hold_test("discarded_main_press_does_not_repeat_after_last_presenter_restores", |owner, app| {
         paint_main(app, owner);
-        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move(owner, app, false);
+        let mut main = main_move(owner, app, false);
         main_key(app, owner, "f5", 71, "press");
         assert_eq!(hold_len(app, owner, SurfaceKey::Main), Some(1));
-        rt.block_on(refuse_request_with(&mut peer, &focus, "bad_request"));
-        pump_messages(&rt, &mut messages, owner, app);
+        main.rt.block_on(refuse_request_with(&mut main.peer, &main.focus, "bad_request"));
+        pump_messages(&main.rt, &mut main.messages, owner, app);
         drain(app, owner);
         assert_eq!(hold_len(app, owner, SurfaceKey::Main), None);
-        app.update(|cx| {
-            owner
-                .update(cx, |ws, _, cx| {
-                    ws.restore_presented_tab(ws.presented_tab("peer").unwrap(), cx);
-                    assert!(ws.post_restore.is_some());
-                })
-                .unwrap()
-        });
-        let restore = rt.block_on(next_input(&mut peer));
-        assert_eq!(restore["method"], "session.view");
-        let mut restored = main_view(2, TARGET);
-        for block in restored["windows"][1]["layers"][0]["blocks"].as_array_mut().unwrap() {
-            block["ui"] = json!(["terminal"]);
-        }
-        rt.block_on(answer_request(&mut peer, &restore, restored));
-        pump(&rt, &mut messages, owner, app);
+        assert_main_press_does_not_repeat_after_restore(owner, app, main);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn floor_refused_main_press_does_not_repeat_after_last_presenter_restores() {
+    with_hold_test("floor_refused_main_press_does_not_repeat_after_last_presenter_restores", |owner, app| {
         paint_main(app, owner);
+        let mut main = main_move(owner, app, false);
+        paint_main(app, owner);
+        app.update(|cx| owner.update(cx, |ws, _, _| announce_before_expiry(ws, 2)).unwrap());
+        age(app, owner, SurfaceKey::Main);
+        main_key(app, owner, "f5", 71, "press");
+        assert_eq!(hold_len(app, owner, SurfaceKey::Main), None);
+        assert!(app.update(|cx| owner.read(cx).unwrap().directional_floor_pending(SurfaceKey::Main)));
+        assert!(main.rt.block_on(keys_sent(&mut main.peer)).is_empty());
+        admit(app, owner, main_view(2, TARGET));
+        paint_main(app, owner);
+        main.rt.block_on(refuse_request_with(&mut main.peer, &main.focus, "bad_request"));
+        pump_messages(&main.rt, &mut main.messages, owner, app);
+        assert_main_press_does_not_repeat_after_restore(owner, app, main);
+    });
+}
+
+fn assert_main_press_does_not_repeat_after_restore(owner: WindowHandle<Workspace>, app: &mut TestApp, main: MainMove) {
+    let MainMove { rt, mut messages, mut peer, .. } = main;
+    app.update(|cx| {
+        owner
+            .update(cx, |ws, _, cx| {
+                ws.restore_presented_tab(ws.presented_tab("peer").unwrap(), cx);
+                assert!(ws.post_restore.is_some());
+            })
+            .unwrap()
+    });
+    let restore = rt.block_on(next_input(&mut peer));
+    assert_eq!(restore["method"], "session.view");
+    let mut restored = main_view(3, TARGET);
+    for block in restored["windows"][1]["layers"][0]["blocks"].as_array_mut().unwrap() {
+        block["ui"] = json!(["terminal"]);
+    }
+    rt.block_on(answer_request(&mut peer, &restore, restored));
+    pump(&rt, &mut messages, owner, app);
+    paint_main(app, owner);
+    app.update(|cx| {
+        owner
+            .update(cx, |ws, window, cx| {
+                assert!(ws.post_restore.is_none());
+                assert!(!ws.main_stage_requires_address());
+                assert_eq!(ws.chosen_pane(), Some(TARGET));
+                assert!(ws.is_terminal_block(TARGET));
+                assert!(!ws.displayed.awaiting_view_paint());
+                ws.surface.focus.focus(window, cx);
+            })
+            .unwrap()
+    });
+    let ordinary_key = |app: &mut TestApp, is_held| {
         app.update(|cx| {
             owner
                 .update(cx, |ws, window, cx| {
-                    assert!(ws.post_restore.is_none());
-                    assert!(!ws.main_stage_requires_address());
-                    assert_eq!(ws.chosen_pane(), Some(TARGET));
-                    assert!(ws.is_terminal_block(TARGET));
-                    assert!(!ws.displayed.awaiting_view_paint());
-                    ws.surface.focus.focus(window, cx);
+                    terminal_keys::TEST_DOWN.set(Some(71));
+                    let keystroke = Keystroke::parse("f5").unwrap();
+                    ws.on_key_down(&KeyDownEvent { keystroke, is_held, prefer_character_input: false }, window, cx);
+                    terminal_keys::TEST_DOWN.set(None);
                 })
                 .unwrap()
         });
-        let ordinary_key = |app: &mut TestApp, is_held| {
-            app.update(|cx| {
-                owner
-                    .update(cx, |ws, window, cx| {
-                        terminal_keys::TEST_DOWN.set(Some(71));
-                        let keystroke = Keystroke::parse("f5").unwrap();
-                        ws.on_key_down(&KeyDownEvent { keystroke, is_held, prefer_character_input: false }, window, cx);
-                        terminal_keys::TEST_DOWN.set(None);
-                    })
-                    .unwrap()
-            });
-        };
-        ordinary_key(app, true);
-        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[]), "the discarded press must not repeat");
-        ordinary_key(app, false);
-        let keys = rt.block_on(keys_sent(&mut peer));
-        assert_eq!(keys.len(), 1);
-        assert_eq!((&*keys[0].1, &*keys[0].2), ("f5", "press"));
-    });
+    };
+    ordinary_key(app, true);
+    assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[]), "the discarded press must not repeat");
+    ordinary_key(app, false);
+    let keys = rt.block_on(keys_sent(&mut peer));
+    assert_eq!(keys.len(), 1);
+    assert_eq!((&*keys[0].1, &*keys[0].2), ("f5", "press"));
 }
 
 #[::core::prelude::v1::test]
@@ -119,8 +144,61 @@ fn quick_terminal_commits_the_first_printable_key_after_expiry() {
     });
 }
 
-fn announce_before_expiry(ws: &mut Workspace) {
-    ws.displayed.announce("fixture", 2);
+fn start_main_composition(app: &mut TestApp, owner: WindowHandle<Workspace>) {
+    app.update(|cx| {
+        owner
+            .update(cx, |ws, window, cx| {
+                ws.surface.focus.focus(window, cx);
+                ws.replace_and_mark_text_in_range(None, "´", None, window, cx);
+            })
+            .unwrap()
+    });
+}
+
+fn commit_main_composition(app: &mut TestApp, owner: WindowHandle<Workspace>) {
+    app.update(|cx| owner.update(cx, |ws, window, cx| ws.replace_text_in_range(None, "é", window, cx)).unwrap());
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_composition_after_expiry_waits_for_announced_view() {
+    with_hold_test("quick_terminal_composition_after_expiry_waits_for_announced_view", |owner, app| {
+        let MainMove { rt, mut peer, .. } = main_move_past_alt(owner, app, true);
+        app.update(|cx| owner.update(cx, |ws, _, _| announce_before_expiry(ws, 4)).unwrap());
+        age(app, owner, SurfaceKey::Main);
+        start_main_composition(app, owner);
+        drain(app, owner);
+        admit(app, owner, main_view(4, ALT));
+        paint_main(app, owner);
+        drain(app, owner);
+        commit_main_composition(app, owner);
+        main_key(app, owner, "f6", 72, "press");
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f6", "press")]));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_commits_the_first_composition_after_expiry_without_a_newer_view() {
+    with_hold_test("quick_terminal_commits_the_first_composition_after_expiry_without_a_newer_view", |owner, app| {
+        let MainMove { rt, mut peer, .. } = main_move(owner, app, true);
+        paint_main(app, owner);
+        age(app, owner, SurfaceKey::Main);
+        start_main_composition(app, owner);
+        commit_main_composition(app, owner);
+        main_key(app, owner, "f6", 72, "press");
+        rt.block_on(async {
+            let commit = next_input(&mut peer).await;
+            assert_eq!(commit["method"], "client.key");
+            assert_eq!(commit["payload"]["block_id"], TARGET);
+            assert_eq!(commit["payload"]["key"]["text"], "é");
+            assert_eq!(commit["payload"]["key"]["action"], "press");
+            answer_request(&mut peer, &commit, json!({"handled": false})).await;
+            expect_key(&mut peer, TARGET, "f6", "press").await;
+        });
+    });
+}
+
+fn announce_before_expiry(ws: &mut Workspace, revision: u64) {
+    ws.displayed.announce("fixture", revision);
     assert!(ws.displayed.begin_refresh().is_some());
 }
 
@@ -129,7 +207,7 @@ fn quick_terminal_waits_for_a_view_announced_just_before_expiry() {
     with_hold_test("quick_terminal_waits_for_a_view_announced_just_before_expiry", |owner, app| {
         let MainMove { rt, mut peer, .. } = main_move(owner, app, true);
         paint_main(app, owner);
-        app.update(|cx| owner.update(cx, |ws, _, _| announce_before_expiry(ws)).unwrap());
+        app.update(|cx| owner.update(cx, |ws, _, _| announce_before_expiry(ws, 2)).unwrap());
         age(app, owner, SurfaceKey::Main);
         main_key(app, owner, "f6", 72, "press");
         assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "the refresh grace period must not allow stale typing");
@@ -145,7 +223,7 @@ fn tab_window_waits_for_a_view_announced_just_before_expiry() {
     with_hold_test("tab_window_waits_for_a_view_announced_just_before_expiry", |owner, app| {
         let TabWindow { rt, mut peer, presenter, surface, .. } = tab_window_move(owner, app);
         paint(app, presenter);
-        app.update(|cx| owner.update(cx, |ws, _, _| announce_before_expiry(ws)).unwrap());
+        app.update(|cx| owner.update(cx, |ws, _, _| announce_before_expiry(ws, 2)).unwrap());
         age(app, owner, surface);
         tab_key(app, presenter, "f6", 72, false);
         assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "an announced view must fence stale typing");
