@@ -17,6 +17,7 @@ NAME picks a lab, and several can run side by side.
 | `desktop_updates.py` | update both tarball clients from a local feed, interrupt a download and roll back offline |
 | `gui_transfer.py` | file transfer limits, a lost upload receipt, and a restart during extraction in `rex-gui` |
 | `file_drop.py` | native file drops into an unfocused pane, on This Computer and a second lab server |
+| `terminal_drop_probe.py` | raw terminal drops, tar copies and interrupted transfers on a private server |
 | `relay`, `lost-reply` | transport faults and a check for recovery after a lost create reply |
 | `pairing_gui.py` | a real pairing through **Pair Device** and **Paired Devices**; needs relay access |
 | `multi-host` | one window, two lab servers, host switching, stalled connections, background recovery, pending actions, and a recovery soak |
@@ -149,6 +150,10 @@ build and report it as qualification.
 | `1.1.0-preview.1` | `02a71f8d` | 57 | `c3aed652fedbb66a292985b7e36a5cacc9cb2525688687046015ccda0439c70f` |
 | `1.1.0-snapshot.3518` | `73131c72` | 57 | `807815ed5f26f3657737110d781d8c6bf7b6cf9deb7e94e3fe2e5cb1889ce34e` |
 | `1.1.0-snapshot.3555` | `93207f86` | 57 | `8b23c932b5e19cbf2909addc65e04686f62f4f4c82c3649f9b724ca409ae5f4c` |
+
+The drop probe also uses `1.1.0-snapshot.3555` (`93207f86`) at r57.
+Its Linux x86-64 GNU executable SHA-256 is
+`8b23c932b5e19cbf2909addc65e04686f62f4f4c82c3649f9b724ca409ae5f4c`.
 
 For matrix commands below, set `REX_FIXTURES` to a directory you choose and
 put the verified executables in these version-named subdirectories:
@@ -3297,16 +3302,57 @@ The GTK source offers the file list through the display backend. Native
 pointer movement crosses the focused pane and releases over the other pane.
 Raw PTY readers check that only the release pane gets the escaped paths,
 with one trailing space and no Enter. The driver reads the uploaded files
-back from the selected server, checks their bytes, and checks that a mixed
-file and folder drop asks before copying. It also holds the file list until
-after release, once on the same host and once across a host switch. Neither
-case has a drag-over event the app can use to confirm the target. Both must
-show a toast without reserving an upload or typing in either server's panes.
+back from the selected server and checks their bytes. For a folder-only or
+mixed drop, it checks both upload methods and the PTYs on both servers
+before confirmation and after **Cancel**. It also holds the file list
+until after release. If the host stays the same, Rex inserts the path
+once in the release pane. Across a host switch, Rex shows a toast
+without reserving an upload or typing in either server's panes.
 On r20 the folder drop still requires a newer server. To compare an older
 binary, `--baseline` expects file drops to open the copying confirmation
 remotely and to do nothing apart from a toast on This Computer. Both servers
 and the display stop at teardown; review captured images and clips before
 sharing.
+
+## Check the terminal drop method
+
+Use the verified Linux x86-64 fixtures above. The probe confirms the exact
+control revision and drives the terminal method and its byte streams
+without a display. It starts a fresh lab for each run and a separate
+`NAME-up` lab for the legacy interruption comparison at r31, r55 and r57.
+Use a fresh name and keep `TMPDIR` short and private:
+
+```bash
+export TMPDIR=$(mktemp -d /var/tmp/rex-drop.XXXXXXXX)
+for row in '1.0.1 31' '1.0.2-snapshot.3416 49 50' \
+           '1.0.2-snapshot.3468 48 49 50 51 52 55' \
+           '1.1.0-snapshot.3518 57' '1.1.0-snapshot.3555 57'; do
+    read -r build pins <<< "$row"
+    for pin in $pins; do
+        tools/lab/terminal_drop_probe.py "x-drop-${build##*.}-$pin" \
+            --rex "$REX_FIXTURES/$build/rex" --revision "$pin" \
+            > "$TMPDIR/$build-r$pin.jsonl" || printf 'Probe failed: %s r%s\n' "$build" "$pin"
+    done
+done
+```
+
+The probe checks the catalog, the terminal row and a pathless file at
+each pin. From r49 it also checks a same-machine path and an onboarding
+row without `drop`. From r51 it sends three files, a nested folder and
+17 files. Every tar member uses fixed numeric IDs and blank owner names.
+For cancellation, each method runs first in its own lab. The probe
+records the server lock entries before the transfer, interrupts the
+second stream and checks both PTYs and the directory tree at one and
+65 seconds. At r55 and r57, it also drops a file at a Bash prompt and
+checks whether a drop with mixed path hints creates a directory before
+any stream opens.
+
+The JSON lines record copy locations, byte and PTY checks, close codes
+and directory counts. The probe checks for remaining processes and
+removes each lab directory after teardown. To compare the current GUI
+behavior, run [`file_drop.py`](#check-insert-file-by-desktop-drop) with
+the same fixture and the desktop's default revision on both backends.
+See [the measured results](rex-api-compatibility.md#terminal-drops-from-r49).
 
 ## Qualify transfer limits and interruptions
 

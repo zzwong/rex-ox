@@ -366,9 +366,9 @@ under the revision that adds it.
 | r46 | According to the server's notes, requests accept `forwarded_for` and `data.connect` accepts `channel_nonce`. An invalid `channel_nonce` fails with `bad_request` from r46; an invalid `forwarded_for` failed only at r47. Neither client sends either. |
 | r47 | Blocks and flavors carry `ui`, the kinds of user interface a block presents, in order of preference. Terminal blocks list `["terminal"]`. Both clients follow it from r47; see [Block interfaces from r47](#block-interfaces-from-r47). |
 | r48 | A block that runs on another host carries `host`, the ID of its record in `hosts.list`. The two-server probe saw it in attach and bootstrap views, `session.view`, `session.list_blocks`, `session.describe_block` and `block_created`. The same remote pane omitted it at r47; local panes on stable 1.0.1 r30/r31 and on the newer fixtures omitted it too. `rex-gui` shows the host label in pane headers, accessible names, pane window titles and tab hover cards. `rex-tui` shows it on the pane's frame or top row. Neither client adds a label without the field. See [Blocks on another host from r48](#blocks-on-another-host-from-r48). |
-| r49 | Blocks and flavors can carry `drag` and `drop`, what can be dragged out of a block and what it accepts. On snapshot.3468 terminal blocks list `drop: ["file", "directory"]`, and the file browser flavor lists `drag: true` as well. `com.superlogical.terminal.drop` and `com.superlogical.fs.drag` stop answering `revision_too_low`. Neither client reads the members or calls the methods. A file dropped on a pane in `rex-gui` still goes through the terminal upload of **Insert File…**. |
+| r49 | Blocks and flavors can carry `drag` and `drop`, what can be dragged out of a block and what it accepts. On snapshot.3468 terminal blocks list `drop: ["file", "directory"]`, and the file browser flavor lists `drag: true` as well. `com.superlogical.terminal.drop` and `com.superlogical.fs.drag` stop answering `revision_too_low`. Neither client reads the members or calls the methods. See [Terminal drops from r49](#terminal-drops-from-r49). |
 | r50 | Nothing in those calls and events. According to the server's notes, a Tailscale `error` can be set while `state` is `starting`, as a notice rather than a failure, and a peer below r50 receives the same pair. `rex-gui` reports no Tailscale failure while `state` is `starting`, whatever `error` holds, at any revision. A unit test covers this; Tailscale was not enabled in the lab. |
-| r51 | Nothing in those calls and events. According to the server's notes, it changes details of drop content transfers. Neither client calls the drop methods. |
+| r51 | Adds content transfers for drops whose items the target cannot open by path. A target can return `send` refs for byte streams carrying tar. Snapshot.3468 also returns working refs when pinned to r49 or r50; snapshot.3416 refuses a pathless drop at those pins. Neither client calls the drop methods. See [Terminal drops from r49](#terminal-drops-from-r49). |
 | r52 | `com.superlogical.fs.drop` stops answering `revision_too_low`. Neither client calls it. Nothing else in those calls and events. |
 | r53 | `server.status` and the `server_status` of `session.bootstrap` add `network_plugins`, and r53 adds the server event `network_plugins_changed`. Neither client reads them. See [Network plugins from r53](#network-plugins-from-r53). |
 | r54 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the server's notes, r54 adds `GET /api/net/dial`, a local HTTP route that connects a client through a network plugin. The route is outside the control connection, so a pinned control peer cannot show the revision. Neither client dials. |
@@ -502,6 +502,129 @@ pane or draw the unzoomed tiles behind it.
 The snapshot.2742 comparison included clipboard and notification events,
 configuration reload, and an onboarding block. It did not cover every kind
 of program status event or Tailscale sign-in and approval.
+
+## Terminal drops from r49
+
+`rex-gui` 1.8.0 keeps the **Insert File…** upload path for file-only
+terminal drops. The server's `com.superlogical.terminal.drop` can copy a
+folder or more than 16 files and can paste a same-machine path without
+making a copy.
+
+### Method schemas
+
+`rex api describe` reported the same schemas on 1.0.2-snapshot.3468,
+1.1.0-snapshot.3518 and 1.1.0-snapshot.3555. Pass `session_id`, `block_id`
+and the method's fields under `args`. In the shapes below, `?` means a
+field can be omitted. Object schemas do not allow additional properties.
+
+```text
+Cell = { x: integer, y: integer }
+Item = { kind: string, name?: string, mime?: string,
+         size?: integer | null, path?: string, ref?: string, data?: string }
+Send = { item: integer, ref: string }
+
+com.superlogical.terminal.drop, com.superlogical.fs.drop
+  args:   { at?: Cell | null, items?: Item[] | null }
+  result: { send?: Send[] | null }
+
+com.superlogical.fs.drag
+  args:   { at?: Cell }
+  result: { items?: Item[] | null }
+```
+
+- Cells use zero-based columns and rows. An omitted drop position has no
+  position; it is different from the top-left cell at `(0, 0)`.
+- `kind` is `file`, `directory` or `data`; treat other values as `data`.
+  `name` is a basename, `mime` has no parameters, and `size` is in bytes
+  when known. An empty file has size zero. `data` is base64 with up to
+  64 KiB of content across one drag.
+- `path` is an absolute same-host hint. For a local shortcut, require
+  matching, nonempty `host_id` values for the live block and the trusted
+  local server. A local connection alone proves neither the block's
+  machine nor its account. Never send the source item's `ref` in a drop.
+  The target can still ask for content if it cannot read a path.
+- Each `send` entry is a zero-based item index and a target data ref. No
+  `send` entries means the target needs no content. A `refused` error
+  declines the drop before transfer and supplies a user-facing reason.
+- Call a drop only for a block that advertises the item kinds. Call
+  `com.superlogical.fs.drag` only for a block that advertises `drag: true`.
+  The study read the file browser schemas but did not drive its methods.
+
+### Content transfer and the revision gate
+
+The server's r51 notes describe copies for items the target cannot open by
+path. An older terminal can paste a readable same-machine path. For each
+requested copy, use `data.connect` on the target block with `data_ref_id`
+set to the returned ref and `subprotocol: "rex.data.bytes.v1"`. Send one
+uncompressed tar with exactly one top-level file or directory per ref,
+then an empty binary message. A directory tar includes its contents.
+The target names the copy from the item. A target ref can be opened once.
+The notes also describe a browser source ref that supplies the tar, which
+this probe did not use.
+
+Unlike `upload_begin` batches, drop streams can finish one item at a time.
+The server uses its last stream close for the result of the whole drop.
+Check every close status before reporting success; stream closes can
+arrive out of order. The probe sent the files serially and read status
+1000 for every completed item. An earlier 1000 did not mean the drop was
+committed: interrupting the next stream discarded the earlier copy.
+
+| Server build and negotiated revision | `help.all` lists terminal drop | Terminal row `drop` | File without `path` |
+| --- | --- | --- | --- |
+| 1.0.1 r31 | No | Absent | `method_not_found` |
+| 1.0.2-snapshot.3416 r49 and r50 | Yes | `file`, `directory` | `refused`, no transfer or input |
+| 1.0.2-snapshot.3468 r48 | Yes | Absent | `revision_too_low` |
+| 1.0.2-snapshot.3468 r49, r50, r51, r52 and r55 | Yes | `file`, `directory` | Returned one ref and accepted the tar |
+| 1.1.0-snapshot.3518 and 1.1.0-snapshot.3555 r57 | Yes | `file`, `directory` | Returned one ref and accepted the tar |
+
+Snapshot.3468 exposes its copy behavior even when pinned below r51.
+`help.all` and the live row alone do not distinguish copy support:
+snapshot.3416 has both declarations and still refuses the copy. Below
+r49 the terminal row omits `drop`. At the newer pins, an onboarding block
+omitted `drop` and rejected the terminal method with `conflict`. No lab
+terminal advertised a list without `file`.
+
+### Comparison with desktop drops
+
+The [terminal drop probe](lab.md#check-the-terminal-drop-method) used raw
+control and data peers on private Unix sockets. For the copy cases it
+omitted `path` even though the test ran on one machine. Each target was a
+raw PTY reader in an unfocused split, with a second reader to detect input
+sent to the focused pane. The desktop comparison used the existing
+`file_drop.py` driver on X11 and native GNOME Wayland, with distinct lab
+servers for This Computer and the saved remote host.
+
+| Selection | Current desktop path | `com.superlogical.terminal.drop` |
+| --- | --- | --- |
+| Three remote files | One `upload_begin` batch pastes three paths from terminal storage. | Three tar streams paste the same ordered names from terminal storage in a running program. |
+| One remote folder | Opens **Upload to Pane Folder…** confirmation. **Cancel** sends neither upload request and types nothing on either server. This Computer does not offer this confirmation for a drop. | One tar stream copies the folder, including a nested file and empty subfolder, and pastes the folder path. |
+| 17 remote files | Shows a notice and sends no upload. | 17 serial tar streams copy the files and paste all 17 paths together. |
+| One file on This Computer | Uploads a copy and pastes its server storage path. | Pastes the readable original path with no stream and no copy. |
+| Interrupt after sending one item and part of the next | Closing the second upload stream before its end marker closed the sibling with 1001. | The first stream had returned 1000. The second was closed before its end marker. |
+
+Each interruption was the first transfer in a separate lab. The upload
+tree held only server lock entries before the transfer. Neither method
+left new files or input at one or 65 seconds. Both left two new nested
+directories at both samples: a parent directory and its empty child.
+
+The four raw drop cases matched on snapshot.3468 at r51, r52 and r55,
+and on snapshot.3518 and snapshot.3555 at r57. Copied bytes matched, and
+both paths pasted shell-readable paths into the release pane, with a
+trailing space and no Enter or change of focus. At an idle Bash prompt,
+a separate pathless drop on the three snapshots at their default pins
+copied the file into the shell's working directory and pasted `./name`.
+The same copy in a running program went to terminal storage. On the same
+three snapshots, a drop with one readable path hint and one missing path
+hint returned a `send` ref for the missing item. Rex created a directory
+in the shell's working directory before any stream opened. A readable
+path can also paste immediately. Get the user's consent for that paste
+and possible working-directory write before calling
+`com.superlogical.terminal.drop`; waiting for `send` is too late.
+
+These are Linux Unix-socket results. The study did not test the Mac
+client, file browser content streams, or drops over SSH. Cancellation
+covers a running program and an interrupted data stream, not lost final
+confirmation, server restart or cleanup in a shell's working directory.
 
 ## Block plugins from r42
 

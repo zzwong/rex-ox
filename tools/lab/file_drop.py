@@ -70,8 +70,12 @@ class Panes(Smoke):
             path.exists() and path.read_bytes() == b"ready\n" for path in (self.left, self.right)))
 
     def upload_requests(self):
-        return (self.lab.dir / "logs" / "relay.log").read_text().count(
-            "control up request com.superlogical.terminal.upload_begin block=")
+        trace = (self.lab.dir / "logs" / "relay.log").read_text()
+        return tuple(trace.count(f"control up request com.superlogical.{block}.upload_begin block=")
+                     for block in ("terminal", "fs"))
+
+    def snapshot(self):
+        return (self.left.read_bytes(), self.right.read_bytes()), self.upload_requests()
 
     def untouched(self):
         require(self.left.read_bytes() == b"ready\n", "a drop reached the focused pane")
@@ -212,29 +216,31 @@ class Drops:
         local.wait_for("Wayland source finished the drop",
                        lambda: self.offers.read_text().splitlines().count("drag-end") == before + 1)
 
+    def snapshots(self):
+        return self.local.snapshot(), self.remote.snapshot()
+
     def delayed(self, path, *, switch):
-        panes = (self.local, self.remote)
         self.local.bounds.wait_gone("toast")
-        before = [(p.right.read_bytes(), p.upload_requests()) for p in panes]
+        before = self.snapshots()
         drag = self.delayed_x11 if self.local.backend == "x11" else self.delayed_wayland
         if not switch:
             self.files(self.local, "late-list", [path], drag=lambda _: drag(path, False))
-            require([p.upload_requests() - n for p, (_, n) in zip(panes, before, strict=True)] == [1, 0],
-                    "late file list did not reserve exactly one local upload")
-            require(self.remote.right.read_bytes() == before[1][0], "late file list reached the other host")
+            terminal, fs = before[0][1]
+            require(self.local.upload_requests() == (terminal + 1, fs),
+                    "late file list did not reserve exactly one local terminal upload")
+            require(self.remote.snapshot() == before[1], "late file list reserved an upload or reached the other host")
             return
         drag(path, True)
 
         def refused():
             state = self.local.bounds.read()
             require("palette" not in state, "late selection opened a confirmation")
-            require([(p.right.read_bytes(), p.upload_requests()) for p in panes] == before,
-                    "late selection reserved an upload or reached a terminal")
+            require(self.snapshots() == before, "late selection reserved an upload or reached a terminal")
             return "toast" in state
 
         self.local.wait_for("a notice rejecting the late file list", refused)
         time.sleep(0.35)
-        for pane in panes:
+        for pane in (self.local, self.remote):
             pane.untouched()
         refused()
         print("PASS delayed file list with host switch: toast, no upload or input")
@@ -294,31 +300,33 @@ class Drops:
 
     def confirmation(self, pane, label, paths):
         self.local.bounds.wait_gone("toast")
-        before = pane.right.read_bytes()
+        before = self.snapshots()
         self.drag(paths)
         self.local.bounds.wait_for("palette-row-1")
-        require(pane.right.read_bytes() == before and not list(pane.cwd.iterdir()),
-                "a drop copied or typed before confirmation")
+        require(self.snapshots() == before and not list(pane.cwd.iterdir()),
+                "a drop uploaded, copied or typed before confirmation")
         pane.untouched()
         self.shot(label)
         self.local.display.activate(self.local.rex_window())
         self.local.click("palette-row-0")
         self.local.bounds.wait_gone("palette")
-        require(pane.right.read_bytes() == before and not list(pane.cwd.iterdir()),
-                "cancelling the confirmation copied or typed files")
-        print(f"PASS {label}: Upload to Pane Folder confirmation, no copy or input before consent")
+        time.sleep(0.35)
+        require(self.snapshots() == before and not list(pane.cwd.iterdir()),
+                "cancelling the confirmation uploaded, copied or typed files")
+        for target in (self.local, self.remote):
+            target.untouched()
+        print(f"PASS {label}: no upload or input on either server before confirmation or after Cancel")
 
     def rejected(self, pane, label, paths):
         self.local.bounds.wait_gone("toast")
-        before = pane.right.read_bytes()
+        before = self.snapshots()
         uploads = pane.lab.dir / "server-state" / "uploads"
         published = set(uploads.rglob("*"))
         self.drag(paths)
         self.local.bounds.wait_for("toast")
-        require(pane.right.read_bytes() == before and "palette" not in self.local.bounds.read(),
-                "a refused drop inserted paths or opened a confirmation")
-        require(set(uploads.rglob("*")) == published and not list(pane.cwd.iterdir()),
-                "a refused drop published files on the server")
+        require("palette" not in self.local.bounds.read(), "a refused drop opened a confirmation")
+        require(self.snapshots() == before and set(uploads.rglob("*")) == published and not list(pane.cwd.iterdir()),
+                "a refused drop uploaded, copied or typed files")
         pane.untouched()
         self.shot(label)
         print(f"PASS {label}: toast with no copy or input")
@@ -361,7 +369,8 @@ class Drops:
         if remote.revision < 23:
             self.rejected(remote, "remote-folder", [note, folder])
         else:
-            self.confirmation(remote, "remote-folder", [note, folder])
+            self.confirmation(remote, "remote-folder-only", [folder])
+            self.confirmation(remote, "remote-mixed-folder", [note, folder])
 
 
 def main():

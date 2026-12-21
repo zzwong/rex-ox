@@ -1667,8 +1667,9 @@ the upload starts, the selection is no longer sent. If Rex doesn't confirm
 a started upload, check the pane before inserting again.
 
 On X11 and Wayland, you can also drop up to 16 files onto a local or remote
-terminal pane. Rex types their escaped paths and a trailing space into the
-pane under the pointer, without asking or pressing Enter. Rex sends nothing
+terminal pane. Rex uploads a copy of each file, even on This Computer. It
+types the copies' escaped paths and a trailing space into the pane under
+the pointer, without asking or pressing Enter. Rex sends nothing
 if it can't confirm that the last pane you dragged over is still the target
 at release. If the file list arrives too late to identify that pane, try
 again and pause briefly over the pane before releasing.
