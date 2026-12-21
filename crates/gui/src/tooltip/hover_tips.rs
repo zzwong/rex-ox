@@ -9,11 +9,13 @@ use gpui_kit::{App, Bounds, Global, Pixels, Point, Window};
 
 use super::{Body, Hover, MeasuredAnchor, Side, sidebar_card_contains, window_key};
 
+/// Hover arrives in element callbacks that can't reach the workspace, so the app holds it until a frame reads it.
 #[derive(Clone, Default)]
 pub(crate) struct HoverCallbacks(Rc<RefCell<CallbackState>>);
 
 #[derive(Default)]
 struct CallbackState {
+    /// In the order the pointer entered; the innermost control is the one shown.
     hovered: Vec<Hover>,
     laid_out: HashMap<u64, HashSet<String>>,
     highlight: Option<String>,
@@ -58,6 +60,7 @@ impl HoverCallbacks {
     fn begin_frame(&self, id: u64) {
         let CallbackState { hovered, laid_out, .. } = &mut *self.0.borrow_mut();
         let keys = laid_out.get(&id);
+        // A control that went without a hover-out leaves nothing behind.
         hovered.retain(|held| held.window != id || keys.is_some_and(|keys| keys.contains(&held.key)));
         laid_out.remove(&id);
     }
@@ -108,6 +111,7 @@ pub(crate) struct Shown {
 
 #[derive(Default)]
 struct SidebarTip {
+    /// The row reports its clipped bounds during prepaint, even after hover-out.
     anchor: MeasuredAnchor,
     card: Option<Bounds<Pixels>>,
     button_tip: Option<(Hover, Instant)>,
