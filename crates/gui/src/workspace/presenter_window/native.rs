@@ -266,7 +266,9 @@ impl PresenterWindow {
         ws.presenter_command_target(self.token)
     }
 
-    fn capture_input_target(&self, cx: &mut Context<Self>) -> Option<SurfaceTarget> {
+    fn capture_input_target(&mut self, cx: &mut Context<Self>) -> Option<SurfaceTarget> {
+        let surface = SurfaceKey::Presenter(self.token);
+        let _ = self.owner.update(cx, |ws, cx| ws.settle_directional_hold(surface, &mut self.held, cx));
         let target = self.input_target(cx);
         if target.is_none() {
             let _ = self.owner.update(cx, |ws, cx| ws.reject_unpainted_presenter_input(self.token, cx));

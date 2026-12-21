@@ -2310,21 +2310,28 @@ keys are discarded with a notice and never go to another pane. The same
 happens 6 seconds after the move, or past 256 events or 16 KiB, where
 releases count toward both limits. A paste or text that no key press
 typed is refused and discards the held keys. A pointer choice, another
-command, another move or leaving the window ends the hold too. Whatever
-ends it, the window then refuses typing until the move settles. Every
-revision a move's reply names raises a floor for that window, even when
-the reply comes after 6 seconds or a later move has replaced the hold.
-Typing, pastes and forwarded key bindings are refused until the window
-has painted a view at or after the floor, or the connection drops or
-the session changes. A later move, a refused move or a switch that fails
-leaves the floor in place. If Rex never answered, typing resumes 6
-seconds after the move. Keys you type from then until a late reply
-reaches the window go to the pane the window shows, which may be the
-pane Rex left. When the view Rex named hasn't arrived 3 seconds
-after the move, `rex-gui` reads the session once, and a read that fails
-or returns an older view leaves the floor in place. Each notice shows
-once per hold. Releases and repeats of keys pressed before the move are
-not held: they take the route they would take without the hold.
+command, another move or leaving the window ends the hold too. Once the
+held keys are discarded, the hold can still refuse fresh typing until
+the move settles or 6 seconds pass. A peer's newer view does not
+confirm the move, but a tab window can use it for fresh typing once the
+hold ends.
+
+Every revision a move's reply names raises a floor for that window,
+even when the reply comes after 6 seconds or a later move has replaced
+the hold. Typing, pastes and forwarded key bindings are refused until
+the window has painted a view at or after the floor, or the connection
+drops or the session changes. A later move, a refused move or a switch
+that fails leaves the floor in place. Before a late reply, the hold no
+longer blocks fresh typing after 6 seconds. The usual view-refresh checks
+still apply. For example, if Rex announced a newer view and the Quick
+Terminal is still waiting for it, typing is refused. If the window has
+no newer view to wait for, fresh keys can go to the pane it shows,
+which may be the pane Rex left. When the view Rex named hasn't arrived
+3 seconds after the move, `rex-gui` reads the session once. A failed
+read or an older view leaves the floor in place. Each notice shows once
+per hold. Repeats and releases of keys pressed during the hold wait with
+their press. Those of keys pressed before the move take the route they
+would take without the hold.
 
 Both clients compare layout fractions from the server view. Pane gaps,
 minimum drawn sizes and cell rounding do not change the result. A pane

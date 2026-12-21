@@ -8,6 +8,9 @@ use crate::workspace::{
 use gpui_kit::TestApp;
 use tokio::runtime::Runtime;
 
+#[path = "directional_hold_recovery.rs"]
+mod recovery;
+
 type Peer = crate::workspace::tests::TestPeer;
 
 fn reports_releases(ws: &mut Workspace, block: &str) {
@@ -245,7 +248,11 @@ fn assert_refusing(app: &mut TestApp, owner: WindowHandle<Workspace>, surface: S
 }
 
 fn with_hold_test(name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut TestApp)) {
-    with_test_clipboard_workspace(module_path!(), name, |owner, app| {
+    with_hold_test_at(module_path!(), name, test);
+}
+
+fn with_hold_test_at(module: &str, name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut TestApp)) {
+    with_test_clipboard_workspace(module, name, |owner, app| {
         // A slow machine passes the settle time before the first paint, so every run sends sizes at once.
         let settled = std::time::Instant::now() - crate::workspace::terminal_streams::RESIZE_SETTLE;
         app.update(|cx| owner.update(cx, |ws, _, _| ws.clock = settled).unwrap());

@@ -22,6 +22,7 @@ fn reports_key_releases(term: &Term) -> bool {
 pub(super) struct HeldKey {
     input: Option<KeyHold>,
     surface: Option<SurfaceTarget>,
+    pub(super) from_directional_hold: bool,
     name: String,
     unshifted: u32,
 }
@@ -513,7 +514,13 @@ impl Workspace {
             if !repeat {
                 held.insert(
                     physical.code,
-                    HeldKey { input: hold, name: key.key, unshifted: key.unshifted, surface: Some(target.clone()) },
+                    HeldKey {
+                        input: hold,
+                        name: key.key,
+                        unshifted: key.unshifted,
+                        surface: Some(target.clone()),
+                        from_directional_hold: false,
+                    },
                 );
             }
         } else {
@@ -712,9 +719,16 @@ impl Workspace {
     }
 
     pub(super) fn hold_terminal_key(&mut self, code: u32, key: RexKey, input: KeyHold) {
-        self.surface
-            .held_terminal_keys
-            .insert(code, HeldKey { input: Some(input), surface: None, name: key.key, unshifted: key.unshifted });
+        self.surface.held_terminal_keys.insert(
+            code,
+            HeldKey {
+                input: Some(input),
+                surface: None,
+                name: key.key,
+                unshifted: key.unshifted,
+                from_directional_hold: false,
+            },
+        );
     }
 }
 

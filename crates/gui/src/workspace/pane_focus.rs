@@ -322,11 +322,11 @@ impl FocusCompletion {
             }
             Err(_) => None,
         };
-        if let (Some(hold), Ok(Some(revision))) = (&self.hold, result) {
-            hold.replied(revision);
-        }
         if let Some(revision) = needed_revision {
             let _ = self.reply.send(Some(revision));
+        }
+        if let (Some(hold), Ok(Some(revision))) = (&self.hold, result) {
+            hold.replied(revision);
         }
     }
 }
@@ -542,6 +542,24 @@ impl Workspace {
             self.choose_main_tab(&tab);
         }
         self.local_pane_focus = None;
+    }
+
+    pub(super) fn retire_directional_focus_choice(&mut self, surface: super::SurfaceKey, receipt: &FocusReply) {
+        use super::{SurfaceKey, presenters::Scope};
+        match surface {
+            SurfaceKey::Main => {
+                self.local_pane_focus.take_if(|choice| choice.revision.same_channel(receipt));
+            }
+            SurfaceKey::Presenter(token) if matches!(self.presenters.scope(token), Some(Scope::Tab(_))) => {
+                // A tab window displays Rex's focus, so an abandoned prediction must not own its route.
+                self.with_surface(surface, |ws| {
+                    ws.surface
+                        .presenter_pane_focus
+                        .take_if(|choice| !choice.needs_reselection && choice.revision.same_channel(receipt));
+                });
+            }
+            SurfaceKey::Presenter(_) => {}
+        }
     }
 
     pub(super) fn clear_presenter_focus(&mut self) {
