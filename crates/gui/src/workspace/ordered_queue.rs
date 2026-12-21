@@ -446,6 +446,12 @@ impl OrderedRx {
         self.queue.lock().unwrap().cancel_drag(gesture);
     }
 
+    fn has_undo_keys(&self, run: &Arc<UndoInput>) -> bool {
+        self.queue.lock().unwrap().jobs.iter().any(
+            |queued| matches!(&queued.job, Ordered::KeyAfterFocus { undo: Some(undo), .. } if Arc::ptr_eq(undo, run)),
+        )
+    }
+
     fn discard_pane_input(&self, failed: FailedPaneInput) {
         let pane = Arc::new(failed);
         let mut check = None;
@@ -885,8 +891,10 @@ pub(super) async fn run_ordered(
                 if let Ok(mut attach) = attachments.begin(connection).await {
                     let mut sent = Some(sent);
                     let mut unknown = false;
-                    let hold = input.filter(|_| undo.attempts() > 1).map(|run| rx.undo_input.start(run));
-                    for _ in 0..undo.attempts() {
+                    let attempts = undo.attempts();
+                    let group = attempts > 1;
+                    let hold = input.as_ref().filter(|_| group).map(|run| rx.undo_input.start(run.clone()));
+                    for _ in 0..attempts {
                         let answer = worker.request_on_connection(connection, session::close::UNDO_METHOD, json!({}));
                         if hold.is_none()
                             && let Some(sent) = sent.take()
@@ -894,12 +902,14 @@ pub(super) async fn run_ordered(
                             let _ = sent.send(());
                         }
                         let result = answer.await;
-                        if let Err(e) = &result
-                            && control::is_unanswered(e)
-                        {
-                            unknown = true;
-                            undo.unanswered(stall.toast("Undo Close", e));
-                            break;
+                        if let Err(e) = &result {
+                            let timed_out = control::is_unanswered(e);
+                            if timed_out || (group && control::is_outcome_unknown(e)) {
+                                unknown = true;
+                                let notice = if timed_out { stall.toast("Undo Close", e) } else { None };
+                                undo.unanswered(notice);
+                                break;
+                            }
                         }
                         stall.clear();
                         unknown |= result.as_ref().is_err_and(control::is_outcome_unknown);
@@ -909,15 +919,19 @@ pub(super) async fn run_ordered(
                     }
                     let UndoFinish { focus: return_focus, outcome, malformed_reply } = undo.finish();
                     let mut returned = None;
+                    let mut return_unanswered = false;
                     if let Some((session, request)) = return_focus {
-                        // Best effort: if it fails, focus stays on what the last undo reopened.
                         let focused =
                             worker.request_on_connection(connection, request.method(), request.payload(&session)).await;
-                        unknown |= focused.as_ref().is_err_and(control::is_outcome_unknown);
+                        return_unanswered = focused.as_ref().is_err_and(control::is_outcome_unknown);
                         returned = focused.ok();
                     }
+                    unknown |= return_unanswered;
+                    let mut keys_discarded = false;
                     if let Some(hold) = hold {
                         hold.finish(outcome.as_ref(), returned.as_ref(), unknown || malformed_reply);
+                        // Once admission closes, the remaining keys cannot be joined by more keys from this run.
+                        keys_discarded = return_unanswered && input.as_ref().is_some_and(|run| rx.has_undo_keys(run));
                     }
                     if let Some(sent) = sent {
                         let _ = sent.send(());
@@ -928,7 +942,14 @@ pub(super) async fn run_ordered(
                     if let Some(outcome) = outcome {
                         let empty = matches!(outcome, UndoOutcome::Empty);
                         // Keep remote focus blocked until the workspace handles the restore.
-                        let _ = replies.send(Msg::UndoFinished { connection, navigation, outcome, settled });
+                        let _ = replies.send(Msg::UndoFinished {
+                            control_id,
+                            connection,
+                            navigation,
+                            outcome,
+                            keys_discarded,
+                            settled,
+                        });
                         if empty {
                             attach.clear_history().await;
                         }

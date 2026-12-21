@@ -1039,11 +1039,15 @@ impl Workspace {
                 self.badge_front_changed(cx);
             }
             Msg::NavigateFinished(stamp, update) => self.navigation_finished(stamp, update, cx),
-            Msg::UndoFinished { connection, navigation, outcome, settled: _settled } => {
-                if !self.current_control(connection) {
+            Msg::UndoFinished { control_id, connection, navigation, outcome, keys_discarded, settled: _settled } => {
+                if control_id != self.incarnation() || self.installed_control().is_none() {
                     return;
                 }
-                self.finish_undo_close(navigation, outcome, cx);
+                // The count can outlive the socket, but only live replies can change the workspace.
+                self.report_group_undo(&outcome, keys_discarded);
+                if self.current_control(connection) {
+                    self.finish_undo_close(navigation, outcome, cx);
+                }
             }
             Msg::SwitchFailed { control_id, connection, seq, target, error, attach_outcome } => {
                 let matching = control_id == self.incarnation() && self.switches.attempt == Some(seq);

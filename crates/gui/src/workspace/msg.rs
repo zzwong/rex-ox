@@ -195,9 +195,11 @@ pub enum Msg {
     NavigateFinished(navigation::Stamp, navigation::Update),
     /// The server, not the local view, decides which session a close restored.
     UndoFinished {
+        control_id: u64,
         connection: u64,
         navigation: u64,
         outcome: UndoOutcome,
+        keys_discarded: bool,
         settled: watch::Sender<()>,
     },
     /// The server-side last-tab checks passed; treat handover as a local close.

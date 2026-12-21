@@ -4,9 +4,11 @@ use gpui_kit::Context;
 use serde_json::Value;
 
 use super::{
-    Ordered, UndoOutcome, Workspace, close_history::group_message, group_undo_input::UndoInput,
+    Ordered, Toast, UndoOutcome, Workspace, close_history::group_message, group_undo_input::UndoInput,
     switching::SessionTarget,
 };
+
+const UNDO_KEYS_NOT_SENT: &str = "Keys not sent. Rex did not confirm the return to the starting pane.";
 
 impl Workspace {
     fn settle_undo_restored(&mut self, outcome: UndoOutcome, cx: &mut Context<Self>) -> Option<String> {
@@ -29,6 +31,16 @@ impl Workspace {
         }
     }
 
+    pub(super) fn report_group_undo(&mut self, outcome: &UndoOutcome, keys_discarded: bool) {
+        let UndoOutcome::Group { kind, total, restored, unanswered, failure } = outcome else { return };
+        let (message, warn) = group_message(*kind, *total, restored.len(), *unanswered, failure.as_deref());
+        self.toast = Some(Toast {
+            wrap: *unanswered || keys_discarded,
+            detail: keys_discarded.then(|| UNDO_KEYS_NOT_SENT.into()),
+            ..Toast::message(message, warn || keys_discarded)
+        });
+    }
+
     pub(super) fn finish_undo_close(&mut self, navigation: u64, outcome: UndoOutcome, cx: &mut Context<Self>) {
         match outcome {
             UndoOutcome::Empty => self.toast("Nothing to reopen", false),
@@ -45,16 +57,13 @@ impl Workspace {
                     self.show_session(session, SessionTarget::Restored);
                 }
             }
-            UndoOutcome::Group { kind, total, restored, unanswered, failure } => {
-                let returned = restored.len();
+            UndoOutcome::Group { restored, .. } => {
                 let mut session = None;
                 for item in restored {
                     if let Some(settled) = self.settle_undo_restored(item, cx) {
                         session = Some(settled);
                     }
                 }
-                let (message, warn) = group_message(kind, total, returned, unanswered, failure);
-                self.toast(message, warn);
                 if let Some(session) = session {
                     self.ending.remove(&session);
                     if navigation == self.navigation {

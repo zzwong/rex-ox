@@ -220,24 +220,25 @@ pub(super) fn group_message(
     total: usize,
     returned: usize,
     unanswered: bool,
-    failure: Option<String>,
+    failure: Option<&str>,
 ) -> (String, bool) {
+    let count = if returned == total {
+        format!("Reopened {total} {}", kind.noun(total))
+    } else {
+        format!("Reopened {returned} of {total} {}", kind.noun(total))
+    };
     if unanswered {
-        return (
-            format!("Reopened {returned} {}. The server did not answer about the rest.", kind.noun(returned)),
-            true,
-        );
+        return (format!("{count}. The server did not answer about the rest."), true);
     }
     if let Some(failure) = failure {
-        let message =
-            if returned == 0 { failure } else { format!("Reopened {returned} {}. {failure}", kind.noun(returned)) };
+        let message = if returned == 0 {
+            failure.to_owned()
+        } else {
+            format!("Reopened {returned} {}. {failure}", kind.noun(returned))
+        };
         return (message, true);
     }
-    if returned == total {
-        (format!("Reopened {total} {}", kind.noun(total)), false)
-    } else {
-        (format!("Reopened {returned} of {total} {}", kind.noun(total)), false)
-    }
+    (count, false)
 }
 
 #[cfg(test)]

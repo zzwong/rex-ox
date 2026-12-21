@@ -1165,7 +1165,17 @@ fn queued_undo_close_refuses_a_relative_focus_request() {
         app.update(|cx| {
             window
                 .update(cx, |ws, _, cx| {
-                    ws.on_msg(Msg::UndoFinished { connection, navigation, settled, outcome: UndoOutcome::Empty }, cx);
+                    ws.on_msg(
+                        Msg::UndoFinished {
+                            control_id: ws.incarnation(),
+                            connection,
+                            navigation,
+                            settled,
+                            outcome: UndoOutcome::Empty,
+                            keys_discarded: false,
+                        },
+                        cx,
+                    );
                     let payload = json!({"action": "pane.focus_next", "session_id": "s1", "block_id": "b1"});
                     assert!(ws.remote_plan(&payload, &ws.settings, true, None).is_ok());
                 })

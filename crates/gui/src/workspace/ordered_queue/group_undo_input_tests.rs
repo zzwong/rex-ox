@@ -22,6 +22,7 @@ use crate::{
 };
 
 mod edges;
+mod lost_reply;
 
 const WAIT: Duration = Duration::from_secs(2);
 const QUIET: Duration = Duration::from_millis(35);
@@ -126,15 +127,19 @@ impl Lab {
         call
     }
 
-    fn finished(&mut self) {
+    fn completion(&mut self) -> Msg {
         self.rt.block_on(async {
             while let Some(msg) = timeout(WAIT, self.results.recv()).await.unwrap() {
                 if matches!(msg, Msg::UndoFinished { .. }) {
-                    return;
+                    return msg;
                 }
             }
             panic!("missing UndoFinished");
-        });
+        })
+    }
+
+    fn finished(&mut self) {
+        drop(self.completion());
     }
 }
 
