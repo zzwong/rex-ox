@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::{
     FocusView, Msg, SurfaceKey, Workspace,
+    keyboard::{KeyRepeat, PressId},
     pane_focus::{FocusCompletion, FocusReply},
     presenter_window::surface_target::SurfaceTarget,
     presenters::Presenter,
@@ -39,8 +40,43 @@ pub(super) const TEXT_NOT_SENT: &str =
     "Text not sent. Rex has not confirmed the pane you moved to, so the keys around it were not sent either.";
 
 enum Held {
-    Key { key: RexKey, prefix: Vec<String>, physical: Option<PhysicalKey>, typed_at: u64 },
-    Release { code: u32, mods: Modifiers },
+    Key {
+        key: RexKey,
+        prefix: Vec<String>,
+        physical: Option<PhysicalKey>,
+        typed_at: u64,
+        press: Option<DirectionalPress>,
+    },
+    Release {
+        code: u32,
+        mods: Modifiers,
+    },
+}
+
+struct DownPress {
+    release_size: usize,
+    press: Option<DirectionalPress>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DirectionalPress {
+    id: PressId,
+    terminal_repeat: Option<TerminalRepeat>,
+}
+
+impl DirectionalPress {
+    fn new(id: PressId, kind: &KeyRepeat) -> Self {
+        let terminal_repeat = match kind {
+            KeyRepeat::Terminal { alt_press_shift } => Some(TerminalRepeat { alt_press_shift: *alt_press_shift }),
+            _ => None,
+        };
+        Self { id, terminal_repeat }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TerminalRepeat {
+    pub(super) alt_press_shift: Option<bool>,
 }
 
 /// The mutation's own reply, kept apart from reads that only observe the session.
@@ -92,6 +128,7 @@ enum Proof {
     At(u64),
     Other,
     Missing,
+    Superseded,
 }
 
 enum Outcome {
@@ -108,13 +145,13 @@ pub(super) struct DirectionalHold {
     // Main must also show the tab; a tab or pane window shows it regardless of Rex's active tab.
     require_active: bool,
     reply: FocusReply,
+    choice: FocusReply,
     typed: Arc<AtomicBool>,
     started: Instant,
     events: VecDeque<Held>,
     counted: usize,
     bytes: usize,
-    /// Held presses, with the size their release counts.
-    down: HashMap<u32, usize>,
+    down: HashMap<u32, DownPress>,
     views: Vec<SeenView>,
     gone: bool,
     refused: Option<&'static str>,
@@ -147,7 +184,7 @@ impl DirectionalHold {
             Some(FocusView::Confirmed(at)) => match self.views.iter().find(|seen| seen.revision == at) {
                 Some(seen) if seen.focused => Proof::At(at),
                 Some(_) => Proof::Other,
-                None if self.views.iter().any(|seen| seen.revision > at) => Proof::Missing,
+                None if self.views.iter().any(|seen| seen.revision > at) => Proof::Superseded,
                 None => Proof::Wait,
             },
             Some(FocusView::Unanswered(_)) => Proof::Missing,
@@ -213,7 +250,7 @@ impl Workspace {
         // A zoom-hidden pane still counts, as in directional choice.
         let usable = self.directional_blocks().get(target.block.as_str()) == Some(&presenter(key))
             && self.pane_availability(&target.block).is_none();
-        let (sender, reply) = watch::channel(None);
+        let (sender, mut reply) = watch::channel(None);
         let typed = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
         let tx = self.msg_tx.clone();
@@ -223,6 +260,7 @@ impl Workspace {
             tab,
             require_active,
             reply: reply.clone(),
+            choice: completed.reply.subscribe(),
             typed,
             started,
             events: VecDeque::new(),
@@ -242,7 +280,16 @@ impl Workspace {
         self.directional_holds.insert(key, hold);
         let tx = self.msg_tx.clone();
         self.rt.spawn(async move {
-            tokio::time::sleep_until((started + DEADLINE).into()).await;
+            let deadline = tokio::time::sleep_until((started + DEADLINE).into());
+            tokio::pin!(deadline);
+            tokio::select! {
+                _ = &mut deadline => {}
+                _ = reply.changed() => {
+                    // A refusal closes the channel without naming a revision to wake the window.
+                    let _ = tx.send(Msg::DirectionalHold);
+                    deadline.await;
+                }
+            }
             let _ = tx.send(Msg::DirectionalHold);
         });
     }
@@ -296,6 +343,16 @@ impl Workspace {
         self.settle_directional_hold_now(surface, cx) || self.directional_floor_pending(surface)
     }
 
+    pub(super) fn main_directional_terminal_repeat(&self) -> Option<TerminalRepeat> {
+        let code = super::terminal_keys::down_code()?;
+        self.directional_holds
+            .get(&SurfaceKey::Main)
+            .and_then(|hold| hold.down.get(&code))
+            .and_then(|down| down.press)
+            .or_else(|| self.surface.held_terminal_keys.get(&code)?.directional_press)?
+            .terminal_repeat
+    }
+
     /// Returns whether the hold took or refused the key.
     pub(super) fn hold_directional_key(
         &mut self,
@@ -306,8 +363,20 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.settle_directional_hold(surface, held, cx) {
-            return key.action != "repeat" && self.refuse_below_directional_floor(surface, KEYS_NOT_SENT);
+        let press = (surface == SurfaceKey::Main)
+            .then(|| self.repeat_press(key, physical))
+            .flatten()
+            .map(|(id, kind)| DirectionalPress::new(id, kind));
+        let press_id = press.map(|press| press.id);
+        let holding = self.settle_directional_hold(surface, held, cx);
+        let floor_refused =
+            !holding && key.action != "repeat" && self.refuse_below_directional_floor(surface, KEYS_NOT_SENT);
+        if !holding && !floor_refused {
+            return false;
+        }
+        if floor_refused {
+            self.clear_repeat_for_press(press_id);
+            return true;
         }
         let typed_at = self.view_floor();
         let hold = self.directional_holds.get_mut(&surface).unwrap();
@@ -316,20 +385,21 @@ impl Workspace {
             return false;
         }
         if let Some(notice) = hold.refused {
+            self.clear_repeat_for_press(press_id);
             self.directional_hold_notice(surface, notice);
             return true;
         }
         if !hold.admit(key_size(key, prefix)) {
+            self.clear_repeat_for_press(press_id);
             self.refuse_directional_input(surface, TOO_MANY, true);
             return true;
         }
-        if key.action == "press"
-            && let Some(physical) = physical
-        {
-            hold.down.insert(physical.code, key.key.len());
+        if let Some(physical) = physical.filter(|_| key.action == "press") {
+            held.remove(&physical.code);
+            hold.down.insert(physical.code, DownPress { release_size: key.key.len(), press });
         }
         hold.typed.store(true, Ordering::Relaxed);
-        hold.events.push_back(Held::Key { key: key.clone(), prefix: prefix.to_vec(), physical, typed_at });
+        hold.events.push_back(Held::Key { key: key.clone(), prefix: prefix.to_vec(), physical, typed_at, press });
         self.note_pane_key();
         true
     }
@@ -337,8 +407,8 @@ impl Workspace {
     /// Returns whether the hold took the release because it holds the press.
     pub(super) fn hold_directional_release(&mut self, surface: SurfaceKey, code: u32, mods: Modifiers) -> bool {
         let Some(hold) = self.directional_holds.get_mut(&surface) else { return false };
-        let Some(size) = hold.down.remove(&code) else { return false };
-        if hold.admit(size) {
+        let Some(press) = hold.down.remove(&code) else { return false };
+        if hold.admit(press.release_size) {
             hold.events.push_back(Held::Release { code, mods });
         } else {
             self.refuse_directional_input(surface, TOO_MANY, true);
@@ -370,7 +440,18 @@ impl Workspace {
         true
     }
 
+    fn clear_repeat_for_discarded_hold(&mut self, surface: SurfaceKey) {
+        let Some((record, _)) = &self.key_repeat else { return };
+        let press = record.press;
+        if self.directional_holds.get(&surface).is_some_and(|hold| {
+            hold.events.iter().any(|event| matches!(event, Held::Key { press: Some(p), .. } if p.id == press))
+        }) {
+            self.clear_repeat_for_press(Some(press));
+        }
+    }
+
     fn refuse_directional_input(&mut self, surface: SurfaceKey, notice: &'static str, always: bool) {
+        self.clear_repeat_for_discarded_hold(surface);
         let Some(hold) = self.directional_holds.get_mut(&surface) else { return };
         let shown = always || hold.holds_keys();
         hold.drop_events();
@@ -386,9 +467,16 @@ impl Workspace {
         if self.directional_holds.get(&surface).is_some_and(DirectionalHold::holds_keys) {
             self.directional_hold_notice(surface, notice);
         }
+        self.clear_repeat_for_discarded_hold(surface);
         let Some(hold) = self.directional_holds.remove(&surface) else { return };
-        if let Some(revision) = hold.replied() {
-            self.raise_directional_floor(FloorReply { target: hold.target, revision, started: hold.started });
+        self.retire_directional_focus_choice(surface, &hold.choice);
+        // The normal refresh grace period must not reopen the stale route when the hold expires.
+        let announced = (hold.started.elapsed() >= DEADLINE && self.hold_live(&hold, surface))
+            .then(|| self.displayed.announcements().latest(&hold.target.session))
+            .flatten()
+            .filter(|&revision| revision > self.view_floor());
+        if let Some(revision) = hold.replied().max(announced) {
+            self.raise_directional_floor_at(hold.target, revision, hold.started);
         }
     }
 
@@ -436,8 +524,9 @@ impl Workspace {
         }
         let expired = hold.started.elapsed() >= DEADLINE;
         if hold.refused.is_some() {
-            // Once Rex answers, the surface's revision floor refuses what the hold did.
-            let settled = hold.reply.borrow().is_some() || hold.reply.has_changed().is_err();
+            // A peer's newer view can supply a route after the deadline, but cannot settle this move.
+            let settled = (hold.reply.borrow().is_some() || hold.reply.has_changed().is_err())
+                && !matches!(hold.proof(), Proof::Superseded);
             return if settled || expired { Outcome::End(KEYS_NOT_SENT) } else { Outcome::Wait };
         }
         if expired {
@@ -449,7 +538,7 @@ impl Workspace {
         }
         match hold.proof() {
             Proof::Wait => Outcome::Wait,
-            Proof::Missing => Outcome::Refuse(KEYS_NOT_SENT),
+            Proof::Missing | Proof::Superseded => Outcome::Refuse(KEYS_NOT_SENT),
             Proof::Other => Outcome::Refuse(OTHER_PANE),
             Proof::At(_) if self.directional_floor_pending(surface) => Outcome::Wait,
             Proof::At(revision) => match self.hold_route(surface) {
@@ -462,7 +551,10 @@ impl Workspace {
     }
 
     pub(super) fn raise_directional_floor(&mut self, reply: FloorReply) {
-        let FloorReply { target, revision, started } = reply;
+        self.raise_directional_floor_at(reply.target, reply.revision, reply.started);
+    }
+
+    fn raise_directional_floor_at(&mut self, target: SurfaceTarget, revision: u64, started: Instant) {
         let surface = target.surface_key();
         if !target.same_connection(self) || !self.has_surface(surface) {
             return;
@@ -516,19 +608,11 @@ impl Workspace {
 
     /// A composition keeps its target until it commits, which may be after the floor clears.
     pub(super) fn main_composition_target(&mut self, cx: &mut Context<Self>) -> Option<SurfaceTarget> {
+        self.settle_directional_hold_now(SurfaceKey::Main, cx);
         if self.refuse_below_directional_floor(SurfaceKey::Main, TEXT_NOT_SENT) {
             return None;
         }
         self.main_surface_target(cx)
-    }
-
-    /// A released binding sees only `&Workspace`, so its notice waits for the next message.
-    pub(super) fn binding_below_directional_floor(&self, surface: SurfaceKey) -> bool {
-        let below = self.directional_floor_pending(surface);
-        if below {
-            let _ = self.msg_tx.send(Msg::DirectionalFloorNotice(surface));
-        }
-        below
     }
 
     fn settle_directional_floors(&mut self) {
@@ -611,7 +695,7 @@ impl Workspace {
             None => false,
             Some(Outcome::Deliver(confirmed, target)) => {
                 let hold = self.directional_holds.remove(&surface).unwrap();
-                self.deliver_directional_hold(surface, hold, held, confirmed, target, cx);
+                self.deliver_directional_hold(hold, held, confirmed, target, cx);
                 false
             }
             Some(_) => true,
@@ -619,7 +703,7 @@ impl Workspace {
     }
 
     /// Like `settle_directional_hold`, for callers that don't hold the surface's pressed keys.
-    fn settle_directional_hold_now(&mut self, surface: SurfaceKey, cx: &mut Context<Self>) -> bool {
+    pub(super) fn settle_directional_hold_now(&mut self, surface: SurfaceKey, cx: &mut Context<Self>) -> bool {
         if surface == SurfaceKey::Main && self.surface.key == SurfaceKey::Main {
             let mut held = std::mem::take(&mut self.surface.held_terminal_keys);
             let pending = self.settle_directional_hold(surface, &mut held, cx);
@@ -666,7 +750,6 @@ impl Workspace {
     /// Sends the whole queue in one pass, so no hold is ever partly delivered.
     fn deliver_directional_hold(
         &mut self,
-        surface: SurfaceKey,
         hold: DirectionalHold,
         held: &mut HeldKeys,
         confirmed: u64,
@@ -676,9 +759,17 @@ impl Workspace {
         let mut moved_away = false;
         for event in &hold.events {
             match event {
-                Held::Key { typed_at, .. } if hold.moved_away(confirmed, *typed_at) => moved_away = true,
-                Held::Key { key, prefix, physical, .. } => {
+                Held::Key { typed_at, press, .. } if hold.moved_away(confirmed, *typed_at) => {
+                    self.clear_repeat_for_press(press.map(|press| press.id));
+                    moved_away = true;
+                }
+                Held::Key { key, prefix, physical, press, .. } => {
                     self.send_surface_key(held, Some(target.clone()), key.clone(), prefix, *physical, cx);
+                    if let Some(press) = press
+                        && let Some(sent) = physical.and_then(|physical| held.get_mut(&physical.code))
+                    {
+                        sent.directional_press = Some(*press);
+                    }
                 }
                 Held::Release { code, mods } => {
                     if let Some(key) = held.remove(code) {
@@ -688,7 +779,7 @@ impl Workspace {
             }
         }
         if moved_away {
-            self.show_directional_hold_notice(surface, target.connection, OTHER_PANE);
+            self.show_directional_hold_notice(target.surface_key(), target.connection, OTHER_PANE);
         }
         cx.notify();
     }

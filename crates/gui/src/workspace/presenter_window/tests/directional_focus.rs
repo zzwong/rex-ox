@@ -116,7 +116,7 @@ fn tab_window_directional_focus_reaches_a_tile_from_a_fullscreen_float() {
     });
 }
 
-fn cancelled_direction(name: &str, reselect_before_notice: bool) {
+fn cancelled_direction(name: &str, reselect_before_notice: bool, expire_before_submission: bool) {
     with_focus_test(name, move |owner, cx| {
         let (rt, mut peer, mut messages, detached, mut view) = owner
             .update(cx, |ws, _, cx| {
@@ -135,13 +135,18 @@ fn cancelled_direction(name: &str, reselect_before_notice: bool) {
         let stage = SurfaceKey::Presenter(token);
         press(detached, cx, &binding_press());
         owner
-            .update(cx, |ws, _, _| {
+            .update(cx, |ws, _, cx| {
                 let choice = ws.surface_for(stage).unwrap().presenter_pane_focus.as_ref().unwrap();
                 assert_eq!(choice.block(), TARGET);
                 view["revision"] = json!(2);
                 view["windows"][1]["layers"][1]["state"] = json!("minimized");
                 show_test_snapshot(ws, view.clone());
                 ws.presenters_view_installed();
+                if expire_before_submission {
+                    ws.age_directional_hold(stage, crate::workspace::directional_hold::DEADLINE);
+                    ws.drain_directional_holds(cx);
+                    assert_eq!(ws.directional_hold_len(stage), None);
+                }
             })
             .unwrap();
         admit_surface_submission(owner, cx, &rt, &mut messages);
@@ -196,12 +201,17 @@ fn cancelled_direction(name: &str, reselect_before_notice: bool) {
 
 #[::core::prelude::v1::test]
 fn a_detached_tab_prompts_for_reselection_when_directional_focus_is_cancelled() {
-    cancelled_direction("a_detached_tab_prompts_for_reselection_when_directional_focus_is_cancelled", false);
+    cancelled_direction("a_detached_tab_prompts_for_reselection_when_directional_focus_is_cancelled", false, false);
+}
+
+#[::core::prelude::v1::test]
+fn a_detached_tab_requires_reselection_when_submission_is_cancelled_after_expiry() {
+    cancelled_direction("a_detached_tab_requires_reselection_when_submission_is_cancelled_after_expiry", false, true);
 }
 
 #[::core::prelude::v1::test]
 fn a_cancelled_directional_move_does_not_invalidate_a_newer_pane_choice() {
-    cancelled_direction("a_cancelled_directional_move_does_not_invalidate_a_newer_pane_choice", true);
+    cancelled_direction("a_cancelled_directional_move_does_not_invalidate_a_newer_pane_choice", true, false);
 }
 
 #[::core::prelude::v1::test]

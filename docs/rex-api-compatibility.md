@@ -2310,21 +2310,44 @@ keys are discarded with a notice and never go to another pane. The same
 happens 6 seconds after the move, or past 256 events or 16 KiB, where
 releases count toward both limits. A paste or text that no key press
 typed is refused and discards the held keys. A pointer choice, another
-command, another move or leaving the window ends the hold too. Whatever
-ends it, the window then refuses typing until the move settles. Every
-revision a move's reply names raises a floor for that window, even when
-the reply comes after 6 seconds or a later move has replaced the hold.
-Typing, pastes and forwarded key bindings are refused until the window
-has painted a view at or after the floor, or the connection drops or
-the session changes. A later move, a refused move or a switch that fails
-leaves the floor in place. If Rex never answered, typing resumes 6
-seconds after the move. Keys you type from then until a late reply
-reaches the window go to the pane the window shows, which may be the
-pane Rex left. When the view Rex named hasn't arrived 3 seconds
-after the move, `rex-gui` reads the session once, and a read that fails
-or returns an older view leaves the floor in place. Each notice shows
-once per hold. Releases and repeats of keys pressed before the move are
-not held: they take the route they would take without the hold.
+command, another move or leaving the window ends the hold too. Once the
+held keys are discarded, the hold can still refuse fresh typing until
+the move settles or 6 seconds pass. A peer's newer view does not
+confirm the move, but a tab window can use it for fresh typing once the
+hold ends.
+
+Every revision a move's reply names raises a floor for that window,
+even when the reply comes after 6 seconds or a later move has replaced
+the hold. Fresh typing, pastes, IME compositions and forwarded key
+bindings wait for the client to admit a view at or above the floor. If
+the hold expires while an announced newer view is still pending, that
+revision also raises the floor. A late reply still applies. A later
+move, a refused move or a switch that fails leaves the floor in place.
+The floor no longer applies if the connection drops or the session
+changes.
+
+Admitting a view and painting its focus are separate checks. The main
+window and Quick Terminal also wait for any pending view paint. A tab
+window that follows Rex focus waits for its own frame to show that
+focus. A tab window whose local pane choice owns input and a pane
+window do not wait for a separate focus paint.
+
+After expiry, if no newer view or reply revision is pending, fresh
+keys in a tab window, the main window or the Quick Terminal can go to
+the pane shown there, which may be the pane Rex left. A pane window
+keeps its local pane choice after expiry. If that choice is still
+unconfirmed, typing waits for confirmation or a new selection. If a
+move from a tab or pane window is cancelled before submission because
+the destination is no longer available, the window asks you to select a
+pane again, even after the hold expires.
+
+When the view Rex named hasn't arrived 3 seconds after the move,
+`rex-gui` reads the session once. A failed read or an older view leaves
+the floor in place. Each notice shows once per hold. Repeats and releases
+wait with held presses that carry a physical key identity. Literal AltGr
+text in tab and pane windows lacks that identity, so its held press does
+not repeat. Repeats and releases of keys pressed before the move take
+the route they would take without the hold.
 
 Both clients compare layout fractions from the server view. Pane gaps,
 minimum drawn sizes and cell rounding do not change the result. A pane

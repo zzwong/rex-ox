@@ -275,9 +275,13 @@ impl Announced {
         self.0.remove(session);
     }
 
+    pub fn latest(&self, session: &str) -> Option<u64> {
+        self.0.get(session).copied()
+    }
+
     /// Whether a change after `revision` of `session` has been announced.
     pub fn newer_than(&self, session: &str, revision: u64) -> bool {
-        self.0.get(session).is_some_and(|seen| *seen > revision)
+        self.latest(session).is_some_and(|seen| seen > revision)
     }
 }
 

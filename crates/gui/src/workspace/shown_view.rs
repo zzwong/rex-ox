@@ -28,8 +28,8 @@ impl Workspace {
                 frame
             }
             SurfaceKey::Presenter(_) => {
-                // A Pane Window or a locally selected pane has its own addressed input route.
-                if self.is_layer_stage() || self.surface.presenter_pane_focus.is_some() {
+                // Tab windows need paint history even if a local choice temporarily owns input.
+                if self.is_layer_stage() {
                     return;
                 }
                 let painted = &mut self.surface.presenter_painted_focus;

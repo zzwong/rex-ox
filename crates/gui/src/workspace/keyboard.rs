@@ -392,7 +392,27 @@ impl Workspace {
     }
 
     pub(super) fn remember_key(&mut self, k: &Keystroke, physical: Option<Physical>, repeat: KeyRepeat) {
-        self.key_repeat = Some((RepeatKey::new(k, physical), repeat));
+        self.key_press_generation += 1;
+        let press = PressId(self.key_press_generation);
+        self.key_repeat = Some((RepeatKey::new(press, k, physical), repeat));
+    }
+
+    pub(super) fn repeat_press(
+        &self,
+        key: &rex_core::keys::RexKey,
+        physical: Option<PhysicalKey>,
+    ) -> Option<(PressId, &KeyRepeat)> {
+        let (record, repeat) = self.key_repeat.as_ref()?;
+        let physical = physical?;
+        (key.action == "press" && record.code == Some(physical.code)).then_some((record.press, repeat))
+    }
+
+    pub(super) fn clear_repeat_for_press(&mut self, press: Option<PressId>) {
+        if let Some(press) = press
+            && self.key_repeat.as_ref().is_some_and(|(record, _)| record.press == press)
+        {
+            self.clear_key_repeat();
+        }
     }
 
     pub(super) fn repeat_for(&self, logical: &str, physical: Option<Physical>) -> Option<&KeyRepeat> {
@@ -524,6 +544,8 @@ impl Workspace {
                 }
                 Some(KeyRepeat::Terminal { .. }) => return KeyDispatch::Unpaired,
                 Some(KeyRepeat::Server) => {}
+                // A held terminal press still owns its repeats after painting clears its record.
+                None if self.main_directional_terminal_repeat().is_some() => return KeyDispatch::Unpaired,
                 _ => {
                     self.surface.typed_by = None;
                     cx.stop_propagation();
@@ -637,10 +659,16 @@ impl Workspace {
         if !self.main_stage_requires_address() {
             return self.on_key_down_ordinary(ev, window, cx);
         }
-        self.on_key_down_presenter(ev, window, cx);
+        self.on_key_down_presenter(ev, keys::current_physical(), window, cx);
     }
 
-    fn on_key_down_presenter(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_key_down_presenter(
+        &mut self,
+        ev: &KeyDownEvent,
+        physical: Option<Physical>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.stage_input_in(window) {
             return;
         }
@@ -688,7 +716,6 @@ impl Workspace {
             self.leader = None;
         }
         let k = &ev.keystroke;
-        let physical = keys::current_physical();
         if self.copy_mode_key(ev, physical, window, cx) {
             cx.stop_propagation();
             return;
@@ -727,10 +754,12 @@ impl Workspace {
             return;
         }
         let physical_key = dispatch.physical_key(ev);
-        let alt_press_shift = if ev.is_held
-            && let Some(KeyRepeat::Terminal { alt_press_shift }) = self.repeat_for(&k.key, physical)
-        {
-            *alt_press_shift
+        let alt_press_shift = if ev.is_held {
+            match self.repeat_for(&k.key, physical) {
+                Some(KeyRepeat::Terminal { alt_press_shift }) => *alt_press_shift,
+                None => self.main_directional_terminal_repeat().and_then(|repeat| repeat.alt_press_shift),
+                _ => None,
+            }
         } else {
             None
         };
@@ -791,6 +820,7 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        self.settle_directional_hold_now(super::SurfaceKey::Main, cx);
         if self.post_restore.is_some() {
             by.target = Some(None);
         }
@@ -837,10 +867,15 @@ fn is_modifier(key: &str) -> bool {
     matches!(key, "shift" | "control" | "alt" | "platform" | "function" | "capslock")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PressId(u64);
+
 /// X11 can resume an older key's repeat after a newer key is released.
 /// Match by position when possible so modifier changes cannot change the owner.
 pub(super) struct RepeatKey {
+    pub(super) press: PressId,
     identity: RepeatIdentity,
+    code: Option<u32>,
     pub(super) focus: Option<super::pane_focus::FocusReply>,
     pub(super) undo: Option<std::sync::Arc<super::group_undo_input::UndoInput>>,
 }
@@ -851,11 +886,11 @@ enum RepeatIdentity {
 }
 
 impl RepeatKey {
-    fn new(k: &Keystroke, physical: Option<Physical>) -> Self {
+    fn new(press: PressId, k: &Keystroke, physical: Option<Physical>) -> Self {
         let identity = physical
             .and_then(|p| p.name)
             .map_or_else(|| RepeatIdentity::Logical(k.key.clone()), RepeatIdentity::Physical);
-        Self { identity, focus: None, undo: None }
+        Self { press, identity, code: terminal_keys::down_code(), focus: None, undo: None }
     }
 
     // A shell without release reports has no KeyHold. Until the press is accepted,

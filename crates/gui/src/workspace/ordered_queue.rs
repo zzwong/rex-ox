@@ -16,10 +16,14 @@ use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 use super::{
     Attachments, FocusCompletion, Msg, SurfaceKey, SurfaceTarget, UndoOutcome, Workspace,
     close_history::{CloseHistory, UndoFinish},
+    directional_hold::KEYS_NOT_SENT,
     group_undo_input::{UndoInput, UndoInputGate},
-    image_paste, move_tab, navigation,
+    image_paste,
+    keyboard::PressId,
+    move_tab, navigation,
     pane_focus::{CancelledPresenterFocus, FocusCall},
     pane_write::{self, FailedPaneInput, PaneWrite},
+    presenter_window::surface_target::submit_surface,
     tiled_drag, transfer_tab,
 };
 use crate::drag_resize::{DragUpdate, Gesture};
@@ -61,6 +65,7 @@ pub(super) enum Ordered {
         key: rex_core::input::DeferredFocusKey,
         answered: oneshot::Receiver<bool>,
         focus: FocusCompletion,
+        press: Option<PressId>,
     },
     KeyAfterFocus {
         key: rex_core::input::DeferredFocusKey,
@@ -680,7 +685,7 @@ pub(super) async fn run_ordered(
                     if selects_block && focus.directional {
                         target.submit_directional_focus(&replies, submit).await
                     } else if method == "client.action" {
-                        target.submit_binding(&replies, focus, submit).await
+                        target.submit_binding(&replies, focus, None, submit).await
                     } else {
                         target.submit(&replies, move |_, _| submit()).await
                     }
@@ -759,22 +764,23 @@ pub(super) async fn run_ordered(
                 let _ = replies.send(Msg::PostRestoreView { token, control_id, connection, session, view });
                 continue;
             }
-            Ordered::BindingKey { key, answered, focus } => {
+            Ordered::BindingKey { key, answered, focus, press } => {
                 if let Some(target) = focus.surface.clone() {
-                    // A binding already has a reserved lane slot. Release it on this UI turn;
-                    // dropping the deferred key instead cancels the slot.
-                    if target.submit_binding(&replies, &focus, move || key.send().now_or_never()).await.is_none() {
+                    // Release the reserved lane slot in the same UI turn that validates the address.
+                    if target.submit_binding(&replies, &focus, press, move || key.send().now_or_never()).await.is_none()
+                    {
                         continue;
                     }
                 } else {
                     // A move's reply may have raised the floor while this binding waited behind it.
-                    let (clear, cleared) = oneshot::channel();
-                    let check = move |ws: &Workspace| {
-                        if !ws.binding_below_directional_floor(SurfaceKey::Main) {
-                            let _ = clear.send(());
+                    let permit = submit_surface(&replies, move |ws| {
+                        if ws.refuse_below_directional_floor(SurfaceKey::Main, KEYS_NOT_SENT) {
+                            ws.clear_repeat_for_press(press);
+                            return None;
                         }
-                    };
-                    if replies.send(Msg::SubmitSurface(Box::new(check))).is_err() || cleared.await.is_err() {
+                        Some(())
+                    });
+                    if permit.await.is_none() {
                         continue;
                     }
                     key.send().await;

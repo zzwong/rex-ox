@@ -89,6 +89,7 @@ pub(super) struct PresenterPaneFocus {
     revision: watch::Receiver<Option<FocusView>>,
     last_disagreement: Option<u64>,
     pub(super) needs_reselection: bool,
+    retired: bool,
     layer: Option<LayerChoice>,
 }
 
@@ -101,6 +102,14 @@ struct LayerChoice {
 impl PresenterPaneFocus {
     pub(super) fn block(&self) -> &str {
         &self.block
+    }
+
+    pub(super) fn owns_input(&self) -> bool {
+        !self.retired || self.needs_reselection
+    }
+
+    pub(super) fn retired_on_other_connection(&self, connection: u64) -> bool {
+        !self.owns_input() && self.connection != connection
     }
 
     fn matches(&self, view: SessionView<'_>) -> bool {
@@ -322,11 +331,11 @@ impl FocusCompletion {
             }
             Err(_) => None,
         };
-        if let (Some(hold), Ok(Some(revision))) = (&self.hold, result) {
-            hold.replied(revision);
-        }
         if let Some(revision) = needed_revision {
             let _ = self.reply.send(Some(revision));
+        }
+        if let (Some(hold), Ok(Some(revision))) = (&self.hold, result) {
+            hold.replied(revision);
         }
     }
 }
@@ -542,6 +551,26 @@ impl Workspace {
             self.choose_main_tab(&tab);
         }
         self.local_pane_focus = None;
+    }
+
+    pub(super) fn retire_directional_focus_choice(&mut self, surface: super::SurfaceKey, receipt: &FocusReply) {
+        use super::{SurfaceKey, presenters::Scope};
+        match surface {
+            SurfaceKey::Main => {
+                self.local_pane_focus.take_if(|choice| choice.revision.same_channel(receipt));
+            }
+            SurfaceKey::Presenter(token) if matches!(self.presenters.scope(token), Some(Scope::Tab(_))) => {
+                self.with_surface(surface, |ws| {
+                    if let Some(choice) = ws.surface.presenter_pane_focus.as_mut()
+                        && choice.revision.same_channel(receipt)
+                    {
+                        // Fall back to shown focus without losing the receipt for a late submission cancellation.
+                        choice.retired = true;
+                    }
+                });
+            }
+            SurfaceKey::Presenter(_) => {}
+        }
     }
 
     pub(super) fn clear_presenter_focus(&mut self) {
@@ -1028,6 +1057,7 @@ impl Workspace {
             .surface
             .presenter_pane_focus
             .as_ref()
+            .filter(|choice| choice.owns_input())
             .is_none_or(|choice| choice.input_block(target.connection, view).is_some())
             && !self.focus_request_pending(target.connection)
             && self.server_stage_focus_matches(&tab, block);
@@ -1039,6 +1069,7 @@ impl Workspace {
             revision: completed.reply.subscribe(),
             last_disagreement: None,
             needs_reselection: false,
+            retired: false,
             layer: self
                 .is_layer_stage()
                 .then(|| LayerChoice { last_match: None, confirmed: Cell::new(already_focused) }),

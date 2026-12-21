@@ -54,7 +54,7 @@ fn a_held_sequence_key_cannot_borrow_the_prefix_press() {
     let map = ServerKeymap::parse(&json!({"bindings": [{"keys": ["ctrl+b", "c"], "action": "client.tab.new"}]}));
     let mut state = KeyState::default();
     let prefix = event("b", true, false);
-    let last = RepeatKey::new(&prefix.keystroke, None);
+    let last = RepeatKey::new(PressId(1), &prefix.keystroke, None);
     let press = KeyPress::new(&prefix.keystroke, None).unwrap();
     assert_eq!(map.resolve(&mut state, &press, |_| true), Outcome::Wait { mode: None });
     let held = event("c", false, true);

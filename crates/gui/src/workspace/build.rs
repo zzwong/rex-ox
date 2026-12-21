@@ -385,6 +385,7 @@ impl Workspace {
             creators: rex_core::refresh::CreatorCache::new(),
             key_state: Default::default(),
             key_repeat: None,
+            key_press_generation: 0,
             queued: Vec::new(),
             settings_base: settings.clone(),
             settings,

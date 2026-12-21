@@ -8,7 +8,7 @@ use rex_core::{
 };
 
 use super::{
-    Ordered, Workspace, group_undo_input::UndoInput, pane_focus::FocusReply,
+    Ordered, Workspace, directional_hold::DirectionalPress, group_undo_input::UndoInput, pane_focus::FocusReply,
     presenter_window::surface_target::SurfaceTarget, switching::ReconnectInput,
 };
 use crate::term::Term;
@@ -22,6 +22,7 @@ fn reports_key_releases(term: &Term) -> bool {
 pub(super) struct HeldKey {
     input: Option<KeyHold>,
     surface: Option<SurfaceTarget>,
+    pub(super) directional_press: Option<DirectionalPress>,
     name: String,
     unshifted: u32,
 }
@@ -133,12 +134,14 @@ impl Workspace {
         captured: Option<Option<SurfaceTarget>>,
         cx: &mut Context<Self>,
     ) {
+        let press = self.repeat_press(&key, physical).map(|(id, _)| id);
         // Rex may run a binding on its own focus, so it can't wait behind held keys.
         self.end_directional_hold(super::SurfaceKey::Main);
         if !self.main_stage_requires_address() {
             return self.send_key_with_prefix_ordinary(key, prefix, physical, cx);
         }
         if self.refuse_during_directional_hold(super::SurfaceKey::Main, super::directional_hold::KEYS_NOT_SENT, cx) {
+            self.clear_repeat_for_press(press);
             return;
         }
         if self.reject_pending_session_input(cx)
@@ -160,7 +163,7 @@ impl Workspace {
         let (key, answered) = input.defer_binding_key(connection, self.shown_id(), &block, key.to_json(), prefix);
         let mut focus = self.expect_binding_focus();
         focus.surface = self.is_quick_terminal().then_some(target);
-        let _ = tx.send(Ordered::BindingKey { key, answered, focus });
+        let _ = tx.send(Ordered::BindingKey { key, answered, focus, press });
         self.prepare_terminal_input(&block, cx);
         self.note_pane_key();
         self.ends.typed(&block, Instant::now());
@@ -513,7 +516,13 @@ impl Workspace {
             if !repeat {
                 held.insert(
                     physical.code,
-                    HeldKey { input: hold, name: key.key, unshifted: key.unshifted, surface: Some(target.clone()) },
+                    HeldKey {
+                        input: hold,
+                        name: key.key,
+                        unshifted: key.unshifted,
+                        surface: Some(target.clone()),
+                        directional_press: None,
+                    },
                 );
             }
         } else {
@@ -712,9 +721,16 @@ impl Workspace {
     }
 
     pub(super) fn hold_terminal_key(&mut self, code: u32, key: RexKey, input: KeyHold) {
-        self.surface
-            .held_terminal_keys
-            .insert(code, HeldKey { input: Some(input), surface: None, name: key.key, unshifted: key.unshifted });
+        self.surface.held_terminal_keys.insert(
+            code,
+            HeldKey {
+                input: Some(input),
+                surface: None,
+                name: key.key,
+                unshifted: key.unshifted,
+                directional_press: None,
+            },
+        );
     }
 }
 

@@ -266,7 +266,18 @@ impl PresenterWindow {
         ws.presenter_command_target(self.token)
     }
 
-    fn capture_input_target(&self, cx: &mut Context<Self>) -> Option<SurfaceTarget> {
+    fn capture_input_target(&mut self, composing: bool, cx: &mut Context<Self>) -> Option<SurfaceTarget> {
+        let surface = SurfaceKey::Presenter(self.token);
+        let below_floor = self
+            .owner
+            .update(cx, |ws, cx| {
+                ws.settle_directional_hold(surface, &mut self.held, cx);
+                composing && ws.refuse_below_directional_floor(surface, directional_hold::TEXT_NOT_SENT)
+            })
+            .ok()?;
+        if below_floor {
+            return None;
+        }
         let target = self.input_target(cx);
         if target.is_none() {
             let _ = self.owner.update(cx, |ws, cx| ws.reject_unpainted_presenter_input(self.token, cx));
@@ -301,8 +312,9 @@ impl PresenterWindow {
         if !self.focus.is_focused(window) {
             return;
         }
-        let target = self.capture_input_target(cx);
-        if composing && self.composition.is_none() {
+        let starting_composition = composing && self.composition.is_none();
+        let target = self.capture_input_target(starting_composition, cx);
+        if starting_composition {
             self.composition = Some(target.clone());
         } else if !composing {
             self.composition = None;
@@ -526,7 +538,7 @@ impl EntityInputHandler for PresenterWindow {
         } else if let Some((target, by)) = typed {
             (target, Some(by))
         } else {
-            (self.capture_input_target(cx), None)
+            (self.capture_input_target(false, cx), None)
         };
         let physical = by.as_ref().and_then(|by| by.physical_key(text, terminal_keys::down_code()));
         // Only a key's own commit can wait for a directional choice; other text has no key behind it.
@@ -559,7 +571,7 @@ impl EntityInputHandler for PresenterWindow {
         let has_mark = self.marked.is_some();
         self.empty_preedit.mark(has_mark, text.is_empty());
         if self.composition.is_none() && (!text.is_empty() || self.empty_preedit == EmptyPreedit::ComposingKey) {
-            self.composition = Some(self.capture_input_target(cx));
+            self.composition = Some(self.capture_input_target(true, cx));
         }
         self.typed = None;
         self.marked = (!text.is_empty()).then(|| text.into());
