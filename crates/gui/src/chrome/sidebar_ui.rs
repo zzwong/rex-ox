@@ -724,7 +724,7 @@ impl Workspace {
             let rows = host_filter_menu_rows(&hosts, ws.sidebar_state.host_filter(), &online);
             ws.open_context_menu(rows, None, point(at.x, at.y - px(16.0)), cx);
             ws.host_filter_menu = true;
-            crate::tooltip::forget("show-tab-filter");
+            ws.hover_tips.forget("show-tab-filter");
         });
     }
 
@@ -815,7 +815,7 @@ mod tests {
                 draw(cx);
                 let shown = workspace
                     .update(cx, |ws, _, _| {
-                        ws.hover_tip.as_ref().map(|shown| {
+                        ws.hover_tips.shown().map(|shown| {
                             matches!(&shown.hover.body, crate::tooltip::Body::Text { label, .. } if label == crate::toolbar::CLOSE_TAB)
                         })
                     })
@@ -823,17 +823,92 @@ mod tests {
                 assert_eq!(shown, Some(true));
                 workspace
                     .update(cx, |ws, _, _| {
-                        ws.hover_tip.as_mut().expect("the close tooltip").at -=
-                            crate::tooltip::DELAY + std::time::Duration::from_millis(20);
+                        ws.hover_tips.make_due_for_test();
                     })
                     .unwrap();
 
                 workspace.update(cx, |ws, _, _| ws.on_view(view(2, &["fixture-tab-0"]))).unwrap();
                 draw_once(cx);
-                let hovered = cx.update(|window, _| crate::tooltip::hovered(window).map(|hover| hover.key));
+                let hovered = workspace
+                    .update(cx, |ws, window, _| ws.hover_tips.latest_for_test(window).map(|hover| hover.key))
+                    .unwrap();
                 assert!(hovered.is_none_or(|key| !key.ends_with("close:fixture:fixture-tab-1")));
                 draw_once(cx);
-                assert!(workspace.update(cx, |ws, _, _| ws.hover_tip.is_none()).unwrap());
+                assert!(workspace.update(cx, |ws, _, _| ws.hover_tips.shown().is_none()).unwrap());
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_sidebar_hover_card_tracks_a_rename_and_stays_dismissed_until_leave() {
+        use crate::tooltip::Body;
+        use crate::workspace::tests::{install_test_switch, with_test_native_input_workspace};
+
+        let view = |revision, title| {
+            json!({
+                "session_id": "fixture",
+                "revision": revision,
+                "active_window_id": "fixture-tab",
+                "windows": [{"window_id": "fixture-tab", "label": title}],
+            })
+        };
+        with_test_native_input_workspace(
+            module_path!(),
+            "a_sidebar_hover_card_tracks_a_rename_and_stays_dismissed_until_leave",
+            |workspace, cx| {
+                cx.simulate_resize(size(px(1000.0), px(700.0)));
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        ws.settings.toolbar_layout = ToolbarLayout::Left;
+                        ws.settings.toolbar_behavior = ToolbarBehavior::AlwaysShow;
+                        ws.sidebar_open = true;
+                        ws.motion = Style::Off;
+                        assert!(install_test_switch(ws, "fixture", view(1, "Lab Alpha"), cx));
+                        ws.sessions.load(
+                            vec![rex_core::session::SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                            0,
+                            ws.sessions.epoch(),
+                        );
+                    })
+                    .unwrap();
+                let draw = |cx: &mut VisualTestContext| {
+                    for _ in 0..2 {
+                        cx.update(|window, cx| {
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                        });
+                    }
+                };
+                draw(cx);
+                let row = cx.debug_bounds("sidebar-title:w:fixture-tab").expect("the tab row").center();
+                cx.simulate_mouse_move(row, None, Modifiers::default());
+                draw(cx);
+                let at = workspace
+                    .update(cx, |ws, _, _| {
+                        let shown = ws.hover_tips.shown().expect("the sidebar card");
+                        assert!(matches!(&shown.hover.body, Body::SidebarTab(tab) if tab.title == "Lab Alpha"));
+                        ws.hover_tips.make_due_for_test()
+                    })
+                    .unwrap();
+                draw(cx);
+
+                workspace.update(cx, |ws, _, _| ws.on_view(view(2, "Lab Beta"))).unwrap();
+                draw(cx);
+                workspace
+                    .update(cx, |ws, _, _| {
+                        let shown = ws.hover_tips.shown().expect("the card stays open during a rename");
+                        assert!(matches!(&shown.hover.body, Body::SidebarTab(tab) if tab.title == "Lab Beta"));
+                        assert_eq!(shown.at, at, "the rename does not restart the delay");
+                        assert!(ws.dismiss_card());
+                    })
+                    .unwrap();
+                draw(cx);
+                assert!(workspace.update(cx, |ws, _, _| ws.hover_tips.shown().is_none()).unwrap());
+                cx.simulate_mouse_move(gpui_kit::point(px(700.0), px(450.0)), None, Modifiers::default());
+                draw(cx);
+                cx.simulate_mouse_move(row, None, Modifiers::default());
+                draw(cx);
+                assert!(workspace.update(cx, |ws, _, _| ws.hover_tips.shown().is_some()).unwrap());
             },
         );
     }

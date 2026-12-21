@@ -55,21 +55,22 @@ fn removing_a_tab_clears_its_toolbar_close_tooltip_without_pointer_motion() {
             draw(cx);
             workspace
                 .update(cx, |ws, _, _| {
-                    ws.hover_tip.as_mut().expect("the close tooltip").at -=
-                        crate::tooltip::DELAY + std::time::Duration::from_millis(20);
+                    ws.hover_tips.make_due_for_test();
                 })
                 .unwrap();
             draw_once(cx);
             let shown =
-                workspace.update(cx, |ws, _, _| ws.hover_tip.as_ref().map(|shown| shown.hover.key.clone())).unwrap();
+                workspace.update(cx, |ws, _, _| ws.hover_tips.shown().map(|shown| shown.hover.key.clone())).unwrap();
             assert_eq!(shown.as_deref(), Some("tab-close:fixture-tab-1"));
 
             workspace.update(cx, |ws, _, _| ws.on_view(view(2, &["fixture-tab-0"]))).unwrap();
             draw_once(cx);
-            let hovered = cx.update(|window, _| crate::tooltip::hovered(window).map(|hover| hover.key));
+            let hovered = workspace
+                .update(cx, |ws, window, _| ws.hover_tips.latest_for_test(window).map(|hover| hover.key))
+                .unwrap();
             assert_ne!(hovered.as_deref(), Some("tab-close:fixture-tab-1"));
             draw_once(cx);
-            assert!(workspace.update(cx, |ws, _, _| ws.hover_tip.is_none()).unwrap());
+            assert!(workspace.update(cx, |ws, _, _| ws.hover_tips.shown().is_none()).unwrap());
         },
     );
 }
