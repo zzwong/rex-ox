@@ -596,7 +596,7 @@ servers for This Computer and the saved remote host.
 | One remote folder | Opens **Upload to Pane Folder…** confirmation. Cancel sends nothing and pastes nothing. This Computer does not offer this confirmation for a drop. | One tar stream copies the folder, including a nested file and empty subfolder, and pastes the folder path. |
 | 17 remote files | Shows a notice and sends no upload. | 17 serial tar streams copy the files and paste all 17 paths together. |
 | One file on This Computer | Uploads a copy and pastes its server storage path. | Pastes the readable original path with no stream and no copy. |
-| Cancel after sending one item and part of the next | Closing the second upload stream before its end marker closed the sibling with 1001. At one second, there were no new files and no input. The upload tree had one new empty directory on the snapshots and two on stable 1.0.1. | The first stream had returned 1000. Closing the second before its end marker left no new files and no input at one and 65 seconds. One new empty directory remained in the upload tree at both samples. |
+| Cancel after sending one item and part of the next | Closing the second upload stream before its end marker closed the sibling with 1001. At one second, there were no new files and no input. The initially empty upload tree had two new empty directories on each tested build. | The first stream had returned 1000. Closing the second before its end marker left no new files and no input at one and 65 seconds. One new empty directory remained in the upload tree at both samples. |
 
 The four raw drop cases matched on snapshot.3468 at r51, r52 and r55,
 and on snapshot.3518 and snapshot.3555 at r57. Copied bytes matched, and

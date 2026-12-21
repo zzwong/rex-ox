@@ -368,6 +368,9 @@ def run(peer, lab, build):
     sample_files(folder, 1)
     sample_files(folder / "child", 1)
     (folder / "empty").mkdir()
+    # Use an empty upload tree so the legacy cleanup counts are comparable.
+    if peer.revision in (31, 55, 57):
+        cancelled_upload(peer, lab, three[:2])
     capabilities(peer, lab, three[0], pre_copy=build == "1.0.2-snapshot.3416")
     if peer.revision >= 49:
         successful_drop(peer, lab, "local-file", three[:1], local=True)
@@ -378,8 +381,6 @@ def run(peer, lab, build):
         cancelled_drop(peer, lab, three[:2])
     if peer.revision in (55, 57):
         shell_prompt_drop(peer, lab, three[0])
-    if peer.revision in (31, 55, 57):
-        cancelled_upload(peer, lab, three[:2])
 
 
 def main():
