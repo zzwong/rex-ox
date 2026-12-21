@@ -130,7 +130,10 @@ impl Workspace {
             Some(DroppedState::Ports { session, block }) => {
                 self.recover_forward_hints(connection, seq, session, block, cx)
             }
-            Some(DroppedState::Hosts) => self.invalidate_home_hosts(None, cx),
+            Some(DroppedState::Hosts) => {
+                self.on_pane_hosts_changed(connection, seq, event, cx);
+                self.invalidate_home_hosts(None, cx);
+            }
             Some(DroppedState::Keymap) => self.queue_repair(Projection::Keymap, seq),
             Some(DroppedState::Creators) => {
                 if let Some(fetch) = self.creators.invalidate_gap(Some(seq)) {

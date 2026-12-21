@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{prelude::*, *};
 use rex_core::{program::Program, view::Window as RexWindow};
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     icons::{self, IconName},
@@ -60,6 +59,8 @@ pub enum HeaderBtn {
 
 mod accessibility;
 pub(crate) use accessibility::{HeaderAction, HeaderNode};
+pub(crate) mod title;
+use title::HeaderTitle;
 #[cfg(test)]
 mod window_controls_tests;
 
@@ -238,40 +239,6 @@ pub(crate) fn ui_run(text: &str, c: Hsla, weight: FontWeight) -> TextRun {
         underline: None,
         strikethrough: None,
     }
-}
-
-/// Shapes `text` to fit `max` wide, ending in an ellipsis when it doesn't.
-fn fitted(text: &str, size: Pixels, c: Hsla, weight: FontWeight, max: f32, window: &mut Window) -> Option<ShapedLine> {
-    if max < 12.0 || text.is_empty() {
-        return None;
-    }
-    let shape = |t: String, window: &mut Window| {
-        let run = ui_run(&t, c, weight);
-        window.text_system().shape_line(t.into(), size, &[run], None)
-    };
-    let line = shape(text.to_owned(), window);
-    if line.width.as_f32() <= max {
-        return Some(line);
-    }
-    // Measure whole prefixes. A visual glyph index need not follow the
-    // logical order of mixed-direction text or end on a grapheme boundary.
-    let cuts: Vec<_> = text.grapheme_indices(true).skip(1).map(|(i, _)| i).collect();
-    let mut best = None;
-    let mut remaining = cuts.as_slice();
-    while !remaining.is_empty() {
-        let mid = remaining.len() / 2;
-        let head = text[..remaining[mid]].trim_end();
-        let line = shape(format!("{head}…"), window);
-        if line.width.as_f32() <= max {
-            if !head.is_empty() {
-                best = Some(line);
-            }
-            remaining = &remaining[mid + 1..];
-        } else {
-            remaining = &remaining[..mid];
-        }
-    }
-    best
 }
 
 fn button_icon(btn: HeaderBtn, zoomed: bool) -> crate::icons::IconName {
@@ -530,8 +497,8 @@ struct TitleLine {
 
 fn title_line(
     bar: Bounds<Pixels>,
-    title: &str,
-    ink: Hsla,
+    title: HeaderTitle<'_>,
+    ink: [Hsla; 2],
     max: f32,
     reserve_icon: bool,
     window: &mut Window,
@@ -540,7 +507,7 @@ fn title_line(
     // Keep up to three em for the name before restoring the tile. As the
     // pane grows, the icon must never replace letters already on screen.
     let room = if reserve_icon && max >= TITLE_MIN { beside } else { beside.max(max.min(3.0 * TITLE_SIZE)) };
-    let line = fitted(title, px(TITLE_SIZE), ink, FontWeight::MEDIUM, room, window)?;
+    let line = title.shape(room, ink, window)?;
     let beside_icon = line.width <= px(beside);
     let offset = if beside_icon { TITLE_START } else { TITLE_ICON_PAD };
     Some(TitleLine { at: bar.origin + point(px(offset), px(0.0)), line, beside_icon })
@@ -549,9 +516,9 @@ fn title_line(
 /// The icon and title at a bar's left, in no more than `max` width.
 fn paint_title(
     bar: Bounds<Pixels>,
-    title: &str,
+    title: HeaderTitle<'_>,
     icon: TitleIcon,
-    ink: Hsla,
+    ink: [Hsla; 2],
     max: f32,
     window: &mut Window,
     cx: &mut App,
@@ -567,7 +534,7 @@ fn paint_title(
     match icon {
         TitleIcon::Program(tile) if tile.colour => Some(HeaderArtwork { tile, slot, clip: window.content_mask() }),
         _ => {
-            icon.paint(slot, ink, window, cx);
+            icon.paint(slot, ink[0], window, cx);
             None
         }
     }
@@ -637,9 +604,15 @@ impl Workspace {
             ShelfTitle::Overflow(n) => (format!("+{n} more"), TitleIcon::glyph(IconName::Layers2)),
         };
         let bar = Bounds { size: size(r.size.width, r.size.height.min(px(30.0))), ..r };
-        if let Some(artwork) =
-            paint_title(bar, &title, icon, alpha(self.theme.text, opacity), r.size.width.as_f32() - 18.0, window, cx)
-        {
+        if let Some(artwork) = paint_title(
+            bar,
+            HeaderTitle::plain(&title),
+            icon,
+            [alpha(self.theme.text, opacity), alpha(self.theme.muted, opacity)],
+            r.size.width.as_f32() - 18.0,
+            window,
+            cx,
+        ) {
             artwork.paint(window, cx);
         }
     }
@@ -1076,8 +1049,11 @@ impl Workspace {
         let title_max = layout.title_max();
         let HeaderLayout { title, toggle, buttons } = layout;
         let presentation = self.block_presentation(block);
-        let mut ink = header_ink(color(if is_focus { theme.text } else { theme.muted }), contrast_bg, 4.5);
-        ink.a *= shown;
+        let ink = [if is_focus { theme.text } else { theme.muted }, theme.muted].map(|color_rgb| {
+            let mut ink = header_ink(color(color_rgb), contrast_bg, 4.5);
+            ink.a *= shown;
+            ink
+        });
         let icon = if self.shows_drag_handle(block, hb, hovered)
             && let Some(bounds) = drag_handle_rect(title, title_max)
         {
@@ -1116,7 +1092,8 @@ impl Workspace {
                     crate::bounds::painted(format!("pane-drag-handle:{block}"), bounds, window);
                 }
             }
-            let artwork = paint_title(title, &presentation.title, icon, ink, title_max, window, cx);
+            let label = HeaderTitle { base: &presentation.title, host: self.pane_host_label(block) };
+            let artwork = paint_title(title, label, icon, ink, title_max, window, cx);
             if let Some(allow) = allow {
                 if crate::bounds::enabled() && allow.zoomed {
                     crate::bounds::painted(format!("pane-zoomed:{block}"), hb, window);
@@ -1186,12 +1163,14 @@ impl Workspace {
         let header_veil = fade.header_veil();
         let veil = (header_veil > 0.0).then_some((theme.chrome, header_veil));
         let contrast_bg = tint.map(|_| HeaderBackdrop { veil, ..HeaderBackdrop::solid(surface) });
-        let ink = header_ink(color(if focused { theme.text } else { theme.muted }), contrast_bg, 4.5);
+        let ink = [if focused { theme.text } else { theme.muted }, theme.muted]
+            .map(|color_rgb| header_ink(color(color_rgb), contrast_bg, 4.5));
         let animating = self.surface.float_shelf.animating(&f.layer);
         let look = MarkLook { focused, fade: 1.0, show_artwork: show_artwork && !animating };
         let icon = self.header_mark(&block, presentation.view, look).unwrap_or(TitleIcon::glyph(presentation.icon));
         let artwork = window.with_content_mask(Some(ContentMask { bounds: f_b }), |window| {
-            let artwork = paint_title(layout.title, &presentation.title, icon, ink, title_max, window, cx);
+            let label = HeaderTitle { base: &presentation.title, host: self.pane_host_label(&block) };
+            let artwork = paint_title(layout.title, label, icon, ink, title_max, window, cx);
             for (btn, b) in layout.buttons {
                 if crate::bounds::enabled() && !animating {
                     let name = match btn {

@@ -165,6 +165,7 @@ impl Workspace {
                 self.sidebar_swipe.reset();
             }
         });
+        self.observe_pane_hosts();
         self.settle_pane_availability();
         self.reconcile_post_restore();
         self.presenters_view_installed();

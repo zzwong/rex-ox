@@ -8,7 +8,7 @@ use super::{
     frame_viewport, icon_button,
 };
 use crate::{
-    header::{BTN, BTN_RADIUS},
+    header::{BTN, BTN_RADIUS, title::HeaderTitle},
     icons::{IconName, compact, icon},
     settings::ToolbarBehavior,
     theme::{Theme, alpha, color},
@@ -27,14 +27,53 @@ pub(crate) struct PresenterStrip {
     pub compact_restore: bool,
     /// The owner's `stage_edges`, which the window controls keep to.
     pub edges: [f32; 2],
+    pub suspended: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PresenterTitle {
+    base: SharedString,
+    host: Option<SharedString>,
+}
+
+impl PresenterTitle {
+    pub(crate) fn plain(base: impl Into<SharedString>) -> Self {
+        Self { base: base.into(), host: None }
+    }
+
+    pub(crate) fn pane(base: String, host: Option<&str>) -> Self {
+        Self { base: base.into(), host: host.map(SharedString::from) }
+    }
+
+    fn parts(&self) -> HeaderTitle<'_> {
+        HeaderTitle { base: &self.base, host: self.host.as_deref() }
+    }
+
+    pub(crate) fn full(&self, suspended: bool) -> SharedString {
+        let trailing = presenter_status(suspended);
+        match (&self.host, suspended) {
+            (None, false) => self.base.clone(),
+            _ => format!("{}{trailing}", self.parts().full()).into(),
+        }
+    }
+}
+
+impl From<String> for PresenterTitle {
+    fn from(base: String) -> Self {
+        Self::plain(base)
+    }
+}
+
+fn presenter_status(suspended: bool) -> &'static str {
+    if suspended { " — Reconnecting…" } else { "" }
 }
 
 pub(crate) fn presenter_title_strip(
-    title: SharedString,
+    title: &PresenterTitle,
     theme: &Theme,
     window: &Window,
     cx: &App,
-    PresenterStrip { compact_restore, edges }: PresenterStrip,
+    PresenterStrip { compact_restore, edges, suspended }: PresenterStrip,
     on_resize: WindowSizeIntent,
     restore: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -51,7 +90,7 @@ pub(crate) fn presenter_title_strip(
         [0, 1].map(|side| groups[side].render_named(side == 0, theme, window, Some(&prefix), tight, Some(on_resize)));
     let button = presenter_restore_button(theme, compact_restore, tight).on_click(restore);
     presenter_title_row(
-        title,
+        presenter_title_content(title, suspended, theme),
         theme,
         window,
         crate::bounds::watching(button, format!("{prefix}:restore")),
@@ -106,8 +145,52 @@ fn presenter_restore_button(theme: &Theme, compact: bool, tight: Option<Pixels>)
     }
 }
 
+fn presenter_title_content(title: &PresenterTitle, suspended: bool, theme: &Theme) -> AnyElement {
+    let full = title.full(suspended);
+    let slot = div().flex_1().min_w_0();
+    if title.host.is_none() {
+        return slot.truncate().child(full).into_any_element();
+    }
+    let title = title.clone();
+    let muted = color(theme.muted);
+    slot.id("presenter-pane-title")
+        .role(Role::Label)
+        .aria_value(full)
+        .child(
+            canvas(
+                move |bounds, window, _| presenter_title_line(&title, suspended, bounds.size.width, muted, window),
+                |bounds, line, window, cx| {
+                    if let Some(line) = line {
+                        let _ = line.paint(bounds.origin, bounds.size.height, TextAlign::Left, None, window, cx);
+                    }
+                },
+            )
+            .w_full()
+            .h(px(TITLE_H)),
+        )
+        .into_any_element()
+}
+
+fn presenter_title_line(
+    title: &PresenterTitle,
+    suspended: bool,
+    width: Pixels,
+    muted: Hsla,
+    window: &mut Window,
+) -> Option<ShapedLine> {
+    let style = window.text_style();
+    title.parts().shape_with_style(
+        width,
+        style.font_size.to_pixels(window.rem_size()),
+        style.to_run(0),
+        muted,
+        presenter_status(suspended),
+        window,
+    )
+}
+
 fn presenter_title_row(
-    title: SharedString,
+    title: AnyElement,
     theme: &Theme,
     window: &Window,
     restore: Stateful<Div>,
@@ -141,7 +224,7 @@ fn presenter_title_row(
         })
         .on_mouse_down(MouseButton::Right, |ev, window, _| super::window_menu(window, ev))
         .children(left)
-        .child(div().flex_1().min_w_0().truncate().child(title))
+        .child(title)
         .child(restore)
         .children(right)
 }

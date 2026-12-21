@@ -53,7 +53,7 @@ impl InitialPlacement {
 }
 
 pub(super) struct PresenterAppearance {
-    pub(super) title: SharedString,
+    pub(super) title: chrome::PresenterTitle,
     pub(super) theme: Theme,
     pub(super) compact_restore: bool,
     pub(super) edges: [f32; 2],
@@ -62,7 +62,9 @@ pub(super) struct PresenterAppearance {
 pub(in crate::workspace) struct PresenterWindow {
     pub(super) owner: WeakEntity<Workspace>,
     pub(super) token: Token,
-    pub(super) title: SharedString,
+    pub(super) title: chrome::PresenterTitle,
+    #[cfg(test)]
+    pub(in crate::workspace) title_updates: Option<Vec<SharedString>>,
     pub(super) theme: Theme,
     compact_restore: bool,
     /// Where the title strip's window controls sit, from the owner's pane
@@ -125,7 +127,7 @@ impl PresenterWindow {
             ..gpui_kit::component::TitleBar::window_options()
         };
         cx.open_window_sync(options, |window, cx| {
-            window.set_window_title(&title);
+            window.set_window_title(&title.full(false));
             window.set_rem_size(px(14.0));
             chrome::watch_window_buttons(window);
             crate::activation::watch_presenter(window, owner_window, cx);
@@ -216,6 +218,8 @@ impl PresenterWindow {
                     owner,
                     token,
                     title,
+                    #[cfg(test)]
+                    title_updates: None,
                     theme,
                     compact_restore,
                     edges,
@@ -356,7 +360,15 @@ impl PresenterWindow {
     }
 
     pub(super) fn label(&self) -> SharedString {
-        if self.suspended { format!("{} — Reconnecting…", self.title).into() } else { self.title.clone() }
+        self.title.full(self.suspended)
+    }
+
+    pub(super) fn publish_title(&mut self, label: SharedString, window: &mut Window) {
+        window.set_window_title(&label);
+        #[cfg(test)]
+        if let Some(updates) = &mut self.title_updates {
+            updates.push(label);
+        }
     }
 
     pub(super) fn release_held_keys(&mut self, ws: &Workspace) {
@@ -398,11 +410,15 @@ impl Render for PresenterWindow {
         }
         let theme = &self.theme;
         let bar = chrome::presenter_title_strip(
-            self.label(),
+            &self.title,
             theme,
             window,
             cx,
-            chrome::PresenterStrip { compact_restore: self.compact_restore, edges: self.edges },
+            chrome::PresenterStrip {
+                compact_restore: self.compact_restore,
+                edges: self.edges,
+                suspended: self.suspended,
+            },
             Self::window_size_intent,
             cx.listener(|this, _, window, cx| this.restore(window, cx)),
         );

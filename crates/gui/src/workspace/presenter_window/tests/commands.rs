@@ -1426,7 +1426,7 @@ fn pane_window_titles_and_restore_are_scoped_to_each_loan() {
                 let loans = ws.pane_window_loans();
                 assert_eq!(loans.iter().map(|(_, loan)| loan.token).collect::<Vec<_>>(), [first_token, second_token]);
                 assert_eq!(ws.lent_pane_presenter("other-float-pane"), Some(second_token));
-                let first_title = first.read(cx).unwrap().title.clone();
+                let first_title = first.read(cx).unwrap().label();
                 let rev = ws.view_floor();
                 ws.on_block_event(
                     2,
@@ -1437,8 +1437,8 @@ fn pane_window_titles_and_restore_are_scoped_to_each_loan() {
                     cx,
                 );
                 assert_eq!(ws.view_floor(), rev);
-                assert_eq!(second.read(cx).unwrap().title.as_ref(), "Fresh fixture title");
-                assert_eq!(first.read(cx).unwrap().title, first_title);
+                assert_eq!(second.read(cx).unwrap().label().as_ref(), "Fresh fixture title");
+                assert_eq!(first.read(cx).unwrap().label(), first_title);
                 let (tab, loan) = loans[1].clone();
                 ws.restore_lent_float(&tab, loan, cx);
                 assert!(first.read(cx).is_ok());

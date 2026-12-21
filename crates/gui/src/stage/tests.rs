@@ -5,7 +5,7 @@ use std::time::Instant;
 use gpui_kit::{Bounds, font, point, px, size};
 
 use super::{
-    GridView, Metrics, Paper,
+    GridView, Metrics, Paper, accesskit,
     geometry::{PaddingPaper, padding_regions},
     program_header_bg,
 };
@@ -13,6 +13,43 @@ use crate::{
     settings::PanePaddingColor,
     term::{Frame, RowPaint, Term, ViewStamp},
 };
+
+#[test]
+fn pane_host_accessibility_keeps_full_titles_and_unavailable_descriptions() {
+    use crate::workspace::tests::{
+        focused_pane_view, install_test_terminal_peer, show_test_snapshot, with_test_workspace,
+    };
+    use serde_json::json;
+
+    with_test_workspace(
+        module_path!(),
+        "pane_host_accessibility_keeps_full_titles_and_unavailable_descriptions",
+        |owner, app| {
+            owner
+                .update(app, |ws, _, _| {
+                    let (_rt, _peer) = install_test_terminal_peer(ws);
+                    let mut view = focused_pane_view(rex_core::session::SHELL_FLAVOR);
+                    let row = &mut view["windows"][0]["layers"][0]["blocks"][0];
+                    row["label"] = json!("The full title of the remote pane");
+                    row["host"] = json!("host:fixture");
+                    row["availability"] =
+                        json!({"state":"unavailable","reason":"plugin_crashed","message":"Lab paused"});
+                    show_test_snapshot(ws, view);
+                    let bounds = Bounds::new(point(px(30.), px(100.)), size(px(208.), px(220.)));
+                    ws.surface.painted = vec![("b1".to_owned(), bounds)];
+                    for interactive in [true, false] {
+                        let panes = ws.pane_nodes(bounds, 1.0, interactive);
+                        assert_eq!(panes.len(), 1);
+                        let node = &panes[0].1;
+                        assert_eq!(node.role(), accesskit::Role::Group);
+                        assert_eq!(node.label(), Some("The full title of the remote pane · Another host"));
+                        assert!(node.description().is_some_and(|s| s.contains("Lab paused")));
+                    }
+                })
+                .unwrap();
+        },
+    );
+}
 
 #[test]
 fn output_scrolling_live_rows_invalidates_aligned_link_coordinates() {

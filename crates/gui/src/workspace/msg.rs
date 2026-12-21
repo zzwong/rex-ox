@@ -100,6 +100,7 @@ pub enum Msg {
     /// `SessionList` epoch.
     Sessions(Vec<SessionEntry>, u64, u64, Instant),
     Repaired(dropped_events::Repaired),
+    PaneHosts(super::pane_hosts::ReadBack),
     TabTransferred {
         stamp: transfer_tab::Stamp,
         outcome: transfer_tab::Outcome,

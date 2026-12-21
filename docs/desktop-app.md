@@ -1543,10 +1543,22 @@ inside the card to move it. Drag any edge or corner to resize it without
 moving the opposite side. **Minimize Floating Window** minimizes a floating
 pane.
 
+When Rex reports that a pane runs on another host, its header shows a title
+such as `Shell · Lab Beta`. The label comes from the session server's host
+record. It does not verify the machine name. If the label is loading or Rex
+doesn't provide a usable record, the header shows **Another host**. The
+header keeps the host label ahead of the title when space is tight. A
+shared floating header labels the pane it names. Hidden headers stay
+hidden, and panes without a reported host look the same.
+
 Choose **Show Pane in Its Own Window** from a floating pane’s right-click menu
 or from the palette. It opens the whole card, including any splits made by
-**Float Tab**. Click a pane to type in it. Drag a divider to resize the panes,
-or use **Split Right**, **Split Down**, and **Close Pane** in a pane’s header.
+**Float Tab**. The window takes its title and any host label from the first
+pane in the card's layout, even if you focus another pane. Its title strip
+keeps the host label ahead of the pane title when space is tight. A host
+record rename updates the header and any open pane window. Click a pane to
+type in it. Drag a divider to resize the panes, or use **Split Right**,
+**Split Down**, and **Close Pane** in a pane’s header.
 If Rex can’t confirm your pane choice, click the pane again before typing.
 If the pane you opened the window from leaves the card, click a pane to
 resume typing. The window doesn’t send keys to the replacement pane.
@@ -2451,8 +2463,9 @@ one they're drawn on.
 
 Rex Ox gives screen readers names for some workspace controls. The
 following checks used an AT-SPI inspector on X11 and GNOME Wayland with
-Rex Server 1.0.1 (API r31). The checks did not cover daily use with a
-screen reader.
+Rex Server 1.0.1 (API r31). Pane host labels were checked separately on
+X11 at r55 and GNOME Wayland at r57. The checks did not cover daily use
+with a screen reader.
 
 - The workspace toolbar names its buttons and tabs. You can activate
   **New Tab** from the accessibility tree. The tree reports which tab is
@@ -2461,7 +2474,8 @@ screen reader.
   layout. Press Left or Right to move between tabs, Enter to open a tab,
   or Escape to return to the pane without switching tabs. In the Left
   or Right layout, the action focuses **Filter Tabs** instead.
-- Pane headers name the pane and controls such as **Split Right** and
+- Pane headers give the full pane title and any host label, even when the
+  text doesn't fit. They name controls such as **Split Right** and
   **Close Pane**. On a single pane, **Close Pane** is present but disabled.
 - The sidebar names sessions, tabs and **Filter Tabs**. A session row
   reports when it expands or collapses. In **Filter Tabs**, Up and Down

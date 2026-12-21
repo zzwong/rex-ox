@@ -54,7 +54,7 @@ impl Render for StripFixture {
         let buttons = if self.left { [controls, None] } else { [None, controls] };
         let bounds = self.bounds.clone();
         let row = super::presenter_title_row(
-            self.title.into(),
+            super::presenter_title_content(&super::PresenterTitle::plain(self.title), false, &theme),
             &theme,
             window,
             restore,
@@ -139,6 +139,32 @@ fn pane_restore_and_three_window_controls_fit_the_smallest_float_on_either_side(
             }
         },
     );
+}
+
+#[::core::prelude::v1::test]
+fn pane_window_titles_keep_host_in_a_narrow_strip() {
+    with_test_workspace(module_path!(), "pane_window_titles_keep_host_in_a_narrow_strip", |owner, cx| {
+        owner
+            .update(cx, |_, window, _| {
+                let width = px(220.0);
+                let base = "Build and test the entire application before lunch";
+                for host in ["Lab Beta", "Another host"] {
+                    let title = super::PresenterTitle::pane(base.into(), Some(host));
+                    for suspended in [false, true] {
+                        let line = super::presenter_title_line(&title, suspended, width, transparent_black(), window)
+                            .expect("visible strip title");
+                        assert!(line.text.ends_with(host), "visible strip title: {}", line.text);
+                        assert!(line.text.contains("… · "));
+                        assert!(line.width <= width);
+                        assert_eq!(
+                            title.full(suspended).as_ref(),
+                            format!("{base} · {host}{}", super::presenter_status(suspended))
+                        );
+                    }
+                }
+            })
+            .unwrap();
+    });
 }
 
 #[::core::prelude::v1::test]
