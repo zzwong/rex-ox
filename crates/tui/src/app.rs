@@ -972,7 +972,7 @@ impl App {
             },
             control::Event::Lost(why) => self.on_lost(why),
             control::Event::Back { resumed, connection } => self.on_back(connection, resumed),
-            control::Event::Gone(why) => return Some(why),
+            control::Event::Gone(why) => return Some(why.to_string()),
         }
         None
     }

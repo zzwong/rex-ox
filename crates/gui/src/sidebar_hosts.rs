@@ -367,6 +367,17 @@ impl Drop for SharedWatcher {
 
 static WATCHERS: OnceLock<Mutex<HashMap<String, Weak<SharedWatcher>>>> = OnceLock::new();
 
+// Hiding a sidebar must not turn a policy stop into an automatic retry.
+static POLICY_STOPS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn policy_stops() -> &'static Mutex<HashSet<String>> {
+    POLICY_STOPS.get_or_init(Mutex::default)
+}
+
+fn policy_stopped(canonical: &str) -> bool {
+    policy_stops().lock().unwrap().contains(canonical)
+}
+
 type RetryState = Arc<retry::State>;
 
 // Keep deadlines when the last sidebar hides or a workspace changes hosts.
@@ -425,6 +436,7 @@ async fn wait_for_sessions(
 
 /// A picker in a window with no sidebar can still wake another window's watcher.
 pub fn retry_shared(canonical: &str) {
+    policy_stops().lock().unwrap().remove(canonical);
     if let Some(shared) = WATCHERS.get().and_then(|all| all.lock().unwrap().get(canonical)?.upgrade()) {
         shared.retry.notify_one();
     }
@@ -442,12 +454,15 @@ fn shared_watcher(rt: &Handle, host: &SidebarHost, seed: Arc<HostSnapshot>) -> A
     let state = Arc::make_mut(&mut seed);
     state.badge_connection = None;
     state.observer_phase = ObserverPhase::default();
-    if let Some((status, delay)) = failed {
+    if policy_stopped(&host.canonical) {
+        state.status = HostStatus::Offline(ProbeError::DevicePolicy);
+        state.observer_phase = ObserverPhase::Offline(None);
+    } else if let Some((status, delay)) = failed {
         state.status = status;
         state.observer_phase = ObserverPhase::from_status(status, delay);
     }
-    let initial =
-        (seed.has_list || failed.is_some()).then(|| Observation { snapshot: seed.clone(), baseline_at: None });
+    let initial = (seed.has_list || failed.is_some() || seed.status == HostStatus::Offline(ProbeError::DevicePolicy))
+        .then(|| Observation { snapshot: seed.clone(), baseline_at: None });
     let (tx, observations) = watch::channel(initial);
     let (baselines, input) = watch::channel(None);
     let retry = Arc::new(Notify::new());
@@ -606,6 +621,9 @@ impl SidebarHostCache {
 
     /// Requests an immediate read next time this host is reconciled as visible.
     pub fn retry(&mut self, canonical: &str) {
+        if policy_stopped(canonical) {
+            retry_shared(canonical);
+        }
         if let Some(snapshot) = self.snapshots.get_mut(canonical) {
             // Dropping a connected watcher would reconnect and read the whole host again.
             if snapshot.status == HostStatus::Connected && self.watchers.contains_key(canonical) {

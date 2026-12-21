@@ -4,6 +4,7 @@
 use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
 
 use gpui_kit::component::input::InputEvent;
+use rex_core::control::{Disconnect, ProbeError};
 
 use super::session_activity::{TerminalMethod, read_terminal_sample};
 use super::*;
@@ -477,6 +478,7 @@ impl Workspace {
         if host.is_current {
             return match self.status() {
                 Link::Lost(_) => Some("Reconnecting…"),
+                Link::Failed(Disconnect::DevicePolicy) => Some(ProbeError::DevicePolicy.label()),
                 Link::Failed(_) | Link::StartupFailed(_) => Some("Offline"),
                 Link::Paused { .. } => Some("Paused"),
                 Link::Disconnected { .. } => Some("Not connected"),
@@ -555,6 +557,7 @@ impl Workspace {
                 Some("Last seen")
             } else {
                 match snapshot.status {
+                    HostStatus::Offline(ProbeError::DevicePolicy) => Some(ProbeError::DevicePolicy.label()),
                     HostStatus::Offline(_) => Some("Offline"),
                     HostStatus::Reconnecting(_) => Some("Reconnecting…"),
                     HostStatus::NotConnected => Some("Not connected"),
@@ -925,6 +928,7 @@ fn observed_host_note(snapshot: &HostSnapshot) -> Option<&'static str> {
         HostStatus::Idle | HostStatus::Loading => Some("Connecting…"),
         HostStatus::Connected => snapshot.sessions.is_empty().then_some("No sessions"),
         HostStatus::Reconnecting(_) => Some("Reconnecting…"),
+        HostStatus::Offline(ProbeError::DevicePolicy) => Some(ProbeError::DevicePolicy.label()),
         HostStatus::Offline(_) => Some("Offline"),
         HostStatus::NotConnected => Some("Not connected"),
     }

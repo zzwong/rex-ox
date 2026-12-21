@@ -544,6 +544,85 @@ async fn unvisited_ssh_host_is_not_connected() {
 }
 
 #[tokio::test]
+async fn policy_stop_preserves_the_reason_until_explicit_retry() {
+    use crate::{
+        icons::IconName,
+        sidebar_hosts::{SidebarHost, retry_shared, shared_watcher},
+        workspace::tests::accept_test_peer,
+    };
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    };
+
+    for ready in [true, false] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let canonical = rex_core::server::canonical_address(&address);
+        let host = SidebarHost {
+            canonical: canonical.clone(),
+            address,
+            name: "Lab Alpha".into(),
+            icon: IconName::Server,
+            is_local: false,
+            is_current: false,
+        };
+        let rt = tokio::runtime::Handle::current();
+        let watcher = shared_watcher(&rt, &host, Arc::default());
+        let mut updates = watcher.observations.clone();
+        let mut peer = accept_test_peer(&listener, false).await;
+        let request: Value =
+            serde_json::from_str(peer.next().await.unwrap().unwrap().into_text().unwrap().as_str()).unwrap();
+        assert_eq!(request["method"], "session.attach_all");
+        if ready {
+            peer.send(Message::text(
+                json!({"type":"response", "id":request["id"], "seq":1,
+                "payload":{"sessions":[]}})
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+            time::timeout(
+                Duration::from_secs(2),
+                updates.wait_for(|o| o.as_ref().is_some_and(|o| o.snapshot.status == HostStatus::Connected)),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        }
+        peer.send(Message::Close(Some(CloseFrame {
+            code: CloseCode::Policy,
+            reason: "the device policy no longer allows this connection".into(),
+        })))
+        .await
+        .unwrap();
+        let stopped = HostStatus::Offline(ProbeError::DevicePolicy);
+        let update = time::timeout(
+            Duration::from_secs(2),
+            updates.wait_for(|o| o.as_ref().is_some_and(|o| o.snapshot.status == stopped)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(update.as_ref().unwrap().snapshot.observer_phase, ObserverPhase::Offline(None));
+        drop(update);
+        time::pause();
+        time::advance(Duration::from_secs(300)).await;
+        assert!(time::timeout(Duration::from_secs(1), listener.accept()).await.is_err());
+        drop(watcher);
+        let replacement = shared_watcher(&rt, &host, Arc::default());
+        assert_eq!(replacement.observations.borrow().as_ref().unwrap().snapshot.status, stopped);
+        time::advance(Duration::from_secs(300)).await;
+        assert!(time::timeout(Duration::from_secs(1), listener.accept()).await.is_err());
+        time::resume();
+        retry_shared(&canonical);
+        let mut next = accept_test_peer(&listener, false).await;
+        assert!(time::timeout(Duration::from_secs(2), next.next()).await.unwrap().unwrap().unwrap().is_text());
+    }
+}
+
+#[tokio::test]
 async fn replacement_ssh_forward_wakes_any_backoff_but_unrelated_changes_do_not() {
     let old = Forward { address: "ssh://build".into(), socket: "old.sock".into(), generation: 1 };
     let new = Forward { socket: "replacement.sock".into(), generation: 2, ..old.clone() };

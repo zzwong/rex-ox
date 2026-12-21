@@ -469,6 +469,17 @@ was created, use **Change Host** to choose where to open a session instead
 of repeating the create request. If you correct a remote address with **Edit
 Host**, choose the corrected host with **Switch Host**.
 
+## Device policy disconnects
+
+If `rex-gui` receives a close from the server's device policy, it stops
+reconnecting and shows "Closed by server device policy". The sidebar also
+stops checking a host if its observer receives that close. Once the listener
+is available again, use **Switch Host** to choose the current host, click
+its host row in the sidebar, or choose **Reconnect** in the session picker.
+
+If the close never reaches the app, for example while your computer sleeps
+or changes networks, it can keep retrying a listener that refuses connections.
+
 ## Local connection receipt
 
 Open **Rex Ox Diagnostics** from the workspace you want to check and expand
@@ -1715,11 +1726,6 @@ On another host you can expand a session, see a tab's activity, mute and
 unread marks, and choose it. **New Tab** on another host opens that host
 with the new tab selected. Confirming **Close Tab** switches to its host and
 closes the chosen tab there.
-
-If the server's device policy turns off the listener your workspace uses,
-the connection chip says the policy turned off the connection. The
-workspace stops reconnecting on its own. To try again, reopen the
-workspace once the listener is available.
 
 Visible sidebars share a read-only connection per observed host. It reads
 changes to the session list, tabs and terminal metadata without joining a

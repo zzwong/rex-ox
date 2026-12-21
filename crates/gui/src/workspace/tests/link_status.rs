@@ -347,12 +347,34 @@ fn device_policy_close_shows_the_final_link_indicator() {
         });
         ws.update(app, |ws, window, cx| {
             assert!(!ws.dispatch_control_event(ended, window, cx));
-            assert_eq!(ws.status(), &Link::Failed("The server's device policy turned off this connection.".into()));
-            assert!(ws.link_indicator_width(window, 1200.0) > crate::toolbar::LINK_W);
-            assert_eq!(ws.link_indicator_width(window, 360.0), crate::toolbar::LINK_W);
+            assert_eq!(ws.status(), &Link::Failed(control::Disconnect::DevicePolicy));
+            let full_width = ws.link_indicator_width(window, 1200.0);
+            assert!(full_width > crate::toolbar::LINK_W);
+            assert_eq!(ws.link_indicator_width(window, 720.0), full_width);
+            use crate::settings::ToolbarBehavior::{AlwaysShow, Hidden, ShowOnHover};
+            for (layout, sidebar) in [
+                (ToolbarLayout::Above, false),
+                (ToolbarLayout::Below, false),
+                (ToolbarLayout::Left, true),
+                (ToolbarLayout::Right, true),
+            ] {
+                ws.settings.toolbar_layout = layout;
+                for behavior in [AlwaysShow, ShowOnHover, Hidden] {
+                    ws.settings.toolbar_behavior = behavior;
+                    assert_eq!(ws.final_disconnect_on_stage(), sidebar || behavior != AlwaysShow);
+                }
+            }
+            ws.settings.toolbar_layout = ToolbarLayout::Above;
+            ws.settings.toolbar_behavior = AlwaysShow;
+            let original_role = ws.role;
+            ws.role = WorkspaceRole::Quick;
+            assert!(ws.final_disconnect_on_stage());
+            ws.role = original_role;
             let mut animating = false;
             assert!(ws.link_indicator(&ws.interface_theme(), Instant::now(), &mut animating).is_some());
             assert!(!animating);
+            ws.switch_host_to(ws.endpoint().to_owned(), "Lab Alpha".into(), HostTarget::Default, window, cx);
+            assert_eq!(ws.status(), &Link::Connecting);
         })
         .unwrap();
     });
@@ -369,6 +391,8 @@ enum Hold {
     PausedLive,
     /// Disconnected from a live connection by Settings.
     DisconnectedLive,
+    /// Closed by the server's device policy.
+    Policy,
 }
 
 #[::core::prelude::v1::test]
@@ -521,10 +545,11 @@ fn reopening_a_held_host_claims_connecting_on_the_same_endpoint() {
             let path = Settings::settings_path().unwrap();
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             let transferred = Opening::Transferred { id: "moved".into(), tab: "tab".into(), name: "work".into() };
-            let holds = [Hold::PausedAtOpen, Hold::DisconnectedAtOpen, Hold::PausedLive, Hold::DisconnectedLive];
+            let holds =
+                [Hold::PausedAtOpen, Hold::DisconnectedAtOpen, Hold::PausedLive, Hold::DisconnectedLive, Hold::Policy];
             for (index, hold) in holds.into_iter().enumerate() {
                 let held = sockets.path().join(format!("server-{index}.sock")).to_str().unwrap().to_owned();
-                let live = matches!(hold, Hold::PausedLive | Hold::DisconnectedLive).then(|| {
+                let live = matches!(hold, Hold::PausedLive | Hold::DisconnectedLive | Hold::Policy).then(|| {
                     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                     let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
                     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -559,7 +584,7 @@ fn reopening_a_held_host_claims_connecting_on_the_same_endpoint() {
                             ws.start_opening(Opening::Pick(None));
                             (None, held.clone())
                         }
-                        Hold::PausedLive | Hold::DisconnectedLive => {
+                        Hold::PausedLive | Hold::DisconnectedLive | Hold::Policy => {
                             let (rt, ctl, peer, endpoint) = live.unwrap();
                             install_test_terminal_control(ws, ctl, rt.handle().clone(), |why| panic!("{why}"));
                             let peer = (rt, peer);
@@ -567,6 +592,8 @@ fn reopening_a_held_host_claims_connecting_on_the_same_endpoint() {
                             ws.local_server = endpoint.clone();
                             if matches!(hold, Hold::PausedLive) {
                                 ws.pause_active_connection("Held Host".into(), window, cx);
+                            } else if matches!(hold, Hold::Policy) {
+                                ws.on_event(control::Event::Gone(control::Disconnect::DevicePolicy), window, cx);
                             } else {
                                 assert!(crate::host_link::disconnect(&endpoint));
                                 ws.host_links_changed(cx);
@@ -585,6 +612,7 @@ fn reopening_a_held_host_claims_connecting_on_the_same_endpoint() {
                             Hold::DisconnectedAtOpen => "disconnected Held Host None".to_owned(),
                             Hold::PausedLive => "paused Held Host Some(\"fixture\")".to_owned(),
                             Hold::DisconnectedLive => format!("disconnected {address} Some(\"fixture\")"),
+                            Hold::Policy => "failed closed by server device policy".to_owned(),
                         };
                         assert_eq!(trace(ws), format!("{expected} at {endpoint}"), "{hold:?}");
                         (ws.navigation, pending(ws))
@@ -593,7 +621,7 @@ fn reopening_a_held_host_claims_connecting_on_the_same_endpoint() {
                 let expected_before = match hold {
                     Hold::PausedAtOpen => Some((Some(RetryTarget::Original(transferred.clone())), true)),
                     Hold::DisconnectedAtOpen => Some((Some(RetryTarget::Original(Opening::Pick(None))), false)),
-                    Hold::PausedLive | Hold::DisconnectedLive => None,
+                    Hold::PausedLive | Hold::DisconnectedLive | Hold::Policy => None,
                 };
                 assert_eq!(before, expected_before, "{hold:?}");
                 workspace
@@ -601,7 +629,9 @@ fn reopening_a_held_host_claims_connecting_on_the_same_endpoint() {
                         match hold {
                             Hold::PausedAtOpen => ws.resume_paused_host(window, cx),
                             Hold::PausedLive => ws.reopen_host(Opening::Restore("fixture".into()), window, cx),
-                            Hold::DisconnectedAtOpen | Hold::DisconnectedLive => ws.reconnect_host(window, cx),
+                            Hold::DisconnectedAtOpen | Hold::DisconnectedLive | Hold::Policy => {
+                                ws.reconnect_host(window, cx)
+                            }
                         }
                         assert_eq!(trace(ws), format!("connecting at {endpoint}"), "{hold:?}");
                         assert_eq!(ws.navigation, navigation + 1, "{hold:?}: one reopen");

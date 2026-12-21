@@ -15,7 +15,8 @@ use tokio::{
 use tokio_tungstenite::tungstenite::{Message, protocol::CloseFrame};
 
 use super::{
-    AttachedEndpoint, ConnectionInfo, ConnectionPeer, Event, Outgoing, Pending, PendingAnswer, ProgramResumeAnswer,
+    AttachedEndpoint, ConnectionInfo, ConnectionPeer, DevicePolicyStop, Disconnect, Event, Outgoing, Pending,
+    PendingAnswer, ProgramResumeAnswer,
     error::{RpcFailure, is_missing_method_code},
     handshake::{CompatibilityError, Role, handshake},
 };
@@ -42,8 +43,6 @@ fn describe(frame: Option<&CloseFrame>) -> String {
     }
 }
 
-const DEVICE_POLICY_CLOSE_REASON: &str = "the device policy no longer allows this connection";
-
 pub(super) enum Ended {
     /// This side closed the connection.
     Closed,
@@ -52,14 +51,17 @@ pub(super) enum Ended {
     Dropped(String),
     /// The server closed the connection for a reason a reconnect won't fix.
     Final(String),
+    /// Policy revoked this connection, so retrying cannot resume it.
     DevicePolicy,
 }
 
 pub(super) fn classify_close(frame: Option<&CloseFrame>) -> Ended {
-    match frame.map(|f| (u16::from(f.code), f.reason.as_str())) {
-        // Other 1008 closes can be recovered by reconnecting, such as an event backlog.
-        Some((1008, DEVICE_POLICY_CLOSE_REASON)) => Ended::DevicePolicy,
-        None | Some((1001 | 1006 | 1008 | 1011 | 1012 | 1013, _)) => Ended::Dropped(describe(frame)),
+    if DevicePolicyStop::matches(frame) {
+        return Ended::DevicePolicy;
+    }
+    match frame.map(|f| u16::from(f.code)) {
+        // Reconnecting can recover transport failures, restarts and event backlogs.
+        None | Some(1001 | 1006 | 1008 | 1011 | 1012 | 1013) => Ended::Dropped(describe(frame)),
         Some(_) => Ended::Final(describe(frame)),
     }
 }
@@ -82,39 +84,50 @@ pub(super) struct Supervisor {
 
 impl Drop for Supervisor {
     fn drop(&mut self) {
+        self.out.close();
         self.up.send_if_modified(std::mem::take);
+        self.disconnect_pending();
         self.program_resume.retire();
     }
 }
 
 impl Supervisor {
+    fn disconnect_pending(&self) {
+        for (_, pending) in self.pending.lock().unwrap().drain() {
+            pending.disconnect();
+        }
+    }
+
+    fn finish(&mut self, reason: Disconnect) {
+        // A submitter may already have passed the live check.
+        self.out.close();
+        self.disconnect_pending();
+        let _ = self.events.send(Event::Gone(reason));
+    }
+
     pub(super) async fn run(mut self, mut ws: Ws) {
         loop {
             let ended = self.serve(ws).await;
             self.up.send_replace(false);
             self.program_resume.disconnect();
-            // Responses to requests in flight are lost with the connection.
-            for (_, pending) in self.pending.lock().unwrap().drain() {
-                pending.disconnect();
-            }
             let why = match ended {
                 Ended::Closed => return,
                 Ended::Final(why) => {
-                    let _ = self.events.send(Event::Gone(format!("the Rex server closed the connection: {why}")));
+                    self.finish(format!("the Rex server closed the connection: {why}").into());
                     return;
                 }
                 Ended::DevicePolicy => {
-                    let _ =
-                        self.events.send(Event::Gone("The server's device policy turned off this connection.".into()));
+                    self.finish(Disconnect::DevicePolicy);
                     return;
                 }
                 Ended::Dropped(why) => why,
             };
             if self.role == Role::App && self.peer.borrow().1.client_id.is_empty() && self.token.is_none() {
                 // A connection without an identity cannot resume its attachments.
-                let _ = self.events.send(Event::Gone("Lost the connection to Rex. Open the session again.".into()));
+                self.finish("Lost the connection to Rex. Open the session again.".into());
                 return;
             }
+            self.disconnect_pending();
             let _ = self.events.send(Event::Lost(why));
             if self.role == Role::Observer {
                 return;
@@ -286,12 +299,16 @@ impl Supervisor {
                     let _ = self.events.send(Event::Back { resumed: welcome.resumed, connection });
                     return Some(ws);
                 }
+                Err(e) if e.is::<DevicePolicyStop>() => {
+                    self.finish(Disconnect::DevicePolicy);
+                    return None;
+                }
                 Err(e) if e.is::<CompatibilityError>() => {
-                    let _ = self.events.send(Event::Gone(e.to_string()));
+                    self.finish(e.to_string().into());
                     return None;
                 }
                 Err(e) if local && started.elapsed() > LOCAL_GIVE_UP => {
-                    let _ = self.events.send(Event::Gone(format!("lost the Rex server: {e:#}")));
+                    self.finish(format!("lost the Rex server: {e:#}").into());
                     return None;
                 }
                 Err(_) => attempt += 1,

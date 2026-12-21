@@ -1833,7 +1833,7 @@ fn copy_debug_info_omits_the_connection_error() {
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, window, cx| {
-                        ws.control_state.gone("Could not run fixture-command with token=fixture-secret".to_owned());
+                        ws.control_state.gone("Could not run fixture-command with token=fixture-secret".into());
                         ws.command_in(Command::CopyDebugInfo, window, cx);
                         let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
                         assert!(text.contains("\nEndpoint: Remote host (SSH)\nConnected: no\n"), "{text}");

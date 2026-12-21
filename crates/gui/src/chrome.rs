@@ -238,14 +238,16 @@ impl Render for Workspace {
             && overlay_groups.iter().any(|group| group.width() > 0.0);
         // Compact chrome also keeps navigation controls out of pane headers.
         self.toolbar.chrome_title_strip = !navigation || title_strip;
-        let stage_disconnect = if !navigation || layout.has_sidebar() || folds {
-            self.final_disconnect_chip(&interface).map(|chip| {
-                let edges = if title_strip { [0.0; 2] } else { overlay_groups.map(|group| group.width()) };
-                connection_stage::stage_link_row(chip, edges)
-            })
-        } else {
-            None
-        };
+        let final_on_stage = self.final_disconnect_on_stage();
+        let folding_above = final_on_stage && folds && above && !below;
+        let stage_bounds_moving = stage_bounds_moving || (folding_above && !self.toolbar.reveal.settled());
+        let stage_disconnect = final_on_stage.then(|| {
+            let chip = self.final_disconnect_chip(&interface).expect("final disconnect has a chip");
+            let edges = if title_strip { [0.0; 2] } else { overlay_groups.map(|group| group.width()) };
+            let row = connection_stage::stage_link_row(chip, edges);
+            // The folded toolbar already reserves its strip above the stage.
+            row.when(folding_above, |row| row.mt(px(TOOLBAR_H * reveal)))
+        });
         // A group that folds with the sidebar's top row stays on that row.
         // Otherwise it shares the row of the pane header beside it.
         let (top, height, shown) = if transient_buttons {

@@ -234,7 +234,8 @@ async fn session_label(ctl: &Control, events: &mut mpsc::UnboundedReceiver<Event
                     break;
                 }
             }
-            Event::Lost(why) | Event::Gone(why) => panic!("control lost while waiting for a label event: {why}"),
+            Event::Lost(why) => panic!("control lost while waiting for a label event: {why}"),
+            Event::Gone(why) => panic!("control gone while waiting for a label event: {why}"),
             Event::Back { .. } => panic!("unexpected reconnect while waiting for a label event"),
         }
     }

@@ -289,7 +289,7 @@ impl Control {
         }
         // A request queued while disconnected would run after the client
         // has read the state again, against a state it never saw.
-        let (connection, limit) = {
+        let target = {
             // Reconnect publishes the generation and its limit while `up` is false.
             let up = self.up.borrow();
             if !*up {
@@ -301,6 +301,17 @@ impl Control {
             }
             (current, self.info.borrow().max_message_bytes)
         };
+        self.enqueue(target, method, payload, waiter, dispatched)
+    }
+
+    pub(super) fn enqueue(
+        &self,
+        (connection, limit): (u64, usize),
+        method: &str,
+        payload: Value,
+        waiter: Option<PendingAnswer>,
+        dispatched: Option<oneshot::Sender<()>>,
+    ) -> Result<String> {
         let id = format!("req-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let message = encode_request(&id, method, payload, limit)?;
         if let Some(tx) = waiter {

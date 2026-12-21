@@ -562,6 +562,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let note = self.sidebar_host_note(host);
+        let policy = note == Some(rex_core::control::ProbeError::DevicePolicy.label());
         #[cfg(feature = "terminal-bench")]
         if visible {
             crate::terminal_bench::host(host.is_local, host.is_current, note);
@@ -658,6 +659,7 @@ impl Workspace {
             .id(SharedString::from(key.clone()))
             .role(Role::TreeItem)
             .aria_label(host.name.clone())
+            .when(policy, |row| row.aria_description(rex_core::control::ProbeError::DevicePolicy.label()))
             .aria_expanded(!collapsed || filtering)
             .aria_level(1)
             .h(px(sidebar_row_h(text)))
@@ -674,7 +676,7 @@ impl Workspace {
             .text_color(color(theme.muted))
             .cursor_pointer()
             .on_hover(hover_tracker(key))
-            .when(!host.is_current, |row| {
+            .when(!host.is_current || self.status().can_reconnect_here(), |row| {
                 let address = host.address.clone();
                 row.on_click(cx.listener(move |ws, _, window, cx| {
                     ws.switch_host(address.clone(), window, cx);
@@ -692,14 +694,19 @@ impl Workspace {
             .child(div().size(px(14.0)).flex_shrink_0().child(glyph))
             .child(div().flex_1().min_w_0().truncate().child(host.name.clone()))
             .when_some(note, |d, note| {
-                d.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(text - 2.0))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(color(theme.faint))
-                        .child(note),
-                )
+                let badge = div()
+                    .flex_shrink_0()
+                    .text_size(px(text - 2.0))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(color(theme.faint))
+                    .child(if policy { "Device policy" } else { note });
+                if policy {
+                    d.child(
+                        badge.id("policy-stop").tooltip(crate::settings_window::kit::text_tooltip(note.into(), theme)),
+                    )
+                } else {
+                    d.child(badge)
+                }
             })
             .child(new_session)
             .when(!filtering, |d| d.child(fold))

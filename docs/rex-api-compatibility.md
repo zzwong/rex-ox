@@ -822,17 +822,28 @@ peers pinned at r55, r56 and r57 all saw the TCP listener leave
 that TCP listener on 1.1.0-snapshot.3518 and 1.1.0-snapshot.3555 received
 WebSocket close code 1008 with the exact reason
 `the device policy no longer allows this connection` at all three pins.
-New TCP connections were refused. Both clients stop reconnecting and
-report that the server's device policy turned off the connection. They
-match the close code and reason without checking the revision. Other
-1008 closes, including `event backlog exceeded`, still reconnect.
+New TCP connections were refused. Both clients stop reconnecting if
+that close reaches them, whether it comes on an established control
+connection or after `hello` on a reconnect. The desktop sidebar observer
+also stops and waits for an explicit retry. The clients match the close
+code and reason without checking the revision. Other 1008 closes,
+including `event backlog exceeded`, remain reconnectable.
+
+If a client misses the close, for example while the computer sleeps or
+changes networks, it can keep retrying a listener that refuses connections.
 
 With both clients attached over TCP, the lab checked snapshot.3518 at
 r55 on X11 and snapshot.3555 at r56 on Wayland and r57 on X11. Both
-clients showed the final reason. The desktop check covered the default
-and **Hidden** toolbars on X11 and **Left Side** on Wayland. Neither
-client tried the listener again in the 16 seconds after its control
-connection closed.
+clients showed the final reason. In the r55 and r56 runs, they and a
+sidebar observer made no new attempts before the lab restored access.
+Reapplying the permissive policy did not reopen the listener on the
+running servers. After a lab server restart at the same address, choosing
+that host with **Switch Host** connected `rex-gui` again. Rerunning
+`rex-tui` connected it again.
+
+A loopback fixture sent the same close after the clients' reconnect
+`hello` and before `welcome`. Both clients showed the final reason. Neither
+attempted a third connection during the seven-second observation.
 
 The only reply that changes at r57 is the rule `network_plugins` in
 `device_policy`, which a peer below r57 does not receive.

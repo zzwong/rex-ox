@@ -1,10 +1,12 @@
 use std::time::Instant;
 
 use gpui_kit::{prelude::*, *};
+use rex_core::control::{Disconnect, ProbeError};
 
 use crate::{
     icons::{IconName, sized},
     motion::{ease_out_cubic, loop_seconds},
+    settings::ToolbarBehavior,
     theme::{Theme, alpha, color},
     workspace::{Link, Workspace, attach_failure},
 };
@@ -47,8 +49,21 @@ fn failure_chip(failure: &attach_failure::Presentation, theme: &Theme) -> AnyEle
         .into_any_element()
 }
 
-fn final_chip_label(reason: &str) -> &str {
-    reason.lines().next().unwrap_or_default()
+fn final_reason(reason: &Disconnect) -> &str {
+    match reason {
+        Disconnect::Message(reason) => reason,
+        Disconnect::DevicePolicy => ProbeError::DevicePolicy.label(),
+    }
+}
+
+fn final_chip_label(reason: &Disconnect) -> &str {
+    final_reason(reason).lines().next().unwrap_or_default()
+}
+
+fn final_chip_width(window: &mut Window, reason: &Disconnect) -> f32 {
+    crate::toolbar::text_width(window, final_chip_label(reason), CHIP_TEXT_SIZE, FontWeight::NORMAL).ceil()
+        + CHIP_INSETS
+        + crate::toolbar::LINK_CHIP_MARGIN
 }
 
 pub(super) fn stage_link_row(chip: AnyElement, [left, right]: [f32; 2]) -> Div {
@@ -56,13 +71,20 @@ pub(super) fn stage_link_row(chip: AnyElement, [left, right]: [f32; 2]) -> Div {
 }
 
 impl Workspace {
+    pub(crate) fn final_disconnect_on_stage(&self) -> bool {
+        matches!(self.status(), Link::Failed(_))
+            && (self.is_quick_terminal()
+                || self.settings.toolbar_layout.has_sidebar()
+                || self.settings.toolbar_behavior != ToolbarBehavior::AlwaysShow)
+    }
+
     pub(super) fn final_disconnect_chip(&self, theme: &Theme) -> Option<AnyElement> {
         let Link::Failed(why) = self.status() else { return None };
         Some(
             status_chip(color(theme.danger), final_chip_label(why).to_owned().into(), theme.danger)
                 .text_size(px(CHIP_TEXT_SIZE))
                 .id("final-disconnect-chip")
-                .tooltip(crate::settings_window::kit::text_tooltip(why.clone().into(), theme))
+                .tooltip(crate::settings_window::kit::text_tooltip(final_reason(why).to_owned().into(), theme))
                 .into_any_element(),
         )
     }
@@ -73,12 +95,9 @@ impl Workspace {
         match self.status() {
             Link::StartupFailed(_) => STARTUP_LINK_W,
             Link::Failed(why) => {
-                let width =
-                    crate::toolbar::text_width(window, final_chip_label(why), CHIP_TEXT_SIZE, FontWeight::NORMAL)
-                        .ceil();
                 // Keep room for the session and controls when a final reason is long.
                 let max_width = (viewport_width * 0.4).clamp(LINK_W, CHIP_MAX_WIDTH + LINK_CHIP_MARGIN);
-                (width + CHIP_INSETS + LINK_CHIP_MARGIN).min(max_width)
+                final_chip_width(window, why).min(max_width)
             }
             _ => LINK_W,
         }

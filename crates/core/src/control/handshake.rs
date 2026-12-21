@@ -9,7 +9,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{Message, protocol::CloseFrame};
 
-use super::{API_MIN_REVISION, API_REVISION, CONTROL_SUBPROTOCOL, ConnectionInfo, ConnectionPeer, SshAttachment};
+use super::{
+    API_MIN_REVISION, API_REVISION, CONTROL_SUBPROTOCOL, ConnectionInfo, ConnectionPeer, DevicePolicyStop,
+    SshAttachment,
+};
 use crate::server::{BareChoice, Endpoint, Ws};
 
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(5);
@@ -162,6 +165,9 @@ pub(super) async fn handshake_at(
             match ws.next().await.ok_or(ClosedBeforeWelcome(None))?? {
                 Message::Text(t) => return parse_welcome(t.as_str(), offered_max),
                 Message::Close(f) => {
+                    if DevicePolicyStop::matches(f.as_ref()) {
+                        return Err(DevicePolicyStop.into());
+                    }
                     if let Some(err) = incompatible_close(f.as_ref(), offered_max) {
                         return Err(err.into());
                     }

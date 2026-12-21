@@ -3,7 +3,10 @@ use std::{fmt, time::Duration};
 use serde_json::Value;
 use tokio_tungstenite::tungstenite;
 
-use super::handshake::{ClosedBeforeWelcome, CompatibilityError};
+use super::{
+    DevicePolicyStop,
+    handshake::{ClosedBeforeWelcome, CompatibilityError},
+};
 use crate::server;
 
 /// Sanitized connection and RPC failure categories for probing configured hosts.
@@ -20,6 +23,7 @@ pub enum ProbeError {
     Tls,
     InvalidCertificate(CertificateProblem),
     Incompatible,
+    DevicePolicy,
     Unavailable,
 }
 
@@ -34,6 +38,7 @@ impl ProbeError {
             Self::Unreachable => "Host unreachable",
             Self::Tls | Self::InvalidCertificate(_) => "TLS error",
             Self::Incompatible => "Incompatible server",
+            Self::DevicePolicy => "Closed by server device policy",
             Self::Unavailable => "Could not connect",
         }
     }
@@ -291,6 +296,9 @@ pub fn classify_probe_error(err: &anyhow::Error) -> ProbeError {
                 _ => ProbeError::ConnectionRefused,
             };
         }
+        if cause.is::<DevicePolicyStop>() {
+            return ProbeError::DevicePolicy;
+        }
         if cause.is::<CompatibilityError>() {
             return ProbeError::Incompatible;
         }
@@ -341,6 +349,9 @@ pub fn handshake_failure_detail(err: &anyhow::Error) -> Option<String> {
         return Some(message);
     }
     for cause in err.chain() {
+        if cause.is::<DevicePolicyStop>() {
+            return Some(ProbeError::DevicePolicy.label().to_owned());
+        }
         if let Some(compatibility) = cause.downcast_ref::<CompatibilityError>() {
             return Some(compatibility.to_string());
         }

@@ -312,7 +312,7 @@ impl Workspace {
         }
         let [pad_left, pad_right] = self.bar_pads();
         let tab = self.stage_tab_entry().map(|(i, tab)| self.window_name(tab.raw(), i)).unwrap_or_default();
-        let link = self.link_indicator(theme, now, animating);
+        let link = if self.final_disconnect_on_stage() { None } else { self.link_indicator(theme, now, animating) };
         let link_margin = crate::toolbar::LINK_CHIP_MARGIN;
         let link_max = self.link_indicator_width(window, viewport.width.as_f32()) - link_margin;
         let open = self.sidebar.value() >= self.sidebar_content_width(viewport.width.as_f32()) * 0.5;

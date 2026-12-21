@@ -113,7 +113,7 @@ async fn device_policy_close_returns_the_final_disconnect_message() {
         .await
         .unwrap();
     let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
-    assert_eq!(app.on_control(event).as_deref(), Some("The server's device policy turned off this connection."));
+    assert_eq!(app.on_control(event).as_deref(), Some("closed by server device policy"));
     assert_eq!(app.attachment.offline_reason(), None);
 }
 
