@@ -2321,17 +2321,19 @@ even when the reply comes after 6 seconds or a later move has replaced
 the hold. Typing, pastes and forwarded key bindings are refused until
 the window has painted a view at or after the floor, or the connection
 drops or the session changes. A later move, a refused move or a switch
-that fails leaves the floor in place. Before a late reply, the hold no
-longer blocks fresh typing after 6 seconds. The usual view-refresh checks
-still apply. For example, if Rex announced a newer view and the Quick
-Terminal is still waiting for it, typing is refused. If the window has
-no newer view to wait for, fresh keys can go to the pane it shows,
-which may be the pane Rex left. When the view Rex named hasn't arrived
-3 seconds after the move, `rex-gui` reads the session once. A failed
-read or an older view leaves the floor in place. Each notice shows once
-per hold. Repeats and releases of keys pressed during the hold wait with
-their press. Those of keys pressed before the move take the route they
-would take without the hold.
+that fails leaves the floor in place. If the hold expires before an
+announced newer view arrives, fresh typing waits for that view or a
+later one, even if the move has not answered. Without a pending view or
+reply floor, fresh keys can go to the pane the window shows, which may
+be the pane Rex left. If a move from a tab or pane window is cancelled
+before submission because the destination is no longer available, the
+window asks you to select a pane again, even after the hold expires.
+
+When the view Rex named hasn't arrived 3 seconds after the move,
+`rex-gui` reads the session once. A failed read or an older view leaves
+the floor in place. Each notice shows once per hold. Repeats and releases
+of keys pressed during the hold wait with their press. Those of keys
+pressed before the move take the route they would take without the hold.
 
 Both clients compare layout fractions from the server view. Pane gaps,
 minimum drawn sizes and cell rounding do not change the result. A pane

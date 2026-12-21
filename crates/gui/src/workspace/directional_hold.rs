@@ -333,17 +333,24 @@ impl Workspace {
         if key.action == "repeat" && !physical.is_some_and(|physical| hold.down.contains_key(&physical.code)) {
             return false;
         }
+        let press = physical.filter(|_| key.action == "press");
+        if surface == SurfaceKey::Main
+            && let Some(press) = press
+            && let Some((repeat, _)) = self.key_repeat.as_mut().filter(|(repeat, _)| repeat.code == Some(press.code))
+        {
+            repeat.held_directionally = true;
+        }
         if let Some(notice) = hold.refused {
+            self.clear_discarded_directional_repeat(surface, press);
             self.directional_hold_notice(surface, notice);
             return true;
         }
         if !hold.admit(key_size(key, prefix)) {
+            self.clear_discarded_directional_repeat(surface, press);
             self.refuse_directional_input(surface, TOO_MANY, true);
             return true;
         }
-        if key.action == "press"
-            && let Some(physical) = physical
-        {
+        if let Some(physical) = press {
             held.remove(&physical.code);
             hold.down.insert(physical.code, key.key.len());
         }
@@ -389,7 +396,20 @@ impl Workspace {
         true
     }
 
+    fn clear_discarded_directional_repeat(&mut self, surface: SurfaceKey, press: Option<PhysicalKey>) {
+        // Ordinary Main can repeat without a recorded press when the last presenter closes.
+        if surface == SurfaceKey::Main
+            && let Some((key, _)) = self.key_repeat.as_ref().filter(|(key, _)| key.held_directionally)
+            && let Some(code) = key.code
+            && (press.is_some_and(|press| press.code == code)
+                || self.directional_holds.get(&surface).is_some_and(|hold| hold.down.contains_key(&code)))
+        {
+            self.clear_key_repeat();
+        }
+    }
+
     fn refuse_directional_input(&mut self, surface: SurfaceKey, notice: &'static str, always: bool) {
+        self.clear_discarded_directional_repeat(surface, None);
         let Some(hold) = self.directional_holds.get_mut(&surface) else { return };
         let shown = always || hold.holds_keys();
         hold.drop_events();
@@ -405,10 +425,16 @@ impl Workspace {
         if self.directional_holds.get(&surface).is_some_and(DirectionalHold::holds_keys) {
             self.directional_hold_notice(surface, notice);
         }
+        self.clear_discarded_directional_repeat(surface, None);
         let Some(hold) = self.directional_holds.remove(&surface) else { return };
         self.retire_directional_focus_choice(surface, &hold.choice);
-        if let Some(revision) = hold.replied() {
-            self.raise_directional_floor(FloorReply { target: hold.target, revision, started: hold.started });
+        // The normal refresh grace period must not reopen the stale route when the hold expires.
+        let announced = (hold.started.elapsed() >= DEADLINE && self.hold_live(&hold, surface))
+            .then(|| self.displayed.announcements().latest(&hold.target.session))
+            .flatten()
+            .filter(|&revision| revision > self.view_floor());
+        if let Some(revision) = hold.replied().max(announced) {
+            self.raise_directional_floor_at(hold.target, revision, hold.started);
         }
     }
 
@@ -483,7 +509,10 @@ impl Workspace {
     }
 
     pub(super) fn raise_directional_floor(&mut self, reply: FloorReply) {
-        let FloorReply { target, revision, started } = reply;
+        self.raise_directional_floor_at(reply.target, reply.revision, reply.started);
+    }
+
+    fn raise_directional_floor_at(&mut self, target: SurfaceTarget, revision: u64, started: Instant) {
         let surface = target.surface_key();
         if !target.same_connection(self) || !self.has_surface(surface) {
             return;
@@ -640,7 +669,7 @@ impl Workspace {
     }
 
     /// Like `settle_directional_hold`, for callers that don't hold the surface's pressed keys.
-    fn settle_directional_hold_now(&mut self, surface: SurfaceKey, cx: &mut Context<Self>) -> bool {
+    pub(super) fn settle_directional_hold_now(&mut self, surface: SurfaceKey, cx: &mut Context<Self>) -> bool {
         if surface == SurfaceKey::Main && self.surface.key == SurfaceKey::Main {
             let mut held = std::mem::take(&mut self.surface.held_terminal_keys);
             let pending = self.settle_directional_hold(surface, &mut held, cx);
@@ -697,7 +726,12 @@ impl Workspace {
         let mut moved_away = false;
         for event in &hold.events {
             match event {
-                Held::Key { typed_at, .. } if hold.moved_away(confirmed, *typed_at) => moved_away = true,
+                Held::Key { key, physical, typed_at, .. } if hold.moved_away(confirmed, *typed_at) => {
+                    if key.action == "press" {
+                        self.clear_discarded_directional_repeat(surface, *physical);
+                    }
+                    moved_away = true;
+                }
                 Held::Key { key, prefix, physical, .. } => {
                     self.send_surface_key(held, Some(target.clone()), key.clone(), prefix, *physical, cx);
                     if key.action == "press"

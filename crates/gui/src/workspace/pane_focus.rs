@@ -89,6 +89,7 @@ pub(super) struct PresenterPaneFocus {
     revision: watch::Receiver<Option<FocusView>>,
     last_disagreement: Option<u64>,
     pub(super) needs_reselection: bool,
+    retired: bool,
     layer: Option<LayerChoice>,
 }
 
@@ -101,6 +102,14 @@ struct LayerChoice {
 impl PresenterPaneFocus {
     pub(super) fn block(&self) -> &str {
         &self.block
+    }
+
+    pub(super) fn owns_input(&self) -> bool {
+        !self.retired || self.needs_reselection
+    }
+
+    pub(super) fn retired_on_other_connection(&self, connection: u64) -> bool {
+        !self.owns_input() && self.connection != connection
     }
 
     fn matches(&self, view: SessionView<'_>) -> bool {
@@ -551,11 +560,13 @@ impl Workspace {
                 self.local_pane_focus.take_if(|choice| choice.revision.same_channel(receipt));
             }
             SurfaceKey::Presenter(token) if matches!(self.presenters.scope(token), Some(Scope::Tab(_))) => {
-                // A tab window displays Rex's focus, so an abandoned prediction must not own its route.
                 self.with_surface(surface, |ws| {
-                    ws.surface
-                        .presenter_pane_focus
-                        .take_if(|choice| !choice.needs_reselection && choice.revision.same_channel(receipt));
+                    if let Some(choice) = ws.surface.presenter_pane_focus.as_mut()
+                        && choice.revision.same_channel(receipt)
+                    {
+                        // Fall back to shown focus without losing the receipt for a late submission cancellation.
+                        choice.retired = true;
+                    }
                 });
             }
             SurfaceKey::Presenter(_) => {}
@@ -1046,6 +1057,7 @@ impl Workspace {
             .surface
             .presenter_pane_focus
             .as_ref()
+            .filter(|choice| choice.owns_input())
             .is_none_or(|choice| choice.input_block(target.connection, view).is_some())
             && !self.focus_request_pending(target.connection)
             && self.server_stage_focus_matches(&tab, block);
@@ -1057,6 +1069,7 @@ impl Workspace {
             revision: completed.reply.subscribe(),
             last_disagreement: None,
             needs_reselection: false,
+            retired: false,
             layer: self
                 .is_layer_stage()
                 .then(|| LayerChoice { last_match: None, confirmed: Cell::new(already_focused) }),

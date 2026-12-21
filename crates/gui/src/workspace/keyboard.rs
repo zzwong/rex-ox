@@ -793,6 +793,7 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        self.settle_directional_hold_now(super::SurfaceKey::Main, cx);
         if self.post_restore.is_some() {
             by.target = Some(None);
         }
@@ -843,6 +844,8 @@ fn is_modifier(key: &str) -> bool {
 /// Match by position when possible so modifier changes cannot change the owner.
 pub(super) struct RepeatKey {
     identity: RepeatIdentity,
+    pub(super) code: Option<u32>,
+    pub(super) held_directionally: bool,
     pub(super) focus: Option<super::pane_focus::FocusReply>,
     pub(super) undo: Option<std::sync::Arc<super::group_undo_input::UndoInput>>,
 }
@@ -857,7 +860,7 @@ impl RepeatKey {
         let identity = physical
             .and_then(|p| p.name)
             .map_or_else(|| RepeatIdentity::Logical(k.key.clone()), RepeatIdentity::Physical);
-        Self { identity, focus: None, undo: None }
+        Self { identity, code: terminal_keys::down_code(), held_directionally: false, focus: None, undo: None }
     }
 
     // A shell without release reports has no KeyHold. Until the press is accepted,

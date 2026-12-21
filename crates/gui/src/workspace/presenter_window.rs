@@ -336,7 +336,8 @@ impl Workspace {
                         }
                     }
                 }
-                if let Some(choice) = &mut surface.presenter_pane_focus {
+                surface.presenter_pane_focus.take_if(|choice| choice.retired_on_other_connection(connection));
+                if let Some(choice) = surface.presenter_pane_focus.as_mut().filter(|choice| choice.owns_input()) {
                     choice.admit(connection, view);
                 }
             }
@@ -540,7 +541,7 @@ impl Workspace {
     pub(super) fn presenter_awaits_focus_paint(&self, token: Token) -> bool {
         let Some(Scope::Tab(tab)) = self.presenters.scope(token) else { return false };
         let Some(surface) = self.surface_for(SurfaceKey::Presenter(token)) else { return false };
-        surface.presenter_pane_focus.is_none()
+        !surface.presenter_pane_focus.as_ref().is_some_and(|choice| choice.owns_input())
             && surface.stage_window.is_some()
             && !surface
                 .presenter_painted_focus
@@ -586,7 +587,8 @@ impl Workspace {
                 }
                 None => surface.layer_default_pane(view, layout)?,
             },
-            ResolvedScope::Tab(tab) => match &surface.presenter_pane_focus {
+            ResolvedScope::Tab(tab) => match surface.presenter_pane_focus.as_ref().filter(|choice| choice.owns_input())
+            {
                 // Once a click chooses a pane, peer focus cannot stand in for its proof.
                 Some(choice) => choice.input_block(self.accepted_epoch(), view)?,
                 None => view.window(tab)?.focused_block_id()?,
