@@ -818,15 +818,24 @@ r57, such as 1.0.2-snapshot.3468, which lists what it still serves in
 The 1.1.0 servers close an extra listener when a policy change turns it
 off. This depends on the server build, not on the negotiated revision:
 peers pinned at r55, r56 and r57 all saw the TCP listener leave
-`listeners` within the fixture's 150-second wait. According to the
-server's notes, the server also closes the connections that listener
-accepted. A control connection ends with status 1008
-(`policy_violation`), a reconnect is refused until the server restarts
-under a policy that allows it, and data streams on those connections end
-with `aborted`. No lab client was connected through the closed listener,
-so none of these closes was observed. The only reply that changes at r57
-is the rule `network_plugins` in `device_policy`, which a peer below r57
-does not receive.
+`listeners` within the fixture's 150-second wait. App peers connected to
+that TCP listener on 1.1.0-snapshot.3518 and 1.1.0-snapshot.3555 received
+WebSocket close code 1008 with the exact reason
+`the device policy no longer allows this connection` at all three pins.
+New TCP connections were refused. Both clients stop reconnecting and
+report that the server's device policy turned off the connection. They
+match the close code and reason without checking the revision. Other
+1008 closes, including `event backlog exceeded`, still reconnect.
+
+With both clients attached over TCP, the lab checked snapshot.3518 at
+r55 on X11 and snapshot.3555 at r56 on Wayland and r57 on X11. Both
+clients showed the final reason. The desktop check covered the default
+and **Hidden** toolbars on X11 and **Left Side** on Wayland. Neither
+client tried the listener again in the 16 seconds after its control
+connection closed.
+
+The only reply that changes at r57 is the rule `network_plugins` in
+`device_policy`, which a peer below r57 does not receive.
 
 The [device policy fixture](lab.md#device-policy-fixture) ran
 1.1.0-preview.1 and 1.1.0-snapshot.3518 in a loopback-only network with a
@@ -854,11 +863,7 @@ its `pairing` rule for the **Pair Device** sheet. Unit tests in rex-core
 and rex-gui add `network_plugins` rules in several shapes, one of them
 unknown, and check that the parsed status and the pairing policy don't
 change. **Server Details** reads `listeners` again each time it loads, so
-a reload drops a closed listener. Neither client was
-connected through a listener that the policy closed: the lab's TCP
-listener is reachable only inside its sandbox. How `rex-gui` and
-`rex-tui` report a connection that the server closes this way, and a
-refused reconnect, is not checked.
+a reload drops a closed listener.
 
 ## Undo Close arguments
 

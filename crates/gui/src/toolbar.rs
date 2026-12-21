@@ -177,8 +177,8 @@ const DRAG_ROOM: f32 = 56.0;
 const FADE_W: f32 = 24.0;
 const LABEL_SIZE: f32 = 13.0;
 /// Space held for the connection notice beside the buttons.
-const LINK_W: f32 = 150.0;
-pub(crate) const STARTUP_LINK_W: f32 = 192.0;
+pub(crate) const LINK_W: f32 = 150.0;
+pub(crate) const LINK_CHIP_MARGIN: f32 = 6.0;
 
 /// What a press in the toolbar landed on. The window under it moves only
 /// for presses on nothing, and a popover stays open for a press on its own
@@ -388,7 +388,9 @@ impl Workspace {
         // Keep the host's width during an inline rename so bringing the subtitle
         // back doesn't take space away from the tab strip.
         let host_w = host.as_ref().map_or(0.0, |name| text_width(window, name, HOST_LABEL_SIZE, FontWeight::NORMAL));
-        let link = self.link_indicator(theme, now, animating);
+        let final_on_stage = self.settings.toolbar_behavior != crate::settings::ToolbarBehavior::AlwaysShow
+            && matches!(self.status(), crate::workspace::Link::Failed(_));
+        let link = if final_on_stage { None } else { self.link_indicator(theme, now, animating) };
         let nav = self.nav_buttons(theme, cx, false);
         let question_w = (width * 0.28).clamp(84.0, 210.0);
         let question = if self.palette.is_none() && !self.popover_has_keys() {
@@ -397,7 +399,7 @@ impl Workspace {
         } else {
             None
         };
-        let link_w = if startup_failed { STARTUP_LINK_W } else { LINK_W };
+        let link_w = self.link_indicator_width(window, width);
         let [pad_left, pad_right] = self.bar_pads();
         let fixed_w = ACTIONS_W
             + if question.is_some() { question_w + 6.0 } else { 0.0 }
@@ -829,7 +831,11 @@ impl Workspace {
             .child(div().w(px(8.0)).flex_shrink_0())
             .child(strip)
             .children(question.map(|chip| chip.w(px(question_w)).ml(px(6.0))))
-            .children(link.map(|l| div().flex_shrink_0().max_w(px(link_w - 6.0)).mr(px(6.0)).child(l)))
+            .children(
+                link.map(|l| {
+                    div().flex_shrink_0().max_w(px(link_w - LINK_CHIP_MARGIN)).mr(px(LINK_CHIP_MARGIN)).child(l)
+                }),
+            )
             .child(self.toolbar_actions(theme, false, false, cx))
             .children(right.render(false, theme, window))
             .when(fade > 0.0 && (self.pane_drag_captures_pointer() || self.new_tab_drop_pending()), |d| {

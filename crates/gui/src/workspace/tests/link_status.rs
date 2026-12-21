@@ -320,6 +320,44 @@ fn the_banner_follows_lost_restored_and_gone_on_one_root() {
     });
 }
 
+#[::core::prelude::v1::test]
+fn device_policy_close_shows_the_final_link_indicator() {
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    };
+
+    with_test_workspace(module_path!(), "device_policy_close_shows_the_final_link_indicator", |ws, app| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, mut events, mut peer) = rt.block_on(test_control_peer());
+        ws.update(app, |ws, _, _| {
+            install_test_terminal_control(ws, ctl, rt.handle().clone(), |err| panic!("{err}"));
+            assert_eq!(ws.status(), &Link::Up);
+        })
+        .unwrap();
+        let ended = rt.block_on(async {
+            peer.send(Message::Close(Some(CloseFrame {
+                code: CloseCode::Policy,
+                reason: "the device policy no longer allows this connection".into(),
+            })))
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap()
+        });
+        ws.update(app, |ws, window, cx| {
+            assert!(!ws.dispatch_control_event(ended, window, cx));
+            assert_eq!(ws.status(), &Link::Failed("The server's device policy turned off this connection.".into()));
+            assert!(ws.link_indicator_width(window, 1200.0) > crate::toolbar::LINK_W);
+            assert_eq!(ws.link_indicator_width(window, 360.0), crate::toolbar::LINK_W);
+            let mut animating = false;
+            assert!(ws.link_indicator(&ws.interface_theme(), Instant::now(), &mut animating).is_some());
+            assert!(!animating);
+        })
+        .unwrap();
+    });
+}
+
 /// How a window came to be paused or disconnected before it reopens.
 #[derive(Clone, Copy, Debug)]
 enum Hold {

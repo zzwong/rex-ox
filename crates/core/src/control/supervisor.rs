@@ -42,6 +42,8 @@ fn describe(frame: Option<&CloseFrame>) -> String {
     }
 }
 
+const DEVICE_POLICY_CLOSE_REASON: &str = "the device policy no longer allows this connection";
+
 pub(super) enum Ended {
     /// This side closed the connection.
     Closed,
@@ -50,16 +52,15 @@ pub(super) enum Ended {
     Dropped(String),
     /// The server closed the connection for a reason a reconnect won't fix.
     Final(String),
+    DevicePolicy,
 }
 
 pub(super) fn classify_close(frame: Option<&CloseFrame>) -> Ended {
-    let why = describe(frame);
-    match frame.map(|f| u16::from(f.code)) {
-        // Going away covers a keepalive timeout and a server shutting down
-        // for a restart; 1008 here is a backlog of events, read again after
-        // reconnecting; the rest are server-side trouble worth retrying.
-        None | Some(1001 | 1006 | 1008 | 1011 | 1012 | 1013) => Ended::Dropped(why),
-        Some(_) => Ended::Final(why),
+    match frame.map(|f| (u16::from(f.code), f.reason.as_str())) {
+        // Other 1008 closes can be recovered by reconnecting, such as an event backlog.
+        Some((1008, DEVICE_POLICY_CLOSE_REASON)) => Ended::DevicePolicy,
+        None | Some((1001 | 1006 | 1008 | 1011 | 1012 | 1013, _)) => Ended::Dropped(describe(frame)),
+        Some(_) => Ended::Final(describe(frame)),
     }
 }
 
@@ -100,6 +101,11 @@ impl Supervisor {
                 Ended::Closed => return,
                 Ended::Final(why) => {
                     let _ = self.events.send(Event::Gone(format!("the Rex server closed the connection: {why}")));
+                    return;
+                }
+                Ended::DevicePolicy => {
+                    let _ =
+                        self.events.send(Event::Gone("The server's device policy turned off this connection.".into()));
                     return;
                 }
                 Ended::Dropped(why) => why,

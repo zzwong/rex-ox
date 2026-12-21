@@ -97,6 +97,27 @@ async fn bare_http_notice_is_shown_once_and_not_on_reconnect() {
 }
 
 #[tokio::test]
+async fn device_policy_close_returns_the_final_disconnect_message() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    };
+
+    let (mut app, _, mut peer, _, mut events) = recovery_fixture().await;
+    peer.0
+        .send(Message::Close(Some(CloseFrame {
+            code: CloseCode::Policy,
+            reason: "the device policy no longer allows this connection".into(),
+        })))
+        .await
+        .unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+    assert_eq!(app.on_control(event).as_deref(), Some("The server's device policy turned off this connection."));
+    assert_eq!(app.attachment.offline_reason(), None);
+}
+
+#[tokio::test]
 async fn overlapping_paste_and_key_warnings_are_visible_at_80_columns() {
     for paste_first in [true, false] {
         let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture().await;

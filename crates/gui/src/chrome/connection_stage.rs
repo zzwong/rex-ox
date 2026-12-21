@@ -17,18 +17,26 @@ pub(super) enum HostAway {
     Disconnected,
 }
 
+const CHIP_TEXT_SIZE: f32 = 13.0;
+const CHIP_MAX_WIDTH: f32 = 420.0;
+const CHIP_PADDING: f32 = 10.0;
+const CHIP_DOT: f32 = 7.0;
+const CHIP_GAP: f32 = 8.0;
+const CHIP_INSETS: f32 = 2.0 * CHIP_PADDING + CHIP_DOT + CHIP_GAP;
+const STARTUP_LINK_W: f32 = 192.0;
+
 fn status_chip(dot: Hsla, label: SharedString, tone: u32) -> Div {
     div()
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .px(px(10.0))
+        .gap(px(CHIP_GAP))
+        .px(px(CHIP_PADDING))
         .h(px(24.0))
-        .max_w(px(420.0))
+        .max_w(px(CHIP_MAX_WIDTH))
         .rounded_full()
         .bg(alpha(tone, 0.12))
         .text_color(color(tone))
-        .child(div().size(px(7.0)).rounded_full().bg(dot))
+        .child(div().size(px(CHIP_DOT)).rounded_full().bg(dot))
         .child(div().truncate().child(label))
 }
 
@@ -39,7 +47,43 @@ fn failure_chip(failure: &attach_failure::Presentation, theme: &Theme) -> AnyEle
         .into_any_element()
 }
 
+fn final_chip_label(reason: &str) -> &str {
+    reason.lines().next().unwrap_or_default()
+}
+
+pub(super) fn stage_link_row(chip: AnyElement, [left, right]: [f32; 2]) -> Div {
+    div().flex_none().flex().justify_end().pl(px(12.0 + left)).pr(px(12.0 + right)).pt(px(6.0)).child(chip)
+}
+
 impl Workspace {
+    pub(super) fn final_disconnect_chip(&self, theme: &Theme) -> Option<AnyElement> {
+        let Link::Failed(why) = self.status() else { return None };
+        Some(
+            status_chip(color(theme.danger), final_chip_label(why).to_owned().into(), theme.danger)
+                .text_size(px(CHIP_TEXT_SIZE))
+                .id("final-disconnect-chip")
+                .tooltip(crate::settings_window::kit::text_tooltip(why.clone().into(), theme))
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn link_indicator_width(&self, window: &mut Window, viewport_width: f32) -> f32 {
+        use crate::toolbar::{LINK_CHIP_MARGIN, LINK_W};
+
+        match self.status() {
+            Link::StartupFailed(_) => STARTUP_LINK_W,
+            Link::Failed(why) => {
+                let width =
+                    crate::toolbar::text_width(window, final_chip_label(why), CHIP_TEXT_SIZE, FontWeight::NORMAL)
+                        .ceil();
+                // Keep room for the session and controls when a final reason is long.
+                let max_width = (viewport_width * 0.4).clamp(LINK_W, CHIP_MAX_WIDTH + LINK_CHIP_MARGIN);
+                (width + CHIP_INSETS + LINK_CHIP_MARGIN).min(max_width)
+            }
+            _ => LINK_W,
+        }
+    }
+
     pub fn link_indicator(&mut self, theme: &Theme, now: Instant, animating: &mut bool) -> Option<AnyElement> {
         let (dot, label, tone): (Hsla, String, u32) = match self.status() {
             Link::Up => return None,
@@ -74,7 +118,7 @@ impl Workspace {
                 *animating = true;
                 (alpha(theme.accent, 0.35 + 0.65 * breathe(now)), "Reconnecting".into(), theme.accent)
             }
-            Link::Failed(why) => (color(theme.danger), why.clone(), theme.danger),
+            Link::Failed(_) => return self.final_disconnect_chip(theme),
             Link::StartupFailed(_) => return self.startup_failure().map(|failure| failure_chip(&failure, theme)),
             Link::Paused { .. } => (color(theme.muted), "Paused".into(), theme.muted),
             Link::Disconnected { .. } => (color(theme.muted), "Disconnected".into(), theme.muted),
@@ -85,8 +129,7 @@ impl Workspace {
     pub(super) fn startup_failure_stage(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         use attach_failure::Action;
         let Some(failure) = self.startup_failure() else { return div().into_any_element() };
-        // Sidebar toolbars only have icon slots. Keep the chip at the stage's top edge,
-        // even when the sidebar is narrow or folded away.
+        // Sidebar toolbars have no room for the chip.
         let side_chip = self.settings.toolbar_layout.has_sidebar().then(|| failure_chip(&failure, theme));
         let buttons = failure.actions.into_iter().enumerate().map(|(index, action)| {
             let disabled = matches!(action, Action::EditHost | Action::ReviewHostKey) && !failure.can_edit;
@@ -138,7 +181,7 @@ impl Workspace {
             .bg(color(theme.bg))
             .flex()
             .flex_col()
-            .children(side_chip.map(|chip| div().flex_none().flex().justify_end().px(px(12.0)).pt(px(6.0)).child(chip)))
+            .children(side_chip.map(|chip| stage_link_row(chip, [0.0; 2])))
             .child(
                 div()
                     .id("startup-failure-stage")

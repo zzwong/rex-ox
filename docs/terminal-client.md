@@ -284,6 +284,10 @@ attaches again and takes its terminals back. Panes resume their output where
 it stopped. The client detaches if a local socket stays unreachable for about
 a minute.
 
+If the server's device policy turns off the listener you connected to,
+`rex-tui` exits and prints that the policy turned off the connection.
+Run `rex-tui` again once the listener is available.
+
 Floating panes cover the panes behind them, even when they fill the window.
 The frame shows as much of the pane label as fits in its top edge. If the
 frame leaves no room for pane content, only the frame is shown.

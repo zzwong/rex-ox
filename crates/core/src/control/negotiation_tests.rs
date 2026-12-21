@@ -13,9 +13,39 @@ use serde_json::json;
 fn close_codes_pick_reconnect_or_stop() {
     assert!(matches!(classify_close(None), Ended::Dropped(_)));
     assert!(matches!(classify_close(Some(&frame(1001, "keepalive timeout"))), Ended::Dropped(_)));
-    assert!(matches!(classify_close(Some(&frame(1008, "event backlog exceeded"))), Ended::Dropped(_)));
     assert!(matches!(classify_close(Some(&frame(1002, "no shared api revision"))), Ended::Final(_)));
     assert!(matches!(classify_close(Some(&frame(1000, ""))), Ended::Final(_)));
+}
+
+#[test]
+fn only_the_exact_device_policy_close_stops_reconnection_for_1008() {
+    let reason = "the device policy no longer allows this connection";
+    assert!(matches!(classify_close(Some(&frame(1008, reason))), Ended::DevicePolicy));
+    assert!(matches!(classify_close(Some(&frame(1001, reason))), Ended::Dropped(_)));
+    for other in ["event backlog exceeded", "no shared api revision", "", &format!("{reason}.")] {
+        assert!(matches!(classify_close(Some(&frame(1008, other))), Ended::Dropped(_)), "{other:?}");
+    }
+}
+
+#[tokio::test]
+async fn device_policy_close_ends_the_supervisor_without_replaying_a_mutation() {
+    let (endpoint, peer) = serve_one(|mut ws| async move {
+        assert_eq!(next_request(&mut ws).await["method"], "session.close_layer");
+        ws.send(Message::Close(Some(frame(1008, "the device policy no longer allows this connection")))).await.unwrap();
+    })
+    .await;
+    let (ctl, mut events) = Control::connect(&endpoint).await.unwrap();
+    let err = ctl.call("session.close_layer", json!({})).await.unwrap_err();
+    assert!(is_outcome_unknown(&err), "{err:#}");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        assert!(matches!(events.recv().await, Some(Event::Gone(_))));
+        assert!(events.recv().await.is_none());
+    })
+    .await
+    .unwrap();
+    let err = ctl.call("session.close_layer", json!({})).await.unwrap_err();
+    assert!(is_not_submitted(&err), "{err:#}");
+    peer.await.unwrap();
 }
 
 const MINIMAL_WELCOME: &str =

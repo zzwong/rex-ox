@@ -1716,6 +1716,11 @@ unread marks, and choose it. **New Tab** on another host opens that host
 with the new tab selected. Confirming **Close Tab** switches to its host and
 closes the chosen tab there.
 
+If the server's device policy turns off the listener your workspace uses,
+the connection chip says the policy turned off the connection. The
+workspace stops reconnecting on its own. To try again, reopen the
+workspace once the listener is available.
+
 Visible sidebars share a read-only connection per observed host. It reads
 changes to the session list, tabs and terminal metadata without joining a
 session, opening a data stream or resizing a pane. A periodic full read
