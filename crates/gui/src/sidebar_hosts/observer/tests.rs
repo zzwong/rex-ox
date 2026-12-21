@@ -920,6 +920,75 @@ async fn missing_passive_subscription_uses_bootstrap_once() {
 }
 
 #[tokio::test]
+async fn refused_passive_subscription_followed_by_close_only_forbids_bootstrap_for_policy() {
+    use crate::workspace::tests::accept_test_peer;
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    };
+
+    for (reason, policy) in
+        [("event backlog exceeded", false), ("the device policy no longer allows this connection", true)]
+    {
+        time::timeout(Duration::from_secs(5), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let next_request =
+                |frame: Message| serde_json::from_str::<Value>(frame.into_text().unwrap().as_str()).unwrap();
+            let subscription = subscribe(&endpoint);
+            tokio::pin!(subscription);
+            let (mut first, request) = tokio::select! {
+                _ = &mut subscription => panic!("subscription ended before the reply"),
+                request = async {
+                    let mut peer = accept_test_peer(&listener, false).await;
+                    let request = next_request(peer.next().await.unwrap().unwrap());
+                    (peer, request)
+                } => request,
+            };
+            assert_eq!(request["method"], "session.attach_all");
+            first
+                .feed(Message::text(
+                    json!({"type":"response", "id":request["id"],
+                "error":{"code":"method_not_found"}})
+                    .to_string(),
+                ))
+                .await
+                .unwrap();
+            first
+                .send(Message::Close(Some(CloseFrame { code: CloseCode::Policy, reason: reason.into() })))
+                .await
+                .unwrap();
+            // Do not poll the reply until the observer has processed the close.
+            assert!(matches!(first.next().await, None | Some(Err(_)) | Some(Ok(Message::Close(_)))));
+
+            if policy {
+                assert!(matches!(subscription.await, Err(ProbeError::DevicePolicy)));
+                assert!(time::timeout(Duration::from_millis(150), listener.accept()).await.is_err());
+            } else {
+                let (observed, ()) = tokio::join!(subscription, async {
+                    let mut peer = accept_test_peer(&listener, false).await;
+                    let request = next_request(peer.next().await.unwrap().unwrap());
+                    assert_eq!(request["method"], "session.bootstrap");
+                    peer.send(Message::text(
+                        json!({"type":"response", "id":request["id"], "seq":7,
+                        "payload":{"attach_all":{"sessions":[]}}})
+                        .to_string(),
+                    ))
+                    .await
+                    .unwrap();
+                });
+                let (_, _, (list, seq), _) = observed.unwrap();
+                assert!(parse_sessions(&list).unwrap().is_empty());
+                assert_eq!(seq, 7);
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn unanswered_passive_subscription_does_not_use_bootstrap() {
     passive_subscription(None).await;
 }

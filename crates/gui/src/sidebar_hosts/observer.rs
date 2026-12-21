@@ -360,6 +360,7 @@ pub(super) async fn watch_host(
 ) {
     // Subscribe before the first lookup so an attach between lookup and sleep wakes us.
     let mut ssh_changes = address.trim().starts_with("ssh://").then(sidebar_ssh::changes);
+    let canonical = rex_core::server::canonical_address(&address);
     let mut publisher = Publisher::new(snapshot, tx);
     let mut backoff = SshBackoff::default();
     let mut wake = Tick::now();
@@ -380,6 +381,10 @@ pub(super) async fn watch_host(
                 continue;
             }
             _ = retry.notified() => {
+                // A notification can already be pending when the close arrives.
+                if super::policy_retry(&canonical).stopped {
+                    continue;
+                }
                 if let Some(state) = &direct {
                     state.backoff.lock().unwrap().retry_now();
                 }
@@ -434,7 +439,7 @@ pub(super) async fn watch_host(
         };
         let Err(error) = error else { break };
         if error == WatchError::Probe(ProbeError::DevicePolicy) {
-            super::policy_stops().lock().unwrap().insert(rex_core::server::canonical_address(&address));
+            super::stop_for_policy(&canonical);
             publisher.publish(vec![
                 HostRead::AwaitingFirstList(false),
                 HostRead::Status(HostStatus::Offline(ProbeError::DevicePolicy), None),
@@ -1287,10 +1292,13 @@ async fn subscribe(target: &str) -> Result<(ReadControl, mpsc::UnboundedReceiver
                 }
                 return Ok((control, events, (payload, seq), pending));
             }
-            Err(error) if ctl.is_up() && !bootstrap && control::is_method_unavailable(&error) => {
+            Err(error) if !bootstrap && control::is_method_unavailable(&error) => {
                 // Only an explicit refusal allows a fallback, and bootstrap must be first.
                 ctl.close();
                 let _ = time::timeout(Duration::from_millis(200), ctl.wait_closed()).await;
+                if stopped_error(ctl, &mut events, ProbeError::Unavailable).await == ProbeError::DevicePolicy {
+                    return Err(ProbeError::DevicePolicy);
+                }
             }
             Err(error) => return Err(stopped_error(ctl, &mut events, classify_probe_error(&error)).await),
         }
