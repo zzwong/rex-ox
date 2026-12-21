@@ -808,9 +808,11 @@ fn same_id_undo_needs_attach_before_reviving_the_shown_view() {
             destroy_test_shown(ws, window, cx);
             ws.on_msg(
                 Msg::UndoFinished {
+                    control_id: ws.incarnation(),
                     connection,
                     navigation: ws.navigation,
                     outcome: UndoOutcome::Restored { session: session.clone(), tab: None },
+                    keys_discarded: false,
                     settled: watch::channel(()).0,
                 },
                 cx,
@@ -859,9 +861,11 @@ fn pending_same_socket_undo_reply_must_not_revive_a_second_destroy() {
             destroy_test_shown(ws, window, cx);
             ws.on_msg(
                 Msg::UndoFinished {
+                    control_id: ws.incarnation(),
                     connection,
                     navigation: ws.navigation,
                     outcome: UndoOutcome::Restored { session: session.clone(), tab: None },
+                    keys_discarded: false,
                     settled: watch::channel(()).0,
                 },
                 cx,
@@ -930,9 +934,11 @@ fn refuse_attach_after_undo(
     let inventory = vec![SessionEntry { id: session.clone(), label: "Restored".into() }];
     ws.on_msg(
         Msg::UndoFinished {
+            control_id: ws.incarnation(),
             connection: 1,
             navigation: ws.navigation,
             outcome: UndoOutcome::Restored { session: session.clone(), tab: None },
+            keys_discarded: false,
             settled: watch::channel(()).0,
         },
         cx,

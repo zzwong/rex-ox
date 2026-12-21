@@ -24,14 +24,14 @@ fn a_bulk_undo_reports_one_counted_message() {
     assert_eq!(group_message(BulkKind::Panes, 4, 2, false, None), ("Reopened 2 of 4 panes".into(), false));
     assert_eq!(
         group_message(BulkKind::Tabs, 4, 2, true, None),
-        ("Reopened 2 tabs. The server did not answer about the rest.".into(), true)
+        ("Reopened 2 of 4 tabs. Undo Close stopped because Rex did not answer.".into(), true)
     );
     assert_eq!(
-        group_message(BulkKind::Panes, 3, 0, false, Some("Undo Close: refused".into())),
+        group_message(BulkKind::Panes, 3, 0, false, Some("Undo Close: refused")),
         ("Undo Close: refused".into(), true)
     );
     assert_eq!(
-        group_message(BulkKind::Tabs, 2, 1, false, Some("Undo Close: refused".into())),
+        group_message(BulkKind::Tabs, 2, 1, false, Some("Undo Close: refused")),
         ("Reopened 1 tab. Undo Close: refused".into(), true)
     );
 }
