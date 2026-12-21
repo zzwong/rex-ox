@@ -108,7 +108,9 @@ async fn check_connections(expected: Option<&str>, only_group: Option<&'static d
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
     } else {
-        ServerConfig::builder()
+        ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
     };
     let config = builder.with_no_client_auth().with_single_cert(vec![leaf], key).unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(config));

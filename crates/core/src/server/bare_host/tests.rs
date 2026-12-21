@@ -358,7 +358,12 @@ fn tls_acceptor() -> TlsAcceptor {
     let cert = CertificateDer::from_pem_slice(include_bytes!("../../../tests/fixtures/tls/loopback.pem")).unwrap();
     let key = PrivateKeyDer::from_pem_slice(include_bytes!("../../../tests/fixtures/tls/loopback-key.pem")).unwrap();
     TlsAcceptor::from(Arc::new(
-        ServerConfig::builder().with_no_client_auth().with_single_cert(vec![cert], key).unwrap(),
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap(),
     ))
 }
 
