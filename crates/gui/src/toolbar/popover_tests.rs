@@ -1,8 +1,12 @@
 use gpui_kit::{Modifiers, VisualTestContext, px, size};
 use serde_json::json;
 
+use super::buttons::button_frame;
 use super::*;
-use crate::settings::{ToolbarBehavior, ToolbarLayout};
+use crate::{
+    commands::{NAVIGATE_BACK, NAVIGATE_FORWARD},
+    settings::{ToolbarBehavior, ToolbarLayout},
+};
 
 #[::core::prelude::v1::test]
 fn removing_a_tab_clears_its_toolbar_close_tooltip_without_pointer_motion() {
