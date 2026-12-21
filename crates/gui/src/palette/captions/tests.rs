@@ -3,7 +3,10 @@ use serde_json::json;
 use super::*;
 use crate::{
     commands::UNDO_CLOSE_DISCONNECTED,
-    palette::tests::{asking, footer_labels},
+    palette::{
+        TabSessionSource,
+        tests::{asking, footer_labels},
+    },
     tab_menu::TabMoveUnavailable,
 };
 
@@ -74,6 +77,24 @@ fn the_footer_offers_change_keybinding_only_on_bindable_rows() {
     // The step's own removal rows have nothing more to change.
     assert_eq!(hints(Action::ClearShortcut("pane.split_left".into(), "Alt+F".into())), [("Remove".to_owned(), "↩")]);
     assert_eq!(footer_labels(&footer_hints_for(&Mode::Commands, None, false, None, false, true)), []);
+}
+
+#[::core::prelude::v1::test]
+fn move_tab_picker_footer_uses_back_only_over_another_step() {
+    let source = TabSessionSource {
+        scope: crate::chrome::tab_drag::Scope {
+            host: "Lab".into(),
+            connection: 1,
+            session: "s1".into(),
+            incarnation: 1,
+            navigation: 0,
+        },
+        tab: "w1".into(),
+    };
+    let mode = Mode::MoveTabToSession(source);
+    let hint = |in_step| footer_labels(&footer_hints_for(&mode, None, in_step, None, false, false));
+    assert_eq!(hint(true), [("Back".to_owned(), "Esc")]);
+    assert_eq!(hint(false), [("Cancel".to_owned(), "Esc")]);
 }
 
 #[::core::prelude::v1::test]

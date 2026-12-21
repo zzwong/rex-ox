@@ -79,7 +79,9 @@ impl Palette {
             Mode::Keybinding { .. } => return self.key_error.clone(),
             Mode::Forward => self.forward.as_ref()?.message().map(Into::into),
             Mode::Prompt(_) => self.prompt.as_ref().and_then(Asking::icon_notice),
-            Mode::MoveTabToSession(_) if self.items.is_empty() => Some("Tab move is no longer available".into()),
+            Mode::MoveTabToSession(_) if self.items.is_empty() => {
+                Some(crate::workspace::transfer_tab::TAB_MOVE_STALE.into())
+            }
             Mode::Anything | Mode::MoveTabToSession(_) if self.selected == usize::MAX && !self.shown.is_empty() => {
                 Some("Results changed. Choose a result to continue.".into())
             }
@@ -150,10 +152,10 @@ pub(super) fn footer_hints_for(
     close_session_asks: bool,
 ) -> Vec<(SharedString, &'static str)> {
     let mut hints: Vec<(SharedString, &'static str)> = Vec::new();
-    if matches!(mode, Mode::MoveTabToSession(_)) {
-        hints.push(("Cancel".into(), "Esc"));
-    } else if in_step {
+    if in_step {
         hints.push(("Back".into(), "Esc"));
+    } else if matches!(mode, Mode::MoveTabToSession(_)) {
+        hints.push(("Cancel".into(), "Esc"));
     }
     // Enter ticks a row of a question that takes several, so submitting
     // is its own key, there whether or not a row is selected.

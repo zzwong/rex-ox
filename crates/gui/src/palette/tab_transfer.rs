@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::{chrome::tab_drag::Scope, switcher::duplicate_session_suffixes, workspace::transfer_tab::NotSent};
+use crate::{
+    chrome::tab_drag::Scope,
+    switcher::duplicate_session_suffixes,
+    workspace::transfer_tab::{NotSent, TAB_MOVE_STALE},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabSessionSource {
@@ -11,8 +15,8 @@ pub struct TabSessionSource {
 
 impl Workspace {
     pub(crate) fn open_tab_session_picker(&mut self, tab: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        match self.tab_session_picker_mode(tab) {
-            Ok(mode) => self.open_palette(mode, window, cx),
+        match self.tab_session_picker_source(tab) {
+            Ok(source) => self.open_palette(Mode::MoveTabToSession(source), window, cx),
             Err(why) => {
                 self.toast(why.message(), false);
                 cx.notify();
@@ -20,9 +24,24 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn tab_session_picker_mode(&self, tab: Option<&str>) -> Result<Mode, NotSent> {
+    pub(crate) fn tab_session_picker_source(&self, tab: Option<&str>) -> Result<TabSessionSource, NotSent> {
         let (scope, tab) = self.tab_session_picker_target(tab)?;
-        Ok(Mode::MoveTabToSession(TabSessionSource { scope, tab: tab.to_owned() }))
+        Ok(TabSessionSource { scope, tab: tab.to_owned() })
+    }
+
+    pub(super) fn push_tab_session_picker(
+        &mut self,
+        input: EntityId,
+        source: TabSessionSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tab_session_picker_target(Some(&source.tab)).is_ok_and(|(scope, _)| scope == source.scope) {
+            self.toast(TAB_MOVE_STALE, false);
+            cx.notify();
+        } else if self.palette.as_ref().is_some_and(|p| p.input.entity_id() == input) {
+            self.push_page(Mode::MoveTabToSession(source), window, cx);
+        }
     }
 
     pub(super) fn tab_session_rows(&self, source: &TabSessionSource) -> Vec<Item> {

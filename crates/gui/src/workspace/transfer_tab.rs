@@ -7,7 +7,7 @@ use crate::{attention::TabTransfer, chrome::tab_drag::Scope, tab_menu::TabMoveUn
 
 const NOT_CONFIRMED: &str = "Tab move not confirmed; check both sessions";
 pub(crate) const NOT_CONNECTED: &str = "Couldn't move the tab: not connected";
-pub(crate) const NOT_READY: &str = "The window is changing sessions or waiting for an updated session view.";
+pub(crate) const TAB_MOVE_STALE: &str = "Tab move is no longer available";
 
 /// Why a move to another session sent nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +23,7 @@ impl NotSent {
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Unavailable(why) => why.message(),
-            Self::NotReady => NOT_READY,
+            Self::NotReady => "Waiting for the session view",
             Self::Disconnected => NOT_CONNECTED,
         }
     }
@@ -258,7 +258,7 @@ impl Workspace {
     ) {
         let follow = self.main_tab_id() == Some(tab.as_str());
         if let Err(NotSent::NotReady) = self.start_tab_transfer(scope, tab, destination, follow, cx) {
-            self.toast("Tab move is no longer available", false);
+            self.toast(TAB_MOVE_STALE, false);
             cx.notify();
         }
     }

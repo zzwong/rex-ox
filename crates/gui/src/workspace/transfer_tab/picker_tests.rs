@@ -1,11 +1,16 @@
 use super::*;
 use crate::{
+    keybind::{self, Chord, Keymap},
     palette::{Action, Mode},
     remote::{Code, Plan},
     tab_menu::{Item, Place},
-    workspace::tests::{accept_test_peer_with_revision, bootstrap_test_control},
+    workspace::tests::{
+        TestPeer, accept_test_peer_with_revision, bootstrap_test_control, focused_pane_view,
+        install_test_terminal_peer, seed_test_terminal_follower, show_test_snapshot,
+    },
 };
-use gpui_kit::{KeyDownEvent, Keystroke};
+use futures::StreamExt;
+use gpui_kit::{KeyDownEvent, Keystroke, PlatformInput};
 
 fn fixture(
     name: &str,
@@ -105,6 +110,35 @@ fn picker_updates_in_sidebar_order_without_retargeting_a_removed_selection() {
     });
 }
 
+#[::core::prelude::v1::test]
+fn palette_picker_does_not_replace_a_closed_source_tab_before_opening() {
+    fixture("palette_picker_does_not_replace_a_closed_source_tab_before_opening", |ws, window, cx, _, jobs, _| {
+        ws.on_view(active_view("s", 6, &["a", "b", "c"]));
+        ws.open_palette(Mode::Commands, window, cx);
+        search(ws, crate::commands::MOVE_TAB_TO_SESSION, window, cx);
+        assert_eq!(ws.palette.as_ref().unwrap().chosen(), Some(Action::Run(Command::MoveTabToChosenSession)));
+        assert_eq!(ws.main_tab_id(), Some("a"));
+        ws.palette_accept(window, cx);
+
+        ws.on_view(active_view("s", 7, &["b", "c"]));
+        assert_eq!(ws.main_tab_id(), Some("b"));
+        ws.run_pending(window, cx);
+
+        assert_eq!(ws.palette.as_ref().map(|p| &p.mode), Some(&Mode::Commands));
+        assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Tab move is no longer available");
+        assert!(jobs.try_recv().is_err());
+
+        ws.palette_accept(window, cx);
+        ws.on_view(active_view("s", 8, &["c", "b"]));
+        ws.run_pending(window, cx);
+        search(ws, "Lab d", window, cx);
+        assert_eq!(destination(ws).unwrap().0, "d");
+        ws.palette_accept(window, cx);
+        assert!(matches!(jobs.try_recv(), Ok(Ordered::TransferTab(job, _)) if job.tab == "b"));
+        assert!(jobs.try_recv().is_err());
+    });
+}
+
 fn menu_move(name: &str, front_on_choice: bool, confirm: bool) {
     fixture(name, move |ws, window, cx, ctl, jobs, _| {
         ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), "s".into()));
@@ -119,7 +153,6 @@ fn menu_move(name: &str, front_on_choice: bool, confirm: bool) {
         }
         search(ws, "Lab d", window, cx);
         assert_eq!(destination(ws).unwrap().0, "d");
-        ws.palette_accept(window, cx);
         ws.palette_accept(window, cx);
         assert!(ws.palette.is_none());
         let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("missing chosen transfer") };
@@ -279,25 +312,156 @@ fn picker_remote_request_has_the_same_disabled_reasons() {
 }
 
 #[::core::prelude::v1::test]
-fn picker_empty_search_and_escape_do_not_send_input_or_a_move() {
-    fixture("picker_empty_search_and_escape_do_not_send_input_or_a_move", |ws, window, cx, _, jobs, _| {
+fn picker_held_enter_does_not_accept_the_destination() {
+    fixture("picker_held_enter_does_not_accept_the_destination", |ws, window, cx, _, jobs, _| {
         ws.open_palette(Mode::Commands, window, cx);
         search(ws, crate::commands::MOVE_TAB_TO_SESSION, window, cx);
-        ws.palette_accept(window, cx);
+        let now = Instant::now();
+        ws.palette_enter_at(false, false, now, window, cx);
         ws.run_pending(window, cx);
         assert_eq!(ws.palette.as_ref().unwrap().depth(), 1);
-        search(ws, "zzzz", window, cx);
-        assert_eq!(destination(ws), None);
-        ws.palette_accept(window, cx);
+        search(ws, "Lab d", window, cx);
+        assert_eq!(destination(ws).unwrap().0, "d");
+        ws.palette_enter_at(false, true, now, window, cx);
+        assert!(jobs.try_recv().is_err(), "held Enter sent a transfer");
         assert!(ws.palette.is_some());
-        let key = KeyDownEvent {
-            keystroke: Keystroke::parse("escape").unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        };
-        ws.palette_key(&key, window, cx);
+        ws.palette_enter_at(false, false, now, window, cx);
         assert!(ws.palette.is_none());
-        assert!(ws.surface.focus.is_focused(window));
+        assert!(
+            matches!(jobs.try_recv(), Ok(Ordered::TransferTab(job, _)) if job.tab == "w" && job.destination == "d")
+        );
         assert!(jobs.try_recv().is_err());
     });
+}
+
+fn dispatch_key(handle: WindowHandle<Workspace>, cx: &mut App, key: &'static str) -> bool {
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.draw(cx).clear(cx);
+        window
+            .dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            )
+            .propagate
+    })
+    .unwrap()
+}
+
+async fn next_terminal_input(peer: &mut TestPeer) -> Value {
+    loop {
+        let frame = peer.next().await.unwrap().unwrap();
+        let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        if request["method"] == "client.key"
+            || (request["method"] == "block.method" && request["payload"]["method"] == "write")
+        {
+            return request;
+        }
+    }
+}
+
+fn assert_no_terminal_input(rt: &tokio::runtime::Runtime, peer: &mut TestPeer) {
+    assert!(
+        rt.block_on(async { tokio::time::timeout(Duration::from_millis(50), next_terminal_input(peer)).await })
+            .is_err()
+    );
+}
+
+#[::core::prelude::v1::test]
+fn picker_escape_consumes_the_event_and_restores_the_previous_focus() {
+    const SHORTCUT: &str = "ctrl-alt-shift-j";
+    const QUERY: &str = "Move Tab to Session";
+    with_test_workspace(
+        module_path!(),
+        "picker_escape_consumes_the_event_and_restores_the_previous_focus",
+        |ws, cx| {
+            let (queue, mut jobs) = ordered_queue::channel();
+            let (rt, mut peer) = ws
+                .update(cx, |ws, window, cx| {
+                    let terminal = install_test_terminal_peer(ws);
+                    let mut view = focused_pane_view(rex_core::session::SHELL_FLAVOR);
+                    view["session_id"] = json!(ws.shown_id());
+                    view["windows"][0]["layers"][0]["kind"] = json!("tiled");
+                    view["windows"][0]["layers"][0]["layout"] = json!({"block_id":"b1"});
+                    view["windows"].as_array_mut().unwrap().push(json!({"window_id":"spare"}));
+                    show_test_snapshot(ws, view);
+                    seed_test_terminal_follower(ws, "b1");
+                    ws.take_keymap(&json!({}));
+                    ws.ordered_tx = Some(queue);
+                    load_sessions(ws, &["fixture", "d"]);
+                    let chord = Chord::from_keystroke(&Keystroke::parse(SHORTCUT).unwrap()).unwrap();
+                    keybind::record(&mut ws.settings.shortcuts, "client.tab.move_to_session", &chord).unwrap();
+                    ws.keys = Keymap::new(&ws.settings.shortcuts);
+                    ws.surface.focus.focus(window, cx);
+                    ws.open_palette(Mode::Commands, window, cx);
+                    search(ws, QUERY, window, cx);
+                    ws.palette_accept(window, cx);
+                    ws.run_pending(window, cx);
+                    assert_eq!(ws.palette.as_ref().unwrap().depth(), 1);
+                    search(ws, "zzzz", window, cx);
+                    assert_eq!(destination(ws), None);
+                    ws.palette_accept(window, cx);
+                    terminal
+                })
+                .unwrap();
+            assert!(!dispatch_key(ws, cx, "escape"), "nested Escape propagated");
+            ws.update(cx, |ws, window, cx| {
+                let p = ws.palette.as_ref().expect("Escape should go back to the command list");
+                assert_eq!(p.mode, Mode::Commands);
+                assert_eq!(p.query(cx), QUERY);
+                assert!(p.input.read(cx).focus_handle(cx).is_focused(window));
+                ws.palette_accept(window, cx);
+                ws.run_pending(window, cx);
+            })
+            .unwrap();
+            dispatch_key(ws, cx, "backspace");
+            ws.update(cx, |ws, window, cx| {
+                let p = ws.palette.as_ref().expect("empty Backspace should still go back");
+                assert_eq!(p.mode, Mode::Commands);
+                assert_eq!(p.query(cx), QUERY);
+                ws.dismiss_palette(window, cx);
+            })
+            .unwrap();
+            assert_no_terminal_input(&rt, &mut peer);
+            assert!(jobs.try_recv().is_err());
+
+            for (entry, key) in [("menu", "f5"), ("shortcut", "f6"), ("remote", "f7")] {
+                ws.update(cx, |ws, window, cx| match entry {
+                    "menu" => {
+                        ws.open_tab_menu("spare", Place::Toolbar, gpui_kit::point(px(40.), px(50.)), window, cx);
+                        ws.run_tab_item(Item::MoveToSession, window, cx);
+                    }
+                    "remote" => remote_picker(ws, window, cx).unwrap(),
+                    _ => (),
+                })
+                .unwrap();
+                if entry == "shortcut" {
+                    assert!(!dispatch_key(ws, cx, SHORTCUT));
+                }
+                ws.update(cx, |ws, _, _| {
+                    let p = ws.palette.as_ref().unwrap();
+                    assert!(matches!(p.mode, Mode::MoveTabToSession(_)));
+                    assert_eq!(p.depth(), 0);
+                })
+                .unwrap();
+                assert!(!dispatch_key(ws, cx, "escape"), "Escape propagated from {entry}");
+                ws.update(cx, |ws, window, _| {
+                    assert!(ws.palette.is_none(), "{entry}: Escape did not close the picker");
+                    assert!(ws.surface.focus.is_focused(window), "{entry}: terminal focus was not restored");
+                })
+                .unwrap();
+                assert_no_terminal_input(&rt, &mut peer);
+                assert!(jobs.try_recv().is_err(), "{entry}: Escape sent a transfer");
+                dispatch_key(ws, cx, key);
+                let request = rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(2), next_terminal_input(&mut peer)).await.unwrap()
+                });
+                assert_eq!(request["method"], "client.key");
+                assert_eq!(request["payload"]["key"]["key"], key, "{entry}: fresh key was lost");
+            }
+        },
+    );
 }

@@ -3,10 +3,11 @@
 
 use std::collections::VecDeque;
 
-use super::*;
+use super::{transfer_tab::NotSent, *};
 use crate::{
     commands::Scope,
     history::Location,
+    palette::Mode,
     remote::{self, Code, Plan, Refusal},
     settings::{Settings, remote_control::HostIdentity},
 };
@@ -281,19 +282,14 @@ impl Workspace {
             }
             // A held shortcut skips a move it can't send, but a remote caller would read that as success.
             Plan::Command { command: Command::MoveTabToSession(forward), .. } => {
-                use super::transfer_tab::NotSent;
-                self.send_adjacent_tab_move(forward, cx).map_err(|why| match why {
-                    NotSent::Unavailable(why) => tab_move_refusal(why),
-                    NotSent::NotReady => refused(TAB_MOVE_NOT_READY),
-                    NotSent::Disconnected => refused(super::transfer_tab::NOT_CONNECTED),
-                })?;
+                self.send_adjacent_tab_move(forward, cx).map_err(tab_transfer_refusal)?;
             }
             Plan::Command { command: Command::MoveTabToChosenSession, .. } => {
-                let mode = self.tab_session_picker_mode(None).map_err(|reason| match reason {
-                    super::transfer_tab::NotSent::Unavailable(why) => tab_move_refusal(why),
-                    why => refused(why.message()),
-                })?;
-                self.open_palette(mode, window, cx);
+                let source = self.tab_session_picker_source(None).map_err(tab_transfer_refusal)?;
+                if self.script_question_submitting() {
+                    return Err(refused("Wait for the script question’s answer to finish sending."));
+                }
+                self.open_palette(Mode::MoveTabToSession(source), window, cx);
             }
             Plan::Command { command: Command::ShowTabWindow(tab), .. } => {
                 self.show_tab_window(tab.as_deref(), cx).map_err(refused)?;
@@ -648,6 +644,14 @@ impl Pending {
             cx.notify();
         }
         result
+    }
+}
+
+fn tab_transfer_refusal(why: NotSent) -> Refusal {
+    match why {
+        NotSent::Unavailable(why) => tab_move_refusal(why),
+        NotSent::NotReady => refused(TAB_MOVE_NOT_READY),
+        NotSent::Disconnected => refused(why.message()),
     }
 }
 

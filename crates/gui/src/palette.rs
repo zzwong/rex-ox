@@ -167,6 +167,7 @@ impl StatusEdit {
 
 pub(crate) enum PendingAction {
     Run(Action),
+    TabSessionPicker { input: EntityId, source: TabSessionSource },
     Path { identity: Arc<()>, step: Step, choice: Option<u64> },
 }
 
@@ -1033,6 +1034,10 @@ impl Workspace {
                 let choice = browse.host.as_ref().map(|_| RecentPaths::choice(cx));
                 PendingAction::Path { identity: browse.identity.clone(), step, choice }
             }
+            Action::Run(Command::MoveTabToChosenSession) => PendingAction::TabSessionPicker {
+                input: self.palette.as_ref()?.input.entity_id(),
+                source: self.tab_session_picker_source(None).ok()?,
+            },
             action => PendingAction::Run(action.for_dispatch()),
         })
     }
@@ -1069,7 +1074,6 @@ impl Workspace {
             Command::OpenAnything => Mode::Anything,
             Command::ChooseTheme => Mode::Themes,
             Command::MovePaneToTab => Mode::MoveToTab(self.target_block()?),
-            Command::MoveTabToChosenSession => self.tab_session_picker_mode(None).ok()?,
             Command::RenameSession => Mode::Rename(Target::Session(self.shown_id().to_owned())),
             Command::RenamePane => Mode::Rename(Target::Pane(self.target_block()?)),
             Command::RenameTab => {
@@ -1101,6 +1105,10 @@ impl Workspace {
         }
         let action = match pending {
             Some(PendingAction::Run(action)) => action,
+            Some(PendingAction::TabSessionPicker { input, source }) => {
+                self.push_tab_session_picker(input, source, window, cx);
+                return;
+            }
             Some(PendingAction::Path { identity, step, choice }) => {
                 self.commit_browse_path(&identity, step, choice, window, cx);
                 return;
@@ -1668,10 +1676,6 @@ impl Workspace {
     /// Backspace at the end of a path climbs rather than deleting the slash.
     fn palette_role(&mut self, key: &str, ctrl: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(p) = self.palette.as_ref() else { return false };
-        if key == "escape" && matches!(p.mode, Mode::MoveTabToSession(_)) {
-            self.dismiss_palette(window, cx);
-            return true;
-        }
         let query = p.query(cx);
         let field = Field {
             depth: p.depth(),
@@ -1714,7 +1718,7 @@ impl Workspace {
         self.palette_enter_at(secondary, gpui_linux::last_key_held(), Instant::now(), window, cx);
     }
 
-    fn palette_enter_at(
+    pub(crate) fn palette_enter_at(
         &mut self,
         secondary: bool,
         held: bool,

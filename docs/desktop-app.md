@@ -1039,12 +1039,15 @@ On API r22 and newer, use **Move Tab to Session…** in a tab's menu or in
 the **Command Palette** to choose another session on the shown host.
 The list follows the sidebar order and skips sessions that are closing.
 Type to filter it, then choose a session to move the tab to its end. The
-programs in the tab keep running. Press Escape to cancel.
+programs in the tab keep running. Escape goes back to your search if you
+opened the picker from the **Command Palette**. Otherwise, Escape closes
+the picker and returns you to the terminal.
 
 The tab menu moves the tab you opened the menu on. The palette and
-shortcut move the tab in front. If that tab is in front when you choose a
-session, the window follows it. Otherwise, the window stays on the same
-tab. If the move is unavailable, the menu and palette show why.
+shortcut use the tab in front when you invoke the command. If that tab
+is in front when you choose a session, the window follows it.
+Otherwise, the window stays on the same tab. If the move is unavailable,
+the menu and palette show why.
 
 There is no default key. Assign one in **Settings > Shortcuts** or bind
 `client.tab.move_to_session` in Rex. If a move isn't confirmed, check both

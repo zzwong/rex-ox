@@ -1080,6 +1080,66 @@ fn remote_positions_do_not_follow_a_pending_session_switch() {
 }
 
 #[::core::prelude::v1::test]
+fn remote_tab_picker_refuses_while_a_script_question_is_submitting() {
+    use crate::workspace::tests::{script_question_keys::request_question, show_test_snapshot};
+    use rex_core::{prompt::Answer, session::SessionEntry};
+
+    workspace_peer("remote_tab_picker_refuses_while_a_script_question_is_submitting", |window, app, rt, peer, _| {
+        let question_input = app.update(|cx| {
+            window
+                .update(cx, |ws, window, cx| {
+                    let mut view = two_panes();
+                    view["windows"].as_array_mut().unwrap().push(json!({"window_id":"spare"}));
+                    show_test_snapshot(ws, view);
+                    ws.sessions.load(
+                        vec![SessionEntry { id: "s2".into(), label: "Lab Birch".into() }],
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                    assert!(ws.tab_session_picker_target(None).is_ok());
+                    request_question(ws, json!({"kind":"input"}), window, cx);
+                    assert!(ws.has_script_question_card());
+                    let input = ws.palette.as_ref().unwrap().input.clone();
+                    input.update(cx, |input, cx| input.set_value("Lab answer", window, cx));
+                    ws.answer_prompt(&Answer::Text("Lab answer".into()), cx);
+                    assert!(ws.script_question_submitting());
+                    input
+                })
+                .unwrap()
+        });
+        let answer = receive(rt, peer);
+        assert_eq!(answer["method"], "client.reply");
+        assert_eq!(answer["payload"], json!({"call_id":"ask", "result":{"text":"Lab answer"}}));
+
+        app.update(|cx| {
+            window
+                .update(cx, |ws, _, cx| {
+                    run(ws, "picker", "client.tab.move_to_session", Value::Null, Value::Null, cx);
+                })
+                .unwrap();
+        });
+        app.update(|cx| {
+            window
+                .update(cx, |ws, window, cx| {
+                    assert!(ws.has_script_question_card() && ws.script_question_submitting());
+                    let p = ws.palette.as_ref().unwrap();
+                    assert_eq!(p.input.entity_id(), question_input.entity_id());
+                    assert_eq!(p.query(cx), "Lab answer");
+                    assert!(p.input.read(cx).focus_handle(cx).is_focused(window));
+                    assert!(
+                        ws.remote_control.notices.is_empty(),
+                        "the refused picker showed an accepted-action notice"
+                    );
+                })
+                .unwrap();
+        });
+        let reply = reply_only(rt, peer, "picker", "refused");
+        assert_eq!(reply["payload"]["error"]["message"], "Wait for the script question’s answer to finish sending.");
+        expect_no_request(rt, peer);
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_remote_tab_move_is_refused_unless_it_is_queued() {
     workspace_peer("a_remote_tab_move_is_refused_unless_it_is_queued", |window, app, rt, peer, _| {
         let action = "client.tab.move_to_next_session";
@@ -1098,11 +1158,18 @@ fn a_remote_tab_move_is_refused_unless_it_is_queued() {
                     ws.switches.attempt = Some(1);
                     ws.switches.navigation = ws.navigation;
                     run(ws, "switching", action, Value::Null, Value::Null, cx);
+                    assert_eq!(
+                        ws.tab_session_picker_target(None).unwrap_err().message(),
+                        "Waiting for the session view"
+                    );
+                    run(ws, "switching-picker", "client.tab.move_to_session", Value::Null, Value::Null, cx);
                 })
                 .unwrap()
         });
-        let reply = reply_only(rt, peer, "switching", "refused");
-        assert_eq!(reply["payload"]["error"]["message"], TAB_MOVE_NOT_READY);
+        for id in ["switching", "switching-picker"] {
+            let reply = reply_only(rt, peer, id, "refused");
+            assert_eq!(reply["payload"]["error"]["message"], TAB_MOVE_NOT_READY);
+        }
         assert!(jobs.try_recv().is_err());
 
         let (closed, closed_jobs) = crate::workspace::ordered_queue::channel();
