@@ -1035,23 +1035,23 @@ both sessions; the client doesn't retry.
 
 ### Move Tab to Session…
 
-On API r22 and newer, use **Move Tab to Session…** in a tab's menu or in
-the **Command Palette** to choose another session on the shown host.
-The list follows the sidebar order and skips sessions that are closing.
-Type to filter it, then choose a session to move the tab to its end. The
-programs in the tab keep running. Escape goes back to your search if you
-opened the picker from the **Command Palette**. Otherwise, Escape closes
-the picker and returns you to the terminal.
+On API r22 and newer, **Move Tab to Session…** moves a tab, including its
+running programs, to the end of another session on the same host. Use it
+from a tab's menu to move that tab, or from the **Command Palette** or a
+shortcut to move the tab in front.
 
-The tab menu moves the tab you opened the menu on. The palette and
-shortcut use the tab in front when you invoke the command. If that tab
-is in front when you choose a session, the window follows it.
-Otherwise, the window stays on the same tab. If the move is unavailable,
-the menu and palette show why.
+The picker lists the other sessions in sidebar order and skips those that
+are closing. Type to filter the list, then choose a session. If the tab is
+in front when you choose, the window follows it. Otherwise, the window
+stays where it is. Escape goes back to your search if you opened the picker
+from the **Command Palette**. Otherwise, it closes the picker and returns
+you to the terminal.
 
-There is no default key. Assign one in **Settings > Shortcuts** or bind
-`client.tab.move_to_session` in Rex. If a move isn't confirmed, check both
-sessions; the client doesn't retry.
+If the move is unavailable, the menu and palette show why. If a move isn't
+confirmed, check both sessions; the client doesn't retry.
+
+There is no default key. Assign one in **Settings > Shortcuts**, or bind
+`client.tab.move_to_session` in Rex.
 
 ### Show Tab in Its Own Window
 
