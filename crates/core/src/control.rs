@@ -30,7 +30,9 @@ use crate::{
     server::{self, BareChoice, BareHostFallback, Endpoint, Transport},
 };
 
+mod disconnect;
 pub mod dropped;
+pub use disconnect::{DevicePolicyStop, Disconnect};
 mod error;
 mod handshake;
 mod one_shot;
@@ -81,7 +83,7 @@ pub enum Event {
     /// client, which isn't attached to anything yet.
     Back { resumed: bool, connection: u64 },
     /// The connection ended for good.
-    Gone(String),
+    Gone(Disconnect),
 }
 
 /// A response's payload and its `seq`, the last event the server had queued

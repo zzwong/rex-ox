@@ -13,9 +13,103 @@ use serde_json::json;
 fn close_codes_pick_reconnect_or_stop() {
     assert!(matches!(classify_close(None), Ended::Dropped(_)));
     assert!(matches!(classify_close(Some(&frame(1001, "keepalive timeout"))), Ended::Dropped(_)));
-    assert!(matches!(classify_close(Some(&frame(1008, "event backlog exceeded"))), Ended::Dropped(_)));
     assert!(matches!(classify_close(Some(&frame(1002, "no shared api revision"))), Ended::Final(_)));
     assert!(matches!(classify_close(Some(&frame(1000, ""))), Ended::Final(_)));
+}
+
+#[test]
+fn only_the_exact_device_policy_close_stops_reconnection_for_1008() {
+    let reason = "the device policy no longer allows this connection";
+    assert!(matches!(classify_close(Some(&frame(1008, reason))), Ended::DevicePolicy));
+    assert!(matches!(classify_close(Some(&frame(1001, reason))), Ended::Dropped(_)));
+    for other in ["event backlog exceeded", "no shared api revision", "", &format!("{reason}.")] {
+        assert!(matches!(classify_close(Some(&frame(1008, other))), Ended::Dropped(_)), "{other:?}");
+    }
+}
+
+#[tokio::test]
+async fn device_policy_close_ends_the_supervisor_without_replaying_a_mutation() {
+    let (endpoint, peer) = serve_one(|mut ws| async move {
+        assert_eq!(next_request(&mut ws).await["method"], "session.close_layer");
+        ws.send(Message::Close(Some(frame(1008, "the device policy no longer allows this connection")))).await.unwrap();
+    })
+    .await;
+    let (ctl, mut events) = Control::connect(&endpoint).await.unwrap();
+    let err = ctl.call("session.close_layer", json!({})).await.unwrap_err();
+    assert!(is_outcome_unknown(&err), "{err:#}");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        assert!(matches!(events.recv().await, Some(Event::Gone(Disconnect::DevicePolicy))));
+        assert!(events.recv().await.is_none());
+    })
+    .await
+    .unwrap();
+    let err = ctl.call("session.close_layer", json!({})).await.unwrap_err();
+    assert!(is_not_submitted(&err), "{err:#}");
+    peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn policy_close_before_welcome_stops_a_reconnect() {
+    tokio::time::timeout(Duration::from_secs(4), async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let peer = tokio::spawn(async move {
+            let mut first = accept_revision(&listener, API_REVISION, API_REVISION).await;
+            first.send(Message::Close(Some(frame(1008, "event backlog exceeded")))).await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut next = tokio_tungstenite::accept_hdr_async(stream, select_protocol).await.unwrap();
+            assert_eq!(next_request(&mut next).await["reconnect_token"], "fixture-token");
+            next.send(Message::Close(Some(frame(1008, "the device policy no longer allows this connection"))))
+                .await
+                .unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(500), listener.accept()).await.is_err());
+        });
+        let (_ctl, mut events) = Control::connect(&endpoint).await.unwrap();
+        assert!(matches!(events.recv().await, Some(Event::Lost(why)) if why == "event backlog exceeded (1008)"));
+        assert!(matches!(events.recv().await, Some(Event::Gone(Disconnect::DevicePolicy))));
+        assert!(events.recv().await.is_none());
+        peer.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_submitter_past_the_live_check_cannot_enqueue_during_final_shutdown() {
+    for close in [frame(1008, "the device policy no longer allows this connection"), frame(1000, "normal close")] {
+        let (stop, stopping) = oneshot::channel();
+        let (endpoint, peer) = serve_one(|mut ws| async move {
+            stopping.await.unwrap();
+            ws.send(Message::Close(Some(close))).await.unwrap();
+        })
+        .await;
+        let (ctl, mut events) = Control::connect(&endpoint).await.unwrap();
+        let target = (ctl.connection(), ctl.info.borrow().max_message_bytes);
+        assert!(ctl.is_up());
+        let late = ctl.clone();
+        let (ready, queued) = oneshot::channel();
+        let submitter = tokio::task::spawn_blocking(move || {
+            let mut pending = late.pending.lock().unwrap();
+            pending.insert("queued".into(), PendingReply { answer: PendingAnswer::Generic(ready), unsent: true });
+            // Hold the drain open while the supervisor closes admission.
+            stop.send(()).unwrap();
+            let closed = tokio::runtime::Handle::current()
+                .block_on(async { tokio::time::timeout(Duration::from_secs(2), late.out.closed()).await.is_ok() });
+            drop(pending);
+            assert!(closed, "the outgoing receiver must close before the drain");
+            let (reply, _received) = oneshot::channel();
+            let err = late
+                .enqueue(target, "session.close_layer", json!({}), Some(PendingAnswer::Generic(reply)), None)
+                .unwrap_err();
+            assert!(is_not_submitted(&err), "{err:#}");
+        });
+        submitter.await.unwrap();
+        assert!(is_not_submitted(&queued.await.unwrap().unwrap_err()));
+        assert!(matches!(events.recv().await, Some(Event::Gone(_))));
+        assert!(events.recv().await.is_none());
+        assert!(ctl.pending.lock().unwrap().is_empty());
+        peer.await.unwrap();
+    }
 }
 
 const MINIMAL_WELCOME: &str =
@@ -556,7 +650,7 @@ async fn reconnect_refreshes_negotiation_then_stops_on_an_explicit_incompatibili
         assert_eq!(ctl.call("fixture.next", json!({})).await.unwrap(), "next");
         assert_eq!(reply.await.unwrap(), 1);
         assert!(matches!(events.recv().await, Some(Event::Lost(_))));
-        assert!(matches!(events.recv().await, Some(Event::Gone(reason)) if reason.contains("r1000–r1001")));
+        assert!(matches!(events.recv().await, Some(Event::Gone(reason)) if reason.to_string().contains("r1000–r1001")));
         assert_eq!(ctl.connection_info(), None);
         peer.await.unwrap();
         assert!(events.recv().await.is_none());

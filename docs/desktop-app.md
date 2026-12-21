@@ -469,6 +469,17 @@ was created, use **Change Host** to choose where to open a session instead
 of repeating the create request. If you correct a remote address with **Edit
 Host**, choose the corrected host with **Switch Host**.
 
+## Device policy disconnects
+
+If `rex-gui` receives a close from the server's device policy, it stops
+reconnecting and shows "Closed by server device policy". The sidebar also
+stops checking a host if its observer receives that close. Once the listener
+is available again, use **Switch Host** to choose the current host, click
+its host row in the sidebar, or choose **Reconnect** in the session picker.
+
+If the close never reaches the app, for example while your computer sleeps
+or changes networks, it can keep retrying a listener that refuses connections.
+
 ## Local connection receipt
 
 Open **Rex Ox Diagnostics** from the workspace you want to check and expand

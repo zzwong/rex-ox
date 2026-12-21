@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use rex_core::control::Control;
+use rex_core::control::{Control, Disconnect};
 
 use super::attach_failure::{self, StartupFailure};
 
@@ -23,7 +23,7 @@ pub enum Link {
     Lost(String),
     /// Back after a drop; the indicator shows a check, then leaves.
     Restored(Instant),
-    Failed(String),
+    Failed(Disconnect),
     StartupFailed(attach_failure::StartupFailure),
     /// Explicitly paused by the user; holds the last session ID/label so
     /// resuming can reattach to it without restarting any server.
@@ -38,6 +38,12 @@ pub enum Link {
         host_name: String,
         resume_session: Option<String>,
     },
+}
+
+impl Link {
+    pub(crate) fn can_reconnect_here(&self) -> bool {
+        matches!(self, Self::Disconnected { .. } | Self::Failed(Disconnect::DevicePolicy))
+    }
 }
 
 pub(super) struct ControlState {
@@ -148,7 +154,7 @@ impl ControlState {
         self.link = Link::Lost(why);
     }
 
-    pub(super) fn gone(&mut self, why: String) {
+    pub(super) fn gone(&mut self, why: Disconnect) {
         self.link = Link::Failed(why);
     }
 

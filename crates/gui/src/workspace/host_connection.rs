@@ -448,8 +448,8 @@ impl Workspace {
             return;
         }
         let paused = matches!(self.status(), Link::Paused { .. });
-        let disconnected = matches!(self.status(), Link::Disconnected { .. });
-        if !paused && !disconnected {
+        let reconnect = self.status().can_reconnect_here();
+        if !paused && !reconnect {
             return;
         }
         self.choose_switch_target();
@@ -461,8 +461,10 @@ impl Workspace {
                 return;
             }
         }
-        if disconnected {
+        if reconnect {
             crate::host_link::reconnect(self.endpoint());
+            let canonical = rex_core::server::canonical_address(self.endpoint());
+            self.reset_sidebar_host_backoff(&canonical);
         }
         use attach_failure::{PendingAttach, RetryTarget};
         if let Some(target) = self.pending_attach.as_ref().and_then(PendingAttach::target) {
@@ -718,11 +720,17 @@ impl Workspace {
     }
 
     fn reconnect_here(&mut self, exact: Option<ExactOpening>, window: &mut Window, cx: &mut Context<Self>) {
-        let Link::Disconnected { resume_session, .. } = self.status() else { return };
+        let resume_session = match self.status() {
+            Link::Disconnected { resume_session, .. } => resume_session.clone(),
+            Link::Failed(control::Disconnect::DevicePolicy) => {
+                (!self.shown_id().is_empty()).then(|| self.shown_id().to_owned())
+            }
+            _ => return,
+        };
         let opening = match exact {
             _ if self.role == WorkspaceRole::Quick => Opening::QuickTerminal,
             Some(exact) => Opening::Exact(exact),
-            None => resume_session.clone().map_or(Opening::Pick(None), Opening::Restore),
+            None => resume_session.map_or(Opening::Pick(None), Opening::Restore),
         };
         self.reopen_host(opening, window, cx);
     }
@@ -822,7 +830,7 @@ impl Workspace {
         {
             return;
         }
-        if same_host && matches!(self.status(), Link::Disconnected { .. }) {
+        if same_host && self.status().can_reconnect_here() {
             // Choosing the host it shows is one way to connect to it again.
             self.reconnect_here(ExactOpening::from_target(&target), window, cx);
             cx.notify();

@@ -13,7 +13,7 @@ use crate::{
     settings::ToolbarBehavior,
     theme::{Theme, alpha, color},
     toolbar::{Claim, TOOLBAR_H},
-    workspace::{Command, Link, Workspace},
+    workspace::{Command, Workspace},
 };
 
 /// The title row's height: the whole row with the Left layout, and the top of
@@ -312,9 +312,9 @@ impl Workspace {
         }
         let [pad_left, pad_right] = self.bar_pads();
         let tab = self.stage_tab_entry().map(|(i, tab)| self.window_name(tab.raw(), i)).unwrap_or_default();
-        let link = self.link_indicator(theme, now, animating);
-        let link_max =
-            if matches!(self.status(), Link::StartupFailed(_)) { crate::toolbar::STARTUP_LINK_W - 6.0 } else { 144.0 };
+        let link = if self.final_disconnect_on_stage() { None } else { self.link_indicator(theme, now, animating) };
+        let link_margin = crate::toolbar::LINK_CHIP_MARGIN;
+        let link_max = self.link_indicator_width(window, viewport.width.as_f32()) - link_margin;
         let open = self.sidebar.value() >= self.sidebar_content_width(viewport.width.as_f32()) * 0.5;
         let glyph = match (layout.is_right(), open) {
             (false, true) => IconName::PanelLeftClose,
@@ -410,7 +410,7 @@ impl Workspace {
                 .child(chip)
                 .children(remote_tab)
                 .child(div().flex_1())
-                .children(link.map(|l| div().min_w_0().max_w(px(link_max)).mr(px(6.0)).child(l)))
+                .children(link.map(|l| div().min_w_0().max_w(px(link_max)).mr(px(link_margin)).child(l)))
                 .child(self.toolbar_actions(theme, true, false, cx))
                 .children(trail)
                 .children(right.render(false, theme, window)),

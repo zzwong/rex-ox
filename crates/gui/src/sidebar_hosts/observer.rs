@@ -360,6 +360,7 @@ pub(super) async fn watch_host(
 ) {
     // Subscribe before the first lookup so an attach between lookup and sleep wakes us.
     let mut ssh_changes = address.trim().starts_with("ssh://").then(sidebar_ssh::changes);
+    let canonical = rex_core::server::canonical_address(&address);
     let mut publisher = Publisher::new(snapshot, tx);
     let mut backoff = SshBackoff::default();
     let mut wake = Tick::now();
@@ -380,6 +381,10 @@ pub(super) async fn watch_host(
                 continue;
             }
             _ = retry.notified() => {
+                // A notification can already be pending when the close arrives.
+                if super::policy_retry(&canonical).stopped {
+                    continue;
+                }
                 if let Some(state) = &direct {
                     state.backoff.lock().unwrap().retry_now();
                 }
@@ -388,6 +393,8 @@ pub(super) async fn watch_host(
                 since = recovery_hint::generation();
                 if direct.is_some() || ssh_forward(&address).is_some() {
                     publisher.publish(vec![HostRead::AwaitingFirstList(false), HostRead::Status(HostStatus::Loading, None)]);
+                } else if publisher.snapshot.status == HostStatus::Offline(ProbeError::DevicePolicy) {
+                    publisher.publish(vec![HostRead::Status(HostStatus::NotConnected, None)]);
                 } else {
                     publisher.publish(vec![HostRead::AwaitingFirstList(false)]);
                     publisher.clear_scheduled_retry();
@@ -428,9 +435,17 @@ pub(super) async fn watch_host(
                 }
                 last_forward = Some(forward.clone());
                 observe_ssh(&address, &forward, changes, &mut publisher).await
-            } => error,
+            }, if publisher.snapshot.status != HostStatus::Offline(ProbeError::DevicePolicy) => error,
         };
         let Err(error) = error else { break };
+        if error == WatchError::Probe(ProbeError::DevicePolicy) {
+            super::stop_for_policy(&canonical);
+            publisher.publish(vec![
+                HostRead::AwaitingFirstList(false),
+                HostRead::Status(HostStatus::Offline(ProbeError::DevicePolicy), None),
+            ]);
+            continue;
+        }
         let now = Tick::now();
         let (status, delay) = if let (Some(state), WatchError::Probe(error)) = (&direct, error) {
             let mut state = state.backoff.lock().unwrap();
@@ -795,8 +810,26 @@ fn handle_event(ctl: &Control, event: Option<Event>, pending: &mut Refresh) -> R
             }
             Ok(())
         }
+        Some(Event::Server { .. }) => Ok(()),
+        Some(Event::Gone(control::Disconnect::DevicePolicy)) => Err(ProbeError::DevicePolicy),
         _ => Err(ProbeError::Unavailable),
     }
+}
+
+async fn stopped_error(
+    ctl: &Control,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>,
+    error: ProbeError,
+) -> ProbeError {
+    if error != ProbeError::DevicePolicy && !ctl.is_up() {
+        // A failed RPC can wake before the supervisor publishes the observer's final event.
+        while let Some(event) = events.recv().await {
+            if matches!(event, Event::Gone(control::Disconnect::DevicePolicy)) {
+                return ProbeError::DevicePolicy;
+            }
+        }
+    }
+    error
 }
 
 #[derive(Default)]
@@ -865,7 +898,9 @@ async fn observe_target(
     publisher.view_seq.clear();
     let epoch = ctl.connection();
     let connection = || (ctl.connection() == epoch).then(|| ctl.is_up()).ok_or(ProbeError::Unavailable);
-    require_live(connection()?)?;
+    if let Err(error) = connection().and_then(require_live) {
+        return Err(stopped_error(ctl, &mut events, error).await);
+    }
     publish_subscription(address, subscription, publisher, sessions, requested_at);
     let mut refresh = Refresh { inventory: false, ..Refresh::full() };
     let interval = |period| {
@@ -902,7 +937,7 @@ async fn observe_target(
                 publisher.apply_events(refresh.activity);
                 publisher.apply_events(pending.activity);
             }
-            return Err(error);
+            return Err(stopped_error(ctl, &mut events, error).await);
         }
         let mut coalesce = None;
         refresh = loop {
@@ -1261,8 +1296,11 @@ async fn subscribe(target: &str) -> Result<(ReadControl, mpsc::UnboundedReceiver
                 // Only an explicit refusal allows a fallback, and bootstrap must be first.
                 ctl.close();
                 let _ = time::timeout(Duration::from_millis(200), ctl.wait_closed()).await;
+                if stopped_error(ctl, &mut events, ProbeError::Unavailable).await == ProbeError::DevicePolicy {
+                    return Err(ProbeError::DevicePolicy);
+                }
             }
-            Err(error) => return Err(classify_probe_error(&error)),
+            Err(error) => return Err(stopped_error(ctl, &mut events, classify_probe_error(&error)).await),
         }
     }
     unreachable!("the second subscription can't fall back")

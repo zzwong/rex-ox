@@ -491,6 +491,73 @@ async fn a_new_active_loss_wakes_an_observer_waiting_on_an_old_outage() {
 }
 
 #[tokio::test]
+async fn retry_queued_by_a_hidden_sidebar_does_not_bypass_a_later_policy_stop() {
+    use crate::workspace::tests::accept_test_peer;
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let canonical = server::canonical_address(&address);
+    let local = "/fixture/local.sock";
+    let remotes = [remote("Lab Alpha", &address, false)];
+    let hosts = ordered_hosts(local, local, &remotes);
+    let shown = HashSet::from([canonical.clone()]);
+    let rt = Handle::current();
+    let reconcile = |cache: &mut SidebarHostCache, visible| {
+        cache.reconcile(&hosts, &remotes, visible, &shown, &rt, |_| true);
+    };
+    let (mut first, mut second) = (SidebarHostCache::default(), SidebarHostCache::default());
+    first.note_sessions(&canonical, &[]);
+    reconcile(&mut first, false);
+    reconcile(&mut second, true);
+    let mut updates = second.watchers[&canonical].shared.observations.clone();
+    let mut peer = accept_test_peer(&listener, false).await;
+    let request: serde_json::Value =
+        serde_json::from_str(&peer.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+    assert_eq!(request["method"], "session.attach_all");
+    peer.send(Message::text(
+        serde_json::json!({"type":"response", "id":request["id"], "seq":1,
+        "payload":{"sessions":[]}})
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let wait_for = |mut updates: watch::Receiver<Option<Observation>>, status| async move {
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            updates.wait_for(|o| o.as_ref().is_some_and(|o| o.snapshot.status == status)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    };
+    wait_for(updates.clone(), HostStatus::Connected).await;
+    first.retry(&canonical);
+    assert!(!first.is_watching(&canonical));
+    peer.send(Message::Close(Some(CloseFrame {
+        code: CloseCode::Policy,
+        reason: "the device policy no longer allows this connection".into(),
+    })))
+    .await
+    .unwrap();
+    let offline = HostStatus::Offline(ProbeError::DevicePolicy);
+    wait_for(updates.clone(), offline).await;
+
+    reconcile(&mut first, true);
+    assert!(Arc::ptr_eq(&first.watchers[&canonical].shared, &second.watchers[&canonical].shared));
+    assert!(tokio::time::timeout(Duration::from_millis(150), listener.accept()).await.is_err());
+    assert_eq!(updates.borrow_and_update().as_ref().unwrap().snapshot.status, offline);
+
+    first.retry(&canonical);
+    let mut next = accept_test_peer(&listener, false).await;
+    assert!(tokio::time::timeout(Duration::from_secs(2), next.next()).await.unwrap().unwrap().unwrap().is_text());
+}
+
+#[tokio::test]
 async fn retrying_a_connected_host_keeps_its_watcher() {
     let local = "/unused-local/sidebar-hosts-retry.sock";
     let remotes = [remote("SSH", "ssh://retry.example", false)];

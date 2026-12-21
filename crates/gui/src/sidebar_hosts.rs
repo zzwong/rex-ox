@@ -293,7 +293,7 @@ pub struct SidebarHostCache {
     // A preflight can read a newer view than the observer has delivered.
     missing_tabs: HashMap<String, Vec<MissingTab>>,
     watchers: HashMap<String, Subscription>,
-    retries: HashSet<String>,
+    retries: HashMap<String, u64>,
     generation: u64,
 }
 
@@ -367,6 +367,35 @@ impl Drop for SharedWatcher {
 
 static WATCHERS: OnceLock<Mutex<HashMap<String, Weak<SharedWatcher>>>> = OnceLock::new();
 
+#[derive(Clone, Copy, Default)]
+struct PolicyRetry {
+    generation: u64,
+    stopped: bool,
+}
+
+// Keep the generation after reopening so hidden windows cannot forward older retries.
+static POLICY_RETRIES: OnceLock<Mutex<HashMap<String, PolicyRetry>>> = OnceLock::new();
+
+fn policy_retries() -> &'static Mutex<HashMap<String, PolicyRetry>> {
+    POLICY_RETRIES.get_or_init(Mutex::default)
+}
+
+fn policy_retry(canonical: &str) -> PolicyRetry {
+    policy_retries().lock().unwrap().get(canonical).copied().unwrap_or_default()
+}
+
+fn stop_for_policy(canonical: &str) {
+    let mut all = policy_retries().lock().unwrap();
+    let retry = all.entry(canonical.to_owned()).or_default();
+    retry.generation += 1;
+    retry.stopped = true;
+}
+
+fn authorize_retry(canonical: &str) -> (u64, bool) {
+    let mut all = policy_retries().lock().unwrap();
+    all.get_mut(canonical).map_or((0, false), |retry| (retry.generation, std::mem::take(&mut retry.stopped)))
+}
+
 type RetryState = Arc<retry::State>;
 
 // Keep deadlines when the last sidebar hides or a workspace changes hosts.
@@ -425,8 +454,17 @@ async fn wait_for_sessions(
 
 /// A picker in a window with no sidebar can still wake another window's watcher.
 pub fn retry_shared(canonical: &str) {
-    if let Some(shared) = WATCHERS.get().and_then(|all| all.lock().unwrap().get(canonical)?.upgrade()) {
-        shared.retry.notify_one();
+    authorize_retry(canonical);
+    wake_shared_retry(canonical);
+}
+
+fn wake_shared_retry(canonical: &str) -> bool {
+    let watcher = WATCHERS.get().and_then(|all| all.lock().unwrap().get(canonical)?.upgrade());
+    if let Some(watcher) = watcher.filter(|w| !w.task.is_finished()) {
+        watcher.retry.notify_one();
+        true
+    } else {
+        false
     }
 }
 
@@ -442,12 +480,17 @@ fn shared_watcher(rt: &Handle, host: &SidebarHost, seed: Arc<HostSnapshot>) -> A
     let state = Arc::make_mut(&mut seed);
     state.badge_connection = None;
     state.observer_phase = ObserverPhase::default();
-    if let Some((status, delay)) = failed {
+    if policy_retry(&host.canonical).stopped {
+        state.status = HostStatus::Offline(ProbeError::DevicePolicy);
+        state.observer_phase = ObserverPhase::Offline(None);
+    } else if let Some((status, delay)) = failed {
         state.status = status;
         state.observer_phase = ObserverPhase::from_status(status, delay);
+    } else if state.status == HostStatus::Offline(ProbeError::DevicePolicy) {
+        state.status = HostStatus::Loading;
     }
-    let initial =
-        (seed.has_list || failed.is_some()).then(|| Observation { snapshot: seed.clone(), baseline_at: None });
+    let initial = (seed.has_list || failed.is_some() || seed.status == HostStatus::Offline(ProbeError::DevicePolicy))
+        .then(|| Observation { snapshot: seed.clone(), baseline_at: None });
     let (tx, observations) = watch::channel(initial);
     let (baselines, input) = watch::channel(None);
     let retry = Arc::new(Notify::new());
@@ -606,13 +649,18 @@ impl SidebarHostCache {
 
     /// Requests an immediate read next time this host is reconciled as visible.
     pub fn retry(&mut self, canonical: &str) {
+        let (generation, was_stopped) = authorize_retry(canonical);
+        if was_stopped && wake_shared_retry(canonical) {
+            self.retries.remove(canonical);
+            return;
+        }
         if let Some(snapshot) = self.snapshots.get_mut(canonical) {
             // Dropping a connected watcher would reconnect and read the whole host again.
             if snapshot.status == HostStatus::Connected && self.watchers.contains_key(canonical) {
                 return;
             }
             self.watchers.remove(canonical);
-            self.retries.insert(canonical.to_owned());
+            self.retries.insert(canonical.to_owned(), generation);
             Arc::make_mut(snapshot).status = HostStatus::Idle;
         }
     }
@@ -648,7 +696,7 @@ impl SidebarHostCache {
         self.snapshots.retain(|canonical, _| valid.contains(canonical.as_str()) || paused.contains(canonical));
         self.missing_tabs.retain(|canonical, _| self.snapshots.contains_key(canonical));
         self.baselines.retain(|canonical, _| valid.contains(canonical.as_str()));
-        self.retries.retain(|canonical| valid.contains(canonical.as_str()));
+        self.retries.retain(|canonical, _| valid.contains(canonical.as_str()));
         if !visible {
             self.cancel();
         }
@@ -696,8 +744,11 @@ impl SidebarHostCache {
                 if let Some(baseline) = self.baselines.get(canonical) {
                     shared.note_baseline(baseline);
                 }
-                if self.retries.remove(canonical) {
-                    shared.retry.notify_one();
+                if let Some(generation) = self.retries.remove(canonical) {
+                    let policy = policy_retry(canonical);
+                    if !policy.stopped && policy.generation == generation {
+                        shared.retry.notify_one();
+                    }
                 }
                 let relay = rt.spawn(relay(shared.observations.clone(), canonical.clone(), generation, emit.clone()));
                 self.watchers.insert(canonical.clone(), Subscription { generation, relay, shared });

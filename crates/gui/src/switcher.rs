@@ -294,6 +294,9 @@ impl Workspace {
                 crate::workspace::Link::Lost(_) | crate::workspace::Link::Up | crate::workspace::Link::Restored(_) => {
                     HostState::Disconnected("Reconnecting…")
                 }
+                crate::workspace::Link::Failed(rex_core::control::Disconnect::DevicePolicy) => {
+                    HostState::Disconnected(rex_core::control::ProbeError::DevicePolicy.label())
+                }
                 crate::workspace::Link::Failed(_) | crate::workspace::Link::StartupFailed(_) => {
                     HostState::Disconnected("Offline")
                 }
@@ -306,7 +309,8 @@ impl Workspace {
             .configured_hosts()
             .into_iter()
             .map(|h| {
-                let disconnected = crate::host_link::is_disconnected(&h.address);
+                let disconnected = crate::host_link::is_disconnected(&h.address)
+                    || (h.listed == Listed::Current && self.status().can_reconnect_here());
                 let state = match h.listed {
                     Listed::Current => current_state.clone(),
                     Listed::Remote if h.paused => HostState::Paused,
@@ -518,13 +522,14 @@ impl Workspace {
                 }
             }
             Entry::HostHeader { reconnect: true, host_address, host_name, is_current_host, .. } => {
-                if !self.is_configured_target(&host_address) {
+                let reconnect_here = is_current_host && self.status().can_reconnect_here();
+                if !reconnect_here && !self.is_configured_target(&host_address) {
                     self.toast(format!("Host “{host_name}” was removed"), true);
                     self.reconcile_switcher_hosts(cx);
                     return;
                 }
                 surface.close(self, window, cx);
-                if is_current_host && matches!(self.status(), crate::workspace::Link::Disconnected { .. }) {
+                if reconnect_here {
                     self.reconnect_host(window, cx);
                 } else {
                     crate::host_link::reconnect(&host_address);
