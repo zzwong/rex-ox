@@ -205,8 +205,8 @@ index 63b4352..a1850d3 100644
 -use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 +use gpui_renderer_wgpu::{WgpuRenderer, WgpuSurfaceConfig, wgpu};
  
- thread_local! {
-     static EXTERNAL_ACTIVATION_TOKEN: Cell<Option<String>> = const { Cell::new(None) };
+ #[derive(Default)]
+ pub(crate) struct Callbacks {
 @@ -585,7 +585,6 @@ impl WaylandWindowState {
          client: WaylandClientStatePtr,
          globals: Globals,

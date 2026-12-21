@@ -9,8 +9,6 @@ mod property;
 
 #[cfg(all(feature = "atlas-stats", any(feature = "x11", feature = "wayland")))]
 pub use linux::atlas_stats::{AtlasFrameStats, atlas_workload, set_atlas_frame_observer};
-#[cfg(feature = "wayland")]
-pub use linux::activate_wayland_window;
 #[cfg(feature = "x11")]
 pub use linux::{with_x11_window_activation, x11_user_event_time};
 pub use linux::{
