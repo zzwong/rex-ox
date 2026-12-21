@@ -545,7 +545,7 @@ impl Workspace {
                 Some(KeyRepeat::Terminal { .. }) => return KeyDispatch::Unpaired,
                 Some(KeyRepeat::Server) => {}
                 // A held terminal press still owns its repeats after painting clears its record.
-                None if self.main_directional_terminal_repeat() => return KeyDispatch::Unpaired,
+                None if self.main_directional_terminal_repeat().is_some() => return KeyDispatch::Unpaired,
                 _ => {
                     self.surface.typed_by = None;
                     cx.stop_propagation();
@@ -659,10 +659,16 @@ impl Workspace {
         if !self.main_stage_requires_address() {
             return self.on_key_down_ordinary(ev, window, cx);
         }
-        self.on_key_down_presenter(ev, window, cx);
+        self.on_key_down_presenter(ev, keys::current_physical(), window, cx);
     }
 
-    fn on_key_down_presenter(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_key_down_presenter(
+        &mut self,
+        ev: &KeyDownEvent,
+        physical: Option<Physical>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.stage_input_in(window) {
             return;
         }
@@ -710,7 +716,6 @@ impl Workspace {
             self.leader = None;
         }
         let k = &ev.keystroke;
-        let physical = keys::current_physical();
         if self.copy_mode_key(ev, physical, window, cx) {
             cx.stop_propagation();
             return;
@@ -749,10 +754,12 @@ impl Workspace {
             return;
         }
         let physical_key = dispatch.physical_key(ev);
-        let alt_press_shift = if ev.is_held
-            && let Some(KeyRepeat::Terminal { alt_press_shift }) = self.repeat_for(&k.key, physical)
-        {
-            *alt_press_shift
+        let alt_press_shift = if ev.is_held {
+            match self.repeat_for(&k.key, physical) {
+                Some(KeyRepeat::Terminal { alt_press_shift }) => *alt_press_shift,
+                None => self.main_directional_terminal_repeat().and_then(|repeat| repeat.alt_press_shift),
+                _ => None,
+            }
         } else {
             None
         };

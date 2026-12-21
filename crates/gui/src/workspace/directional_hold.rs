@@ -45,8 +45,7 @@ enum Held {
         prefix: Vec<String>,
         physical: Option<PhysicalKey>,
         typed_at: u64,
-        press: Option<PressId>,
-        terminal_repeat: bool,
+        press: Option<DirectionalPress>,
     },
     Release {
         code: u32,
@@ -56,7 +55,28 @@ enum Held {
 
 struct DownPress {
     release_size: usize,
-    terminal_repeat: bool,
+    press: Option<DirectionalPress>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DirectionalPress {
+    id: PressId,
+    terminal_repeat: Option<TerminalRepeat>,
+}
+
+impl DirectionalPress {
+    fn new(id: PressId, kind: &KeyRepeat) -> Self {
+        let terminal_repeat = match kind {
+            KeyRepeat::Terminal { alt_press_shift } => Some(TerminalRepeat { alt_press_shift: *alt_press_shift }),
+            _ => None,
+        };
+        Self { id, terminal_repeat }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TerminalRepeat {
+    pub(super) alt_press_shift: Option<bool>,
 }
 
 /// The mutation's own reply, kept apart from reads that only observe the session.
@@ -323,13 +343,14 @@ impl Workspace {
         self.settle_directional_hold_now(surface, cx) || self.directional_floor_pending(surface)
     }
 
-    pub(super) fn main_directional_terminal_repeat(&self) -> bool {
-        let Some(code) = super::terminal_keys::down_code() else { return false };
+    pub(super) fn main_directional_terminal_repeat(&self) -> Option<TerminalRepeat> {
+        let code = super::terminal_keys::down_code()?;
         self.directional_holds
             .get(&SurfaceKey::Main)
             .and_then(|hold| hold.down.get(&code))
-            .is_some_and(|press| press.terminal_repeat)
-            || self.surface.held_terminal_keys.get(&code).is_some_and(|press| press.directional_terminal_repeat)
+            .and_then(|down| down.press)
+            .or_else(|| self.surface.held_terminal_keys.get(&code)?.directional_press)?
+            .terminal_repeat
     }
 
     /// Returns whether the hold took or refused the key.
@@ -342,9 +363,11 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let repeat = (surface == SurfaceKey::Main).then(|| self.repeat_press(key, physical)).flatten();
-        let press = repeat.map(|(id, _)| id);
-        let terminal_repeat = repeat.is_some_and(|(_, kind)| matches!(kind, KeyRepeat::Terminal { .. }));
+        let press = (surface == SurfaceKey::Main)
+            .then(|| self.repeat_press(key, physical))
+            .flatten()
+            .map(|(id, kind)| DirectionalPress::new(id, kind));
+        let press_id = press.map(|press| press.id);
         let holding = self.settle_directional_hold(surface, held, cx);
         let floor_refused =
             !holding && key.action != "repeat" && self.refuse_below_directional_floor(surface, KEYS_NOT_SENT);
@@ -352,7 +375,7 @@ impl Workspace {
             return false;
         }
         if floor_refused {
-            self.clear_repeat_for_press(press);
+            self.clear_repeat_for_press(press_id);
             return true;
         }
         let typed_at = self.view_floor();
@@ -362,28 +385,21 @@ impl Workspace {
             return false;
         }
         if let Some(notice) = hold.refused {
-            self.clear_repeat_for_press(press);
+            self.clear_repeat_for_press(press_id);
             self.directional_hold_notice(surface, notice);
             return true;
         }
         if !hold.admit(key_size(key, prefix)) {
-            self.clear_repeat_for_press(press);
+            self.clear_repeat_for_press(press_id);
             self.refuse_directional_input(surface, TOO_MANY, true);
             return true;
         }
         if let Some(physical) = physical.filter(|_| key.action == "press") {
             held.remove(&physical.code);
-            hold.down.insert(physical.code, DownPress { release_size: key.key.len(), terminal_repeat });
+            hold.down.insert(physical.code, DownPress { release_size: key.key.len(), press });
         }
         hold.typed.store(true, Ordering::Relaxed);
-        hold.events.push_back(Held::Key {
-            key: key.clone(),
-            prefix: prefix.to_vec(),
-            physical,
-            typed_at,
-            press,
-            terminal_repeat,
-        });
+        hold.events.push_back(Held::Key { key: key.clone(), prefix: prefix.to_vec(), physical, typed_at, press });
         self.note_pane_key();
         true
     }
@@ -428,7 +444,7 @@ impl Workspace {
         let Some((record, _)) = &self.key_repeat else { return };
         let press = record.press;
         if self.directional_holds.get(&surface).is_some_and(|hold| {
-            hold.events.iter().any(|event| matches!(event, Held::Key { press: Some(id), .. } if *id == press))
+            hold.events.iter().any(|event| matches!(event, Held::Key { press: Some(p), .. } if p.id == press))
         }) {
             self.clear_repeat_for_press(Some(press));
         }
@@ -744,14 +760,15 @@ impl Workspace {
         for event in &hold.events {
             match event {
                 Held::Key { typed_at, press, .. } if hold.moved_away(confirmed, *typed_at) => {
-                    self.clear_repeat_for_press(*press);
+                    self.clear_repeat_for_press(press.map(|press| press.id));
                     moved_away = true;
                 }
-                Held::Key { key, prefix, physical, terminal_repeat, .. } => {
+                Held::Key { key, prefix, physical, press, .. } => {
                     self.send_surface_key(held, Some(target.clone()), key.clone(), prefix, *physical, cx);
-                    if *terminal_repeat && let Some(press) = physical.and_then(|physical| held.get_mut(&physical.code))
+                    if let Some(press) = press
+                        && let Some(sent) = physical.and_then(|physical| held.get_mut(&physical.code))
                     {
-                        press.directional_terminal_repeat = true;
+                        sent.directional_press = Some(*press);
                     }
                 }
                 Held::Release { code, mods } => {

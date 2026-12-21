@@ -8,7 +8,7 @@ use rex_core::{
 };
 
 use super::{
-    Ordered, Workspace, group_undo_input::UndoInput, pane_focus::FocusReply,
+    Ordered, Workspace, directional_hold::DirectionalPress, group_undo_input::UndoInput, pane_focus::FocusReply,
     presenter_window::surface_target::SurfaceTarget, switching::ReconnectInput,
 };
 use crate::term::Term;
@@ -22,7 +22,7 @@ fn reports_key_releases(term: &Term) -> bool {
 pub(super) struct HeldKey {
     input: Option<KeyHold>,
     surface: Option<SurfaceTarget>,
-    pub(super) directional_terminal_repeat: bool,
+    pub(super) directional_press: Option<DirectionalPress>,
     name: String,
     unshifted: u32,
 }
@@ -521,7 +521,7 @@ impl Workspace {
                         name: key.key,
                         unshifted: key.unshifted,
                         surface: Some(target.clone()),
-                        directional_terminal_repeat: false,
+                        directional_press: None,
                     },
                 );
             }
@@ -728,7 +728,7 @@ impl Workspace {
                 surface: None,
                 name: key.key,
                 unshifted: key.unshifted,
-                directional_terminal_repeat: false,
+                directional_press: None,
             },
         );
     }
