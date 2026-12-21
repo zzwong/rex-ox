@@ -295,17 +295,18 @@ class Drops:
     def confirmation(self, pane, label, paths):
         self.local.bounds.wait_gone("toast")
         before = pane.right.read_bytes()
+        requests = pane.upload_requests()
         self.drag(paths)
         self.local.bounds.wait_for("palette-row-1")
-        require(pane.right.read_bytes() == before and not list(pane.cwd.iterdir()),
-                "a drop copied or typed before confirmation")
+        require(pane.right.read_bytes() == before and not list(pane.cwd.iterdir())
+                and pane.upload_requests() == requests, "a drop uploaded, copied or typed before confirmation")
         pane.untouched()
         self.shot(label)
         self.local.display.activate(self.local.rex_window())
         self.local.click("palette-row-0")
         self.local.bounds.wait_gone("palette")
-        require(pane.right.read_bytes() == before and not list(pane.cwd.iterdir()),
-                "cancelling the confirmation copied or typed files")
+        require(pane.right.read_bytes() == before and not list(pane.cwd.iterdir())
+                and pane.upload_requests() == requests, "cancelling the confirmation uploaded, copied or typed files")
         print(f"PASS {label}: Upload to Pane Folder confirmation, no copy or input before consent")
 
     def rejected(self, pane, label, paths):
@@ -313,12 +314,13 @@ class Drops:
         before = pane.right.read_bytes()
         uploads = pane.lab.dir / "server-state" / "uploads"
         published = set(uploads.rglob("*"))
+        requests = pane.upload_requests()
         self.drag(paths)
         self.local.bounds.wait_for("toast")
         require(pane.right.read_bytes() == before and "palette" not in self.local.bounds.read(),
                 "a refused drop inserted paths or opened a confirmation")
-        require(set(uploads.rglob("*")) == published and not list(pane.cwd.iterdir()),
-                "a refused drop published files on the server")
+        require(set(uploads.rglob("*")) == published and not list(pane.cwd.iterdir())
+                and pane.upload_requests() == requests, "a refused drop uploaded or published files on the server")
         pane.untouched()
         self.shot(label)
         print(f"PASS {label}: toast with no copy or input")
@@ -361,7 +363,8 @@ class Drops:
         if remote.revision < 23:
             self.rejected(remote, "remote-folder", [note, folder])
         else:
-            self.confirmation(remote, "remote-folder", [note, folder])
+            self.confirmation(remote, "remote-folder-only", [folder])
+            self.confirmation(remote, "remote-mixed-folder", [note, folder])
 
 
 def main():
