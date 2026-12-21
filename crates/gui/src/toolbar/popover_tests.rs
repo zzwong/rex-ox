@@ -2,10 +2,12 @@ use gpui_kit::{Modifiers, VisualTestContext, px, size};
 use serde_json::json;
 
 use super::buttons::button_frame;
+use super::layout::chip_card_side;
 use super::*;
 use crate::{
     commands::{NAVIGATE_BACK, NAVIGATE_FORWARD},
     settings::{ToolbarBehavior, ToolbarLayout},
+    workspace::Command,
 };
 
 #[::core::prelude::v1::test]

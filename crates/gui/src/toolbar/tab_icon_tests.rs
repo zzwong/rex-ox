@@ -1,5 +1,5 @@
 use gpui_kit::{px, size};
-use rex_core::program::Program;
+use rex_core::{program::Program, session};
 
 use super::{
     tab_icon::{IconFace, SHELL_GREEN, SHELL_NEUTRAL, SHELL_PLATE, icon_tile},
@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     activity::TabStatusMark,
+    icons::IconName,
     marks::optical::Variant,
     settings::{ShellIconTheme, TabIconColor},
 };
