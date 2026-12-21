@@ -41,19 +41,45 @@ fn discarded_main_press_does_not_repeat_after_last_presenter_restores() {
         pump_messages(&main.rt, &mut main.messages, owner, app);
         drain(app, owner);
         assert_eq!(hold_len(app, owner, SurfaceKey::Main), None);
-        assert_main_press_does_not_repeat_after_restore(owner, app, main);
+        assert_main_press_does_not_repeat_after_restore(owner, app, main, "f5", 71);
     });
 }
 
 #[::core::prelude::v1::test]
 fn floor_refused_main_press_does_not_repeat_after_last_presenter_restores() {
-    with_hold_test("floor_refused_main_press_does_not_repeat_after_last_presenter_restores", |owner, app| {
+    floor_refused_main_press_does_not_repeat(
+        "floor_refused_main_press_does_not_repeat_after_last_presenter_restores",
+        "f5",
+        71,
+        json!({}),
+    );
+}
+
+#[::core::prelude::v1::test]
+fn floor_refused_forwarded_press_does_not_repeat_after_last_presenter_restores() {
+    floor_refused_main_press_does_not_repeat(
+        "floor_refused_forwarded_press_does_not_repeat_after_last_presenter_restores",
+        "alt-f6",
+        72,
+        json!({"bindings":[{"keys":["alt+f6"],"action":crate::actions::KEY_FORWARD}]}),
+    );
+}
+
+fn floor_refused_main_press_does_not_repeat(name: &str, chord: &'static str, code: u32, keymap: Value) {
+    with_hold_test(name, |owner, app| {
         paint_main(app, owner);
         let mut main = main_move(owner, app, false);
         paint_main(app, owner);
-        app.update(|cx| owner.update(cx, |ws, _, _| announce_before_expiry(ws, 2)).unwrap());
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, _, _| {
+                    ws.take_keymap(&keymap);
+                    announce_before_expiry(ws, 2);
+                })
+                .unwrap()
+        });
         age(app, owner, SurfaceKey::Main);
-        main_key(app, owner, "f5", 71, "press");
+        main_key(app, owner, chord, code, "press");
         assert_eq!(hold_len(app, owner, SurfaceKey::Main), None);
         assert!(app.update(|cx| owner.read(cx).unwrap().directional_floor_pending(SurfaceKey::Main)));
         assert!(main.rt.block_on(keys_sent(&mut main.peer)).is_empty());
@@ -61,11 +87,17 @@ fn floor_refused_main_press_does_not_repeat_after_last_presenter_restores() {
         paint_main(app, owner);
         main.rt.block_on(refuse_request_with(&mut main.peer, &main.focus, "bad_request"));
         pump_messages(&main.rt, &mut main.messages, owner, app);
-        assert_main_press_does_not_repeat_after_restore(owner, app, main);
+        assert_main_press_does_not_repeat_after_restore(owner, app, main, chord, code);
     });
 }
 
-fn assert_main_press_does_not_repeat_after_restore(owner: WindowHandle<Workspace>, app: &mut TestApp, main: MainMove) {
+fn assert_main_press_does_not_repeat_after_restore(
+    owner: WindowHandle<Workspace>,
+    app: &mut TestApp,
+    main: MainMove,
+    chord: &'static str,
+    code: u32,
+) {
     let MainMove { rt, mut messages, mut peer, .. } = main;
     app.update(|cx| {
         owner
@@ -100,8 +132,8 @@ fn assert_main_press_does_not_repeat_after_restore(owner: WindowHandle<Workspace
         app.update(|cx| {
             owner
                 .update(cx, |ws, window, cx| {
-                    terminal_keys::TEST_DOWN.set(Some(71));
-                    let keystroke = Keystroke::parse("f5").unwrap();
+                    terminal_keys::TEST_DOWN.set(Some(code));
+                    let keystroke = Keystroke::parse(chord).unwrap();
                     ws.on_key_down(&KeyDownEvent { keystroke, is_held, prefer_character_input: false }, window, cx);
                     terminal_keys::TEST_DOWN.set(None);
                 })
@@ -111,9 +143,12 @@ fn assert_main_press_does_not_repeat_after_restore(owner: WindowHandle<Workspace
     ordinary_key(app, true);
     assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[]), "the discarded press must not repeat");
     ordinary_key(app, false);
+    ordinary_key(app, true);
     let keys = rt.block_on(keys_sent(&mut peer));
-    assert_eq!(keys.len(), 1);
-    assert_eq!((&*keys[0].1, &*keys[0].2), ("f5", "press"));
+    let name = Keystroke::parse(chord).unwrap().key;
+    assert_eq!(keys.len(), 2);
+    assert_eq!((&*keys[0].1, &*keys[0].2), (name.as_str(), "press"));
+    assert_eq!((&*keys[1].1, &*keys[1].2), (name.as_str(), "repeat"));
 }
 
 #[::core::prelude::v1::test]
@@ -330,6 +365,36 @@ fn quick_terminal_held_repeats_follow_the_press() {
 #[::core::prelude::v1::test]
 fn main_with_presenters_held_repeats_follow_the_press() {
     main_held_repeats_follow_press("main_with_presenters_held_repeats_follow_the_press", false);
+}
+
+#[::core::prelude::v1::test]
+fn quick_terminal_held_send_key_binding_repeats_the_bound_key() {
+    with_hold_test("quick_terminal_held_send_key_binding_repeats_the_bound_key", |owner, app| {
+        paint_main(app, owner);
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move(owner, app, true);
+        let keymap = json!({"bindings":[{"keys":["f9"],"action":"pane.send_key","args":{"key":"f5"}}]});
+        app.update(|cx| owner.update(cx, |ws, _, _| ws.take_keymap(&keymap)).unwrap());
+        main_key(app, owner, "f9", 75, "press");
+        main_key(app, owner, "f9", 75, "repeat");
+        assert_eq!(hold_len(app, owner, SurfaceKey::Main), Some(2));
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty());
+        reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 2}));
+        admit(app, owner, main_view(2, ALT));
+        paint_main(app, owner);
+        drain(app, owner);
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f5", "press"), (ALT, "f5", "repeat")]));
+        main_key(app, owner, "f9", 75, "repeat");
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f5", "repeat")]));
+
+        app.update(|cx| owner.update(cx, |ws, _, _| ws.take_keymap(&json!({}))).unwrap());
+        main_key(app, owner, "f9", 75, "repeat");
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "a retired binding must not repeat the raw key");
+        app.update(|cx| owner.update(cx, |ws, _, _| ws.take_keymap(&keymap)).unwrap());
+        main_key(app, owner, "f9", 75, "release");
+        main_key(app, owner, "f9", 75, "press");
+        main_key(app, owner, "f9", 75, "repeat");
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f5", "press"), (ALT, "f5", "repeat")]));
+    });
 }
 
 #[::core::prelude::v1::test]

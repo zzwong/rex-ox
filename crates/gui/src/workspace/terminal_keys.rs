@@ -22,7 +22,7 @@ fn reports_key_releases(term: &Term) -> bool {
 pub(super) struct HeldKey {
     input: Option<KeyHold>,
     surface: Option<SurfaceTarget>,
-    pub(super) from_directional_hold: bool,
+    pub(super) directional_terminal_repeat: bool,
     name: String,
     unshifted: u32,
 }
@@ -140,6 +140,9 @@ impl Workspace {
             return self.send_key_with_prefix_ordinary(key, prefix, physical, cx);
         }
         if self.refuse_during_directional_hold(super::SurfaceKey::Main, super::directional_hold::KEYS_NOT_SENT, cx) {
+            if key.action == "press" {
+                self.clear_discarded_directional_repeat(super::SurfaceKey::Main, physical);
+            }
             return;
         }
         if self.reject_pending_session_input(cx)
@@ -519,7 +522,7 @@ impl Workspace {
                         name: key.key,
                         unshifted: key.unshifted,
                         surface: Some(target.clone()),
-                        from_directional_hold: false,
+                        directional_terminal_repeat: false,
                     },
                 );
             }
@@ -726,7 +729,7 @@ impl Workspace {
                 surface: None,
                 name: key.key,
                 unshifted: key.unshifted,
-                from_directional_hold: false,
+                directional_terminal_repeat: false,
             },
         );
     }

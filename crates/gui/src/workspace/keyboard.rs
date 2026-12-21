@@ -523,9 +523,9 @@ impl Workspace {
                     return KeyDispatch::Taken;
                 }
                 Some(KeyRepeat::Terminal { .. }) => return KeyDispatch::Unpaired,
-                // A held press owns its repeats even when painting clears the shortcut record.
-                _ if self.directional_press_owns_main_repeat() => return KeyDispatch::Unpaired,
                 Some(KeyRepeat::Server) => {}
+                // A held terminal press still owns its repeats after painting clears its record.
+                None if self.main_directional_terminal_repeat() => return KeyDispatch::Unpaired,
                 _ => {
                     self.surface.typed_by = None;
                     cx.stop_propagation();

@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::{
     FocusView, Msg, SurfaceKey, Workspace,
+    keyboard::KeyRepeat,
     pane_focus::{FocusCompletion, FocusReply},
     presenter_window::surface_target::SurfaceTarget,
     presenters::Presenter,
@@ -39,8 +40,13 @@ pub(super) const TEXT_NOT_SENT: &str =
     "Text not sent. Rex has not confirmed the pane you moved to, so the keys around it were not sent either.";
 
 enum Held {
-    Key { key: RexKey, prefix: Vec<String>, physical: Option<PhysicalKey>, typed_at: u64 },
+    Key { key: RexKey, prefix: Vec<String>, physical: Option<PhysicalKey>, typed_at: u64, terminal_repeat: bool },
     Release { code: u32, mods: Modifiers },
+}
+
+struct DownPress {
+    release_size: usize,
+    terminal_repeat: bool,
 }
 
 /// The mutation's own reply, kept apart from reads that only observe the session.
@@ -115,8 +121,7 @@ pub(super) struct DirectionalHold {
     events: VecDeque<Held>,
     counted: usize,
     bytes: usize,
-    /// Held presses, with the size their release counts.
-    down: HashMap<u32, usize>,
+    down: HashMap<u32, DownPress>,
     views: Vec<SeenView>,
     gone: bool,
     refused: Option<&'static str>,
@@ -308,10 +313,13 @@ impl Workspace {
         self.settle_directional_hold_now(surface, cx) || self.directional_floor_pending(surface)
     }
 
-    pub(super) fn directional_press_owns_main_repeat(&self) -> bool {
+    pub(super) fn main_directional_terminal_repeat(&self) -> bool {
         let Some(code) = super::terminal_keys::down_code() else { return false };
-        self.directional_holds.get(&SurfaceKey::Main).is_some_and(|hold| hold.down.contains_key(&code))
-            || self.surface.held_terminal_keys.get(&code).is_some_and(|press| press.from_directional_hold)
+        self.directional_holds
+            .get(&SurfaceKey::Main)
+            .and_then(|hold| hold.down.get(&code))
+            .is_some_and(|press| press.terminal_repeat)
+            || self.surface.held_terminal_keys.get(&code).is_some_and(|press| press.directional_terminal_repeat)
     }
 
     /// Returns whether the hold took or refused the key.
@@ -331,12 +339,6 @@ impl Workspace {
             return false;
         }
         let press = physical.filter(|_| key.action == "press");
-        if surface == SurfaceKey::Main
-            && let Some(press) = press
-            && let Some((repeat, _)) = self.key_repeat.as_mut().filter(|(repeat, _)| repeat.code == Some(press.code))
-        {
-            repeat.held_directionally = true;
-        }
         if floor_refused {
             self.clear_discarded_directional_repeat(surface, press);
             return true;
@@ -357,12 +359,26 @@ impl Workspace {
             self.refuse_directional_input(surface, TOO_MANY, true);
             return true;
         }
+        let mut terminal_repeat = false;
         if let Some(physical) = press {
+            if surface == SurfaceKey::Main
+                && let Some((repeat, kind)) =
+                    self.key_repeat.as_mut().filter(|(repeat, _)| repeat.code == Some(physical.code))
+            {
+                repeat.held_directionally = true;
+                terminal_repeat = matches!(kind, KeyRepeat::Terminal { .. });
+            }
             held.remove(&physical.code);
-            hold.down.insert(physical.code, key.key.len());
+            hold.down.insert(physical.code, DownPress { release_size: key.key.len(), terminal_repeat });
         }
         hold.typed.store(true, Ordering::Relaxed);
-        hold.events.push_back(Held::Key { key: key.clone(), prefix: prefix.to_vec(), physical, typed_at });
+        hold.events.push_back(Held::Key {
+            key: key.clone(),
+            prefix: prefix.to_vec(),
+            physical,
+            typed_at,
+            terminal_repeat,
+        });
         self.note_pane_key();
         true
     }
@@ -370,8 +386,8 @@ impl Workspace {
     /// Returns whether the hold took the release because it holds the press.
     pub(super) fn hold_directional_release(&mut self, surface: SurfaceKey, code: u32, mods: Modifiers) -> bool {
         let Some(hold) = self.directional_holds.get_mut(&surface) else { return false };
-        let Some(size) = hold.down.remove(&code) else { return false };
-        if hold.admit(size) {
+        let Some(press) = hold.down.remove(&code) else { return false };
+        if hold.admit(press.release_size) {
             hold.events.push_back(Held::Release { code, mods });
         } else {
             self.refuse_directional_input(surface, TOO_MANY, true);
@@ -403,13 +419,14 @@ impl Workspace {
         true
     }
 
-    fn clear_discarded_directional_repeat(&mut self, surface: SurfaceKey, press: Option<PhysicalKey>) {
+    pub(super) fn clear_discarded_directional_repeat(&mut self, surface: SurfaceKey, press: Option<PhysicalKey>) {
         // Ordinary Main can repeat without a recorded press when the last presenter closes.
         if surface == SurfaceKey::Main
-            && let Some((key, _)) = self.key_repeat.as_ref().filter(|(key, _)| key.held_directionally)
+            && let Some((key, _)) = self.key_repeat.as_ref()
             && let Some(code) = key.code
             && (press.is_some_and(|press| press.code == code)
-                || self.directional_holds.get(&surface).is_some_and(|hold| hold.down.contains_key(&code)))
+                || (key.held_directionally
+                    && self.directional_holds.get(&surface).is_some_and(|hold| hold.down.contains_key(&code))))
         {
             self.clear_key_repeat();
         }
@@ -740,12 +757,11 @@ impl Workspace {
                     }
                     moved_away = true;
                 }
-                Held::Key { key, prefix, physical, .. } => {
+                Held::Key { key, prefix, physical, terminal_repeat, .. } => {
                     self.send_surface_key(held, Some(target.clone()), key.clone(), prefix, *physical, cx);
-                    if key.action == "press"
-                        && let Some(press) = physical.and_then(|physical| held.get_mut(&physical.code))
+                    if *terminal_repeat && let Some(press) = physical.and_then(|physical| held.get_mut(&physical.code))
                     {
-                        press.from_directional_hold = true;
+                        press.directional_terminal_repeat = true;
                     }
                 }
                 Held::Release { code, mods } => {
