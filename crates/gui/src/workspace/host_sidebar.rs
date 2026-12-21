@@ -327,6 +327,9 @@ impl Workspace {
         from_refresh: bool,
         result: Result<Value, String>,
     ) {
+        if epoch != self.sidebar_state.epoch() {
+            return;
+        }
         let refresh_titles = from_refresh && session != self.shown_id();
         let previous = refresh_titles.then(|| self.cached_title_targets(&session));
         if session != self.shown_id() && self.sessions.is_loaded() && self.sessions.position(&session).is_none() {
@@ -354,6 +357,7 @@ impl Workspace {
         if let Some(previous) = previous {
             self.load_new_sidebar_titles(&session, &previous);
         }
+        self.refresh_cached_pane_hosts();
         self.observe_tab_order(&session);
     }
 
@@ -838,7 +842,7 @@ impl Workspace {
         hosts.configuration = None;
         let mut outgoing = std::mem::take(&mut self.sidebar_state);
         let shown = self.shown_id().to_owned();
-        outgoing.snapshot_view(&shown, self.snapshot().raw());
+        outgoing.snapshot_view(&shown, self.snapshot().raw(), false);
         outgoing.on_reconnect();
         for (block, term) in self.terminals.iter() {
             if term.pane.ready() {
@@ -1090,6 +1094,7 @@ impl Workspace {
             self.session_outcomes.retain(|s, _| live.contains(s));
             self.attention.keep_sessions(&live.iter().map(String::as_str).chain([shown.as_str()]).collect());
             self.sidebar_state.retain_sessions(&live, &shown);
+            self.refresh_cached_pane_hosts();
         }
         self.check_shown();
     }

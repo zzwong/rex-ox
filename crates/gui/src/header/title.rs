@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 
-use gpui_kit::{FontWeight, Hsla, Pixels, ShapedLine, TextRun, Window, px};
+use gpui_kit::{
+    Div, FontWeight, Hsla, Pixels, ShapedLine, SharedString, TextAlign, TextRun, Window, canvas, div, prelude::*, px,
+};
 use rex_core::hosts::pane;
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -51,6 +53,41 @@ impl<'a> HeaderTitle<'a> {
             }
         }
         self.fit(|base, suffix| shape(base, suffix, "", window), max.as_f32())
+    }
+
+    pub(crate) fn host_label(base: SharedString, host: SharedString, height: Pixels, muted: Hsla) -> Div {
+        let full: SharedString = HeaderTitle { base: &base, host: Some(&host) }.full().into_owned().into();
+        div()
+            .relative()
+            .h(height)
+            .min_w_0()
+            .overflow_hidden()
+            // Let the text size the slot before shaping it to the width that fits.
+            .child(div().invisible().whitespace_nowrap().child(full))
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let style = window.text_style();
+                        HeaderTitle { base: &base, host: Some(&host) }.shape_with_style(
+                            bounds.size.width,
+                            style.font_size.to_pixels(window.rem_size()),
+                            style.to_run(0),
+                            muted,
+                            "",
+                            window,
+                        )
+                    },
+                    |bounds, line, window, cx| {
+                        if let Some(line) = line {
+                            let _ = line.paint(bounds.origin, bounds.size.height, TextAlign::Left, None, window, cx);
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
     }
 
     fn parts(self) -> (&'a str, Cow<'a, str>) {
@@ -107,7 +144,9 @@ fn ellipsized<T>(text: &str, mut fit: impl FnMut(&str) -> Option<T>) -> Option<T
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use unicode_segmentation::UnicodeSegmentation as _;
+
+    use super::HeaderTitle;
 
     fn cells(title: HeaderTitle<'_>, max: usize) -> Option<String> {
         title.fit(

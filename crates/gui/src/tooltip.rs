@@ -7,7 +7,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use gpui_kit::{prelude::*, *};
 
 use crate::{
-    header::ui_run,
+    header::{title::HeaderTitle, ui_run},
     theme::{Theme, alpha, color},
 };
 
@@ -398,6 +398,7 @@ impl Card {
 pub(crate) struct Line {
     pub icon: AnyElement,
     pub text: SharedString,
+    pub host: Option<SharedString>,
     /// Muted, after the text; the directory a pane's shell is in, for one.
     pub detail: Option<SharedString>,
     /// How far along a program is, at the line's trailing edge with a pie.
@@ -421,6 +422,7 @@ const LIST_TITLE_H: f32 = 19.0;
 pub(crate) const LIST_LINE_H: f32 = 19.0;
 pub(crate) const LIST_ICON_HEIGHT: f32 = 16.0;
 const LIST_GAP: f32 = 7.0;
+const LIST_HOST_DETAIL_GAP: f32 = 12.0;
 const LIST_TITLE_SIZE: f32 = 12.5;
 const LIST_SIZE: f32 = 12.0;
 /// The widest a percentage can be, and the pie drawn after it.
@@ -447,9 +449,9 @@ impl List {
         for line in &lines {
             let ink = if line.soft { alpha(theme.muted, show) } else { alpha(theme.text, show) };
             let icon = crate::marks::tile_paint::dimensions(LIST_ICON_HEIGHT);
-            let mut w = icon.width.as_f32() + LIST_GAP + shape(&line.text, FontWeight::NORMAL, ink, window);
+            let mut w = icon.width.as_f32() + LIST_GAP + shape(&line.title().full(), FontWeight::NORMAL, ink, window);
             if let Some(detail) = &line.detail {
-                w += LIST_GAP + shape(detail, FontWeight::NORMAL, alpha(theme.muted, show), window);
+                w += line.detail_gap() + shape(detail, FontWeight::NORMAL, alpha(theme.muted, show), window);
             }
             if line.progress.is_some() {
                 w += LIST_GAP + percent_w + LIST_PROGRESS_GAP + LIST_PIE;
@@ -479,9 +481,22 @@ impl List {
 }
 
 impl Line {
+    pub(crate) fn title(&self) -> HeaderTitle<'_> {
+        HeaderTitle { base: &self.text, host: self.host.as_deref() }
+    }
+
+    fn detail_gap(&self) -> f32 {
+        if self.host.is_some() { LIST_HOST_DETAIL_GAP } else { LIST_GAP }
+    }
+
     pub(crate) fn element(self, show: f32, theme: &Theme) -> Div {
         let muted = alpha(theme.muted, show);
         let ink = if self.soft { muted } else { alpha(theme.text, show) };
+        let detail_gap = self.detail_gap();
+        let title = match self.host {
+            Some(host) => HeaderTitle::host_label(self.text, host, px(LIST_LINE_H), muted),
+            None => div().truncate().child(self.text),
+        };
         div()
             .h(px(LIST_LINE_H))
             .flex()
@@ -498,8 +513,8 @@ impl Line {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(LIST_GAP))
-                    .child(div().flex_shrink_0().max_w_full().truncate().text_color(ink).child(self.text))
+                    .gap(px(detail_gap))
+                    .child(title.flex_shrink_0().max_w_full().text_color(ink))
                     .children(self.detail.map(|detail| div().min_w_0().truncate().text_color(muted).child(detail))),
             )
             .children(self.progress.map(|percent| {
@@ -554,7 +569,11 @@ pub(crate) fn list_card(
     theme: &Theme,
     window: &mut Window,
 ) -> AnyElement {
-    let card = List::new(title.into(), lines, show, theme, window);
+    let mut card = List::new(title.into(), lines, show, theme, window);
+    // Fit the pane title to the visible card so a long program name cannot hide the host.
+    if card.lines.iter().any(|line| line.host.is_some()) {
+        card.size.width = card.size.width.min((stage.size.width - px(2.0 * EDGE)).max(px(0.0)));
+    }
     let placed = place(anchor, card.size, stage, side);
     card.element(placed.origin - stage.origin, show, theme)
 }
@@ -575,6 +594,74 @@ mod tests {
 
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
         Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) }
+    }
+
+    #[test]
+    fn tab_card_long_process_keeps_the_host_in_the_window() {
+        use std::sync::Arc;
+
+        use gpui_kit::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div};
+        use gpui_wgpu::CosmicTextSystem;
+
+        use super::{Line, color, list_card};
+        use crate::{marks::test_scene::SceneProbe, theme::Theme};
+
+        struct Card {
+            label: String,
+            anchor: Bounds<Pixels>,
+            side: Side,
+        }
+
+        impl Render for Card {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let line = Line {
+                    icon: div().into_any_element(),
+                    text: self.label.clone().into(),
+                    host: Some("Lab Beta".into()),
+                    detail: None,
+                    progress: None,
+                    soft: false,
+                };
+                div().relative().size_full().child(list_card(
+                    "Workbench",
+                    vec![line],
+                    self.anchor,
+                    self.side,
+                    b(0.0, 0.0, 720.0, 524.0),
+                    1.0,
+                    &Theme::kiln(),
+                    window,
+                ))
+            }
+        }
+
+        let probe = SceneProbe::default();
+        let mut app = probe.app_with_text_system(Arc::new(CosmicTextSystem::new("IBM Plex Sans")));
+        let mut paint = |label: &str, anchor, side| {
+            let handle = app
+                .open_window(size(px(720.0), px(524.0)), |_, cx| {
+                    cx.new(|_| Card { label: label.to_owned(), anchor, side })
+                })
+                .unwrap();
+            app.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let viewport = b(0.0, 0.0, 720.0, 524.0).scale(window.scale_factor());
+                probe
+                    .capture(window)
+                    .glyphs
+                    .into_iter()
+                    .filter(|g| g.color == color(Theme::kiln().muted))
+                    .filter(|g| !g.bounds.intersect(&g.content_mask.bounds).intersect(&viewport).is_empty())
+                    .count()
+            })
+            .unwrap()
+        };
+        let long = format!("{}test.py", "build-module-".repeat(12));
+        let placements = [(b(140.0, 0.0, 180.0, 30.0), Side::Below), (b(0.0, 200.0, 220.0, 30.0), Side::Right)];
+        let short = placements.map(|(anchor, side)| paint("sh", anchor, side));
+        let long = placements.map(|(anchor, side)| paint(&long, anchor, side));
+        assert!(short.iter().all(|&glyphs| glyphs > 0), "the short name control must paint the host");
+        assert_eq!(long, short, "both toolbar and sidebar must paint the whole host suffix");
     }
 
     #[test]

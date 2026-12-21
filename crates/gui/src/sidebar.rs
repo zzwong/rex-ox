@@ -30,6 +30,7 @@ pub struct CachedTab {
     pub interfaces: BTreeMap<String, Interface>,
     /// The labels the user gave its terminals, by block.
     pub labels: BTreeMap<String, String>,
+    pub host_ids: BTreeMap<String, String>,
     titles: BTreeMap<String, String>,
 }
 
@@ -126,13 +127,17 @@ pub fn parse_view_tabs(view: &Value) -> (u64, Option<String>, Vec<CachedTab>) {
                 .filter(|(_, l)| !l.is_empty())
                 .map(|(id, label)| (id.to_owned(), label.to_owned()))
                 .collect();
+            let host_ids = rex_core::view::Window::of(w)
+                .blocks()
+                .filter_map(|b| Some((b.id()?.to_owned(), b.host()?.to_owned())))
+                .collect();
             let interfaces = session::window_blocks(w)
                 .filter_map(|b| Some((b["block_id"].as_str()?.to_owned(), Interface::of_row(b))))
                 .collect();
             let titles = session::window_blocks(w)
                 .filter_map(|b| Some((b["block_id"].as_str()?.to_owned(), clean_title_text(b["title"].as_str()?)?)))
                 .collect();
-            Some(CachedTab { id, label, focused_block_id, blocks, labels, interfaces, titles })
+            Some(CachedTab { id, label, focused_block_id, blocks, labels, host_ids, interfaces, titles })
         })
         .collect();
     (revision, active_window_id, tabs)
@@ -246,6 +251,7 @@ impl HostFilter {
 #[derive(Debug, Default)]
 pub struct SidebarState {
     tabs: HashMap<String, SessionTabsState>,
+    fresh_host_views: HashSet<String>,
     collapsed: HashSet<String>,
     /// Hosts whose sessions the window folds away, by canonical address.
     collapsed_hosts: HashSet<String>,
@@ -275,11 +281,23 @@ impl SidebarState {
     }
 
     pub(crate) fn take_tabs(&mut self) -> HashMap<String, SessionTabsState> {
+        self.fresh_host_views.clear();
         std::mem::take(&mut self.tabs)
     }
 
     pub(crate) fn replace_tabs(&mut self, tabs: HashMap<String, SessionTabsState>) {
         self.tabs = tabs;
+        self.fresh_host_views.clear();
+    }
+
+    pub(crate) fn has_fresh_host_rows(&self, session: &str) -> bool {
+        self.fresh_host_views.contains(session)
+    }
+
+    pub(crate) fn cached_pane_hosts_demanded(&self, shown: &str) -> bool {
+        self.fresh_host_views.iter().filter(|id| id.as_str() != shown).any(|id| {
+            matches!(self.tabs.get(id), Some(SessionTabsState::Loaded { tabs, .. }) if tabs.iter().any(|tab| !tab.host_ids.is_empty()))
+        })
     }
 
     pub fn tab_count(&self, session_id: &str) -> Option<usize> {
@@ -309,20 +327,24 @@ impl SidebarState {
 
     /// Snapshots an authoritative `session.view` (such as the outgoing current
     /// session before switching away) into the cache.
-    pub fn snapshot_view(&mut self, session_id: &str, view: &Value) {
+    pub fn snapshot_view(&mut self, session_id: &str, view: &Value, current: bool) {
         if session_id.is_empty()
             || !view.is_object()
             || self.older_than_tab_transfer(session_id, SessionView::of(view).revision())
         {
             return;
         }
-        self.cache_view(session_id, view);
+        self.store_view(session_id, view, current);
         self.refresh_needed.remove(session_id);
     }
 
     /// A read made independently of the sidebar's refresh queue must not
     /// satisfy or clear that queue's pending refresh.
     pub(crate) fn cache_view(&mut self, session_id: &str, view: &Value) -> u64 {
+        self.store_view(session_id, view, true)
+    }
+
+    fn store_view(&mut self, session_id: &str, view: &Value, current: bool) -> u64 {
         let revision = SessionView::of(view).revision();
         if self.older_than_tab_transfer(session_id, revision) {
             return revision;
@@ -331,6 +353,11 @@ impl SidebarState {
         if !matches!(self.tabs.get(session_id), Some(SessionTabsState::Loaded { revision: prev, .. }) if revision < *prev)
         {
             self.tabs.insert(session_id.to_owned(), SessionTabsState::Loaded { revision, active_window_id, tabs });
+            if current {
+                self.fresh_host_views.insert(session_id.to_owned());
+            } else {
+                self.fresh_host_views.remove(session_id);
+            }
         }
         revision
     }
@@ -471,6 +498,7 @@ impl SidebarState {
                         blocks: focused_block_id.iter().cloned().collect(),
                         focused_block_id,
                         labels: BTreeMap::new(),
+                        host_ids: BTreeMap::new(),
                         interfaces: BTreeMap::new(),
                         titles: BTreeMap::new(),
                     });
@@ -486,6 +514,7 @@ impl SidebarState {
     /// previews and user collapse state.
     pub fn on_reconnect(&mut self) -> u64 {
         self.epoch += 1;
+        self.fresh_host_views.clear();
         self.refresh_in_flight.clear();
         self.refresh_needed.clear();
         self.epoch
@@ -506,6 +535,7 @@ impl SidebarState {
 
     pub fn forget_session(&mut self, session_id: &str) {
         self.tab_transfer_floors.forget(session_id);
+        self.fresh_host_views.remove(session_id);
         self.tabs.remove(session_id);
         self.collapsed.remove(session_id);
         self.refresh_in_flight.remove(session_id);
@@ -515,6 +545,7 @@ impl SidebarState {
     pub fn retain_sessions(&mut self, live: &HashSet<String>, current: &str) {
         let keep = |id: &String| id == current || live.contains(id);
         self.tabs.retain(|id, _| keep(id));
+        self.fresh_host_views.retain(keep);
         self.collapsed.retain(keep);
         self.refresh_in_flight.retain(keep);
         self.refresh_needed.retain(|id, _| keep(id));
