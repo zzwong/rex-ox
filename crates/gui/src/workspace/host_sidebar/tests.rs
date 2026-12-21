@@ -58,6 +58,23 @@ pub(in crate::workspace) fn seed_fold_workspace(ws: &mut super::Workspace, build
     );
 }
 
+pub(in crate::workspace) fn seed_test_observed_view(
+    ws: &mut super::Workspace,
+    canonical: &str,
+    session: &str,
+    view: &serde_json::Value,
+) {
+    let (revision, active_window_id, tabs) = crate::sidebar::parse_view_tabs(view);
+    ws.host_sidebar.cache.seed(
+        canonical,
+        HostSnapshot {
+            sessions: vec![SessionEntry { id: session.into(), label: "Preview".into() }],
+            tabs: [(session.to_owned(), SessionTabsState::Loaded { revision, active_window_id, tabs })].into(),
+            ..Default::default()
+        },
+    );
+}
+
 fn with_fold_workspace(
     name: &str,
     test: impl FnOnce(&mut super::Workspace, &mut gpui_kit::Window, &mut gpui_kit::Context<super::Workspace>) + 'static,
@@ -1018,7 +1035,7 @@ fn cached_rows_keep_focus_marks_and_icons_after_reordering() {
             {"window_id": "empty", "label": "Empty"},
             {"window_id": "build", "label": "Build", "focused_block_id": "intro",
              "layers": [{"blocks": [{"block_id":"shell"}, {"block_id":"intro", "flavor":"com.superlogical.onboarding.onboarding"}]}]}
-        ]}));
+        ]}), true);
         ws.attention.set_tab("spare", "build", TabFlags { muted: true, ..Default::default() });
         ws.tab_reorder.submit("spare".into(), Move { tab: "build".into(), before: Some("empty".into()) });
         let hosts = ws.sidebar_hosts();
@@ -1047,6 +1064,7 @@ fn cached_tab_icons_resolve_a_focused_pane_that_moved() {
                 {"window_id":"source", "focused_block_id":"gone", "layers":[{"blocks":[{"block_id":"shell"}]}]},
                 {"window_id":"dest", "layers":[{"blocks":[{"block_id":"gone","flavor":"example.invalid"}]}]}
             ]}),
+            true,
         );
         let tab = ws.sidebar_state.cached_tab("spare", "source").unwrap();
         assert!(ws.cached_tab_icons(tab, 0).is_empty());

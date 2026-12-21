@@ -195,6 +195,89 @@ fn pane_host_demand_follows_admission_and_list_gaps() {
 }
 
 #[test]
+fn tab_card_reads_only_its_tabs_rows_and_resolves_on_the_session_server() {
+    use crate::tab_card::Source;
+
+    run("tab_card_reads_only_its_tabs_rows_and_resolves_on_the_session_server", |ws, _, cx, lab| {
+        let mut shown = view(2, Value::Null);
+        shown["windows"][0]["focused_block_id"] = json!("cached-remote");
+        assert!(ws.apply_view(shown));
+        let live = Source::Live { window: "w1".into() };
+        let cached = Source::Session { session: "other".into(), window: "w2".into() };
+        let passive =
+            Source::Host { host: "/fixture/passive.sock".into(), session: "other".into(), window: "w2".into() };
+        let cached_view = |revision, host: Value| {
+            json!({"revision": revision, "windows": [
+                {"window_id":"w2", "focused_block_id":"cached-remote", "layers":[{"blocks":[
+                    {"block_id":"cached-local","flavor":SHELL}, {"block_id":"cached-remote","host":host,"flavor":SHELL}
+                ]}]}
+            ]})
+        };
+        super::super::host_sidebar::tests::seed_test_observed_view(
+            ws,
+            "/fixture/passive.sock",
+            "other",
+            &cached_view(3, json!(HOST)),
+        );
+        assert_eq!(ws.tab_panes(&passive).iter().map(|pane| pane.host).collect::<Vec<_>>(), [Some(ANOTHER_HOST), None]);
+        lab.quiet();
+
+        let epoch = ws.sidebar_state.epoch();
+        ws.finish_sidebar_session_view(epoch, "other".into(), false, Ok(cached_view(2, Value::Null)));
+        lab.quiet();
+        ws.finish_sidebar_session_view(epoch + 1, "other".into(), false, Ok(cached_view(4, json!(HOST))));
+        ws.finish_sidebar_session_view(epoch, "other".into(), false, Ok(cached_view(1, json!(HOST))));
+        lab.quiet();
+
+        ws.finish_sidebar_session_view(epoch, "other".into(), false, Ok(cached_view(3, json!(HOST))));
+        ws.activity.load_front(
+            "other",
+            "cached-remote",
+            &json!({
+                "child":{"pid":10,"name":"sh","cwd":"/fixture/home/work"},
+                "foreground":{"pid":20,"name":"make","cwd":"/fixture/home/work"},
+                "home":"/fixture/home"
+            }),
+            1,
+        );
+        let theme = crate::theme::Theme::kiln();
+        let line_text = |ws: &Workspace| {
+            ws.tab_panes(&cached)
+                .iter()
+                .map(|pane| {
+                    let line = pane.line(ws, &theme);
+                    (line.title().full().into_owned(), line.detail)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(line_text(ws), [("make · Another host".into(), Some("~/work".into())), ("Terminal".into(), None)]);
+        let read = lab.read();
+        ws.on_msg(lab.reply(&read, record(4, "Lab Beta")), cx);
+        assert_eq!(line_text(ws)[0], ("make · Lab Beta".into(), Some("~/work".into())));
+        assert_eq!(ws.tab_panes(&passive)[0].host, Some(ANOTHER_HOST));
+        let shown = ws.tab_panes(&live);
+        assert!(!shown[0].in_tab);
+        assert!(shown.iter().all(|pane| pane.host.is_none()));
+
+        let token =
+            ws.tab_reorder.submit("other".into(), crate::chrome::tab_drag::Move { tab: "w2".into(), before: None });
+        ws.finish_tab_order_view(false, "other".into(), token, Some(cached_view(4, Value::Null)));
+        assert_eq!(ws.tab_panes(&cached)[0].host, Some("Lab Beta"));
+        ws.finish_tab_order_view(true, "other".into(), token, Some(cached_view(4, Value::Null)));
+        assert_eq!(line_text(ws)[0], ("make".into(), Some("~/work".into())));
+        ws.on_pane_hosts_changed(ws.accepted_epoch(), 5, &changed(), cx);
+        lab.quiet();
+        let token =
+            ws.tab_reorder.submit("other".into(), crate::chrome::tab_drag::Move { tab: "w2".into(), before: None });
+        ws.finish_tab_order_view(true, "other".into(), token, Some(cached_view(5, json!(HOST))));
+        let read = lab.read();
+        ws.on_msg(lab.reply(&read, record(5, "Lab Gamma")), cx);
+        assert_eq!(line_text(ws)[0], ("make · Lab Gamma".into(), Some("~/work".into())));
+        lab.quiet();
+    });
+}
+
+#[test]
 fn pane_host_scope_rejects_old_sockets_and_equal_epochs_on_replacement_controls() {
     run("pane_host_scope_rejects_old_sockets_and_equal_epochs_on_replacement_controls", |ws, window, cx, lab| {
         let first = ws.accepted_epoch();

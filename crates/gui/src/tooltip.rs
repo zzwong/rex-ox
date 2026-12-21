@@ -7,7 +7,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use gpui_kit::{prelude::*, *};
 
 use crate::{
-    header::ui_run,
+    header::{title::HeaderTitle, ui_run},
     theme::{Theme, alpha, color},
 };
 
@@ -398,6 +398,7 @@ impl Card {
 pub(crate) struct Line {
     pub icon: AnyElement,
     pub text: SharedString,
+    pub host: Option<SharedString>,
     /// Muted, after the text; the directory a pane's shell is in, for one.
     pub detail: Option<SharedString>,
     /// How far along a program is, at the line's trailing edge with a pie.
@@ -447,7 +448,7 @@ impl List {
         for line in &lines {
             let ink = if line.soft { alpha(theme.muted, show) } else { alpha(theme.text, show) };
             let icon = crate::marks::tile_paint::dimensions(LIST_ICON_HEIGHT);
-            let mut w = icon.width.as_f32() + LIST_GAP + shape(&line.text, FontWeight::NORMAL, ink, window);
+            let mut w = icon.width.as_f32() + LIST_GAP + shape(&line.title().full(), FontWeight::NORMAL, ink, window);
             if let Some(detail) = &line.detail {
                 w += LIST_GAP + shape(detail, FontWeight::NORMAL, alpha(theme.muted, show), window);
             }
@@ -479,9 +480,17 @@ impl List {
 }
 
 impl Line {
+    pub(crate) fn title(&self) -> HeaderTitle<'_> {
+        HeaderTitle { base: &self.text, host: self.host.as_deref() }
+    }
+
     pub(crate) fn element(self, show: f32, theme: &Theme) -> Div {
         let muted = alpha(theme.muted, show);
         let ink = if self.soft { muted } else { alpha(theme.text, show) };
+        let title = match self.host {
+            Some(host) => HeaderTitle::host_label(self.text, host, px(LIST_LINE_H), muted),
+            None => div().truncate().child(self.text),
+        };
         div()
             .h(px(LIST_LINE_H))
             .flex()
@@ -499,7 +508,7 @@ impl Line {
                     .flex()
                     .items_center()
                     .gap(px(LIST_GAP))
-                    .child(div().flex_shrink_0().max_w_full().truncate().text_color(ink).child(self.text))
+                    .child(title.flex_shrink_0().max_w_full().text_color(ink))
                     .children(self.detail.map(|detail| div().min_w_0().truncate().text_color(muted).child(detail))),
             )
             .children(self.progress.map(|percent| {

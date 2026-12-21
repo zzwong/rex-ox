@@ -117,6 +117,7 @@ impl Workspace {
             Confirmed::View(view) if !self.sessions.is_loaded() || self.sessions.position(&session).is_some() => {
                 self.note_badge_session_view(&session, &view);
                 self.sidebar_state.cache_view(&session, &view);
+                self.refresh_cached_pane_hosts();
                 self.observe_tab_order(&session);
             }
             Confirmed::View(_) => {

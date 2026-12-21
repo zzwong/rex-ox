@@ -60,6 +60,52 @@ fn a_cached_tab_ignores_host_drag_and_drop() {
 }
 
 #[test]
+fn cached_tab_host_demand_uses_admitted_views() {
+    let marked = |revision| {
+        sample_view(
+            revision,
+            "w",
+            json!([{"window_id":"w","layers":[{"blocks":[
+                {"block_id":"remote", "host":"host-a"}, {"block_id":"local"}, {"block_id":"blank", "host":" "}
+            ]}]}]),
+        )
+    };
+    let plain = sample_view(3, "w", json!([{"window_id":"w","layers":[{"blocks":[{"block_id":"local"}]}]}]));
+    let mut state = SidebarState::default();
+    let epoch = state.epoch();
+    assert!(!state.apply_view_result(epoch, "s", false, Ok(&marked(2))));
+    assert!(state.cached_pane_hosts_demanded("shown"));
+    assert!(!state.cached_pane_hosts_demanded("s"));
+    let tab = state.cached_tab("s", "w").unwrap();
+    assert_eq!(tab.host_ids.get("remote").map(String::as_str), Some("host-a"));
+    assert_eq!(tab.host_ids.len(), 1);
+    state.apply_other_session_event(
+        "s",
+        &json!({"type":"window_created","payload":{
+            "window_id":"event-only", "focused_block_id":"remote", "host":"host-a"
+        }}),
+    );
+    assert!(state.cached_tab("s", "event-only").unwrap().host_ids.is_empty());
+    state.on_reconnect();
+    assert!(!state.cached_pane_hosts_demanded("shown"));
+    state.apply_view_result(epoch, "s", false, Ok(&marked(4)));
+    assert!(!state.cached_pane_hosts_demanded("shown"));
+    state.apply_view_result(state.epoch(), "s", false, Ok(&marked(1)));
+    assert!(!state.cached_pane_hosts_demanded("shown"));
+    state.snapshot_view("s", &marked(2), false);
+    assert!(!state.cached_pane_hosts_demanded("shown"));
+    state.apply_view_result(state.epoch(), "s", false, Ok(&plain));
+    assert!(!state.cached_pane_hosts_demanded("shown"));
+    state.snapshot_view("s", &marked(4), true);
+    assert!(state.cached_pane_hosts_demanded("shown"));
+    state.note_tab_transfer("s", 6);
+    state.apply_view_result(state.epoch(), "s", false, Ok(&sample_view(5, "", json!([]))));
+    assert!(state.cached_pane_hosts_demanded("shown"));
+    state.apply_view_result(state.epoch(), "s", false, Ok(&sample_view(6, "", json!([]))));
+    assert!(!state.cached_pane_hosts_demanded("shown"));
+}
+
+#[test]
 fn a_cached_tab_uses_only_its_own_blocks_for_status() {
     use crate::activity::TabStatusMark;
     let view = sample_view(
@@ -71,7 +117,7 @@ fn a_cached_tab_uses_only_its_own_blocks_for_status() {
         ]),
     );
     let mut sidebar = SidebarState::default();
-    sidebar.snapshot_view("other-session", &view);
+    sidebar.snapshot_view("other-session", &view, true);
     let mut activity = Activity::default();
     activity.load("other-session", "b1", &json!({"records": [{"state": "working", "progress": 70}]}));
     activity.load("other-session", "b2", &json!({"records": [{"state": "done"}]}));
@@ -204,6 +250,7 @@ fn reconnect_bumps_epoch_ignores_stale_results_and_keeps_collapsed() {
                 focused_block_id: None,
                 blocks: Vec::new(),
                 labels: BTreeMap::new(),
+                host_ids: BTreeMap::new(),
                 interfaces: BTreeMap::new(),
                 titles: BTreeMap::new(),
             }]

@@ -461,7 +461,8 @@ impl Workspace {
         let outgoing = (!shown.is_empty() && self.sessions.position(shown).is_some()).then(|| shown.to_owned());
         let stale = outgoing.as_ref().is_some_and(|id| self.older_than_tab_transfer(id, self.snapshot().raw()));
         if let Some(id) = &outgoing {
-            self.sidebar_state.snapshot_view(id, self.displayed.snapshot().raw());
+            let current = self.pane_host_resolver().is_some();
+            self.sidebar_state.snapshot_view(id, self.displayed.snapshot().raw(), current);
         }
         self.sidebar_state.clear_refresh_needed(landing.destination());
         self.leave_outcomes();
@@ -503,6 +504,7 @@ impl Workspace {
         let (inbox, data_rx) = self.terminals.renew_for_switch();
         Self::pump_data(inbox, data_rx, cx);
         let installed = self.apply_view(view);
+        self.refresh_cached_pane_hosts();
         self.take_outcomes();
         self.remember_shown();
         Some((onboarding_done, installed))

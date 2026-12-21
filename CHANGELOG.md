@@ -11,6 +11,7 @@ releases, see [stable recipe pins][pins].
 
 ### Added
 
+- `rex-gui` shows the host label next to each remote pane in toolbar and sidebar tab hover cards. Previews of tabs on another server show **Another host** until you switch to that server.
 - `rex-gui` shows the host label beside the pane title in headers, accessible names and pane window titles for panes that run on another server when Rex reports their host. When the label is unavailable, the pane shows **Another host**. Local panes look the same.
 - `rex-tui` shows the host label on panes that run on another server when Rex reports their host. Click the label to focus the pane. When the label is unavailable, the pane shows **Another host**. Local panes look the same.
 

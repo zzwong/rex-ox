@@ -33,12 +33,11 @@ impl Workspace {
         if self.current_control(self.accepted_epoch()) {
             let shown = self.snapshot().blocks().any(|block| block.host().is_some());
             self.pane_hosts.shown = Some(shown);
-            self.request_pane_hosts();
+            self.refresh_cached_pane_hosts();
         }
     }
 
     /// Cached rows on the same server can need labels even when the shown session doesn't.
-    #[allow(dead_code, reason = "Cached-row demand is separate from the installed view's demand.")]
     pub(crate) fn observe_cached_pane_hosts(&mut self, demanded: bool) {
         self.pane_hosts.cached = demanded;
         self.request_pane_hosts();
@@ -55,6 +54,7 @@ impl Workspace {
     }
 
     pub(super) fn on_pane_hosts_changed(&mut self, connection: u64, seq: u64, event: &Value, cx: &mut Context<Self>) {
+        self.refresh_cached_pane_hosts();
         let read = self.pane_hosts.resolver.on_event(connection, seq, event);
         self.launch_pane_host_read(read);
         if self.pane_hosts.shown == Some(true) || self.pane_hosts.cached {
@@ -75,6 +75,7 @@ impl Workspace {
         if !result.is_current(self) {
             return;
         }
+        self.refresh_cached_pane_hosts();
         let read = self.pane_hosts.resolver.finish(result.reply);
         self.launch_pane_host_read(read);
         self.pane_host_titles_changed(cx);
@@ -85,14 +86,21 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn refresh_cached_pane_hosts(&mut self) {
+        self.observe_cached_pane_hosts(self.sidebar_state.cached_pane_hosts_demanded(self.shown_id()));
+    }
+
     pub(crate) fn pane_host_resolver(&self) -> Option<&PaneHosts> {
         (self.pane_hosts.shown.is_some() && self.current_control(self.accepted_epoch()))
             .then_some(&self.pane_hosts.resolver)
     }
 
+    pub(crate) fn resolved_pane_host(&self, id: &str) -> &str {
+        self.pane_host_resolver().and_then(|resolver| resolver.label(Some(id))).unwrap_or(ANOTHER_HOST)
+    }
+
     pub(crate) fn pane_host_label(&self, block: &str) -> Option<&str> {
-        let id = self.snapshot().block(block)?.host()?;
-        Some(self.pane_host_resolver().and_then(|resolver| resolver.label(Some(id))).unwrap_or(ANOTHER_HOST))
+        Some(self.resolved_pane_host(self.snapshot().block(block)?.host()?))
     }
 
     pub(crate) fn pane_title(&self, block: &str) -> String {

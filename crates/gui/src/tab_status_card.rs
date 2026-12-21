@@ -9,6 +9,7 @@ use crate::{
     activity::{State, TabMark, clean_title_text},
     chrome::progress_pie,
     dirs,
+    header::title::HeaderTitle,
     motion::Style,
     status_motion::working_dots,
     tab_card::Tab,
@@ -54,16 +55,20 @@ impl Workspace {
         let groups = reporting.into_iter().chain(plain);
         let mut body = div().flex().flex_col();
         for (i, (pane, tree)) in groups.enumerate() {
+            let (heading_host, row_host) = split_host(pane.host, panes.len());
             let mut group = div().flex().flex_col().when(i > 0, |d| d.mt(px(PANE_GAP)));
             if panes.len() > 1 {
-                group = group.child(heading(pane.title.clone(), theme, 11.0).text_color(color(theme.muted)));
+                group =
+                    group.child(heading(pane.title.clone(), heading_host, theme, 11.0).text_color(color(theme.muted)));
                 height += TITLE_H;
             }
             if i > 0 {
                 height += PANE_GAP;
             }
             let Some(tree) = tree else {
-                body = body.child(group.child(pane.line(self, theme).element(1.0, theme)));
+                let mut line = pane.line(self, theme);
+                line.host = row_host.map(Into::into);
+                body = body.child(group.child(line.element(1.0, theme)));
                 height += tooltip::LIST_LINE_H;
                 continue;
             };
@@ -79,6 +84,7 @@ impl Workspace {
                 .and_then(|t| t.cwd.as_deref().map(|cwd| dirs::abbreviate(cwd, t.home.as_deref().unwrap_or_default())));
             let root = StatusRow {
                 name,
+                host: row_host,
                 mark: program.map(TabMark::Known),
                 depth: 0,
                 status: tree.status,
@@ -100,6 +106,7 @@ impl Workspace {
                     group,
                     StatusRow {
                         name: child.title,
+                        host: None,
                         mark: child.app.and_then(reported_program).map(TabMark::Known),
                         depth: child.depth,
                         status: Status { state: child.record.state, progress: child.record.progress },
@@ -119,13 +126,23 @@ impl Workspace {
             .occlude()
             .id(SharedString::from(format!("status-card:{}", hover.key)))
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .child(heading(tab.title.clone(), theme, 12.5).opacity(show))
+            .child(heading(tab.title.clone(), None, theme, 12.5).opacity(show))
             .child(div().id("status-rows").flex_1().min_h_0().overflow_y_scroll().child(body.opacity(show)));
         Some((bounds, card.into_any_element()))
     }
 }
 
-fn heading(title: impl Into<SharedString>, theme: &Theme, font: f32) -> Div {
+// One heading owns the suffix so a plain pane's process row cannot repeat it.
+fn split_host(host: Option<&str>, panes: usize) -> (Option<&str>, Option<&str>) {
+    if panes > 1 { (host, None) } else { (None, host) }
+}
+
+fn heading(title: impl Into<SharedString>, host: Option<&str>, theme: &Theme, font: f32) -> Div {
+    let title = title.into();
+    let title = match host {
+        Some(host) => HeaderTitle::host_label(title, host.into(), px(TITLE_H), color(theme.muted)),
+        None => div().min_w_0().truncate().child(title),
+    };
     div()
         .h(px(TITLE_H))
         .flex_shrink_0()
@@ -134,11 +151,12 @@ fn heading(title: impl Into<SharedString>, theme: &Theme, font: f32) -> Div {
         .text_size(px(font))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme.text))
-        .child(div().min_w_0().truncate().child(title.into()))
+        .child(title)
 }
 
 struct StatusRow<'a> {
     name: &'a str,
+    host: Option<&'a str>,
     mark: Option<TabMark>,
     depth: usize,
     status: Status,
@@ -157,6 +175,16 @@ impl StatusRow<'_> {
         let icon = crate::marks::tile_paint::dimensions(tooltip::LIST_ICON_HEIGHT);
         let msg = self.message.and_then(clean_title_text);
         let details = msg.into_iter().chain(self.directory);
+        let name = clean_title_text(self.name);
+        let name = match self.host {
+            Some(host) => HeaderTitle::host_label(
+                name.unwrap_or_default().into(),
+                host.into(),
+                px(ROW_H),
+                color(paint.theme.muted),
+            ),
+            None => div().truncate().child(name.unwrap_or_else(|| "Program".into())),
+        };
         let mut height = ROW_H;
         let row = div().pl(px(self.depth as f32 * indent)).flex().flex_col().child(
             div()
@@ -169,15 +197,7 @@ impl StatusRow<'_> {
                     focus,
                     paint.theme,
                 )))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(color(paint.theme.text))
-                        .child(clean_title_text(self.name).unwrap_or_else(|| "Program".into())),
-                )
+                .child(name.flex_1().min_w_0().text_size(px(12.0)).text_color(color(paint.theme.text)))
                 .child(paint.status(self.status)),
         );
         let row = details.fold(row, |row, detail| {
@@ -227,6 +247,28 @@ impl StatusPaint<'_> {
                         d.child(format!("{p}%")).child(progress_pie(f32::from(p) / 100.0, color(ink)))
                     })
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeaderTitle, split_host};
+
+    #[test]
+    fn tab_card_single_reporting_pane_labels_its_root() {
+        let (heading, root) = split_host(Some("Lab Beta"), 1);
+        assert_eq!(heading, None);
+        assert_eq!(HeaderTitle { base: "Compiler", host: root }.full(), "Compiler · Lab Beta");
+        assert_eq!(HeaderTitle { base: "", host: root }.full(), "Lab Beta");
+    }
+
+    #[test]
+    fn tab_card_multi_pane_status_labels_only_the_marked_pane_headings() {
+        for (host, expected) in [(Some("Lab Beta"), "Shell · Lab Beta"), (None, "Shell")] {
+            let (heading, row) = split_host(host, 3);
+            assert_eq!(HeaderTitle { base: "Shell", host: heading }.full(), expected);
+            assert_eq!(row, None, "reporting roots and plain process lines share this slot");
         }
     }
 }

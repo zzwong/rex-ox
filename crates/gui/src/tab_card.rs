@@ -3,7 +3,7 @@
 
 use gpui_kit::SharedString;
 use gpui_kit::{prelude::*, *};
-use rex_core::{block_view::View, session};
+use rex_core::{block_view::View, hosts::pane::ANOTHER_HOST, session, view};
 
 use crate::{
     activity::{Activity, Record, TabMark, Terminal},
@@ -50,6 +50,7 @@ impl Source {
 pub(crate) struct Pane<'a> {
     pub terminal: Option<&'a Terminal>,
     pub title: String,
+    pub host: Option<&'a str>,
     pub focus: IconFocus,
     /// False for a stale focused pane, which the pane card lists ahead of the tab's panes.
     pub in_tab: bool,
@@ -63,6 +64,7 @@ impl Pane<'_> {
         tooltip::Line {
             icon: ws.tab_card_icon(self.mark.as_ref(), self.focus, theme),
             text: text.into(),
+            host: self.host.map(Into::into),
             detail: dir.map(Into::into),
             progress: None,
             soft: false,
@@ -134,6 +136,7 @@ impl Workspace {
                 RowLine::Process { text, progress } => tooltip::Line {
                     icon: self.tab_card_icon(self.activity.tab_mark(block).as_ref(), focus, theme),
                     text: text.into(),
+                    host: None,
                     detail: None,
                     progress,
                     soft: false,
@@ -141,6 +144,7 @@ impl Workspace {
                 RowLine::Message(text) | RowLine::Directory(text) => tooltip::Line {
                     icon: div().into_any_element(),
                     text: text.into(),
+                    host: None,
                     detail: None,
                     progress: None,
                     soft: true,
@@ -181,6 +185,8 @@ impl Workspace {
         let focused = tab.focused_block_id.as_deref();
         let ids: Vec<&str> = tab.blocks.iter().map(String::as_str).collect();
         let live_focus = focused.filter(|id| ids.contains(id));
+        let can_resolve =
+            matches!(source, Source::Session { session, .. } if self.sidebar_state.has_fresh_host_rows(session));
         pane_order(focused, ids.iter().copied())
             .into_iter()
             .map(|block| {
@@ -197,6 +203,10 @@ impl Workspace {
                 Pane {
                     mark,
                     title,
+                    host: tab
+                        .host_ids
+                        .get(block)
+                        .map(|id| if can_resolve { self.resolved_pane_host(id) } else { ANOTHER_HOST }),
                     view,
                     terminal,
                     focus: IconFocus { tab_active: false, pane_focused: Some(block) == live_focus },
@@ -210,6 +220,7 @@ impl Workspace {
         let Some(w) = session::windows(self.snapshot().raw()).find(|w| w["window_id"].as_str() == Some(window)) else {
             return Vec::new();
         };
+        let tab = view::Window::of(w);
         let focused = w["focused_block_id"].as_str();
         let tab_active = self.stage_tab().and_then(|tab| tab.id()) == Some(window);
         let blocks: Vec<&str> = session::window_blocks(w).filter_map(|b| b["block_id"].as_str()).collect();
@@ -221,6 +232,7 @@ impl Workspace {
                 Pane {
                     mark: self.pane_tab_mark(block),
                     title,
+                    host: tab.block(block).and_then(|row| row.host()).map(|id| self.resolved_pane_host(id)),
                     view,
                     terminal: self.activity.terminals.get(block),
                     focus: IconFocus { tab_active, pane_focused: Some(block) == live_focus },
