@@ -811,12 +811,16 @@ Each program row shows the most urgent state in its pane. Panes without
 status reports still show the running program and working directory when Rex
 knows them.
 
-Toolbar and sidebar tab hover cards show the host on each pane that Rex
-reports as running on another host. For example, `Shell · Lab Beta` uses
-Lab Beta from the session server's host list. A pane shows **Another host**
-when the label is unavailable. If you preview a tab on a different server
-in the sidebar, its marked panes show **Another host** until you switch to
-that server.
+The toolbar's tab hover card and the sidebar's status popover show a host
+label when Rex reports that a pane runs on another host. For example,
+`Shell · Lab Beta` uses Lab Beta from the session server's host list. The
+label follows the program name in a plain list. When the status popover
+shows task reports, the label goes in the pane heading for a split tab or
+next to the program name for a single pane.
+
+If the host label is unavailable, the pane shows **Another host**. If you
+preview a tab from a different Rex server in the sidebar, remote panes show
+**Another host** until you switch to that server.
 
 Swipe sideways with two fingers over a terminal pane to show or hide the
 sidebar. Swipe toward its edge to hide it and away from the edge to show it.

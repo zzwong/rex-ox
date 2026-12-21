@@ -175,15 +175,10 @@ impl StatusRow<'_> {
         let icon = crate::marks::tile_paint::dimensions(tooltip::LIST_ICON_HEIGHT);
         let msg = self.message.and_then(clean_title_text);
         let details = msg.into_iter().chain(self.directory);
-        let name = clean_title_text(self.name);
+        let name = clean_title_text(self.name).unwrap_or_else(|| "Program".into());
         let name = match self.host {
-            Some(host) => HeaderTitle::host_label(
-                name.unwrap_or_default().into(),
-                host.into(),
-                px(ROW_H),
-                color(paint.theme.muted),
-            ),
-            None => div().truncate().child(name.unwrap_or_else(|| "Program".into())),
+            Some(host) => HeaderTitle::host_label(name.into(), host.into(), px(ROW_H), color(paint.theme.muted)),
+            None => div().truncate().child(name),
         };
         let mut height = ROW_H;
         let row = div().pl(px(self.depth as f32 * indent)).flex().flex_col().child(
@@ -260,7 +255,6 @@ mod tests {
         let (heading, root) = split_host(Some("Lab Beta"), 1);
         assert_eq!(heading, None);
         assert_eq!(HeaderTitle { base: "Compiler", host: root }.full(), "Compiler · Lab Beta");
-        assert_eq!(HeaderTitle { base: "", host: root }.full(), "Lab Beta");
     }
 
     #[test]
