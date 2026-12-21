@@ -321,6 +321,44 @@ fn the_banner_follows_lost_restored_and_gone_on_one_root() {
 }
 
 #[::core::prelude::v1::test]
+fn quick_terminal_contains_the_final_disconnect_chip() {
+    use gpui_kit::{px, size};
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "quick_terminal_contains_the_final_disconnect_chip",
+        |workspace, view| {
+            let viewport = size(px(400.0), px(320.0));
+            view.simulate_resize(viewport);
+            view.simulate_accessibility_activation();
+            let detail = "Rex server closed the connection: Lab final disconnect with a long reason (1000)";
+            let mut right_edge = None;
+            for (reason, label) in
+                [("closed".into(), "Closed".into()), (format!("the {detail}"), format!("The {detail}"))]
+            {
+                workspace
+                    .update(view, |ws, window, cx| {
+                        ws.role = WorkspaceRole::Quick;
+                        ws.on_event(control::Event::Gone(reason.into()), window, cx);
+                    })
+                    .unwrap();
+                let tree: Value = view.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap()
+                });
+                let chip = view.debug_bounds("final-disconnect-chip").expect("final disconnect chip");
+                assert!(chip.left() >= px(0.0) && chip.right() <= viewport.width, "{chip:?}");
+                assert!(chip.top() >= px(0.0) && chip.bottom() <= viewport.height, "{chip:?}");
+                assert_eq!(*right_edge.get_or_insert(chip.right()), chip.right());
+                assert!(
+                    tree["nodes"].as_object().unwrap().values().any(|node| node["aria"]["label"] == label.as_str())
+                );
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn device_policy_close_shows_the_final_link_indicator() {
     use futures::SinkExt;
     use tokio_tungstenite::tungstenite::{

@@ -34,6 +34,7 @@ fn status_chip(dot: Hsla, label: SharedString, tone: u32) -> Div {
         .gap(px(CHIP_GAP))
         .px(px(CHIP_PADDING))
         .h(px(24.0))
+        .min_w_0()
         .max_w(px(CHIP_MAX_WIDTH))
         .rounded_full()
         .bg(alpha(tone, 0.12))
@@ -56,12 +57,18 @@ fn final_reason(reason: &Disconnect) -> &str {
     }
 }
 
-fn final_chip_label(reason: &Disconnect) -> &str {
-    final_reason(reason).lines().next().unwrap_or_default()
+fn sentence_case(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect()
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
 }
 
 fn final_chip_width(window: &mut Window, reason: &Disconnect) -> f32 {
-    crate::toolbar::text_width(window, final_chip_label(reason), CHIP_TEXT_SIZE, FontWeight::NORMAL).ceil()
+    let label = sentence_case(first_line(final_reason(reason)));
+    crate::toolbar::text_width(window, &label, CHIP_TEXT_SIZE, FontWeight::NORMAL).ceil()
         + CHIP_INSETS
         + crate::toolbar::LINK_CHIP_MARGIN
 }
@@ -80,11 +87,16 @@ impl Workspace {
 
     pub(super) fn final_disconnect_chip(&self, theme: &Theme) -> Option<AnyElement> {
         let Link::Failed(why) = self.status() else { return None };
+        let tooltip = sentence_case(final_reason(why));
+        let label = SharedString::from(first_line(&tooltip).to_owned());
         Some(
-            status_chip(color(theme.danger), final_chip_label(why).to_owned().into(), theme.danger)
+            status_chip(color(theme.danger), label.clone(), theme.danger)
                 .text_size(px(CHIP_TEXT_SIZE))
                 .id("final-disconnect-chip")
-                .tooltip(crate::settings_window::kit::text_tooltip(final_reason(why).to_owned().into(), theme))
+                .debug_selector(|| "final-disconnect-chip".into())
+                .role(accesskit::Role::Status)
+                .aria_label(label)
+                .tooltip(crate::settings_window::kit::text_tooltip(tooltip.into(), theme))
                 .into_any_element(),
         )
     }
