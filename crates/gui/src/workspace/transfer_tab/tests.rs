@@ -6,6 +6,8 @@ use crate::{
 use futures::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "drop_tests.rs"]
+mod drop;
 #[path = "picker_tests.rs"]
 mod picker;
 

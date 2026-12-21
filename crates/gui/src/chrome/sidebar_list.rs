@@ -574,13 +574,9 @@ impl Workspace {
             } else {
                 label.into_any_element()
             };
-            let label = if in_sidebar
-                && !leaving
-                && !renaming
-                && !activity_full
-                && !(host.is_current && self.ending.contains(&s.id))
-            {
-                self.tab_reorder.session_label(label, &host.canonical, &s.id, alpha(theme.accent, 0.30))
+            let label = if in_sidebar && !leaving && !renaming && !activity_full {
+                let wash = self.takes_dragged_tab(&host.canonical, &s.id).then(|| alpha(theme.accent, 0.30));
+                self.tab_reorder.session_label(label, &host.canonical, &s.id, wash)
             } else {
                 label
             };

@@ -2,7 +2,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{prelude::*, *};
 
-use super::{Scope, TabReorder};
+use super::TabReorder;
 use crate::workspace::Workspace;
 
 #[derive(Clone, Default)]
@@ -12,6 +12,13 @@ struct Label {
     host: String,
     session: String,
     hitbox: Hitbox,
+}
+
+/// The session whose name a tab was dropped on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub host: String,
+    pub session: String,
 }
 
 impl Labels {
@@ -29,14 +36,16 @@ impl Labels {
         self.0.borrow().iter().rev().find(|label| hit(&label.hitbox)).map(read)
     }
 
-    fn target(&self, scope: &Scope, hit: impl Fn(&Hitbox) -> bool) -> Option<String> {
+    /// The name under the pointer, unless it is the one the tab came from: `source` on `host`.
+    fn target(&self, host: &str, source: &str, hit: impl Fn(&Hitbox) -> bool) -> Option<Target> {
         self.with_hit(hit, |label| {
-            (label.host == scope.host && label.session != scope.session).then(|| label.session.clone())
+            (label.host != host || label.session != source)
+                .then(|| Target { host: label.host.clone(), session: label.session.clone() })
         })?
     }
 
-    pub(super) fn target_at(&self, scope: &Scope, window: &Window) -> Option<String> {
-        self.target(scope, |hitbox| hitbox.is_hovered(window))
+    pub(super) fn target_at(&self, host: &str, source: &str, window: &Window) -> Option<Target> {
+        self.target(host, source, |hitbox| hitbox.is_hovered(window))
     }
 
     #[cfg(test)]
@@ -54,11 +63,12 @@ impl Labels {
     }
 
     #[cfg(test)]
-    pub(super) fn target_rect(&self, scope: &Scope, pointer: Point<Pixels>) -> Option<String> {
-        self.target(scope, |h| h.bounds.intersect(&h.content_mask.bounds).contains(&pointer))
+    pub(super) fn target_rect(&self, host: &str, source: &str, pointer: Point<Pixels>) -> Option<Target> {
+        self.target(host, source, |h| h.bounds.intersect(&h.content_mask.bounds).contains(&pointer))
     }
 
     fn watch(&self, label: AnyElement, host: &str, session: &str, tint: Option<Hsla>) -> AnyElement {
+        let name = session;
         let (host, session, labels) = (host.to_owned(), session.to_owned(), self.clone());
         let paint_labels = labels.clone();
         let wash = canvas(
@@ -79,6 +89,7 @@ impl Labels {
             },
         );
         div()
+            .debug_selector(|| format!("session-name:{name}"))
             .relative()
             .flex_1()
             .min_w_0()
@@ -97,30 +108,30 @@ impl TabReorder {
         label: AnyElement,
         host: &str,
         session: &str,
-        wash: Hsla,
+        wash: Option<Hsla>,
     ) -> AnyElement {
-        let tint = self.transfer_preview
-            && self.drag.as_ref().is_some_and(|drag| {
-                drag.started && drag.scope.as_ref().is_some_and(|scope| scope.host == host && scope.session != session)
-            });
-        self.labels.watch(label, host, session, tint.then_some(wash))
+        self.labels.watch(label, host, session, wash)
     }
 }
 
 impl Workspace {
-    pub(in crate::chrome) fn tab_transfer_allowed(&self, window: &Window, cx: &Context<Self>) -> bool {
+    /// Whether a release now would move the dragged tab to this session.
+    pub(crate) fn takes_dragged_tab(&self, host: &str, session: &str) -> bool {
+        self.tab_reorder.transfer_preview
+            && self.tab_reorder.drag.as_ref().is_some_and(|drag| {
+                let source = drag.track.session();
+                drag.started && self.check_tab_drop(drag.scope.as_ref(), source, &drag.tab, host, session).is_ok()
+            })
+    }
+
+    pub(in crate::chrome) fn session_names_take_drops(&self, window: &Window, cx: &Context<Self>) -> bool {
         self.settings.toolbar_layout.has_sidebar()
             && self.sidebar_open
             && !self.sidebar_state.is_filtering()
             && !self.sidebar_filter_focused(window, cx)
             && self.rename.is_none()
             && !self.tab_drag_obscured()
-            && self.tab_reorder.drag.as_ref().is_some_and(|drag| {
-                drag.track.lane.axis == super::Axis::Y
-                    && drag.scope.as_ref().is_some_and(|scope| {
-                        drag.track.lane.session == scope.session && self.can_transfer_tab(scope, &drag.tab)
-                    })
-            })
+            && self.tab_reorder.drag.as_ref().is_some_and(|drag| drag.track.lane.axis == super::Axis::Y)
     }
 }
 
@@ -141,7 +152,7 @@ mod tests {
             "a_rendered_toast_blocks_the_sidebar_label_under_it",
             true,
             |ws, cx| {
-                let scope = ws
+                let host = ws
                     .update(cx, |ws, _, cx| {
                         ws.settings.toolbar_layout = ToolbarLayout::Left;
                         ws.settings.notification_position = NotificationPosition::TopLeft;
@@ -152,13 +163,7 @@ mod tests {
                             0,
                             ws.sessions.epoch(),
                         );
-                        Scope {
-                            host: rex_core::server::canonical_address(ws.endpoint()),
-                            connection: 1,
-                            incarnation: 1,
-                            navigation: 0,
-                            session: "shown".into(),
-                        }
+                        rex_core::server::canonical_address(ws.endpoint())
                     })
                     .unwrap();
                 let draw =
@@ -188,9 +193,9 @@ mod tests {
                 })
                 .unwrap();
                 let target = |cx: &mut App| {
-                    ws.update(cx, |ws, window, _| ws.tab_reorder.labels.target_at(&scope, window)).unwrap()
+                    ws.update(cx, |ws, window, _| ws.tab_reorder.labels.target_at(&host, "shown", window)).unwrap()
                 };
-                assert_eq!(target(cx).as_deref(), Some("folded"));
+                assert_eq!(target(cx).unwrap().session, "folded");
 
                 ws.update(cx, |ws, _, _| {
                     ws.toast("This notification covers the destination label", true);
@@ -213,17 +218,15 @@ mod tests {
         labels.record_rect("here".into(), "folded-1".into(), bounds(4.0, 0.0, 70.0, 15.0), clip);
         labels.record_rect("here".into(), "folded-2".into(), bounds(4.0, 18.0, 70.0, 15.0), clip);
         labels.record_rect("there".into(), "folded-2".into(), bounds(4.0, 36.0, 70.0, 15.0), clip);
-        let scope =
-            Scope { host: "here".into(), connection: 1, incarnation: 1, navigation: 0, session: "folded-1".into() };
-        let at = |x, y| labels.target_rect(&scope, point(px(x), px(y)));
-        assert_eq!(at(30.0, 24.0).as_deref(), Some("folded-2"));
-        assert_eq!(at(30.0, 42.0), None, "wrong host");
+        let target = |host: &str, session: &str| Some(Target { host: host.into(), session: session.into() });
+        let at = |x, y| labels.target_rect("here", "folded-1", point(px(x), px(y)));
+        assert_eq!(at(30.0, 24.0), target("here", "folded-2"));
+        assert_eq!(at(30.0, 42.0), target("there", "folded-2"), "another host's name takes the drop and refuses it");
         assert_eq!(at(30.0, 7.0), None, "source label");
         assert_eq!(at(76.0, 24.0), None, "plus button");
         assert_eq!(at(95.0, 24.0), None, "chevron button");
-        let other_source = Scope { session: "shown".into(), ..scope };
-        let at = |x, y| labels.target_rect(&other_source, point(px(x), px(y)));
-        assert_eq!(at(30.0, 7.0).as_deref(), Some("folded-1"));
+        let at = |x, y| labels.target_rect("here", "shown", point(px(x), px(y)));
+        assert_eq!(at(30.0, 7.0), target("here", "folded-1"));
         assert_eq!(at(30.0, 3.0), None, "part of the label scrolled away");
         labels.clear();
         assert_eq!(at(30.0, 24.0), None, "a label is gone in the next frame");

@@ -122,7 +122,7 @@ impl Render for Workspace {
             self.sync_sidebar_share(viewport.width.as_f32());
             self.reconcile_sidebar_hosts();
         }
-        self.tab_reorder.begin_frame(navigation && self.tab_transfer_allowed(window, cx), window);
+        self.tab_reorder.begin_frame(navigation && self.session_names_take_drops(window, cx));
         let layout = self.settings.toolbar_layout;
         let above = !layout.has_sidebar();
         let content_width = if navigation { self.sidebar_content_width(viewport.width.as_f32()) } else { 0.0 };

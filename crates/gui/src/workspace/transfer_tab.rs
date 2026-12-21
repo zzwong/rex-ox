@@ -3,7 +3,11 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::{attention::TabTransfer, chrome::tab_drag::Scope, tab_menu::TabMoveUnavailable};
+use crate::{
+    attention::TabTransfer,
+    chrome::tab_drag::{Scope, Target},
+    tab_menu::TabMoveUnavailable,
+};
 
 const NOT_CONFIRMED: &str = "Tab move not confirmed; check both sessions";
 pub(crate) const NOT_CONNECTED: &str = "Couldn't move the tab: not connected";
@@ -17,6 +21,10 @@ pub(crate) enum NotSent {
     NotReady,
     /// The ordered queue is closed.
     Disconnected,
+    OtherHost,
+    Closing,
+    /// The dragged tab belongs to a session the window isn't showing.
+    SourceNotShown,
 }
 
 impl NotSent {
@@ -25,6 +33,9 @@ impl NotSent {
             Self::Unavailable(why) => why.message(),
             Self::NotReady => "Waiting for the session to update",
             Self::Disconnected => NOT_CONNECTED,
+            Self::OtherHost => "Tabs can't move to another host",
+            Self::Closing => "That session is closing",
+            Self::SourceNotShown => "Show this session to move its tabs",
         }
     }
 }
@@ -186,6 +197,46 @@ impl Workspace {
             && !self.tab_move_pending()
             && !self.older_than_tab_transfer(self.shown_id(), self.snapshot().raw())
             && self.tab_for_transfer(Some(tab)).is_ok()
+    }
+
+    /// Whether a tab dragged from `source` can move to `session` on `host`.
+    pub(crate) fn check_tab_drop(
+        &self,
+        scope: Option<&Scope>,
+        source: &str,
+        tab: &str,
+        host: &str,
+        session: &str,
+    ) -> Result<(), NotSent> {
+        let scope = scope.filter(|scope| self.current_tab_scope(scope)).ok_or(NotSent::NotReady)?;
+        if host != scope.host {
+            return Err(NotSent::OtherHost);
+        }
+        if self.ending.contains(session) {
+            return Err(NotSent::Closing);
+        }
+        if source != scope.session {
+            return Err(NotSent::SourceNotShown);
+        }
+        self.tab_for_new_window(Some(tab)).map_err(NotSent::Unavailable)?;
+        self.can_start_tab_transfer(scope, tab, session).then_some(()).ok_or(NotSent::NotReady)
+    }
+
+    pub(crate) fn drop_tab_on_session(
+        &mut self,
+        scope: Option<Scope>,
+        source: &str,
+        tab: String,
+        target: Target,
+        cx: &mut Context<Self>,
+    ) {
+        match (self.check_tab_drop(scope.as_ref(), source, &tab, &target.host, &target.session), scope) {
+            (Ok(()), Some(scope)) => self.transfer_tab_to_session(scope, tab, target.session, cx),
+            (checked, _) => {
+                self.toast(checked.err().unwrap_or(NotSent::NotReady).message(), false);
+                cx.notify();
+            }
+        }
     }
 
     pub(crate) fn transfer_tab_to_session(
