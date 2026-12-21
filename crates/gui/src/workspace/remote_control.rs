@@ -288,6 +288,13 @@ impl Workspace {
                     NotSent::Disconnected => refused(super::transfer_tab::NOT_CONNECTED),
                 })?;
             }
+            Plan::Command { command: Command::MoveTabToChosenSession, .. } => {
+                let mode = self.tab_session_picker_mode(None).map_err(|reason| match reason {
+                    super::transfer_tab::NotSent::Unavailable(why) => tab_move_refusal(why),
+                    why => refused(why.message()),
+                })?;
+                self.open_palette(mode, window, cx);
+            }
             Plan::Command { command: Command::ShowTabWindow(tab), .. } => {
                 self.show_tab_window(tab.as_deref(), cx).map_err(refused)?;
             }
@@ -664,6 +671,7 @@ fn uses_current_tab(plan: &Plan) -> bool {
                 | Command::MoveTab(_)
                 | Command::MoveTabToNewWindow
                 | Command::MoveTabToSession(_)
+                | Command::MoveTabToChosenSession
                 | Command::ShowTabWindow(None)
                 | Command::MoveIntoCurrentTab(_)
                 | Command::FloatTab(None)

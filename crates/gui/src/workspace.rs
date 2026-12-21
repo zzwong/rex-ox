@@ -163,7 +163,7 @@ mod terminal_keys;
 mod terminal_streams;
 use terminal_streams::{StreamData, TerminalStreams};
 pub(crate) mod tiled_drag;
-mod transfer_tab;
+pub(crate) mod transfer_tab;
 mod undo_close;
 mod window_resize;
 pub(crate) use window_resize::WindowResize;

@@ -273,6 +273,7 @@ fn move_tab_reasons_have_a_line_below_their_titles() {
         ("Move Tab to New Window", Command::MoveTabToNewWindow),
         ("Move Tab to Previous Session", Command::MoveTabToSession(false)),
         ("Move Tab to Next Session", Command::MoveTabToSession(true)),
+        ("Move Tab to Session…", Command::MoveTabToChosenSession),
     ] {
         let item = Item::new(title, Action::Run(command));
         assert_eq!(reason_line(&item, Some(reason)), Some(reason), "{title}");

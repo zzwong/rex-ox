@@ -142,6 +142,7 @@ pub enum Command {
     /// Transfer the current tab to the next session in the list, or the
     /// previous one, and show it there.
     MoveTabToSession(bool),
+    MoveTabToChosenSession,
     ShowTabWindow(Option<String>),
     RestoreTabWindow(Option<String>),
     FloatTab(Option<String>),
@@ -526,6 +527,7 @@ impl Workspace {
                     self.toast(why.message, true);
                 }
             }
+            Command::MoveTabToChosenSession => self.open_tab_session_picker(None, window, cx),
             Command::MovePaneToTab => {
                 if let Some(block) = self.target_block() {
                     self.open_palette(Mode::MoveToTab(block), window, cx);
@@ -895,6 +897,7 @@ impl Workspace {
             | Command::ChooseTheme
             | Command::ApplyNamedTheme(_)
             | Command::MovePaneToTab
+            | Command::MoveTabToChosenSession
             | Command::ShowActivity
             | Command::ViewActivity
             | Command::CloseWindow

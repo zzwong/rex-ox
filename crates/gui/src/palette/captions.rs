@@ -79,7 +79,8 @@ impl Palette {
             Mode::Keybinding { .. } => return self.key_error.clone(),
             Mode::Forward => self.forward.as_ref()?.message().map(Into::into),
             Mode::Prompt(_) => self.prompt.as_ref().and_then(Asking::icon_notice),
-            Mode::Anything if self.selected == usize::MAX && !self.shown.is_empty() => {
+            Mode::MoveTabToSession(_) if self.items.is_empty() => Some("Tab move is no longer available".into()),
+            Mode::Anything | Mode::MoveTabToSession(_) if self.selected == usize::MAX && !self.shown.is_empty() => {
                 Some("Results changed. Choose a result to continue.".into())
             }
             _ => None,
@@ -149,7 +150,9 @@ pub(super) fn footer_hints_for(
     close_session_asks: bool,
 ) -> Vec<(SharedString, &'static str)> {
     let mut hints: Vec<(SharedString, &'static str)> = Vec::new();
-    if in_step {
+    if matches!(mode, Mode::MoveTabToSession(_)) {
+        hints.push(("Cancel".into(), "Esc"));
+    } else if in_step {
         hints.push(("Back".into(), "Esc"));
     }
     // Enter ticks a row of a question that takes several, so submitting
@@ -199,7 +202,7 @@ pub(super) fn footer_hints_for(
         Some(Action::AddHost(_)) => "Save",
         Some(Action::ChooseTailnetPeer { .. }) => "Choose",
         Some(Action::Tab(_) | Action::Pane(_) | Action::Go(..) | Action::GoObserved { .. }) => "Go",
-        Some(Action::MoveToTab(..)) => "Move",
+        Some(Action::MoveToTab(..) | Action::MoveTabToSession(..)) => "Move",
         Some(Action::Theme(_)) => "Choose",
         Some(Action::FollowedTheme) => "Close",
         Some(Action::Script(..)) => "Run",
@@ -272,6 +275,7 @@ pub(super) fn step_chip(mode: &Mode, prompt: Option<&Asking>) -> Option<SharedSt
         Mode::Modes => Some("Enter Mode".into()),
         Mode::RestoreFloats => Some("Restore Floating Window".into()),
         Mode::MoveToTab(_) => Some("Move to Tab".into()),
+        Mode::MoveTabToSession(_) => Some("Move Tab to Session".into()),
         Mode::Forward => Some("Forward Port".into()),
         Mode::Dirs(Purpose::Go) => Some("Go to Directory".into()),
         Mode::Dirs(Purpose::Insert) => Some("Insert Path".into()),

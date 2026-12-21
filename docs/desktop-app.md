@@ -1033,6 +1033,23 @@ there is no other session. They have no default keys: assign them in
 `client.tab.move_to_next_session` in Rex. If a move isn't confirmed, check
 both sessions; the client doesn't retry.
 
+### Move Tab to Session…
+
+On API r22 and newer, use **Move Tab to Session…** in a tab's menu or in
+the **Command Palette** to choose another session on the shown host.
+The list follows the sidebar order and skips sessions that are closing.
+Type to filter it, then choose a session to move the tab to its end. The
+programs in the tab keep running. Press Escape to cancel.
+
+The tab menu moves the tab you opened the menu on. The palette and
+shortcut move the tab in front. If that tab is in front when you choose a
+session, the window follows it. Otherwise, the window stays on the same
+tab. If the move is unavailable, the menu and palette show why.
+
+There is no default key. Assign one in **Settings > Shortcuts** or bind
+`client.tab.move_to_session` in Rex. If a move isn't confirmed, check both
+sessions; the client doesn't retry.
+
 ### Show Tab in Its Own Window
 
 Choose **Show Tab in Its Own Window** in a tab's menu or in the palette.

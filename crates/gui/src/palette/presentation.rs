@@ -247,6 +247,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.refresh_palette_sessions(cx);
+        self.refresh_tab_session_picker(cx);
         self.sync_forward_picker(cx);
         self.sync_rename_step(cx);
         let style = self.motion;
@@ -997,6 +998,7 @@ pub(super) fn reason_line<'a>(item: &Item, unavailable: Option<&'a str>) -> Opti
                 Command::FloatTab(None)
                     | Command::MoveTabToNewWindow
                     | Command::MoveTabToSession(_)
+                    | Command::MoveTabToChosenSession
                     | Command::ShowPaneWindow
                     | Command::RestartServer
                     | Command::UploadToPane

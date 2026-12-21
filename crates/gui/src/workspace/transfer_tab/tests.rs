@@ -6,6 +6,9 @@ use crate::{
 use futures::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "picker_tests.rs"]
+mod picker;
+
 fn job(connection: u64) -> TransferTab {
     let attention = crate::attention::Store::at(None, "fake-transfer").capture_tab_transfer("s", "w", "d");
     TransferTab { connection, source: "s".into(), tab: "w".into(), destination: "d".into(), attention }

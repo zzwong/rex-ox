@@ -82,6 +82,7 @@ fn unavailable_commands_do_not_offer_run_or_change_keybinding() {
         connected: false,
         tab_move: Some(TabMoveUnavailable::RequiresRevision),
         tab_to_session: [Some(TabMoveUnavailable::OnlyTab), Some(TabMoveUnavailable::RequiresRevision)],
+        tab_to_chosen_session: Some(TabMoveUnavailable::NoOtherSession.message()),
         tab_float: Some("This is the session's only tab."),
         pane_window: Some("Float the pane first"),
         restart: Some(crate::server_restart::Unavailable::NotService),
@@ -95,12 +96,13 @@ fn unavailable_commands_do_not_offer_run_or_change_keybinding() {
         (Command::MoveTabToNewWindow, TabMoveUnavailable::RequiresRevision.message()),
         (Command::MoveTabToSession(false), TabMoveUnavailable::OnlyTab.message()),
         (Command::MoveTabToSession(true), TabMoveUnavailable::RequiresRevision.message()),
+        (Command::MoveTabToChosenSession, TabMoveUnavailable::NoOtherSession.message()),
         (Command::FloatTab(None), "This is the session's only tab."),
         (Command::ShowTabWindow(None), "Restore the other tab to this window first."),
         (Command::RestoreTabWindow(None), "No tab is in its own window."),
         (Command::ShowPaneWindow, "Float the pane first"),
     ] {
-        let action = Action::Run(command);
+        let action = Action::Run(command.clone());
         assert_eq!(unavailable.why(&action), Some(reason));
         assert_eq!(available.why(&action), None);
         let hints = |availability: CommandAvailability, in_step| {
@@ -115,6 +117,7 @@ fn unavailable_commands_do_not_offer_run_or_change_keybinding() {
         };
         assert_eq!(hints(unavailable, false), []);
         assert_eq!(hints(unavailable, true), [("Back".to_owned(), "Esc")]);
-        assert_eq!(hints(available, false), [("Change Keybinding".to_owned(), "Ctrl ↩"), ("Run".to_owned(), "↩")]);
+        let enter = if command == Command::MoveTabToChosenSession { "Open" } else { "Run" };
+        assert_eq!(hints(available, false), [("Change Keybinding".to_owned(), "Ctrl ↩"), (enter.to_owned(), "↩")]);
     }
 }

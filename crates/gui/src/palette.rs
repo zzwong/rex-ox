@@ -35,6 +35,9 @@ mod layout;
 mod model;
 mod presentation;
 mod rows;
+mod tab_transfer;
+
+use tab_transfer::TabSessionSource;
 
 use captions::{confirm_title, shortcut_id};
 pub use layout::card_width;
@@ -98,6 +101,7 @@ pub enum Action {
     Script(String, Option<serde_json::Value>),
     /// Move a pane into a tab: the block, then the window.
     MoveToTab(String, String),
+    MoveTabToSession(TabSessionSource, String),
     /// A pane of the current session.
     Pane(String),
     /// A tab or pane of any session: the session, then which.
@@ -557,6 +561,7 @@ struct CommandAvailability {
     tab_move: Option<TabMoveUnavailable>,
     /// Why the active tab can't move to the previous or the next session.
     tab_to_session: [Option<TabMoveUnavailable>; 2],
+    tab_to_chosen_session: Option<&'static str>,
     tab_float: Option<&'static str>,
     tab_window_show: Option<&'static str>,
     tab_window_restore: bool,
@@ -574,6 +579,7 @@ impl CommandAvailability {
             Action::Run(Command::MoveTabToSession(forward)) => {
                 self.tab_to_session[usize::from(*forward)].map(TabMoveUnavailable::message)
             }
+            Action::Run(Command::MoveTabToChosenSession) => self.tab_to_chosen_session,
             Action::Run(Command::FloatTab(None)) => self.tab_float,
             Action::Run(Command::ShowTabWindow(None)) => self.tab_window_show,
             Action::Run(Command::RestoreTabWindow(None)) => {
@@ -691,6 +697,9 @@ impl Workspace {
             cx.notify();
             return;
         };
+        if matches!(mode, Mode::MoveTabToSession(_)) {
+            self.close_find(window, cx);
+        }
         crate::updates::idle::interrupt(cx);
         self.cancel_tiled_drag();
         self.cancel_prompt(cx);
@@ -949,6 +958,7 @@ impl Workspace {
             connected: self.close_connection().is_some(),
             tab_move: self.tab_for_new_window(None).err(),
             tab_to_session: [false, true].map(|forward| self.adjacent_tab_transfer(forward).err()),
+            tab_to_chosen_session: self.tab_session_picker_target(None).err().map(|why| why.message()),
             tab_float: self.can_float_tab(None).err(),
             tab_window_show: self.tab_to_show_in_window(None).err(),
             tab_window_restore: self.tab_window_to_restore(None).is_some(),
@@ -968,6 +978,12 @@ impl Workspace {
         let Some(action) = self.palette.as_ref().and_then(Palette::chosen) else { return };
         if self.palette_availability().why(&action).is_some() {
             cx.notify();
+            return;
+        }
+        if let Action::MoveTabToSession(source, destination) = action {
+            self.after_palette_closed(window, cx, |ws, _, cx| {
+                ws.move_tab_to_chosen_session(source.scope, source.tab, destination, cx);
+            });
             return;
         }
         let exit_accepted = matches!(
@@ -1053,6 +1069,7 @@ impl Workspace {
             Command::OpenAnything => Mode::Anything,
             Command::ChooseTheme => Mode::Themes,
             Command::MovePaneToTab => Mode::MoveToTab(self.target_block()?),
+            Command::MoveTabToChosenSession => self.tab_session_picker_mode(None).ok()?,
             Command::RenameSession => Mode::Rename(Target::Session(self.shown_id().to_owned())),
             Command::RenamePane => Mode::Rename(Target::Pane(self.target_block()?)),
             Command::RenameTab => {
@@ -1264,6 +1281,7 @@ impl Workspace {
             }
             Action::Theme(_)
             | Action::FollowedTheme
+            | Action::MoveTabToSession(..)
             | Action::OpenStep(_)
             | Action::Back
             | Action::UnavailableFavorite(_)
@@ -1650,6 +1668,10 @@ impl Workspace {
     /// Backspace at the end of a path climbs rather than deleting the slash.
     fn palette_role(&mut self, key: &str, ctrl: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(p) = self.palette.as_ref() else { return false };
+        if key == "escape" && matches!(p.mode, Mode::MoveTabToSession(_)) {
+            self.dismiss_palette(window, cx);
+            return true;
+        }
         let query = p.query(cx);
         let field = Field {
             depth: p.depth(),
@@ -1701,7 +1723,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(p) = self.palette_input(cx) else { return };
-        if p.prompt.is_some() && !crate::workspace::script_questions::enter_allowed(p.opened, now, held) {
+        if (held && matches!(p.mode, Mode::MoveTabToSession(_)))
+            || (p.prompt.is_some() && !crate::workspace::script_questions::enter_allowed(p.opened, now, held))
+        {
             return;
         }
         let browsing = self.palette.as_ref().is_some_and(|p| matches!(p.mode, Mode::Dirs(_)));
