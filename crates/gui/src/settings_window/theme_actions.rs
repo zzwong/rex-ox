@@ -857,7 +857,7 @@ impl SettingsWindow {
             0x0a84ff,
             Glyph::Palette,
             "Import Theme File",
-            Some("Imports into rex-gui/themes and selects it for Light or Dark mode."),
+            Some("Imports the theme into Rex Ox and selects it for Light or Dark mode."),
             &self.modal_focus,
             body.into_any_element(),
             footer.into_any_element(),

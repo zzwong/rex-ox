@@ -447,7 +447,7 @@ pub fn clear(entries: &mut [ShortcutEntry], id: &str) {
 /// file says what Settings > Shortcuts shows. An action left at its defaults
 /// says nothing, as the file already has them.
 pub fn lua_export(entries: &[ShortcutEntry]) -> String {
-    let mut lines = vec!["-- Rex shortcuts recorded in rex-gui".to_owned()];
+    let mut lines = vec!["-- Rex shortcuts recorded in Rex Ox".to_owned()];
     for entry in entries.iter().filter(|e| e.custom_keys.is_some()) {
         let Some((action, args)) = crate::commands::shortcut_action(&entry.id) else { continue };
         let custom = entry.custom_keys.clone().unwrap_or_default();

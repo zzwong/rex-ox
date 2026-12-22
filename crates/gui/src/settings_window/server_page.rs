@@ -1404,7 +1404,7 @@ impl SettingsWindow {
         if self.show_server_details {
             let api_revision = live.and_then(|i| i.negotiated_revision).map_or_else(
                 || "Unknown".to_owned(),
-                |rev| format!("r{rev} (rex-gui speaks {})", crate::diagnostics::offered_api_range()),
+                |rev| format!("r{rev} (Rex Ox speaks {})", crate::diagnostics::offered_api_range()),
             );
             let mut details = div()
                 .px(px(14.0))

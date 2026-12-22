@@ -2696,3 +2696,15 @@ fn onboarding_is_unchanged_by_the_ui_list() {
             .unwrap();
     });
 }
+
+#[::core::prelude::v1::test]
+fn a_failed_tab_state_save_points_at_the_apps_own_folder() {
+    with_activity_workspace("a_failed_tab_state_save_points_at_the_apps_own_folder", |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                ws.show_attention_save_failure();
+                assert!(ws.toast.as_ref().unwrap().text.contains("Rex Ox's data folder"));
+            })
+            .unwrap();
+    });
+}

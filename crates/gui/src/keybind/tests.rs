@@ -77,7 +77,7 @@ fn the_lua_export_reads_back_as_the_keys_it_wrote() {
     );
     // An action left at its defaults says nothing.
     let defaults = default_shortcuts();
-    assert_eq!(lua_export(&defaults), "-- Rex shortcuts recorded in rex-gui\n");
+    assert_eq!(lua_export(&defaults), "-- Rex shortcuts recorded in Rex Ox\n");
 }
 
 /// A filter that names a key finds every action holding it, the one the

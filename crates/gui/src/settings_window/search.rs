@@ -98,16 +98,16 @@ pub const ROWS: &[Row] = &[
     row(SERVER, Some("Tailscale"), "HTTPS", "Whether the tailnet serves this server over HTTPS"),
     row(SERVER, Some("Tailscale"), "Tags", "The tailnet tags this device carries"),
     row(SERVER, Some("Tailscale"), "Device Name", "The MagicDNS hostname, with Rename"),
-    row(GENERAL, Some("App Version"), "Version", "The version of rex-gui running now"),
+    row(GENERAL, Some("App Version"), "Version", "The version of Rex Ox running now"),
     row(GENERAL, Some("App Version"), "Updates", "About Rex Ox, how to update or check for a newer Linux release"),
     row(GENERAL, Some("App Version"), "Check for updates automatically", AUTOMATIC_UPDATES_HELP)
         .with_keywords(&["automatic updates"]),
     row(GENERAL, Some("App Version"), DOWNLOADS, DOWNLOADS_HELP).with_keywords(&["automatic downloads"]),
     row(GENERAL, Some("App Version"), INSTALLS, INSTALLS_HELP).with_keywords(&["automatic installation", "idle"]),
-    row(GENERAL, Some("Client Info"), "Label", "Shared label for all rex-gui windows in connected client lists"),
+    row(GENERAL, Some("Client Info"), "Label", "The name other Rex apps see for this one"),
     row(GENERAL, Some("Client Info"), "Remote Control", "Let Rex and other clients perform actions in this app"),
     row(GENERAL, Some("Launch"), "Reopen the last session on launch", "Start on the host and session last on screen"),
-    row(GENERAL, Some("Launch"), "Show window on launch", "Open the window when rex-gui starts; not on Linux yet"),
+    row(GENERAL, Some("Launch"), "Show window on launch", "Open the window when Rex Ox starts; not on Linux yet"),
     row(INTERFACE, Some("Appearance"), "Color scheme", "Auto, Light or Dark appearance"),
     row(
         INTERFACE,
@@ -873,7 +873,14 @@ mod tests {
         let hit = hits.iter().find(|hit| hit.page == GENERAL && hit.title == "Label").expect("the Label setting");
         assert_eq!(hit.breadcrumb(), "General › Client Info");
         assert_eq!(hit.mark, "Label");
-        assert_eq!(hit.detail, "Shared label for all rex-gui windows in connected client lists");
+        assert_eq!(hit.detail, "The name other Rex apps see for this one");
+    }
+
+    #[test]
+    fn setting_descriptions_name_the_app_the_way_its_windows_do() {
+        for row in ROWS {
+            assert!(!row.detail.contains("rex-gui"), "{}: {}", row.title, row.detail);
+        }
     }
 
     #[test]

@@ -76,7 +76,7 @@ impl SettingsWindow {
     pub fn render_general_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut col = div().flex().flex_col();
 
-        self.search_summary("Version", &format!("rex-gui {}", self.report.version_only()));
+        self.search_summary("Version", &format!("Rex Ox {}", self.report.version_only()));
         let ink = color(theme.legible(theme.accent, [self.row_surface("Version", theme)]));
         let changelog = div()
             .id("general-changelog")
@@ -100,7 +100,7 @@ impl SettingsWindow {
             .flex()
             .items_center()
             .gap(px(12.0))
-            .child(div().text_color(color(theme.muted)).child(format!("rex-gui {}", self.report.version_only())))
+            .child(div().text_color(color(theme.muted)).child(format!("Rex Ox {}", self.report.version_only())))
             .child(self.secondary_element(changelog, cx));
         let mut version_rows = vec![
             self.row("Version", None, version_control, theme).into_any_element(),
@@ -208,7 +208,7 @@ impl SettingsWindow {
             vec![
                 self.row(
                     "Label",
-                    Some("Shared by all rex-gui windows. Use a client ID to target one window."),
+                    Some("The name other Rex apps see for this one. All windows share it."),
                     label_control,
                     theme,
                 )
@@ -239,10 +239,7 @@ impl SettingsWindow {
             vec![
                 self.row(
                     "Reopen the last session on launch",
-                    Some(
-                        "Opens the host and session last on screen when rex-gui starts without a server or \
-                         session named.",
-                    ),
+                    Some("Starts where you left off, unless you open a specific server or session."),
                     self.toggle_switch(
                         "general-reopen-last-session",
                         "Reopen the last session on launch",
