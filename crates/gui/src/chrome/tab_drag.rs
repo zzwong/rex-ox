@@ -785,10 +785,7 @@ pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
                                 Some(Drop::Transfer { scope, source, tab, target }) => {
                                     ws.drop_tab_on_session(scope, &source, tab, target, cx);
                                 }
-                                Some(Drop::Outside { scope, tab, position })
-                                    if !ws.settings.toolbar_layout.has_sidebar()
-                                        || ws.snapshot().windows().nth(1).is_some() =>
-                                {
+                                Some(Drop::Outside { scope, tab, position }) => {
                                     ws.show_dragged_tab_window(&scope, &tab, position, window, cx);
                                 }
                                 _ => {}

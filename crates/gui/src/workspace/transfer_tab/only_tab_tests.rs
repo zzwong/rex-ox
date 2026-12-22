@@ -39,6 +39,7 @@ struct Lab {
     selected: Option<Value>,
     refuses_destroy: bool,
     loses_destroy_reply: bool,
+    loses_attach_reply: bool,
     /// Ends the source before the window's switch to the destination can land.
     ends_during_switch: bool,
     /// Runs once, at a point in the cleanup of the source.
@@ -82,6 +83,7 @@ fn lab_on(module: &str, name: &str, shown: &str, run: impl FnOnce(Handle, &mut V
             selected: None,
             refuses_destroy: false,
             loses_destroy_reply: false,
+            loses_attach_reply: false,
             ends_during_switch: false,
             at: None,
         };
@@ -148,6 +150,13 @@ impl Lab {
             }
             "session.list_clients" => {
                 return self.clients.clone().ok_or_else(|| json!({"code":"internal", "message":"no list"}));
+            }
+            "session.detach" if session == "s" => {
+                let clients = self.clients.as_mut().and_then(|v| v.get_mut("clients")).and_then(Value::as_array_mut);
+                if let Some(clients) = clients {
+                    clients.retain(|client| client["client_id"].as_str() != Some(&self.ctl.client_id));
+                }
+                json!({})
             }
             "session.focus_window" => {
                 let tabs = &self.sessions[session].1;
@@ -217,7 +226,7 @@ impl Lab {
                         Some(Ok(frame)) = self.peer.next() => Err(frame),
                     }
                 };
-                let waits_for_timeout = self.reply == "lost" || self.loses_destroy_reply;
+                let waits_for_timeout = self.reply == "lost" || self.loses_destroy_reply || self.loses_attach_reply;
                 tokio::time::timeout(Duration::from_millis(if waits_for_timeout { 400 } else { 150 }), either).await
             });
             let rpc: Value = match next {
@@ -246,8 +255,9 @@ impl Lab {
                 Err(error) => response["error"] = error,
             }
             self.change(ws, cx, |at| of_source && matches!(at, At::Answered(awaited) if *awaited == method));
-            let lost = (method == "session.destroy" && self.loses_destroy_reply)
-                || (method == "session.transfer_window" && self.reply == "lost");
+            let lost = (method == "session.destroy" && self.loses_destroy_reply && self.sent(&method) == 0)
+                || (method == "session.transfer_window" && self.reply == "lost")
+                || (method == "session.attach" && payload["session_id"] == "d" && self.loses_attach_reply);
             self.calls.push((method, payload));
             if lost {
                 continue;
@@ -529,9 +539,68 @@ fn an_exit_typed_after_the_move_was_queued_keeps_the_session() {
             ws.ends.child_exited(PANE);
         })
         .unwrap();
-        assert_kept_for_the_other_client(ws, cx, lab);
+        lab.settle(ws, cx);
+        assert_eq!(lab.sent("session.list_clients"), 0, "no exit cleanup should run");
+        lab.assert_closed(false, "unclear");
         assert!(lab.at.is_none());
     });
+}
+
+fn retained_exit(name: &str, (reply, early): (&'static str, bool)) {
+    lab(name, |ws, cx, lab| {
+        lab.reply = reply;
+        ws.update(cx, |ws, _, _| {
+            launch(ws);
+            ws.ends.child_exited(PANE);
+        })
+        .unwrap();
+        if early {
+            lab.at = Some((At::Answered("session.transfer_window"), |ws, lab, _| {
+                if lab.reply == "refused" {
+                    lab.sessions.insert("s", (7, vec![]));
+                }
+                ws.on_view(lab.view("s"));
+                assert!(ws.tab_transfer_pending() && ws.shows_empty_session());
+            }));
+        }
+        let moved = reply == "moved";
+        if moved {
+            ws.update(cx, |ws, _, cx| drop_on_destination(ws, cx)).unwrap();
+        } else {
+            next(ws, cx);
+        }
+        lab.settle(ws, cx);
+        lab.assert_closed(moved, name);
+        assert_eq!(lab.sent("session.list_clients"), usize::from(moved), "only the confirmed move can clean up");
+        ws.update(cx, |ws, _, _| {
+            assert_eq!(ws.shown_id(), if moved { "d" } else { "s" });
+            if moved {
+                assert_eq!(ws.main_tab_id(), Some("w"));
+            }
+        })
+        .expect("the launch window must survive the transfer");
+        if reply == "refused" {
+            // The pane returns, then its removal can use the original exit credit.
+            lab.refuses_destroy = true;
+            ws.update(cx, |ws, _, _| {
+                lab.sessions.insert("s", (8, vec!["w"]));
+                ws.on_view(lab.view("s"));
+                lab.sessions.insert("s", (9, vec![]));
+                ws.on_view(lab.view("s"));
+            })
+            .unwrap();
+            lab.settle(ws, cx);
+            assert_eq!(lab.sent("session.destroy"), 1, "the refused move lost the exit credit");
+            ws.update(cx, |ws, _, _| assert!(ws.closes_with("s"))).unwrap();
+        }
+    });
+}
+
+cases! { retained_exit:
+    a_confirmed_move_with_a_retained_exit_only_runs_move_cleanup: ("moved", true);
+    a_lost_move_reply_with_a_retained_exit_closes_nothing: ("lost", true);
+    a_refused_move_with_a_retained_exit_closes_nothing_during_the_move: ("refused", true);
+    an_empty_readback_after_a_lost_move_reply_closes_nothing: ("lost", false);
 }
 
 /// Moves the launched tab, but keeps showing the session it leaves.

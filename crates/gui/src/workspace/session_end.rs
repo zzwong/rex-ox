@@ -126,17 +126,21 @@ impl Workspace {
             let warn = !self.ending.contains(self.displayed.shown_id());
             self.toast(format!("{} was closed", self.session_label()), warn);
         }
-        if let Some(handover) = self.tab_transfers.handover.take()
-            && self.can_follow_moved_tab(&handover)
-            && self.is_other_tab_session(&handover.destination)
-            && self.sessions.position(&handover.destination).is_some()
-        {
-            self.show_session(handover.destination, SessionTarget::HandoverTab(handover.tab));
-            return;
-        }
+        let handover = self.tab_transfers.handover.take().filter(|h| {
+            self.can_follow_moved_tab(h)
+                && self.is_other_tab_session(&h.destination)
+                && self.sessions.position(&h.destination).is_some()
+        });
         let successor = self.displayed.successor(&self.sessions);
-        match self.switches.next_after_destroy(self.displayed.shown_id(), successor) {
-            Some(DestroyedSuccessor::Switch(id)) => self.request_session_switch(id, None),
+        let preferred = handover.as_ref().map(|h| h.destination.as_str());
+        match self.switches.next_after_destroy(self.displayed.shown_id(), preferred.or(successor)) {
+            Some(DestroyedSuccessor::Switch(id)) => {
+                let target = handover.map_or(SessionTarget::Show(None), |h| SessionTarget::HandoverTab {
+                    tab: h.tab,
+                    fallback_to_session: successor == Some(id.as_str()),
+                });
+                self.show_session(id, target);
+            }
             Some(DestroyedSuccessor::Create) => self.replace_last_session(),
             None => return,
         }

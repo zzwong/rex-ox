@@ -209,7 +209,7 @@ impl Workspace {
                     self.submit_selected_focus(&id, FocusRequest::Block(block), FocusErrors::IgnoreMissing);
                     return;
                 }
-                SessionTarget::Restored | SessionTarget::HandoverTab(_) => {}
+                SessionTarget::Restored | SessionTarget::HandoverTab { .. } => {}
             }
         }
         self.displayed.begin_same_id_attach(&id, self.accepted_epoch());
@@ -311,11 +311,11 @@ impl Workspace {
                             }
                         }
                     }
-                    SessionTarget::Show(_) | SessionTarget::HandoverTab(_) => {
+                    SessionTarget::Show(_) | SessionTarget::HandoverTab { .. } => {
                         use crate::anything::Aim;
                         let aim = match &destination {
                             SessionTarget::Show(aim) => aim.clone(),
-                            SessionTarget::HandoverTab(tab) => Some(Aim::Tab(tab.clone())),
+                            SessionTarget::HandoverTab { tab, .. } => Some(Aim::Tab(tab.clone())),
                             _ => unreachable!(),
                         };
                         // Retry a definite refusal after attaching, never an unknown result.
@@ -352,7 +352,7 @@ impl Workspace {
                 let tab_pick = matches!(destination, SessionTarget::ExactTab(_));
                 let attempts = if tab_pick { 3 } else { 2 };
                 for attempt in 1..=attempts {
-                    if let SessionTarget::HandoverTab(tab) = &destination
+                    if let SessionTarget::HandoverTab { tab, fallback_to_session: false } = &destination
                         && rex_core::view::SessionView::of(&view).active_window().and_then(|w| w.id())
                             != Some(tab.as_str())
                     {
@@ -422,7 +422,7 @@ impl Workspace {
             let error = match switched.await {
                 Ok(true) => return,
                 Ok(false) => None,
-                Err(_) if matches!(destination, SessionTarget::HandoverTab(_)) => None,
+                Err(_) if matches!(destination, SessionTarget::HandoverTab { .. }) => None,
                 Err(e) => Some(creation_error_toast(&e)),
             };
             let _ = tx.send(Msg::SwitchFailed {

@@ -77,6 +77,10 @@ enum Pending {
 }
 
 impl Transfers {
+    pub(super) fn moving_from(&self, session: &str) -> bool {
+        matches!(&self.pending, Some(Pending::ToSession { source, .. }) if source == session)
+    }
+
     pub(super) fn connection_lost(&mut self) {
         // A queued transfer can still report a lost reply after Link::Lost or Back.
         if matches!(self.pending, Some(Pending::ToNewWindow(_))) {
@@ -477,6 +481,13 @@ impl Workspace {
         else {
             return;
         };
+        // A late empty view may be from the transfer, not the pane's earlier exit.
+        if !matches!(outcome, Outcome::Refused(_))
+            && source == self.shown_id()
+            && let Some(tab) = self.displayed.snapshot().window(&tab)
+        {
+            self.ends.discard_exit_in(tab);
+        }
         match outcome {
             Outcome::Moved { source_revision, destination_revision } if stamp.current(self) => {
                 // Don't pull the window away from a session, host or place the user has since chosen.

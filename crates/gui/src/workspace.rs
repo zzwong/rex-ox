@@ -1086,6 +1086,7 @@ impl Workspace {
                 if self.current_control(connection) {
                     self.forget_move_handover(&session);
                     if let Some(handover) = handover
+                        && !self.ending.contains(&session)
                         && self.can_follow_moved_tab(&handover)
                         && self.snapshot().revision() <= handover.revision
                     {

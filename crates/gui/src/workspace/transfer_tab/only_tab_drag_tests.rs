@@ -18,7 +18,7 @@ fn sidebar(ws: Handle, cx: &mut VisualTestContext, lab: &Lab, shown: &str, layou
         if shown != "s" {
             ws.sidebar_state.cache_view("s", &lab.view("s"));
         }
-        load_sessions(ws, &["s", "x", "d"]);
+        load_sessions(ws, if lab.sessions.contains_key("x") { &["s", "x", "d"] } else { &["s", "d"] });
         ws.sidebar_state.cache_view("d", &lab.view("d"));
     })
     .unwrap();
@@ -190,17 +190,67 @@ cases! { close_without_confirmation:
     a_refused_close_cannot_follow_a_later_close: (false, false);
 }
 
+fn attaches_to_the_neighbour_once(name: &str, lost: bool) {
+    lab(name, |ws, cx, lab| {
+        lab.sessions.remove("x");
+        sidebar(ws, cx, lab, "s", ToolbarLayout::Left);
+        lab.loses_attach_reply = lost;
+        if !lost {
+            lab.at = Some((At::Asked("session.destroy"), |_, lab, _| {
+                lab.sessions.insert("d", (12, vec!["d1"]));
+            }));
+        }
+        drop_only(ws, cx, "s", false);
+        lab.settle(ws, cx);
+        lab.assert_closed(true, name);
+        assert_eq!(lab.sent("session.attach"), 1, "{:?}", lab.calls);
+        ws.update(cx, |ws, _, _| {
+            assert_eq!(ws.shown_id(), if lost { "s" } else { "d" });
+            assert!(!ws.is_switching());
+        })
+        .unwrap();
+    });
+}
+
+cases! { attaches_to_the_neighbour_once:
+    a_timed_out_handover_attach_is_not_repeated_for_the_neighbour: true;
+    a_gone_tab_in_the_neighbour_uses_the_attached_view: false;
+}
+
 #[::core::prelude::v1::test]
-fn escape_in_place_stage_and_outside_drops_do_nothing_with_only_one_tab() {
-    lab("escape_in_place_stage_and_outside_drops_do_nothing_with_only_one_tab", |ws, cx, lab| {
+fn a_confirmed_manual_close_during_the_checks_uses_the_neighbour() {
+    lab("a_confirmed_manual_close_during_the_checks_uses_the_neighbour", |ws, cx, lab| {
+        sidebar(ws, cx, lab, "s", ToolbarLayout::Left);
+        lab.loses_destroy_reply = true;
+        lab.at = Some((At::Answered("session.list_blocks"), |ws, lab, _| {
+            ws.on_view(lab.view("s"));
+            ws.close_session("s", true);
+            assert!(ws.ending.contains("s"));
+        }));
+        drop_only(ws, cx, "s", false);
+        lab.settle(ws, cx);
+        assert_eq!(lab.sent("session.destroy"), 2, "one automatic and one explicit close");
+        ws.update(cx, |ws, _, _| assert_eq!(ws.shown_id(), "x")).unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn escape_in_place_stage_and_hidden_outside_drops_do_nothing_with_only_one_tab() {
+    lab("escape_in_place_stage_and_hidden_outside_drops_do_nothing_with_only_one_tab", |ws, cx, lab| {
         sidebar(ws, cx, lab, "s", ToolbarLayout::Left);
         let from = at(cx, "sidebar-title:w:w");
         let to = at(cx, "session-name:d");
+        let own_label = at(cx, "session-name:s");
+        let hidden = point(to.x, to.y + (from.y - own_label.y));
+        let outside = point(px(-10.), to.y);
+        drag(cx, hidden, outside, 4.);
+        assert!(ws.update(cx, |ws, _, _| ws.tab_reorder.carrying()).unwrap());
+        release(cx, outside);
         for (there, drop_at, escape) in [
             (to, to, true),
             (point(from.x, from.y + px(6.)), from, false),
+            (own_label, own_label, false),
             (point(px(500.), to.y), point(px(500.), to.y), false),
-            (point(px(-10.), to.y), point(px(-10.), to.y), false),
         ] {
             drag(cx, from, there, 4.);
             if escape {
@@ -211,13 +261,37 @@ fn escape_in_place_stage_and_outside_drops_do_nothing_with_only_one_tab() {
             lab.settle(ws, cx);
             ws.update(cx, |ws, _, _| {
                 assert_eq!((ws.shown_id(), ws.main_tab_id()), ("s", Some("w")));
-                assert!(!ws.tab_move_pending() && ws.presented_tab("w").is_none());
+                assert!(!ws.tab_move_pending() && !ws.has_presenter_windows());
                 assert_eq!(ws.tab_to_show_in_window(Some("w")), Ok("w"));
             })
             .unwrap();
         }
-        for method in ["session.transfer_window", "session.move_window", "session.destroy"] {
-            assert_eq!(lab.sent(method), 0, "{method}");
-        }
+        assert_no_mutation(lab);
     });
+}
+
+#[::core::prelude::v1::test]
+fn a_shown_only_tab_released_outside_opens_one_presenter() {
+    lab("a_shown_only_tab_released_outside_opens_one_presenter", |ws, cx, lab| {
+        sidebar(ws, cx, lab, "s", ToolbarLayout::Left);
+        ws.update(cx, |ws, _, _| ws.probe_presenter_open(false)).unwrap();
+        let from = at(cx, "sidebar-title:w:w");
+        let outside = point(px(-10.), from.y);
+        drag(cx, from, outside, 4.);
+        release(cx, outside);
+        lab.settle(ws, cx);
+        ws.update(cx, |ws, _, _| {
+            assert_eq!(ws.presenter_open_attempts(), 1);
+            assert!(ws.presented_tab("w").is_some());
+            assert_eq!((ws.shown_id(), ws.shown_tab_order()), ("s", vec!["w"]));
+        })
+        .unwrap();
+        assert_no_mutation(lab);
+    });
+}
+
+fn assert_no_mutation(lab: &Lab) {
+    for method in ["session.transfer_window", "session.move_window", "session.destroy"] {
+        assert_eq!(lab.sent(method), 0, "{method}");
+    }
 }
