@@ -51,7 +51,12 @@ fn view(revision: u64, active: &str, windows: &[Value]) -> Value {
 }
 
 fn before() -> Value {
-    view(4, "tab", &[tab("tab", "shown", &["shown", "source", "second"]), tab("peer-tab", "peer", &["peer"])])
+    let windows = [
+        tab("tab", "shown", &["shown", "source", "second"]),
+        tab("peer-tab", "peer", &["peer"]),
+        tab("own-tab", "own", &["own"]),
+    ];
+    view(4, "tab", &windows)
 }
 
 fn split_off(revision: u64, active: &str, new_tab: &[&str]) -> Value {
@@ -61,6 +66,7 @@ fn split_off(revision: u64, active: &str, new_tab: &[&str]) -> Value {
         &[
             tab("tab", "shown", &["shown", "second"]),
             tab("peer-tab", "peer", &["peer"]),
+            tab("own-tab", "own", &["own"]),
             tab("new-tab", new_tab[0], new_tab),
         ],
     )
@@ -128,7 +134,20 @@ impl Lab {
         lab
     }
 
-    fn drop_on_new_tab(stage: Stage, app: &mut App, source: &str) {
+    /// Shows `own-tab` in its own window.
+    fn open_window(&mut self, stage: Stage, app: &mut App) -> SurfaceKey {
+        let token = stage
+            .update(app, |ws, _, cx| {
+                ws.open_test_presenter("own-tab", cx);
+                ws.presented_tab("own-tab").unwrap()
+            })
+            .unwrap();
+        self.pump(stage, app);
+        assert!(self.key(stage, app), "the main window keeps typing in its own tab");
+        SurfaceKey::Presenter(token)
+    }
+
+    fn drop_on(stage: Stage, app: &mut App, source: &str, target: Target) {
         stage
             .update(app, |ws, _, _| {
                 let at = point(px(0.), px(0.));
@@ -151,7 +170,7 @@ impl Lab {
                     other_button_released: false,
                 };
                 let queued = ws.pane_drop_pending.next();
-                ws.enqueue_pane_drop(&capture, Target::NewTab, at);
+                ws.enqueue_pane_drop(&capture, target, at);
                 assert_eq!(ws.pane_drop_pending.next(), queued + 1, "the drop must be queued");
             })
             .unwrap();
@@ -159,21 +178,30 @@ impl Lab {
 
     /// Drops the pane and answers up to the request that makes the new tab.
     fn begin(stage: Stage, app: &mut App, short: bool) -> (Self, Value) {
-        let mut lab = Self::start(stage, app, short);
-        Self::drop_on_new_tab(stage, app, "source");
-        assert!(lab.key(stage, app));
-        lab.read();
-        lab.pump(stage, app);
-        let creators = lab.call("block_creator.list");
-        lab.answer(&creators, json!({"creators": [{"flavors": [{"flavor": session::SHELL_FLAVOR}]}]}));
-        let create = lab.call(NEW_WINDOW);
-        assert!(lab.key(stage, app));
-        (lab, create)
+        Self::start(stage, app, short).begin_drop(stage, app)
+    }
+
+    fn begin_drop(mut self, stage: Stage, app: &mut App) -> (Self, Value) {
+        // With another window open, the main window already waits for the whole drop.
+        let alone = !stage.read(app).unwrap().has_presenter_windows();
+        Self::drop_on(stage, app, "source", Target::NewTab);
+        assert_eq!(self.key(stage, app), alone);
+        self.read();
+        self.pump(stage, app);
+        let creators = self.call("block_creator.list");
+        self.answer(&creators, json!({"creators": [{"flavors": [{"flavor": session::SHELL_FLAVOR}]}]}));
+        let create = self.call(NEW_WINDOW);
+        assert_eq!(self.key(stage, app), alone);
+        (self, create)
     }
 
     /// Runs the drop up to the request for `until`, which the server has not seen yet.
     fn run_to(stage: Stage, app: &mut App, short: bool, until: &str) -> (Self, Value) {
-        let (mut lab, mut call) = Self::begin(stage, app, short);
+        Self::start(stage, app, short).run_drop_to(stage, app, until)
+    }
+
+    fn run_drop_to(self, stage: Stage, app: &mut App, until: &str) -> (Self, Value) {
+        let (mut lab, mut call) = self.begin_drop(stage, app);
         for (method, revision, new_tab) in
             [(NEW_WINDOW, 5, &["holder"][..]), (MOVE, 6, &["holder", "source"]), (CLOSE, 7, &["source"])]
         {
@@ -242,7 +270,7 @@ impl Lab {
         while let Ok(Some(msg)) = self.rt.block_on(async { timeout(QUIET, self.msgs.recv()).await }) {
             stage
                 .update(app, |ws, _, cx| {
-                    for block in ["shown", "source", "second", "peer", "holder"] {
+                    for block in ["shown", "source", "second", "peer", "own", "holder"] {
                         mirror(ws, block);
                     }
                     ws.on_msg(msg, cx);
@@ -262,7 +290,7 @@ impl Lab {
     fn paint(&mut self, stage: Stage, app: &mut App) {
         self.painted = stage
             .update(app, |ws, _, _| {
-                for block in ["shown", "source", "second", "peer", "holder"] {
+                for block in ["shown", "source", "second", "peer", "own", "holder"] {
                     mirror(ws, block);
                 }
                 let focus = focus_of(ws.snapshot().raw());
@@ -340,6 +368,20 @@ impl Lab {
             }
         }
         sent
+    }
+
+    /// The pane and text of each terminal write the window sent.
+    fn written(&mut self) -> Vec<(String, String)> {
+        let mut writes = Vec::new();
+        while let Some(call) = self.poll() {
+            if let Some(data) = call["payload"]["args"]["data"].as_str() {
+                writes.push((call["payload"]["block_id"].as_str().unwrap().to_owned(), data.to_owned()));
+                self.answer(&call, json!({}));
+            } else {
+                self.waiting.push_back(call);
+            }
+        }
+        writes
     }
 
     /// Applies one step on the server, types around its reply and announcement, and expects a pause.
@@ -528,6 +570,94 @@ fn a_failed_recovery_read_resumes_typing() {
     });
 }
 
+/// The focus request goes unanswered, its recovery read fails, and no announcement follows.
+fn fail_recovery(lab: &mut Lab, stage: Stage, app: &mut App) {
+    lab.expire(stage, app);
+    let read = lab.call(VIEW);
+    assert!(!lab.key(stage, app));
+    lab.refuse(&read);
+    let typed = Instant::now() + WAIT;
+    while !lab.key(stage, app) {
+        assert!(Instant::now() < typed, "a drop kept only to protect the layout must not block typing");
+        lab.pump(stage, app);
+    }
+    assert!(stage.read(app).unwrap().shown_pane_drop_pending(), "the layout must still be protected");
+}
+
+#[::core::prelude::v1::test]
+fn a_failed_new_tab_recovery_resumes_typing_beside_another_window() {
+    let name = "a_failed_new_tab_recovery_resumes_typing_beside_another_window";
+    with_test_workspace(module_path!(), name, |stage, app| {
+        let mut lab = Lab::start(stage, app, true);
+        lab.open_window(stage, app);
+        let (mut lab, _) = lab.run_drop_to(stage, app, FOCUS);
+        fail_recovery(&mut lab, stage, app);
+        lab.server["revision"] = json!(9);
+        lab.announce(stage, app);
+        lab.refresh(stage, app);
+        assert!(stage.read(app).unwrap().shown_pane_drop_pending());
+        assert!(lab.key(stage, app), "a later recovery read must not block typing again");
+        lab.finish(stage, app, &STEPS);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_failed_existing_tab_recovery_resumes_typing_beside_another_window() {
+    let name = "a_failed_existing_tab_recovery_resumes_typing_beside_another_window";
+    with_test_workspace(module_path!(), name, |stage, app| {
+        let mut lab = Lab::start(stage, app, true);
+        lab.open_window(stage, app);
+        Lab::drop_on(stage, app, "source", Target::Tab { window: "peer-tab".into() });
+        lab.read();
+        lab.pump(stage, app);
+        let moved = lab.call(MOVE);
+        // A peer changed tabs, so the drop has to put the focus back.
+        lab.server = view(
+            5,
+            "peer-tab",
+            &[
+                tab("tab", "shown", &["shown", "second"]),
+                tab("peer-tab", "peer", &["peer", "source"]),
+                tab("own-tab", "own", &["own"]),
+            ],
+        );
+        lab.answer(&moved, json!({}));
+        lab.read();
+        let focus = lab.call(FOCUS);
+        assert_eq!(focus["payload"], json!({"session_id": SESSION, "block_id": "shown"}));
+        fail_recovery(&mut lab, stage, app);
+        lab.finish(stage, app, &[MOVE, FOCUS]);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_drop_pauses_the_main_window_but_not_input_to_another_window() {
+    let name = "a_drop_pauses_the_main_window_but_not_input_to_another_window";
+    with_test_workspace(module_path!(), name, |stage, app| {
+        let mut lab = Lab::start(stage, app, false);
+        let own = lab.open_window(stage, app);
+        let (mut lab, _) = lab.run_drop_to(stage, app, FOCUS);
+        assert!(!lab.key(stage, app));
+        for (surface, pane, sent) in [(SurfaceKey::Main, "shown", false), (own, "own", true)] {
+            stage
+                .update(app, |ws, _, cx| {
+                    ws.with_surface(surface, |ws| ws.paste_into(pane, "Alpha".into(), cx)).unwrap();
+                })
+                .unwrap();
+            assert_eq!(lab.written(), Vec::from_iter(sent.then(|| (pane.to_owned(), "Alpha".to_owned()))));
+            let press = stage
+                .update(app, |ws, _, _| {
+                    ws.with_surface(surface, |ws| ws.press_terminal_mouse(pane, b"press".to_vec(), false)).unwrap()
+                })
+                .unwrap();
+            assert_eq!(press.is_some(), sent);
+            assert_eq!(lab.written(), Vec::from_iter(sent.then(|| (pane.to_owned(), "press".to_owned()))));
+        }
+        assert!(!lab.key(stage, app), "the main window is still paused");
+        lab.ctl.close();
+    });
+}
+
 #[::core::prelude::v1::test]
 fn a_painted_new_tab_takes_typing_while_the_focus_reply_is_late() {
     let name = "a_painted_new_tab_takes_typing_while_the_focus_reply_is_late";
@@ -601,7 +731,7 @@ fn a_second_drop_that_no_longer_applies_leaves_typing_alone() {
     let name = "a_second_drop_that_no_longer_applies_leaves_typing_alone";
     with_test_workspace(module_path!(), name, |stage, app| {
         let (mut lab, focus) = Lab::run_to(stage, app, false, FOCUS);
-        Lab::drop_on_new_tab(stage, app, "second");
+        Lab::drop_on(stage, app, "second", Target::NewTab);
         assert!(!lab.key(stage, app));
         lab.change(stage, app, &focus, split_off(8, "new-tab", &["source"]), false);
         assert_eq!(lab.painted, "source");

@@ -295,6 +295,8 @@ struct Pending {
     holder: Option<String>,
     holder_window: Option<String>,
     input_paused: Option<Instant>,
+    /// Kept only so the layout isn't rebalanced. None of the drop's requests is still waiting for a reply.
+    layout_only: bool,
     view: DropView,
 }
 
@@ -348,6 +350,7 @@ impl PendingDrops {
             holder: None,
             holder_window: None,
             input_paused: None,
+            layout_only: false,
             view: DropView::Queued,
         });
         id
@@ -393,9 +396,13 @@ impl Workspace {
         self.shown_pane_drops().next().is_some()
     }
 
+    pub(in crate::workspace) fn pane_drop_in_progress(&self) -> bool {
+        self.shown_pane_drops().any(|p| !p.layout_only)
+    }
+
     /// A new-tab drop can move Rex's focus before the window shows it.
     pub(in crate::workspace) fn pane_drop_pauses_input(&self) -> bool {
-        self.shown_pane_drops().any(|p| p.pauses_input(self.snapshot()))
+        self.shown_pane_drops().any(|p| !p.layout_only && p.pauses_input(self.snapshot()))
     }
 
     pub(crate) fn pane_drop_blocks_balance(&self, window: &str) -> bool {
@@ -509,8 +516,8 @@ impl Workspace {
                     // layout. Use it to trigger one new read, not to lift the
                     // guard or to repeat any mutation.
                     pending.view = DropView::AwaitNewer { revision: floor, job: Box::new(job.clone()) };
-                    // No request is left to wait for, and a newer view may never come.
-                    pending.input_paused = None;
+                    // A newer view may never come, so typing can't wait for it.
+                    pending.layout_only = true;
                 }
                 return;
             }
