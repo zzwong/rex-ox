@@ -152,7 +152,7 @@ cases! { closes_after:
     }, ("x", "x1"));
     a_link_loss_cancels_the_preference: (|ws, _, _| ws.tab_transfers.connection_lost(), ("x", "x1"));
     a_gone_destination_uses_the_normal_successor: (|_, lab, _| { lab.sessions.remove("d"); }, ("x", "x1"));
-    a_gone_tab_uses_the_normal_successor: (|_, lab, _| { lab.sessions.insert("d", (12, vec!["d1"])); }, ("x", "x1"));
+    a_gone_tab_shows_the_session_it_moved_to: (|_, lab, _| { lab.sessions.insert("d", (12, vec!["d1"])); }, ("d", "d1"));
 }
 
 fn close_without_confirmation(name: &str, (lost, new_tab): (bool, bool)) {
@@ -207,6 +207,7 @@ fn attaches_to_the_neighbour_once(name: &str, lost: bool) {
         ws.update(cx, |ws, _, _| {
             assert_eq!(ws.shown_id(), if lost { "s" } else { "d" });
             assert!(!ws.is_switching());
+            assert_eq!(ws.toast.as_ref().is_some_and(|toast| toast.danger), lost);
         })
         .unwrap();
     });

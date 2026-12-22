@@ -209,7 +209,7 @@ impl Workspace {
                     self.submit_selected_focus(&id, FocusRequest::Block(block), FocusErrors::IgnoreMissing);
                     return;
                 }
-                SessionTarget::Restored | SessionTarget::HandoverTab { .. } => {}
+                SessionTarget::Restored => {}
             }
         }
         self.displayed.begin_same_id_attach(&id, self.accepted_epoch());
@@ -311,15 +311,9 @@ impl Workspace {
                             }
                         }
                     }
-                    SessionTarget::Show(_) | SessionTarget::HandoverTab { .. } => {
-                        use crate::anything::Aim;
-                        let aim = match &destination {
-                            SessionTarget::Show(aim) => aim.clone(),
-                            SessionTarget::HandoverTab { tab, .. } => Some(Aim::Tab(tab.clone())),
-                            _ => unreachable!(),
-                        };
+                    SessionTarget::Show(aim) => {
                         // Retry a definite refusal after attaching, never an unknown result.
-                        let focus = aim.filter(|_| focus_wanted()).map(Aim::focus);
+                        let focus = aim.as_ref().filter(|_| focus_wanted()).cloned().map(crate::anything::Aim::focus);
                         let refused = match &focus {
                             Some(focus) => match attach.socket.call(focus.method(), focus.payload(&id)).await {
                                 Ok(_) => false,
@@ -352,13 +346,6 @@ impl Workspace {
                 let tab_pick = matches!(destination, SessionTarget::ExactTab(_));
                 let attempts = if tab_pick { 3 } else { 2 };
                 for attempt in 1..=attempts {
-                    if let SessionTarget::HandoverTab { tab, fallback_to_session: false } = &destination
-                        && rex_core::view::SessionView::of(&view).active_window().and_then(|w| w.id())
-                            != Some(tab.as_str())
-                    {
-                        attach.release_idle(&id).await;
-                        return Ok(false);
-                    }
                     let (shown, applied) = oneshot::channel();
                     let session_id = id.clone();
                     let msg = Msg::Switched {
@@ -422,7 +409,6 @@ impl Workspace {
             let error = match switched.await {
                 Ok(true) => return,
                 Ok(false) => None,
-                Err(_) if matches!(destination, SessionTarget::HandoverTab { .. }) => None,
                 Err(e) => Some(creation_error_toast(&e)),
             };
             let _ = tx.send(Msg::SwitchFailed {

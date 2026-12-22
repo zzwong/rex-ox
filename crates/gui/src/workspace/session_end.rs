@@ -1,7 +1,7 @@
 //! Decide whether a window closes or shows a successor when its session ends.
 
 use super::displayed::ShownInventory;
-use super::switching::{DestroyedSuccessor, SessionTarget};
+use super::switching::DestroyedSuccessor;
 use super::*;
 
 #[derive(Debug, PartialEq)]
@@ -135,11 +135,7 @@ impl Workspace {
         let preferred = handover.as_ref().map(|h| h.destination.as_str());
         match self.switches.next_after_destroy(self.displayed.shown_id(), preferred.or(successor)) {
             Some(DestroyedSuccessor::Switch(id)) => {
-                let target = handover.map_or(SessionTarget::Show(None), |h| SessionTarget::HandoverTab {
-                    tab: h.tab,
-                    fallback_to_session: successor == Some(id.as_str()),
-                });
-                self.show_session(id, target);
+                self.request_session_switch(id, handover.map(|h| crate::anything::Aim::Tab(h.tab)));
             }
             Some(DestroyedSuccessor::Create) => self.replace_last_session(),
             None => return,

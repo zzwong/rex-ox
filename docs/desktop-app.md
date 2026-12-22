@@ -1781,8 +1781,8 @@ You can drag a session's only tab. After Rex confirms the move, **Closing
 last tab** decides what happens to the empty session. The window stays where
 it is unless the session it was showing closes because of the move. Then it
 shows the moved tab in its new session, or the usual neighbouring session if
-that tab is no longer available. Dropping outside does nothing for a tab
-from a session the window isn't showing.
+that session has closed too. Dropping outside does nothing for a tab from a
+session the window isn't showing.
 If another client was sizing the moved pane, Rex can release that control
 or give it to this window.
 Over another session's tabs, a line shows where the tab will land:
