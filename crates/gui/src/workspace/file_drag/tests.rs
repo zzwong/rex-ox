@@ -590,6 +590,10 @@ fn a_link_is_named_as_far_as_its_row_shows_it() {
         ("  \u{f0c1} 40 link-file …     -", "40 link-file", true),
         ("  \u{f0c1} 40 link-file →…     -", "40 link-file", true),
         ("  \u{f0c1} 40 link-file…     -", "40 link", false),
+        ("  \u{f0c1} a…draft → b ", "a", false),
+        ("  \u{f0c1} a …draft    ", "a", false),
+        ("  \u{f016} a …draft    ", "a", false),
+        ("  \u{f016} a →…draft   ", "a", false),
         ("  \u{f016} 04 long-lon…     -", "04 long-lon", false),
         ("  \u{f016} 04 long-lon…     -", "04 long-lonX", false),
     ] {

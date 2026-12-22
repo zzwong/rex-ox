@@ -140,15 +140,16 @@ impl BrowserRows {
         // An icon precedes the name.
         let link = cells.next() == Some('\u{f0c1}');
         let Some(cells) = cells.as_str().strip_prefix(' ') else { return false };
+        let blank = |rest: &str| rest.trim_matches(' ').is_empty();
         // A link's name is followed by where it leads, which can be cut from the first cell on.
         if cells.strip_prefix(&*name).is_some_and(|rest| {
             let rest = rest.strip_prefix('/').filter(|_| folder).unwrap_or(rest);
-            [" → ", " …", " →…"].iter().any(|arrow| rest.starts_with(arrow)) || link && rest.starts_with('…')
+            let cut = |arrow: &str| rest.strip_prefix(arrow).is_some_and(|rest| blank(rest) || is_columns(rest));
+            rest.starts_with(" → ") || link && ["…", " …", " →…"].into_iter().any(cut)
         }) {
             return true;
         }
         let drawn = name + if folder { "/" } else { "" };
-        let blank = |rest: &str| rest.trim_matches(' ').is_empty();
         cells.strip_prefix(&drawn).is_some_and(|rest| blank(rest) || is_columns(rest))
             || cells.match_indices('…').any(|(at, cut)| {
                 let rest = &cells[at + cut.len()..];
@@ -384,9 +385,14 @@ impl Workspace {
     /// Sends a released drop once Rex has answered and confirmed that the browser has the focus.
     pub(crate) fn settle_file_drag(&mut self, cx: &mut Context<Self>) {
         self.validate_file_drag();
-        let focused = self.pending_pane_focus().is_none() && !self.displayed.awaiting_view_paint();
+        // Rex can refuse the browser's focus while this runs, so only the shown view counts as proof.
+        let browser = self.main_focused_block().map(str::to_owned);
+        let settled = self.pending_pane_focus().is_none() && !self.displayed.awaiting_view_paint();
         let Some(drag) = self.surface.file_drag.take_if(|drag| {
-            focused && matches!(drag.phase, Phase::Released { .. }) && !matches!(drag.answer, Answer::Waiting)
+            settled
+                && browser.as_deref() == Some(&*drag.source.pane.block)
+                && matches!(drag.phase, Phase::Released { .. })
+                && !matches!(drag.answer, Answer::Waiting)
         }) else {
             return;
         };
