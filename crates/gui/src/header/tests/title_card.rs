@@ -6,7 +6,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     marks::test_scene::SceneProbe,
-    settings::{ToolbarBehavior, ToolbarLayout},
+    settings::{NotificationPosition, ToolbarBehavior, ToolbarLayout},
     tooltip::DELAY,
     workspace::tests::{
         install_test_mirror, install_title_card_test_peer, pin_test_quick_tab, show_test_snapshot,
@@ -19,6 +19,8 @@ const ORIGINAL: &str = "Build output";
 struct Fixture {
     app: HeadlessAppContext,
     ws: WindowHandle<Workspace>,
+    /// The window under the pointer: the workspace's, or one presenting its tab.
+    window: AnyWindowHandle,
     root: Entity<Workspace>,
     probe: SceneProbe,
 }
@@ -98,13 +100,15 @@ fn run_with_pane_drag(name: &str, drag: PaneDrag, test: impl FnOnce(&mut Fixture
         })
         .unwrap();
     let root = ws.root(&mut app).unwrap();
-    let mut f = Fixture { app, ws, root, probe };
+    let mut f = Fixture { app, ws, window: ws.into(), root, probe };
     f.update(|ws, window, cx| {
         window.activate_window();
         ws.surface.window_active = true;
         ws.surface.focus.focus(window, cx);
         assert_eq!(ws.pane_host_label("right"), Some("Lab Beta"));
     });
+    f.app.run_until_parked();
+    assert!(f.update(|_, window, _| window.is_window_active()));
     f.capture();
     assert_eq!(f.read(|ws| ws.can_arm_tiled_drag("right")), drag == PaneDrag::Enabled);
     test(&mut f, &mut drop_queued.unwrap());
@@ -121,7 +125,7 @@ impl Fixture {
 
     fn capture(&mut self) -> Option<PaintedCard> {
         self.app
-            .update_window(self.ws.into(), |_, window, cx| {
+            .update_window(self.window, |_, window, cx| {
                 window.draw(cx).clear(cx);
                 let theme = self.root.read(cx).base_interface_theme();
                 let scene = self.probe.capture(window);
@@ -201,7 +205,7 @@ impl Fixture {
     }
 
     fn send(&mut self, event: PlatformInput) {
-        self.app.update_window(self.ws.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+        self.app.update_window(self.window, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
     }
 
     fn title(&mut self) -> Point<Pixels> {
@@ -222,14 +226,34 @@ impl Fixture {
         self.capture().expect("the card opens over the title")
     }
 
-    fn replace_title(&mut self, text: &str) {
+    fn change_tab(&mut self, change: impl FnOnce(&mut serde_json::Value)) {
         self.update(|ws, _, cx| {
             let mut view = ws.snapshot().raw().clone();
             view["revision"] = json!(view["revision"].as_u64().unwrap() + 1);
-            view["windows"][0]["layers"][0]["blocks"][1]["label"] = json!(text);
+            change(&mut view["windows"][0]);
             show_test_snapshot(ws, view);
             cx.notify();
         });
+    }
+
+    fn replace_title(&mut self, text: &str) {
+        self.change_tab(|tab| tab["layers"][0]["blocks"][1]["label"] = json!(text));
+    }
+
+    fn count_redraws(&mut self) -> (Rc<Cell<usize>>, Subscription) {
+        let redraws = Rc::new(Cell::new(0));
+        let count = redraws.clone();
+        let observer = self.app.update(|cx| cx.observe(&self.root, move |_, _| count.set(count.get() + 1)));
+        (redraws, observer)
+    }
+
+    fn focus_other_window(&mut self, pointer: Point<Pixels>) {
+        let other = self.app.open_window(size(px(200.), px(200.)), |_, cx| cx.new(|_| Empty)).unwrap();
+        self.app.update_window(other.into(), |_, window, _| window.activate_window()).unwrap();
+        self.app.run_until_parked();
+        assert!(!self.app.update_window(self.window, |_, window, _| window.is_window_active()).unwrap());
+        // The test platform puts the mouse at the origin when activation changes; a desktop leaves it alone.
+        self.send(wheel(pointer, 0.));
     }
 
     fn accessible_title_covers_icon(&mut self) -> bool {
@@ -284,6 +308,24 @@ fn motion(position: Point<Pixels>, pressed_button: Option<MouseButton>) -> Platf
 
 fn down(position: Point<Pixels>, button: MouseButton) -> PlatformInput {
     PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() })
+}
+
+fn wheel(position: Point<Pixels>, lines: f32) -> PlatformInput {
+    PlatformInput::Scroll(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., lines)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    })
+}
+
+fn key(key: &'static str) -> PlatformInput {
+    PlatformInput::KeyDown(KeyDownEvent {
+        keystroke: Keystroke::parse(key).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    })
 }
 
 fn up(position: Point<Pixels>, button: MouseButton) -> PlatformInput {
@@ -357,9 +399,7 @@ fn assert_card_without_pane_drag(name: &str, drag: PaneDrag) {
         }
         f.open();
         f.update(Workspace::open_find);
-        assert!(f.capture().is_none(), "Find also hides a card without a drag pill");
-        f.advance(DELAY);
-        assert!(f.capture().is_none(), "Find prevents the card from reopening");
+        assert!(f.capture().is_some(), "Find in the other pane leaves the title uncovered");
         f.update(Workspace::close_find);
         f.send(motion(title + point(px(0.), px(65.)), None));
         f.open();
@@ -376,12 +416,12 @@ fn assert_card_without_pane_drag(name: &str, drag: PaneDrag) {
 }
 
 #[::core::prelude::v1::test]
-fn pane_title_closes_for_overlays() {
-    run("pane_title_closes_for_overlays", |f, _| {
+fn pane_title_card_hides_only_under_an_overlay_that_covers_it() {
+    run("pane_title_card_hides_only_under_an_overlay_that_covers_it", |f, _| {
         let title = f.title();
         type Overlay = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
-        let overlays: [(Overlay, Overlay, &str); 3] = [
-            (Workspace::open_find, Workspace::close_find, "Find"),
+        let overlays: [(Overlay, Overlay, &str, bool); 3] = [
+            (Workspace::open_find, Workspace::close_find, "Find", false),
             (
                 |ws, w, cx| {
                     ws.command_in(Command::ShowProgramResume, w, cx);
@@ -389,6 +429,7 @@ fn pane_title_closes_for_overlays() {
                 },
                 Workspace::close_resume_card,
                 "Program Resume",
+                false,
             ),
             (
                 |ws, w, cx| ws.open_palette(crate::palette::Mode::Commands, w, cx),
@@ -397,16 +438,18 @@ fn pane_title_closes_for_overlays() {
                     cx.notify();
                 },
                 "command palette",
+                true,
             ),
         ];
-        for (open, close, name) in overlays {
+        for (open, close, name, covers) in overlays {
             f.open();
             assert!(f.accessible_title_covers_icon(), "the visible pill is included in the accessible title");
             f.update(open);
             f.capture();
             f.advance(DELAY);
             f.capture();
-            f.read(|ws| assert!(ws.surface.title_hover.rest.is_none(), "no title card behind {name}"));
+            // The card's painted ground can match an overlay's, so ask for the rest instead.
+            f.read(|ws| assert_eq!(ws.surface.title_hover.rest.is_none(), covers, "{name}"));
             assert!(!f.accessible_title_covers_icon(), "the hidden pill is not part of the accessible title");
             f.update(|ws, window, cx| {
                 assert!(ws.surface.drag_pill.is_none(), "the pill is hidden behind {name}");
@@ -491,7 +534,8 @@ fn pane_title_card_reflows_after_title_replacement_and_resize() {
         });
         // Deliver the test window's resize callback with its new bounds and unchanged scale.
         f.app.simulate_window_scale_factor_change(f.ws.into(), scale);
-        let shrunk = f.capture().expect("the card stays up when the pointer is still on the title");
+        // The test platform puts the mouse at the origin on a resize.
+        let shrunk = f.open();
         assert!(shrunk.bounds.top() >= px(0.) && shrunk.bounds.bottom() <= smaller.height);
         assert!(shrunk.title_glyphs < wide.title_glyphs, "the smaller window shows only whole rows");
         assert_eq!(shrunk.detail_glyphs.len(), wide.detail_glyphs.len(), "both detail rows survive the resize");
@@ -547,18 +591,16 @@ fn pane_title_card_dismisses_without_consuming_the_wheel() {
             f.read(|ws| ws.terminals.get("right").unwrap().pane.terminal().unwrap().scrollbar().unwrap().offset)
         };
         let before = offset(f);
-        let scroll = |y| {
-            PlatformInput::Scroll(ScrollEvent {
-                position,
-                delta: ScrollDelta::Lines(point(0., y)),
-                modifiers: Modifiers::default(),
-                touch_phase: TouchPhase::Moved,
-                source: ScrollSource::Pointer,
-            })
-        };
-        f.send(scroll(0.));
-        assert!(f.capture().is_some(), "no displacement leaves the card up");
-        f.send(scroll(5.));
+        let title = f.title();
+        f.send(wheel(title, 0.));
+        assert!(f.capture().is_some(), "no displacement on the title leaves the card up");
+        f.send(wheel(title, 5.));
+        f.assert_hidden("wheel scroll on the title");
+        f.open();
+        f.send(wheel(position, 0.));
+        f.assert_hidden("a still wheel event off the title");
+        f.open();
+        f.send(wheel(position, 5.));
         assert!(offset(f) < before, "the wheel reaches the pane under the card");
         f.assert_hidden("wheel scroll");
         f.open();
@@ -572,14 +614,9 @@ fn pane_title_card_dismisses_without_consuming_the_wheel() {
 fn pane_title_card_dismisses_on_other_input() {
     run("pane_title_card_dismisses_on_other_input", |f, _| {
         let title = f.title();
-        let key = KeyDownEvent {
-            keystroke: Keystroke::parse("escape").unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        };
         let exits = [
             ("leave the pill", motion(title + point(px(0.), px(65.)), None)),
-            ("key press", PlatformInput::KeyDown(key)),
+            ("key press", key("escape")),
             ("middle press", down(title, MouseButton::Middle)),
             ("window exit", PlatformInput::MouseExited(MouseExitEvent { position: title, ..Default::default() })),
             (
@@ -613,5 +650,232 @@ fn pane_title_card_dismisses_on_other_input() {
             show_test_snapshot(ws, view);
         });
         f.assert_hidden("the hovered pane closed");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_hides_under_a_notice() {
+    run("pane_title_card_hides_under_a_notice", |f, _| {
+        // The notice starts below the middle of the header.
+        let title = f.title() + point(px(0.), px(BTN / 2. - 2.));
+        f.send(motion(title, None));
+        f.advance(DELAY);
+        assert!(f.capture().is_some());
+        f.update(|ws, _, cx| {
+            ws.settings.notification_position = NotificationPosition::TopRight;
+            ws.toast("Synthetic notice ".repeat(12), false);
+            cx.notify();
+        });
+        f.assert_hidden("the notice covers the title under a still pointer");
+        f.send(motion(title + point(px(1.), px(0.)), None));
+        f.assert_hidden("the pointer is on the notice");
+        f.update(|ws, _, cx| ws.dismiss_toast(cx));
+        f.open();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_waits_for_the_rename_field_to_close() {
+    run("pane_title_card_waits_for_the_rename_field_to_close", |f, _| {
+        let title = f.title();
+        f.open();
+        f.update(|ws, w, cx| ws.start_rename(crate::rename::Target::Pane("right".into()), w, cx));
+        f.assert_hidden("the field opens under a still pointer");
+        f.send(motion(title + point(px(1.), px(0.)), None));
+        f.assert_hidden("the pointer moves on the title being renamed");
+        f.update(|ws, w, cx| ws.finish_rename(false, w, cx));
+        f.open();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_needs_an_active_window() {
+    run("pane_title_card_needs_an_active_window", |f, _| {
+        let title = f.title();
+        f.open();
+        f.focus_other_window(title);
+        f.assert_hidden("focus leaves with the card up");
+        f.update(|_, w, _| w.activate_window());
+        f.app.run_until_parked();
+        f.send(motion(title + point(px(0.), px(80.)), None));
+        f.send(motion(title, None));
+        f.advance(DELAY / 2);
+        f.focus_other_window(title);
+        f.assert_hidden("focus leaves during the delay");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_follows_a_title_that_shrinks_away() {
+    run("pane_title_card_follows_a_title_that_shrinks_away", |f, _| {
+        f.replace_title(&"W".repeat(40));
+        let far = f.title() + point(px(95.), px(0.));
+        f.send(motion(far, None));
+        f.advance(DELAY);
+        assert!(f.capture().is_some(), "the long title reaches the pointer");
+        f.replace_title("W");
+        f.assert_hidden("the short title ends before the pointer");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_opens_over_the_whole_pill() {
+    run("pane_title_card_opens_over_the_whole_pill", |f, _| {
+        let pane = f.read(|ws| ws.painted_bounds("right").unwrap());
+        // Inside the pill's left end, before the icon's slot.
+        let edge = pane.origin + point(px(PILL_INSET + 0.5), px(HEADER / 2.));
+        let below_icon = pane.origin + point(px(TITLE_ICON_PAD + 1.), px(HEADER / 2. + BTN / 2. - 1.));
+        for at in [edge, below_icon] {
+            f.send(motion(at, None));
+            f.capture();
+            f.read(|ws| assert!(ws.surface.drag_pill.is_some(), "the pill shows at {at:?}"));
+            f.advance(DELAY);
+            assert!(f.capture().is_some(), "the card opens at {at:?}");
+            f.send(motion(pane.center(), None));
+            f.assert_hidden("off the pill");
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_opens_over_a_zoomed_pane() {
+    run("pane_title_card_opens_over_a_zoomed_pane", |f, _| {
+        f.change_tab(|tab| tab["zoomed_block_id"] = json!("right"));
+        f.capture();
+        assert!(f.read(|ws| ws.painted_bounds("right").unwrap()).size.width > px(700.));
+        let card = f.open();
+        f.assert_details(&card, &["~/project", "Lab Beta"]);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_opens_over_a_floating_pane() {
+    run("pane_title_card_opens_over_a_floating_pane", |f, drop_queued| {
+        let covered = f.title();
+        f.change_tab(|tab| {
+            let block = tab["layers"][0]["blocks"].as_array_mut().unwrap().pop().unwrap();
+            tab["layers"][0]["layout"] = json!({"block_id":"left"});
+            tab["layers"].as_array_mut().unwrap().push(json!({"layer_id":"float", "kind":"floating",
+                "bounds":[0.05, 0.0, 0.6, 0.6], "layout":{"block_id":"right"}, "blocks":[block]}));
+        });
+        f.capture();
+        let title = f.title();
+        assert_ne!(title, covered);
+        let card = f.open();
+        f.assert_details(&card, &["~/project", "Lab Beta"]);
+        let left = f.read(|ws| ws.painted_bounds("left").unwrap());
+        f.send(motion(point(title.x + px(150.), left.top() + px(HEADER / 2.)), None));
+        f.assert_hidden("blank space in the floating header, above the tiled pane's own");
+        f.open();
+        f.send(down(title, MouseButton::Left));
+        f.assert_hidden("the press closes the card");
+        f.send(up(title, MouseButton::Left));
+        assert!(!drop_queued());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_opens_in_a_tab_window() {
+    run("pane_title_card_opens_in_a_tab_window", |f, _| {
+        f.window = f.update(|ws, _, cx| ws.open_test_presenter("w", cx));
+        f.app.update_window(f.window, |_, window, _| window.activate_window()).unwrap();
+        f.app.run_until_parked();
+        assert!(f.app.update_window(f.window, |_, window, _| window.is_window_active()).unwrap());
+        let key_of = f.update(|ws, _, _| crate::workspace::SurfaceKey::Presenter(ws.presented_tab("w").unwrap()));
+        f.capture();
+        // The pane is too narrow here to show more than its icon.
+        let icon = point(px(TITLE_ICON_PAD + TITLE_TILE_WIDTH / 2.), px(HEADER / 2.));
+        let title = f.update(|ws, _, _| {
+            ws.with_surface(key_of, |ws| ws.painted_bounds("right").unwrap().origin + icon).unwrap()
+        });
+        let away = title + point(px(0.), px(65.));
+        let shift = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+            modifiers: Modifiers { shift: true, ..Default::default() },
+            capslock: Capslock::default(),
+        });
+        let exits = [
+            ("leaving the title", motion(away, None)),
+            ("key press", key("a")),
+            ("modifier press", shift),
+            ("middle press", down(title, MouseButton::Middle)),
+            ("wheel scroll", wheel(title, 5.)),
+            ("still wheel event off the title", wheel(away, 0.)),
+            ("window exit", PlatformInput::MouseExited(MouseExitEvent { position: title, ..Default::default() })),
+        ];
+        let open = |f: &mut Fixture| {
+            f.send(motion(title, None));
+            assert!(f.capture().is_none(), "the card starts with a delay");
+            f.advance(DELAY);
+            let card = f.capture().expect("the card opens in the tab's window");
+            f.assert_details(&card, &["~/project", "Lab Beta"]);
+        };
+        for (reason, event) in exits {
+            open(f);
+            f.send(event);
+            f.assert_hidden(reason);
+        }
+        open(f);
+        f.focus_other_window(title);
+        f.assert_hidden("focus leaves the tab's window");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_requests_no_spare_redraws() {
+    // Without a drag pill, only the card can ask for a redraw inside one header.
+    run_with_pane_drag("pane_title_card_requests_no_spare_redraws", PaneDrag::UnsupportedServer, |f, _| {
+        let title = f.title();
+        let text = title + point(px(0.), px(120.));
+        let (redraws, _observer) = f.count_redraws();
+        f.send(motion(text, None));
+        for step in 1..4 {
+            f.send(key("shift-a"));
+            f.advance(DELAY);
+            redraws.set(0);
+            f.send(motion(text + point(px(step as f32), px(0.)), None));
+            f.advance(DELAY);
+            assert_eq!(redraws.get(), 0, "a move over the terminal after typing");
+        }
+
+        let blank = title - point(px(0.), px(HEADER / 2. - 1.));
+        f.send(motion(blank, None));
+        f.advance(DELAY);
+        redraws.set(0);
+        f.send(motion(title, None));
+        f.advance(DELAY / 2);
+        f.send(motion(blank, None));
+        f.advance(2 * DELAY);
+        assert_eq!(redraws.get(), 0, "crossing the title inside the delay");
+
+        f.send(motion(title, None));
+        f.advance(DELAY);
+        assert_eq!(redraws.get(), 1, "the delay ends on the title");
+        f.advance(Duration::from_secs(1));
+        assert!(f.capture().is_some());
+        f.advance(Duration::from_secs(1));
+        redraws.set(0);
+        f.send(motion(title + point(px(1.), px(0.)), None));
+        f.advance(Duration::from_secs(5));
+        assert_eq!(redraws.get(), 0, "a settled card");
+        assert!(f.capture().is_some());
+        f.send(motion(blank, None));
+        assert_eq!(redraws.get(), 1, "the card comes down");
+
+        f.open();
+        redraws.set(0);
+        f.send(wheel(text, 0.));
+        assert_eq!(redraws.get(), 1, "a still wheel event off the title takes the card down");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_does_not_repeat_the_host() {
+    run("pane_title_card_does_not_repeat_the_host", |f, _| {
+        f.replace_title("Build · Lab Beta");
+        let card = f.open();
+        f.assert_details(&card, &["~/project"]);
+        f.replace_title("Build CollabLab Beta");
+        let card = f.capture().unwrap();
+        f.assert_details(&card, &["~/project", "Lab Beta"]);
     });
 }

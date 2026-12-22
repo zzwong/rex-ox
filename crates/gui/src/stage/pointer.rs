@@ -327,9 +327,7 @@ impl Workspace {
             move |ev: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     let _ = key.update(&this, cx, |ws, cx| {
-                        if ws.surface.title_hover.track(false) {
-                            ws.redraw_entered_stage(cx);
-                        }
+                        ws.dismiss_title_card(cx);
                         if main {
                             ws.sidebar_swipe.reset();
                         }
@@ -362,8 +360,8 @@ impl Workspace {
                         if main {
                             ws.toolbar_pointer(None, window, cx);
                         }
-                        let dismissed = ws.surface.title_hover.track(false);
-                        if ws.header_pointer(None, cx) || drag_changed || dismissed {
+                        ws.dismiss_title_card(cx);
+                        if ws.header_pointer(None, cx) || drag_changed {
                             ws.redraw_entered_stage(cx);
                         }
                     }
@@ -386,10 +384,8 @@ impl Workspace {
                     let _ = key.update(&this, cx, |ws, cx| ws.mouse_move(ev, stage_hovered, window, cx));
                 } else {
                     let _ = key.update(&this, cx, |ws, cx| {
-                        if (ev.pressed_button.is_some() || cx.has_active_drag()) && ws.surface.title_hover.track(false)
-                        {
-                            ws.redraw_entered_stage(cx);
-                        }
+                        ws.surface.title_hover.armed = ev.pressed_button.is_none();
+                        ws.follow_title(&stage, window, cx);
                         if main
                             && ws.sidebar_swipe.pending()
                             && (!ws.sidebar_swipe_allowed(ev.modifiers, window, cx)
@@ -489,12 +485,8 @@ impl Workspace {
             let finger = ev.source == ScrollSource::Pointer && gpui_linux::current_scroll_is_finger();
             if phase == DispatchPhase::Capture {
                 let _ = key.update(&this, cx, |ws, cx| {
-                    let delta = ev.delta.pixel_delta(px(1.0));
-                    if [delta.x, delta.y].into_iter().map(Pixels::as_f32).any(|d| d.is_finite() && d != 0.0)
-                        && ws.surface.title_hover.track(false)
-                    {
-                        ws.redraw_entered_stage(cx);
-                    }
+                    ws.surface.title_hover.armed &= ev.delta.pixel_delta(px(1.0)) == Point::default();
+                    ws.follow_title(&stage, window, cx);
                     if ws.pane_drag_captures_pointer() {
                         if main {
                             ws.sidebar_swipe.reset();
@@ -1314,8 +1306,7 @@ impl Workspace {
             Some(Drag::Report { .. }) => unreachable!("reports are handled before local gestures"),
             None => {
                 let pointer = stage_hovered.then_some(ev.position);
-                let track_title = self.surface.key.allows_stage_input() && stage_hovered && ev.pressed_button.is_none();
-                let headers = self.surface.title_hover.track(track_title) | self.header_pointer(pointer, cx);
+                let headers = self.header_pointer(pointer, cx);
                 self.hover_link(pointer, ev.modifiers.control, cx);
                 if !stage_hovered {
                     if self.surface.hovered_divider.take().is_some() || headers {

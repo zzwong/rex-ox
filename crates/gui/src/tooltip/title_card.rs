@@ -16,10 +16,11 @@ impl Card {
     ) -> Option<Self> {
         let width = (stage.width - px(2.0 * EDGE)).min(MAX_WIDTH) - 2 * CARD_PAD;
         let height = stage.height - px(2.0 * EDGE) - 2 * WRAPPED_INSET;
-        let title_rows = ((height / WRAPPED_LINE) as usize).checked_sub(details.iter().flatten().count())?;
-        if width <= px(0.0) || title_rows == 0 {
-            return None;
-        }
+        let rows = (height / WRAPPED_LINE) as usize;
+        let details: Vec<_> = details.into_iter().flatten().collect();
+        // A stage too short for everything loses the folder first, then the host.
+        let details = &details[details.len().saturating_sub(rows.checked_sub(1)?)..];
+        let title_rows = rows - details.len();
         let fit = |text, ink| fit_line(text, width, ink, window);
         let mut lines = Vec::new();
         for row in 0..title_rows {
@@ -36,7 +37,7 @@ impl Card {
             lines.push(line);
             title = title[end..].trim_start();
         }
-        for detail in details.into_iter().flatten() {
+        for detail in details {
             let (line, end) = fit(detail, muted)?;
             lines.push(if end == detail.len() { line } else { ellipsize(&detail[..end], width, muted, window)? });
         }
@@ -140,6 +141,26 @@ mod tests {
             for (line, start) in lines[1..].iter().zip(["W", "~/", "Lab "]) {
                 assert!(line.text.starts_with(start) && line.text.ends_with(ELLIPSIS), "{}", line.text);
                 assert!(line.width <= card.size.width - 2 * CARD_PAD);
+            }
+        })
+        .unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn pane_title_card_layout_drops_the_folder_then_the_host() {
+        let mut app = HeadlessAppContext::new(Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans")));
+        let win = app.open_window(size(px(240.), px(96.)), |_, cx| cx.new(|_| Empty)).unwrap();
+        win.update(&mut app, |_, w, _| {
+            for (rows, expected) in
+                [(3, &["Title", "~/project", "Lab Beta"][..]), (2, &["Title", "Lab Beta"]), (1, &["Title"]), (0, &[])]
+            {
+                let stage = size(px(240.), rows * WRAPPED_LINE + 2 * WRAPPED_INSET + px(2. * EDGE));
+                let card = Card::pane_title("Title", [Some("~/project"), Some("Lab Beta")], [color(0); 2], stage, w);
+                let lines = card.map_or(Vec::new(), |card| {
+                    let CardText::PaneTitle(lines) = card.text else { panic!("expected pane title rows") };
+                    lines.into_iter().map(|line| line.text.to_string()).collect()
+                });
+                assert_eq!(lines, expected, "{rows} rows");
             }
         })
         .unwrap();

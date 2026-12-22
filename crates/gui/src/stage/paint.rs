@@ -526,7 +526,7 @@ impl Workspace {
         let StageFrame { hits, now, mut moving, pointer, .. } = frame;
         self.surface.painted_drag_pills.clear();
         self.surface.painted_header_buttons.clear();
-        self.surface.title_hover.painted = None;
+        self.surface.title_hover.painted.clear();
         let style = self.motion;
         let Some(m) = self.surface.metrics.clone() else {
             self.surface.cursor_blink_timer = None;
@@ -880,7 +880,10 @@ impl Workspace {
         if self.surface.drag.is_none() {
             moving |= self.update_hovered_button(hovered_button.map(|hit| (hit.key, hit.btn)), cx);
         }
-        self.paint_tooltip(bounds, &interface, now, &mut moving, window, cx);
+        if pointer.is_some() {
+            self.paint_tooltip(bounds, &interface, now, &mut moving, window, cx);
+        }
+        self.paint_title_card(&hits.stage, &interface, &mut moving, window, cx);
         self.register_mouse(&hits, window, cx);
         if self.stage_input_in(window) {
             let handle_ws = cx.entity();

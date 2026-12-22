@@ -63,42 +63,12 @@ mod accessibility;
 pub(crate) use accessibility::{HeaderAction, HeaderNode};
 pub(crate) mod title;
 use title::HeaderTitle;
+mod title_hover;
+pub(crate) use title_hover::TitleHover;
 #[cfg(test)]
 mod window_controls_tests;
 
 use HeaderBtn::{Close, Dock, Float as FloatButton, Minimize, SplitDown, SplitRight, Zoom};
-
-#[derive(Default)]
-pub(crate) struct TitleHover {
-    tracking: bool,
-    pub(crate) painted: Option<(String, TitleArea)>,
-    rest: Option<(String, Instant)>,
-}
-
-impl TitleHover {
-    pub(crate) fn track(&mut self, tracking: bool) -> bool {
-        self.rest.take_if(|_| !tracking);
-        std::mem::replace(&mut self.tracking, tracking) != tracking
-    }
-}
-
-pub(crate) struct TitleArea {
-    icon: Option<Bounds<Pixels>>,
-    text: Option<Bounds<Pixels>>,
-}
-
-impl TitleArea {
-    fn contains(&self, at: Point<Pixels>) -> bool {
-        [self.icon, self.text].into_iter().flatten().any(|r| r.contains(&at))
-    }
-
-    fn bounds(&self) -> Option<Bounds<Pixels>> {
-        match (self.icon, self.text) {
-            (Some(icon), Some(text)) => Some(icon.union(&text)),
-            (icon, text) => icon.or(text),
-        }
-    }
-}
 
 const TILED: &[HeaderBtn] = &[SplitRight, SplitDown, FloatButton, Zoom, Close];
 const ZOOMED: &[HeaderBtn] = &[Zoom, Close];
@@ -564,35 +534,30 @@ fn shows_title_icon(max: f32, label: Option<&TitleLine>) -> bool {
     max >= TITLE_MIN && label.is_none_or(|l| l.beside_icon)
 }
 
+/// Where `paint_title` draws, for hovering.
 fn title_area(
     bar: Bounds<Pixels>,
     label: Option<&TitleLine>,
     icon: TitleIcon,
     max: f32,
-    clip: Bounds<Pixels>,
     window: &Window,
-) -> TitleArea {
-    let clipped = |bounds: Bounds<Pixels>| {
-        let bounds = bounds.intersect(&clip);
-        (!bounds.is_empty()).then_some(bounds)
+) -> Option<Bounds<Pixels>> {
+    let area = if let TitleIcon::Handle { bounds, .. } = icon {
+        bounds
+    } else {
+        let icon = shows_title_icon(max, label).then(|| {
+            let glyph = matches!(icon, TitleIcon::Glyph(_));
+            let size = if glyph { size(px(ICON), px(ICON)) } else { tile_paint::dimensions(TITLE_TILE_HEIGHT) };
+            tile_paint::centered(title_icon(bar), size, window)
+        });
+        let text = label.map(|l| {
+            let height = l.line.ascent + l.line.descent;
+            Bounds::new(point(l.at.x, l.at.y + (bar.size.height - height) / 2.0), size(l.line.width, height))
+        });
+        icon.into_iter().chain(text).reduce(|a, b| a.union(&b))?
     };
-    let icon = shows_title_icon(max, label).then(|| {
-        let slot = title_icon(bar);
-        match icon {
-            TitleIcon::Shell { .. } | TitleIcon::Program(_) => {
-                tile_paint::centered(slot, tile_paint::dimensions(TITLE_TILE_HEIGHT), window)
-            }
-            TitleIcon::Glyph(_) | TitleIcon::Handle { .. } => {
-                Bounds::new(slot.center() - point(px(ICON / 2.), px(ICON / 2.)), size(px(ICON), px(ICON)))
-            }
-        }
-    });
-    let text = label.map(|l| {
-        let height = l.line.ascent + l.line.descent;
-        let top = l.at.y + (bar.size.height - height) / 2.0;
-        Bounds::new(point(l.at.x, top), size(l.line.width, height))
-    });
-    TitleArea { icon: icon.and_then(clipped), text: text.and_then(clipped) }
+    let area = area.intersect(&window.content_mask().bounds);
+    (!area.is_empty()).then_some(area)
 }
 
 /// The icon and title at a bar's left, in no more than `max` width.
@@ -863,16 +828,11 @@ impl Workspace {
         let mut changed = surface.map(|(s, _, _)| s.key()) != old;
         if let Some((Surface::Tiled(block), _, p)) = surface
             && !changed
+            && let Some(area) = self.surface.painted_drag_pills.get(block)
         {
-            if let Some(area) = self.surface.painted_drag_pills.get(block) {
-                changed |= area.contains(&p) != previous.is_some_and(|p| area.contains(&p));
-            }
-            if let Some((key, area)) = &self.surface.title_hover.painted {
-                changed |= key == block && (area.contains(p) != previous.is_some_and(|p| area.contains(p)));
-            }
+            changed |= area.contains(&p) != previous.is_some_and(|p| area.contains(&p));
         }
         let btn = surface.and_then(|(s, r, p)| self.button_on(s, r, p)).map(|h| (h.key, h.btn));
-        self.surface.title_hover.rest.take_if(|_| changed);
         self.surface.pointer = p;
         changed |= self.refresh_header_hover(at);
         self.update_hovered_button(btn, cx) || changed
@@ -905,19 +865,18 @@ impl Workspace {
         self.surface.hovered_btn = btn;
         self.surface.btn_hover_at = Instant::now();
         if self.surface.hovered_btn.is_some() {
-            self.wake_header_tooltip(cx);
+            self.tooltip_wake(cx).detach();
         }
         true
     }
 
-    fn wake_header_tooltip(&self, cx: &mut Context<Self>) {
-        // The tooltip comes up after a rest, which nothing else redraws for.
+    /// A tooltip comes up after a rest, which nothing else redraws for.
+    fn tooltip_wake(&self, cx: &mut Context<Self>) -> Task<()> {
         let key = self.surface.key;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(crate::tooltip::DELAY).await;
             key.update(&this, cx, |ws, cx| ws.redraw_entered_stage(cx));
         })
-        .detach();
     }
 
     /// Shows the focused pane's bar for a moment when bars are hidden or
@@ -1243,10 +1202,9 @@ impl Workspace {
         };
         let HeaderLayout { title, toggle, buttons } = layout;
         window.with_content_mask(Some(ContentMask { bounds: r }), |window| {
-            if hovered && self.surface.title_hover.tracking && self.header_live(block) {
-                let clip = window.content_mask().bounds;
-                let area = title_area(title, line.as_ref(), icon, title_max, clip, window);
-                self.surface.title_hover.painted = Some((block.to_owned(), area));
+            if self.header_live(block) {
+                let area = title_area(title, line.as_ref(), icon, title_max, window);
+                self.surface.title_hover.painted.extend(area.map(|area| (block.to_owned(), area)));
             }
             if let Some(t) = toggle {
                 crate::bounds::painted("toggle-sidebar", t, window);
@@ -1355,6 +1313,8 @@ impl Workspace {
         let artwork = window.with_content_mask(Some(ContentMask { bounds: f_b }), |window| {
             let label = HeaderTitle { base: &presentation.title, host: self.pane_host_label(&block) };
             let line = title_line(layout.title, label, ink, title_max, false, window);
+            let area = title_area(layout.title, line.as_ref(), icon, title_max, window);
+            self.surface.title_hover.painted.extend(area.map(|area| (block.clone(), area)));
             let artwork = paint_title(layout.title, line, icon, ink[0], title_max, window, cx);
             for (btn, b) in layout.buttons {
                 if crate::bounds::enabled() && !animating {
@@ -1392,65 +1352,20 @@ impl Workspace {
         }
     }
 
-    fn title_tooltip(
-        &mut self,
-        anchor: Option<(String, Bounds<Pixels>)>,
-        stage: Size<Pixels>,
-        theme: &Theme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<(Bounds<Pixels>, crate::tooltip::Card, f32)> {
-        let Some((block, bounds)) = anchor else {
-            self.surface.title_hover.rest = None;
-            return None;
-        };
-        let now = cx.background_executor().now();
-        if self.surface.title_hover.rest.as_ref().is_none_or(|(id, _)| *id != block) {
-            self.surface.title_hover.rest = Some((block, now));
-            self.wake_header_tooltip(cx);
-            return None;
-        }
-        let (block, since) = self.surface.title_hover.rest.as_ref()?;
-        let rest = now.duration_since(*since).as_secs_f32() - crate::tooltip::DELAY.as_secs_f32();
-        let show = crate::tooltip::show_for(rest, self.motion)?;
-        let title = self.block_presentation(block).title;
-        let folder = self.activity.terminals.get(block).and_then(|term| {
-            let cwd = term.cwd.as_deref().and_then(crate::activity::clean_title_text)?;
-            let home = term.home.as_deref().and_then(crate::activity::clean_title_text);
-            let folder = crate::block_view::title_directory(&cwd, home.as_deref());
-            (!title.ends_with(&cwd) && !title.ends_with(&folder)).then_some(folder)
-        });
-        let details = [folder.as_deref(), self.pane_host_label(block)];
-        let ink = [theme.text, theme.muted].map(|rgb| alpha(rgb, show));
-        Some((bounds, crate::tooltip::Card::pane_title(&title, details, ink, stage, window)?, show))
-    }
-
+    /// The name of the hovered button, once the pointer has rested on it.
     pub fn paint_tooltip(
-        &mut self,
+        &self,
         stage: Bounds<Pixels>,
         interface: &Theme,
         now: Instant,
         moving: &mut bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
         if self.surface.drag.is_some() {
-            self.surface.title_hover.track(false);
             return;
         }
-        let Some((key, btn)) = self.surface.hovered_btn.clone() else {
-            let anchor = self.surface.title_hover.painted.as_ref().and_then(|(block, area)| {
-                let at = self.title_pointer(block, self.surface.pointer, window, cx.has_active_drag())?;
-                area.bounds().filter(|_| area.contains(at)).map(|bounds| (block.clone(), bounds))
-            });
-            if let Some((anchor, card, show)) = self.title_tooltip(anchor, stage.size, interface, window, cx) {
-                *moving |= show < 1.0;
-                let placed = crate::tooltip::place(anchor, card.size, stage, crate::tooltip::Side::Below);
-                card.paint(placed, show, interface.raised, interface.faint, window, cx);
-            }
-            return;
-        };
-        self.surface.title_hover.rest = None;
+        let Some((key, btn)) = self.surface.hovered_btn.clone() else { return };
         let Some(p) = self.surface.pointer else { return };
         let Some(hit) = self.button_at(p).filter(|h| h.key == key && h.btn == btn) else { return };
         let rest = now.duration_since(self.surface.btn_hover_at).as_secs_f32() - crate::tooltip::DELAY.as_secs_f32();

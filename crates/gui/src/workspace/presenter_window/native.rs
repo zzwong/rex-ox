@@ -453,6 +453,7 @@ impl Render for PresenterWindow {
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
                 if let Some(key) = this.stage {
                     key.update(&this.owner, cx, |ws, cx| {
+                        ws.dismiss_title_card(cx);
                         ws.hover_link(ws.surface.pointer, ev.modifiers.control, cx);
                     });
                 }
