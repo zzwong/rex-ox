@@ -62,8 +62,8 @@ impl EmptyPreedit {
 }
 
 impl Workspace {
-    /// Field bindings such as Enter run before key listeners, so list row keys and Shift+Delete in **Filter Tabs** go here.
-    pub(super) fn intercept_list_row_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
+    /// Dismiss hover cards and route list row keys before GPUI handles field bindings.
+    pub(super) fn intercept_window_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
         let id = window.window_handle().window_id();
         let this = cx.entity().downgrade();
         cx.intercept_keystrokes(move |ev, window, cx| {
@@ -71,6 +71,9 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |ws, cx| {
+                if ws.surface.title_hover.track(false) {
+                    ws.redraw_entered_stage(cx);
+                }
                 if ws.switcher_is_open() {
                     return;
                 }

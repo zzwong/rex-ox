@@ -420,7 +420,7 @@ impl Workspace {
             activity_grouping: Default::default(),
             tab_menu: None,
             _tab_menu_keys: Self::intercept_tab_menu_keys(window, cx),
-            _list_row_keys: Self::intercept_list_row_keys(window, cx),
+            _window_keys: Self::intercept_window_keys(window, cx),
             settings_window: None,
             server_version: None,
             onboarding_steps: HashMap::new(),

@@ -879,9 +879,7 @@ impl Workspace {
         if self.surface.drag.is_none() {
             moving |= self.update_hovered_button(hovered_button.map(|hit| (hit.key, hit.btn)), cx);
         }
-        if pointer.is_some() {
-            self.paint_tooltip(bounds, &interface, now, &mut moving, window, cx);
-        }
+        self.paint_tooltip(bounds, &interface, now, &mut moving, window, cx);
         self.register_mouse(&hits, window, cx);
         if self.stage_input_in(window) {
             let handle_ws = cx.entity();

@@ -336,12 +336,20 @@ impl Element for Gated {
     }
 }
 
-/// A tooltip's label and keys, shaped and ready to place.
+enum CardText {
+    Control(Box<ShapedLine>, Option<crate::keycaps::Keycaps>),
+    Wrapped(Vec<WrappedLine>),
+}
+
+/// A tooltip's text, shaped and ready to place.
 pub(crate) struct Card {
-    label: ShapedLine,
-    hint: Option<crate::keycaps::Keycaps>,
+    text: CardText,
     pub size: Size<Pixels>,
 }
+
+const CARD_PAD: Pixels = px(9.0);
+const WRAPPED_LINE: Pixels = px(17.0);
+const WRAPPED_INSET: Pixels = px(5.0);
 
 impl Card {
     pub(crate) fn new(label: &str, hint: Option<&str>, show: f32, theme: &Theme, window: &mut Window) -> Self {
@@ -351,8 +359,28 @@ impl Card {
         };
         let hint_line = hint.map(|h| crate::keycaps::Keycaps::new(h, alpha(theme.muted, show), window));
         let gap = if hint_line.is_some() { 10.0 } else { 0.0 };
-        let w = label_line.width.as_f32() + gap + hint_line.as_ref().map_or(0.0, |l| l.width.as_f32()) + 18.0;
-        Self { label: label_line, hint: hint_line, size: size(px(w), px(HEIGHT)) }
+        let w = label_line.width + px(gap) + hint_line.as_ref().map_or(px(0.0), |l| l.width) + 2 * CARD_PAD;
+        Self { text: CardText::Control(Box::new(label_line), hint_line), size: size(w, px(HEIGHT)) }
+    }
+
+    pub(crate) fn wrapped(
+        rows: impl IntoIterator<Item = (String, Hsla)>,
+        stage: Size<Pixels>,
+        window: &mut Window,
+    ) -> Option<Self> {
+        let limit = (stage.width - px(2.0 * EDGE)).min(px(320.0)) - 2 * CARD_PAD;
+        let height = stage.height - px(2.0 * EDGE);
+        if limit <= px(0.0) || height < WRAPPED_LINE + 2 * WRAPPED_INSET {
+            return None;
+        }
+        let mut lines = Vec::new();
+        for (text, ink) in rows {
+            let run = ui_run(&text, ink, FontWeight::NORMAL);
+            lines.extend(window.text_system().shape_text(text.into(), px(12.0), &[run], Some(limit), None).ok()?);
+        }
+        let w = lines.iter().map(|l| l.width()).max().unwrap_or_default() + 2 * CARD_PAD;
+        let h = lines.iter().map(|l| l.size(WRAPPED_LINE).height).sum::<Pixels>() + 2 * WRAPPED_INSET;
+        Some(Self { text: CardText::Wrapped(lines), size: size(w, h.min(height)) })
     }
 
     pub(crate) fn paint(
@@ -384,11 +412,23 @@ impl Card {
             alpha(edge, 0.45 * show),
             BorderStyle::Solid,
         ));
-        let _ =
-            self.label.paint(point(b.origin.x + px(9.0), b.origin.y), px(HEIGHT), TextAlign::Left, None, window, cx);
-        if let Some(keys) = &self.hint {
-            let at = point(b.right() - px(9.0) - keys.width, b.origin.y + px((HEIGHT - crate::keycaps::HEIGHT) / 2.0));
-            keys.paint(at, window, cx);
+        let x = b.left() + CARD_PAD;
+        match &self.text {
+            CardText::Control(label, hint) => {
+                let _ = label.paint(point(x, b.top()), px(HEIGHT), TextAlign::Left, None, window, cx);
+                if let Some(keys) = hint {
+                    let at =
+                        point(b.right() - CARD_PAD - keys.width, b.top() + px((HEIGHT - crate::keycaps::HEIGHT) / 2.0));
+                    keys.paint(at, window, cx);
+                }
+            }
+            CardText::Wrapped(lines) => window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+                let mut y = b.top() + WRAPPED_INSET;
+                for line in lines {
+                    let _ = line.paint(point(x, y), WRAPPED_LINE, TextAlign::Left, None, window, cx);
+                    y += line.size(WRAPPED_LINE).height;
+                }
+            }),
         }
     }
 }

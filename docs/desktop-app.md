@@ -1124,6 +1124,10 @@ header buttons, and the pill holds only the icon when no title fits. With
 **Toolbar layout** set to **Left** or **Right**, dragging the empty part of a
 header moves the window.
 
+Rest the pointer on a tiled pane's icon or title to read its full title.
+The card wraps long titles and shows the folder if it isn't already at the
+end of the title. It also shows the host label for a pane on another host.
+
 Within the same session, you can also drag a pane to another tab:
 
 - Hold over another tab in the tab strip, or its row in the sidebar, for

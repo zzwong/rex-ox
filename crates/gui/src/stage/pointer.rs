@@ -327,6 +327,9 @@ impl Workspace {
             move |ev: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     let _ = key.update(&this, cx, |ws, cx| {
+                        if ws.surface.title_hover.track(false) {
+                            ws.redraw_entered_stage(cx);
+                        }
                         if main {
                             ws.sidebar_swipe.reset();
                         }
@@ -359,7 +362,8 @@ impl Workspace {
                         if main {
                             ws.toolbar_pointer(None, window, cx);
                         }
-                        if ws.header_pointer(None, cx) || drag_changed {
+                        let dismissed = ws.surface.title_hover.track(false);
+                        if ws.header_pointer(None, cx) || drag_changed || dismissed {
                             ws.redraw_entered_stage(cx);
                         }
                     }
@@ -382,6 +386,10 @@ impl Workspace {
                     let _ = key.update(&this, cx, |ws, cx| ws.mouse_move(ev, stage_hovered, window, cx));
                 } else {
                     let _ = key.update(&this, cx, |ws, cx| {
+                        if (ev.pressed_button.is_some() || cx.has_active_drag()) && ws.surface.title_hover.track(false)
+                        {
+                            ws.redraw_entered_stage(cx);
+                        }
                         if main
                             && ws.sidebar_swipe.pending()
                             && (!ws.sidebar_swipe_allowed(ev.modifiers, window, cx)
@@ -1300,7 +1308,8 @@ impl Workspace {
             Some(Drag::Report { .. }) => unreachable!("reports are handled before local gestures"),
             None => {
                 let pointer = stage_hovered.then_some(ev.position);
-                let headers = self.header_pointer(pointer, cx);
+                let track_title = self.surface.key.allows_stage_input() && stage_hovered && ev.pressed_button.is_none();
+                let headers = self.surface.title_hover.track(track_title) | self.header_pointer(pointer, cx);
                 self.hover_link(pointer, ev.modifiers.control, cx);
                 if !stage_hovered {
                     if self.surface.hovered_divider.take().is_some() || headers {

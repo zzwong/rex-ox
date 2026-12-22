@@ -397,7 +397,7 @@ pub struct Workspace {
     pub activity_grouping: crate::activity::Grouping,
     pub tab_menu: Option<crate::tab_menu::TabMenu>,
     _tab_menu_keys: Subscription,
-    _list_row_keys: Subscription,
+    _window_keys: Subscription,
     pub settings_window: Option<WindowHandle<crate::settings_window::SettingsWindow>>,
     /// The server's own version, read once the connection is up.
     pub server_version: Option<rex_core::session::ServerVersion>,
