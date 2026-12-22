@@ -125,11 +125,12 @@ impl Render for Workspace {
         self.tab_reorder.begin_frame(navigation && self.tab_transfer_allowed(window, cx), window);
         let layout = self.settings.toolbar_layout;
         let horizontal = !layout.has_sidebar();
-        let content_width = if navigation { self.sidebar_content_width(viewport.width.as_f32()) } else { 0.0 };
-        let target = if navigation && self.sidebar_open && !horizontal { content_width } else { 0.0 };
-        if target == 0.0 || !window.is_visible() || self.sidebar_resize.is_some_and(|drag| drag.layout != layout) {
+        let sidebar_out = navigation && self.sidebar_open && !horizontal;
+        if !sidebar_out || !window.is_visible() {
             self.sidebar_resize = None;
         }
+        let content_width = if navigation { self.sidebar_content_width(viewport.width.as_f32()) } else { 0.0 };
+        let target = if sidebar_out { content_width } else { 0.0 };
         let layout_changed = std::mem::take(&mut self.toolbar.layout_changed);
         if !navigation {
             self.sidebar.snap(0.0);
@@ -170,7 +171,7 @@ impl Render for Workspace {
             self.toolbar.reveal.snap(0.0);
             0.0
         } else if folds {
-            let target = self.toolbar_reveal_target(now, window, cx);
+            let target = self.toolbar_reveal_target(window, cx);
             if layout_changed {
                 self.toolbar.reveal.snap(target);
             } else {

@@ -246,6 +246,7 @@ pub struct Toolbar {
     kept_in_view: Option<(String, bool)>,
     /// Window button widths, visible strip width and space for each tab number.
     tab_view: ([f32; 2], f32, f32),
+    tabs_reframed: bool,
     chip_press: Spring,
     pane_drop: PaneDropStrip,
     pub claim: Option<Claim>,
@@ -272,6 +273,7 @@ impl Toolbar {
             scroll: Spring::pixels(0.0, Feel::Move),
             kept_in_view: None,
             tab_view: Default::default(),
+            tabs_reframed: false,
             chip_press: Spring::new(0.0, Feel::Quick),
             pane_drop: PaneDropStrip::default(),
             claim: None,
@@ -450,6 +452,11 @@ impl Workspace {
                 .is_some_and(|tab| tab.visible_at_target(old_scroll, old_view_w));
 
         let style = self.motion;
+        // The first draw at the new edge may be after the toolbar unfolds.
+        let reframed = std::mem::take(&mut self.toolbar.tabs_reframed);
+        if reframed {
+            self.toolbar.leaving.clear();
+        }
         // Follow keyboard focus even before the user activates that tab.
         let max_scroll = (content_w - view_w).max(0.0);
         let focused_at = pills
@@ -483,7 +490,9 @@ impl Workspace {
         let track = self.tab_reorder.track(&self.toolbar.session, Axis::X);
         let moving = self.tab_reorder.moving(&track);
         let strip_style = if keep_visible && overflow && view_w < old_view_w && !moving { Style::Off } else { style };
-        let scroll = self.toolbar.scroll.step(strip_style, now);
+        let width_style = if reframed { Style::Off } else { strip_style };
+        let position_style = if moving { strip_style } else { width_style };
+        let scroll = self.toolbar.scroll.step(width_style, now);
         *animating |= !self.toolbar.scroll.settled();
         // A still lane draws the pills where they sit; only a drag or a
         // landing builds the slots it moves them between.
@@ -506,7 +515,7 @@ impl Workspace {
                 if self.toolbar.tab_focus.remove(&id).is_some_and(|focus| focus.contains_focused(window, cx)) {
                     self.surface.focus.focus(window, cx);
                 }
-                if style != Style::Off {
+                if !reframed && style != Style::Off {
                     let mut shown = Spring::new(1.0, TOOLBAR_TAB);
                     shown.set(0.0);
                     self.toolbar.leaving.push(Leaving { title, x, w, shown });
@@ -546,8 +555,8 @@ impl Workspace {
                 PillMotion { x: Spring::pixels(tx, TOOLBAR_TAB), w }
             });
             m.place(tx, tw, landing.as_deref() == Some(p.id.as_str()));
-            let (x, lifted) = tabs.step(i, tx, &mut m.x, strip_style, now);
-            let w = m.w.step(strip_style, now);
+            let (x, lifted) = tabs.step(i, tx, &mut m.x, position_style, now);
+            let w = m.w.step(width_style, now);
             *animating |= !m.x.settled() || !m.w.settled();
             if tabs.has_landed(i, lifted) {
                 self.tab_reorder.landed();
@@ -706,6 +715,7 @@ impl Workspace {
 
         let track = div()
             .id("tab-track")
+            .debug_selector(|| "tab-track".into())
             .role(Role::TabList)
             .aria_label("Tabs")
             .relative()
@@ -760,8 +770,6 @@ impl Workspace {
             }));
         let tail =
             div().relative().flex_1().h_full().min_w_0().map(|d| self.toolbar.pane_drop.watch(d, DropPart::Tail));
-        // The reveal slides the strip in from the left. The margin belongs
-        // to the strip, so what it clips is the lifted chip and not itself.
         let strip =
             div().flex().items_center().flex_1().min_w(px(track_w)).h_full().overflow_hidden().child(track).child(tail);
 
@@ -770,6 +778,7 @@ impl Workspace {
             .map(|d| self.toolbar.pane_drop.watch(d, DropPart::Session));
         div()
             .id("workspace-toolbar")
+            .debug_selector(|| "workspace-toolbar".into())
             .role(Role::Toolbar)
             .aria_label("Workspace toolbar")
             .track_focus(&self.toolbar.focus)
@@ -843,6 +852,8 @@ impl Workspace {
 #[cfg(test)]
 pub const CONTROLS_W: f32 = 78.0;
 
+#[cfg(test)]
+mod edge_tests;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]

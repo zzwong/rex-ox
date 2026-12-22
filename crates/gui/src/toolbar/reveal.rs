@@ -1,7 +1,5 @@
 //! How far the toolbar row is out, from the layout setting, the pointer, the linger and **Reveal Toolbar**.
 
-use std::time::Instant;
-
 use gpui_kit::{prelude::*, *};
 
 use super::{TOOLBAR_H, TOOLBAR_LINGER, TOOLBAR_REVEAL, TOOLBAR_STRIP};
@@ -61,6 +59,7 @@ impl Workspace {
     /// Moves the chrome from the `from` layout to the one in the settings,
     /// closing what was open from the old toolbar.
     pub fn follow_toolbar_layout(&mut self, from: ToolbarLayout, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_resize = None;
         self.settle_open(window, cx);
         self.close_switcher(window, cx);
         self.close_activity(window, cx);
@@ -80,6 +79,9 @@ impl Workspace {
                 self.prune_unused_ssh_tunnels(cx);
             }
         }
+        if !from.has_sidebar() && !to.has_sidebar() && from != to {
+            self.toolbar.tabs_reframed = true;
+        }
         if from.is_below() != to.is_below() {
             let height = chrome::frame_viewport(window).height.as_f32();
             self.toolbar.pointer_y = self.toolbar.pointer_y.map(|y| height - y);
@@ -90,7 +92,8 @@ impl Workspace {
 
     /// The reveal the toolbar wants now, from where the pointer is and what
     /// is open around it, and the bookkeeping the hover linger needs.
-    pub fn toolbar_reveal_target(&mut self, now: Instant, window: &Window, cx: &App) -> f32 {
+    pub fn toolbar_reveal_target(&mut self, window: &Window, cx: &mut Context<Self>) -> f32 {
+        let now = cx.background_executor().now();
         let pointer_y = self.toolbar.pointer_y;
         let reveal = self.toolbar.reveal.value();
         // Leaving the toolbar and its strip starts the wait; coming back ends it.
@@ -99,6 +102,14 @@ impl Workspace {
             self.toolbar.left_at = None;
         } else if self.toolbar.left_at.is_none() && pointer_y.is_some() {
             self.toolbar.left_at = Some(now);
+            // An edge change can start the linger without any pointer event.
+            if self.settings.toolbar_behavior == ToolbarBehavior::ShowOnHover {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(TOOLBAR_LINGER).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
         }
         let left_long_enough =
             self.toolbar.left_at.is_none_or(|at| now.saturating_duration_since(at) >= TOOLBAR_LINGER);
@@ -135,16 +146,8 @@ impl Workspace {
     pub fn toolbar_pointer(&mut self, at: Option<(f32, f32)>, window: &Window, cx: &mut Context<Self>) {
         let below = self.settings.toolbar_layout.is_below();
         self.toolbar.pointer_y = at.map(|(y, h)| if below { h - y } else { y });
-        let was_out = self.toolbar.left_at.is_some();
         let before = self.toolbar.reveal.target();
-        let target = self.toolbar_reveal_target(Instant::now(), window, cx);
-        if !was_out && self.toolbar.left_at.is_some() && target > 0.0 {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(TOOLBAR_LINGER).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
+        let target = self.toolbar_reveal_target(window, cx);
         if target != before {
             cx.notify();
         }
@@ -157,7 +160,7 @@ impl Workspace {
         }
         self.after_palette_closed(window, cx, |ws, window, cx| {
             let Some(id) = ws.main_tab_id().map(str::to_owned) else { return };
-            ws.toolbar.revealed_until = Some(Instant::now() + TOOLBAR_REVEAL);
+            ws.toolbar.revealed_until = Some(cx.background_executor().now() + TOOLBAR_REVEAL);
             cx.on_next_frame(window, move |ws, window, cx| {
                 if ws.main_tab_id() == Some(id.as_str())
                     && ws.stage_input_in(window)
@@ -182,7 +185,7 @@ impl Workspace {
         if self.settings.toolbar_behavior != ToolbarBehavior::Hidden {
             return;
         }
-        self.toolbar.revealed_until = Some(Instant::now() + TOOLBAR_REVEAL);
+        self.toolbar.revealed_until = Some(cx.background_executor().now() + TOOLBAR_REVEAL);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TOOLBAR_REVEAL).await;
             let _ = this.update(cx, |_, cx| cx.notify());

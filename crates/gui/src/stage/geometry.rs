@@ -849,10 +849,6 @@ impl Workspace {
         for (block, rect) in &placement.panes {
             if interactive {
                 self.ensure_stream(block);
-                if toolbar_layout_changed && let Some(mut t) = self.terminals.present(block) {
-                    // A cut paints the mirror at its original cell size until the resized grid arrives.
-                    t.forget_resize_preview();
-                }
             }
             let route = self.scroll_route_for(block);
             if self.surface.scroll_rows.get(block).is_some_and(|rows| Some(rows.route) != route) {
@@ -905,7 +901,13 @@ impl Workspace {
             }
             match self.surface.pane_motion.get_mut(block) {
                 // A moving sidebar changes the stage's scale, but the gaps between panes stay fixed.
-                Some(s) if stage_reframed && s.settled() => s.snap(*rect),
+                Some(s)
+                    if stage_reframed
+                        && s.settled()
+                        && placement.same_pane_geometry(&self.surface.placement, block) =>
+                {
+                    s.snap(*rect);
+                }
                 Some(s) => relaid |= s.set_as(*rect, feel),
                 None => {
                     relaid = true;

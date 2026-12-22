@@ -287,6 +287,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let bar = div()
             .id("titlebar")
+            .debug_selector(|| "titlebar".into())
             .h(px(bar_h))
             .flex_shrink_0()
             .when(theme.high_contrast, |d| d.bg(color(theme.chrome)).text_color(color(theme.text)));
