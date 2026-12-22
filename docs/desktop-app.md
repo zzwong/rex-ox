@@ -1146,6 +1146,12 @@ confirm a drop, `rex-gui` reports it and refreshes the view without
 retrying; check the refreshed layout before trying a cross-tab drop again,
 because a multi-step route can leave a partial change.
 
+When you drop a pane into a new tab, `rex-gui` pauses typing once Rex has made
+the tab, until the window shows the pane there. It discards keys typed during
+the pause, as it does when you switch tabs. If Rex refuses the drop, typing
+resumes in the tab you started from. If Rex doesn't answer, typing resumes
+after a new read of the session, or after 30 seconds at the latest.
+
 A pane that changes size can reflow before the server applies the new size:
 while a gap or the sidebar edge is dragged, a pane is split or zoomed, the
 window is resized or the text size changes. The reflow is the one the

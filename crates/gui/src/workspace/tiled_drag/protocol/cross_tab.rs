@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use anyhow::{Context as _, Result, anyhow};
 use rex_core::session::create::{Direction, MalformedCreateReply, Side};
 
@@ -6,6 +8,8 @@ use super::{super::presentation::only_block, *};
 const HORIZONTAL: &str = "horizontal";
 const AFTER: &str = "after";
 const TERMINAL_MISSING: &str = "This Rex server doesn't offer terminal panes.";
+/// Covers one unanswered request and one unanswered recovery read, at 15 seconds each.
+const INPUT_PAUSE_LIMIT: Duration = Duration::from_secs(30);
 
 async fn check_shell_creator(ctl: &Control, connection: u64) -> Result<()> {
     let creators = ctl
@@ -175,7 +179,7 @@ impl CrossPlan {
         job: &PaneDrop,
         ctl: &Control,
         first: Result<CrossFirst>,
-        announce_holder: impl FnOnce(&str, Option<&str>),
+        announce_holder: impl FnOnce(&str, Option<&str>) -> oneshot::Receiver<()>,
     ) -> (Option<Value>, Option<anyhow::Error>) {
         let moved = self.move_and_clean_up(job, ctl, first, announce_holder).await;
         // Reconcile failures too. The first change may have landed even if a
@@ -203,8 +207,10 @@ impl CrossPlan {
         let Some(block) = self.focus.correction(job, view, landed) else { return (Some(raw), None) };
         let focus = session::FocusRequest::Block(block.to_owned());
         let focused = ctl.call_on_connection(job.connection, focus.method(), focus.payload(&job.session)).await;
-        if focused.is_err() {
-            return (Some(raw), Some(FocusUnconfirmed.into()));
+        if let Err(error) = focused {
+            // An unanswered request may have moved focus, so the view read before it proves nothing.
+            let view = (!control::is_outcome_unknown(&error)).then_some(raw);
+            return (view, Some(FocusUnconfirmed.into()));
         }
         // Do not hand the GUI the pre-correction active tab as the final view.
         match job.read_view(ctl).await {
@@ -220,7 +226,7 @@ impl CrossPlan {
         job: &PaneDrop,
         ctl: &Control,
         first: Result<CrossFirst>,
-        announce_holder: impl FnOnce(&str, Option<&str>),
+        announce_holder: impl FnOnce(&str, Option<&str>) -> oneshot::Receiver<()>,
     ) -> Result<Option<String>> {
         let context = match self.placement {
             Placement::Beside { .. } => {
@@ -245,7 +251,8 @@ impl CrossPlan {
             }
         };
         if matches!(self.placement, Placement::NewTab) {
-            announce_holder(holder, created_window.as_deref());
+            // The move can change Rex's focus, so typing must pause before it is sent.
+            let _ = announce_holder(holder, created_window.as_deref()).await;
         }
         let moved = ctl.call_on_connection(job.connection, MOVE, job.move_payload(holder, HORIZONTAL, AFTER)).await;
         // The close stays behind the move on this connection, even if the
@@ -287,6 +294,7 @@ struct Pending {
     destination: Option<String>,
     holder: Option<String>,
     holder_window: Option<String>,
+    input_paused: Option<Instant>,
     view: DropView,
 }
 
@@ -315,6 +323,14 @@ impl Pending {
                 .filter(|&id| id != self.origin)
         })
     }
+
+    fn pauses_input(&self, view: SessionView<'_>) -> bool {
+        self.input_paused.is_some_and(|since| since.elapsed() < INPUT_PAUSE_LIMIT)
+            // The drop leaves focus on its source, so no later step can move focus from this view.
+            && !view
+                .active_window()
+                .is_some_and(|w| w.id() != Some(&self.origin) && w.focused_block_id() == Some(&self.source))
+    }
 }
 
 impl PendingDrops {
@@ -331,9 +347,22 @@ impl PendingDrops {
             destination: job.route.window().map(str::to_owned),
             holder: None,
             holder_window: None,
+            input_paused: None,
             view: DropView::Queued,
         });
         id
+    }
+
+    #[cfg(test)]
+    pub(super) fn next(&self) -> u64 {
+        self.next
+    }
+
+    #[cfg(test)]
+    pub(super) fn expire_input_pause(&mut self) {
+        for pending in &mut self.entries {
+            pending.input_paused = Instant::now().checked_sub(INPUT_PAUSE_LIMIT);
+        }
     }
 
     pub(super) fn authorize(&mut self, id: u64) {
@@ -362,6 +391,11 @@ impl Workspace {
 
     pub(in crate::workspace) fn shown_pane_drop_pending(&self) -> bool {
         self.shown_pane_drops().next().is_some()
+    }
+
+    /// A new-tab drop can move Rex's focus before the window shows it.
+    pub(in crate::workspace) fn pane_drop_pauses_input(&self) -> bool {
+        self.shown_pane_drops().any(|p| p.pauses_input(self.snapshot()))
     }
 
     pub(crate) fn pane_drop_blocks_balance(&self, window: &str) -> bool {
@@ -417,6 +451,12 @@ impl Workspace {
         if let Some(pending) = self.pane_drop_pending.get_mut(id).filter(|p| p.control_id == control_id) {
             pending.holder = Some(holder);
             pending.holder_window = window;
+            pending.input_paused = Some(Instant::now());
+        }
+        if self.pane_drop_pauses_input()
+            && let Some(input) = &self.input
+        {
+            input.invalidate_unaddressed_keys();
         }
     }
 
@@ -469,6 +509,8 @@ impl Workspace {
                     // layout. Use it to trigger one new read, not to lift the
                     // guard or to repeat any mutation.
                     pending.view = DropView::AwaitNewer { revision: floor, job: Box::new(job.clone()) };
+                    // No request is left to wait for, and a newer view may never come.
+                    pending.input_paused = None;
                 }
                 return;
             }

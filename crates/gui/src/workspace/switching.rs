@@ -174,6 +174,7 @@ impl Workspace {
         self.switches.cycling_host()
             || self.pending_session_destination().is_some()
             || self.pending_tab_choice().is_some()
+            || self.pane_drop_pauses_input()
     }
 
     fn pending_tab_choice(&self) -> Option<(SessionChoice, &str)> {
@@ -409,7 +410,7 @@ impl Workspace {
             return false;
         }
         self.clear_key_repeat();
-        let message = if self.pending_tab_choice().is_some() {
+        let message = if self.pending_tab_choice().is_some() || self.pane_drop_pauses_input() {
             "Input wasn’t sent while switching tabs."
         } else {
             "Input wasn’t sent while switching sessions."
