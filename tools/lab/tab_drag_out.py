@@ -860,9 +860,14 @@ class ProductDrag(DragCheck):
 
     def hidden_drops(self, layout, tab, before):
         """Move the same running tab from hidden to hidden, then into the shown session."""
+        def terminal_state(session, pane):
+            process = self.observer.call("block.method", session_id=session, block_id=pane, method="process", args={})
+            return process["child"]["pid"], self.cli(["capture", "-s", session, "-b", pane, "--trim"])
+
         label = "Lab Transit"
         self.cli(["new", label, "-c", str(self.lab.home), "--", "/bin/sh", "-i"])
         transit = next(s["session_id"] for s in self.sessions() if s["label"] == label)
+        self.observer.call("session.attach", session_id=transit)
         try:
             for source, destination, anchor in ((self.peer_session, transit, None), (transit, self.sid, before)):
                 self.surface = self.buffer(self.source)
@@ -880,6 +885,9 @@ class ProductDrag(DragCheck):
                 order.insert(len(order) if anchor is None else order.index(anchor), tab)
                 fixture = self.fixtures[tab]
                 sample = fixture.sample(time.monotonic() + 8, self.lab.check_interrupt)
+                (pane,) = origin.panes[tab]
+                pid, output = terminal_state(source, pane)
+                need(pid > 0 and output.strip(), "missing process or output before the hidden drop")
                 positions = {actor: len(path.read_text()) for actor, path in self.audits.items()}
                 self.drag("sidebar", "transfer", start, target, False)
                 self.wait_for("the hidden tab to land", lambda:
@@ -890,9 +898,8 @@ class ProductDrag(DragCheck):
                 need(all(self.view(sid)["active_window_id"] == wid for sid, wid in active.items()),
                      "the drop changed an active tab")
                 landed = View.read(self.observer, destination)
-                need(landed.panes[tab] == origin.panes[tab] and all(
-                    landed.owners[pane] == origin.owners[pane] for pane in landed.panes[tab]),
-                    "the drop changed the moved tab's panes or their owners")
+                need(landed.panes[tab] == origin.panes[tab], "the drop changed the moved tab's panes")
+                need(terminal_state(destination, pane) == (pid, output), "the drop changed the pane's process or output")
                 after = fixture.sample(time.monotonic() + 8, self.lab.check_interrupt)
                 need(after.grid == sample.grid and after.counts == sample.counts == (0, 0, 0),
                      "the hidden drop changed the PTY grid or sent terminal input")

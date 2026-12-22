@@ -47,6 +47,12 @@ fn draw(cx: &mut VisualTestContext) {
     });
 }
 
+fn type_during_drag(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("j");
+    draw(cx);
+    assert!(cx.update(|window, _| window.last_input_was_keyboard()));
+}
+
 fn at(cx: &mut VisualTestContext, selector: &'static str) -> Point<Pixels> {
     cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not shown")).center()
 }
@@ -125,6 +131,7 @@ fn moves_to_the_slot_under_the_pointer(name: &str, layout: ToolbarLayout, stride
             let case = format!("{session} row {row} at {part}");
             let (from, to) = (at(cx, "sidebar-title:w:other"), slot(cx, session, row, part));
             drag(cx, from, to, stride);
+            type_during_drag(cx);
             let edge = slot(cx, session, line_row, line_end).y.as_f32() - 2.0 * line_end;
             let drawn = lines(ws, cx);
             assert!(matches!(drawn[..], [y] if (y - edge).abs() <= 1.0), "{case}: {drawn:?}, expected {edge}");
@@ -506,6 +513,9 @@ fn moves_to_the_named_session(name: &str, stride: f32) {
     fixture(name, |ws, cx, jobs| {
         let (from, to) = (at(cx, "sidebar-title:w:other"), at(cx, "session-name:d"));
         drag(cx, from, to, stride);
+        type_during_drag(cx);
+        let wash = ws.update(cx, |ws, _, _| crate::theme::alpha(ws.interface_theme().accent, 0.30)).unwrap();
+        assert!(cx.update(|window, _| window.painted_quads().iter().any(|quad| quad.background == wash.into())));
         assert_eq!(highlighted(ws, cx).as_deref(), Some("d"));
         release(cx, to);
         let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("the drop sent no move") };
@@ -878,6 +888,7 @@ fn release_over_the_buttons(name: &str, layout: ToolbarLayout) {
             draw(cx);
             draw(cx);
             assert!(cx.debug_bounds("session-buttons:d").is_some(), "the row lost its hover: {case}");
+            type_during_drag(cx);
             let lit = highlighted(ws, cx);
             release(cx, over);
             let said = ws.update(cx, |ws, _, _| ws.toast.take().map(|toast| toast.text.to_string())).unwrap();

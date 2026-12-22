@@ -52,7 +52,8 @@ impl Labels {
     }
 
     pub(super) fn target_at(&self, host: &str, source: &str, window: &Window) -> Option<Target> {
-        self.target(host, source, |hitbox| hitbox.is_hovered(window))
+        // A drag uses the pointer hit even when typing suppresses GPUI's hover styles.
+        self.target(host, source, |hitbox| hitbox.should_handle_scroll(window))
     }
 
     /// Forgets the last drag's line, which can still be on screen when the next drag starts.
@@ -107,7 +108,7 @@ impl Labels {
                 // GPUI has resolved the frame's hitboxes by paint, including
                 // clipping and any overlays inserted after the sidebar.
                 if let Some(wash) = tint
-                    && paint_labels.with_hit(|h| h.is_hovered(window), |label| label.hitbox.id) == Some(id)
+                    && paint_labels.with_hit(|h| h.should_handle_scroll(window), |label| label.hitbox.id) == Some(id)
                 {
                     window.paint_quad(fill(bounds, wash).corner_radii(px(5.0)));
                 }
@@ -181,7 +182,7 @@ impl TabReorder {
             },
             move |_, halves, window, _| {
                 let Some(line) = line else { return };
-                let hit = paint_labels.with_hit(|h| h.is_hovered(window), |label| label.hitbox.id);
+                let hit = paint_labels.with_hit(|h| h.should_handle_scroll(window), |label| label.hitbox.id);
                 if let Some((id, edge)) = halves.into_iter().find(|(id, _)| hit == Some(*id)) {
                     window.paint_quad(fill(edge, line));
                     paint_labels.0.borrow_mut().iter_mut().for_each(|label| label.lined |= label.hitbox.id == id);
@@ -216,7 +217,7 @@ impl Workspace {
     /// The name or slot under the pointer that shows it would take the tab.
     #[cfg(test)]
     pub(crate) fn highlighted_target(&self, window: &Window) -> Option<Target> {
-        let target = self.tab_reorder.labels.with_hit(|h| h.is_hovered(window), |label| label.target.clone())??;
+        let target = self.tab_reorder.labels.with_hit(|h| h.should_handle_scroll(window), |l| l.target.clone())??;
         self.takes_dragged_tab(&target.host, &target.session, target.slot).then_some(target)
     }
 

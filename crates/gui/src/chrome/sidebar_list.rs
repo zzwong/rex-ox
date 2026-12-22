@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use gpui_kit::{component::input::Input, prelude::*, *};
+use gpui_kit::{HoverListenerMode::InputModalityIndependent, component::input::Input, prelude::*, *};
 
 use super::{
     TITLE_H, frame_resize_clearance, frame_viewport, hint_tip, hover_tracker, icon_button, sidebar_resize, sidebar_ui,
@@ -1462,6 +1462,7 @@ impl Workspace {
                 .bg(alpha(theme.raised, 0.7 * hover))
                 .cursor_pointer()
                 .on_hover(hover_tracker(key_owned))
+                .when(self.tab_reorder.carrying(), |d| d.hover_listener_mode(InputModalityIndependent))
                 .active(|s| s.bg(alpha(theme.raised, 1.0))),
             probed,
         )

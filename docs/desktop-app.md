@@ -1745,6 +1745,8 @@ add it at the end, or between that session's tabs to choose its place.
 Dragging doesn't switch sessions or follow the moved tab. If you drag a tab
 from a session the window isn't showing, the window keeps showing the same
 tab, keyboard focus stays where it was, and dropping outside does nothing.
+If another client was sizing the moved pane, Rex can release that control
+or give it to this window.
 Over another session's tabs, a line shows where the tab will land:
 above a row while the pointer is in its upper half, below it in the lower
 half. The lower half of the last row, and the **No tabs** row of an empty
