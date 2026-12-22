@@ -67,7 +67,183 @@ fn release(cx: &mut VisualTestContext, at: Point<Pixels>) {
 }
 
 fn highlighted(ws: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
-    ws.update(cx, |ws, window, _| ws.highlighted_session(window)).unwrap()
+    target(ws, cx).map(|target| target.session)
+}
+
+fn target(ws: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Option<Target> {
+    ws.update(cx, |ws, window, _| ws.highlighted_target(window)).unwrap()
+}
+
+/// A point `part` of the way down the nth tab row under a session's name.
+fn slot(cx: &mut VisualTestContext, name: &'static str, row: usize, part: f32) -> Point<Pixels> {
+    let step = at(cx, "sidebar-title:w:other").y - at(cx, "sidebar-title:w:w").y;
+    let name = at(cx, name);
+    point(name.x, name.y + step * (row as f32 + 0.5 + part))
+}
+
+/// The top edges of the slot lines painted across a row.
+fn lines(ws: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Vec<f32> {
+    let line = ws.update(cx, |ws, _, _| crate::chrome::slot_line_color(&ws.interface_theme())).unwrap();
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let quads = window.painted_quads().into_iter();
+        quads
+            .filter(|quad| quad.background == crate::theme::color(line).into())
+            .map(|quad| quad.bounds.map(|p| p.0 / scale))
+            .filter(|bounds| bounds.size.height == 2.0 && bounds.size.width > 100.0)
+            .map(|bounds| bounds.origin.y)
+            .collect()
+    })
+}
+
+fn moves_to_the_slot_under_the_pointer(name: &str, layout: ToolbarLayout, stride: f32) {
+    fixture(name, |ws, cx, jobs| {
+        ws.update(cx, |ws, _, _| {
+            ws.settings.toolbar_layout = layout;
+            ws.sidebar_state.cache_view("d", &view("d", 4, &[]));
+        })
+        .unwrap();
+        draw(cx);
+        draw(cx);
+        let (birch, d) = ("session-name:birch", "session-name:d");
+        for (session, row, part, before, line_row, line_end) in [
+            (birch, 0, 0.25, Some("b1"), 0, 0.0),
+            (birch, 0, 0.75, Some("b2"), 0, 1.0),
+            (birch, 1, 0.25, Some("b2"), 1, 0.0),
+            (birch, 1, 0.75, None, 1, 1.0),
+            (d, 0, 0.25, None, 0, 0.0),
+            (d, 0, 0.75, None, 0, 0.0),
+        ] {
+            let case = format!("{session} row {row} at {part}");
+            let (from, to) = (at(cx, "sidebar-title:w:other"), slot(cx, session, row, part));
+            drag(cx, from, to, stride);
+            let edge = slot(cx, session, line_row, line_end).y.as_f32() - 2.0 * line_end;
+            let drawn = lines(ws, cx);
+            assert!(matches!(drawn[..], [y] if (y - edge).abs() <= 1.0), "{case}: {drawn:?}, expected {edge}");
+            release(cx, to);
+            let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("{case}: the drop sent no move") };
+            assert_eq!((job.source.as_str(), job.tab.as_str()), ("s", "other"), "{case}");
+            assert_eq!(Some(job.destination.as_str()), session.strip_prefix("session-name:"), "{case}");
+            assert_eq!(job.before.as_deref(), before, "{case}");
+            assert_unmoved(ws, cx, jobs, &case);
+            assert!(lines(ws, cx).is_empty(), "{case}: the line outlived the drag");
+            ws.update(cx, |ws, _, _| ws.tab_transfers.pending = None).unwrap();
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_slow_drag_lands_in_the_slot_under_the_pointer_on_the_left() {
+    let name = "a_slow_drag_lands_in_the_slot_under_the_pointer_on_the_left";
+    moves_to_the_slot_under_the_pointer(name, ToolbarLayout::Left, SLOW);
+}
+
+#[::core::prelude::v1::test]
+fn a_quick_drag_lands_in_the_slot_under_the_pointer_on_the_right() {
+    let name = "a_quick_drag_lands_in_the_slot_under_the_pointer_on_the_right";
+    moves_to_the_slot_under_the_pointer(name, ToolbarLayout::Right, JUMP);
+}
+
+#[::core::prelude::v1::test]
+fn a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once() {
+    fixture("a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once", |ws, cx, jobs| {
+        let (from, to) = (at(cx, "sidebar-title:w:other"), slot(cx, "session-name:birch", 0, 0.25));
+        drag(cx, from, to, SLOW);
+        assert_eq!(target(ws, cx).unwrap().before.as_deref(), Some("b1"));
+        ws.update(cx, |ws, _, _| ws.sidebar_state.cache_view("birch", &view("birch", 5, &["b2"]))).unwrap();
+        draw(cx);
+        assert_eq!(target(ws, cx).unwrap().before.as_deref(), Some("b2"));
+        release(cx, to);
+        let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("the drop sent no move") };
+
+        let mut sent = Vec::new();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let outcome = rt.block_on(job.transfer(|_, method, args| {
+            sent.push((method, args));
+            std::future::ready(match method {
+                "session.view" => Ok(view("s", 5, &["w", "other"])),
+                _ => Err(anyhow::anyhow!("not_found: no such window")),
+            })
+        }));
+        let args = json!({"session_id": "s", "window_id": "other", "to_session_id": "birch", "focus": false,
+            "before_window_id": "b2"});
+        assert_eq!(sent, [("session.view", json!({"session_id": "s"})), ("session.transfer_window", args)]);
+        ws.update(cx, |ws, _, cx| {
+            let stamp = Stamp { incarnation: ws.incarnation(), connection: ws.accepted_epoch() };
+            ws.tab_transferred(stamp, outcome, cx);
+            assert!(ws.toast.take().unwrap().text.starts_with("Couldn't move the tab: not_found"));
+            assert!(!ws.tab_transfer_pending());
+        })
+        .unwrap();
+        assert_unmoved(ws, cx, jobs, "refused");
+    });
+}
+
+/// Drags over the point and releases there: no line, no notice of its own and no move.
+fn takes_no_drop(
+    ws: WindowHandle<Workspace>,
+    cx: &mut VisualTestContext,
+    jobs: &mut ordered_queue::OrderedRx,
+    to: Point<Pixels>,
+    case: &str,
+) {
+    let from = at(cx, "sidebar-title:w:other");
+    let said = |ws: &Workspace| ws.toast.as_ref().map(|toast| toast.text.to_string());
+    let before = ws.update(cx, |ws, _, _| said(ws)).unwrap();
+    drag(cx, from, to, SLOW);
+    draw(cx);
+    assert_eq!((target(ws, cx), lines(ws, cx)), (None, vec![]), "{case}");
+    release(cx, to);
+    assert_eq!(ws.update(cx, |ws, _, _| said(ws)).unwrap(), before, "{case}");
+    assert_unmoved(ws, cx, jobs, case);
+}
+
+#[::core::prelude::v1::test]
+fn covered_and_clipped_rows_take_no_drop() {
+    fixture("covered_and_clipped_rows_take_no_drop", |ws, cx, jobs| {
+        let (from, row) = (at(cx, "sidebar-title:w:other"), slot(cx, "session-name:birch", 1, 0.25));
+        drag(cx, from, row, SLOW);
+        draw(cx);
+        let close = at(cx, "debug-sidebar-close:birch:b2");
+        cx.simulate_keystrokes("escape");
+        release(cx, row);
+        takes_no_drop(ws, cx, jobs, close, "a close button");
+
+        let list = ws.update(cx, |ws, _, _| ws.sidebar_scroll.bounds()).unwrap();
+        let (seen, hidden) = (slot(cx, "session-name:birch", 1, 0.2), slot(cx, "session-name:birch", 1, 0.8));
+        let edge = slot(cx, "session-name:birch", 1, 0.5).y;
+        cx.simulate_resize(size(px(1000.0), px(700.0) - (list.bottom() - edge)));
+        draw(cx);
+        draw(cx);
+        takes_no_drop(ws, cx, jobs, hidden, "the clipped half of a row");
+        drag(cx, from, seen, SLOW);
+        assert_eq!(target(ws, cx).unwrap().before.as_deref(), Some("b2"), "the half still in view");
+        cx.simulate_keystrokes("escape");
+        release(cx, seen);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_row_under_a_notice_takes_no_drop() {
+    fixture("a_row_under_a_notice_takes_no_drop", |ws, cx, jobs| {
+        ws.update(cx, |ws, _, _| {
+            ws.settings.notification_position = crate::settings::NotificationPosition::TopLeft;
+            load_sessions(ws, &["birch", "s", "d"]);
+        })
+        .unwrap();
+        draw(cx);
+        let (from, to) = (at(cx, "sidebar-title:w:other"), slot(cx, "session-name:birch", 0, 0.75));
+        drag(cx, from, to, SLOW);
+        assert!(target(ws, cx).is_some());
+        cx.simulate_keystrokes("escape");
+        release(cx, to);
+        ws.update(cx, |ws, _, _| {
+            ws.toast("This notification covers the row", true);
+            ws.toast.as_mut().unwrap().start -= Duration::from_millis(300);
+        })
+        .unwrap();
+        takes_no_drop(ws, cx, jobs, to, "a notice");
+    });
 }
 
 /// Nothing was sent: neither a queued move nor a reorder, which skips the queue.
@@ -125,7 +301,7 @@ fn a_refused_drop_says_why_and_sends_nothing() {
         let mut refused = |cx: &mut VisualTestContext, from, to, why: &str| {
             drag(cx, from, to, SLOW);
             assert!(ws.update(cx, |ws, _, _| ws.toast.is_none()).unwrap(), "a held tab already said: {why}");
-            assert_eq!(highlighted(ws, cx), None, "{why}");
+            assert_eq!((highlighted(ws, cx), lines(ws, cx)), (None, vec![]), "{why}");
             release(cx, to);
             let said = ws.update(cx, |ws, _, _| ws.toast.take().map(|toast| toast.text.to_string())).unwrap();
             assert_eq!(said.as_deref(), Some(why));
@@ -134,7 +310,7 @@ fn a_refused_drop_says_why_and_sends_nothing() {
         let (w, other, d) = (at(cx, "sidebar-title:w:w"), at(cx, "sidebar-title:w:other"), at(cx, "session-name:d"));
         let birch = at(cx, "session-name:birch");
         let birch_tab = point(other.x, birch.y + (other.y - w.y));
-        for to in [d, at(cx, "session-name:s")] {
+        for to in [d, at(cx, "session-name:s"), w] {
             refused(cx, birch_tab, to, "Show this session to move its tabs");
         }
 
@@ -151,7 +327,9 @@ fn a_refused_drop_says_why_and_sends_nothing() {
                 stamp
             })
             .unwrap();
+        let slot = slot(cx, "session-name:birch", 0, 0.25);
         refused(cx, other, birch, "Another tab move is pending");
+        refused(cx, other, slot, "Another tab move is pending");
         ws.update(cx, |ws, _, _| {
             ws.tab_transfers.finish_new_window(stamp);
             ws.sidebar_state.note_tab_transfer("s", 9);
@@ -190,10 +368,11 @@ fn a_cancelled_drag_and_a_release_off_every_name_stay_silent() {
     fixture("a_cancelled_drag_and_a_release_off_every_name_stay_silent", |ws, cx, jobs| {
         let (from, to) = (at(cx, "sidebar-title:w:other"), at(cx, "session-name:d"));
         let gap = point(to.x, to.y + px(120.0));
-        for (to, escape) in [(to, true), (gap, false), (at(cx, "session-name:s"), false)] {
+        let slot = slot(cx, "session-name:birch", 0, 0.25);
+        for (to, escape) in [(to, true), (slot, true), (gap, false), (at(cx, "session-name:s"), false)] {
             drag(cx, from, to, SLOW);
             if escape {
-                assert_eq!(highlighted(ws, cx).as_deref(), Some("d"));
+                assert!(highlighted(ws, cx).is_some());
                 cx.simulate_keystrokes("escape");
                 draw(cx);
             }

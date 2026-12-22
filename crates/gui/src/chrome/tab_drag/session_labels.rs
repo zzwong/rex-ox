@@ -9,17 +9,21 @@ use crate::workspace::Workspace;
 pub(super) struct Labels(Rc<RefCell<Vec<Label>>>);
 
 struct Label {
-    /// None for the buttons drawn over a name, which take no drop.
+    /// None for the buttons drawn over a name or a row, which take no drop.
     target: Option<Target>,
     hitbox: Hitbox,
 }
 
-/// The session whose name a tab was dropped on.
+/// Where a release puts the tab: a session, and the tab there it lands before.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Target {
     pub host: String,
     pub session: String,
+    /// None is the end of the session.
+    pub before: Option<String>,
 }
+
+const SLOT_LINE: Pixels = px(2.0);
 
 impl Labels {
     pub fn clear(&self) {
@@ -33,10 +37,12 @@ impl Labels {
     }
 
     fn with_hit<R>(&self, hit: impl Fn(&Hitbox) -> bool, read: impl FnOnce(&Label) -> R) -> Option<R> {
-        self.0.borrow().iter().rev().find(|label| hit(&label.hitbox)).map(read)
+        let labels = self.0.borrow();
+        // A row is recorded after its close button, so the last hit alone would let the row win.
+        labels.iter().rev().filter(|label| hit(&label.hitbox)).min_by_key(|label| label.target.is_some()).map(read)
     }
 
-    /// The name under the pointer, unless it is the one the tab came from: `source` on `host`.
+    /// The name or slot under the pointer, unless it is in the session the tab came from: `source` on `host`.
     fn target(&self, host: &str, source: &str, hit: impl Fn(&Hitbox) -> bool) -> Option<Target> {
         self.with_hit(hit, |label| label.target.clone())?.filter(|to| to.host != host || to.session != source)
     }
@@ -48,7 +54,7 @@ impl Labels {
     #[cfg(test)]
     pub(super) fn record_rect(&self, host: String, session: String, bounds: Bounds<Pixels>, clip: Bounds<Pixels>) {
         self.record(
-            Some(Target { host, session }),
+            Some(Target { host, session, before: None }),
             Hitbox {
                 id: HitboxId::placeholder(),
                 bounds,
@@ -64,7 +70,7 @@ impl Labels {
     }
 
     fn watch(&self, label: AnyElement, host: &str, session: &str, tint: Option<Hsla>) -> AnyElement {
-        let target = Target { host: host.to_owned(), session: session.to_owned() };
+        let target = Target { host: host.to_owned(), session: session.to_owned(), before: None };
         let labels = self.clone();
         let paint_labels = labels.clone();
         let wash = canvas(
@@ -109,8 +115,57 @@ impl TabReorder {
         self.labels.watch(label, host, session, wash)
     }
 
-    /// Keeps drops off the name under these buttons; blocking the mouse would end the row's hover and hide them.
-    pub(in crate::chrome) fn cover_session_name(&self, buttons: Div) -> Div {
+    /// Lets a tab row take a drop: the upper half before `tab`, the lower half before `next`. No `tab` is an empty session.
+    pub(in crate::chrome) fn drop_slots(
+        &self,
+        host: &str,
+        session: &str,
+        tab: Option<&str>,
+        next: Option<&str>,
+        line: Option<Hsla>,
+    ) -> Option<impl IntoElement + use<>> {
+        if !self.transfer_preview {
+            return None;
+        }
+        let empty = tab.is_none();
+        let targets = [tab, next].map(|before| Target {
+            host: host.to_owned(),
+            session: session.to_owned(),
+            before: before.map(str::to_owned),
+        });
+        let labels = self.labels.clone();
+        let paint_labels = labels.clone();
+        let slots = canvas(
+            move |bounds, window, _| {
+                let half = size(bounds.size.width, bounds.size.height / 2.0);
+                let mut origin = bounds.origin;
+                targets.map(|target| {
+                    let hitbox = window.insert_hitbox(Bounds { origin, size: half }, HitboxBehavior::Normal);
+                    origin.y += half.height;
+                    let id = hitbox.id;
+                    labels.record(Some(target), hitbox);
+                    id
+                })
+            },
+            move |bounds, [upper, lower], window, _| {
+                let Some(line) = line else { return };
+                let hit = paint_labels.with_hit(|h| h.is_hovered(window), |label| label.hitbox.id);
+                let y = if hit == Some(upper) || (empty && hit == Some(lower)) {
+                    bounds.top()
+                } else if hit == Some(lower) {
+                    bounds.bottom() - SLOT_LINE
+                } else {
+                    return;
+                };
+                let edge = Bounds { origin: point(bounds.left(), y), size: size(bounds.size.width, SLOT_LINE) };
+                window.paint_quad(fill(edge, line));
+            },
+        );
+        Some(slots.absolute().inset_0())
+    }
+
+    /// Keeps drops off what these buttons cover; blocking the mouse would end the row's hover and hide them.
+    pub(in crate::chrome) fn cover_drops<T: ParentElement + Styled>(&self, buttons: T) -> T {
         let labels = self.labels.clone();
         let cover = canvas(
             move |bounds, window, _| labels.record(None, window.insert_hitbox(bounds, HitboxBehavior::Normal)),
@@ -130,11 +185,11 @@ impl Workspace {
             })
     }
 
-    /// The session whose name is highlighted under the pointer.
+    /// The name or slot under the pointer that shows it would take the tab.
     #[cfg(test)]
-    pub(crate) fn highlighted_session(&self, window: &Window) -> Option<String> {
+    pub(crate) fn highlighted_target(&self, window: &Window) -> Option<Target> {
         let target = self.tab_reorder.labels.with_hit(|h| h.is_hovered(window), |label| label.target.clone())??;
-        self.takes_dragged_tab(&target.host, &target.session).then_some(target.session)
+        self.takes_dragged_tab(&target.host, &target.session).then_some(target)
     }
 
     pub(in crate::chrome) fn session_names_take_drops(&self, window: &Window, cx: &Context<Self>) -> bool {
@@ -230,7 +285,8 @@ mod tests {
         labels.record_rect("here".into(), "folded-1".into(), bounds(4.0, 0.0, 70.0, 15.0), clip);
         labels.record_rect("here".into(), "folded-2".into(), bounds(4.0, 18.0, 70.0, 15.0), clip);
         labels.record_rect("there".into(), "folded-2".into(), bounds(4.0, 36.0, 70.0, 15.0), clip);
-        let target = |host: &str, session: &str| Some(Target { host: host.into(), session: session.into() });
+        let target =
+            |host: &str, session: &str| Some(Target { host: host.into(), session: session.into(), before: None });
         let at = |x, y| labels.target_rect("here", "folded-1", point(px(x), px(y)));
         assert_eq!(at(30.0, 24.0), target("here", "folded-2"));
         assert_eq!(at(30.0, 42.0), target("there", "folded-2"), "another host's name takes the drop and refuses it");

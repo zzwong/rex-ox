@@ -195,7 +195,7 @@ fn a_held_tab_only_transfers_on_release_and_never_also_reorders() {
             scope: Some(scope()),
             source: "s".into(),
             tab: "a".into(),
-            target: Target { host: "host".into(), session: "folded".into() }
+            target: Target { host: "host".into(), session: "folded".into(), before: None }
         })
     );
     assert_eq!(lane.release(target, Some(&scope()), true), None);

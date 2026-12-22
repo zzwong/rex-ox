@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::ToolbarLayout;
 use crate::{
     motion::{Feel, Spring, Style},
+    theme::Theme,
     workspace::tests::{
         install_test_ordered_queue, install_test_switch, install_test_terminal_peer, with_test_native_input_workspace,
         with_test_workspace_using,
@@ -1124,4 +1125,18 @@ fn scrolling_to_the_last_tab_restores_its_menu_target() {
                 .unwrap();
         },
     );
+}
+
+#[test]
+fn a_slot_line_stands_out_from_the_rows_it_sits_between() {
+    for theme in [Theme::kiln(), Theme::paper()] {
+        for high_contrast in [false, true] {
+            let theme = theme.for_interface_with_contrast(true, theme.dark, high_contrast);
+            let line = super::slot_line_color(&theme);
+            for row in [theme.chrome, super::row_fill(&theme, 1.0)] {
+                assert!(crate::themes::contrast_ratio(line, row) >= 3.0, "{}: #{line:06x} on #{row:06x}", theme.name);
+            }
+        }
+    }
+    assert_eq!(super::slot_line_color(&Theme::kiln()), Theme::kiln().accent, "a readable accent is left alone");
 }

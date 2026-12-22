@@ -100,6 +100,7 @@ pub(super) struct TransferTab {
     source: String,
     tab: String,
     destination: String,
+    before: Option<String>,
     attention: Arc<TabTransfer>,
 }
 
@@ -133,13 +134,12 @@ impl TransferTab {
         if let Err(error) = move_tab::check_source(source, &self.source, &self.tab) {
             return failure(error);
         }
-        let result = call(
-            self.connection,
-            "session.transfer_window",
-            json!({"session_id": self.source, "window_id": self.tab, "to_session_id": self.destination, "focus": false}),
-        )
-        .await;
-        match result {
+        let (source, tab, destination) = (&self.source, &self.tab, &self.destination);
+        let mut args = json!({"session_id": source, "window_id": tab, "to_session_id": destination, "focus": false});
+        if let Some(before) = &self.before {
+            args["before_window_id"] = json!(before);
+        }
+        match call(self.connection, "session.transfer_window", args).await {
             Ok(reply) => match (reply["revision"].as_u64(), reply["to_revision"].as_u64()) {
                 (Some(source_revision), Some(destination_revision)) => {
                     Outcome::Moved { source_revision, destination_revision }
@@ -234,7 +234,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match (self.check_tab_drop(scope.as_ref(), source, &tab, &target.host, &target.session), scope) {
-            (Ok(()), Some(scope)) => self.transfer_tab_to_session(scope, tab, target.session, cx),
+            (Ok(()), Some(scope)) => self.transfer_tab_to_session(scope, tab, target.session, target.before, cx),
             (checked, _) => {
                 self.toast(checked.err().unwrap_or(NotSent::NotReady).message(), false);
                 cx.notify();
@@ -247,10 +247,11 @@ impl Workspace {
         scope: Scope,
         tab: String,
         destination: String,
+        before: Option<String>,
         cx: &mut Context<Self>,
     ) {
         // A closed queue already shows its notice, and a drop has no caller waiting for a reply.
-        let _ = self.start_tab_transfer(scope, tab, destination, false, cx);
+        let _ = self.start_tab_transfer(scope, tab, destination, before, false, cx);
     }
 
     /// The active tab and the session it would move to: the next or previous
@@ -284,7 +285,7 @@ impl Workspace {
         let scope = self.tab_transfer_scope().ok_or(NotSent::NotReady)?;
         let (tab, destination) = self.adjacent_tab_transfer(forward).map_err(NotSent::Unavailable)?;
         let (tab, destination) = (tab.to_owned(), destination.to_owned());
-        self.start_tab_transfer(scope, tab, destination, true, cx)
+        self.start_tab_transfer(scope, tab, destination, None, true, cx)
     }
 
     pub(crate) fn is_other_tab_session(&self, id: &str) -> bool {
@@ -311,7 +312,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let follow = self.main_tab_id() == Some(tab.as_str());
-        if let Err(NotSent::NotReady) = self.start_tab_transfer(scope, tab, destination, follow, cx) {
+        if let Err(NotSent::NotReady) = self.start_tab_transfer(scope, tab, destination, None, follow, cx) {
             self.toast(TAB_MOVE_STALE, false);
             cx.notify();
         }
@@ -328,6 +329,7 @@ impl Workspace {
         scope: Scope,
         tab: String,
         destination: String,
+        before: Option<String>,
         follow: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), NotSent> {
@@ -342,6 +344,7 @@ impl Workspace {
             source: scope.session.clone(),
             tab,
             destination: destination.clone(),
+            before,
             attention: attention.clone(),
         };
         let focus = moves_stage.then(|| self.expect_compound_focus()).flatten();

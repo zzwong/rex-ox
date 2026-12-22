@@ -703,9 +703,9 @@ fn pick_accent(cursor: Option<u32>, ansi: &[u32; 16], bg: u32) -> u32 {
 }
 
 /// Moves a color away from the background until it reaches the contrast floor.
-fn ensure_contrast(c: u32, bg: u32) -> u32 {
+pub(crate) fn ensure_contrast(c: u32, bg: u32) -> u32 {
     let away = if contrast_ratio(0xffffff, bg) >= contrast_ratio(0x000000, bg) { 0xffffff } else { 0x000000 };
-    (1..=20)
+    (0..=20)
         .map(|i| mix(c, away, i as f32 / 20.0))
         .find(|step| contrast_ratio(*step, bg) >= MIN_ACCENT_CONTRAST)
         .unwrap_or(away)
