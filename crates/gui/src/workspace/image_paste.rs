@@ -476,6 +476,9 @@ impl Workspace {
         skip_text_in: &[String],
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_during_file_paste(Some(&target.block), cx) {
+            return;
+        }
         let allow_text = !skip_text_in.contains(&target.block);
         let text = match content {
             PasteContent::Captured(clipboard) => {

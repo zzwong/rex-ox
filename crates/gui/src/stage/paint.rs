@@ -711,7 +711,7 @@ impl Workspace {
             paint_tile(self, block, *r, window, cx);
         }
         self.paint_tiled_drop(hits.stage.is_hovered(window), window);
-        let file_drop = (hits.stage.is_hovered(window), theme.dark);
+        let file_drop = (hits.stage.id.should_handle_scroll(window), theme.dark);
         moving |= self.paint_file_drop(false, file_drop, style, now, window);
 
         // The shared float header already indicates pane focus through its ink.

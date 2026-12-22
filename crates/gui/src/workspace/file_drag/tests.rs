@@ -4,6 +4,7 @@ use gpui_kit::TestApp;
 use rex_core::{
     control::{API_REVISION, Control},
     pane::Pane,
+    stream::DataMsg,
 };
 use tokio::{net::TcpListener, runtime::Runtime, sync::mpsc};
 use tokio_tungstenite::tungstenite::Message;
@@ -12,21 +13,22 @@ use super::*;
 use crate::workspace::tests::{
     TestPeer, accept_test_peer_with_revision,
     drag_resize::{down, input, motion, up},
-    install_test_mirror, install_test_terminal_control, open_test_workspace,
+    install_test_mirror, install_test_terminal_control, open_test_workspace, replace_test_terminal_stream,
     script_question_keys::dispatch_key,
-    show_test_snapshot, with_test_clipboard_workspace,
+    show_test_snapshot, test_terminal_snapshot, with_test_clipboard_workspace,
 };
 
 const LISTING: [&str; 7] = [
-    "~/Field notes                                 1/6",
-    "❯ \u{f07b} fixtures/                    -  Dec 22 01:17 ┃",
-    "  \u{f016} notes.md                    10  Dec 22 01:17 ┃",
-    "  \u{f016} it's here.txt                0  Dec 22 01:17 ┃",
-    "  \u{f016} line\u{fffd}break.txt              10  Dec 22 01:17 ┃",
-    "  \u{f016} calibration-records-arch…    10  Dec 22 01:17 │",
-    "  \u{f016} 写真.png                     10  Dec 22 01:17 │",
+    "~/Field notes                                             1/6",
+    "❯ \u{f07b} fixtures/                    -  Dec 22 03:05  rwxr-xr-x ┃",
+    "  \u{f016} notes.md                    10  Dec 22 03:05  rw-r--r-- ┃",
+    "  \u{f016} it's here.txt                0  Dec 22 03:05  rw-r--r-- ┃",
+    "  \u{f016} line\u{fffd}break.txt              10  Dec 22 03:05  rw-r--r-- ┃",
+    "  \u{f016} calibration-records-arc…    10  Dec 22 03:05  rw-r--r-- │",
+    "  \u{f016} 写真.png                    10  Dec 22 03:05  rw-r--r-- │",
 ];
 const NOTES: u16 = 2;
+const TYPED: &str = "'/lab/Field notes/notes.md' ";
 const LEFT: Option<MouseButton> = Some(MouseButton::Left);
 
 fn file(name: &str) -> Value {
@@ -43,7 +45,11 @@ struct Lab<'a> {
     rt: Runtime,
     peer: TestPeer,
     msgs: mpsc::UnboundedReceiver<Msg>,
+    /// Failures the shared input path reported by itself.
+    reports: Vec<String>,
 }
+
+type Step<'a> = &'a dyn Fn(&mut Lab<'_>);
 
 fn with_lab(name: &str, revision: u64, test: impl FnOnce(&mut Lab<'_>)) {
     with_test_clipboard_workspace(module_path!(), name, |window, app| {
@@ -85,16 +91,21 @@ fn with_lab(name: &str, revision: u64, test: impl FnOnce(&mut Lab<'_>)) {
                         "active_window_id": "w1", "windows": [{"window_id": "w1", "focused_block_id": "files", "layers": [{
                             "layer_id": "base", "kind": "tiled",
                             "blocks": [block("files", BROWSER), block("shell", session::SHELL_FLAVOR),
-                                block("other", BROWSER)],
+                                block("other", BROWSER), block("second", session::SHELL_FLAVOR)],
                             "layout": split(json!({"block_id": "files"}),
-                                split(json!({"block_id": "shell"}), json!({"block_id": "other"}))),
+                                split(json!({"split": {"direction": "vertical", "ratio": 0.5,
+                                    "before": {"block_id": "shell"}, "after": {"block_id": "second"}}}),
+                                    json!({"block_id": "other"}))),
+                        }]}, {"window_id": "w2", "focused_block_id": "away", "layers": [{
+                            "layer_id": "base2", "kind": "tiled", "blocks": [block("away", session::SHELL_FLAVOR)],
+                            "layout": {"block_id": "away"},
                         }]}]});
                     rex_core::block_view::stamp_rows(&mut view, revision);
                     show_test_snapshot(ws, view);
-                    for block in ["files", "shell", "other"] {
+                    for block in ["files", "shell", "other", "second"] {
                         let mut terminal =
-                            Terminal::new(Options { cols: 60, rows: 12, max_scrollback: 0 }).unwrap();
-                        if block != "shell" {
+                            Terminal::new(Options { cols: 61, rows: 12, max_scrollback: 0 }).unwrap();
+                        if ["files", "other"].contains(&block) {
                             terminal.vt_write(LISTING.join("\r\n").as_bytes());
                             terminal.vt_write(b"\x1b[?1002h\x1b[?1006h");
                         }
@@ -106,16 +117,22 @@ fn with_lab(name: &str, revision: u64, test: impl FnOnce(&mut Lab<'_>)) {
                 })
                 .unwrap();
         });
-        let mut lab = Lab { window, app, rt, peer, msgs };
+        let mut lab = Lab { window, app, rt, peer, msgs, reports: Vec::new() };
         let help = lab.request();
         assert_eq!(help["method"], "help.all");
+        let methods = ["session.view", "session.move_block", "session.focus_block"].map(|name| json!({"name": name}));
         lab.reply(
             &help,
-            json!({"methods": [], "block_types": [{"methods": [{"name": "drag", "invoke": {"method": METHOD}}]}]}),
+            json!({"methods": methods,
+                "block_types": [{"methods": [{"name": "drag", "invoke": {"method": METHOD}}]}]}),
         );
-        let status = lab.request();
-        assert_eq!(status["method"], "server.status");
-        lab.reply(&status, json!({"host_id": "h1"}));
+        if revision >= MIN_REVISION {
+            let status = lab.request();
+            assert_eq!(status["method"], "server.status");
+            lab.pump();
+            assert!(lab.ws(|ws, _| ws.pane_drop_capabilities().move_block), "pane drags must not wait for the host");
+            lab.reply(&status, json!({"host_id": "h1"}));
+        }
         lab.settle();
         test(&mut lab);
         drop(events);
@@ -130,6 +147,9 @@ impl Lab<'_> {
     fn pump(&mut self) {
         self.app.run_until_parked();
         while let Ok(msg) = self.msgs.try_recv() {
+            if let Msg::Status(report) = &msg {
+                self.reports.push(report.clone());
+            }
             self.ws(|ws, cx| ws.on_msg(msg, cx));
         }
     }
@@ -151,7 +171,8 @@ impl Lab<'_> {
             let wait = Duration::from_millis(60);
             let frame = self.rt.block_on(async { tokio::time::timeout(wait, self.peer.next()).await });
             let request: Value = serde_json::from_str(&frame.ok()??.ok()?.into_text().ok()?).ok()?;
-            if request["payload"]["method"] != "resize" {
+            let query = request["method"] == "block.method" && request["payload"]["method"] != "write";
+            if !query && request["method"] != "data.connect" {
                 return Some(request);
             }
             self.reply(&request, json!({}));
@@ -183,8 +204,8 @@ impl Lab<'_> {
         assert_eq!(self.next(), None);
         self.settle();
         self.ws(|ws, _| {
-            assert!(ws.surface.file_drag.drag.is_none());
-            assert_eq!(ws.surface.file_drag.pasting, None);
+            assert!(ws.surface.file_drag.is_none());
+            assert!(ws.file_paste.is_none());
             assert!(!matches!(ws.surface.drag, Some(Drag::File)));
             assert_eq!(ws.chosen_pane(), Some("files"));
         });
@@ -227,11 +248,16 @@ impl Lab<'_> {
     fn press(&mut self, line: u16) -> Value {
         let at = self.row(line);
         self.input([motion(at, None), down(at)]);
+        self.pressed(line)
+    }
+
+    #[track_caller]
+    fn pressed(&mut self, line: u16) -> Value {
         let press = self.write("files", &format!("\x1b[<0;7;{}M", line + 1));
         assert_eq!(self.next(), None, "the lookup must wait for the press");
         self.reply(&press, json!({}));
         // The browser marks the pressed row and renumbers its counter.
-        self.feed("files", &format!("\x1b[2;1H \x1b[{};1H❯\x1b[1;47H{line}", line + 1));
+        self.feed("files", &format!("\x1b[2;1H \x1b[{};1H❯\x1b[1;59H{line}", line + 1));
         let lookup = self.request();
         assert_eq!(lookup["method"], METHOD);
         assert_eq!(
@@ -244,14 +270,21 @@ impl Lab<'_> {
     /// Presses a row and carries it over the shell with Rex's answer in hand.
     #[track_caller]
     fn carry(&mut self, line: u16, answer: Value) -> Point<Pixels> {
+        self.carry_to("shell", line, answer)
+    }
+
+    #[track_caller]
+    fn carry_to(&mut self, block: &str, line: u16, answer: Value) -> Point<Pixels> {
         let lookup = self.press(line);
-        let (near, shell) = (self.row(line) + point(px(3.), px(0.)), self.center("shell"));
+        let (near, shell) = (self.row(line) + point(px(3.), px(0.)), self.center(block));
         self.input([motion(near, LEFT)]);
         assert!(!self.ws(|ws, _| matches!(ws.surface.drag, Some(Drag::File))), "below the threshold");
         self.input([motion(shell, LEFT)]);
         self.wrote("files", &format!("\x1b[<0;7;{}m", line + 1));
         self.reply(&lookup, answer);
         self.settle();
+        let idle = |ws: &Workspace| ws.surface.file_drag.as_ref().is_none_or(|drag| drag.timer.is_none());
+        assert!(self.ws(|ws, _| idle(ws)), "an answered drag has nothing left to wake for");
         shell
     }
 
@@ -263,23 +296,66 @@ impl Lab<'_> {
         self.input([up(shell)]);
         self.wrote("files", "\x1b[<0;7;3m");
         self.settle();
-        assert!(self.ws(|ws, _| matches!(ws.surface.file_drag.drag.as_ref().unwrap().phase, Phase::Released { .. })));
+        assert!(self.ws(|ws, _| matches!(ws.surface.file_drag.as_ref().unwrap().phase, Phase::Released { .. })));
         lookup
+    }
+
+    /// Drops `notes.md` on a shell, and returns the paste Rex has yet to answer.
+    #[track_caller]
+    fn drop_on(&mut self, block: &str) -> Value {
+        let at = self.carry_to(block, NOTES, items(&["notes.md"]));
+        self.input([up(at)]);
+        self.write(block, TYPED)
     }
 
     fn notice(&mut self) -> Option<String> {
         self.settle();
-        self.ws(|ws, _| ws.toast.take().map(|toast| toast.text.to_string()))
+        self.ws(|ws, _| {
+            ws.toast.take().map(|toast| {
+                let text = toast.text.to_string();
+                assert_eq!(toast.accessible_message, Some(text.as_str()), "screen readers must hear it");
+                text
+            })
+        })
     }
 
-    fn set(&mut self, block: usize, key: &str, value: Value) {
+    fn view(&mut self, change: impl FnOnce(&mut Value)) {
         self.ws(|ws, _| {
             let mut view = ws.snapshot().raw().clone();
             view["revision"] = json!(view["revision"].as_u64().unwrap() + 1);
-            view["windows"][0]["layers"][0]["blocks"][block][key] = value;
+            change(&mut view);
             show_test_snapshot(ws, view);
         });
         self.settle();
+    }
+
+    fn set(&mut self, block: usize, key: &str, value: Value) {
+        self.view(|view| view["windows"][0]["layers"][0]["blocks"][block][key] = value);
+    }
+
+    fn focus(&mut self, block: &str) {
+        self.view(|view| view["windows"][0]["focused_block_id"] = json!(block));
+    }
+
+    /// Delivers a stream message the way the pane's own follower does.
+    fn stream(&mut self, block: &str, message: DataMsg) {
+        self.ws(|ws, _| {
+            let data = ws.terminals.test_follower(block).data(message);
+            ws.on_data(data, std::convert::identity);
+        });
+    }
+
+    fn reopen(&mut self, block: &str) {
+        let text = if block == "files" { LISTING.join("\r\n") + "\x1b[?1002h\x1b[?1006h" } else { String::new() };
+        let snapshot = test_terminal_snapshot(61, 12, text.as_bytes());
+        self.ws(|ws, _| replace_test_terminal_stream(ws, block, snapshot));
+    }
+
+    fn commit(&mut self, text: &str) {
+        self.app.update(|cx| {
+            self.window.update(cx, |ws, window, cx| ws.replace_text_in_range(None, text, window, cx)).unwrap();
+        });
+        self.pump();
     }
 
     fn paints(&mut self, check: impl Fn(&Quad, f32) -> bool) -> bool {
@@ -292,33 +368,103 @@ impl Lab<'_> {
     }
 }
 
+fn rows(line: &str) -> BrowserRows {
+    BrowserRows::new(line, LISTING[0]).unwrap()
+}
+
 #[::core::prelude::v1::test]
 fn the_answer_must_name_the_row_as_the_browser_draws_it() {
-    let rows = |line: usize| BrowserRows::new(LISTING[line], LISTING[0]).unwrap();
-    for (line, name, folder, drawn) in [
-        (1, "fixtures", true, true),
-        (1, "fixtures", false, false),
-        (2, "notes.md", false, true),
-        (2, "notes", false, false),
-        (2, "report.csv", false, false),
-        (4, "line\nbreak.txt", false, true),
-        (4, "line break.txt", false, false),
-        (5, "calibration-records-archive-2026.csv", false, true),
-        (5, "calibration-records-arch", false, false),
-        (5, "calibration-notes.csv", false, false),
-        (6, "写真.png", false, true),
+    let long = "04 long-long-long-long-long-long-long.txt";
+    for (line, name, drawn) in [
+        // 61 columns show the size, date and mode.
+        ("  F -dash.txt                   10  Dec 22 03:05  rw-r--r-- ┃", "-dash.txt", true),
+        ("  F notes.md                    10  Dec 22 03:05  rw-r--r-- ┃", "notes", false),
+        ("  F notes.md                    10  Dec 22 03:05  rw-r--r-- ┃", "α.txt", false),
+        ("  F notes.md                    10  Dec 22 03:05  rw-r--r-- ┃", "\u{fffd}", false),
+        ("  F notes.md  2nd copy          10  Dec 22 03:05  rw-r--r-- ┃", "notes.md", false),
+        ("  F notes.md  2nd copy          10  Dec 22 03:05  rw-r--r-- ┃", "notes.md  2nd copy", true),
+        ("  F notes.md                  1.2K  Dec 22  2025  rw-r--r-- ┃", "notes.md", true),
+        ("  F notes.md                  1023  Dec  2 03:05  rwxr-xr-x  ", "notes.md  ", true),
+        ("  F 03 line\u{fffd}break.txt           10  Dec 22 03:05  rw-r--r-- ┃", "03 line\nbreak.txt", true),
+        ("  F 03 line\u{fffd}break.txt           10  Dec 22 03:05  rw-r--r-- ┃", "03 line break.txt", false),
+        ("  F 04 long-long-long-long-…    10  Dec 22 03:05  rw-r--r-- ┃", long, true),
+        ("  F 04 long-long-long-long-…    10  Dec 22 03:05  rw-r--r-- ┃", "04 long-long-short.txt", false),
+        ("  F notes…                      10  Dec 22 03:05  rw-r--r-- ┃", "notes…", true),
+        ("  F notes…                      10  Dec 22 03:05  rw-r--r-- ┃", "notes-old.md", false),
+        ("  F 07 日本語-wide.txt          10  Dec 22 03:05  rw-r--r-- ┃", "07 日本語-wide.txt", true),
+        ("  F 07 日本語-wide.txt          10  Dec 22 03:05  rw-r--r-- ┃", "07 日本-wide.txt", false),
+        ("  F e\u{301}-combining.txt             10  Dec 22 03:05  rw-r--r-- │", "e\u{301}-combining.txt", true),
+        ("  F e\u{301}-combining.txt             10  Dec 22 03:05  rw-r--r-- │", "e-combining.txt", false),
+        // 44 columns show the size alone, and 26 show the name alone.
+        ("  F notes.md                            10 ┃", "notes.md", true),
+        ("  F notes.md  2nd copy                  10 ┃", "notes.md", false),
+        ("❯ F 04 long-long-long-long-long-lon…    10 ┃", long, true),
+        ("  F 08 trailing.txt        ", "08 trailing.txt", true),
+        ("  F 08 trailing.txt        ", "08 trailing.txt ", true),
+        ("  F 08 trailing.txt        ", "08 trailing.tx", false),
+        ("  F notes.md  2nd copy     ", "notes.md", false),
+        ("❯ F 04 long-long-long-lon…", long, true),
+        ("  F 04 long…               ", long, false),
+        ("  F 07 日本語-w…", "07 日本語-wide.txt", true),
+        ("  F 07 日本語-w…", "07 日本語-w…", true),
+        ("  F 07 日本語-w…", "07 日本語-x.txt", false),
     ] {
-        assert_eq!(rows(line).draws(name, folder), drawn, "{name:?}");
+        assert_eq!(rows(line).draws(name, false), drawn, "{name:?} in {line:?}");
     }
+    assert!(rows(LISTING[1]).draws("fixtures", true) && !rows(LISTING[1]).draws("fixtures", false));
     let moved = BrowserRows::new(&LISTING[2].replacen(' ', "❯", 1), &LISTING[0].replace("1/6", "2/6"));
-    assert_eq!(moved.unwrap(), rows(2));
-    for first in
-        ["~/Field notes                                 1/7", "~/Other notes                                 1/6"]
-    {
-        assert_ne!(BrowserRows::new(LISTING[2], first).unwrap(), rows(2));
+    assert_eq!(moved.unwrap(), rows(LISTING[2]));
+    for first in [LISTING[0].replace("1/6", "1/7"), LISTING[0].replace("Field", "Other")] {
+        assert_ne!(BrowserRows::new(LISTING[2], &first).unwrap(), rows(LISTING[2]));
     }
+    let hidden = |at| BrowserRows::new(LISTING[2], &format!("~   {at}/2 · 1 hidden"));
+    assert_eq!(hidden(1), hidden(2));
     assert_eq!(BrowserRows::new(LISTING[0], LISTING[0]), None);
-    assert_eq!(cut_middle("calibration-records.csv", |name| name.chars().count() <= 14), "calibr…rds.csv");
+}
+
+#[::core::prelude::v1::test]
+fn every_path_must_be_in_the_folder_the_first_line_shows() {
+    for (first, path, held) in [
+        ("~/field      7/76", "/home/lab/field/a.md", true),
+        ("~/field      7/76", "/home/lab/other/a.md", false),
+        ("~/field      7/76", "/home/lab/infield/a.md", false),
+        ("~/field      7/76", "/home/lab/field/deeper/a.md", false),
+        ("~   1/2 · 1 hidden", "/home/lab/a.md", true),
+        ("/lab/Field notes 1/6", "/lab/Field notes/a.md", true),
+        ("/lab/Field notes 1/6", "/srv/lab/Field notes/a.md", false),
+        ("/ 1/6", "/a.md", true),
+        ("…/Field notes 1/6", "/lab/Field notes/a.md", true),
+        ("…/Field notes 1/6", "/lab/Other notes/a.md", false),
+        ("/lab/Fie… 1/6", "/lab/Field notes/a.md", true),
+        ("/lab/Fie… 1/6", "/lab/Other notes/a.md", false),
+        ("~/Fie… 1/6", "/home/lab/Field notes/a.md", true),
+        ("~/Fie… 1/6", "/home/lab/Other notes/a.md", false),
+        ("~/field 7/76", "field/a.md", false),
+        ("~/field 7/76", "a.md", false),
+    ] {
+        assert_eq!(BrowserRows::new(LISTING[2], first).unwrap().holds(path), held, "{path:?} in {first:?}");
+    }
+    let mut mixed = items(&["notes.md", "report.csv"]);
+    assert!(dragged_files(&mixed, &rows(LISTING[2])).is_some());
+    mixed["items"][1]["path"] = json!("/lab/Other notes/report.csv");
+    assert!(dragged_files(&mixed, &rows(LISTING[2])).is_none());
+}
+
+#[::core::prelude::v1::test]
+fn the_chip_names_what_is_dragged_within_its_width() {
+    let chip_for = |kind: &str, names: &[&str]| {
+        let files: Vec<_> = names
+            .iter()
+            .map(|name| Dragged { kind: kind.into(), name: (*name).into(), path: format!("/lab/{name}") })
+            .collect();
+        chip(&files, |name| name.chars().count() <= 14)
+    };
+    assert!(matches!(chip_for("file", &["notes.md"]), (IconName::File, name) if name == "notes.md"));
+    assert!(matches!(chip_for("directory", &["fixtures"]), (IconName::Folder, name) if name == "fixtures"));
+    assert!(matches!(chip_for("file", &["notes.md", "a.csv"]), (IconName::Layers2, name) if name == "2 items"));
+    assert_eq!(chip_for("file", &["calibration-records.csv"]).1, "calibr…rds.csv");
+    let long = chip_for("file", &[&format!("notes.{}", "x".repeat(100))]).1;
+    assert_eq!((long.chars().count(), long.contains('…')), (14, true), "{long:?}");
 }
 
 #[::core::prelude::v1::test]
@@ -329,8 +475,11 @@ fn a_drag_types_the_quoted_path_into_the_shell_and_keeps_focus() {
             (NOTES, "notes.md", "'/lab/Field notes/notes.md' ".to_owned()),
             (3, "it's here.txt", r"'/lab/Field notes/it'\''s here.txt' ".to_owned()),
             (5, long, format!("'/lab/Field notes/{long}' ")),
+            (6, "写真.png", "'/lab/Field notes/写真.png' ".to_owned()),
         ] {
             let shell = lab.carry(line, items(&[name]));
+            // The browser never gets this key, and the pointer stays where it is.
+            lab.key("up");
             lab.input([up(shell)]);
             lab.wrote("shell", &typed);
             // Moving on inside the shell must not focus it.
@@ -341,10 +490,10 @@ fn a_drag_types_the_quoted_path_into_the_shell_and_keeps_focus() {
             assert_eq!(lab.notice(), None);
         }
         lab.feed("shell", "\x1b[?2004h");
-        let folder = json!({"items": [{"kind": "directory", "name": "fixtures", "path": "/lab/fixtures"}]});
+        let folder = json!({"items": [{"kind": "directory", "name": "fixtures", "path": "/lab/Field notes/fixtures"}]});
         let shell = lab.carry(1, folder);
         lab.input([up(shell)]);
-        lab.wrote("shell", "\x1b[200~/lab/fixtures \x1b[201~");
+        lab.wrote("shell", "\x1b[200~'/lab/Field notes/fixtures' \x1b[201~");
         lab.quiet();
         let shell = lab.carry(NOTES, items(&["report.csv", "notes.md"]));
         lab.input([up(shell)]);
@@ -376,6 +525,8 @@ fn the_chip_and_outline_follow_the_drag() {
             }
             lab.input([motion(shell, LEFT)]);
             assert_eq!(marks(lab), (true, true));
+            lab.key("up");
+            assert_eq!(marks(lab), (true, true), "an ignored key must not end hover");
             lab.key("escape");
             assert_eq!(marks(lab), (false, false));
             lab.input([up(shell)]);
@@ -394,55 +545,105 @@ fn the_chip_and_outline_follow_the_drag() {
     });
 }
 
-/// The reports a click, a double-click and a drag write, with the lookups left out.
-fn reports(lab: &mut Lab<'_>, drag: bool) -> (Vec<String>, usize) {
-    let (at, shell) = (lab.row(NOTES), lab.center("shell"));
-    let near = at + point(px(3.), px(0.));
+/// The reports clicks, a small move across a cell edge and a drag write, with the lookups left out.
+fn reports(lab: &mut Lab<'_>) -> (Vec<String>, usize) {
+    let (center, shell) = (lab.row(NOTES), lab.center("shell"));
+    let edge = (lab.ws(|ws, _| ws.surface.painted_grids["files"].cell_center(7, NOTES)) + center) / 2.;
+    let (at, near) = (edge - point(px(1.), px(0.)), edge + point(px(1.), px(0.)));
     let press = |count| {
         let PlatformInput::MouseDown(ev) = down(at) else { unreachable!() };
         PlatformInput::MouseDown(MouseDownEvent { click_count: count, ..ev })
     };
     lab.input([press(1), motion(near, LEFT), up(near), press(1), up(at), press(2), up(at)]);
-    if drag {
-        lab.input([press(1), motion(shell, LEFT), up(shell)]);
-    }
+    lab.input([press(1), motion(shell, LEFT), up(shell)]);
     let (mut writes, mut lookups) = (Vec::new(), 0);
     while let Some(request) = lab.next() {
         if request["method"] == METHOD {
             lookups += 1;
-            lab.reply(&request, items(&["notes.md"]));
+            lab.reply(&request, json!({}));
         } else {
             assert_eq!(request["payload"]["block_id"], "files");
             writes.push(request["payload"]["args"]["data"].as_str().unwrap().to_owned());
             lab.reply(&request, json!({}));
         }
     }
+    lab.quiet();
     (writes, lookups)
 }
 
 #[::core::prelude::v1::test]
-fn clicks_send_the_same_reports_as_an_older_server() {
+fn clicks_and_small_moves_send_the_same_reports_as_an_older_server() {
     let (press, release) = ("\x1b[<0;7;3M", "\x1b[<0;7;3m");
-    with_lab("clicks_send_the_same_reports_as_an_older_server", API_REVISION, |lab| {
-        let clicks = [press, release].repeat(3);
-        assert_eq!(reports(lab, false).0, clicks);
-        lab.quiet();
-        lab.set(0, "drag", json!(false));
-        let (writes, lookups) = reports(lab, true);
-        assert_eq!(writes[..6], clicks);
-        assert_eq!((writes[6].as_str(), lookups), (press, 0));
-        assert!(writes[7].starts_with("\x1b[<32;") && writes[8].ends_with('m'), "{writes:?}");
-        lab.quiet();
+    let clicks = [press, "\x1b[<32;8;3M", "\x1b[<0;8;3m", press, release, press, release];
+    with_lab("clicks_and_small_moves_send_the_same_reports_as_an_older_server", API_REVISION, |lab| {
+        let (writes, lookups) = reports(lab);
+        assert_eq!(writes[..7], clicks);
+        assert_eq!((&writes[7..], lookups > 0), (&[press.to_owned(), release.to_owned()][..], true));
+        for (key, value) in [("drag", json!(false)), ("flavor", json!("com.example.program"))] {
+            lab.set(0, key, value);
+            let (writes, lookups) = reports(lab);
+            assert_eq!((&writes[..7], lookups), (&clicks.map(str::to_owned)[..], 0));
+            assert!(writes[8].starts_with("\x1b[<32;") && writes[9].ends_with('m'), "{writes:?}");
+            lab.set(0, "drag", json!(true));
+        }
     });
 }
 
 #[::core::prelude::v1::test]
 fn an_older_server_gets_the_whole_drag() {
     with_lab("an_older_server_gets_the_whole_drag", MIN_REVISION - 1, |lab| {
-        let (writes, lookups) = reports(lab, true);
-        assert_eq!((writes.len(), lookups), (9, 0));
-        assert!(writes[7].starts_with("\x1b[<32;"), "{writes:?}");
-        lab.quiet();
+        let (writes, lookups) = reports(lab);
+        assert_eq!((writes.len(), lookups), (10, 0));
+        assert!(writes[8].starts_with("\x1b[<32;"), "{writes:?}");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn output_since_the_last_frame_makes_the_press_an_ordinary_click() {
+    with_lab("output_since_the_last_frame_makes_the_press_an_ordinary_click", API_REVISION, |lab| {
+        for (change, asked) in [("\x1b[8;1Hlater", true), ("\x1b[3;5Hother.md", false), ("\x1b[1;3HOther notes", false)]
+        {
+            let at = lab.row(NOTES);
+            lab.input([motion(at, None)]);
+            lab.stream("files", DataMsg::Chunk { block: "files".into(), bytes: change.into() });
+            lab.input([down(at)]);
+            assert_eq!(lab.ws(|ws, _| ws.surface.file_drag.is_some()), asked, "{change:?}");
+            lab.input([up(at)]);
+            lab.wrote("files", "\x1b[<0;7;3M");
+            lab.wrote("files", "\x1b[<0;7;3m");
+            lab.quiet();
+            lab.feed("files", &format!("\x1b[H{}", LISTING.join("\r\n")));
+            lab.settle();
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_new_press_drops_the_row_pressed_before_it() {
+    with_lab("a_new_press_drops_the_row_pressed_before_it", API_REVISION, |lab| {
+        for (released, late) in [(false, false), (false, true), (true, true)] {
+            let first = lab.press(NOTES);
+            if released {
+                let at = lab.row(NOTES);
+                lab.input([up(at)]);
+            }
+            if !late {
+                lab.reply(&first, items(&["notes.md"]));
+            }
+            let at = lab.row(3);
+            lab.input([down(at)]);
+            lab.wrote("files", "\x1b[<0;7;3m");
+            let second = lab.pressed(3);
+            if late {
+                lab.reply(&first, items(&["notes.md"]));
+            }
+            let shell = lab.center("shell");
+            lab.input([up(shell)]);
+            lab.wrote("files", "\x1b[<0;7;4m");
+            lab.reply(&second, items(&["it's here.txt"]));
+            lab.wrote("shell", r"'/lab/Field notes/it'\''s here.txt' ");
+            lab.quiet();
+        }
     });
 }
 
@@ -462,9 +663,25 @@ fn a_flick_waits_for_rex_only_briefly() {
         lab.reply(&lookup, items(&["notes.md"]));
         lab.quiet();
 
+        // The answer can overtake a timer that is already due.
+        let lookup = lab.flick();
+        lab.ws(|ws, _| {
+            let Phase::Released { at, .. } = &mut ws.surface.file_drag.as_mut().unwrap().phase else { panic!() };
+            *at -= FILE_DROP_GRACE;
+        });
+        lab.reply(&lookup, items(&["notes.md"]));
+        lab.quiet();
+        assert_eq!(lab.notice().as_deref(), Some(TIMED_OUT));
+
         let (shell, right) = (lab.center("shell"), MouseButton::Right);
         let PlatformInput::MouseDown(press) = down(shell) else { unreachable!() };
-        let stops: [&dyn Fn(&mut Lab<'_>); 5] = [
+        let stops: [Step<'_>; 6] = [
+            &|lab| {
+                lab.commit("é");
+                let key = lab.request();
+                assert_eq!(key["payload"]["key"]["text"], "é");
+                lab.reply(&key, json!({}));
+            },
             &|lab| {
                 lab.key("up");
                 let key = lab.request();
@@ -480,7 +697,11 @@ fn a_flick_waits_for_rex_only_briefly() {
                 let header = lab.ws(|ws, _| ws.painted_bounds("files").unwrap().origin) + point(px(20.), px(8.));
                 lab.input([down(header), up(header)]);
             },
-            &|lab| lab.ws(|ws, _| ws.navigation += 1),
+            &|lab| {
+                for tab in ["w2", "w1"] {
+                    lab.view(|view| view["active_window_id"] = json!(tab));
+                }
+            },
         ];
         for (index, stop) in stops.into_iter().enumerate() {
             let lookup = lab.flick();
@@ -500,9 +721,9 @@ fn an_answer_for_another_row_ends_the_drag() {
             ("", json!({})),
             ("", items(&["report.csv"])),
             ("\x1b[3;5Hother.md", items(&["notes.md"])),
-            ("\x1b[1;1H~/Other notes", items(&["notes.md"])),
+            ("\x1b[1;3HOther", items(&["notes.md"])),
         ] {
-            for flick in [false, true] {
+            for (flick, after) in [(false, false), (true, false), (false, true)] {
                 let lookup = if flick {
                     lab.flick()
                 } else {
@@ -511,9 +732,16 @@ fn an_answer_for_another_row_ends_the_drag() {
                     lab.wrote("files", "\x1b[<0;7;3m");
                     lookup
                 };
+                if after {
+                    lab.reply(&lookup, answer.clone());
+                    lab.settle();
+                }
                 lab.feed("files", change);
-                lab.reply(&lookup, answer.clone());
                 lab.settle();
+                if !after {
+                    lab.reply(&lookup, answer.clone());
+                    lab.settle();
+                }
                 lab.input([motion(shell, if flick { None } else { LEFT })]);
                 if !flick {
                     lab.input([up(shell)]);
@@ -543,16 +771,25 @@ fn only_a_local_shell_body_takes_the_path() {
             ("drop", json!(["directory"]), json!(["file", "directory"])),
             ("flavor", json!("com.superlogical.terminal.onboarding"), json!(session::SHELL_FLAVOR)),
         ] {
-            lab.set(1, key, value);
             let at = lab.carry(NOTES, items(&["notes.md"]));
+            lab.set(1, key, value.clone());
             lab.input([up(at)]);
+            lab.quiet();
+            lab.set(1, key, before.clone());
+
+            let lookup = lab.flick();
+            lab.set(1, key, value);
+            lab.reply(&lookup, items(&["notes.md"]));
             lab.quiet();
             lab.set(1, key, before);
         }
         assert_eq!(lab.notice(), None);
+        let at = lab.carry(NOTES, items(&["notes.md"; upload::MAX_BATCH_FILES]));
+        lab.input([up(at)]);
+        lab.wrote("shell", &TYPED.repeat(upload::MAX_BATCH_FILES));
+        lab.quiet();
         let too_many = json!({"items": vec![file("notes.md"); upload::MAX_BATCH_FILES + 1]});
-        let relative = json!({"items": [{"kind": "file", "name": "notes.md", "path": "notes.md"}]});
-        for (line, answer) in [(NOTES, too_many), (NOTES, relative), (4, items(&["line\nbreak.txt"]))] {
+        for (line, answer) in [(NOTES, too_many), (4, items(&["line\nbreak.txt"]))] {
             let at = lab.carry(line, answer);
             lab.input([up(at)]);
             lab.quiet();
@@ -565,7 +802,7 @@ fn only_a_local_shell_body_takes_the_path() {
 fn a_held_drag_cancels_and_keeps_keys_from_the_browser() {
     with_lab("a_held_drag_cancels_and_keeps_keys_from_the_browser", API_REVISION, |lab| {
         let PlatformInput::MouseDown(press) = down(point(px(0.), px(0.))) else { unreachable!() };
-        let stops: [&dyn Fn(&mut Lab<'_>); 4] = [
+        let stops: [Step<'_>; 4] = [
             &|lab| lab.key("escape"),
             &|lab| {
                 let position = lab.center("shell");
@@ -600,24 +837,134 @@ fn a_held_drag_cancels_and_keeps_keys_from_the_browser() {
 }
 
 #[::core::prelude::v1::test]
-fn an_unconfirmed_paste_is_reported_once_and_not_sent_again() {
-    with_lab("an_unconfirmed_paste_is_reported_once_and_not_sent_again", API_REVISION, |lab| {
-        let shell = lab.carry(NOTES, items(&["notes.md"]));
-        lab.input([up(shell)]);
-        let paste = lab.write("shell", "'/lab/Field notes/notes.md' ");
-        let again = lab.carry(NOTES, items(&["notes.md"]));
-        lab.input([up(again)]);
-        assert_eq!(lab.notice().as_deref(), Some(IN_PROGRESS));
-        lab.answer(&paste, json!({"error": {"code": "refused", "message": "fixture"}}));
-        assert_eq!(lab.notice().as_deref(), Some(NOT_INSERTED));
+fn a_browser_or_shell_that_changes_ends_the_drag() {
+    with_lab("a_browser_or_shell_that_changes_ends_the_drag", API_REVISION, |lab| {
+        let closed = |block: &str| DataMsg::Closed { block: block.into(), why: "fixture".into() };
+        let changes: [(Step<'_>, Step<'_>, bool); 6] = [
+            (&|lab| lab.focus("other"), &|lab| lab.focus("files"), true),
+            (&|lab| lab.set(0, "drag", json!(false)), &|lab| lab.set(0, "drag", json!(true)), true),
+            (&|lab| lab.set(0, "host_id", json!("h2")), &|lab| lab.set(0, "host_id", json!("h1")), true),
+            (&|lab| lab.stream("files", closed("files")), &|lab| lab.reopen("files"), true),
+            (&|lab| lab.reopen("files"), &|_| {}, true),
+            // A held drag has no shell yet, so it can use one that came back.
+            (&|lab| lab.stream("shell", closed("shell")), &|lab| lab.reopen("shell"), false),
+        ];
+        for (index, (change, restore, held)) in changes.into_iter().enumerate() {
+            let shell = lab.carry(NOTES, items(&["notes.md"]));
+            change(lab);
+            if held {
+                assert!(lab.ws(|ws, _| ws.surface.file_drag.is_none()), "change {index}");
+                restore(lab);
+            }
+            lab.input([up(shell)]);
+            restore(lab);
+            lab.quiet();
+
+            let lookup = lab.flick();
+            change(lab);
+            restore(lab);
+            lab.reply(&lookup, items(&["notes.md"]));
+            lab.quiet();
+            assert_eq!(lab.notice(), None, "change {index}");
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_busy_shell_refuses_input_and_another_drop() {
+    with_lab("a_busy_shell_refuses_input_and_another_drop", API_REVISION, |lab| {
+        let paste = lab.drop_on("shell");
+        let named = rex_core::keys::RexKey::named;
+        let typing: [Step<'_>; 8] = [
+            &|lab| lab.key("up"),
+            &|lab| lab.key("enter"),
+            &|lab| lab.key("x"),
+            &|lab| lab.key("tab"),
+            &|lab| lab.commit("é"),
+            &|lab| lab.ws(|ws, cx| ws.send_key(named("up"), cx)),
+            &|lab| lab.ws(|ws, cx| ws.send_remote_key(named("up"), None, cx)),
+            &|lab| lab.ws(|ws, cx| ws.paste_into("shell", "text".into(), cx)),
+        ];
+        lab.focus("shell");
+        for (index, input) in typing.into_iter().enumerate() {
+            input(lab);
+            assert_eq!(lab.next(), None, "input {index}");
+            assert_eq!(lab.notice().as_deref(), (index == 0).then_some(IN_PROGRESS), "one notice for a busy paste");
+        }
+        lab.focus("files");
+        lab.ws(|ws, cx| ws.paste_into("shell", "text".into(), cx));
+        for block in ["shell", "second"] {
+            let at = lab.carry_to(block, NOTES, items(&["notes.md"]));
+            lab.input([up(at)]);
+            assert_eq!(lab.next(), None, "{block}");
+        }
+        lab.focus("second");
+        lab.key("enter");
+        let key = lab.request();
+        assert_eq!(key["method"], "client.key", "another shell still takes keys");
+        lab.reply(&key, json!({}));
+        lab.reply(&paste, json!({}));
+        lab.focus("files");
         lab.quiet();
 
-        let shell = lab.carry(NOTES, items(&["notes.md"]));
-        lab.input([up(shell)]);
-        lab.write("shell", "'/lab/Field notes/notes.md' ");
+        lab.focus("shell");
+        lab.key("enter");
+        assert_eq!(lab.request()["method"], "client.key", "the answer ends the wait");
+        assert_eq!((lab.notice(), lab.reports.len()), (None, 0));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn keys_wait_for_an_unsettled_focus_while_a_shell_is_busy() {
+    with_lab("keys_wait_for_an_unsettled_focus_while_a_shell_is_busy", API_REVISION, |lab| {
+        lab.drop_on("shell");
+        lab.focus("shell");
+        lab.app.update(|cx| {
+            lab.window
+                .update(cx, |ws, window, cx| ws.command_in(crate::workspace::Command::CyclePane(true), window, cx))
+                .unwrap();
+        });
+        assert!(lab.ws(|ws, _| ws.pending_pane_focus().is_some()), "leaving the shell must still work");
+        lab.focus("second");
+        lab.key("enter");
+        lab.commit("é");
+        assert_eq!(lab.notice().as_deref(), Some(IN_PROGRESS));
+        while let Some(request) = lab.next() {
+            assert_ne!(request["method"], "client.key");
+            assert_ne!(request["payload"]["method"], "write");
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn an_unconfirmed_paste_is_reported_once_and_not_sent_again() {
+    with_lab("an_unconfirmed_paste_is_reported_once_and_not_sent_again", API_REVISION, |lab| {
+        for (code, notice) in [("refused", NOT_INSERTED), ("timed_out", UNCONFIRMED), ("internal", UNCONFIRMED)] {
+            let paste = lab.drop_on("shell");
+            lab.answer(&paste, json!({"error": {"code": code, "message": "fixture"}}));
+            assert_eq!(lab.notice().as_deref(), Some(notice), "{code}");
+            lab.quiet();
+            assert_eq!(lab.notice(), None);
+        }
+
+        let late = lab.drop_on("shell");
+        lab.ws(|ws, _| {
+            let mut view = ws.snapshot().raw().clone();
+            view["revision"] = json!(view["revision"].as_u64().unwrap() + 1);
+            let layer = &mut view["windows"][0]["layers"][0];
+            layer["blocks"].as_array_mut().unwrap().remove(1);
+            layer["layout"]["split"]["after"]["split"]["before"] = json!({"block_id": "second"});
+            ws.apply_view(view);
+            assert!(ws.file_paste.is_none(), "a closed shell has nothing to wait for");
+        });
+        lab.settle();
+        lab.drop_on("second");
+        lab.answer(&late, json!({"error": {"code": "refused", "message": "fixture"}}));
+        assert_eq!(lab.notice(), None);
+        assert!(lab.ws(|ws, _| ws.file_paste.is_some()), "the earlier paste must not answer for this one");
         lab.rt.block_on(lab.peer.close(None)).unwrap();
         assert_eq!(lab.notice().as_deref(), Some(UNCONFIRMED));
-        lab.settle();
-        assert_eq!(lab.notice(), None);
+        assert!(lab.ws(|ws, _| ws.file_paste.is_none()));
+        assert_eq!((lab.notice(), lab.reports.len()), (None, 0));
     });
 }

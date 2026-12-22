@@ -201,6 +201,7 @@ impl Workspace {
         let tabs: HashSet<&str> = self.displayed.snapshot().windows().filter_map(|w| w.id()).collect();
         self.attention.keep_tabs(self.displayed.shown_id(), &tabs);
         self.retire_pane_gestures(|b| !alive.contains(b));
+        self.retire_file_paste(&shown, |b| alive.contains(b));
         self.terminals.retain_in_view(&alive);
         self.theme_delivery.retain(&alive);
         self.terminals.retain_size_candidates(&alive);
@@ -228,6 +229,7 @@ impl Workspace {
         });
         self.surface.float_shelf.accept_tab(tab);
         self.validate_tiled_drag();
+        self.validate_file_drag();
         self.reconcile_geometry_previews();
         if matches!(&self.surface.drag, Some(Drag::MinimizedFloat(press)) if !self.valid_shelf_press(press)) {
             self.cancel_shelf_press();

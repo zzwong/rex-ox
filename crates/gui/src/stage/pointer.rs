@@ -330,7 +330,7 @@ impl Workspace {
                         if main {
                             ws.sidebar_swipe.reset();
                         }
-                        if (ev.button != MouseButton::Left && ws.press_during_file_drag(ev.button, cx))
+                        if ws.press_during_file_drag(ev.button, cx)
                             || (ev.button != MouseButton::Left && ws.pane_drag_captures_pointer())
                             || ws.press_held_report(ev)
                         {
@@ -424,9 +424,11 @@ impl Workspace {
                 if phase == DispatchPhase::Capture {
                     let _ = key.update(&this, cx, |ws, cx| {
                         let stage_hovered = stage.is_hovered(window);
+                        // A key held back from the browser still ends hover, but not this drag.
+                        let over_stage = stage.is_hovered_at(ev.position, window);
                         if ws.release_cancelled_pane_drag(ev.button)
                             || ws.release_tiled_drag(ev, stage_hovered, window, cx)
-                            || ws.release_file_drag(ev, stage_hovered, window, cx)
+                            || ws.release_file_drag(ev, over_stage, window, cx)
                         {
                             if main && ev.button == MouseButton::Left {
                                 let insets = crate::chrome::client_frame_insets(window.window_decorations());
@@ -929,6 +931,11 @@ impl Workspace {
                 let can_capture = self.surface.drag.is_none()
                     || (button != mouse::Button::Left && matches!(self.surface.drag, Some(Drag::Select(_))));
                 if can_capture {
+                    let file = self
+                        .drags_files(ev, &block)
+                        .then(|| grid.listed_cell(self.terminals.get(&block)?, ev.position))
+                        .flatten()
+                        .and_then(|cell| self.file_press(ev.position, &block, cell, cx));
                     let bytes = self.encode_mouse_report(
                         &block,
                         mouse::Action::Press,
@@ -942,10 +949,11 @@ impl Workspace {
                             Some(Drag::Select(selection)) => Some(selection),
                             _ => None,
                         };
-                        let (delivered, cell) = (press.delivered(), grid.cell(ev.position, false));
-                        let held = HeldReports::new(grid, button, press);
-                        self.surface.drag = Some(Drag::Report { block: block.clone(), held, selection });
-                        self.arm_file_drag(ev, &block, (cell.x, cell.y), delivered, cx);
+                        if let Some((file, delivered)) = file.and_then(|file| Some((file, press.delivered()?))) {
+                            self.arm_file_drag(file, delivered, cx);
+                        }
+                        self.surface.drag =
+                            Some(Drag::Report { block, held: HeldReports::new(grid, button, press), selection });
                     }
                 }
             }

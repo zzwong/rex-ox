@@ -309,6 +309,9 @@ impl Workspace {
                 ws.toast("That name has control characters; it can't be typed safely", true);
                 return;
             }
+            if ws.refuse_during_file_paste(Some(&block), cx) {
+                return;
+            }
             if go {
                 ws.confirm_go_to_directory(connection, session, block, path, record, cx);
             } else if let Some(receipt) =

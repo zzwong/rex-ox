@@ -109,7 +109,9 @@ impl Workspace {
                     // The binding emits a synthetic key but repeats with the actual key that invoked it.
                     let physical = super::terminal_keys::down_code()
                         .map(|code| rex_core::input::PhysicalKey { code, pair_release: false });
-                    self.send_key_with_prefix(key, &[], physical, cx);
+                    if !self.refuse_during_file_paste(None, cx) {
+                        self.send_key_with_prefix(key, &[], physical, cx);
+                    }
                     self.redraw_entered_stage(cx);
                     return;
                 }

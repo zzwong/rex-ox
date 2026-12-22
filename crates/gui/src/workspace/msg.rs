@@ -71,7 +71,7 @@ pub enum Msg {
     PanePaste(image_paste::PanePaste),
     /// What became of dragged paths typed into a shell.
     FilePaste {
-        block: String,
+        id: std::sync::Arc<()>,
         notice: Option<&'static str>,
     },
     DragResizeResult {

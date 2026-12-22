@@ -121,6 +121,16 @@ impl GridView {
         })
     }
 
+    /// The cell a report names, if the first line and that row still show what was painted.
+    pub(super) fn listed_cell(self, term: &Term, at: Point<Pixels>) -> Option<(u16, u16)> {
+        let (x, y) = self.report_hit(at)?.cells;
+        (self.fraction == 0.0
+            && self.clip.contains(&at)
+            && self.link_cell_is_current(term, 0)
+            && self.link_cell_is_current(term, y as i32))
+        .then_some((x as u16, y as u16))
+    }
+
     pub(super) fn cell(self, p: Point<Pixels>, translated: bool) -> PanePoint {
         let origin = if translated { self.translated_origin() } else { self.origin };
         let x = ((p.x - origin.x).as_f32() / self.cell_w.as_f32()).floor() as i32;

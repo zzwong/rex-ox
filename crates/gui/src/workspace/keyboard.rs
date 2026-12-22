@@ -765,7 +765,11 @@ impl Workspace {
         };
         let pane_has_focus =
             self.surface.focus.is_focused(window) || (self.activity_sidebar && self.activity_focus.is_focused(window));
-        match keys::route_key_down(ev, physical, alt_press_shift) {
+        let route = keys::route_key_down(ev, physical, alt_press_shift);
+        if dispatch != KeyDispatch::Forwarded && self.refuse_key_during_file_paste(&route, &k.key, cx) {
+            return;
+        }
+        match route {
             Route::LiteralText(key) => {
                 let target = self.surface.typed_by.take().and_then(|by| by.composition);
                 // Use the same focus as the stage's input handler. XKB leaves
@@ -1197,6 +1201,9 @@ impl Workspace {
         {
             return;
         }
+        if self.refuse_during_file_paste(None, cx) {
+            return;
+        }
         let key = rex_core::keys::RexKey {
             text: if back { String::new() } else { "\t".into() },
             unshifted: 9,
@@ -1256,6 +1263,14 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !text.is_empty()
+            && self.accepts_text_input(window, cx)
+            && (self.input_during_file_drag(false, cx)
+                || !self.surface.typed_by.as_ref().is_some_and(|by| by.server_binding)
+                    && self.refuse_typing_during_file_paste(cx))
+        {
+            return self.discard_typed_text(cx);
+        }
         if !self.main_stage_requires_address() {
             return self.replace_text_in_range_ordinary(_range, text, window, cx);
         }
@@ -1300,6 +1315,36 @@ impl EntityInputHandler for Workspace {
 }
 
 impl Workspace {
+    fn refuse_typing_during_file_paste(&mut self, cx: &mut Context<Self>) -> bool {
+        // A composition keeps the pane it started in.
+        let by = self.surface.typed_by.as_ref().and_then(|by| by.composition.as_ref().or(by.target.as_ref()));
+        let block = by.and_then(|target| target.as_ref()).map(|target| target.block.clone());
+        self.refuse_during_file_paste(block.as_deref(), cx)
+    }
+
+    /// Refuses a key after the app's own shortcuts have had it.
+    fn refuse_key_during_file_paste(&mut self, route: &Route, key: &str, cx: &mut Context<Self>) -> bool {
+        let refused = matches!(route, Route::LiteralText(_) | Route::Key(_))
+            && !is_modifier(key)
+            && self.refuse_typing_during_file_paste(cx);
+        if refused {
+            self.discard_typed_text(cx);
+            cx.stop_propagation();
+        }
+        refused
+    }
+
+    fn discard_typed_text(&mut self, cx: &mut Context<Self>) {
+        self.surface.typed_by = None;
+        // XIM can send the empty preedit update after the commit.
+        self.surface.empty_preedit = if self.surface.marked_text.take().is_some() {
+            EmptyPreedit::AfterVisibleCommit
+        } else {
+            EmptyPreedit::Idle
+        };
+        cx.notify();
+    }
+
     fn mark_presenter_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.accepts_text_input(window, cx) {
             return;

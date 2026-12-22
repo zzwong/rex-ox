@@ -1164,8 +1164,9 @@ wheel over a reflowed pane ends the reflow first. Turn it off under
 
 In Rex's file browser, drag a file or folder onto a shell in the same tab.
 Its path is typed at the shell's cursor, quoted if needed, with a space
-after it. Nothing is copied, Enter is not sent, and the file browser keeps
-the focus.
+after it. Nothing is copied and Enter is not sent. If the shell is running
+another program, such as an editor, that program receives the text. The
+file browser keeps the focus. From the keyboard, use **Insert Path…**.
 
 A label beside the pointer names what you are dragging. A thin blue outline
 marks a shell that can take the path. Releasing anywhere else does nothing.
@@ -1174,8 +1175,19 @@ Press Escape or right-click to cancel.
 If you let go before Rex says what is on the row, **Checking…** stays at the
 release point for up to half a second. Typing, clicking, scrolling or
 switching tabs in that time cancels the drop. If Rex doesn't answer in
-time, nothing is typed and a notice says so. The drag also ends if the row
-changes before Rex answers.
+time, nothing is typed and a notice says so.
+
+The path is typed only if the row and the folder on screen match Rex's
+answer. If either changes during the drag, the drag ends. If a row is
+replaced by one that looks exactly the same while Rex is answering, you can
+get the path of the new one. When the name is cut short on screen, two names
+that start alike look the same, so check the path before you press Enter.
+
+Until Rex confirms the path, the shell takes no typing or pasting from this
+window, and no other path can be dropped. A notice says so the first time
+you try. If the notice is **Paste unconfirmed. Check the terminal.**, the
+path may be there already or may still arrive. Look at the shell's prompt
+before you press Enter or drop the file again.
 
 This needs Rex API r55 or later. The file browser and the shell must both
 run on the server's own machine: a pane shown from another host can't take

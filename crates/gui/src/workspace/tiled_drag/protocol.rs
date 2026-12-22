@@ -74,25 +74,22 @@ impl MethodCache {
         self.supports_cross_tab() && self.has(CLOSE) && (self.has(NEW_WINDOW) || self.has(NEW_SPLIT))
     }
 
-    async fn fetch(&mut self, ctl: &Control) {
-        if let Ok(help) = ctl.call_on_connection(self.connection, "help.all", json!({})).await {
-            // These are session methods, not methods contributed by a block creator.
-            self.methods = help["methods"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|method| method["name"].as_str().map(str::to_owned))
-                .collect();
-            let drags = help["block_types"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|block| block["methods"].as_array().into_iter().flatten())
-                .any(|method| method["invoke"]["method"] == file_drag::METHOD);
-            if drags && let Ok(status) = ctl.call_on_connection(self.connection, "server.status", json!({})).await {
-                self.file_host = status["host_id"].as_str().filter(|host| !host.is_empty()).map(str::to_owned);
-            }
-        }
+    /// Returns whether the server lists the lookup a file drag needs.
+    async fn fetch(&mut self, ctl: &Control) -> bool {
+        let Ok(help) = ctl.call_on_connection(self.connection, "help.all", json!({})).await else { return false };
+        // These are session methods, not methods contributed by a block creator.
+        self.methods = help["methods"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|method| method["name"].as_str().map(str::to_owned))
+            .collect();
+        help["block_types"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|block| block["methods"].as_array().into_iter().flatten())
+            .any(|method| method["invoke"]["method"] == file_drag::METHOD)
     }
 
     fn has(&self, method: &str) -> bool {
@@ -195,6 +192,12 @@ pub enum CrossView {
 
 pub enum Update {
     Methods(MethodCache),
+    /// The host whose files a drag can name. It follows the methods, so a slow answer delays only file drags.
+    FileHost {
+        control_id: u64,
+        connection: u64,
+        host: Option<String>,
+    },
     Ready {
         control_id: u64,
         job: PaneDrop,
@@ -513,9 +516,17 @@ impl Workspace {
         self.pane_drop_methods = Some(MethodCache::pending(control_id, connection));
         let mut cache = MethodCache::pending(control_id, connection);
         let tx = self.msg_tx.clone();
+        let names_files = self.current_control_revision().is_some_and(|revision| revision >= file_drag::MIN_REVISION);
         self.rt.spawn(async move {
-            cache.fetch(&ctl).await;
+            let drags = cache.fetch(&ctl).await;
             let _ = tx.send(Msg::PaneDrop(Update::Methods(cache)));
+            if drags
+                && names_files
+                && let Ok(status) = ctl.call_on_connection(connection, "server.status", json!({})).await
+            {
+                let host = status["host_id"].as_str().filter(|host| !host.is_empty()).map(str::to_owned);
+                let _ = tx.send(Msg::PaneDrop(Update::FileHost { control_id, connection, host }));
+            }
         });
     }
 
@@ -547,6 +558,13 @@ impl Workspace {
                 self.pane_drop_methods = Some(cache);
                 if needs_creators {
                     self.ensure_creator_list();
+                }
+            }
+            Update::FileHost { control_id, connection, host } => {
+                if let Some(cache) = &mut self.pane_drop_methods
+                    && cache.matches(control_id, connection)
+                {
+                    cache.file_host = host;
                 }
             }
             Update::Ready { control_id, job, preflight, ready }
@@ -997,7 +1015,7 @@ mod tests {
         let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
         let connection = ctl.connection();
         let mut cache = MethodCache::pending(ID, connection);
-        let ((), ()) = tokio::join!(cache.fetch(&ctl), async {
+        let (_, ()) = tokio::join!(cache.fetch(&ctl), async {
             let id = request(&mut peer, "help.all", json!({})).await;
             reply(&mut peer, id, json!({"methods": [{"name": "session.move_block"}, {"name": "session.view"}]})).await;
         });

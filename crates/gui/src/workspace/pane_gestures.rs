@@ -138,6 +138,7 @@ impl Workspace {
 
     fn retire_surface_pane_gestures(&mut self, removed: &impl Fn(&str) -> bool) {
         self.surface.mouse_reports.forget(removed);
+        self.retire_file_drag(removed);
         match &mut self.surface.drag {
             Some(Drag::Report { block, selection, .. }) => {
                 if selection.as_ref().is_some_and(|s| removed(&s.block)) {

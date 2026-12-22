@@ -383,7 +383,7 @@ impl Render for Workspace {
                     crate::terminal_bench::tab_drag::while_held(window, "escape");
                 }
                 let escape = ev.keystroke.key == "escape";
-                if ws.input_during_file_drag(escape, ws.surface.focus.is_focused(window), cx) {
+                if ws.input_during_file_drag(escape, cx) {
                     window.prevent_default();
                     cx.stop_propagation();
                     return;

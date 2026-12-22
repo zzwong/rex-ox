@@ -428,9 +428,6 @@ impl Workspace {
         notice: &'static str,
         cx: &mut Context<Self>,
     ) -> bool {
-        if surface == SurfaceKey::Main && self.input_during_file_drag(false, true, cx) {
-            return true;
-        }
         if !self.settle_directional_hold_now(surface, cx) {
             return self.refuse_below_directional_floor(surface, notice);
         }
