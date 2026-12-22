@@ -85,6 +85,7 @@ impl Workspace {
                           clip,
                           layout: HeaderLayout,
                           reserve_icon,
+                          show_buttons,
                           window: &mut Window| {
             let clip = window.content_mask().bounds.intersect(&clip);
             let scale = window.scale_factor();
@@ -122,7 +123,7 @@ impl Workspace {
                 nodes.push(HeaderNode::new(surface, Item::Sidebar, TOGGLE_SIDEBAR, bounds, None, action, scale));
             }
             let zoomed = self.header_allow(block).zoomed;
-            for (btn, bounds) in layout.buttons {
+            for (btn, bounds) in layout.buttons.into_iter().filter(|_| show_buttons) {
                 let Some(bounds) = visible(bounds) else { continue };
                 let at = bounds.center();
                 let action = self
@@ -147,10 +148,11 @@ impl Workspace {
             if self.surface.placement.float_of(block).is_none()
                 && let Some(hb) = self.painted_tiled_bar(block, *r)
             {
-                let allow = (focused == Some(block) || hovered == Some(block)).then(|| self.header_allow(block));
+                let draggable = self.can_drag_tiled(block);
+                let show_buttons = focused == Some(block) || hovered == Some(block);
+                let allow = (show_buttons || draggable).then(|| self.header_allow(block));
                 let layout = self.tiled_header_layout(block, hb, allow);
-                let handle = self.shows_drag_handle(block, *r, hovered == Some(block), window);
-                append(Surface::Tiled(block), block, *r, layout, handle, window);
+                append(Surface::Tiled(block), block, *r, layout, draggable, show_buttons, window);
             }
         }
         for f in &self.surface.placement.floats {
@@ -165,6 +167,7 @@ impl Workspace {
                 r,
                 self.float_header_layout(bar(r), show_buttons),
                 false,
+                show_buttons,
                 window,
             );
         }

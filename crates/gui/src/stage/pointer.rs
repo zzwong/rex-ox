@@ -738,20 +738,19 @@ impl Workspace {
             self.redraw_entered_stage(cx);
             return;
         }
-        if main
-            && ev.button == MouseButton::Left
-            && !self.over_folding_toolbar(ev.position, window)
-            && let Some(block) = self.tiled_drag_handle_at(ev.position, window, |block| self.can_drag_tiled(block))
-            && self.arm_tiled_drag(block.clone(), ev.position)
+        let pill = (main && ev.button == MouseButton::Left && !self.over_folding_toolbar(ev.position, window))
+            .then(|| self.tiled_drag_handle_at(ev.position, window, |block| self.can_drag_tiled(block)))
+            .flatten();
+        if let Some(block) = &pill
+            && self.can_arm_tiled_drag(block)
         {
-            if self.double_click(&format!("header:{block}")) {
-                self.surface.drag = None;
-                self.command_on(&block, Command::RenamePane, window, cx);
+            self.press_elsewhere(ev, window, cx);
+            if self.arm_tiled_drag(block.clone(), ev.position) {
+                self.hover_link(None, false, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
             }
-            self.hover_link(None, false, cx);
-            cx.stop_propagation();
-            cx.notify();
-            return;
         }
         self.surface.focus.focus(window, cx);
         self.surface.hover_focus.cancel();
@@ -879,9 +878,8 @@ impl Workspace {
             if main && ev.button == MouseButton::Left {
                 if self.double_click(&format!("header:{block}")) {
                     self.command_on(&block, Command::RenamePane, window, cx);
-                } else if self.settings.toolbar_layout.has_sidebar() {
-                    // With the sidebar layout the pane headers are the top
-                    // edge of the window, so their empty space drags it.
+                } else if self.settings.toolbar_layout.has_sidebar() && pill.is_none() {
+                    // An overlay can block a pane drag without turning its title into a window grip.
                     self.surface.header_press = Some(ev.position);
                 }
             }

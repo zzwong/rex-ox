@@ -198,7 +198,7 @@ fn tiled_drag_handle_hits_the_visible_pill_over_the_height_of_the_bar() {
         "tiled_drag_handle_hits_the_visible_pill_over_the_height_of_the_bar",
         |workspace, cx| {
             workspace
-                .update(cx, |ws, window, cx| {
+                .update(cx, |ws, window, _| {
                     ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
                     ws.settings.pane_headers = HeaderMode::Always;
                     let pane = b(60.0, 54.0, 400.0, 100.0);
@@ -223,12 +223,6 @@ fn tiled_drag_handle_hits_the_visible_pill_over_the_height_of_the_bar() {
                         assert_eq!(ws.tiled_drag_handle_at(p, window, |_| true), None);
                     }
 
-                    // A reveal can stay up in the slack below the bar, but its handle should not.
-                    ws.header_pointer(Some(at(77.0, 83.0)), window, cx);
-                    assert!(ws.header_pointer(Some(at(77.0, 81.0)), window, cx));
-                    assert!(!ws.header_pointer(Some(at(78.0, 80.0)), window, cx));
-                    assert!(ws.header_pointer(Some(at(77.0, 83.0)), window, cx));
-
                     ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
                     ws.sidebar.snap(0.0);
                     let lead = if matches!(window.window_decorations(), Decorations::Client { .. }) {
@@ -245,7 +239,9 @@ fn tiled_drag_handle_hits_the_visible_pill_over_the_height_of_the_bar() {
                     ws.surface.header_shown.insert("tile".into(), Spring::new(0.0, Feel::Quick));
                     assert_eq!(hit(ws, 77.0, 68.0, window), None);
                     ws.settings.pane_headers = HeaderMode::Hover;
-                    ws.surface.header_shown.get_mut("tile").unwrap().snap(0.5);
+                    let opening = ws.surface.header_shown.get_mut("tile").unwrap();
+                    opening.snap(0.5);
+                    opening.set(1.0);
                     assert_eq!(hit(ws, 77.0, 55.0, window).as_deref(), Some("tile"));
                     assert_eq!(hit(ws, 77.0, 51.0, window), None);
                     assert_eq!(hit(ws, 77.0, 74.0, window).as_deref(), Some("tile"));
@@ -288,6 +284,18 @@ fn handle_has_room_after_sidebar_toggle_and_controls_or_is_omitted() {
     assert_eq!(drag_handle_rect(title, title_max(title, &button_rects(hb, TILED))), None);
 }
 
+impl Workspace {
+    pub(crate) fn test_resting_title_end(&self, block: &str, pane: Bounds<Pixels>, window: &mut Window) -> Pixels {
+        let draggable = self.can_drag_tiled(block);
+        let allow = (draggable || self.stage_focused_block() == Some(block)).then(|| self.header_allow(block));
+        let layout = self.tiled_header_layout(block, bar(pane), allow);
+        let base = self.block_presentation(block).title;
+        let title = HeaderTitle::plain(&base);
+        let label = title_line(layout.title, title, [color(0); 2], layout.title_max(), draggable, window).unwrap();
+        label.at.x + label.line.width
+    }
+}
+
 #[::core::prelude::v1::test]
 fn the_drag_pill_encloses_the_title_and_stops_before_the_buttons() {
     crate::workspace::tests::with_test_workspace(
@@ -302,9 +310,9 @@ fn the_drag_pill_encloses_the_title_and_stops_before_the_buttons() {
                         let hb = bar(b(10., 30., width as f32, 200.));
                         let layout = HeaderLayout { title: hb, toggle: None, buttons: button_rects(hb, TILED) };
                         let max = layout.title_max();
-                        let pill = drag_pill_rect(&layout, title, window);
-                        let icon = drag_handle_rect(hb, max);
                         let label = title_line(hb, title, [color(0); 2], max, true, window);
+                        let pill = drag_pill_rect(&layout, label.as_ref());
+                        let icon = drag_handle_rect(hb, max);
                         let Some(label) = label.filter(|_| icon.is_some()) else {
                             assert_eq!(pill, icon, "at {width}");
                             icon_only += usize::from(pill.is_some());

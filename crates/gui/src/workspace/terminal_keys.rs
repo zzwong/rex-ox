@@ -227,6 +227,10 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        // The drop can change Rex's focus before the corrected view reaches this window.
+        if self.shown_pane_drop_pending() {
+            return;
+        }
         let Some(gate) = self.ordered_tx.as_ref().map(|tx| tx.undo_input.clone()) else {
             return self.send_ordinary_key(key, prefix, physical, cx);
         };
@@ -457,7 +461,7 @@ impl Workspace {
             self.reject_pending_session_input(cx);
             return;
         }
-        if self.main_window_input_pending() {
+        if self.main_window_input_pending() || self.shown_pane_drop_pending() {
             return;
         }
         let mut held = std::mem::take(&mut self.surface.held_terminal_keys);
