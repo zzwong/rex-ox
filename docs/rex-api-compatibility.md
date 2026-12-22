@@ -517,9 +517,9 @@ cases on preview.25 (r22, r24), 1.0.1 (r22, r31), 1.0.2-snapshot.3468
 
 Rex reports `stream is not attached to session <source session ID>` when
 the source attachment is missing. Successful moves kept the block IDs and
-PTY processes and left the destination active tab unchanged with
-`focus: false`; after the only tab moved, the listed source omitted
-`windows` and its view revision matched the transfer reply.
+PTY processes. With `focus: false`, the destination's active tab did not
+change. After its only tab moved, the source stayed listed, its view omitted
+`windows`, and the view revision matched the transfer reply.
 
 ## Terminal drops from r49
 

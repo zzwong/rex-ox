@@ -856,9 +856,10 @@ The probe removes the lab directory only after verifying nothing is running.
 
 Use a verified server binary, a short private `TMPDIR` outside `/tmp` and
 an unused name starting with `ttp-`. The probe needs no display or client
-build. Use one fresh server per case: both attachments (`NAME-a`),
-source only (`NAME-s`), destination only (`NAME-d`), neither (`NAME-u`),
-and a temporary source attachment (`NAME-t`). An independent reader stays
+build. It starts a fresh server for each of five cases, named for the
+sessions the caller is attached to: both (`NAME-a`), source only
+(`NAME-s`), destination only (`NAME-d`), neither (`NAME-u`), and the
+source temporarily, for one move (`NAME-t`). An independent reader stays
 attached to both sessions.
 
 ```sh
@@ -866,34 +867,33 @@ tools/lab/tab_transfer_probe.py ttp-r31 --rex "$REX_FIXTURES/1.0.1/rex" \
     --revision 31 > "$TMPDIR/ttp-r31.jsonl"
 ```
 
-Repeat with preview.25 at r22 and r24, 1.0.1 at r22 and r31,
-1.0.2-snapshot.3468 at r55 and 1.1.0-snapshot.3555 at r57. Both welcomes
-must select the requested revision. Compare the fixture hash in the report
-with the executable hashes above.
+Repeat with preview.25 at r22 and r24, 1.0.1 at r22, 1.0.2-snapshot.3468
+at r55 and 1.1.0-snapshot.3555 at r57. Both welcomes must select the
+requested revision. Compare the `sha256` in the first JSON line with the
+executable hashes above.
 
 The source starts with `s1, s2` and the destination with `d1, d2, d3`.
-The probe sends `session.transfer_window` with `focus: false`. It first
-tries `s2` as the anchor for `s1`, then moves `s1` before `d2`. It closes
-`d3` and tries that stale ID as the anchor for `s2`. With the source
-attached, both invalid anchors must return `not_found`. Without the
-source attached, all four transfers must return `conflict`. Each refusal
-must leave both views and block inventories unchanged. After an expected
-first-move refusal, the reader closes `s1` to test the sole-tab move
-without retrying the first move.
+The probe sends `session.transfer_window` with `focus: false` and an
+anchor, the tab named in `before_window_id`. It first tries `s2` as the
+anchor for `s1`, then moves `s1` before `d2`. It closes `d3` and tries that
+stale ID as the anchor for `s2`. With the source attached, both invalid
+anchors must return `not_found`. Without the source attached, all four
+transfers must return `conflict`. Each refusal must leave both views and
+block inventories unchanged. After an expected first-move refusal, the
+reader closes `s1` to test the sole-tab move without retrying the first
+move.
 
 For each accepted move the probe requires the exact order, unchanged block
 IDs, and `d1` still active. The moved PTY process must write a fresh marker
 and acknowledge the next sample in its sequence. The final move puts `s2`
-before `d1`. The probe records whether the source stays listed, whether
-`session.view` reports `windows` as `null`, empty or missing, and whether
-the view revision matches the transfer reply. The source must stay listed
-and the revision must match. An omitted `windows`, `null` or an empty list
-counts as empty.
+before `d1`. The source must then stay listed and be empty, and its view
+revision must match the transfer reply. A missing `windows`, `null` or an
+empty list counts as empty, and the probe records which one Rex sent.
 
 In the temporary-attachment case, the caller starts attached to neither
 session. It attaches to the source, moves `s1` before `d2`, and detaches
-from the source. The reader checks that the caller is attached to neither
-session again, and that the moved tab and its PTY are still in place.
+from the source. The reader then checks that the caller is again attached
+to neither session, and that the moved tab and its PTY are still in place.
 
 JSON lines record the order, each Rex error code and message, PTY samples
 and teardown. A contract mismatch exits nonzero, even if Rex accepted the
