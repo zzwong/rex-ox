@@ -1,16 +1,26 @@
-use std::sync::Arc;
-
 use super::*;
 use crate::icons::AppIcons;
 
-fn coverage(layer: Layer, ink: u32, scale: f32) -> (usize, usize, Vec<u8>) {
-    let svg = AppIcons.load(&layer.path(ink)).unwrap().unwrap();
+const LAYERS: [Layer; 5] = [Layer::Glow, Layer::Body, Layer::Shade, Layer::Light, Layer::Flat];
+
+fn mask(shape: &str, ink: u32, scale: f32) -> (usize, usize, Vec<u8>) {
+    let svg = AppIcons.load(&mask_path(shape, ink)).unwrap().unwrap();
     let renderer = SvgRenderer::new(Arc::new(AppIcons));
     let parsed = renderer.parse_svg(&svg).unwrap();
     let [width, height] = [WIDTH, HEIGHT].map(|side| (side * scale).round() as i32);
     let image = renderer.render_parsed(&parsed, SvgSize::ExactSize(size(width.into(), height.into()))).unwrap();
     let alpha = image.as_bytes(0).unwrap().as_chunks::<4>().0.iter().map(|pixel| pixel[3]).collect();
     (width as usize, height as usize, alpha)
+}
+
+fn coverage(layer: Layer, scale: f32) -> (usize, usize, Vec<u8>) {
+    match soft_images(scale).unwrap().into_iter().find(|soft| soft.0 == layer) {
+        Some((_, image)) => {
+            let alpha = image.pixels().map(|pixel| pixel.0[3]).collect();
+            (image.width() as usize, image.height() as usize, alpha)
+        }
+        None => mask(if layer == Layer::Body { "body" } else { "flat" }, 0xffffff, scale),
+    }
 }
 
 #[::core::prelude::v1::test]
@@ -69,18 +79,21 @@ fn masks_undo_the_curve_the_renderer_applies() {
     }
     // The table reaches the mask, so one point of the body's ramp comes out the same in any tint.
     let shown = |ink| {
-        let (width, _, alpha) = coverage(Layer::Body, ink, 1.0);
-        drawn(f32::from(alpha[(16 + 60) + (16 + 100) * width]) / 255.0, brightness(ink))
+        let (width, _, alpha) = mask("body", ink, 1.0);
+        // On the ramp, and in the eye.
+        [(60, 100), (100, 60)]
+            .map(|(x, y)| drawn(f32::from(alpha[(16 + x) + (16 + y) * width]) / 255.0, brightness(ink)))
     };
-    let (dark, light) = (shown(0x000000), shown(0xffffff));
-    assert!((dark - light).abs() < 0.01 && (0.3..0.6).contains(&dark), "{dark} and {light}");
+    for (dark, light) in shown(0x000000).into_iter().zip(shown(0xffffff)) {
+        assert!((dark - light).abs() < 0.01 && (0.3..0.6).contains(&dark), "{dark} and {light}");
+    }
 }
 
 #[::core::prelude::v1::test]
 fn every_mask_fades_out_inside_its_square() {
-    for scale in [1.0, 2.5] {
-        for layer in Layer::ALL {
-            let (width, height, alpha) = coverage(layer, 0x000000, scale);
+    for scale in [1.0, 1.25, 2.0] {
+        for layer in LAYERS {
+            let (width, height, alpha) = coverage(layer, scale);
             let edge = (0..width)
                 .flat_map(|x| [x, x + (height - 1) * width])
                 .chain((0..height).flat_map(|y| [y * width, y * width + width - 1]));
@@ -93,23 +106,45 @@ fn every_mask_fades_out_inside_its_square() {
 #[::core::prelude::v1::test]
 fn soft_layers_stay_on_their_side_of_the_outline() {
     let at = |layer, x: usize, y: usize| {
-        let (width, _, alpha) = coverage(layer, 0xffffff, 1.0);
+        let (width, _, alpha) = coverage(layer, 1.0);
         alpha[(y + 16) * width + x + 16]
     };
     let (chest, eye, below) = ((90, 110), (100, 60), (70, 143));
     // Nothing soft lies under the body, so a translucent window shows through it evenly.
-    assert_eq!(at(Layer::Glow, chest.0, chest.1), 0);
+    assert_eq!((at(Layer::Glow, chest.0, chest.1), at(Layer::Glow, eye.0, eye.1)), (0, 0));
     assert_eq!(at(Layer::Shade, chest.0, chest.1), 0);
     assert!(at(Layer::Shade, below.0, below.1) > 60);
     assert_eq!(at(Layer::Body, below.0, below.1), 0);
     assert_eq!((at(Layer::Flat, chest.0, chest.1), at(Layer::Flat, eye.0, eye.1)), (255, 0));
+    // The eye is a dent: dark at its upper left, light at its lower right.
+    let (upper, lower) = ((95, 55), (105, 66));
+    assert!(at(Layer::Shade, upper.0, upper.1) > 60 + at(Layer::Shade, lower.0, lower.1));
+    assert!(at(Layer::Light, lower.0, lower.1) > 60 + at(Layer::Light, upper.0, upper.1));
+    // The enlarged blurs line up with the outline.
+    let (width, _, doubled) = coverage(Layer::Shade, 2.0);
+    let same = doubled[2 * (below.1 + 16) * width + 2 * (below.0 + 16)];
+    assert!(same.abs_diff(at(Layer::Shade, below.0, below.1)) < 12, "{same}");
+    // Even its light side is a tone darker than the body.
+    assert!(at(Layer::Shade, lower.0, lower.1) >= 50);
+}
+
+#[::core::prelude::v1::test]
+fn soft_images_are_made_once_for_each_display_scale() {
+    let mut images = SoftImages::default();
+    let first = images.get(Layer::Shade, 1.25).unwrap();
+    assert_eq!(first.size(0), size(DevicePixels(265), DevicePixels(230)));
+    assert!(Arc::ptr_eq(&first, &images.get(Layer::Shade, 1.25).unwrap()));
+    assert_eq!(images.get(Layer::Shade, 2.0).unwrap().size(0), size(DevicePixels(424), DevicePixels(368)));
+    assert!(Arc::ptr_eq(&first, &images.get(Layer::Shade, 1.25).unwrap()));
+    assert_eq!(images.0.len(), 2);
+    assert!(images.get(Layer::Body, 1.25).is_none());
 }
 
 #[::core::prelude::v1::test]
 fn only_known_masks_load() {
-    assert!(load("empty/robot-glow-100.svg").is_some());
+    assert!(load("empty/robot-body-100.svg").is_some());
     for path in
-        ["empty/robot-glow.svg", "empty/robot-other-100.svg", "empty/robot-glow-x.svg", "settings/tile-halo.svg"]
+        ["empty/robot-body.svg", "empty/robot-solid-100.svg", "empty/robot-body-x.svg", "settings/tile-halo.svg"]
     {
         assert!(load(path).is_none(), "{path}");
     }

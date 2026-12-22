@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     attachments::Socket,
-    raised_robot::{FIGURE_HEIGHT, raised_robot},
+    raised_robot::{FIGURE_HEIGHT, layers, raised_robot},
     settings::LastTabClosing,
     theme::{Theme, alpha, color},
     workspace::{CloseTicket, Command, Msg, SurfaceTarget, Workspace, close_history::CloseBatch},
@@ -1422,9 +1422,8 @@ impl Workspace {
                         })),
                 )
         });
-        let figure =
-            raised_robot(theme, self.high_contrast).debug_selector(|| "empty-session-figure".into()).mb(px(GAP));
-        let column = move |area: Size<Pixels>, _: &mut Window, _: &mut App| {
+        let figure = layers(theme.chrome, theme.text, theme.faint, self.high_contrast);
+        let column = move |area: Size<Pixels>, window: &mut Window, cx: &mut App| {
             let roomy = area.height >= px(ROOM);
             div()
                 .id("empty-session")
@@ -1434,7 +1433,10 @@ impl Workspace {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .when(roomy, |d| d.pb(px(LIFT)).child(figure))
+                .when(roomy, |d| {
+                    let figure = raised_robot(figure, window, cx);
+                    d.pb(px(LIFT)).child(figure.debug_selector(|| "empty-session-figure".into()).mb(px(GAP)))
+                })
                 .child(heading)
                 .children(buttons)
         };
