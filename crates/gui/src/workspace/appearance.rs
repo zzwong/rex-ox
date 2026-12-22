@@ -156,6 +156,14 @@ impl Workspace {
         }
     }
 
+    /// Takes in a theme file that was changed or removed outside the app.
+    pub(crate) fn reread_theme(&mut self, cx: &mut Context<Self>) {
+        let theme = self.settings.active_theme(self.system_dark);
+        if theme != self.saved_theme {
+            self.set_theme(theme, cx);
+        }
+    }
+
     pub(super) fn desktop_theme_changed(&mut self, cx: &mut Context<Self>) {
         let dark = self.settings.effective_dark(self.system_dark);
         let choices = self.settings.themes();

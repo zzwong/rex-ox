@@ -5,7 +5,7 @@ use gpui_kit::{prelude::*, *};
 use super::{
     SettingsWindow,
     kit::{self, ButtonStyle},
-    theme_actions::{ThemeTile, theme_strip_stop},
+    theme_actions::{ThemeTile, ThemeTiles, theme_strip_stop},
 };
 use crate::{
     theme::{Theme, color},
@@ -17,6 +17,7 @@ pub(crate) const STRIP_GROUP_GAP: f32 = 10.0;
 pub(crate) const STRIP_HAIRLINE_W: f32 = 1.0;
 pub(super) const STRIP_PADDING: f32 = 14.0;
 const STRIP_TILE_STEP: f32 = kit::THEME_TILE_W + STRIP_TILE_GAP;
+const STRIP_GROUP_STEP: f32 = 2.0 * STRIP_GROUP_GAP + STRIP_HAIRLINE_W;
 
 pub(crate) struct StripGroup<'a> {
     pub label: &'static str,
@@ -33,10 +34,7 @@ pub(crate) fn strip_groups(list: &[Theme], is_custom: impl Fn(&str) -> bool) -> 
         .filter(|(_, tiles)| !tiles.is_empty())
         .scan(0.0, |x, (label, tiles)| {
             let group = StripGroup { label, tiles, x: *x };
-            *x += kit::THEME_TILE_W
-                + (group.tiles.len() - 1) as f32 * STRIP_TILE_STEP
-                + 2.0 * STRIP_GROUP_GAP
-                + STRIP_HAIRLINE_W;
+            *x += kit::THEME_TILE_W + (group.tiles.len() - 1) as f32 * STRIP_TILE_STEP + STRIP_GROUP_STEP;
             Some(group)
         })
 }
@@ -46,9 +44,20 @@ pub(crate) fn strip_offset_by(list: &[Theme], selected: &str, is_custom: impl Fn
     catalog_tile_offset(list, selected, is_custom).unwrap_or(0.0)
 }
 
-pub(super) fn settings_strip_offset(list: &[Theme], name: Option<&str>, is_custom: impl Fn(&str) -> bool) -> f32 {
-    name.and_then(|name| catalog_tile_offset(list, name, is_custom))
-        .map_or(0.0, |offset| kit::THEME_TILE_W + STRIP_GROUP_GAP + offset)
+pub(super) fn settings_strip_offset(
+    list: &[Theme],
+    name: Option<&str>,
+    tiles: &ThemeTiles<'_>,
+    is_custom: impl Fn(&str) -> bool,
+) -> f32 {
+    let mut lead = if tiles.follows() { kit::THEME_TILE_W + STRIP_GROUP_GAP } else { 0.0 };
+    if tiles.unlisted.is_some() {
+        if tiles.unlisted == name {
+            return lead;
+        }
+        lead += kit::THEME_TILE_W + STRIP_GROUP_STEP;
+    }
+    name.and_then(|name| catalog_tile_offset(list, name, is_custom)).map_or(0.0, |offset| lead + offset)
 }
 
 fn catalog_tile_offset(list: &[Theme], name: &str, is_custom: impl Fn(&str) -> bool) -> Option<f32> {
@@ -67,15 +76,14 @@ impl SettingsWindow {
                            handle: &ScrollHandle,
                            cx: &mut Context<Self>| {
             let mark = if dark { "Dark Mode" } else { "Light Mode" };
-            let selected = ThemeTile::choice(self.data.explicit_theme(dark));
-            let groups: Vec<_> = strip_groups(list, |name| self.custom_themes.contains(name)).collect();
-            let tiles: Vec<_> = std::iter::once(ThemeTile::Follow)
-                .chain(
-                    groups.iter().flat_map(|group| group.tiles.iter().map(|tile| ThemeTile::Named(tile.name.as_str()))),
-                )
-                .collect();
+            let unlisted = self.unlisted_choice(dark);
+            let current = unlisted.iter().map(|choice| StripGroup { label: "Current", tiles: vec![choice], x: 0.0 });
+            let groups = current.chain(strip_groups(list, |name| self.custom_themes.contains(name)));
+            let tiles = self.theme_tiles(dark);
+            let selected = tiles.selected;
             let cursor = self.theme_tile_cursor[usize::from(dark)].as_ref();
-            let tab_stop = tiles[theme_strip_stop(&tiles, cursor, selected)];
+            let tab_stop =
+                tiles.shown.get(theme_strip_stop(&tiles.shown, cursor, selected)).copied().unwrap_or(selected);
             let focus_tile = |tile: Stateful<Div>, is_tab_stop, cx: &mut Context<Self>| {
                 tile.when(is_tab_stop, |tile| {
                     let focus = self.primary_focus(mark, strip_id, cx);
@@ -102,6 +110,7 @@ impl SettingsWindow {
                         let tile = self.theme_tile(
                             SharedString::from(format!("{strip_id}-{}", t.name)),
                             t,
+                            dark,
                             choice == selected,
                             theme,
                             cx,
@@ -110,18 +119,26 @@ impl SettingsWindow {
                     })))
             };
             const FOLLOW_LABEL: &str = "Following Ghostty";
-            let slot = palettes.slot(dark);
-            let followed = kit::theme_thumbnail(
-                (strip_id, 0_u32),
-                &slot.theme,
-                &slot.label,
-                selected == ThemeTile::Follow,
-                theme,
-                cx.listener(move |sw, _, _, cx| sw.select_following_ghostty(dark, cx)),
-            )
-            .aria_label(FOLLOW_LABEL)
-            .aria_description(slot.label.clone());
-            let followed = focus_tile(followed, ThemeTile::Follow == tab_stop, cx);
+            let followed = tiles.follows().then(|| {
+                let slot = palettes.slot(dark);
+                let tile = kit::theme_thumbnail(
+                    (strip_id, 0_u32),
+                    &slot.theme,
+                    &slot.label,
+                    selected == ThemeTile::Follow,
+                    theme,
+                    cx.listener(move |sw, _, _, cx| sw.select_following_ghostty(dark, cx)),
+                )
+                .aria_label(FOLLOW_LABEL)
+                .aria_description(slot.label.clone());
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .gap(px(6.0))
+                    .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child(FOLLOW_LABEL))
+                    .child(focus_tile(tile, ThemeTile::Follow == tab_stop, cx))
+            });
             let mut strip = div()
                 .id(strip_id)
                 .role(Role::RadioGroup)
@@ -136,16 +153,8 @@ impl SettingsWindow {
                 .flex()
                 .items_start()
                 .gap(px(STRIP_GROUP_GAP))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_shrink_0()
-                        .gap(px(6.0))
-                        .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child(FOLLOW_LABEL))
-                        .child(followed),
-                );
-            for (i, group) in groups.into_iter().enumerate() {
+                .children(followed);
+            for (i, group) in groups.enumerate() {
                 if i > 0 {
                     strip = strip.child(
                         div().w(px(STRIP_HAIRLINE_W)).h(px(64.0)).mt(px(28.0)).flex_shrink_0().bg(kit::hairline(theme)),

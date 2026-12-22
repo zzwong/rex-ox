@@ -299,6 +299,7 @@ fn uncatalogued_followed_palette_is_read_only_and_first() {
         label: "Local colors".into(),
         theme: theme.clone(),
         direct_colors: true,
+        from_config: true,
     };
     let entries = vec![crate::themes::Entry { name: theme.name.clone(), label: "Other".into(), hint: None }];
     let rows = theme_rows_with_followed(entries, &theme.name, Some(&slot));

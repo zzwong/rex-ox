@@ -56,6 +56,19 @@ impl ThemeStrip {
         true
     }
 
+    /// Takes the previews of a newer scan and keeps the scroll position.
+    pub(crate) fn reread(
+        &mut self,
+        light: &[Theme],
+        dark: &[Theme],
+        labels: &BTreeMap<String, String>,
+        custom: &HashSet<String>,
+    ) {
+        let Some(catalog) = self.catalog() else { return };
+        (catalog.light.themes, catalog.dark.themes) = (light.to_vec(), dark.to_vec());
+        (catalog.labels, catalog.custom) = (labels.clone(), custom.clone());
+    }
+
     fn catalog(&mut self) -> Option<&mut Catalog> {
         match &mut self.0 {
             CatalogState::Ready(catalog) => Some(catalog),
@@ -269,6 +282,33 @@ mod tests {
 
     fn selected(slot: &ThemeSlot) -> Vec<&str> {
         slot.themes.iter().filter(|t| slot.is_selected(&t.name)).map(|t| t.name.as_str()).collect()
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_scan_for_settings_refreshes_the_previews() {
+        let name = "a_scan_for_settings_refreshes_the_previews";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            let nord = |themes: &[Theme]| themes.iter().find(|theme| theme.name == "Nord").cloned();
+            let fresh = crate::themes::load("Nord").unwrap();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    show_appearance_step(ws);
+                    let stale = Theme { bg: fresh.bg ^ 0xff, ..fresh.clone() };
+                    let catalog = Catalog::new(Vec::new(), vec![stale], BTreeMap::new(), HashSet::new());
+                    catalog.dark.scroll.set_offset(point(px(-40.0), px(0.0)));
+                    ws.onboarding_themes.0 = CatalogState::Ready(Box::new(catalog));
+                    ws.open_settings(Some(crate::settings_window::Section::Themes), window, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            workspace
+                .update(cx, |ws, _, _| {
+                    let catalog = ws.onboarding_themes.catalog().unwrap();
+                    assert_eq!(nord(&catalog.dark.themes), Some(fresh));
+                    assert_eq!(catalog.dark.scroll.offset().x, px(-40.0));
+                })
+                .unwrap();
+        });
     }
 
     #[::core::prelude::v1::test]

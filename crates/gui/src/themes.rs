@@ -984,6 +984,13 @@ pub fn parse_ghostty_import_for(name: &str, text: &str, appearance: Option<bool>
     colors.has_colors().then(|| colors.into_theme_for(name, appearance))
 }
 
+/// Whether these Ghostty options leave any color set. `None` if one of them is malformed.
+pub(crate) fn sets_ghostty_colors(options: &str) -> Option<bool> {
+    let mut colors = TerminalColors::default();
+    apply_config_colors(&mut colors, options)?;
+    Some(colors.has_colors())
+}
+
 /// Follow rejects malformed color assignments instead of accepting a partial
 /// update. A pair selects the files; the legacy loader still infers each
 /// file's appearance from its colors.

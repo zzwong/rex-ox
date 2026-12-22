@@ -177,11 +177,40 @@ fn follows_omarchy_theme_directory_swaps_and_a_switch_while_closed() {
     // A scan between the removal and the rename finds no palette and keeps
     // the old one; the rename must still be noticed.
     omarchy_switch(home, 0x555555, QUIET * 3);
-    reader.notices.recv_timeout(Duration::from_secs(5)).unwrap();
     reader.expect(0x555555);
+    assert!(reader.notices.try_recv().is_err());
     drop(reader);
     omarchy_switch(home, 0x666666, Duration::ZERO);
     Reader::start(home).expect(0x666666);
+}
+
+#[test]
+fn removing_the_colors_or_the_config_goes_back_to_the_apps_own_themes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("ghostty")).unwrap();
+    let config = root.join("ghostty/config");
+    let mut reader = Reader::start(root);
+    for remove in [false, true] {
+        fs::write(&config, "background = #101010\nfont-size = 11\n").unwrap();
+        reader.expect(0x101010);
+        if remove {
+            fs::remove_file(&config).unwrap();
+        } else {
+            fs::write(&config, "font-size = 11\n").unwrap();
+        }
+        reader.unchanged();
+        let deadline = Instant::now() + REMOVED + Duration::from_secs(5);
+        while !reader.value.has_changed().unwrap() {
+            assert!(Instant::now() < deadline, "waiting for the app's own themes");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let pair = reader.value.borrow_and_update().clone();
+        assert!(pair.same_presentation(&Palettes::default()));
+        assert!([false, true].map(|dark| pair.slot(dark).from_config).into_iter().all(|followed| !followed));
+        reader.unchanged();
+    }
+    assert!(reader.notices.try_recv().is_err());
 }
 
 #[test]
@@ -266,6 +295,9 @@ fn color_equivalence_covers_effective_extended_colors_and_both_slots() {
     next.light.label = pair.light.label.clone();
     assert!(pair.same_presentation(&next));
     next.light.direct_colors = true;
+    assert!(!pair.same_presentation(&next));
+    next.light.direct_colors = false;
+    next.dark.from_config = true;
     assert!(!pair.same_presentation(&next));
     next.dark.theme.extended.overrides.insert(16, original ^ 1);
     assert!(!pair.same_colors(&next));

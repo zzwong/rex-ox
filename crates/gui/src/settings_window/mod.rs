@@ -163,6 +163,8 @@ pub struct SettingsWindow {
     pub custom_themes: std::collections::HashSet<String>,
     /// The catalog has loaded once, so the strips took their opening offsets.
     theme_catalog_loaded: bool,
+    /// Saved choices the catalog lacks, as read from disk. `None` for one that does not load.
+    unlisted_themes: std::cell::RefCell<std::collections::HashMap<String, Option<Theme>>>,
     themes_page_visible: bool,
     theme_tile_cursor: [Option<theme_actions::ThemeTile<String>>; 2],
     /// Scroll positions of the Light and Dark theme strips, kept per window so
@@ -625,6 +627,7 @@ impl SettingsWindow {
             theme_labels: std::collections::BTreeMap::new(),
             custom_themes: std::collections::HashSet::new(),
             theme_catalog_loaded: false,
+            unlisted_themes: Default::default(),
             themes_page_visible: false,
             theme_tile_cursor: Default::default(),
             light_strip: ScrollHandle::new(),
@@ -1136,6 +1139,12 @@ impl SettingsWindow {
         if let Some(cb) = &self.on_change {
             cb(self.data.clone(), cx);
         }
+        self.repaint_report_windows(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    fn repaint_report_windows(&self, cx: &mut Context<Self>) {
         let theme = self.theme.clone();
         cx.defer(move |cx| {
             for handle in cx.windows() {
@@ -1146,8 +1155,6 @@ impl SettingsWindow {
                 }
             }
         });
-        cx.notify();
-        Ok(())
     }
 
     // The installer or a standalone Settings window can change either half
@@ -1221,6 +1228,8 @@ impl SettingsWindow {
         // this window; show them if it is already on the Themes page.
         if theme_names_changed {
             self.refresh_theme_tiles(None, cx);
+        } else {
+            self.refresh_outdated_tiles(cx);
         }
         if refresh_hosts && prev_hosts != self.data.remote_hosts {
             let valid: std::collections::HashSet<String> =
@@ -1416,6 +1425,7 @@ impl SettingsWindow {
     pub fn apply_theme_from_data(&mut self, cx: &mut Context<Self>) {
         self.theme = self.data.active_theme(self.system_dark);
         self.sync_component_theme(cx);
+        self.refresh_outdated_tiles(cx);
     }
 }
 

@@ -43,6 +43,10 @@ impl Pages {
         });
         let mut pages = Self { probe, window, theme };
         pages.check();
+        // The Themes page takes its colors from the settings when its first scan is in.
+        pages.update(|_, _, _| {});
+        let shown = pages.theme.clone();
+        pages.update(|sw, _, _| sw.theme = shown);
         pages
     }
 

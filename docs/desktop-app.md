@@ -2359,6 +2359,8 @@ are the same files Ghostty 1.4.0 installs. **Settings > Themes** shows them
 under **Built-in**. A theme file of the same name in any of the folders above
 replaces a bundled theme, so an installed Ghostty's own copy, whose colors
 may differ in older releases, keeps its colors. Each name is listed once.
+If you change or remove the chosen theme's file outside the app, every
+window follows no later than the next time you open **Settings > Themes**.
 
 ### Follow the local Ghostty palette
 
@@ -2396,16 +2398,32 @@ its eligible attached blocks; programs can still use explicit colors.
 An explicitly selected light or dark theme wins for that slot. To follow
 Ghostty again, open **Settings > Themes** and select **Following Ghostty**
 at the start of the **Light Mode** or **Dark Mode** strip. The other slot
-keeps its choice. Auto color scheme uses the window's system appearance to
-choose a slot; fixed Light or Dark uses that slot and still follows its
-palette. Picker and editor previews stay on top of source updates until
-accepted or cancelled. **Tint with theme** mixes window chrome from the
-active palette; turning it off gives neutral chrome without changing terminal
-colors. The extended palette switch below also applies to followed themes.
+keeps its choice. The tile appears when the Ghostty configuration supplies
+colors for that slot, including while **Settings** is open, and goes when
+you remove them. Options that set no color by themselves, such as
+`palette-generate` or an empty `background =`, do not count as colors.
 
-If the source disappears or is invalid, `rex-gui` keeps the last complete
-valid pair and watches for recovery. On a fresh start without a valid source
-it uses Paper and Kiln. A missing named theme, missing selected path, broken
+Without Ghostty's colors, a slot with no explicit choice uses the theme under
+**Default**, and that tile is selected. Select the tile to save that theme as
+your choice. The slot then keeps it when Ghostty supplies colors. If a chosen
+theme's file is missing, the slot also uses the theme under **Default** until
+the file is back. A choice the strip does not list has its own tile under
+**Current**, for example a dark theme you chose in Light Mode or a theme saved
+as a path. The tile goes when you choose another theme for that mode.
+
+Auto color scheme uses the window's system appearance to choose a slot; fixed
+Light or Dark uses that slot and still follows its palette. Picker and editor
+previews stay on top of source updates until accepted or cancelled. **Tint
+with theme** mixes window chrome from the active palette; turning it off
+gives neutral chrome without changing terminal colors. The extended palette
+switch below also applies to followed themes.
+
+If you remove the Ghostty configuration, or its theme and colors, the slots
+that follow it change to Paper and Kiln after about two seconds. The wait
+lets a theme switcher delete its colors before it writes the next ones. If
+the source is invalid, `rex-gui` keeps the last complete valid pair and
+watches for recovery. On a fresh start without a valid source it uses Paper
+and Kiln. A missing named theme, missing selected path, broken
 include, malformed recognized color or incomplete pair invalidates the
 source, even when the config also sets direct colors. Reads are
 bounded, and follow does not execute config commands, import fonts or write
@@ -2448,8 +2466,8 @@ request appearance changes.
 To stop following in Rex Ox alone, choose an explicit theme for each mode.
 To undo the shared setup, disable the template and restore your previous
 `theme` lines. Noctalia removes its selection and generated file without
-restoring the previous theme. If no palette remains, restart Rex Ox to
-return unpinned modes to Paper and Kiln.
+restoring the previous theme. If no palette remains, unpinned modes change
+to Paper and Kiln after about two seconds.
 
 These steps target the [Noctalia 5.8.0 template](https://github.com/noctalia-dev/noctalia/tree/v5.8.0/assets/templates/ghostty).
 Other versions are unverified. Rex Ox has no native Noctalia dependency.
