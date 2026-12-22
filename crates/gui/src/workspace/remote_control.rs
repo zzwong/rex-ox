@@ -329,7 +329,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(block) = self.remote_focus().filter(|block| self.is_terminal_block(block)) else { return };
-        if target.is_some_and(|target| target != block) || self.refuse_during_file_paste(target, cx) {
+        if target.is_some_and(|target| target != block) {
             return;
         }
         if self.focus_order.pane_input_pending(self.accepted_epoch()) {

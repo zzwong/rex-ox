@@ -10,12 +10,15 @@ use tokio::{net::TcpListener, runtime::Runtime, sync::mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
-use crate::workspace::tests::{
-    TestPeer, accept_test_peer_with_revision,
-    drag_resize::{down, input, motion, up},
-    install_test_mirror, install_test_terminal_control, open_test_workspace, replace_test_terminal_stream,
-    script_question_keys::dispatch_key,
-    show_test_snapshot, test_terminal_snapshot, with_test_clipboard_workspace,
+use crate::workspace::{
+    Attachments, Msg, ordered_queue,
+    tests::{
+        TestPeer, accept_test_peer_with_revision,
+        drag_resize::{down, input, motion, up},
+        install_test_mirror, install_test_terminal_control, open_test_workspace, replace_test_terminal_stream,
+        script_question_keys::dispatch_key,
+        show_test_snapshot, test_terminal_snapshot, with_test_clipboard_workspace,
+    },
 };
 
 const LISTING: [&str; 7] = [
@@ -27,6 +30,7 @@ const LISTING: [&str; 7] = [
     "  \u{f016} calibration-records-arc…    10  Dec 22 03:05  rw-r--r-- │",
     "  \u{f016} 写真.png                    10  Dec 22 03:05  rw-r--r-- │",
 ];
+const LINK: &str = "  \u{f0c1} 40 link-file → 02 b25.txt      -  Dec 22 04:58  rwxrwxrwx";
 const NOTES: u16 = 2;
 const TYPED: &str = "'/lab/Field notes/notes.md' ";
 const LEFT: Option<MouseButton> = Some(MouseButton::Left);
@@ -72,6 +76,8 @@ fn with_lab(name: &str, revision: u64, test: impl FnOnce(&mut Lab<'_>)) {
                     });
                     ws.msg_tx = tx;
                     ws.settings.focus_follows_mouse = true;
+                    // An animation would redraw a pane that nothing else wakes.
+                    ws.settings.animation_style = crate::settings::AnimationStyle::Off;
                     ws.settings.smooth_terminal_resizing = false;
                     ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
                     ws.settings.pane_headers = crate::settings::HeaderMode::Always;
@@ -112,6 +118,12 @@ fn with_lab(name: &str, revision: u64, test: impl FnOnce(&mut Lab<'_>)) {
                         install_test_mirror(ws, block, Pane::for_terminal(terminal).unwrap());
                         ws.terminals.install_test_follower(block);
                     }
+                    let (jobs, rx) = ordered_queue::channel();
+                    ws.ordered_tx = Some(jobs);
+                    let ctl = ws.installed_control().unwrap().clone();
+                    let attachments = Attachments::new(ctl.clone(), ws.accepted_epoch(), "fixture".into());
+                    let replies = ws.msg_tx.clone();
+                    ws.rt.spawn(ordered_queue::run_ordered(rx, ctl, attachments, replies, ws.incarnation()));
                     ws.fetch_pane_drop_methods();
                     ws.surface.focus.focus(window, cx);
                 })
@@ -160,9 +172,13 @@ impl Lab<'_> {
             self.rt.block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
         }
         self.pump();
-        self.app.update(|cx| {
-            cx.update_window(self.window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
-        });
+        let window = self.window.into();
+        self.app.update(|cx| cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap());
+        // A pane shown with a new focus takes input two frames later.
+        for _ in 0..2 {
+            self.app.update(|cx| _ = cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx)).unwrap());
+        }
+        self.pump();
     }
 
     fn next(&mut self) -> Option<Value> {
@@ -172,10 +188,12 @@ impl Lab<'_> {
             let frame = self.rt.block_on(async { tokio::time::timeout(wait, self.peer.next()).await });
             let request: Value = serde_json::from_str(&frame.ok()??.ok()?.into_text().ok()?).ok()?;
             let query = request["method"] == "block.method" && request["payload"]["method"] != "write";
-            if !query && request["method"] != "data.connect" {
+            let read = request["method"] == "session.view";
+            if !query && !read && request["method"] != "data.connect" {
                 return Some(request);
             }
-            self.reply(&request, json!({}));
+            let view = if read { self.ws(|ws, _| ws.snapshot().raw().clone()) } else { json!({}) };
+            self.reply(&request, view);
         }
     }
 
@@ -205,7 +223,6 @@ impl Lab<'_> {
         self.settle();
         self.ws(|ws, _| {
             assert!(ws.surface.file_drag.is_none());
-            assert!(ws.file_paste.is_none());
             assert!(!matches!(ws.surface.drag, Some(Drag::File)));
             assert_eq!(ws.chosen_pane(), Some("files"));
         });
@@ -319,22 +336,56 @@ impl Lab<'_> {
         })
     }
 
-    fn view(&mut self, change: impl FnOnce(&mut Value)) {
-        self.ws(|ws, _| {
-            let mut view = ws.snapshot().raw().clone();
-            view["revision"] = json!(view["revision"].as_u64().unwrap() + 1);
-            change(&mut view);
-            show_test_snapshot(ws, view);
-        });
+    /// Shows a changed view the way a server event does, and returns its revision.
+    fn view(&mut self, change: impl FnOnce(&mut Value)) -> u64 {
+        let revision = self.show(change);
         self.settle();
+        revision
+    }
+
+    fn show(&mut self, change: impl FnOnce(&mut Value)) -> u64 {
+        self.ws(|ws, cx| {
+            let mut view = ws.snapshot().raw().clone();
+            let revision = view["revision"].as_u64().unwrap() + 1;
+            view["revision"] = json!(revision);
+            change(&mut view);
+            let (control_id, connection) = (ws.incarnation(), ws.accepted_epoch());
+            ws.on_msg(Msg::View { control_id, connection, session: "fixture".into(), view }, cx);
+            assert_eq!(ws.snapshot().revision(), revision);
+            revision
+        })
     }
 
     fn set(&mut self, block: usize, key: &str, value: Value) {
         self.view(|view| view["windows"][0]["layers"][0]["blocks"][block][key] = value);
     }
 
-    fn focus(&mut self, block: &str) {
-        self.view(|view| view["windows"][0]["focused_block_id"] = json!(block));
+    fn focus(&mut self, block: &str) -> u64 {
+        self.view(|view| view["windows"][0]["focused_block_id"] = json!(block))
+    }
+
+    /// Reports each state in turn, with no frame between them.
+    fn available(&mut self, block: &str, states: &[bool]) {
+        self.ws(|ws, cx| {
+            for &available in states {
+                let gone = json!({"state": "unavailable", "reason": "plugin_crashed", "message": "fixture"});
+                let payload = if available {
+                    json!({"block_id": block})
+                } else {
+                    json!({"block_id": block, "availability": gone})
+                };
+                ws.on_block_availability(ws.accepted_epoch(), &payload, cx);
+            }
+        });
+    }
+
+    /// Clicks a pane that doesn't have the focus, and returns the request to focus it.
+    #[track_caller]
+    fn refocus(&mut self, block: &str, at: Point<Pixels>) -> Value {
+        self.input([motion(at, None), down(at)]);
+        let focus = self.request();
+        assert_eq!((&focus["method"], &focus["payload"]["block_id"]), (&json!("session.focus_block"), &json!(block)));
+        focus
     }
 
     /// Delivers a stream message the way the pane's own follower does.
@@ -405,13 +456,43 @@ fn the_answer_must_name_the_row_as_the_browser_draws_it() {
         ("  F notes.md  2nd copy     ", "notes.md", false),
         ("❯ F 04 long-long-long-lon…", long, true),
         ("  F 04 long…               ", long, false),
+        ("  F 04 long-lon…", "04 long-lonX", false),
+        ("  F 04 long-lon…", "04 long-lonXY", true),
+        ("  F 07 日本…", "07 日本語", true),
+        ("  F notes.md│  ", "notes.md", false),
+        ("  F notes.md│  ", "notes.md│", true),
         ("  F 07 日本語-w…", "07 日本語-wide.txt", true),
         ("  F 07 日本語-w…", "07 日本語-w…", true),
         ("  F 07 日本語-w…", "07 日本語-x.txt", false),
+        // In a folder of short names the columns end before the edge.
+        (
+            "  F 00 field.txt                 6  Dec 22 05:08  rw-r--r--                                             ",
+            "00 field.txt",
+            true,
+        ),
+        ("  F 00 field.txt                 6  Dec 22 05:08  rw-r--r--  ", "00 field.txt", true),
+        ("  F 00 field.txt                 6  Dec 22 05:08     ", "00 field.txt", true),
+        ("❯ F 00 field.txt                 6          ", "00 field.txt", true),
+        ("  F 00 field.txt                 6         │", "00 field.txt", true),
+        ("  F 00 field.txt                 6          ", "00 field", false),
+        ("  F 00 field.txt                 6          ", "00 field.txt.old", false),
+        ("  F 00 field.txt 6                          ", "00 field.txt", false),
+        // A link shows where it leads.
+        (LINK, "40 link-file", true),
+        (LINK, "40 link", false),
+        (LINK, "02 b25.txt", false),
+        (LINK, "40 link-file → 02 b25.txt", true),
+        (LINK, "40 link-file → 02", false),
+        ("  F 42 link-long → not-prese…     -  Dec 22 04:58  rwxrwxrwx  ", "42 link-long", true),
+        ("  F 42 link-long → not-prese…     -  Dec 22 04:58  rwxrwxrwx  ", "42 link", false),
+        ("  F 40 link-file → 02 b25…", "40 link-file", true),
+        ("  F 43 link-link-link-link-li…     -  Dec 22 04:58  rwxrwxrwx", "43 link-link-link-link-link-link", true),
     ] {
         assert_eq!(rows(line).draws(name, false), drawn, "{name:?} in {line:?}");
     }
     assert!(rows(LISTING[1]).draws("fixtures", true) && !rows(LISTING[1]).draws("fixtures", false));
+    let folder = "  F 41 link-folder → 30 Folder     -  Dec 22 04:58  rwxrwxrwx";
+    assert!(rows(folder).draws("41 link-folder", true) && !rows(folder).draws("41 link", true));
     let moved = BrowserRows::new(&LISTING[2].replacen(' ', "❯", 1), &LISTING[0].replace("1/6", "2/6"));
     assert_eq!(moved.unwrap(), rows(LISTING[2]));
     for first in [LISTING[0].replace("1/6", "1/7"), LISTING[0].replace("Field", "Other")] {
@@ -420,6 +501,101 @@ fn the_answer_must_name_the_row_as_the_browser_draws_it() {
     let hidden = |at| BrowserRows::new(LISTING[2], &format!("~   {at}/2 · 1 hidden"));
     assert_eq!(hidden(1), hidden(2));
     assert_eq!(BrowserRows::new(LISTING[0], LISTING[0]), None);
+}
+
+#[::core::prelude::v1::test]
+fn a_link_is_named_as_far_as_its_row_shows_it() {
+    let long = format!("43 {}", "link-".repeat(30));
+    let links = [
+        ("40 link-file", false),
+        ("41 link-folder", true),
+        (long.as_str(), false),
+        ("44 lnk", false),
+        ("45 lnk-dir", true),
+        ("46 lnk-abs", false),
+        ("47 lnk-two", false),
+    ];
+    // Rows at 104, 61, 44, 26 and 16 columns.
+    for (columns, targets) in [
+        (
+            "     -  Dec 22 05:21  rwxrwxrwx",
+            [
+                "40 link-file → 02 b25.txt                                            ",
+                "41 link-folder → 30 Folder                                           ",
+                "43 link-link-link-link-link-link-link-link-link-link-link-link-link-…",
+                "44 lnk → 20 long-long-long-long-long-long-long-long-long-long-long-l…",
+                "45 lnk-dir → 32 deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-de…",
+                "46 lnk-abs → /srv/lab/field-notes/archive/2026/december/morning/long…",
+                "47 lnk-two → 40 link-file                                            ",
+            ],
+        ),
+        (
+            "     -  Dec 22 05:21  rwxrwxrwx",
+            [
+                "40 link-file → 02 b25.txt ",
+                "41 link-folder → 30 Folder",
+                "43 link-link-link-link-li…",
+                "44 lnk → 20 long-long-lon…",
+                "45 lnk-dir → 32 deep-deep…",
+                "46 lnk-abs → /srv/lab/fie…",
+                "47 lnk-two → 40 link-file ",
+            ],
+        ),
+        (
+            "     -",
+            [
+                "40 link-file → 02 b25.txt         ",
+                "41 link-folder → 30 Folder        ",
+                "43 link-link-link-link-link-link-…",
+                "44 lnk → 20 long-long-long-long-l…",
+                "45 lnk-dir → 32 deep-deep-deep-de…",
+                "46 lnk-abs → /srv/lab/field-notes…",
+                "47 lnk-two → 40 link-file         ",
+            ],
+        ),
+        (
+            "",
+            [
+                "40 link-file → 02 b25…",
+                "41 link-folder → 30 F…",
+                "43 link-link-link-lin…",
+                "44 lnk → 20 long-long…",
+                "45 lnk-dir → 32 deep-…",
+                "46 lnk-abs → /srv/lab…",
+                "47 lnk-two → 40 link-…",
+            ],
+        ),
+        (
+            "",
+            [
+                "40 link-fil…",
+                "41 link-fol…",
+                "43 link-lin…",
+                "44 lnk → 20…",
+                "45 lnk-dir …",
+                "46 lnk-abs …",
+                "47 lnk-two …",
+            ],
+        ),
+    ] {
+        for (index, target) in targets.iter().enumerate() {
+            let row = rows(&format!("  \u{f0c1} {target}{columns}"));
+            for (other, (name, folder)) in links.iter().enumerate() {
+                assert_eq!(row.draws(name, *folder), index == other, "{name:?} in {target:?}");
+            }
+        }
+    }
+    for (row, name, drawn) in [
+        ("  \u{f0c1} 40 link-file…     -", "40 link-file", true),
+        ("  \u{f0c1} 40 link-file …     -", "40 link-file", true),
+        ("  \u{f0c1} 40 link-file →…     -", "40 link-file", true),
+        ("  \u{f0c1} 40 link-file…     -", "40 link", false),
+        ("  \u{f016} 04 long-lon…     -", "04 long-lon", false),
+        ("  \u{f016} 04 long-lon…     -", "04 long-lonX", false),
+    ] {
+        assert_eq!(rows(row).draws(name, false), drawn, "{name:?} in {row:?}");
+        assert!(!drawn || rows(row).draws(name, true), "the link can lead to a folder");
+    }
 }
 
 #[::core::prelude::v1::test]
@@ -499,6 +675,35 @@ fn a_drag_types_the_quoted_path_into_the_shell_and_keeps_focus() {
         lab.input([up(shell)]);
         lab.wrote("shell", "\x1b[200~'/lab/Field notes/report.csv' '/lab/Field notes/notes.md' \x1b[201~");
         lab.quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_link_types_its_own_path_and_a_broken_one_types_nothing() {
+    with_lab("a_link_types_its_own_path_and_a_broken_one_types_nothing", API_REVISION, |lab| {
+        lab.feed("files", &format!("\x1b[8;1H{LINK}"));
+        lab.settle();
+        let shell = lab.carry(7, items(&["40 link-file"]));
+        lab.input([up(shell)]);
+        lab.wrote("shell", "'/lab/Field notes/40 link-file' ");
+        lab.quiet();
+        assert_eq!(lab.notice(), None);
+
+        for over in ["shell", "other"] {
+            let (lookup, at) = (lab.press(7), lab.center(over));
+            lab.input([motion(at, LEFT)]);
+            lab.wrote("files", "\x1b[<0;7;8m");
+            let error = json!({"code": "refused", "message": "the link leads nowhere", "status": 403});
+            lab.answer(&lookup, json!({"payload": {"items": []}, "error": error}));
+            lab.settle();
+            assert!(lab.ws(|ws, _| {
+                let drag = ws.surface.file_drag.as_ref().unwrap();
+                matches!(drag.answer, Answer::Refused(NOT_INSERTED)) && drag.timer.is_none()
+            }));
+            lab.input([up(at)]);
+            lab.quiet();
+            assert_eq!(lab.notice().as_deref(), (over == "shell").then_some(NOT_INSERTED));
+        }
     });
 }
 
@@ -629,6 +834,9 @@ fn a_new_press_drops_the_row_pressed_before_it() {
             }
             if !late {
                 lab.reply(&first, items(&["notes.md"]));
+                lab.settle();
+                let ready = |ws: &Workspace| matches!(ws.surface.file_drag.as_ref().unwrap().answer, Answer::Files(_));
+                assert!(lab.ws(|ws, _| ready(ws)));
             }
             let at = lab.row(3);
             lab.input([down(at)]);
@@ -662,6 +870,15 @@ fn a_flick_waits_for_rex_only_briefly() {
         assert_eq!(lab.notice().as_deref(), Some(TIMED_OUT));
         lab.reply(&lookup, items(&["notes.md"]));
         lab.quiet();
+
+        // The row can change just before the timer is due.
+        lab.flick();
+        lab.feed("files", "\x1b[3;5Hother.md");
+        lab.app.advance_clock(FILE_DROP_GRACE);
+        assert_eq!(lab.notice(), None);
+        lab.quiet();
+        lab.feed("files", &format!("\x1b[H{}", LISTING.join("\r\n")));
+        lab.settle();
 
         // The answer can overtake a timer that is already due.
         let lookup = lab.flick();
@@ -737,7 +954,10 @@ fn an_answer_for_another_row_ends_the_drag() {
                     lab.settle();
                 }
                 lab.feed("files", change);
-                lab.settle();
+                // A late answer can also come before the change is painted.
+                if !flick {
+                    lab.settle();
+                }
                 if !after {
                     lab.reply(&lookup, answer.clone());
                     lab.settle();
@@ -789,7 +1009,12 @@ fn only_a_local_shell_body_takes_the_path() {
         lab.wrote("shell", &TYPED.repeat(upload::MAX_BATCH_FILES));
         lab.quiet();
         let too_many = json!({"items": vec![file("notes.md"); upload::MAX_BATCH_FILES + 1]});
-        for (line, answer) in [(NOTES, too_many), (4, items(&["line\nbreak.txt"]))] {
+        // More than one write can carry.
+        let long = format!(
+            "calibration-records-arc{}",
+            "x".repeat(lab.ws(|ws, _| { paste::budget(ws.installed_control().unwrap(), "fixture", "shell").unwrap() }))
+        );
+        for (line, answer) in [(NOTES, too_many), (4, items(&["line\nbreak.txt"])), (5, items(&[&long]))] {
             let at = lab.carry(line, answer);
             lab.input([up(at)]);
             lab.quiet();
@@ -841,7 +1066,7 @@ fn a_browser_or_shell_that_changes_ends_the_drag() {
     with_lab("a_browser_or_shell_that_changes_ends_the_drag", API_REVISION, |lab| {
         let closed = |block: &str| DataMsg::Closed { block: block.into(), why: "fixture".into() };
         let changes: [(Step<'_>, Step<'_>, bool); 6] = [
-            (&|lab| lab.focus("other"), &|lab| lab.focus("files"), true),
+            (&|lab| _ = lab.focus("other"), &|lab| _ = lab.focus("files"), true),
             (&|lab| lab.set(0, "drag", json!(false)), &|lab| lab.set(0, "drag", json!(true)), true),
             (&|lab| lab.set(0, "host_id", json!("h2")), &|lab| lab.set(0, "host_id", json!("h1")), true),
             (&|lab| lab.stream("files", closed("files")), &|lab| lab.reopen("files"), true),
@@ -871,100 +1096,144 @@ fn a_browser_or_shell_that_changes_ends_the_drag() {
 }
 
 #[::core::prelude::v1::test]
-fn a_busy_shell_refuses_input_and_another_drop() {
-    with_lab("a_busy_shell_refuses_input_and_another_drop", API_REVISION, |lab| {
-        let paste = lab.drop_on("shell");
-        let named = rex_core::keys::RexKey::named;
-        let typing: [Step<'_>; 8] = [
-            &|lab| lab.key("up"),
-            &|lab| lab.key("enter"),
-            &|lab| lab.key("x"),
-            &|lab| lab.key("tab"),
-            &|lab| lab.commit("é"),
-            &|lab| lab.ws(|ws, cx| ws.send_key(named("up"), cx)),
-            &|lab| lab.ws(|ws, cx| ws.send_remote_key(named("up"), None, cx)),
-            &|lab| lab.ws(|ws, cx| ws.paste_into("shell", "text".into(), cx)),
-        ];
-        lab.focus("shell");
-        for (index, input) in typing.into_iter().enumerate() {
-            input(lab);
-            assert_eq!(lab.next(), None, "input {index}");
-            assert_eq!(lab.notice().as_deref(), (index == 0).then_some(IN_PROGRESS), "one notice for a busy paste");
-        }
-        lab.focus("files");
-        lab.ws(|ws, cx| ws.paste_into("shell", "text".into(), cx));
-        for block in ["shell", "second"] {
-            let at = lab.carry_to(block, NOTES, items(&["notes.md"]));
-            lab.input([up(at)]);
-            assert_eq!(lab.next(), None, "{block}");
-        }
-        lab.focus("second");
-        lab.key("enter");
-        let key = lab.request();
-        assert_eq!(key["method"], "client.key", "another shell still takes keys");
-        lab.reply(&key, json!({}));
-        lab.reply(&paste, json!({}));
-        lab.focus("files");
-        lab.quiet();
-
-        lab.focus("shell");
-        lab.key("enter");
-        assert_eq!(lab.request()["method"], "client.key", "the answer ends the wait");
-        assert_eq!((lab.notice(), lab.reports.len()), (None, 0));
-    });
-}
-
-#[::core::prelude::v1::test]
-fn keys_wait_for_an_unsettled_focus_while_a_shell_is_busy() {
-    with_lab("keys_wait_for_an_unsettled_focus_while_a_shell_is_busy", API_REVISION, |lab| {
-        lab.drop_on("shell");
-        lab.focus("shell");
-        lab.app.update(|cx| {
-            lab.window
-                .update(cx, |ws, window, cx| ws.command_in(crate::workspace::Command::CyclePane(true), window, cx))
-                .unwrap();
-        });
-        assert!(lab.ws(|ws, _| ws.pending_pane_focus().is_some()), "leaving the shell must still work");
-        lab.focus("second");
-        lab.key("enter");
-        lab.commit("é");
-        assert_eq!(lab.notice().as_deref(), Some(IN_PROGRESS));
-        while let Some(request) = lab.next() {
-            assert_ne!(request["method"], "client.key");
-            assert_ne!(request["payload"]["method"], "write");
-        }
-    });
-}
-
-#[::core::prelude::v1::test]
-fn an_unconfirmed_paste_is_reported_once_and_not_sent_again() {
-    with_lab("an_unconfirmed_paste_is_reported_once_and_not_sent_again", API_REVISION, |lab| {
-        for (code, notice) in [("refused", NOT_INSERTED), ("timed_out", UNCONFIRMED), ("internal", UNCONFIRMED)] {
-            let paste = lab.drop_on("shell");
-            lab.answer(&paste, json!({"error": {"code": code, "message": "fixture"}}));
-            assert_eq!(lab.notice().as_deref(), Some(notice), "{code}");
+fn an_unavailable_pane_ends_the_drag() {
+    with_lab("an_unavailable_pane_ends_the_drag", API_REVISION, |lab| {
+        lab.view(|_| {});
+        for block in ["files", "shell"] {
+            let shell = lab.carry(NOTES, items(&["notes.md"]));
+            lab.available(block, &[false]);
+            lab.input([up(shell)]);
+            lab.available(block, &[true]);
             lab.quiet();
-            assert_eq!(lab.notice(), None);
-        }
 
-        let late = lab.drop_on("shell");
-        lab.ws(|ws, _| {
-            let mut view = ws.snapshot().raw().clone();
-            view["revision"] = json!(view["revision"].as_u64().unwrap() + 1);
-            let layer = &mut view["windows"][0]["layers"][0];
-            layer["blocks"].as_array_mut().unwrap().remove(1);
-            layer["layout"]["split"]["after"]["split"]["before"] = json!({"block_id": "second"});
-            ws.apply_view(view);
-            assert!(ws.file_paste.is_none(), "a closed shell has nothing to wait for");
-        });
-        lab.settle();
-        lab.drop_on("second");
-        lab.answer(&late, json!({"error": {"code": "refused", "message": "fixture"}}));
-        assert_eq!(lab.notice(), None);
-        assert!(lab.ws(|ws, _| ws.file_paste.is_some()), "the earlier paste must not answer for this one");
-        lab.rt.block_on(lab.peer.close(None)).unwrap();
-        assert_eq!(lab.notice().as_deref(), Some(UNCONFIRMED));
-        assert!(lab.ws(|ws, _| ws.file_paste.is_none()));
-        assert_eq!((lab.notice(), lab.reports.len()), (None, 0));
+            // Coming back before the next frame doesn't revive the drop.
+            let lookup = lab.flick();
+            lab.available(block, &[false, true]);
+            lab.reply(&lookup, items(&["notes.md"]));
+            lab.quiet();
+            assert_eq!(lab.notice(), None, "{block}");
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_drop_waits_until_the_browser_has_the_focus() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Focus {
+        Early,
+        ViewFirst,
+        Unpainted,
+        ReplyFirst,
+        Refused,
+        Silent,
+    }
+    with_lab("a_drop_waits_until_the_browser_has_the_focus", API_REVISION, |lab| {
+        for case in [Focus::Early, Focus::ViewFirst, Focus::Unpainted, Focus::ReplyFirst, Focus::Refused, Focus::Silent]
+        {
+            lab.focus("shell");
+            let at = lab.row(NOTES);
+            let focus = lab.refocus("files", at);
+            let lookup = lab.pressed(NOTES);
+            lab.reply(&lookup, items(&["notes.md"]));
+            let shell = lab.center("shell");
+            lab.input([motion(shell, LEFT)]);
+            lab.wrote("files", "\x1b[<0;7;3m");
+            if case == Focus::Early {
+                let revision = lab.focus("files");
+                lab.reply(&focus, json!({"revision": revision}));
+                lab.settle();
+                lab.input([up(shell)]);
+                lab.wrote("shell", TYPED);
+                lab.quiet();
+                continue;
+            }
+            lab.input([up(shell)]);
+            assert_eq!(lab.next(), None, "{case:?}");
+            match case {
+                Focus::ViewFirst => {
+                    let revision = lab.focus("files");
+                    assert_eq!(lab.next(), None, "the view alone doesn't answer the request");
+                    lab.reply(&focus, json!({"revision": revision}));
+                    lab.wrote("shell", TYPED);
+                }
+                Focus::Unpainted => {
+                    let revision = lab.show(|view| view["windows"][0]["focused_block_id"] = json!("files"));
+                    lab.reply(&focus, json!({"revision": revision}));
+                    assert_eq!(lab.next(), None, "Rex Ox takes no input for a view it hasn't painted");
+                    lab.settle();
+                    lab.wrote("shell", TYPED);
+                }
+                Focus::ReplyFirst => {
+                    let revision = lab.ws(|ws, _| ws.snapshot().revision()) + 1;
+                    lab.reply(&focus, json!({"revision": revision}));
+                    assert_eq!(lab.next(), None, "the browser isn't shown with the focus yet");
+                    lab.focus("files");
+                    lab.wrote("shell", TYPED);
+                }
+                Focus::Refused => {
+                    lab.answer(&focus, json!({"error": {"code": "refused", "message": "fixture"}}));
+                    lab.settle();
+                    assert!(lab.ws(|ws, _| ws.surface.file_drag.is_none()));
+                    let notice = lab.ws(|ws, _| ws.toast.take().map(|toast| toast.text.to_string()));
+                    assert!(notice.is_none_or(|notice| ![TIMED_OUT, NOT_INSERTED].contains(&&*notice)));
+                    lab.focus("files");
+                }
+                _ => {
+                    lab.app.advance_clock(FILE_DROP_GRACE);
+                    assert_eq!(lab.notice().as_deref(), Some(TIMED_OUT));
+                    let revision = lab.focus("files");
+                    lab.reply(&focus, json!({"revision": revision}));
+                }
+            }
+            lab.quiet();
+            assert_eq!(lab.notice(), None, "{case:?}");
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn keys_and_drops_after_a_drop_follow_its_path() {
+    with_lab("keys_and_drops_after_a_drop_follow_its_path", API_REVISION, |lab| {
+        for failed in [false, true] {
+            let path = lab.drop_on("shell");
+            let at = lab.center("shell");
+            lab.input([motion(at, None), down(at), up(at)]);
+            lab.key("enter");
+            assert_eq!(lab.next(), None, "Enter must not overtake the path");
+            if failed {
+                lab.answer(&path, json!({"error": {"code": "internal", "message": "fixture"}}));
+            } else {
+                lab.reply(&path, json!({}));
+            }
+            let focus = lab.request();
+            assert_eq!(focus["payload"]["block_id"], "shell", "{focus}");
+            let revision = lab.focus("shell");
+            lab.reply(&focus, json!({"revision": revision}));
+            if failed {
+                assert_eq!(lab.next(), None, "what waited behind a failed write is dropped");
+                assert_eq!(lab.reports.len(), 1, "{:?}", lab.reports);
+            } else {
+                let enter = lab.request();
+                assert_eq!(enter["payload"]["key"]["key"], "enter", "{enter}");
+                lab.reply(&enter, json!({}));
+                assert!(lab.reports.is_empty(), "{:?}", lab.reports);
+            }
+            lab.focus("files");
+            lab.quiet();
+        }
+        // Each drop is a paste of its own, whichever shell it is for.
+        for block in ["shell", "second"] {
+            let path = lab.drop_on("shell");
+            let (from, to) = (lab.row(3), lab.center(block));
+            lab.input([motion(from, None), down(from)]);
+            assert_eq!(lab.next(), None, "the next drag starts behind the paste");
+            lab.reply(&path, json!({}));
+            let lookup = lab.pressed(3);
+            lab.input([up(to)]);
+            lab.wrote("files", "\x1b[<0;7;4m");
+            lab.reply(&lookup, items(&["it's here.txt"]));
+            lab.wrote(block, r"'/lab/Field notes/it'\''s here.txt' ");
+            lab.quiet();
+        }
     });
 }

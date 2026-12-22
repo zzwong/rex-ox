@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use tokio::{runtime::Handle, sync::oneshot};
 
 use crate::{
-    control::{Control, RpcKind, is_not_submitted, is_outcome_unknown, is_unanswered, rpc_error_code, rpc_error_kind},
+    control::{Control, is_not_submitted, is_outcome_unknown, is_unanswered, rpc_error_code},
     pane::Pane,
     paste::{budget, encoded_len, pieces, split_text},
 };
@@ -173,7 +173,6 @@ enum Item {
         len: usize,
         paste_end: Option<oneshot::Sender<PasteWrite>>,
         receipt: Option<oneshot::Sender<()>>,
-        owner: Option<oneshot::Sender<OwnedWrite>>,
     },
     Key(QueuedKey),
     Mouse(MouseReport),
@@ -183,12 +182,6 @@ enum Item {
         finished: oneshot::Sender<PasteWrite>,
     },
     Fence(oneshot::Sender<()>),
-}
-
-#[derive(Default)]
-struct Receipts {
-    sent: Vec<oneshot::Sender<()>>,
-    owner: Option<oneshot::Sender<OwnedWrite>>,
 }
 
 struct QueuedKey {
@@ -527,30 +520,6 @@ pub enum PasteWrite {
     Failed,
 }
 
-/// What became of a paste whose caller reports its own failure.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwnedWrite {
-    Acknowledged,
-    /// Rex refused it, or it was never submitted.
-    NotDelivered,
-    /// It may still arrive.
-    Unconfirmed,
-}
-
-impl OwnedWrite {
-    fn classify(result: &Result<Value>) -> Self {
-        match result {
-            Ok(_) => Self::Acknowledged,
-            Err(e) if is_not_submitted(e) => Self::NotDelivered,
-            // An `internal` or timed-out reply doesn't say whether the bytes were written.
-            Err(e) if !matches!(rpc_error_kind(e), None | Some(RpcKind::TimedOut | RpcKind::Other)) => {
-                Self::NotDelivered
-            }
-            Err(_) => Self::Unconfirmed,
-        }
-    }
-}
-
 impl PasteReservation {
     /// The mode this reservation will use when filled.
     pub fn bracketed(&self) -> bool {
@@ -592,15 +561,6 @@ impl PasteReservation {
         self.fill_items(items).then_some(rx)
     }
 
-    /// Fills this position with one request whose failure only the caller hears. It closes if never submitted.
-    pub fn fill_owned(self, text: &str) -> Option<oneshot::Receiver<OwnedWrite>> {
-        let mut items = paste_items(text, self.bracketed, self.budget);
-        let [Item::Bytes { owner, .. }] = items.as_mut_slice() else { return None };
-        let (tx, rx) = oneshot::channel();
-        *owner = Some(tx);
-        self.fill_items(items).then_some(rx)
-    }
-
     fn fill_items(mut self, items: Vec<Item>) -> bool {
         let slot = self.slot.take().unwrap();
         self.input.shared.resolve_paste(&self.lane, &slot, items)
@@ -635,7 +595,7 @@ impl Item {
 
     fn bytes(bytes: Vec<u8>) -> Self {
         let len = encoded_len(&String::from_utf8_lossy(&bytes));
-        Self::Bytes { bytes, len, paste_end: None, receipt: None, owner: None }
+        Self::Bytes { bytes, len, paste_end: None, receipt: None }
     }
 
     fn size(&self) -> usize {
@@ -1353,9 +1313,8 @@ impl Shared {
             lane.queued -= RESERVATION_SIZE;
             let mut rejected = None;
             let mut discarded = None;
-            let owned = matches!(items.last(), Some(Item::Bytes { owner: Some(_), .. }));
             let report = if !self.is_live(id.connection) {
-                let lost = !lane.queue.is_empty() || !(items.is_empty() || owned);
+                let lost = !lane.queue.is_empty() || !items.is_empty();
                 let capture = self.capture(id.connection);
                 rejected = capture.filter(|_| !items.is_empty());
                 discarded = lane.discard_queue(id.connection, order, false, capture);
@@ -1366,7 +1325,7 @@ impl Shared {
                     None
                 } else if !first && lane.queued + size > MOST_QUEUED {
                     rejected = self.capture(id.connection);
-                    if owned { None } else { tell(told, QUEUE_FULL.into()) }
+                    tell(told, QUEUE_FULL.into())
                 } else {
                     let Some(Item::Bytes { paste_end, .. }) = items.last_mut() else { unreachable!() };
                     *paste_end = Some(paste_done);
@@ -1460,7 +1419,7 @@ impl Shared {
                         _ => None,
                     };
                     lane.busy = Busy::Keys(if let Busy::Keys(n) = lane.busy { n + 1 } else { 1 });
-                    self.start(id, kind, key.payload, press, Receipts::default(), key.outcome_known);
+                    self.start(id, kind, key.payload, press, Vec::new(), key.outcome_known);
                     if let Some(sent) = key.submitted {
                         let _ = sent.send(());
                     }
@@ -1501,29 +1460,26 @@ impl Shared {
                         }
                         _ => continue,
                     }
-                    self.start_write(id, &lane.session, report.bytes(), Receipts::default());
+                    self.start_write(id, &lane.session, report.bytes(), Vec::new());
                     return;
                 }
                 Some(Item::Bytes { .. }) if matches!(lane.busy, Busy::Idle) => {
                     let LaneTarget::Block(block_id) = &id.target else { unreachable!() };
                     // Disconnected, the request fails whatever its size.
                     let budget = budget(&self.ctl, &lane.session, block_id).unwrap_or(0);
-                    let (mut data, mut used, mut receipts) = (Vec::new(), 0, Receipts::default());
+                    let (mut data, mut used, mut receipts) = (Vec::new(), 0, Vec::new());
                     let mut paste_end = None;
-                    while let Some(&Item::Bytes { len, ref owner, .. }) = lane.queue.front() {
-                        // An owner reports only its own bytes.
-                        if !data.is_empty() && (used + len > budget || owner.is_some()) {
+                    while let Some(&Item::Bytes { len, .. }) = lane.queue.front() {
+                        if !data.is_empty() && used + len > budget {
                             break;
                         }
-                        let Some(Item::Bytes { bytes, paste_end: ends, receipt, owner, .. }) = lane.queue.pop_front()
-                        else {
+                        let Some(Item::Bytes { bytes, paste_end: ends, receipt, .. }) = lane.queue.pop_front() else {
                             unreachable!()
                         };
                         used += len;
                         lane.queued -= bytes.len();
                         data.extend(bytes);
-                        receipts.sent.extend(receipt);
-                        receipts.owner = owner;
+                        receipts.extend(receipt);
                         if ends.is_some() {
                             paste_end = ends;
                             break;
@@ -1551,7 +1507,7 @@ impl Shared {
         }
     }
 
-    fn start_write(self: &Arc<Self>, id: &LaneId, session_id: &str, bytes: &[u8], receipts: Receipts) {
+    fn start_write(self: &Arc<Self>, id: &LaneId, session_id: &str, bytes: &[u8], receipts: Vec<oneshot::Sender<()>>) {
         let LaneTarget::Block(block_id) = &id.target else { unreachable!() };
         let args = json!({"data": String::from_utf8_lossy(bytes)});
         let payload = json!({"session_id": session_id, "block_id": block_id, "method": "write", "args": args});
@@ -1564,14 +1520,14 @@ impl Shared {
         kind: Kind,
         payload: Value,
         press: Option<PendingPress>,
-        receipts: Receipts,
+        receipts: Vec<oneshot::Sender<()>>,
         outcome_known: Option<oneshot::Sender<bool>>,
     ) {
         let method = match kind {
             Kind::Write => "block.method",
             Kind::Key | Kind::Release => "client.key",
         };
-        let (sent, mut dispatched) = if receipts.sent.is_empty() {
+        let (sent, mut dispatched) = if receipts.is_empty() {
             (None, None)
         } else {
             let (tx, rx) = oneshot::channel();
@@ -1588,18 +1544,14 @@ impl Shared {
                 || (result.as_ref().is_err_and(is_outcome_unknown)
                     && dispatched.as_mut().is_some_and(|rx| rx.try_recv().is_ok()))
             {
-                for receipt in receipts.sent {
+                for receipt in receipts {
                     let _ = receipt.send(());
                 }
             }
             if let Some(known) = outcome_known {
                 let _ = known.send(!result.as_ref().is_err_and(is_outcome_unknown));
             }
-            let owned = receipts.owner.is_some();
-            if let Some(owner) = receipts.owner {
-                let _ = owner.send(OwnedWrite::classify(&result));
-            }
-            shared.answered(&id, kind, result, press, capture, owned);
+            shared.answered(&id, kind, result, press, capture);
         });
     }
 
@@ -1610,7 +1562,6 @@ impl Shared {
         result: Result<Value>,
         press: Option<PendingPress>,
         capture: Option<u64>,
-        owned: bool,
     ) {
         let failure = capture.and_then(|_| result.as_ref().err().map(InputFailure::classify));
         let key_notice = if kind == Kind::Key {
@@ -1672,12 +1623,9 @@ impl Shared {
             let (report, discarded) = match failed {
                 Some(msg) => {
                     let capture = self.capture(id.connection);
-                    let quiet = owned && lane.queue.is_empty();
                     let discarded = lane.discard_queue(id.connection, order, self.is_live(id.connection), capture);
                     // A new press can replace an earlier notice even if nothing was acknowledged.
-                    let notice = if quiet {
-                        None
-                    } else if refused_key || uncertain_key {
+                    let notice = if refused_key || uncertain_key {
                         *told |= uncertain_key;
                         Some(msg)
                     } else {

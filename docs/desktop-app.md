@@ -1178,22 +1178,17 @@ switching tabs in that time cancels the drop. If Rex doesn't answer in
 time, nothing is typed and a notice says so.
 
 The path is typed only if the row and the folder on screen match Rex's
-answer. If either changes during the drag, the drag ends. If a row is
-replaced by one that looks exactly the same while Rex is answering, you can
-get the path of the new one. When the name is cut short on screen, two names
-that start alike look the same, so check the path before you press Enter.
-
-Until Rex confirms the path, the shell takes no typing or pasting from this
-window, and no other path can be dropped. A notice says so the first time
-you try. If the notice is **Paste unconfirmed. Check the terminal.**, the
-path may be there already or may still arrive. Look at the shell's prompt
-before you press Enter or drop the file again.
+answer. If either changes during the drag, the drag ends. If the list or
+the folder changes at the very moment Rex answers, another item's path can
+be typed. Check the path before you press Enter.
 
 This needs Rex API r55 or later. The file browser and the shell must both
 run on the server's own machine: a pane shown from another host can't take
-part. A name that contains a control character, such as a line break, can't
-be typed. A click, double-click, scroll or Shift+drag in the file browser
-works as before.
+part. A symbolic link types its own path, not its target's. A link that
+leads nowhere can't be typed, and neither can a name that contains a control
+character, such as a line break. A notice says so when you let go over a
+shell. A click, double-click, scroll or Shift+drag in the file browser works
+as before.
 
 ### Blocks without a view
 

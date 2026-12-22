@@ -196,11 +196,7 @@ impl Workspace {
         };
         let pane_has_focus =
             self.surface.focus.is_focused(window) || (self.activity_sidebar && self.activity_focus.is_focused(window));
-        let route = keys::route_key_down(ev, physical, alt_press_shift);
-        if self.refuse_key_during_file_paste(&route, &k.key, cx) {
-            return;
-        }
-        match route {
+        match keys::route_key_down(ev, physical, alt_press_shift) {
             Route::LiteralText(key) => {
                 let target = self.surface.typed_by.take().and_then(|by| by.composition);
                 // Use the same focus as the stage's input handler. XKB leaves

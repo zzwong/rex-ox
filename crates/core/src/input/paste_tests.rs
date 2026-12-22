@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -291,74 +291,4 @@ async fn a_reservation_reports_the_bracketed_mode_it_captured() {
     assert!(!terminal_input.reserve_paste("s", "b", false).unwrap().bracketed());
     ctl.close();
     tokio::time::timeout(Duration::from_secs(5), peer).await.unwrap().unwrap();
-}
-
-#[tokio::test]
-async fn an_owned_paste_reports_only_to_its_owner() {
-    let (endpoint, peer) = serve_one(|mut ws| async move {
-        for code in ["refused", "internal"] {
-            let write = next_request(&mut ws).await;
-            assert_eq!(data(&write), code);
-            let error = json!({"code": code, "message": "fixture"});
-            let reply = json!({"type": "response", "id": write["id"], "seq": 0, "error": error});
-            ws.send(Message::text(reply.to_string())).await.unwrap();
-        }
-        assert_eq!(data(&next_request(&mut ws).await), "earlier");
-        assert!(matches!(ws.next().await.unwrap().unwrap(), Message::Close(_)));
-    })
-    .await;
-    let (mut ctl, _events) = Control::connect(&endpoint).await.unwrap();
-    ctl.answer_within = Duration::from_millis(100);
-    let (input, mut reports) = input(&ctl);
-    let owned = |text| input.reserve_paste("s", "b", false).unwrap().fill_owned(text).unwrap();
-    for (text, outcome) in [("refused", OwnedWrite::NotDelivered), ("internal", OwnedWrite::Unconfirmed)] {
-        assert_eq!(tokio::time::timeout(Duration::from_secs(2), owned(text)).await.unwrap(), Ok(outcome));
-        assert!(reports.try_recv().is_err());
-    }
-    // A separate paste ahead of it keeps its own report, and what waits behind it is never sent.
-    assert!(input.reserve_paste("s", "b", false).unwrap().fill("earlier"));
-    assert!(tokio::time::timeout(Duration::from_secs(2), owned("waiting")).await.unwrap().is_err());
-    assert!(reports.recv().await.unwrap().contains("may still arrive"));
-    ctl.close();
-    peer.await.unwrap();
-}
-
-#[tokio::test]
-async fn an_owned_paste_is_never_joined_to_other_input() {
-    let (endpoint, peer) = serve_one(|mut ws| async move {
-        for expected in ["first", "typed", "path "] {
-            let write = next_request(&mut ws).await;
-            assert_eq!(data(&write), expected);
-            answer(&mut ws, &write, json!({})).await;
-        }
-        assert!(matches!(ws.next().await.unwrap().unwrap(), Message::Close(_)));
-    })
-    .await;
-    let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
-    let (input, _reports) = input(&ctl);
-    input.write("s", "b", b"first");
-    input.write("s", "b", b"typed");
-    let outcome = input.reserve_paste("s", "b", false).unwrap().fill_owned("path ").unwrap();
-    assert_eq!(tokio::time::timeout(Duration::from_secs(2), outcome).await.unwrap(), Ok(OwnedWrite::Acknowledged));
-    ctl.close();
-    peer.await.unwrap();
-}
-
-#[tokio::test]
-async fn an_owned_paste_without_an_answer_is_unconfirmed() {
-    let (endpoint, peer) = serve_one(|mut ws| async move {
-        assert_eq!(data(&next_request(&mut ws).await), "path ");
-        assert!(matches!(ws.next().await.unwrap().unwrap(), Message::Close(_)));
-    })
-    .await;
-    let (mut ctl, _events) = Control::connect(&endpoint).await.unwrap();
-    ctl.answer_within = Duration::from_millis(100);
-    let (input, mut reports) = input(&ctl);
-    let outcome = input.reserve_paste("s", "b", false).unwrap().fill_owned("path ").unwrap();
-    assert_eq!(tokio::time::timeout(Duration::from_secs(2), outcome).await.unwrap(), Ok(OwnedWrite::Unconfirmed));
-    assert!(reports.try_recv().is_err());
-    let long = "x".repeat(8 << 20);
-    assert!(input.reserve_paste("s", "b", false).unwrap().fill_owned(&long).is_none());
-    ctl.close();
-    peer.await.unwrap();
 }

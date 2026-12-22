@@ -256,7 +256,6 @@ impl Workspace {
             image_paste: Default::default(),
             file_choice: None,
             released_drop: None,
-            file_paste: None,
             inspecting_drops: Vec::new(),
             attachments: None,
             clipboard_binding: None,

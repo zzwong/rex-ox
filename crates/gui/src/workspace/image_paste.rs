@@ -476,9 +476,6 @@ impl Workspace {
         skip_text_in: &[String],
         cx: &mut Context<Self>,
     ) {
-        if self.refuse_during_file_paste(Some(&target.block), cx) {
-            return;
-        }
         let allow_text = !skip_text_in.contains(&target.block);
         let text = match content {
             PasteContent::Captured(clipboard) => {
@@ -575,7 +572,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn prepare_paste_input(&mut self, target: &PasteTarget, cx: &mut Context<Self>) {
+    fn prepare_paste_input(&mut self, target: &PasteTarget, cx: &mut Context<Self>) {
         if let Some(surface) = &target.surface {
             self.prepare_addressed_terminal_input(surface, cx);
         } else {

@@ -170,9 +170,6 @@ impl Workspace {
     }
 
     pub fn send_key(&mut self, key: rex_core::keys::RexKey, cx: &mut Context<Self>) {
-        if self.refuse_during_file_paste(None, cx) {
-            return;
-        }
         self.send_key_with_prefix(key, &[], None, cx);
     }
 

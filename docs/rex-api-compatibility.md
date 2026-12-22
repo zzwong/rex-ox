@@ -551,7 +551,9 @@ com.superlogical.fs.drag
 - At r55 and r57 over a Unix socket, `com.superlogical.fs.drag` answered
   for the row at the cell when it was asked, with one item that carried
   `path`. Headings, blank rows and the footer returned no `items`. The
-  call changed no selection, focus or file.
+  call changed no selection, focus or file. At r57 a symbolic link gave its
+  own name and path with its target's `kind`, and a link that leads nowhere
+  was refused.
 
 ### Content transfer and the revision gate
 

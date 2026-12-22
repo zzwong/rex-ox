@@ -186,7 +186,6 @@ pub struct Workspace {
     image_paste: image_paste::UploadSlot,
     file_choice: Option<std::rc::Rc<insert_file::FileChoice>>,
     released_drop: Option<insert_file::ReleasedDrop>,
-    file_paste: Option<file_drag::FilePaste>,
     inspecting_drops: Vec<std::rc::Weak<insert_file::FileTarget>>,
     pub(crate) attachments: Option<Attachments>,
     clipboard_binding: Option<clipboard::Binding>,
@@ -1213,7 +1212,6 @@ impl Workspace {
                 }
             }
             Msg::Status(s) => self.toast(s, true),
-            Msg::FilePaste { id, notice } => self.finish_file_paste(&id, notice, cx),
             Msg::Note(s) => self.toast(s, false),
             Msg::SessionFolderFallback(s) => self.toast_wrapped(s, false),
             Msg::LaunchSessionKept { connection, session, revision } => {

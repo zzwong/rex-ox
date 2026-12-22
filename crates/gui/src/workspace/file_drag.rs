@@ -3,18 +3,19 @@
 use std::{
     future::Future,
     path::Path,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
 use gpui_kit::{prelude::*, *};
-use rex_core::{control, input::OwnedWrite, session, upload};
+use rex_core::{control, paste, session, upload};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use unicode_segmentation::UnicodeSegmentation as _;
+use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    Drag, Msg, SurfaceKey, Workspace,
+    Drag, Workspace,
+    image_paste::{PasteContent, PasteTarget},
     insert_file::FileTarget,
     notifications::Toast,
     pane_gestures::ReleaseSuppression,
@@ -42,45 +43,18 @@ const ICON_GAP: f32 = 6.0;
 
 const TIMED_OUT: &str = "Drop timed out. Nothing inserted.";
 const NOT_INSERTED: &str = "Couldn’t insert the paths.";
-const IN_PROGRESS: &str = "Paste in progress. Input ignored.";
-const UNCONFIRMED: &str = "Paste unconfirmed. Check the terminal.";
-
-/// Dragged paths Rex hasn't confirmed typing. Another drop waits for the answer.
-pub(super) struct FilePaste {
-    id: Arc<()>,
-    session: String,
-    block: String,
-    noticed: bool,
-}
-
-/// A pane that can give or take files, as it was when chosen.
-struct FilePane {
-    target: FileTarget,
-    browser: bool,
-    bounds: Bounds<Pixels>,
-    grid: (u64, u64),
-}
-
-impl FilePane {
-    fn is_current(&self, ws: &Workspace) -> bool {
-        let block = &self.target.pane.block;
-        ws.file_pane_ready(block, self.browser)
-            && self.target.is_current_drop(ws)
-            && ws.painted_bounds(block) == Some(self.bounds)
-            && ws.terminals.get(block).is_some_and(|term| term.grid_identity() == self.grid)
-    }
-}
 
 /// A browser row pressed while it still showed what was painted.
 pub(crate) struct FilePress {
-    source: FilePane,
+    source: FileTarget,
     cell: (u16, u16),
     at: Point<Pixels>,
     rows: BrowserRows,
 }
 
 pub struct FileDrag {
-    source: FilePane,
+    source: FileTarget,
+    grid: (u64, u64),
     press: Point<Pixels>,
     pointer: Point<Pixels>,
     line: u16,
@@ -95,7 +69,7 @@ pub struct FileDrag {
 enum Phase {
     Pressed,
     Held { checking: bool, other_button_released: bool },
-    Released { at: Instant, target: Box<FilePane> },
+    Released { at: Instant, target: Box<FileTarget> },
 }
 
 enum Answer {
@@ -125,7 +99,9 @@ impl BrowserRows {
         let mut cells = pressed.chars();
         // The selection marker is in the first cell.
         cells.next();
-        let pressed = cells.as_str().strip_prefix(' ')?.trim_end_matches(['┃', '│']);
+        let pressed = cells.as_str().strip_prefix(' ')?;
+        // A scroll bar is in the last cell.
+        let pressed = pressed.strip_suffix(['┃', '│']).unwrap_or(pressed);
         let first = first.trim_end();
         let (folder, total) = first
             .rsplit_once('/')
@@ -159,21 +135,29 @@ impl BrowserRows {
     }
 
     fn draws(&self, name: &str, folder: bool) -> bool {
-        let drawn = as_drawn(name) + if folder { "/" } else { "" };
+        let name = as_drawn(name);
         let mut cells = self.pressed.chars();
         // An icon precedes the name.
-        cells.next();
+        let link = cells.next() == Some('\u{f0c1}');
         let Some(cells) = cells.as_str().strip_prefix(' ') else { return false };
+        // A link's name is followed by where it leads, which can be cut from the first cell on.
+        if cells.strip_prefix(&*name).is_some_and(|rest| {
+            let rest = rest.strip_prefix('/').filter(|_| folder).unwrap_or(rest);
+            [" → ", " …", " →…"].iter().any(|arrow| rest.starts_with(arrow)) || link && rest.starts_with('…')
+        }) {
+            return true;
+        }
+        let drawn = name + if folder { "/" } else { "" };
         let blank = |rest: &str| rest.trim_matches(' ').is_empty();
         cells.strip_prefix(&drawn).is_some_and(|rest| blank(rest) || is_columns(rest))
             || cells.match_indices('…').any(|(at, cut)| {
                 let rest = &cells[at + cut.len()..];
                 let rest = rest.strip_prefix('/').filter(|_| folder).unwrap_or(rest);
                 let gap = rest.len() - rest.trim_start_matches(' ').len();
-                // A cut name fills its column, short of a wide character that didn't fit.
+                // A name is cut only when it is wider than its column. In a link's row the arrow needs room too.
                 at > 0
-                    && at < drawn.len()
                     && drawn.starts_with(&cells[..at])
+                    && drawn.width() > cells[..at].width() + usize::from(!link)
                     && (gap <= 1 && blank(rest) || gap <= 6 && is_columns(rest))
             })
     }
@@ -186,7 +170,6 @@ fn as_drawn(name: &str) -> String {
 /// Whether `rest` is the size, date and mode that end a row. Narrow panes leave out the last ones.
 fn is_columns(rest: &str) -> bool {
     let fields = rest.trim_end_matches(' ');
-    let padding = rest.len() - fields.len();
     let mode = fields
         .rsplit_once("  ")
         .filter(|(_, mode)| mode.len() >= 9 && mode.chars().all(|c| "-rwxsStTdlbcp@+.".contains(c)));
@@ -203,9 +186,7 @@ fn is_columns(rest: &str) -> bool {
     let number = size.trim_start().trim_end_matches(|c: char| c.is_ascii_alphabetic());
     let unit = size.trim_start().len() - number.len();
     let number = number.strip_suffix(' ').unwrap_or(number);
-    // Without a mode the columns reach the edge, where a scroll bar can take two cells.
-    (mode.is_some() || padding <= 2)
-        && size.starts_with("  ")
+    size.starts_with("  ")
         && (number == "-" && unit == 0
             || unit <= 3
                 && number.starts_with(|c: char| c.is_ascii_digit())
@@ -291,7 +272,12 @@ impl Workspace {
         cell: (u16, u16),
         cx: &Context<Self>,
     ) -> Option<FilePress> {
-        Some(FilePress { source: self.file_pane(block, true, cx)?, cell, at, rows: self.browser_rows(block, cell.1)? })
+        Some(FilePress {
+            source: self.file_target(block, true, cx)?,
+            cell,
+            at,
+            rows: self.browser_rows(block, cell.1)?,
+        })
     }
 
     /// Asks what the pressed row holds once Rex has the press, which selects that row.
@@ -301,9 +287,12 @@ impl Workspace {
         delivered: impl Future<Output = bool> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(ctl) = self.installed_control().cloned() else { return };
+        let term = self.terminals.get(&source.pane.block);
+        let Some((ctl, grid)) = self.installed_control().cloned().zip(term.map(|term| term.grid_identity())) else {
+            return;
+        };
         let connection = self.accepted_epoch();
-        let request = json!({"session_id": self.shown_id(), "block_id": source.target.pane.block,
+        let request = json!({"session_id": self.shown_id(), "block_id": source.pane.block,
             "args": {"at": {"x": x, "y": line}}});
         let (mut tx, rx) = oneshot::channel();
         self.rt.spawn(async move {
@@ -321,6 +310,7 @@ impl Workspace {
         });
         self.surface.file_drag = Some(Box::new(FileDrag {
             source,
+            grid,
             press: at,
             pointer: at,
             line,
@@ -346,16 +336,16 @@ impl Workspace {
             && self.terminals.follows(block)
             && !self.terminals.is_suppressed(block)
             && self.term_error(block).is_none()
+            && self.pane_availability(block).is_none()
     }
 
-    fn file_pane(&self, block: &str, browser: bool, cx: &Context<Self>) -> Option<FilePane> {
-        Some(FilePane {
-            target: FileTarget::new(self, self.pane_paste_target(Some(block.to_owned()))?, cx),
-            browser,
-            bounds: self.painted_bounds(block)?,
-            grid: self.terminals.get(block)?.grid_identity(),
-        })
-        .filter(|pane| pane.is_current(self))
+    fn file_target_current(&self, target: &FileTarget, browser: bool) -> bool {
+        self.file_pane_ready(&target.pane.block, browser) && target.is_current_drop(self)
+    }
+
+    fn file_target(&self, block: &str, browser: bool, cx: &Context<Self>) -> Option<FileTarget> {
+        let target = FileTarget::new(self, self.pane_paste_target(Some(block.to_owned()))?, cx);
+        self.file_target_current(&target, browser).then_some(target)
     }
 
     fn browser_rows(&self, block: &str, line: u16) -> Option<BrowserRows> {
@@ -364,11 +354,13 @@ impl Workspace {
     }
 
     fn file_drag_current(&self, drag: &FileDrag) -> bool {
+        let block = &drag.source.pane.block;
         !self.tiled_drag_obscured()
-            && drag.source.is_current(self)
-            && self.browser_rows(&drag.source.target.pane.block, drag.line).as_ref() == Some(&drag.rows)
+            && self.file_target_current(&drag.source, true)
+            && self.terminals.get(block).is_some_and(|term| term.grid_identity() == drag.grid)
+            && self.browser_rows(block, drag.line).as_ref() == Some(&drag.rows)
             && match &drag.phase {
-                Phase::Released { target, .. } => target.is_current(self),
+                Phase::Released { target, .. } => self.file_target_current(target, false),
                 _ => true,
             }
     }
@@ -376,8 +368,8 @@ impl Workspace {
     /// A stream that closes or reopens ends the gesture, even if the pane is back before the next frame.
     pub(super) fn retire_file_drag(&mut self, removed: impl Fn(&str) -> bool) {
         if self.surface.file_drag.as_ref().is_some_and(|drag| {
-            removed(&drag.source.target.pane.block)
-                || matches!(&drag.phase, Phase::Released { target, .. } if removed(&target.target.pane.block))
+            removed(&drag.source.pane.block)
+                || matches!(&drag.phase, Phase::Released { target, .. } if removed(&target.pane.block))
         }) {
             self.cancel_file_drag();
         }
@@ -386,6 +378,29 @@ impl Workspace {
     pub(crate) fn validate_file_drag(&mut self) {
         if self.surface.file_drag.as_ref().is_some_and(|drag| !self.file_drag_current(drag)) {
             self.cancel_file_drag();
+        }
+    }
+
+    /// Sends a released drop once Rex has answered and confirmed that the browser has the focus.
+    pub(crate) fn settle_file_drag(&mut self, cx: &mut Context<Self>) {
+        self.validate_file_drag();
+        let focused = self.pending_pane_focus().is_none() && !self.displayed.awaiting_view_paint();
+        let Some(drag) = self.surface.file_drag.take_if(|drag| {
+            focused && matches!(drag.phase, Phase::Released { .. }) && !matches!(drag.answer, Answer::Waiting)
+        }) else {
+            return;
+        };
+        let Phase::Released { at, target } = &drag.phase else { return };
+        match &drag.answer {
+            _ if at.elapsed() >= FILE_DROP_GRACE => self.file_drag_notice(TIMED_OUT, cx),
+            Answer::Refused(notice) => self.file_drag_notice(notice, cx),
+            Answer::Files(files)
+                if self.shell_takes(&target.pane.block, files)
+                    && self.paste_dragged_files(&target.pane, files, cx).is_none() =>
+            {
+                self.file_drag_notice(NOT_INSERTED, cx);
+            }
+            _ => {}
         }
     }
 
@@ -411,16 +426,13 @@ impl Workspace {
             self.cancel_file_drag();
             return;
         };
-        let Some(mut drag) = self.surface.file_drag.take() else { return };
-        match &drag.phase {
-            Phase::Released { at, .. } if at.elapsed() >= FILE_DROP_GRACE => self.file_drag_notice(TIMED_OUT, cx),
-            Phase::Released { target, .. } => self.finish_file_drop(target, &answer, cx),
-            _ => {
-                drag.answer = answer;
+        if let Some(drag) = &mut self.surface.file_drag {
+            drag.answer = answer;
+            if !matches!(drag.phase, Phase::Released { .. }) {
                 drag.timer = None;
-                self.surface.file_drag = Some(drag);
             }
         }
+        self.settle_file_drag(cx);
     }
 
     fn file_drag_timer(
@@ -525,20 +537,26 @@ impl Workspace {
         let target = (window.is_window_active() && self.file_drag_current(&drag))
             .then(|| self.file_drop_shell(ev.position, stage_hovered, window))
             .flatten()
-            .and_then(|(block, _)| self.file_pane(&block, false, cx));
+            .and_then(|(block, _)| self.file_target(&block, false, cx));
         let Some(target) = target else { return true };
-        if !matches!(drag.answer, Answer::Waiting) {
-            self.finish_file_drop(&target, &drag.answer, cx);
-            return true;
-        }
         drag.pointer = ev.position;
         drag.phase = Phase::Released { at: Instant::now(), target: Box::new(target) };
         self.surface.file_drag = Some(drag);
+        self.settle_file_drag(cx);
         self.file_drag_timer(FILE_DROP_GRACE, cx, |ws, cx| {
+            ws.validate_file_drag();
             if ws.cancel_file_drag() {
                 ws.file_drag_notice(TIMED_OUT, cx);
             }
         });
+        if let Some(mut focus) = self.pending_pane_focus().map(|focus| focus.revision.clone()) {
+            // The reply can come after the view that shows the new focus.
+            cx.spawn(async move |this, cx| {
+                let _ = focus.changed().await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
         true
     }
 
@@ -578,26 +596,6 @@ impl Workspace {
         held || waiting && escape
     }
 
-    /// Whether input would land in a shell whose dropped path is unconfirmed. Unnamed input follows the focus.
-    pub(crate) fn refuse_during_file_paste(&mut self, to: Option<&str>, cx: &mut Context<Self>) -> bool {
-        let Some(paste) = &self.file_paste else { return false };
-        let moving = self.pending_pane_focus().is_some_and(|focus| focus.block.is_none())
-            || self.focus_order.pane_input_pending(self.accepted_epoch())
-            || self.directional_holds.contains_key(&SurfaceKey::Main);
-        let to = to.or_else(|| self.chosen_pane().filter(|_| !moving));
-        if to.is_some_and(|block| block != paste.block) {
-            return false;
-        }
-        self.file_paste_notice(cx);
-        true
-    }
-
-    fn file_paste_notice(&mut self, cx: &mut Context<Self>) {
-        if self.file_paste.as_mut().is_some_and(|paste| !std::mem::replace(&mut paste.noticed, true)) {
-            self.file_drag_notice(IN_PROGRESS, cx);
-        }
-    }
-
     fn file_drag_notice(&mut self, notice: &'static str, cx: &mut Context<Self>) {
         self.toast = Some(Toast { accessible_message: Some(notice), ..Toast::message(notice, true) });
         cx.notify();
@@ -621,66 +619,17 @@ impl Workspace {
             .is_some_and(|kinds| files.iter().all(|file| kinds.iter().any(|kind| *kind == file.kind)))
     }
 
-    fn finish_file_drop(&mut self, pane: &FilePane, answer: &Answer, cx: &mut Context<Self>) {
-        match answer {
-            _ if !pane.is_current(self) => {}
-            Answer::Refused(notice) => self.file_drag_notice(notice, cx),
-            Answer::Files(files) if self.shell_takes(&pane.target.pane.block, files) => {
-                if self.file_paste.is_some() {
-                    self.file_paste_notice(cx);
-                } else {
-                    self.paste_dragged_files(pane, files, cx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn paste_dragged_files(&mut self, pane: &FilePane, files: &[Dragged], cx: &mut Context<Self>) {
+    /// Queues the paths behind earlier input, as for a pasted clipboard. None when nothing was queued.
+    fn paste_dragged_files(&mut self, pane: &PasteTarget, files: &[Dragged], cx: &mut Context<Self>) -> Option<()> {
         let text: String = files.iter().map(|file| dirs::shell_word(&file.path) + " ").collect();
-        let pane = &pane.target.pane;
-        // A failed reservation has already been reported.
-        let Some((mirror, reservation)) =
-            self.terminals.get(&pane.block).zip(self.input.as_ref().and_then(|input| {
-                input.reserve_paste_on_connection(pane.connection, &pane.session, &pane.block, false)
-            }))
-        else {
-            return;
-        };
-        let Some(sent) = reservation.with_current_mode(&mirror.pane).and_then(|paste| paste.fill_owned(&text)) else {
-            self.file_drag_notice(NOT_INSERTED, cx);
-            return;
-        };
-        self.prepare_paste_input(pane, cx);
-        let id = Arc::new(());
-        self.file_paste = Some(FilePaste {
-            id: id.clone(),
-            session: pane.session.clone(),
-            block: pane.block.clone(),
-            noticed: false,
-        });
-        let tx = self.msg_tx.clone();
-        self.rt.spawn(async move {
-            let notice = match sent.await {
-                Ok(OwnedWrite::Acknowledged) => None,
-                Ok(OwnedWrite::Unconfirmed) => Some(UNCONFIRMED),
-                // The channel closes only if the paste was never submitted.
-                Ok(OwnedWrite::NotDelivered) | Err(_) => Some(NOT_INSERTED),
-            };
-            let _ = tx.send(Msg::FilePaste { id, notice });
-        });
-    }
-
-    pub(super) fn finish_file_paste(&mut self, id: &Arc<()>, notice: Option<&'static str>, cx: &mut Context<Self>) {
-        let answered = self.file_paste.take_if(|paste| Arc::ptr_eq(&paste.id, id));
-        if let Some(notice) = notice.filter(|_| answered.is_some()) {
-            self.file_drag_notice(notice, cx);
+        let room = paste::budget(self.installed_control()?, &pane.session, &pane.block)?;
+        // A paste sent in pieces could leave half a path at the prompt.
+        if paste::pieces(&text, true, room).len() != 1 {
+            return None;
         }
-    }
-
-    /// Forgets a paste into a pane that has closed.
-    pub(super) fn retire_file_paste(&mut self, session: &str, alive: impl Fn(&str) -> bool) {
-        self.file_paste.take_if(|paste| paste.session == session && !alive(&paste.block));
+        let submitted = self.input.as_ref()?.submissions();
+        self.queue_pane_paste(Some(pane.block.clone()), PasteContent::Text(text), cx);
+        (self.input.as_ref()?.submissions() != submitted).then_some(())
     }
 
     /// Outlines the shell a release would type into. Returns whether it is still fading in.
