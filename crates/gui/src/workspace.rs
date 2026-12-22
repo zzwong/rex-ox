@@ -418,9 +418,6 @@ pub struct Workspace {
     falls_back: bool,
     /// A window opened to run one command ends with that command's session.
     closes_with_session: ClosesWith,
-    /// The session closing because this window moved its last tab away. The
-    /// program that window was opened for left with the tab.
-    ended_by_move: Option<String>,
     /// A launch window never saves the session to reopen. Unlike the close
     /// rule, this policy survives host switches and reconnects.
     launch_window: bool,
@@ -1082,16 +1079,16 @@ impl Workspace {
                 self.notice_session_create_unconfirmed(control_id, text);
             }
             Msg::SessionEnding { connection, session, after_move } => {
+                // The program this window was opened for left with the tab, whatever becomes of the close.
+                if after_move && self.closes_with(&session) {
+                    self.closes_with_session = ClosesWith::Never;
+                }
                 if self.current_control(connection) {
-                    if after_move {
-                        self.ended_by_move = Some(session.clone());
-                    }
                     self.ending.insert(session);
                 }
             }
             Msg::SessionKept { connection, session } => {
                 if self.current_control(connection) {
-                    self.ended_by_move.take_if(|ended| *ended == session);
                     self.ending.remove(&session);
                 }
             }
@@ -1213,9 +1210,7 @@ impl Workspace {
                     }
                     if self.role == WorkspaceRole::Quick {
                         self.quick_session_destroyed(cx);
-                    } else if self.closes_with_session.is(self.displayed.shown_id())
-                        && self.ended_by_move.as_deref() != Some(self.displayed.shown_id())
-                    {
+                    } else if self.closes_with_session.is(self.displayed.shown_id()) {
                         self.close_with_session(cx);
                     } else {
                         self.shown_session_closed();

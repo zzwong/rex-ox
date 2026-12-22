@@ -434,7 +434,6 @@ impl Workspace {
             first_run,
             falls_back: false,
             closes_with_session: ClosesWith::Never,
-            ended_by_move: None,
             launch_window: false,
             pending_attach: None,
             record_held: false,

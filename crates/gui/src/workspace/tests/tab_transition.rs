@@ -331,6 +331,7 @@ fn only_the_switch_that_finishes_the_walkthrough_closes_its_session() {
                     ws.on_view(walkthrough);
                     ws.onboarding_return = Some("destination".into());
                     ws.finish_onboarding(window, cx);
+                    assert_eq!(ws.onboarding_done.as_deref(), Some("source"), "{case}");
                     let (control_id, connection) = (ws.incarnation(), ctl.connection());
                     let reply = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
                         let (msg, mut handoff) =
@@ -349,6 +350,9 @@ fn only_the_switch_that_finishes_the_walkthrough_closes_its_session() {
                         }
                         "cancelled" => assert!(ws.escape_session_switch(cx)),
                         _ => {}
+                    }
+                    if matches!(case, "failed" | "cancelled") {
+                        assert_eq!(ws.onboarding_done, None, "{case}");
                     }
                     if !matches!(case, "landed" | "tab picked") {
                         // A tab move follows its tab this way.

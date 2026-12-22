@@ -17,8 +17,18 @@ impl Held<'_> {
     fn press(&mut self, ws: &mut Workspace, is_held: bool, cx: &mut Context<Workspace>) -> Option<(String, String)> {
         let keystroke = Keystroke::parse(SHORTCUT).unwrap();
         ws.on_key_down(&KeyDownEvent { keystroke, is_held, prefer_character_input: false }, self.window, cx);
-        let Ok(Ordered::TransferTab(job, _)) = self.jobs.try_recv() else { return None };
-        Some((job.source, job.tab))
+        self.sent()
+    }
+
+    fn sent(&mut self) -> Option<(String, String)> {
+        let jobs = std::iter::from_fn(|| self.jobs.try_recv().ok());
+        let mut moves = jobs.filter_map(|job| match job {
+            Ordered::TransferTab(job, _) => Some((job.source, job.tab)),
+            _ => None,
+        });
+        let sent = moves.next();
+        assert_eq!(moves.next(), None, "more than one move");
+        sent
     }
 
     fn finish(&self, ws: &mut Workspace, outcome: Outcome, cx: &mut Context<Workspace>) {
@@ -52,8 +62,12 @@ fn returns(ws: &mut Workspace) {
     ws.on_view(active_view("s", 7, &["w"]));
 }
 
-/// Moves a tab with a key that stays down, then expects its repeats to move nothing and a new press to work.
-fn retires(module: &str, name: &str, rex: bool, end: fn(&mut Workspace, &mut Held, &mut Context<Workspace>)) {
+fn with_key(
+    module: &str,
+    name: &str,
+    rex: bool,
+    run: impl FnOnce(&mut Workspace, &mut Held, &mut Context<Workspace>) + 'static,
+) {
     with_test_workspace(module, name, move |ws, cx| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let (ctl, _events, _peer) = rt.block_on(test_control_peer());
@@ -71,18 +85,42 @@ fn retires(module: &str, name: &str, rex: bool, end: fn(&mut Workspace, &mut Hel
                 keybind::record(&mut ws.settings.shortcuts, action, &chord).unwrap();
                 ws.keys = Keymap::new(&ws.settings.shortcuts);
             }
-            let mut held = Held { ctl: ctl.clone(), jobs, window };
-            assert_eq!(held.press(ws, false, cx), Some(("s".into(), "w".into())));
-            assert_eq!(held.press(ws, true, cx), None, "sent again before the first move finished");
-            end(ws, &mut held, cx);
-            assert!(!ws.tab_transfer_pending() && !ws.is_switching());
-            let front = Some((ws.shown_id().to_owned(), ws.main_tab_id().unwrap().to_owned()));
-            assert_eq!(held.press(ws, true, cx), None, "the held key moved a tab");
-            assert_eq!(held.press(ws, true, cx), None, "the held key moved a tab later");
-            assert_eq!(held.press(ws, false, cx), front, "a new press did nothing");
+            run(ws, &mut Held { ctl: ctl.clone(), jobs, window }, cx);
         })
         .unwrap();
         ctl.close();
+    });
+}
+
+/// Moves a tab with a key that stays down, then expects its repeats to move nothing and a new press to work.
+fn retires(module: &str, name: &str, rex: bool, end: fn(&mut Workspace, &mut Held, &mut Context<Workspace>)) {
+    with_key(module, name, rex, move |ws, held, cx| {
+        assert_eq!(held.press(ws, false, cx), Some(("s".into(), "w".into())));
+        assert_eq!(held.press(ws, true, cx), None, "sent again before the first move finished");
+        end(ws, held, cx);
+        assert!(!ws.tab_transfer_pending() && !ws.is_switching());
+        let front = Some((ws.shown_id().to_owned(), ws.main_tab_id().unwrap().to_owned()));
+        assert_eq!(held.press(ws, true, cx), None, "the held key moved a tab");
+        assert_eq!(held.press(ws, true, cx), None, "the held key moved a tab later");
+        assert_eq!(held.press(ws, false, cx), front, "a new press did nothing");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_press_during_another_tabs_drag_moves_its_own_tab_afterwards() {
+    let name = "a_press_during_another_tabs_drag_moves_its_own_tab_afterwards";
+    with_key(module_path!(), name, true, |ws, held, cx| {
+        let moved = || Outcome::Moved { source_revision: 6, destination_revision: 11 };
+        let refused = || Outcome::Refused("refused".into());
+        for (source, tab, outcome) in [("s", "other", refused()), ("third", "t", refused()), ("third", "t", moved())] {
+            let scope = ws.tab_transfer_scope().unwrap();
+            let sent = ws.queue_tab_transfer(&scope, source, tab.into(), ("d".into(), None), Via::Drag, cx);
+            assert!(sent.is_ok() && held.sent() == Some((source.into(), tab.into())));
+            assert_eq!(held.press(ws, false, cx), None, "sent during the drag");
+            held.finish(ws, outcome, cx);
+            assert_eq!(held.press(ws, true, cx), Some(("s".into(), "w".into())), "{source}: the drag ended the press");
+            held.finish(ws, refused(), cx);
+        }
     });
 }
 

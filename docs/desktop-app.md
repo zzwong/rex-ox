@@ -122,13 +122,15 @@ to the program. Only the first pane gets this setting.
 Without `--hold`, the usual **Closing last tab** behavior in
 **Settings > Interface > Closing tabs** applies. If the first view the window
 receives includes the launched pane, its exit can count as closing the last
-tab even when you did not type into it. A window opened with any of these
-options ends with its session: when the session closes, the window closes
-too, instead of showing another session. The window stays open if its
-session closes because you moved the only tab to another session. If the
-session stays open after the move, or you move the tab back, the window
-still ends with that session. In its new session, the moved program counts
-as any other: its exit doesn't close the window.
+tab even when you did not type into it. This no longer applies after you try
+to move its tab to another session, even if the move fails. A window opened
+with any of these options ends with its session: when the session closes, the window
+closes too, instead of showing another session. Moving the only tab to
+another session can close the session it leaves. Once the app asks Rex for
+that close, the window no longer ends with that session, even if Rex
+refuses or doesn't answer. If the app keeps the session instead, the window
+still ends with it. In its new session, the moved program counts as any
+other: its exit doesn't close the window.
 
 With **Closing last tab** set to **Close session**, if the app confirms
 that the exit left the host's only session empty with no detached programs,
@@ -1027,8 +1029,9 @@ Sessions that are closing are skipped. Once Rex confirms the move, the
 window shows the tab in its new session, so holding a bound key keeps
 moving it. A key that repeats while a move is in flight is ignored. A held
 key moves only the tab it started with. It stops if the move is refused or
-not confirmed, if the window can't follow the tab, or if another tab comes
-to the front. Press the key again to move a tab after that. A
+not confirmed, or if the window can't follow the tab. It also stops if
+another tab is in front when the window arrives or when the key next
+repeats. Press the key again to move a tab after that. A
 **Remote Control** request is refused instead when the window is changing
 sessions, is waiting for an updated session view, or can't send the move,
 so the caller can try again.
@@ -1043,11 +1046,13 @@ no other session. Moving a session's only tab leaves the session empty, and
   if another client is attached to it, because that client may still be able
   to undo a close there. A second window showing the session counts as
   another client, even when it is idle. The app also keeps the session if a
-  check fails or the connection changes. Another client can still add work
-  after the last check, and that work closes with the session. Closing can
-  wait for this window's own earlier **Undo Close** hold to expire. **Undo
-  Close** can't bring back a session closed this way, but the moved tab's
-  programs keep running.
+  check fails or the connection changes during the checks. Another client
+  can still add work after the last check, and that work closes with the
+  session. Closing can wait for this window's own earlier **Undo Close**
+  hold to expire. If the connection drops during that wait and soon
+  resumes, the session can still close after the hold, once the checks pass
+  again. **Undo Close** can't bring back a session closed this way, but the
+  moved tab's programs keep running.
 - **Keep session** leaves the empty session open.
 
 Dragging a tab never closes the session it leaves.

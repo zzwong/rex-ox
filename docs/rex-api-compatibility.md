@@ -494,11 +494,16 @@ destinations and the empty source session stays open.
 **Move Tab to Previous Session**, **Move Tab to Next Session** and **Move
 Tab to Session…** accept a session's only tab. After Rex confirms one of
 these moves, `rex-gui` reads the source. If it has no tabs at the reply's
-`revision`, the last-tab cleanup below applies, with two stricter checks.
+`revision`, the last-tab cleanup below applies, with one stricter check.
 The source's `session.list_clients` reply must name no other client, even a
 disconnected one that Rex keeps for resume: the live view and
 `session.list_blocks` leave out panes another client holds for **Undo
-Close**. A view without a `windows` key does not count as empty.
+Close**.
+
+Rex Server 1.0.1, preview.25 and 1.1.0-snapshot.3555 leave `windows` out of
+the view of a session with no tabs. `rex-gui` counts a missing key, null and
+an empty array as no tabs, if the view has the session's ID and the expected
+`revision`.
 
 `session.destroy` likewise has no empty-session precondition. An observed
 empty view is not permission to destroy the destination of a failed move.

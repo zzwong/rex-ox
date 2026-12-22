@@ -59,6 +59,12 @@ impl Ends {
         }
     }
 
+    /// Without either mark, the exit of a pane that leaves with its tab can't explain the empty session.
+    pub fn forget(&mut self, block: &str) {
+        self.typed.take_if(|(typed, _)| typed == block);
+        self.launched.take_if(|launched| launched == block);
+    }
+
     pub fn typed(&mut self, block: &str, now: Instant) {
         self.exited = None;
         match &mut self.typed {
@@ -126,18 +132,10 @@ fn sole_target_tab<'a>(view: &'a Value, method: &str, payload: &Value) -> Option
 }
 
 impl Socket {
-    async fn still_empty_at(&self, session: &str, revision: u64) -> bool {
+    pub(crate) async fn still_empty_at(&self, session: &str, revision: u64) -> bool {
         self.call("session.view", json!({"session_id": session}))
             .await
             .is_ok_and(|v| empty_revision(&session::unwrap_view(v), session) == Some(revision))
-    }
-
-    /// Unlike `still_empty_at`, a view that doesn't mention tabs is not proof.
-    pub(crate) async fn reports_empty_at(&self, session: &str, revision: u64) -> bool {
-        self.call("session.view", json!({"session_id": session})).await.is_ok_and(|v| {
-            let view = session::unwrap_view(v);
-            view.get("windows").is_some() && empty_revision(&view, session) == Some(revision)
-        })
     }
 
     async fn only_close_targets(&self, session: &str, tab: &str, pane: Option<&str>) -> bool {
@@ -224,14 +222,6 @@ impl EmptyCleanup {
         self.revision
     }
 
-    async fn still_empty(&self, socket: &Socket, session: &str) -> bool {
-        if self.after_move {
-            socket.reports_empty_at(session, self.revision).await
-        } else {
-            socket.still_empty_at(session, self.revision).await
-        }
-    }
-
     pub(crate) fn closing_window(mut self, closes_window: bool) -> Self {
         self.closes_window = closes_window;
         self
@@ -262,7 +252,7 @@ impl EmptyCleanup {
         // A detached program has no tab and doesn't advance the view
         // revision. A plain destroy would permanently kill it, too.
         if !socket.call("session.list_blocks", payload.clone()).await.is_ok_and(|v| no_live_blocks(&v))
-            || !self.still_empty(socket, session).await
+            || !socket.still_empty_at(session, self.revision).await
         {
             return;
         }
@@ -330,7 +320,7 @@ fn no_live_blocks(list: &Value) -> bool {
 }
 
 fn empty_revision(view: &Value, session: &str) -> Option<u64> {
-    // The wire view may represent no windows as null rather than an empty array.
+    // Rex leaves `windows` out of a view with no tabs, and indexing reads a missing key as null.
     let empty = view["windows"].is_null() || view["windows"].as_array().is_some_and(Vec::is_empty);
     if view["session_id"].as_str() == Some(session) && empty { view["revision"].as_u64() } else { None }
 }

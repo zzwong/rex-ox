@@ -64,11 +64,12 @@ enum Pending {
     ToSession {
         stamp: Stamp,
         source: String,
+        tab: String,
         destination: String,
         attention: Arc<TabTransfer>,
-        /// The tab to show in the destination once the move is confirmed, and
-        /// the scope the window must still be in for that.
-        follow: Option<(String, Scope)>,
+        /// The scope the window must still be in to show the tab in the
+        /// destination once the move is confirmed.
+        follow: Option<Scope>,
         /// Whether **Closing last tab** applies to the source. A drag never closes it.
         cleans_up: bool,
         press: Option<PressId>,
@@ -443,12 +444,12 @@ impl Workspace {
     ) -> Result<(), NotSent> {
         let attention = self.attention.capture_tab_transfer(source, &tab, &destination);
         let moves_stage = source == scope.session && self.main_tab_id() == Some(&tab);
-        let follow = matches!(via, Via::Command { follow: true }).then(|| (tab.clone(), scope.clone()));
+        let follow = matches!(via, Via::Command { follow: true }).then(|| scope.clone());
         let command = matches!(via, Via::Command { .. });
         let job = TransferTab {
             connection: scope.connection,
             source: source.to_owned(),
-            tab,
+            tab: tab.clone(),
             destination: destination.clone(),
             before,
             can_empty: command,
@@ -460,10 +461,14 @@ impl Workspace {
             cx.notify();
             return Err(NotSent::Disconnected);
         }
+        if let Some(moving) = self.displayed.snapshot().window(&tab) {
+            moving.blocks().filter_map(|block| block.id()).for_each(|block| self.ends.forget(block));
+        }
         let stamp = Stamp { incarnation: scope.incarnation, connection: scope.connection };
         self.tab_transfers.pending = Some(Pending::ToSession {
             stamp,
             source: source.to_owned(),
+            tab,
             destination,
             attention,
             follow,
@@ -480,7 +485,7 @@ impl Workspace {
         {
             return;
         }
-        let Some(Pending::ToSession { source, destination, attention, follow, cleans_up, mut press, .. }) =
+        let Some(Pending::ToSession { source, tab, destination, attention, follow, cleans_up, mut press, .. }) =
             self.tab_transfers.pending.take()
         else {
             return;
@@ -488,10 +493,10 @@ impl Workspace {
         match outcome {
             Outcome::Moved { source_revision, destination_revision } if stamp.current(self) => {
                 // Don't pull the window away from a session, host or place the user has since chosen.
-                let follow = follow.filter(|(_, scope)| self.current_tab_scope(scope)).map(|(tab, _)| tab);
+                let follow = follow.is_some_and(|scope| self.current_tab_scope(&scope));
                 let revisions = [(source, source_revision), (destination, destination_revision)];
                 self.apply_tab_transfer(&attention, &revisions);
-                if let Some(tab) = follow {
+                if follow {
                     self.switch_to_tab(revisions[1].0.clone(), Some(tab));
                     if self.is_switching() {
                         self.tab_transfers.following = press.take();
@@ -538,7 +543,7 @@ impl Workspace {
     pub(super) fn move_tab_from_key(&mut self, run: impl FnOnce(&mut Self)) {
         let front = self.main_tab_id().unwrap_or_default().to_owned();
         let press = self.key_repeat.as_mut().map(|(key, _)| {
-            key.moving.get_or_insert(front);
+            key.moving.get_or_insert_with(|| front.clone());
             key.press
         });
         let idle = !self.tab_transfer_pending() && !self.is_switching();
@@ -546,8 +551,11 @@ impl Workspace {
             return self.clear_key_repeat();
         }
         run(self);
-        // A press that waited for another move ends with that move's outcome too.
-        if let Some(Pending::ToSession { press: owner, .. }) = &mut self.tab_transfers.pending {
+        // A press that waited for a move of its own tab ends with that move's outcome too.
+        if let Some(Pending::ToSession { source, tab, press: owner, .. }) = &mut self.tab_transfers.pending
+            && *tab == front
+            && source == self.displayed.shown_id()
+        {
             *owner = press;
         }
     }
@@ -574,7 +582,7 @@ impl Workspace {
         }
         let (socket, replies) = (attachments.socket_on(stamp.connection), self.msg_tx.clone());
         self.rt.spawn(async move {
-            if socket.reports_empty_at(&session, revision).await {
+            if socket.still_empty_at(&session, revision).await {
                 let _ = replies.send(Msg::MoveEmptied { stamp, session, revision, permit });
             }
         });
