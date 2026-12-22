@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Fixed
+
+- In `rex-gui`, changing **Toolbar layout** moves the toolbar or sidebar, its tabs, the panes, and the walkthrough page together in one frame. **Toggle Sidebar** still animates.
+
 ## [1.8.0] - 2026-12-22
 
 ### Added

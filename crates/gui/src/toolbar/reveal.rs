@@ -7,7 +7,6 @@ use gpui_kit::{prelude::*, *};
 use super::{TOOLBAR_H, TOOLBAR_LINGER, TOOLBAR_REVEAL, TOOLBAR_STRIP};
 use crate::{
     chrome,
-    motion::{SIDEBAR_HIDE, SIDEBAR_SHOW, Style},
     rename::Target,
     settings::{ToolbarBehavior, ToolbarLayout},
     workspace::Workspace,
@@ -49,13 +48,13 @@ fn over_folding_toolbar(pointer_y: Option<f32>, reveal: f32) -> bool {
     reveal > 0.5 && pointer_y.is_some_and(|y| y < folding_toolbar_extent(reveal))
 }
 
-/// The height the bar over or under the panes takes from the layout: the
-/// whole toolbar row, or the strip it folds to when it can hide. `layout_t`
-/// runs from the sidebar layouts' title row at 0 to the toolbar row at 1.
-pub fn bar_slot_height(behavior: ToolbarBehavior, layout_t: f32) -> f32 {
-    let full = if behavior == ToolbarBehavior::AlwaysShow { TOOLBAR_H } else { TOOLBAR_STRIP };
-    // At 0 the sidebar layouts own the row, so the window's row is not there.
-    full * layout_t
+/// The row that the toolbar reserves, separate from its hover reveal.
+pub fn bar_slot_height(behavior: ToolbarBehavior, horizontal: bool) -> f32 {
+    match (horizontal, behavior) {
+        (false, _) => 0.0,
+        (true, ToolbarBehavior::AlwaysShow) => TOOLBAR_H,
+        (true, _) => TOOLBAR_STRIP,
+    }
 }
 
 impl Workspace {
@@ -70,22 +69,22 @@ impl Workspace {
         if to.has_sidebar() && self.toolbar.focus.contains_focused(window, cx) {
             self.surface.focus.focus(window, cx);
         }
-        if from.has_sidebar() && !to.has_sidebar() {
-            self.prune_unused_ssh_tunnels(cx);
+        if from.has_sidebar() != to.has_sidebar() {
+            // A surface coming back must not replay changes made while it was absent.
+            if to.has_sidebar() {
+                self.session_rows.clear();
+                self.leaving.clear();
+                self.tab_highlight = None;
+            } else {
+                self.toolbar.reset_tabs();
+                self.prune_unused_ssh_tunnels(cx);
+            }
         }
-        let t = if to.has_sidebar() { 0.0 } else { 1.0 };
-        // The toolbar and the title row share one row, which grows from one
-        // into the other where it stays on the same edge. Gliding while it
-        // jumps to the other edge would show the old row there first.
-        self.toolbar.snap_sidebar_layout = self.motion == Style::Snappy;
-        if self.motion == Style::Natural && from.is_below() == to.is_below() {
-            // The row and the sidebar's width move as one, on the sidebar's
-            // span for the direction it is taking.
-            self.toolbar.layout.set_feel(if to.has_sidebar() { SIDEBAR_SHOW } else { SIDEBAR_HIDE });
-            self.toolbar.layout.set(t);
-        } else {
-            self.toolbar.layout.snap(t);
+        if from.is_below() != to.is_below() {
+            let height = chrome::frame_viewport(window).height.as_f32();
+            self.toolbar.pointer_y = self.toolbar.pointer_y.map(|y| height - y);
         }
+        self.toolbar.layout_changed = true;
         cx.notify();
     }
 

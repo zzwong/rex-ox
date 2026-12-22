@@ -589,6 +589,7 @@ impl Workspace {
         &mut self,
         bounds: Bounds<Pixels>,
         stage_bounds_moving: bool,
+        toolbar_layout_changed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> StageHits {
@@ -699,6 +700,14 @@ impl Workspace {
             self.surface.stage_zoom = zoom.map(str::to_owned);
         }
         let tab_changed = window_id != self.surface.stage_window;
+        let stage_reframed = (toolbar_layout_changed || (stage_bounds_moving && area_moved))
+            && !zoom_changed
+            && placement.panes.iter().map(|(block, _)| block).eq(self
+                .surface
+                .placement
+                .panes
+                .iter()
+                .map(|(block, _)| block));
         if tab_changed {
             // A new tab slides in from the side it sits on in the sidebar.
             let old_index = self
@@ -840,6 +849,10 @@ impl Workspace {
         for (block, rect) in &placement.panes {
             if interactive {
                 self.ensure_stream(block);
+                if toolbar_layout_changed && let Some(mut t) = self.terminals.present(block) {
+                    // A cut paints the mirror at its original cell size until the resized grid arrives.
+                    t.forget_resize_preview();
+                }
             }
             let route = self.scroll_route_for(block);
             if self.surface.scroll_rows.get(block).is_some_and(|rows| Some(rows.route) != route) {
@@ -891,6 +904,8 @@ impl Workspace {
                 continue;
             }
             match self.surface.pane_motion.get_mut(block) {
+                // A moving sidebar changes the stage's scale, but the gaps between panes stay fixed.
+                Some(s) if stage_reframed && s.settled() => s.snap(*rect),
                 Some(s) => relaid |= s.set_as(*rect, feel),
                 None => {
                     relaid = true;

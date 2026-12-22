@@ -97,6 +97,7 @@ struct Stage {
     ws: Entity<Workspace>,
     key: SurfaceKey,
     stage_bounds_moving: bool,
+    toolbar_layout_changed: bool,
 }
 
 struct StageFrame {
@@ -111,12 +112,12 @@ struct StageFrame {
     viewport_fixture: Option<AnyElement>,
 }
 
-pub fn stage(ws: Entity<Workspace>, stage_bounds_moving: bool) -> impl IntoElement {
-    stage_for_surface(ws, SurfaceKey::Main, stage_bounds_moving)
+pub fn stage(ws: Entity<Workspace>, stage_bounds_moving: bool, toolbar_layout_changed: bool) -> impl IntoElement {
+    Stage { ws, key: SurfaceKey::Main, stage_bounds_moving, toolbar_layout_changed }
 }
 
 pub(crate) fn stage_for_surface(ws: Entity<Workspace>, key: SurfaceKey, stage_bounds_moving: bool) -> impl IntoElement {
-    Stage { ws, key, stage_bounds_moving }
+    Stage { ws, key, stage_bounds_moving, toolbar_layout_changed: false }
 }
 
 impl Element for Stage {
@@ -161,7 +162,7 @@ impl Element for Stage {
     ) -> Self::PrepaintState {
         self.ws.update(cx, |ws, cx| {
             ws.with_surface_in(self.key, window, |ws, window| {
-                let hits = ws.layout_stage(bounds, self.stage_bounds_moving, window, cx);
+                let hits = ws.layout_stage(bounds, self.stage_bounds_moving, self.toolbar_layout_changed, window, cx);
                 ws.prepare_stage(hits, window, cx)
             })
         })
@@ -248,11 +249,7 @@ impl Workspace {
     fn prepare_stage(&mut self, hits: StageHits, window: &mut Window, cx: &mut Context<Self>) -> StageFrame {
         let now = Instant::now();
         self.surface.tiled_drop_presentation.settle_finished(&self.surface.pane_motion);
-        // The onboarding overlay is laid out before the stage supplies its bounds.
-        let mut moving = hits.drawn.iter().any(|(block, bounds)| {
-            !self.surface.painted.iter().any(|(b, r)| b == block && r == bounds)
-                && self.block_presentation(block).view == rex_core::block_view::View::Onboarding
-        });
+        let mut moving = false;
         // Clicks go to where panes are drawn, which differs from where
         // they're headed while they move.
         self.surface.painted = hits
@@ -367,3 +364,5 @@ impl Workspace {
 pub(crate) use paint::selection_paper_fill;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod toolbar_layout_tests;

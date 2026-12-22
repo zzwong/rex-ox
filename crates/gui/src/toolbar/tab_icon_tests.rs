@@ -404,7 +404,6 @@ fn tab_icon_colour_stacks_mixed_tiles_and_paints_status_on_the_lead() {
                     0.0,
                     false,
                     false,
-                    1.0,
                     &StripColors::new(&theme),
                     &theme,
                     &focus,
