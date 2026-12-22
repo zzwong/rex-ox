@@ -55,13 +55,6 @@ impl MethodCache {
         }
     }
 
-    #[cfg(test)]
-    pub(in crate::workspace) fn without_pane_drag(mut self) -> Self {
-        self.methods.remove(MOVE);
-        self.methods.remove(SWAP);
-        self
-    }
-
     fn pending(control_id: u64, connection: u64) -> Self {
         Self { control_id, connection, methods: HashSet::new(), shell: false }
     }

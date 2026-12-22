@@ -813,14 +813,26 @@ pub(crate) fn install_title_card_test_peer(
     bootstrap_test_display(ws, "s", connection);
     mark_test_attached(ws);
     bootstrap_test_control(ws, ctl, connection);
-    let methods = super::tiled_drag::protocol::MethodCache::test_methods(ws.incarnation(), connection);
-    ws.pane_drop_methods = Some(if pane_drag { methods } else { methods.without_pane_drag() });
+    if pane_drag {
+        ws.pane_drop_methods =
+            Some(super::tiled_drag::protocol::MethodCache::test_methods(ws.incarnation(), connection));
+    }
     let (tx, mut ordered) = super::ordered_queue::channel();
     ws.ordered_tx = Some(tx);
     show_test_snapshot(ws, snapshot);
 
     let (tx, mut msgs) = mpsc::unbounded_channel();
     let original = std::mem::replace(&mut ws.msg_tx, tx);
+    if !pane_drag {
+        ws.fetch_pane_drop_methods();
+        let msg = rt.block_on(async {
+            let req = drag_resize::request_method(&mut peer, "help.all").await;
+            drag_resize::reply(&mut peer, req["id"].clone(), json!({"methods":[{"name":"session.view"}]})).await;
+            tokio::time::timeout(Duration::from_secs(5), msgs.recv()).await.unwrap().unwrap()
+        });
+        assert!(matches!(msg, Msg::PaneDrop(_)));
+        ws.on_msg(msg, cx);
+    }
     ws.reset_pane_hosts(Some(connection));
     ws.observe_pane_hosts();
     let msg = rt.block_on(async {
