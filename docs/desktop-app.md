@@ -5,6 +5,16 @@ or run `rex-gui` from a terminal. Run **Open Onboarding Session** from the
 **Command Palette** to walk through setup. See the [README](../README.md)
 for the other Linux client.
 
+The first time you open Rex Ox, a short opening plays over the whole window
+and ends in the walkthrough's first page. It takes 1.2 seconds, or up to 2
+seconds longer if the page isn't ready. Any click or key ends it. A key
+also reaches the page, except Enter. The opening plays once and is recorded
+as `rex-gui/opening-played` in the state directory when it starts, apart
+from whether you finish the walkthrough. **Open Onboarding Session** doesn't
+play it. With animations turned off on the desktop, the page shows instead.
+The window stays dark until the desktop says which it is, and goes to the
+page if it hasn't said after 2 seconds.
+
 The walkthrough has five steps: a first page, appearance, coding agents,
 your terminal configuration, and a last page with three shortcuts. The
 round **Back** button beside **Continue** returns to the step before. The

@@ -48,6 +48,7 @@ impl Workspace {
         let role =
             if matches!(opening, Some(Opening::QuickTerminal)) { WorkspaceRole::Quick } else { WorkspaceRole::Normal };
         let first_run = role == WorkspaceRole::Normal && opening.is_some_and(Self::walkthrough_on_open);
+        let fresh = opening.is_some_and(Self::opens_fresh);
         let (terminals, (inbox, data_rx)) = TerminalStreams::new();
         let (msg_tx, msg_rx) = mpsc::unbounded_channel();
         let focus = cx.focus_handle();
@@ -426,6 +427,7 @@ impl Workspace {
             onboarding_migration: HashMap::new(),
             onboarding_themes: Default::default(),
             onboarding_motion: Default::default(),
+            opening: first_run.then(|| crate::onboarding::Opening::first_launch(fresh, motion, window, cx)).flatten(),
             onboarding_footer_focus: None,
             onboarding_return: None,
             onboarding_done: None,

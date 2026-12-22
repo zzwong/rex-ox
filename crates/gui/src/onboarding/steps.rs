@@ -96,6 +96,11 @@ impl StepMotion {
         *self = Self::default();
     }
 
+    /// Whether the last frame had a page, with nothing on its way to another place.
+    pub(crate) fn at_rest(&self) -> bool {
+        self.step.is_some() && self.travel.is_none()
+    }
+
     pub(super) fn frame(&mut self, block: &str, step: &str, style: Style, now: Instant) -> StepFrame {
         if self.block != block {
             *self = Self { block: block.to_owned(), ..Self::default() };
@@ -274,4 +279,4 @@ pub(super) fn travelers(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

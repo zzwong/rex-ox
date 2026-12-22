@@ -243,6 +243,11 @@ impl Workspace {
         !explicit && !crate::settings::Settings::file_exists()
     }
 
+    /// Whether the window starts anew instead of coming back from an earlier run.
+    pub(crate) fn opens_fresh(opening: &Opening) -> bool {
+        !matches!(opening, Opening::Restore(_) | Opening::Transferred { .. })
+    }
+
     pub(super) fn start_opening(&mut self, opening: Opening) {
         use attach_failure::{PendingAttach, RetryTarget};
         if matches!(opening, Opening::Restart(_)) {
@@ -284,3 +289,6 @@ impl Workspace {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

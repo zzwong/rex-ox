@@ -14,7 +14,7 @@ use crate::{
     },
 };
 
-const FRAME: Duration = Duration::from_millis(16);
+pub(in crate::onboarding) const FRAME: Duration = Duration::from_millis(16);
 
 fn opacities(frame: &StepFrame) -> Vec<(&str, f32)> {
     frame.leaving.iter().chain([&frame.page]).map(|page| (page.step.as_str(), page.opacity)).collect()
@@ -76,13 +76,18 @@ fn motion_off_or_a_new_walkthrough_is_a_cut() {
     assert_eq!(opacities(&frame), [("migrate", 1.0)]);
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(in crate::onboarding) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
 /// The walkthrough on its first page, drawn and at rest.
-fn with_walkthrough(name: &str, style: Style, test: impl FnOnce(WindowHandle<Workspace>, &mut VisualTestContext)) {
-    with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+pub(in crate::onboarding) fn with_walkthrough(
+    module: &str,
+    name: &str,
+    style: Style,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut VisualTestContext),
+) {
+    with_test_native_input_workspace(module, name, |workspace, cx| {
         cx.update(|_, cx| bind_keys(cx));
         cx.simulate_window_resize(workspace.into(), size(px(1000.0), px(800.0)));
         workspace
@@ -116,16 +121,19 @@ fn go(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext, step: &str
     draw(cx);
 }
 
-fn step(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> String {
+pub(in crate::onboarding) fn step(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> String {
     workspace.update(cx, |ws, _, _| ws.onboarding_steps["b1"].clone()).unwrap()
 }
 
-fn drawn(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> [Bounds<Pixels>; 3] {
+pub(in crate::onboarding) fn drawn(
+    workspace: WindowHandle<Workspace>,
+    cx: &mut VisualTestContext,
+) -> [Bounds<Pixels>; 3] {
     workspace.update(cx, |ws, _, _| ws.onboarding_motion.parts.borrow().drawn.map(Option::unwrap)).unwrap()
 }
 
 /// Draws the frames the window asks for until it asks for none.
-fn rest(cx: &mut VisualTestContext) -> usize {
+pub(in crate::onboarding) fn rest(cx: &mut VisualTestContext) -> usize {
     let mut frames = 0;
     while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
         cx.background_executor.advance_clock(FRAME);
@@ -144,7 +152,7 @@ fn distance(a: Bounds<Pixels>, b: Bounds<Pixels>) -> f32 {
 #[::core::prelude::v1::test]
 fn the_shared_parts_travel_both_ways_and_then_the_window_rests() {
     let name = "the_shared_parts_travel_both_ways_and_then_the_window_rests";
-    with_walkthrough(name, Style::Snappy, |workspace, cx| {
+    with_walkthrough(module_path!(), name, Style::Snappy, |workspace, cx| {
         let welcome = drawn(workspace, cx);
         go(workspace, cx, "appearance");
         let first = drawn(workspace, cx);
@@ -170,7 +178,7 @@ fn the_shared_parts_travel_both_ways_and_then_the_window_rests() {
 
 #[::core::prelude::v1::test]
 fn a_change_midway_starts_from_where_things_are() {
-    with_walkthrough("a_change_midway_starts_from_where_things_are", Style::Snappy, |workspace, cx| {
+    with_walkthrough(module_path!(), "a_change_midway_starts_from_where_things_are", Style::Snappy, |workspace, cx| {
         let welcome = drawn(workspace, cx);
         go(workspace, cx, "appearance");
         for _ in 0..4 {
@@ -190,54 +198,64 @@ fn a_change_midway_starts_from_where_things_are() {
 
 #[::core::prelude::v1::test]
 fn clicks_and_keys_go_to_the_new_page_from_its_first_frame() {
-    with_walkthrough("clicks_and_keys_go_to_the_new_page_from_its_first_frame", Style::Snappy, |workspace, cx| {
-        go(workspace, cx, "finish");
-        let skip = {
-            let at = drawn(workspace, cx)[2];
-            point(at.center().x, at.bottom() + px(20.0))
-        };
-        go(workspace, cx, "appearance");
-        // The first page's Skip still shows here, but it is only a picture.
-        cx.simulate_click(skip, Default::default());
-        assert_eq!(step(workspace, cx), "appearance");
-        assert!(!workspace.update(cx, |ws, _, _| ws.settings.onboarded).unwrap());
+    with_walkthrough(
+        module_path!(),
+        "clicks_and_keys_go_to_the_new_page_from_its_first_frame",
+        Style::Snappy,
+        |workspace, cx| {
+            go(workspace, cx, "finish");
+            let skip = {
+                let at = drawn(workspace, cx)[2];
+                point(at.center().x, at.bottom() + px(20.0))
+            };
+            go(workspace, cx, "appearance");
+            // The first page's Skip still shows here, but it is only a picture.
+            cx.simulate_click(skip, Default::default());
+            assert_eq!(step(workspace, cx), "appearance");
+            assert!(!workspace.update(cx, |ws, _, _| ws.settings.onboarded).unwrap());
 
-        go(workspace, cx, "");
-        let main = drawn(workspace, cx)[2].center();
-        cx.simulate_click(main, Default::default());
-        assert_eq!(step(workspace, cx), "appearance", "the main button takes a click where it is drawn");
+            go(workspace, cx, "");
+            let main = drawn(workspace, cx)[2].center();
+            cx.simulate_click(main, Default::default());
+            assert_eq!(step(workspace, cx), "appearance", "the main button takes a click where it is drawn");
 
-        go(workspace, cx, "");
-        workspace.update(cx, |ws, window, cx| ws.surface.focus.focus(window, cx)).unwrap();
-        go(workspace, cx, "appearance");
-        for key in ["tab", "enter"] {
-            let keystroke = Keystroke::parse(key).unwrap();
-            cx.simulate_event(KeyDownEvent {
-                keystroke: keystroke.clone(),
-                is_held: false,
-                prefer_character_input: false,
-            });
-            cx.simulate_event(KeyUpEvent { keystroke });
-            draw(cx);
-        }
-        assert_eq!(step(workspace, cx), "", "Tab reaches Back in the first frame");
-    });
+            go(workspace, cx, "");
+            workspace.update(cx, |ws, window, cx| ws.surface.focus.focus(window, cx)).unwrap();
+            go(workspace, cx, "appearance");
+            for key in ["tab", "enter"] {
+                let keystroke = Keystroke::parse(key).unwrap();
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                cx.simulate_event(KeyUpEvent { keystroke });
+                draw(cx);
+            }
+            assert_eq!(step(workspace, cx), "", "Tab reaches Back in the first frame");
+        },
+    );
 }
 
 #[::core::prelude::v1::test]
 fn a_step_change_with_motion_off_asks_for_no_frames() {
-    with_walkthrough("a_step_change_with_motion_off_asks_for_no_frames", Style::Off, |workspace, cx| {
-        go(workspace, cx, "appearance");
-        let at = drawn(workspace, cx);
-        assert_eq!(rest(cx), 0);
-        draw(cx);
-        assert_eq!(drawn(workspace, cx), at);
-    });
+    with_walkthrough(
+        module_path!(),
+        "a_step_change_with_motion_off_asks_for_no_frames",
+        Style::Off,
+        |workspace, cx| {
+            go(workspace, cx, "appearance");
+            let at = drawn(workspace, cx);
+            assert_eq!(rest(cx), 0);
+            draw(cx);
+            assert_eq!(drawn(workspace, cx), at);
+        },
+    );
 }
 
 #[::core::prelude::v1::test]
 fn a_screen_reader_meets_only_the_new_page() {
-    with_walkthrough("a_screen_reader_meets_only_the_new_page", Style::Snappy, |workspace, cx| {
+    with_walkthrough(module_path!(), "a_screen_reader_meets_only_the_new_page", Style::Snappy, |workspace, cx| {
         cx.simulate_accessibility_activation();
         draw(cx);
         go(workspace, cx, "appearance");

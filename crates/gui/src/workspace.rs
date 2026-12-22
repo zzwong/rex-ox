@@ -407,6 +407,7 @@ pub struct Workspace {
     pub(crate) onboarding_migration: HashMap<String, crate::onboarding::Migration>,
     pub(crate) onboarding_themes: crate::onboarding::ThemeStrip,
     pub(crate) onboarding_motion: crate::onboarding::StepMotion,
+    pub(crate) opening: Option<crate::onboarding::Opening>,
     pub(crate) onboarding_footer_focus: Option<crate::onboarding::OnboardingFooterFocus>,
     /// The session the walkthrough was opened from, to return to.
     pub(crate) onboarding_return: Option<String>,
@@ -414,7 +415,7 @@ pub struct Workspace {
     /// moved off it.
     pub(crate) onboarding_done: Option<String>,
     /// Whether the settings file was missing when this window opened.
-    first_run: bool,
+    pub(crate) first_run: bool,
     /// The window reopens a remote host from the last run, and opens This
     /// Computer if it can't connect.
     falls_back: bool,

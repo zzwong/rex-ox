@@ -11,11 +11,13 @@ use std::{
 };
 
 mod appearance;
+mod opening;
 mod reopen;
 mod steps;
 mod theme_row;
 
 pub(crate) use appearance::ThemeStrip;
+pub(crate) use opening::Opening;
 pub(crate) use steps::StepMotion;
 use steps::{Part, StepPage, travelers};
 

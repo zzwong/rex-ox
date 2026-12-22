@@ -14,6 +14,7 @@ What rex-ox builds natively and what it leaves to the Rex server and external to
 
 - **Position moves, color cuts.** When something changes place, it travels there from where it was, and a change midway sets off from where it has got to. Colors change in one frame, so a theme or color scheme never fades through a mix of two.
 - **The new state takes input first.** A click or key acts on what is arriving, from its first frame. Motion never makes the user wait.
+- **One bold moment, at first launch.** The first launch opens with the robot in the dark. His eye lights him, and his outline grows until the walkthrough's first page fills the window. The opening is made from the robot's own outline, so the shape belongs to this app. It plays once, covers the whole window and ends with nothing moving. Nothing else in the app is this loud.
 - **The robot has no gestures.** The robot is the app's picture. It can change place and size with the page, but it doesn't blink, wave or react.
 - **Reduced motion is a cut.** With **Animation style** set to **Off**, or animations turned off on the desktop, everything goes straight to where it ends.
 
