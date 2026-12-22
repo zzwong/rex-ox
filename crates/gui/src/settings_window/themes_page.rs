@@ -7,7 +7,10 @@ use super::{
     kit::{self, ButtonStyle},
     theme_actions::{ThemeTile, theme_strip_stop},
 };
-use crate::theme::{Theme, color};
+use crate::{
+    theme::{Theme, color},
+    themes::mix,
+};
 
 pub(crate) const STRIP_TILE_GAP: f32 = 8.0;
 pub(crate) const STRIP_GROUP_GAP: f32 = 10.0;
@@ -161,6 +164,8 @@ impl SettingsWindow {
                 .into_any_element()
         };
 
+        let hovered = mix(theme.chrome, if theme.dark { 0xffffff } else { 0x000000 }, 0.08);
+        let new_ink = color(theme.legible(theme.accent, [theme.chrome, hovered]));
         let new_btn = |id: &'static str, dark: bool, cx: &mut Context<Self>| {
             let button = div()
                 .id(id)
@@ -172,7 +177,7 @@ impl SettingsWindow {
                 .rounded(px(6.0))
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(color(theme.accent))
+                .text_color(new_ink)
                 .cursor_pointer()
                 .hover({
                     let bg = kit::control_bg(theme);

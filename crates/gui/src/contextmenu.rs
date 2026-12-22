@@ -13,6 +13,7 @@ use gpui_kit::{assets::IconName, prelude::*, *};
 use crate::{
     motion::{Feel, Spring},
     theme::{Theme, alpha, color},
+    themes::mix,
     workspace::{Command, Workspace},
 };
 
@@ -23,6 +24,8 @@ const PAD_Y: f32 = 5.0;
 const BORDER: f32 = 1.0;
 /// Space between the card's edge and its rows' highlight.
 const INSET: f32 = 5.0;
+/// How strongly the highlight tints the card.
+const WASH: f32 = 0.20;
 /// Space between a row's highlight and its text.
 const TEXT_X: f32 = 10.0;
 /// A row's icon and the room it takes, label included.
@@ -586,12 +589,15 @@ impl Workspace {
                     .into_any_element(),
                 Entry::Item(item) => {
                     let hot = item.enabled && selected == Some(i);
-                    let ink = match (item.enabled, hot, item.danger) {
-                        (false, _, _) => alpha(theme.muted, 0.45),
-                        (true, true, true) => color(theme.danger),
-                        (true, true, false) => color(theme.text),
-                        (true, false, _) => alpha(theme.text, 0.92),
+                    let caps: crate::keycaps::CapInk = match (item.enabled, hot, item.danger) {
+                        (false, _, _) => alpha(theme.muted, 0.45).into(),
+                        (true, true, true) => {
+                            crate::keycaps::legible_ink(theme, theme.danger, mix(theme.raised, theme.danger, WASH))
+                        }
+                        (true, true, false) => color(theme.text).into(),
+                        (true, false, _) => alpha(theme.text, 0.92).into(),
                     };
+                    let ink = caps.text;
                     let muted = alpha(theme.muted, if item.enabled { 0.9 } else { 0.4 });
                     let trailing = if item.checkbox {
                         let box_color = if item.checked {
@@ -621,7 +627,9 @@ impl Workspace {
                         Some(
                             crate::icons::sized(IconName::Check, ICON)
                                 .flex_shrink_0()
-                                .text_color(color(theme.accent))
+                                .text_color(color(
+                                    theme.legible(theme.accent, [theme.raised, mix(theme.raised, theme.accent, WASH)]),
+                                ))
                                 .into_any_element(),
                         )
                     } else if item.chevron {
@@ -638,7 +646,7 @@ impl Workspace {
                             } else {
                                 crate::keycaps::keycaps(
                                     h,
-                                    if hot || item.danger || theme.high_contrast { ink } else { muted },
+                                    if hot || item.danger || theme.high_contrast { caps } else { muted.into() },
                                 )
                             }
                             .into_any_element()
@@ -727,7 +735,7 @@ impl Workspace {
         let danger_hot = selected
             .and_then(|i| self.surface.menu.as_ref()?.entries.get(i).cloned())
             .is_some_and(|e| matches!(e, Entry::Item(MenuItem { danger: true, .. })));
-        let wash = if danger_hot { alpha(theme.danger, 0.20) } else { alpha(theme.accent, 0.20) };
+        let wash = alpha(if danger_hot { theme.danger } else { theme.accent }, WASH);
         let opacity = shown.clamp(0.0, 1.0);
         let card = div()
             .id("context-menu")
@@ -1024,5 +1032,39 @@ mod tests {
         // A window smaller than the card keeps its top-left visible.
         let tiny = size(px(120.0), px(100.0));
         assert_eq!(place(point(px(60.0), px(50.0)), card, tiny), point(px(EDGE), px(EDGE)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_menus_danger_row_and_check_read_on_the_card() {
+        use crate::{
+            marks::test_tones::{ToneProbe, faint_tones},
+            workspace::tests::{test_workspace_child, test_workspace_root},
+        };
+        if !test_workspace_child(module_path!(), "a_menus_danger_row_and_check_read_on_the_card", |_, _| {}) {
+            return;
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        for dark in [false, true] {
+            let theme = faint_tones(dark);
+            let mut probe = ToneProbe::new();
+            let window = probe.open([600.0, 400.0], |window, cx| test_workspace_root(rt.handle(), window, cx));
+            for (selected, toned) in [(None, 1), (Some(0), 1), (Some(1), 1 + "Delete".len())] {
+                window
+                    .update(&mut probe.app, |ws, _, cx| {
+                        ws.settings.tint_with_theme = true;
+                        ws.theme = theme.clone();
+                        let entries = vec![
+                            Entry::item("Copy", Command::Copy).checked(true),
+                            Entry::item("Delete", Command::ClosePane).danger(),
+                        ];
+                        let mut menu = ContextMenu::new(entries, None, point(px(200.0), px(100.0)));
+                        menu.selected = selected;
+                        ws.surface.menu = Some(menu);
+                        cx.notify();
+                    })
+                    .unwrap();
+                assert!(probe.check(window, theme.chrome) >= toned, "{selected:?}");
+            }
+        }
     }
 }

@@ -235,7 +235,12 @@ fn keybinding_conflict_paints_caps_and_exports_the_sentence() {
                     ws.open_palette(Mode::Commands, window, cx);
                     ws.push_page(Mode::Keybinding { id: "session.new", title: "New Session".into() }, window, cx);
                     ws.palette_shortcut_key(&gpui_kit::Keystroke::parse("ctrl-shift-t").unwrap(), window, cx);
-                    color(ws.interface_theme().danger)
+                    ws.theme = crate::marks::test_tones::faint_tones(false);
+                    ws.settings.tint_with_theme = true;
+                    let theme = ws.interface_theme();
+                    let ink = crate::keycaps::legible_ink(&theme, theme.danger, theme.raised);
+                    assert_ne!(ink.text, color(theme.danger), "the text is adjusted");
+                    color(theme.danger)
                 })
                 .unwrap();
             let nodes = palette_nodes(cx);
@@ -355,4 +360,24 @@ fn mode_rows_keep_their_mouse_identity_across_reloads() {
     assert_ne!(mode_row_id(&before[0]), mode_row_id(&after[1]));
     assert_ne!(mode_row_id(&before[1]), mode_row_id(&after[1]));
     assert_ne!(mode_row_id(&before[1]), mode_row_id(&after[2]));
+}
+
+#[::core::prelude::v1::test]
+fn folders_matches_and_errors_read_on_the_card() {
+    use crate::marks::test_tones::{ToneProbe, faint_tones};
+    for theme in [false, true].map(faint_tones) {
+        let seen = ToneProbe::new().swatches(theme.raised, move |_, _| {
+            let found = crate::fuzzy::score("lab", "Lab").unwrap();
+            let key = gpui_kit::Keystroke::parse("ctrl-k").unwrap();
+            let chord = crate::keybind::Chord::from_keystroke(&key).unwrap();
+            vec![
+                glyph(Glyph::Folder, false, &theme).into_any_element(),
+                glyph(Glyph::Here, false, &theme).into_any_element(),
+                highlighted("Lab", &found, &theme, false).into_any_element(),
+                host_message(crate::keycaps::Message::recording(&chord, "Ctrl+K is taken".into()), true, &theme)
+                    .into_any_element(),
+            ]
+        });
+        assert_eq!(seen, 2 + "Lab".len() + "CtrlKistaken".len());
+    }
 }

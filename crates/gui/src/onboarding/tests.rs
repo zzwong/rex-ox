@@ -641,3 +641,50 @@ fn steps_move_forward_and_back() {
     assert_eq!(tab_title(Some("Sam")), "Welcome, Sam");
     assert_eq!(tab_title(None), "Welcome");
 }
+
+#[::core::prelude::v1::test]
+fn links_errors_and_back_read_in_every_step() {
+    use crate::{
+        marks::test_tones::{ToneProbe, faint_tones},
+        workspace::tests::{
+            focused_pane_view, mark_test_attached, show_test_session, show_test_snapshot, test_workspace_child,
+            test_workspace_root,
+        },
+    };
+    if !test_workspace_child(module_path!(), "links_errors_and_back_read_in_every_step", |_, _| {}) {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    for dark in [false, true] {
+        let theme = faint_tones(dark);
+        for ground in [theme.bg, theme.raised] {
+            let theme = theme.clone();
+            let seen = ToneProbe::new()
+                .swatches(ground, move |_, _| vec![link("lab-link", true, "Back", &theme, Box::new(|_, _, _| {}))]);
+            assert_eq!(seen, 1 + "Back".len());
+        }
+
+        let mut probe = ToneProbe::new();
+        let window = probe.open([900.0, 700.0], |window, cx| test_workspace_root(rt.handle(), window, cx));
+        window
+            .update(&mut probe.app, |ws, _, cx| {
+                ws.settings.tint_with_theme = true;
+                ws.theme = theme.clone();
+                show_test_session(ws, "lab");
+                let mut snapshot = focused_pane_view(FLAVOR);
+                let layer = &mut snapshot["windows"][0]["layers"][0];
+                layer["kind"] = json!("tiled");
+                layer["layout"] = json!({"block_id": "b1"});
+                show_test_snapshot(ws, snapshot);
+                mark_test_attached(ws);
+                ws.onboarding_steps.insert("b1".into(), "agents".into());
+                ws.onboarding_agents = Some(Err("Lab status failed".into()));
+                cx.notify();
+            })
+            .unwrap();
+        probe.check(window, theme.bg);
+        assert!(probe.check(window, theme.bg) > "Labstatusfailed".len());
+        let footer = Bounds::new(point(px(100.0), px(560.0)), size(px(700.0), px(130.0)));
+        probe.sweep(window, footer, px(20.0), theme.bg);
+    }
+}

@@ -13,14 +13,16 @@ use crate::{
     },
     stage::FONT_FAMILY,
     theme::{Theme, alpha, color},
+    themes::mix,
     workspace::write_explicit_clipboard,
 };
 
 pub(crate) fn status_pill(label: &str, tone: RollupTone, theme: &Theme) -> Div {
+    let ink = |tone| color(theme.legible(tone, [mix(theme.raised, tone, 0.14)]));
     let (bg, border, fg) = match tone {
         RollupTone::Ok => (alpha(theme.ok, 0.14), alpha(theme.ok, 0.35), color(theme.ok)),
-        RollupTone::Warn => (alpha(theme.accent, 0.14), alpha(theme.accent, 0.35), color(theme.accent)),
-        RollupTone::Error => (alpha(theme.danger, 0.14), alpha(theme.danger, 0.35), color(theme.danger)),
+        RollupTone::Warn => (alpha(theme.accent, 0.14), alpha(theme.accent, 0.35), ink(theme.accent)),
+        RollupTone::Error => (alpha(theme.danger, 0.14), alpha(theme.danger, 0.35), ink(theme.danger)),
         RollupTone::Muted => (kit::control_bg(theme), kit::hairline(theme), color(theme.muted)),
     };
     div()
@@ -258,7 +260,7 @@ impl SettingsWindow {
                     .px(px(14.0))
                     .py(px(8.0))
                     .text_size(px(12.0))
-                    .text_color(color(theme.danger))
+                    .text_color(kit::error_ink(theme))
                     .child(format!("Could not check coding agents: {err}"))
                     .into_any_element(),
             );
@@ -427,7 +429,7 @@ impl SettingsWindow {
                     .font_family(FONT_FAMILY)
                     .text_size(px(11.5))
                     .line_height(px(16.0))
-                    .text_color(color(if action.succeeded { theme.text } else { theme.danger }))
+                    .text_color(if action.succeeded { color(theme.text) } else { kit::error_ink(theme) })
                     .child(if line.is_empty() { " ".to_owned() } else { line.to_owned() }),
             );
         }

@@ -1125,3 +1125,78 @@ fn scrolling_to_the_last_tab_restores_its_menu_target() {
         },
     );
 }
+
+#[::core::prelude::v1::test]
+fn sidebar_tones_read_on_every_row_and_control() {
+    use super::{color, sidebar_tab_label};
+    use crate::{
+        marks::test_tones::{ToneProbe, faint_tones},
+        sidebar::HostFilter,
+        workspace::tests::{test_workspace_child, test_workspace_root},
+    };
+    use gpui_kit::IntoElement;
+    let name = "sidebar_tones_read_on_every_row_and_control";
+    if !test_workspace_child(module_path!(), name, |_, _| {}) {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    for dark in [false, true] {
+        let theme = faint_tones(dark);
+        let picked = [theme.chrome, theme.raised].map(|row| crate::themes::mix(row, theme.accent, 0.16));
+        for ground in [theme.chrome, theme.raised, picked[0], picked[1]] {
+            let theme = theme.clone();
+            let seen = ToneProbe::new().swatches(ground, move |_, _| {
+                vec![sidebar_tab_label("Lab build", &[0, 1, 2], color(theme.muted), &theme).into_any_element()]
+            });
+            assert_eq!(seen, 3, "only the match is toned");
+        }
+
+        let mut probe = ToneProbe::new();
+        let window = probe.open([900.0, 400.0], |window, cx| test_workspace_root(rt.handle(), window, cx));
+        window
+            .update(&mut probe.app, |ws, _, cx| {
+                ws.settings.toolbar_layout = ToolbarLayout::Left;
+                ws.sidebar_open = true;
+                ws.motion = Style::Off;
+                ws.settings.tint_with_theme = true;
+                ws.theme = theme.clone();
+                assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 4, 1), cx));
+                ws.sessions.load(
+                    vec![rex_core::session::SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                    0,
+                    ws.sessions.epoch(),
+                );
+            })
+            .unwrap();
+        probe.check(window, theme.chrome);
+        let rest = probe.check(window, theme.chrome);
+        let scroll = window.update(&mut probe.app, |ws, _, _| ws.sidebar_scroll.clone()).unwrap();
+        let row = tab_slot(&scroll, 1);
+        probe.point_at(window, row.center());
+        assert_eq!(probe.check(window, theme.chrome), rest);
+        probe.point_at(window, point(row.right() - px(super::ROW_PAD + super::TAB_CLOSE_SIDE / 2.0), row.center().y));
+        assert_eq!(probe.check(window, theme.chrome), rest + 1, "the × under the pointer");
+        probe.point_at(window, point(px(600.0), px(300.0)));
+        window
+            .update(&mut probe.app, |ws, window, cx| {
+                ws.sidebar_filter.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+            })
+            .unwrap();
+        assert_eq!(probe.check(window, theme.chrome), rest + 1, "the focused field's magnifier");
+        window
+            .update(&mut probe.app, |ws, window, cx| {
+                ws.sidebar_state.set_host_filter(HostFilter::Online);
+                ws.sidebar_filter_button.focus(window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        assert_eq!(probe.check(window, theme.chrome), rest + 1, "the filter button");
+        let key = gpui_kit::Keystroke::parse("f5").unwrap();
+        probe.app.update_window(window.into(), |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+        window.update(&mut probe.app, |ws, window, cx| ws.sidebar_filter_button.focus(window, cx)).unwrap();
+        assert_eq!(probe.check(window, theme.chrome), rest + 1);
+        let focused = window.update(&mut probe.app, |ws, window, _| ws.sidebar_filter_button.is_focused(window));
+        assert!(focused.unwrap(), "the filter button shows a keyboard focus");
+    }
+}

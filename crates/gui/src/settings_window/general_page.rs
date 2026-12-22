@@ -77,6 +77,7 @@ impl SettingsWindow {
         let mut col = div().flex().flex_col();
 
         self.search_summary("Version", &format!("rex-gui {}", self.report.version_only()));
+        let ink = color(theme.legible(theme.accent, [self.row_surface("Version", theme)]));
         let changelog = div()
             .id("general-changelog")
             .role(Role::Link)
@@ -85,7 +86,7 @@ impl SettingsWindow {
             .items_center()
             .gap(px(4.0))
             .text_size(px(12.5))
-            .text_color(color(theme.accent))
+            .text_color(ink)
             .cursor_pointer()
             .hover(|d| d.text_color(color(theme.text)))
             .on_click(cx.listener(|sw, _, _, cx| {
@@ -94,7 +95,7 @@ impl SettingsWindow {
                 }
             }))
             .child(about::CHANGELOG_LABEL)
-            .child(sized(IconName::ArrowUpRight, 12.0).text_color(color(theme.accent)));
+            .child(sized(IconName::ArrowUpRight, 12.0).text_color(ink));
         let version_control = div()
             .flex()
             .items_center()
@@ -199,7 +200,7 @@ impl SettingsWindow {
             .children(
                 self.client_label_error
                     .as_ref()
-                    .map(|err| div().text_size(px(11.0)).text_color(color(theme.danger)).child(err.clone())),
+                    .map(|err| div().text_size(px(11.0)).text_color(kit::error_ink(theme)).child(err.clone())),
             );
 
         col = col.child(kit::section_heading("Client Info", true, theme)).child(kit::card(

@@ -482,6 +482,8 @@ fn link_with_focus(
     focus: Option<&FocusHandle>,
 ) -> AnyElement {
     let hover = alpha(theme.accent, 0.12);
+    let grounds = [theme.bg, theme.raised, mix(theme.bg, theme.accent, 0.12), mix(theme.raised, theme.accent, 0.12)];
+    let ink = theme.legible(theme.accent, grounds);
     let link = div()
         .id(id)
         .role(Role::Button)
@@ -494,7 +496,7 @@ fn link_with_focus(
         .rounded(px(7.0))
         .cursor_pointer()
         .text_size(px(13.0))
-        .text_color(color(theme.accent))
+        .text_color(color(ink))
         .hover(move |s| s.bg(hover))
         .when_some(focus, |d, focus| onboarding_action_focus(d, focus, color(Theme::ink_on(theme.bg))))
         .on_click(on_click)
@@ -1090,7 +1092,7 @@ impl Workspace {
             )
         };
         let (detail, detail_ink) = match status {
-            Some(Err(e)) => (e.clone(), theme.danger),
+            Some(Err(e)) => (e.clone(), theme.legible(theme.danger, [theme.raised])),
             _ => ("Lets agents open panes, run commands and read output.".to_owned(), theme.muted),
         };
         let header = section([
@@ -1449,7 +1451,7 @@ impl Workspace {
             .justify_center()
             .rounded_full()
             .bg(alpha(theme.accent, 0.16))
-            .text_color(color(theme.accent))
+            .text_color(color(theme.legible(theme.accent, [mix(theme.bg, theme.accent, 0.24)])))
             .child(sized(IconName::ArrowLeft, 16.0));
         let previous = if launching {
             previous.opacity(0.55)

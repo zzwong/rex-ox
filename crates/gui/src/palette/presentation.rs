@@ -773,13 +773,16 @@ fn field_lead(chip: Option<SharedString>, theme: &Theme) -> AnyElement {
 }
 
 fn host_message(text: crate::keycaps::Message, error: bool, theme: &Theme) -> Div {
-    let ink = color(if error { theme.danger } else { theme.muted });
+    let ink = match error {
+        true => crate::keycaps::legible_ink(theme, theme.danger, theme.raised),
+        false => color(theme.muted).into(),
+    };
     div()
         .px(px(12.0))
         .py(px(7.0))
         .text_center()
         .text_size(px(12.0))
-        .text_color(ink)
+        .text_color(ink.text)
         .child(text.draw("palette-shortcut-message", ink))
 }
 
@@ -1010,8 +1013,8 @@ fn glyph(g: Glyph, lit: bool, theme: &Theme) -> impl IntoElement {
     let (name, tone) = match g {
         Glyph::None => (None, theme.muted),
         Glyph::Icon(name) => (Some(name), theme.muted),
-        Glyph::Folder => (Some(IconName::Folder), theme.accent),
-        Glyph::Here => (Some(IconName::FolderOpen), theme.accent),
+        Glyph::Folder => (Some(IconName::Folder), theme.legible(theme.accent, [theme.raised])),
+        Glyph::Here => (Some(IconName::FolderOpen), theme.legible(theme.accent, [theme.raised])),
         Glyph::File => (Some(IconName::File), theme.muted),
     };
     let ink = if lit { theme.on_accent() } else { color(tone) };
@@ -1021,7 +1024,7 @@ fn glyph(g: Glyph, lit: bool, theme: &Theme) -> impl IntoElement {
 /// The title with the matched letters lit.
 fn highlighted(title: &str, m: &Match, theme: &Theme, lit: bool) -> impl IntoElement {
     let base = if lit { theme.on_accent() } else { color(theme.text) };
-    let hit_color = if lit { theme.on_accent() } else { color(theme.accent) };
+    let hit_color = if lit { theme.on_accent() } else { color(theme.legible(theme.accent, [theme.raised])) };
     let mut ranges: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
     let weight = if m.positions.is_empty() {
         FontWeight::MEDIUM

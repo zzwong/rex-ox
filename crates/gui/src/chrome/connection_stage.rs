@@ -24,10 +24,12 @@ const CHIP_MAX_WIDTH: f32 = 420.0;
 const CHIP_PADDING: f32 = 10.0;
 const CHIP_DOT: f32 = 7.0;
 const CHIP_GAP: f32 = 8.0;
+const CHIP_TINT: f32 = 0.12;
 const CHIP_INSETS: f32 = 2.0 * CHIP_PADDING + CHIP_DOT + CHIP_GAP;
 const STARTUP_LINK_W: f32 = 192.0;
 
-fn status_chip(dot: Hsla, label: SharedString, tone: u32) -> Div {
+fn status_chip(dot: Hsla, label: SharedString, tone: u32, theme: &Theme) -> Div {
+    let grounds = [theme.chrome, theme.bg].map(|ground| crate::contrast::mix(ground, tone, CHIP_TINT));
     div()
         .flex()
         .items_center()
@@ -37,17 +39,22 @@ fn status_chip(dot: Hsla, label: SharedString, tone: u32) -> Div {
         .min_w_0()
         .max_w(px(CHIP_MAX_WIDTH))
         .rounded_full()
-        .bg(alpha(tone, 0.12))
-        .text_color(color(tone))
+        .bg(alpha(tone, CHIP_TINT))
+        .text_color(color(theme.legible(tone, grounds)))
         .child(div().size(px(CHIP_DOT)).rounded_full().bg(dot))
         .child(div().truncate().child(label))
 }
 
 fn failure_chip(failure: &attach_failure::Presentation, theme: &Theme) -> AnyElement {
-    status_chip(color(theme.danger), failure.chip.into(), theme.danger)
+    status_chip(color(theme.danger), failure.chip.into(), theme.danger, theme)
         .id("startup-failure-chip")
         .tooltip(crate::settings_window::kit::text_tooltip(failure.tooltip().into(), theme))
         .into_any_element()
+}
+
+fn failure_icon(theme: &Theme) -> AnyElement {
+    let icon = sized(IconName::Server, 22.0);
+    icon.text_color(color(theme.legible(theme.danger, [theme.raised]))).into_any_element()
 }
 
 fn final_reason(reason: &Disconnect) -> &str {
@@ -90,7 +97,7 @@ impl Workspace {
         let tooltip = sentence_case(final_reason(why));
         let label = SharedString::from(first_line(&tooltip).to_owned());
         Some(
-            status_chip(color(theme.danger), label.clone(), theme.danger)
+            status_chip(color(theme.danger), label.clone(), theme.danger, theme)
                 .text_size(px(CHIP_TEXT_SIZE))
                 .id("final-disconnect-chip")
                 .debug_selector(|| "final-disconnect-chip".into())
@@ -154,7 +161,7 @@ impl Workspace {
             Link::Paused { .. } => (color(theme.muted), "Paused".into(), theme.muted),
             Link::Disconnected { .. } => (color(theme.muted), "Disconnected".into(), theme.muted),
         };
-        Some(status_chip(dot, label.into(), tone).into_any_element())
+        Some(status_chip(dot, label.into(), tone, theme).into_any_element())
     }
 
     pub(super) fn startup_failure_stage(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -203,7 +210,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(sized(IconName::Server, 22.0).text_color(color(theme.danger)))
+            .child(failure_icon(theme))
             .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child(failure.title))
             .child(div().text_color(color(theme.muted)).line_height(px(19.0)).child(failure.detail))
             .child(div().mt(px(4.0)).flex().flex_wrap().gap(px(8.0)).children(buttons));
@@ -359,4 +366,33 @@ impl Workspace {
 /// 0..1, slowly in and out, for things that pulse while they wait.
 fn breathe(now: Instant) -> f32 {
     (loop_seconds(now) * 2.4).sin() * 0.5 + 0.5
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::marks::test_tones::{ToneProbe, faint_tones};
+
+    #[::core::prelude::v1::test]
+    fn chip_labels_read_on_their_tint() {
+        for theme in [false, true].map(faint_tones) {
+            for ground in [theme.chrome, theme.bg] {
+                let theme = theme.clone();
+                let seen = ToneProbe::new().swatches(ground, move |_, _| {
+                    [theme.accent, theme.danger]
+                        .map(|tone| status_chip(color(tone), "Reconnecting".into(), tone, &theme).into_any_element())
+                        .into()
+                });
+                assert_eq!(seen, 2 * "Reconnecting".len());
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_startup_failure_icon_reads_on_its_card() {
+        for theme in [false, true].map(faint_tones) {
+            let seen = ToneProbe::new().swatches(theme.raised, move |_, _| vec![failure_icon(&theme)]);
+            assert_eq!(seen, 1);
+        }
+    }
 }

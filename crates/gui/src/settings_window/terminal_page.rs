@@ -753,7 +753,7 @@ impl SettingsWindow {
                     .child(apply_frame.child(apply)),
             )
             .children(
-                error.map(|err| div().text_size(px(11.0)).text_color(color(theme.danger)).child(err.to_string())),
+                error.map(|err| div().text_size(px(11.0)).text_color(kit::error_ink(theme)).child(err.to_string())),
             );
         div()
             .child(kit::section_heading("Shell", true, theme))

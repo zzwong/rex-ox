@@ -658,7 +658,12 @@ impl Workspace {
         let soft = if lit { on_accent.opacity(0.8) } else { color(theme.muted) };
         let chip = if lit { on_accent.opacity(0.16) } else { alpha(theme.text, 0.07) };
         let box_bg = if lit { on_accent.opacity(0.14) } else { alpha(theme.text, 0.05) };
-        let waiting = if lit { on_accent } else { color(theme.accent) };
+        let waiting = if lit {
+            on_accent
+        } else {
+            let boxes = [theme.chrome, theme.raised].map(|ground| crate::themes::mix(ground, theme.text, 0.05));
+            color(theme.legible(theme.accent, boxes))
+        };
         let badge = if lit { on_accent.opacity(0.22) } else { alpha(theme.text, 0.1) };
         let moving = self.motion != Style::Off;
         let working = r.state == State::Working;

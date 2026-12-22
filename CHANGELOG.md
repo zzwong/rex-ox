@@ -19,6 +19,7 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, a session with no tabs says "Nothing open in" and its name under a raised figure of the Rex Ox robot, and **New Tab** shows its shortcut.
 - In the main `rex-gui` workspace, you can drag an eligible tiled pane by its title or its icon, including the focused pane. Hovering over either shows one pill around both. With **Toolbar layout** set to **Left** or **Right**, dragging the pill moves the pane and dragging empty header space moves the window.
 - `rex-gui` shows a folder icon instead of the terminal icon for panes running Rex's file browser, and tab hover cards list them as **File Browser** instead of **Terminal**.
+- In `rex-gui`, links, chips, badges, check marks, error messages, tinted button labels, shell icons and update icons in the theme's accent or danger color are darkened or lightened where they would fall below 4.5:1 contrast with what is behind them, such as the **Reconnecting** chip and **What's new** in light mode. This applies to dark themes too. Pane header buttons and tabs dimmed because they are open in another window are unchanged. Fills, borders, focus rings, the cursor and program output keep the theme's own colors.
 
 ### Fixed
 

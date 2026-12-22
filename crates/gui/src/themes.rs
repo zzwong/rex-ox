@@ -33,6 +33,15 @@ pub fn is_builtin(name: &str) -> bool {
     OWN.contains(&name)
 }
 
+/// Every theme the app carries.
+#[cfg(test)]
+pub(crate) fn built_in() -> Vec<Theme> {
+    [Theme::kiln(), Theme::paper()]
+        .into_iter()
+        .chain(bundled::THEMES.iter().map(|(name, text)| parse(name, text)))
+        .collect()
+}
+
 /// Whether the app carries a theme file of this name. A file of the same
 /// name in any theme folder replaces it.
 pub fn is_bundled(name: &str) -> bool {

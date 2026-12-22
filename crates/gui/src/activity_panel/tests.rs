@@ -563,3 +563,33 @@ fn plain_line() -> Line {
         tab: None,
     }
 }
+
+#[::core::prelude::v1::test]
+fn a_waiting_program_reads_in_the_popover() {
+    use crate::{
+        marks::test_tones::{ToneProbe, faint_tones},
+        workspace::tests::{test_workspace_child, test_workspace_root},
+    };
+    if !test_workspace_child(module_path!(), "a_waiting_program_reads_in_the_popover", |_, _| {}) {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    for theme in [false, true].map(faint_tones) {
+        let mut probe = ToneProbe::new();
+        let window = probe.open([900.0, 600.0], |window, cx| test_workspace_root(rt.handle(), window, cx));
+        window
+            .update(&mut probe.app, |ws, window, cx| {
+                ws.settings.tint_with_theme = true;
+                ws.theme = theme.clone();
+                // The first row is highlighted, so its text is not toned.
+                let records = ["compile", "lint"].map(|id| json!({"id": id, "state": "blocked", "kind": "question"}));
+                show_test_session(ws, "lab-alpha");
+                show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
+                ws.activity.load("lab-alpha", "b1", &json!({"records": records}));
+                ws.open_activity(window, cx);
+            })
+            .unwrap();
+        probe.check(window, theme.chrome);
+        assert_eq!(probe.check(window, theme.chrome), "Waitingforananswer".len());
+    }
+}

@@ -135,3 +135,63 @@ fn block_text_stays_readable_on_any_cursor_color() {
     // A legible pair is left to the theme.
     assert_eq!(cursor_ink(0x17140f, 0xffb454, true), 0x17140f);
 }
+
+#[::core::prelude::v1::test]
+fn scroll_and_copy_badges_read_over_any_program_color() {
+    use super::pill;
+    use crate::marks::test_tones::{ToneProbe, faint_tones};
+    use gpui_kit::{IntoElement, Styled};
+    for theme in [false, true].map(faint_tones) {
+        for behind in [0x000000, 0xffffff, theme.bg] {
+            let theme = theme.clone();
+            let seen = ToneProbe::new().swatches(behind, move |_, _| {
+                let theme = theme.clone();
+                let painted = gpui_kit::canvas(
+                    |_, _, _| {},
+                    move |b, (), window, cx| {
+                        let m = crate::stage::tests::test_metrics(8.0, 20.0);
+                        pill("COPY 12", b.origin, b.size, theme.accent, &theme, &m, window, cx);
+                    },
+                );
+                vec![painted.w(px(120.0)).h(px(24.0)).into_any_element()]
+            });
+            assert_eq!(seen, "COPY12".len());
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn a_terminal_error_reads_in_active_and_inactive_panes() {
+    use super::{Paper, header::HeaderBackdrop, paint_waiting};
+    use crate::{
+        marks::test_tones::{ToneProbe, faint_tones},
+        theme::alpha,
+    };
+    use gpui_kit::{IntoElement, Styled, fill};
+    for theme in [false, true].map(faint_tones) {
+        for (surface, content) in [(100, 100), (70, 70), (60, 100), (70, 60)] {
+            let settings = Settings {
+                inactive_surface_opacity: surface,
+                inactive_content_opacity: content,
+                ..Settings::default()
+            };
+            let fade = PaneFade::new(&settings, theme.dark, 1.0, 0.0);
+            let paper = Paper::Surface(theme.bg).faded(theme.chrome, fade.surface);
+            let theme = theme.clone();
+            let seen = ToneProbe::new().swatches(paper, move |_, _| {
+                let theme = theme.clone();
+                let painted = gpui_kit::canvas(
+                    |_, _, _| {},
+                    move |b, (), window, cx| {
+                        let backdrop = HeaderBackdrop::solid(paper).veiled(theme.chrome, fade.veil);
+                        let m = crate::stage::tests::test_metrics(8.0, 20.0);
+                        paint_waiting(Some("Lost".into()), b, Instant::now(), backdrop, &theme, &m, window, cx);
+                        window.paint_quad(fill(b, alpha(theme.chrome, fade.veil)));
+                    },
+                );
+                vec![painted.w(px(120.0)).h(px(24.0)).into_any_element()]
+            });
+            assert_eq!(seen, "Lost".len(), "{surface} {content}");
+        }
+    }
+}

@@ -118,7 +118,8 @@ impl SettingsWindow {
             .child(div().text_size(px(11.5)).text_color(color(theme.muted)).child(subtitle));
 
         for diag in &self.home_sync.diagnostics {
-            let ink = if diag.severity == "error" { color(theme.danger) } else { color(theme.accent) };
+            let tone = if diag.severity == "error" { theme.danger } else { theme.accent };
+            let ink = color(theme.legible(tone, [theme.raised]));
             let text = match &diag.source {
                 Some(src) => format!("{src}: {}", diag.message),
                 None => diag.message.clone(),

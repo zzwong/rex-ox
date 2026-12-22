@@ -294,6 +294,7 @@ impl Workspace {
         *animating |= since < 0.2 + stagger(keys.len());
         let cols = columns(viewport, keys.len());
         let rows = rows_for(keys.len(), cols);
+        let key_ink = crate::keycaps::legible_ink(theme, theme.accent, theme.raised);
         let grid: Vec<AnyElement> = column_groups(&keys, cols)
             .into_iter()
             .enumerate()
@@ -314,7 +315,7 @@ impl Workspace {
                             .id(("next-key", i))
                             .role(accesskit::Role::Label)
                             .aria_value(format!("{} {what}", key.label()))
-                            .child(key.draw(color(theme.accent)))
+                            .child(key.draw(key_ink))
                             .child(
                                 div()
                                     .min_w(px(0.0))
@@ -492,6 +493,33 @@ mod tests {
             // Columns differ by at most one row, so the grid stays square.
             let tallest = groups.iter().map(|g| g.len()).max().unwrap();
             assert!(groups.iter().all(|g| tallest - g.len() <= 1));
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn hinted_keys_read_on_the_card() {
+        use crate::{
+            marks::test_tones::{ToneProbe, faint_tones},
+            workspace::tests::{test_workspace_child, test_workspace_root},
+        };
+        if !test_workspace_child(module_path!(), "hinted_keys_read_on_the_card", |_, _| {}) {
+            return;
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        for dark in [false, true] {
+            let theme = faint_tones(dark);
+            let mut probe = ToneProbe::new();
+            let window = probe.open([900.0, 700.0], |window, cx| test_workspace_root(rt.handle(), window, cx));
+            window
+                .update(&mut probe.app, |ws, _, cx| {
+                    ws.settings.tint_with_theme = true;
+                    ws.settings.show_key_hints = true;
+                    ws.theme = theme.clone();
+                    ws.leader = Some(Instant::now());
+                    cx.notify();
+                })
+                .unwrap();
+            assert!(probe.check(window, theme.chrome) >= KEYS.len());
         }
     }
 }

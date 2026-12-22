@@ -202,3 +202,40 @@ fn shrinking_find_keeps_the_unedited_caret_in_view() {
         }
     });
 }
+
+#[::core::prelude::v1::test]
+fn the_counter_reads_when_nothing_matches() {
+    use crate::{
+        marks::test_tones::{ToneProbe, faint_tones},
+        workspace::tests::{
+            focused_pane_view, replace_test_terminal_stream, test_terminal_snapshot, test_workspace_child,
+            test_workspace_root,
+        },
+    };
+    if !test_workspace_child(module_path!(), "the_counter_reads_when_nothing_matches", |_, _| {}) {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    for dark in [false, true] {
+        let theme = faint_tones(dark);
+        let mut probe = ToneProbe::new();
+        let window = probe.open([900.0, 500.0], |window, cx| test_workspace_root(rt.handle(), window, cx));
+        window
+            .update(&mut probe.app, |ws, window, cx| {
+                ws.settings.tint_with_theme = true;
+                ws.theme = theme.clone();
+                ws.on_view(focused_pane_view("com.superlogical.terminal.shell"));
+                replace_test_terminal_stream(ws, "b1", test_terminal_snapshot(40, 6, b"build"));
+                ws.open_find(window, cx);
+                let editor = ws.active_find().unwrap().input.clone();
+                editor.update(cx, |input, cx| input.replace("absent", window, cx));
+            })
+            .unwrap();
+        for _ in 0..3 {
+            probe.app.run_until_parked();
+            probe.check(window, theme.bg);
+        }
+        assert!(probe.check(window, theme.bg) >= 1);
+        window.update(&mut probe.app, |ws, _, _| assert_eq!(ws.active_find().unwrap().total, 0)).unwrap();
+    }
+}

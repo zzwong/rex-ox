@@ -236,14 +236,15 @@ impl TabIconStyle {
         let (ink, fill, edge) = if is_shell && self.shell == ShellIconTheme::Default {
             (color(if tinted { SHELL_GREEN } else { SHELL_NEUTRAL }), SHELL_PLATE, 0xffffff)
         } else {
+            let strength = if active { 1.0 } else { 0.8 };
             let ink = if !tinted || !is_shell {
                 theme.muted
             } else if self.shell == ShellIconTheme::Accent {
-                theme.accent
+                theme.legible_through(theme.accent, (theme.bg, 1.0 - strength), [theme.bg])
             } else {
                 theme.fg
             };
-            (alpha(ink, if active { 1.0 } else { 0.8 }), theme.bg, theme.text)
+            (alpha(ink, strength), theme.bg, theme.text)
         };
         IconFace::Symbol { glyph: Some((name, ink)), fill, edge: tile_paint::neutral_edge(edge, active) }
     }

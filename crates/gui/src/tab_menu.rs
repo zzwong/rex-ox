@@ -1078,7 +1078,7 @@ fn menu_card(
         } else if active {
             hover_ink
         } else if danger {
-            color(theme.danger)
+            color(theme.legible(theme.danger, [crate::themes::mix(theme.raised, theme.danger, 0.14)]))
         } else {
             color(theme.text)
         };

@@ -108,7 +108,7 @@ impl Workspace {
             .text_size(px(COUNT_SIZE))
             .line_height(px(COUNT_H))
             .h(px(COUNT_H))
-            .text_color(color(if none { theme.danger } else { theme.muted }))
+            .text_color(color(if none { theme.legible(theme.danger, [theme.raised]) } else { theme.muted }))
             .whitespace_nowrap()
             .child(count)
             // Keep the status node through edits so a reader can follow changes to it.

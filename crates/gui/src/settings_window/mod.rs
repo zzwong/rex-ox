@@ -19,6 +19,8 @@ mod host_trust;
 pub(crate) mod integrations_page;
 pub(crate) mod interface_page;
 pub mod kit;
+#[cfg(test)]
+mod legible_tests;
 mod listeners;
 pub mod model;
 mod notifications_page;

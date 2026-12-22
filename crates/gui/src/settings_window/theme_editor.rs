@@ -1020,7 +1020,7 @@ fn render_picker(picker: &ColorPicker, rgb: u32, theme: &Theme, cx: &mut Context
 }
 
 pub(super) fn error_text(err: &str, theme: &Theme) -> Div {
-    div().text_size(px(11.5)).text_color(color(theme.danger)).child(err.to_owned())
+    div().text_size(px(11.5)).text_color(kit::error_ink(theme)).child(err.to_owned())
 }
 
 #[cfg(test)]

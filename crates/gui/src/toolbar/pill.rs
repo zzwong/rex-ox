@@ -198,7 +198,12 @@ impl Workspace {
             .rounded_full()
             .text_color(color(theme.muted))
             .text_size(px(13.0))
-            .hover(|s| s.bg(alpha(theme.danger, crate::header::CLOSE_HOVER_WASH)).text_color(color(theme.danger)))
+            .hover(|s| {
+                let hovered = mix(colors.track, theme.text, HOVER_FILL);
+                let pills = [colors.front, theme.raised, colors.track, hovered, theme.chrome];
+                s.bg(alpha(theme.danger, crate::header::CLOSE_HOVER_WASH))
+                    .text_color(crate::header::close_hover_ink(theme, pills))
+            })
             .child(compact(IconName::X))
             .on_mouse_down(MouseButton::Left, {
                 let guard_key = guard_key.clone();

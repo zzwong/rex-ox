@@ -599,3 +599,20 @@ fn stacked_icons_count_panes_including_idle_shells_up_to_the_setting() {
     );
     assert_eq!(select_tab_icons([Some(ClaudeCode), Some(Pi), Some(Codex)], 2), vec![Some(ClaudeCode), Some(Pi)]);
 }
+
+#[::core::prelude::v1::test]
+fn a_shell_icon_in_the_theme_accent_reads_on_its_tile() {
+    use crate::marks::test_tones::{ToneProbe, faint_tones};
+
+    for theme in [false, true].map(faint_tones) {
+        let seen = ToneProbe::new().swatches(theme.chrome, move |_, _| {
+            let style = TabIconStyle { tint: TabIconColor::Always, shell: ShellIconTheme::Accent };
+            let tile = |tab_active| {
+                let focus = IconFocus { tab_active, pane_focused: true };
+                tab_icon_group(&theme, &[None], focus, None, style, px(4.0), 1.0, true).unwrap().into_any_element()
+            };
+            vec![tile(true), tile(false)]
+        });
+        assert_eq!(seen, 2);
+    }
+}
