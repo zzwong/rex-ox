@@ -201,16 +201,12 @@ pub(crate) struct EmptyCleanup {
     may_destroy: bool,
     /// The program the window was opened for left with the tab.
     after_move: bool,
+    handover: Option<MoveHandover>,
 }
 
 impl EmptyCleanup {
     pub(crate) fn new(revision: u64, replies: mpsc::UnboundedSender<Msg>, permit: ImplicitEnd) -> Self {
-        Self { revision, replies, permit, closes_window: false, may_destroy: true, after_move: false }
-    }
-
-    pub(crate) fn after_move(mut self, after_move: bool) -> Self {
-        self.after_move = after_move;
-        self
+        Self { revision, replies, permit, closes_window: false, may_destroy: true, after_move: false, handover: None }
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -262,15 +258,23 @@ impl EmptyCleanup {
         // No qualified Rex API revision offers an atomic check-and-end.
         // A new tab or detached pane can appear between the last read and destroy.
         let answer = self.permit.submit(|| {
-            let after_move = self.after_move;
-            let _ = self.replies.send(Msg::SessionEnding { connection, session: session.to_owned(), after_move });
+            let _ = self.replies.send(Msg::SessionEnding {
+                connection,
+                session: session.to_owned(),
+                after_move: self.after_move,
+                handover: self.handover,
+            });
             socket.request("session.destroy", payload)
         });
         if let Some(answer) = answer
             && let Err(e) = answer.await
         {
             let _ = self.replies.send(Msg::Status(format!("session.destroy: {e:#}")));
-            let _ = self.replies.send(Msg::SessionKept { connection, session: session.to_owned() });
+            let _ = self.replies.send(Msg::SessionKept {
+                connection,
+                session: session.to_owned(),
+                outcome_unknown: control::is_outcome_unknown(&e),
+            });
         }
     }
 }
@@ -321,10 +325,16 @@ fn empty_revision(view: &Value, session: &str) -> Option<u64> {
     if view["session_id"].as_str() == Some(session) && empty { view["revision"].as_u64() } else { None }
 }
 
+pub struct MoveHandover {
+    pub(crate) scope: crate::chrome::tab_drag::Scope,
+    pub(crate) revision: u64,
+    pub(crate) destination: String,
+    pub(crate) tab: String,
+}
+
 pub(crate) enum EmptyAfter {
     Shown(u64),
-    /// This window's own command moved the last tab away.
-    Moved(u64),
+    Moved(u64, Option<MoveHandover>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -784,7 +794,7 @@ impl UndoableClose {
                 };
                 let _ = replies.send(Msg::Status(notice));
                 if method == "session.destroy" {
-                    let _ = replies.send(Msg::SessionKept { connection, session });
+                    let _ = replies.send(Msg::SessionKept { connection, session, outcome_unknown: false });
                 }
                 CloseRun { outcome_unknown, completed: false }
             }
@@ -926,7 +936,12 @@ impl UndoableClose {
         let submit = move || {
             if let Some(payload) = destroy_payload
                 && let Some(answer) = implicit_end.submit(|| {
-                    let _ = notices.send(Msg::SessionEnding { connection, session: session_id, after_move: false });
+                    let _ = notices.send(Msg::SessionEnding {
+                        connection,
+                        session: session_id,
+                        after_move: false,
+                        handover: None,
+                    });
                     socket.request_close("session.destroy", payload)
                 })
             {
@@ -950,7 +965,7 @@ impl UndoableClose {
         };
         let result = attach.finish_close(method, session, lease, answer.await).await;
         if method == "session.destroy" && result.is_err() {
-            let _ = replies.send(Msg::SessionKept { connection, session: session.to_owned() });
+            let _ = replies.send(Msg::SessionKept { connection, session: session.to_owned(), outcome_unknown: false });
         }
         let reply = result.map_err(CloseFailure::from_close)?;
         // A last-tab or last-pane close that did not pass the guard must not
@@ -1270,6 +1285,7 @@ impl Workspace {
         if self.ending.contains(session) {
             return;
         }
+        self.forget_move_handover(session);
         let asks = !confirmed && self.settings.close_policy.checks_work();
         if !asks {
             self.ending.insert(session.to_owned());
@@ -1284,6 +1300,7 @@ impl Workspace {
         if self.ending.contains(&session) {
             return;
         }
+        self.forget_move_handover(&session);
         if !self.settings.close_policy.checks_work() {
             self.ending.insert(session.clone());
         }
@@ -1301,9 +1318,9 @@ impl Workspace {
             return;
         }
         let (Some(connection), Some(attachments)) = (self.close_connection(), self.attachments.clone()) else { return };
-        let (revision, after_move) = match after {
-            EmptyAfter::Shown(revision) => (revision, false),
-            EmptyAfter::Moved(revision) => (revision, true),
+        let (revision, after_move, handover) = match after {
+            EmptyAfter::Shown(revision) => (revision, false, None),
+            EmptyAfter::Moved(revision, handover) => (revision, true, handover),
         };
         // Close session keeps the host's last session, though a window
         // opened for its program still closes, unless the program moved away.
@@ -1311,9 +1328,10 @@ impl Workspace {
         if !closes_window && !self.sessions.entries.iter().any(|entry| entry.id != session) {
             return;
         }
-        let cleanup = EmptyCleanup::new(revision, self.msg_tx.clone(), self.implicit_end.clone())
-            .closing_window(closes_window)
-            .after_move(after_move);
+        let mut cleanup =
+            EmptyCleanup::new(revision, self.msg_tx.clone(), self.implicit_end.clone()).closing_window(closes_window);
+        cleanup.after_move = after_move;
+        cleanup.handover = handover;
         self.rt.spawn(async move {
             if let Ok(mut tx) = attachments.begin(connection).await {
                 tx.cleanup_after_hold(&session, cleanup).await;

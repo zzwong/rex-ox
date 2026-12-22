@@ -6,7 +6,7 @@ use super::{keyboard::PressId, *};
 use crate::{
     attention::TabTransfer,
     chrome::tab_drag::{Scope, Target},
-    closing::{EmptyAfter, ImplicitEnd},
+    closing::{EmptyAfter, ImplicitEnd, MoveHandover},
     tab_menu::{TAB_TRANSFER_REVISION, TabMoveUnavailable},
 };
 
@@ -58,6 +58,7 @@ pub(super) struct Transfers {
     /// The held key whose move the window is following.
     following: Option<PressId>,
     direct_reorders: Arc<()>,
+    pub(super) handover: Option<MoveHandover>,
 }
 
 enum Pending {
@@ -67,11 +68,9 @@ enum Pending {
         tab: String,
         destination: String,
         attention: Arc<TabTransfer>,
-        /// The scope the window must still be in to show the tab in the
-        /// destination once the move is confirmed.
-        follow: Option<Scope>,
-        /// Whether **Closing last tab** applies to the source. A drag never closes it.
-        cleans_up: bool,
+        /// Following the tab is only possible from the window's original place.
+        scope: Option<Scope>,
+        via: Via,
         press: Option<PressId>,
     },
     ToNewWindow(Stamp),
@@ -84,6 +83,7 @@ impl Transfers {
             self.pending = None;
         }
         self.direct_reorders = Arc::default();
+        self.handover = None;
     }
 
     pub(super) fn track_direct_reorder(&self) -> Arc<()> {
@@ -107,17 +107,13 @@ pub(super) struct TransferTab {
     tab: String,
     destination: String,
     before: Option<String>,
-    can_empty: bool,
     attention: Arc<TabTransfer>,
 }
 
 #[derive(Clone, Copy)]
 enum Via {
-    /// Still refuses a session's only tab.
     Drag,
-    Command {
-        follow: bool,
-    },
+    Command { follow: bool },
 }
 
 pub enum Outcome {
@@ -162,7 +158,7 @@ impl TransferTab {
             Ok(view) => view,
             Err(error) => return source_failure(error),
         };
-        if let Err(error) = move_tab::check_source(source, &self.source, &self.tab, self.can_empty) {
+        if let Err(error) = move_tab::check_source(source, &self.source, &self.tab, true) {
             return failure(error);
         }
         let (source, tab, destination) = (&self.source, &self.tab, &self.destination);
@@ -274,8 +270,7 @@ impl Workspace {
         if hidden {
             self.check_cached_drag_tab(source, tab).map_err(NotSent::Unavailable)?;
         } else {
-            let tab = self.tab_for_transfer(Some(tab)).and_then(|tab| self.with_other_tabs(tab));
-            tab.map_err(NotSent::Unavailable)?;
+            self.tab_for_transfer(Some(tab)).map_err(NotSent::Unavailable)?;
         }
         (source != session && (session == scope.session || self.sessions.position(session).is_some()))
             .then_some(())
@@ -289,9 +284,6 @@ impl Workspace {
         }
         if self.is_quick_terminal() || self.sidebar_state.cached_tab(source, tab).is_none() {
             return Err(TabMoveUnavailable::NoTab);
-        }
-        if self.sidebar_state.tab_count(source) == Some(1) {
-            return Err(TabMoveUnavailable::OnlyTab);
         }
         Ok(())
     }
@@ -444,15 +436,13 @@ impl Workspace {
     ) -> Result<(), NotSent> {
         let attention = self.attention.capture_tab_transfer(source, &tab, &destination);
         let moves_stage = source == scope.session && self.main_tab_id() == Some(&tab);
-        let follow = matches!(via, Via::Command { follow: true }).then(|| scope.clone());
-        let command = matches!(via, Via::Command { .. });
+        let follow_scope = (source == scope.session).then(|| scope.clone());
         let job = TransferTab {
             connection: scope.connection,
             source: source.to_owned(),
             tab: tab.clone(),
             destination: destination.clone(),
             before,
-            can_empty: command,
             attention: attention.clone(),
         };
         let focus = moves_stage.then(|| self.expect_compound_focus()).flatten();
@@ -468,8 +458,8 @@ impl Workspace {
             tab,
             destination,
             attention,
-            follow,
-            cleans_up: command,
+            scope: follow_scope,
+            via,
             press: None,
         });
         cx.notify();
@@ -482,7 +472,7 @@ impl Workspace {
         {
             return;
         }
-        let Some(Pending::ToSession { source, tab, destination, attention, follow, cleans_up, mut press, .. }) =
+        let Some(Pending::ToSession { source, tab, destination, attention, scope, via, mut press, .. }) =
             self.tab_transfers.pending.take()
         else {
             return;
@@ -490,7 +480,14 @@ impl Workspace {
         match outcome {
             Outcome::Moved { source_revision, destination_revision } if stamp.current(self) => {
                 // Don't pull the window away from a session, host or place the user has since chosen.
-                let follow = follow.is_some_and(|scope| self.current_tab_scope(&scope));
+                let scope = scope.filter(|scope| self.current_tab_scope(scope));
+                let follow = scope.is_some() && matches!(via, Via::Command { follow: true });
+                let handover = scope.filter(|_| matches!(via, Via::Drag)).map(|scope| MoveHandover {
+                    scope,
+                    revision: source_revision,
+                    destination: destination.clone(),
+                    tab: tab.clone(),
+                });
                 let revisions = [(source, source_revision), (destination, destination_revision)];
                 self.apply_tab_transfer(&attention, &revisions);
                 if follow {
@@ -499,9 +496,7 @@ impl Workspace {
                         self.tab_transfers.following = press.take();
                     }
                 }
-                if cleans_up {
-                    self.check_moved_source(stamp, revisions[0].0.clone(), source_revision);
-                }
+                self.check_moved_source(stamp, revisions[0].0.clone(), source_revision, handover);
                 let origin = self.surface.window_handle;
                 let server = self.endpoint().to_owned();
                 // A peer may already have installed the new view; it won't get
@@ -571,7 +566,7 @@ impl Workspace {
     }
 
     /// Reads whether a confirmed move took the session's last tab. The reply is `Msg::MoveEmptied`.
-    fn check_moved_source(&self, stamp: Stamp, session: String, revision: u64) {
+    fn check_moved_source(&self, stamp: Stamp, session: String, revision: u64, handover: Option<MoveHandover>) {
         let permit = self.implicit_end.clone();
         let Some(attachments) = &self.attachments else { return };
         if !permit.allowed() {
@@ -580,15 +575,31 @@ impl Workspace {
         let (socket, replies) = (attachments.socket_on(stamp.connection), self.msg_tx.clone());
         self.rt.spawn(async move {
             if socket.still_empty_at(&session, revision).await {
-                let _ = replies.send(Msg::MoveEmptied { stamp, session, revision, permit });
+                let _ = replies.send(Msg::MoveEmptied { stamp, session, revision, permit, handover });
             }
         });
     }
 
-    pub(super) fn move_emptied(&mut self, stamp: Stamp, session: String, revision: u64, permit: &ImplicitEnd) {
+    pub(super) fn move_emptied(
+        &mut self,
+        stamp: Stamp,
+        session: String,
+        revision: u64,
+        permit: &ImplicitEnd,
+        handover: Option<MoveHandover>,
+    ) {
         if stamp.current(self) && permit.allowed() {
-            self.close_if_emptied(session, EmptyAfter::Moved(revision));
+            self.close_if_emptied(session, EmptyAfter::Moved(revision, handover));
         }
+    }
+
+    pub(super) fn can_follow_moved_tab(&self, handover: &MoveHandover) -> bool {
+        let scope = &handover.scope;
+        scope.session == self.shown_id()
+            && scope.incarnation == self.incarnation()
+            && self.current_navigation(scope.navigation, scope.connection)
+            && self.switches.host.is_none()
+            && !self.is_switching()
     }
 
     fn apply_tab_transfer(&mut self, attention: &TabTransfer, revisions: &[(String, u64); 2]) {

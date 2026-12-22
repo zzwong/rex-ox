@@ -486,15 +486,17 @@ r22 cross-session tab transfer.
 `session.transfer_window` (see the
 [Server API reference](https://www.superlogical.com/rex/docs/reference/api.md))
 has no minimum tab count or expected-revision argument. **Move Tab to New
-Window** and sidebar drags need another tab in the source. `rex-gui` checks
-again before sending the transfer, but another client can remove the other
-tab after that check. In that race both programs stay running in their
-destinations and the empty source session stays open.
+Window** needs another tab in the source. `rex-gui` checks again before
+sending the transfer, but another client can remove the other tab after
+that check. In that race both programs stay running in their destinations
+and the empty source session stays open.
 
 **Move Tab to Previous Session**, **Move Tab to Next Session** and **Move
-Tab to Session…** accept a session's only tab. After Rex confirms one of
-these moves, `rex-gui` reads the source. If it has no tabs at the reply's
-`revision`, the last-tab cleanup below applies.
+Tab to Session…**, and sidebar drags to another session, accept a session's
+only tab. After Rex confirms a move, `rex-gui` reads the source if **Closing
+last tab** is set to **Close session**. If it has no tabs at the reply's
+`revision`, the last-tab cleanup below applies. A sidebar drag follows the
+tab only if this cleanup closes the shown session.
 
 Rex Server 1.0.1, preview.25 and 1.1.0-snapshot.3555 leave `windows` out of
 the view of a session with no tabs. `rex-gui` counts a missing key, null and

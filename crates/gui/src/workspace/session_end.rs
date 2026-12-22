@@ -1,7 +1,7 @@
 //! Decide whether a window closes or shows a successor when its session ends.
 
 use super::displayed::ShownInventory;
-use super::switching::DestroyedSuccessor;
+use super::switching::{DestroyedSuccessor, SessionTarget};
 use super::*;
 
 #[derive(Debug, PartialEq)]
@@ -115,12 +115,24 @@ impl Workspace {
         });
     }
 
+    pub(crate) fn forget_move_handover(&mut self, session: &str) {
+        self.tab_transfers.handover.take_if(|h| h.scope.session == session);
+    }
+
     /// The shown session is gone: show the one that took its place in the
     /// list, or the one before it, or a new one, but make at most one.
     pub(super) fn shown_session_closed(&mut self) {
         if !self.switches.is_handover_from(self.displayed.shown_id()) {
             let warn = !self.ending.contains(self.displayed.shown_id());
             self.toast(format!("{} was closed", self.session_label()), warn);
+        }
+        if let Some(handover) = self.tab_transfers.handover.take()
+            && self.can_follow_moved_tab(&handover)
+            && self.is_other_tab_session(&handover.destination)
+            && self.sessions.position(&handover.destination).is_some()
+        {
+            self.show_session(handover.destination, SessionTarget::HandoverTab(handover.tab));
+            return;
         }
         let successor = self.displayed.successor(&self.sessions);
         match self.switches.next_after_destroy(self.displayed.shown_id(), successor) {

@@ -43,6 +43,7 @@ pub(super) enum SessionCompletion {
 #[derive(Debug, PartialEq)]
 pub(super) enum SessionTarget {
     Show(Option<crate::anything::Aim>),
+    HandoverTab(String),
     ExactPane(String),
     ExactTab(String),
     /// Even the shown session may have been destroyed and lost its attachment.

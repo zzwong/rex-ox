@@ -60,6 +60,7 @@ fn rex_active_tab_reads_are_not_stage_queries() {
             "workspace/session_switch.rs" => &[
                 "ExactPlace::Tab(tab) => view.active_window().and_then(rex_core::view::Window::id)",
                 "ExactPlace::Pane(pane) => view.active_window().is_some_and(|window|",
+                "SessionView::of(&view).active_window().and_then(|w| w.id())", // Verify the handover against Rex.
             ],
             "workspace/navigation.rs" => &[
                 "view.active_window_id() != Some(tab_id)",

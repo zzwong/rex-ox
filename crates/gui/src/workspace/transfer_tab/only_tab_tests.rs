@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     remote::Plan,
-    settings::LastTabClosing,
+    settings::{LastTabClosing, ToolbarBehavior, ToolbarLayout},
     tab_menu::{Item, Place},
     workspace::{
         session_end::ClosesWith,
@@ -38,6 +38,7 @@ struct Lab {
     clients: Option<Value>,
     selected: Option<Value>,
     refuses_destroy: bool,
+    loses_destroy_reply: bool,
     /// Ends the source before the window's switch to the destination can land.
     ends_during_switch: bool,
     /// Runs once, at a point in the cleanup of the source.
@@ -55,9 +56,13 @@ type Handle = WindowHandle<Workspace>;
 type Change = fn(&mut Workspace, &mut Lab, &mut Context<Workspace>);
 
 fn lab(name: &str, run: impl FnOnce(Handle, &mut VisualTestContext, &mut Lab)) {
-    with_test_native_input_workspace(module_path!(), name, |handle, cx| {
+    lab_on(module_path!(), name, "s", run);
+}
+
+fn lab_on(module: &str, name: &str, shown: &str, run: impl FnOnce(Handle, &mut VisualTestContext, &mut Lab)) {
+    with_test_native_input_workspace(module, name, |handle, cx| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _events, peer) = rt.block_on(test_control_peer());
+        let (ctl, _events, peer) = rt.block_on(control::test_support::with_short_reply_deadlines(test_control_peer()));
         let (tx, messages) = mpsc::unbounded_channel();
         let (queue, jobs) = ordered_queue::channel();
         let mut lab = Lab {
@@ -76,19 +81,20 @@ fn lab(name: &str, run: impl FnOnce(Handle, &mut VisualTestContext, &mut Lab)) {
             clients: Some(json!({"clients":null})),
             selected: None,
             refuses_destroy: false,
+            loses_destroy_reply: false,
             ends_during_switch: false,
             at: None,
         };
-        let attachments = Attachments::new(ctl.clone(), ctl.connection(), "s".into());
+        let attachments = Attachments::new(ctl.clone(), ctl.connection(), shown.into());
         handle
             .update(cx, |ws, window, cx| {
                 install_test_terminal_control(ws, ctl.clone(), lab.rt.handle().clone(), |_| ());
-                bootstrap_test_display(ws, "s", ctl.connection());
+                bootstrap_test_display(ws, shown, ctl.connection());
                 ws.ordered_tx = Some(queue);
                 ws.msg_tx = tx.clone();
                 ws.attachments = Some(attachments.clone());
-                ws.terminals.install_test_follower(PANE);
-                show_test_snapshot(ws, lab.view("s"));
+                ws.terminals.install_test_follower(if shown == "s" { PANE } else { "x1-pane" });
+                show_test_snapshot(ws, lab.view(shown));
                 load_sessions(ws, &["s", "d"]);
                 window.activate_window();
                 ws.surface.focus.focus(window, cx);
@@ -156,7 +162,15 @@ impl Lab {
                 return Err(json!({"code":"conflict", "message":"refused"}));
             }
             "session.transfer_window" => {
-                assert_eq!(*payload, mutation());
+                if !self.sessions.contains_key("d") {
+                    return Err(json!({"code":"session_not_found", "message":"destination gone"}));
+                }
+                let mut expected = mutation();
+                let slot = payload.get("before_window_id").is_some();
+                if slot {
+                    expected["before_window_id"] = json!("d1");
+                }
+                assert_eq!(*payload, expected);
                 let source = self.sessions.get_mut("s").unwrap();
                 source.0 += 1;
                 source.1.retain(|tab| *tab != "w" && !self.loses_sibling);
@@ -164,7 +178,7 @@ impl Lab {
                 if self.peer_tab {
                     *source = (revision + 1, vec!["peer"]);
                 }
-                self.sessions.insert("d", (11, vec!["d1", "w"]));
+                self.sessions.insert("d", (11, if slot { vec!["w", "d1"] } else { vec!["d1", "w"] }));
                 if self.reply == "moved" { json!({"revision":revision, "to_revision":11}) } else { json!({}) }
             }
             _ => json!({}),
@@ -198,11 +212,13 @@ impl Lab {
             let next = self.rt.block_on(async {
                 let either = async {
                     tokio::select! {
+                        biased;
                         Some(msg) = self.messages.recv() => Ok(msg),
                         Some(Ok(frame)) = self.peer.next() => Err(frame),
                     }
                 };
-                tokio::time::timeout(Duration::from_millis(150), either).await
+                let waits_for_timeout = self.reply == "lost" || self.loses_destroy_reply;
+                tokio::time::timeout(Duration::from_millis(if waits_for_timeout { 400 } else { 150 }), either).await
             });
             let rpc: Value = match next {
                 Err(_) => break,
@@ -230,7 +246,12 @@ impl Lab {
                 Err(error) => response["error"] = error,
             }
             self.change(ws, cx, |at| of_source && matches!(at, At::Answered(awaited) if *awaited == method));
+            let lost = (method == "session.destroy" && self.loses_destroy_reply)
+                || (method == "session.transfer_window" && self.reply == "lost");
             self.calls.push((method, payload));
+            if lost {
+                continue;
+            }
             if ends {
                 self.end(ws, cx);
             }
@@ -302,6 +323,9 @@ macro_rules! cases {
         fn $test() { $run(stringify!($test), $case); })+
     };
 }
+
+#[path = "only_tab_drag_tests.rs"]
+mod drag;
 
 cases! { follows_then_closes:
     the_next_session_command_moves_the_only_tab: |ws, window, cx| {
@@ -547,8 +571,8 @@ fn a_launched_window_outlives_its_session_after_a_refused_close() {
 }
 
 #[::core::prelude::v1::test]
-fn a_drag_that_empties_its_session_never_closes_it() {
-    lab("a_drag_that_empties_its_session_never_closes_it", |ws, cx, lab| {
+fn a_drag_that_loses_its_sibling_during_the_move_closes_the_empty_session() {
+    lab("a_drag_that_loses_its_sibling_during_the_move_closes_the_empty_session", |ws, cx, lab| {
         lab.loses_sibling = true;
         lab.sessions.insert("s", (6, vec!["w", "other"]));
         ws.update(cx, |ws, _, cx| {
@@ -561,9 +585,8 @@ fn a_drag_that_empties_its_session_never_closes_it() {
         })
         .unwrap();
         lab.settle(ws, cx);
-        lab.assert_closed(false, "drag");
-        assert_eq!(lab.sessions["s"], (8, vec![]));
-        ws.update(cx, |ws, _, _| assert!(ws.shown_id() == "s" && ws.closes_with("s"))).unwrap();
+        lab.assert_closed(true, "drag");
+        assert_follows(ws, cx, lab);
     });
 }
 
@@ -605,7 +628,7 @@ fn a_late_older_read_does_not_replace_a_newer_held_close() {
             lab.sessions.insert("s", (9, vec![]));
             let stamp = Stamp { incarnation: ws.incarnation(), connection: lab.ctl.connection() };
             let permit = ws.implicit_end.clone();
-            ws.on_msg(Msg::MoveEmptied { stamp, session: "s".into(), revision: 9, permit }, cx);
+            ws.on_msg(Msg::MoveEmptied { stamp, session: "s".into(), revision: 9, permit, handover: None }, cx);
         }));
         next(ws, cx);
         lab.settle(ws, cx);
@@ -624,7 +647,7 @@ fn move_tab_to_new_window_still_refuses_the_only_tab() {
             assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), TabMoveUnavailable::OnlyTab.message());
             let scope = ws.tab_transfer_scope().unwrap();
             let drop = ws.check_tab_drop(Some(&scope), "s", "w", &scope.host, "d", false);
-            assert_eq!(drop, Err(NotSent::Unavailable(TabMoveUnavailable::OnlyTab)));
+            assert_eq!(drop, Ok(()));
         })
         .unwrap();
         lab.settle(ws, cx);

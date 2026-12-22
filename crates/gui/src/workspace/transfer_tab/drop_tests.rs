@@ -40,7 +40,7 @@ fn fixture(
     });
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(super) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
@@ -53,7 +53,7 @@ fn type_during_drag(cx: &mut VisualTestContext) {
     assert!(cx.update(|window, _| window.last_input_was_keyboard()));
 }
 
-fn at(cx: &mut VisualTestContext, selector: &'static str) -> Point<Pixels> {
+pub(super) fn at(cx: &mut VisualTestContext, selector: &'static str) -> Point<Pixels> {
     cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not shown")).center()
 }
 
@@ -62,7 +62,7 @@ const SLOW: f32 = 4.0;
 const JUMP: f32 = f32::INFINITY;
 
 /// Holds the tab and moves it in steps of at most `stride`, painting each one.
-fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>, stride: f32) {
+pub(super) fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>, stride: f32) {
     cx.simulate_mouse_move(from, None, Modifiers::default());
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     draw(cx);
@@ -75,7 +75,7 @@ fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>, stri
     }
 }
 
-fn release(cx: &mut VisualTestContext, at: Point<Pixels>) {
+pub(super) fn release(cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
     draw(cx);
 }
@@ -84,7 +84,7 @@ fn highlighted(ws: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Optio
     target(ws, cx).map(|target| target.session)
 }
 
-fn target(ws: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Option<Target> {
+pub(super) fn target(ws: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Option<Target> {
     ws.update(cx, |ws, window, _| ws.highlighted_target(window)).unwrap()
 }
 
@@ -606,18 +606,16 @@ async fn run_hidden_drop(job: TransferTab, keep: bool, reply: &str) -> Msg {
     tokio::join!(job.run(&attachments, &tx, 1), async {
         let id = request(&mut peer, if keep { "session.view" } else { "session.attach" }, source.clone()).await;
         send(&mut peer, json!({"type":"response", "id":id, "seq":0, "payload":{"view":view}})).await;
-        if reply != "only" {
-            let id = request(&mut peer, "session.transfer_window", args).await;
-            let mut response = json!({"type":"response", "id":id, "seq":0});
-            match reply {
-                "moved" => response["payload"] = json!({"revision":6, "to_revision":7}),
-                "not_found" => response["error"] = json!({"code":"not_found", "message":"anchor gone"}),
-                "lost" => {}
-                _ => unreachable!(),
-            }
-            if reply != "lost" {
-                send(&mut peer, response).await;
-            }
+        let id = request(&mut peer, "session.transfer_window", args).await;
+        let mut response = json!({"type":"response", "id":id, "seq":0});
+        match reply {
+            "moved" | "only" => response["payload"] = json!({"revision":6, "to_revision":7}),
+            "not_found" => response["error"] = json!({"code":"not_found", "message":"anchor gone"}),
+            "lost" => {}
+            _ => unreachable!(),
+        }
+        if reply != "lost" {
+            send(&mut peer, response).await;
         }
         if !keep {
             let id = request(&mut peer, "session.detach", source).await;
@@ -677,12 +675,7 @@ fn a_hidden_tab_moves_into_a_shown_slot_without_taking_focus() {
         "a_hidden_tab_moves_into_a_shown_slot_without_taking_focus",
         "s",
         true,
-        &[
-            ("not_found", Some(SLOT_GONE)),
-            ("lost", Some(NOT_CONFIRMED)),
-            ("only", Some("Couldn't move the tab: This is the session's only tab")),
-            ("moved", None),
-        ],
+        &[("not_found", Some(SLOT_GONE)), ("lost", Some(NOT_CONFIRMED)), ("only", None)],
     );
 }
 
