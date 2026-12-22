@@ -1762,9 +1762,9 @@ Moving a tab this way requires Rex API r22 or later and at least two tabs in
 the source session. While the pointer is above or below the tab's own list,
 within the width of the sidebar's rows, the tab rests in its slot. A label
 is highlighted, or a line appears, only if the tab can move there. The + and
-chevron buttons beside a label, a row's close button, and the
-**Loading tabs…** and **Tabs unavailable** rows don't take a drop. When you
-drop on another session's label or tabs and `rex-gui` can tell that the move
+chevron buttons beside a label, a row's close button, the sidebar resize
+strip, and the **Loading tabs…** and **Tabs unavailable** rows don't take a
+drop. If `rex-gui` can tell that a drop on another session's label or tabs
 isn't allowed, a notice says why and the move isn't requested. For example,
 tabs can't move to another host or into a closing session. Rex can still
 refuse a requested move, such as when the tab below the line has closed or

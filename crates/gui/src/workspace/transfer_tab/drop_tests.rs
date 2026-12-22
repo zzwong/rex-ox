@@ -401,6 +401,41 @@ fn move_and_release(window: &mut Window, cx: &mut App, to: Point<Pixels>) {
 }
 
 #[::core::prelude::v1::test]
+fn the_right_resize_strip_blocks_tab_drops() {
+    fixture("the_right_resize_strip_blocks_tab_drops", |ws, cx, jobs| {
+        ws.update(cx, |ws, _, _| ws.settings.toolbar_layout = ToolbarLayout::Right).unwrap();
+        draw(cx);
+        draw(cx);
+        let from = at(cx, "sidebar-title:w:other");
+        let row = slot(cx, "session-name:birch", 0, 0.25);
+        let left = ws.update(cx, |ws, _, _| ws.sidebar_scroll.bounds().left()).unwrap();
+        let strip = point(left + px(3.0), row.y);
+        let results = [false, true].map(|type_key| {
+            drag(cx, from, strip, JUMP);
+            if type_key {
+                type_during_drag(cx);
+            }
+            let painted = lines(ws, cx);
+            release(cx, strip);
+            let moved = jobs.try_recv().is_ok();
+            ws.update(cx, |ws, _, _| ws.tab_transfers.pending = None).unwrap();
+            (painted, moved)
+        });
+        assert_eq!(results, [(vec![], false), (vec![], false)], "line and move without and with typing");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_lifted_tab_blocks_a_name_until_repaint() {
+    fixture("a_lifted_tab_blocks_a_name_until_repaint", |ws, cx, jobs| {
+        let (from, name) = (at(cx, "sidebar-title:w:other"), at(cx, "session-name:d"));
+        drag(cx, from, point(px(500.0), name.y), JUMP);
+        cx.update(|window, cx| move_and_release(window, cx, name));
+        assert_unmoved(ws, cx, jobs, "the lifted tab still covers the name");
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_release_lands_at_the_last_painted_line() {
     fixture("a_release_lands_at_the_last_painted_line", |ws, cx, jobs| {
         let from = at(cx, "sidebar-title:w:other");

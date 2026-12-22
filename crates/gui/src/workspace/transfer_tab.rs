@@ -507,6 +507,7 @@ impl Workspace {
             if session != self.shown_id() {
                 self.refresh_tab_session(session, *revision);
             } else if self.view_floor() < *revision {
+                self.displayed.retry_stalled_refresh();
                 self.refresh_announced_view();
             }
         }

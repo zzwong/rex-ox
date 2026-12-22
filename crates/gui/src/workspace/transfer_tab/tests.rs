@@ -432,7 +432,7 @@ fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
         "a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session",
         |ws, cx| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            let (ctl, _events, _peer) = rt.block_on(test_control_peer());
+            let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
             ws.update(cx, |ws, _, cx| {
                 let (queue, mut jobs) = ordered_queue::channel();
                 show_active(ws, &ctl, rt.handle(), queue);
@@ -443,7 +443,20 @@ fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
                 ws.start_tab_transfer(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, false, cx)
                     .unwrap();
                 assert!(jobs.try_recv().is_ok());
-                ws.tab_transferred(stamp, Outcome::Moved { source_revision: 5, destination_revision: 11 }, cx);
+                ws.displayed.announce("s", 6);
+                let read = ws.displayed.begin_refresh().unwrap();
+                let errors = async {
+                    for _ in 0..3 {
+                        let id = request(&mut peer, "session.view", json!({"session_id":"s"})).await;
+                        send(&mut peer, json!({"type":"response", "id":id, "seq":0, "error":{"code":"internal"}}))
+                            .await;
+                    }
+                };
+                let reply = rt.block_on(async { tokio::join!(read.run(&ctl, ctl.connection(), "s"), errors).0 });
+                ws.displayed.finish_refresh(reply);
+                assert!(ws.displayed.refresh_stalled());
+                ws.tab_transferred(stamp, Outcome::Moved { source_revision: 6, destination_revision: 11 }, cx);
+                assert!(!ws.displayed.refresh_stalled(), "confirmation should restart the exhausted refresh");
                 assert!(!ws.is_switching());
                 assert_eq!(ws.shown_id(), "s");
 

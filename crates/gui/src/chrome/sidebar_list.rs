@@ -801,7 +801,7 @@ impl Workspace {
                                     .aria_label(m.tab.name.clone())
                                     .aria_selected(is_kbd_selected)
                                     .aria_level(if multi_host { 3 } else { 2 })
-                                    .when(lifted, |d| d.bg(color(theme.raised)))
+                                    .when(lifted, |d| self.tab_reorder.cover_drops(d.bg(color(theme.raised))))
                                     .when(is_kbd_selected, |d| {
                                         d.bg(alpha(theme.accent, 0.16))
                                             .border_1()
@@ -1035,7 +1035,7 @@ impl Workspace {
                                 .aria_level(if multi_host { 3 } else { 2 })
                                 .when(presented, |d| d.aria_description(crate::toolbar::PRESENTED_TAB))
                                 .when(is_active && folding.is_some(), |d| d.rounded_full().bg(color(theme.raised)))
-                                .when(lifted, |d| d.bg(color(theme.raised)))
+                                .when(lifted, |d| self.tab_reorder.cover_drops(d.bg(color(theme.raised))))
                                 .when(is_kbd_selected, |d| {
                                     d.bg(alpha(theme.accent, 0.16)).border_1().border_color(alpha(theme.accent, 0.55))
                                 })
@@ -1387,7 +1387,7 @@ impl Workspace {
             .when(pane_drag && !activity_full, |d| d.child(self.pane_drop_row_preview(theme.accent, cx)))
             .children(
                 (in_sidebar && self.sidebar_open && self.sidebar.settled())
-                    .then(|| sidebar_resize::handle(self.settings.toolbar_layout, viewport, cx)),
+                    .then(|| sidebar_resize::handle(self, viewport, cx)),
             )
     }
 

@@ -9,7 +9,7 @@ use crate::workspace::Workspace;
 pub(super) struct Labels(Rc<RefCell<Vec<Label>>>);
 
 struct Label {
-    /// None for the buttons drawn over a name or a row, which take no drop.
+    /// None for surfaces that cover a name or slot and take no drop.
     target: Option<Target>,
     hitbox: Hitbox,
     /// Whether the last paint drew this slot's line.
@@ -192,14 +192,14 @@ impl TabReorder {
         Some(slots.absolute().inset_0())
     }
 
-    /// Keeps drops off what these buttons cover; blocking the mouse would end the row's hover and hide them.
-    pub(in crate::chrome) fn cover_drops<T: ParentElement + Styled>(&self, buttons: T) -> T {
+    /// Blocks drops without changing the surface's hover or scroll behavior.
+    pub(in crate::chrome) fn cover_drops<T: ParentElement + Styled>(&self, element: T) -> T {
         let labels = self.labels.clone();
         let cover = canvas(
             move |bounds, window, _| labels.record(None, window.insert_hitbox(bounds, HitboxBehavior::Normal)),
             |_, _, _, _| {},
         );
-        buttons.relative().child(cover.absolute().inset_0())
+        element.relative().child(cover.absolute().inset_0())
     }
 }
 
