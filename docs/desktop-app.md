@@ -1059,7 +1059,7 @@ no other session. Moving a session's only tab leaves the session empty, and
   this way, but the moved tab's programs keep running.
 - **Keep session** leaves the empty session open.
 
-Dragging a tab never closes the session it leaves.
+You can't drag a session's only tab to another session.
 
 The actions have no default keys: assign them in
 **Settings > Shortcuts**, or bind `client.tab.move_to_previous_session` and
