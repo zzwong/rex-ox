@@ -302,6 +302,7 @@ impl Workspace {
         // and releases an unused attachment when its reply arrives.
         self.choose_switch_target();
         self.switches.cancel_session();
+        self.settle_held_move(false);
         self.report_switch("Session switch cancelled");
         self.check_shown();
         cx.notify();

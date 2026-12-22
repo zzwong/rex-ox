@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::*;
+use super::{keyboard::PressId, *};
 use crate::{
     attention::TabTransfer,
     chrome::tab_drag::{Scope, Target},
@@ -55,6 +55,8 @@ impl Stamp {
 #[derive(Default)]
 pub(super) struct Transfers {
     pending: Option<Pending>,
+    /// The held key whose move the window is following.
+    following: Option<PressId>,
     direct_reorders: Arc<()>,
 }
 
@@ -67,6 +69,9 @@ enum Pending {
         /// The tab to show in the destination once the move is confirmed, and
         /// the scope the window must still be in for that.
         follow: Option<(String, Scope)>,
+        /// Whether **Closing last tab** applies to the source. A drag never closes it.
+        cleans_up: bool,
+        press: Option<PressId>,
     },
     ToNewWindow(Stamp),
 }
@@ -439,13 +444,14 @@ impl Workspace {
         let attention = self.attention.capture_tab_transfer(source, &tab, &destination);
         let moves_stage = source == scope.session && self.main_tab_id() == Some(&tab);
         let follow = matches!(via, Via::Command { follow: true }).then(|| (tab.clone(), scope.clone()));
+        let command = matches!(via, Via::Command { .. });
         let job = TransferTab {
             connection: scope.connection,
             source: source.to_owned(),
             tab,
             destination: destination.clone(),
             before,
-            can_empty: matches!(via, Via::Command { .. }),
+            can_empty: command,
             attention: attention.clone(),
         };
         let focus = moves_stage.then(|| self.expect_compound_focus()).flatten();
@@ -455,8 +461,15 @@ impl Workspace {
             return Err(NotSent::Disconnected);
         }
         let stamp = Stamp { incarnation: scope.incarnation, connection: scope.connection };
-        self.tab_transfers.pending =
-            Some(Pending::ToSession { stamp, source: source.to_owned(), destination, attention, follow });
+        self.tab_transfers.pending = Some(Pending::ToSession {
+            stamp,
+            source: source.to_owned(),
+            destination,
+            attention,
+            follow,
+            cleans_up: command,
+            press: None,
+        });
         cx.notify();
         Ok(())
     }
@@ -467,7 +480,8 @@ impl Workspace {
         {
             return;
         }
-        let Some(Pending::ToSession { source, destination, attention, follow, .. }) = self.tab_transfers.pending.take()
+        let Some(Pending::ToSession { source, destination, attention, follow, cleans_up, mut press, .. }) =
+            self.tab_transfers.pending.take()
         else {
             return;
         };
@@ -479,8 +493,13 @@ impl Workspace {
                 self.apply_tab_transfer(&attention, &revisions);
                 if let Some(tab) = follow {
                     self.switch_to_tab(revisions[1].0.clone(), Some(tab));
+                    if self.is_switching() {
+                        self.tab_transfers.following = press.take();
+                    }
                 }
-                self.check_moved_source(stamp, revisions[0].0.clone(), source_revision);
+                if cleans_up {
+                    self.check_moved_source(stamp, revisions[0].0.clone(), source_revision);
+                }
                 let origin = self.surface.window_handle;
                 let server = self.endpoint().to_owned();
                 // A peer may already have installed the new view; it won't get
@@ -511,13 +530,46 @@ impl Workspace {
             }
             Outcome::Refused(error) => self.toast(error, true),
         }
+        // Without a follow, a held key would repeat a move Rex refused or never confirmed.
+        self.clear_repeat_for_press(press);
+    }
+
+    /// Runs a move bound to a key, whose repeats may move only the tab the press started with.
+    pub(super) fn move_tab_from_key(&mut self, run: impl FnOnce(&mut Self)) {
+        let front = self.main_tab_id().unwrap_or_default().to_owned();
+        let press = self.key_repeat.as_mut().map(|(key, _)| {
+            key.moving.get_or_insert(front);
+            key.press
+        });
+        let idle = !self.tab_transfer_pending() && !self.is_switching();
+        if idle && !self.held_tab_in_front() {
+            return self.clear_key_repeat();
+        }
+        run(self);
+        // A press that waited for another move ends with that move's outcome too.
+        if let Some(Pending::ToSession { press: owner, .. }) = &mut self.tab_transfers.pending {
+            *owner = press;
+        }
+    }
+
+    fn held_tab_in_front(&self) -> bool {
+        let front = self.main_tab_id().unwrap_or_default();
+        self.key_repeat.as_ref().is_none_or(|(key, _)| key.moving.as_deref() == Some(front))
+    }
+
+    /// Ends the repeats of a held move whose window did not arrive at its tab.
+    pub(super) fn settle_held_move(&mut self, landed: bool) {
+        let press = self.tab_transfers.following.take();
+        if !landed || !self.held_tab_in_front() {
+            self.clear_repeat_for_press(press);
+        }
     }
 
     /// Reads whether a confirmed move took the session's last tab. The reply is `Msg::MoveEmptied`.
     fn check_moved_source(&self, stamp: Stamp, session: String, revision: u64) {
         let permit = self.implicit_end.clone();
         let Some(attachments) = &self.attachments else { return };
-        if !permit.allowed() && !self.closes_with(&session) {
+        if !permit.allowed() {
             return;
         }
         let (socket, replies) = (attachments.socket_on(stamp.connection), self.msg_tx.clone());
@@ -529,15 +581,8 @@ impl Workspace {
     }
 
     pub(super) fn move_emptied(&mut self, stamp: Stamp, session: String, revision: u64, permit: &ImplicitEnd) {
-        if !stamp.current(self) {
-            return;
-        }
-        // The program this window was opened for left with the tab, so the window outlives the session.
-        if self.closes_with(&session) {
-            self.closes_with_session = ClosesWith::Never;
-        }
-        if permit.allowed() {
-            self.close_if_emptied(session, EmptyAfter::Shown(revision));
+        if stamp.current(self) && permit.allowed() {
+            self.close_if_emptied(session, EmptyAfter::Moved(revision));
         }
     }
 

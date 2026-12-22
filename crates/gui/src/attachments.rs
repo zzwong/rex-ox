@@ -138,6 +138,13 @@ impl Leases {
         if self.has_hold(session, now) { None } else { self.empty_after_exit.remove(session) }
     }
 
+    /// Move replies can arrive out of order, and an older empty revision can no longer match.
+    fn hold_cleanup(&mut self, session: &str, cleanup: EmptyCleanup) {
+        if self.empty_after_exit.get(session).is_none_or(|held| held.revision() <= cleanup.revision()) {
+            self.empty_after_exit.insert(session.to_owned(), cleanup);
+        }
+    }
+
     fn extend_hold(&mut self, session: &str, deadline: Instant) -> bool {
         // A later close with a shorter hold cannot release an older one.
         if self.deadlines.get(session).is_some_and(|existing| *existing >= deadline) {
@@ -206,6 +213,17 @@ impl Socket {
 
     pub(crate) async fn list_sessions(&self) -> anyhow::Result<(Vec<rex_core::session::SessionEntry>, u64)> {
         rex_core::session::list_sessions_on_connection(&self.control, self.connection).await
+    }
+
+    /// Rex hides another client's Undo Close holds, so any attachment but ours may have one.
+    pub(crate) async fn no_other_client(&self, session: &str) -> bool {
+        let Some(client) = self.control.client_on_connection(self.connection) else { return false };
+        let list = self.call("session.list_clients", json!({"session_id": session})).await;
+        list.is_ok_and(|list| match list.get("clients") {
+            Some(Value::Null) => true,
+            Some(Value::Array(rows)) => rows.iter().all(|row| row["client_id"].as_str() == Some(&client)),
+            _ => false,
+        })
     }
 
     async fn attach(&self, session: &str) -> anyhow::Result<Value> {
@@ -564,11 +582,9 @@ impl Transaction<'_> {
             // If it was the only session when the shell exited, don't turn a
             // new session created during the hold into a reason to close it.
             match self.socket.other_session(session).await {
-                Some(true) => {
-                    self.leases.empty_after_exit.insert(session.to_owned(), cleanup);
-                }
+                Some(true) => self.leases.hold_cleanup(session, cleanup),
                 Some(false) if cleanup.closes_window() => {
-                    self.leases.empty_after_exit.insert(session.to_owned(), cleanup.keeping_session());
+                    self.leases.hold_cleanup(session, cleanup.keeping_session());
                 }
                 _ => {}
             }

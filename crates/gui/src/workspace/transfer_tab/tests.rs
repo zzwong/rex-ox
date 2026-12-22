@@ -10,6 +10,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[path = "drop_tests.rs"]
 mod drop;
+#[path = "held_tests.rs"]
+mod held;
 #[path = "only_tab_tests.rs"]
 mod only_tab;
 #[path = "picker_tests.rs"]
@@ -159,7 +161,7 @@ fn a_lost_transfer_reply_warns_the_origin_after_the_link_goes_down() {
         let (queue, mut jobs) = ordered_queue::channel();
         ws.update(cx, |ws, _, cx| {
             setup_source(ws, &ctl, rt.handle(), queue);
-            ws.start_tab_transfer(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, false, cx).unwrap();
+            drop_on_destination(ws, cx);
         })
         .unwrap();
         let Ok(Ordered::TransferTab(transfer, None)) = jobs.try_recv() else { panic!("drop was not submitted") };
@@ -187,6 +189,12 @@ fn a_lost_transfer_reply_warns_the_origin_after_the_link_goes_down() {
         });
         ctl.close();
     });
+}
+
+fn drop_on_destination(ws: &mut Workspace, cx: &mut Context<Workspace>) {
+    let scope = ws.tab_transfer_scope().unwrap();
+    let target = Target { host: scope.host.clone(), session: "d".into(), slot: false, before: None };
+    ws.drop_tab_on_session(Some(scope), "s", "w".into(), target, cx);
 }
 
 fn setup_source(ws: &mut Workspace, ctl: &Control, rt: &Handle, queue: OrderedTx) {
@@ -443,8 +451,7 @@ fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
                 load_sessions(ws, &["s", "d"]);
                 let stamp = Stamp { incarnation: 1, connection: ctl.connection() };
 
-                ws.start_tab_transfer(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, false, cx)
-                    .unwrap();
+                drop_on_destination(ws, cx);
                 assert!(jobs.try_recv().is_ok());
                 ws.displayed.announce("s", 6);
                 let read = ws.displayed.begin_refresh().unwrap();
@@ -498,8 +505,7 @@ fn a_destination_window_takes_the_flags_even_if_it_saw_the_move_before_confirmat
                     setup_source(ws, &ctl, rt.handle(), queue);
                     ws.attention = crate::attention::Store::at(Some(path.clone()), ws.endpoint());
                     ws.attention.set_tab("s", "w", flags);
-                    ws.start_tab_transfer(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, false, cx)
-                        .unwrap();
+                    drop_on_destination(ws, cx);
                 })
                 .unwrap();
             let dest = open_test_workspace(rt.handle(), cx);

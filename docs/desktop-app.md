@@ -124,14 +124,18 @@ Without `--hold`, the usual **Closing last tab** behavior in
 receives includes the launched pane, its exit can count as closing the last
 tab even when you did not type into it. A window opened with any of these
 options ends with its session: when the session closes, the window closes
-too, instead of showing another session. It stays open if the session
-closes because you moved its only tab to another session. With **Closing
-last tab** set to **Close session**, if the app confirms that the exit left
-the host's only session empty with no detached programs, the window closes
-and leaves that session on the server. If the session stays open with no tabs, the window
-shows **New Tab** and **Close Session**. If other tabs remain, the window
-continues to show them. These windows do not change the session that a
-later `rex-gui` launch reopens.
+too, instead of showing another session. The window stays open if its
+session closes because you moved the only tab to another session. If the
+session stays open after the move, or you move the tab back, the window
+still ends with that session. In its new session, the moved program counts
+as any other: its exit doesn't close the window.
+
+With **Closing last tab** set to **Close session**, if the app confirms
+that the exit left the host's only session empty with no detached programs,
+the window closes and leaves that session on the server. If the session
+stays open with no tabs, the window shows **New Tab** and **Close
+Session**. If other tabs remain, the window continues to show them. These
+windows do not change the session that a later `rex-gui` launch reopens.
 
 The desktop entry declares `X-TerminalArgExec=-e`, `X-TerminalArgDir=--dir=`,
 `X-TerminalArgTitle=--title=`, `X-TerminalArgAppId=--app-id=` and
@@ -1021,7 +1025,10 @@ the session above or below the shown one in the sidebar. The last session
 wraps to the first on the same host.
 Sessions that are closing are skipped. Once Rex confirms the move, the
 window shows the tab in its new session, so holding a bound key keeps
-moving it. A key that repeats while a move is in flight is ignored. A
+moving it. A key that repeats while a move is in flight is ignored. A held
+key moves only the tab it started with. It stops if the move is refused or
+not confirmed, if the window can't follow the tab, or if another tab comes
+to the front. Press the key again to move a tab after that. A
 **Remote Control** request is refused instead when the window is changing
 sessions, is waiting for an updated session view, or can't send the move,
 so the caller can try again.
@@ -1031,12 +1038,19 @@ label in the sidebar, then show it there. They are disabled when there is
 no other session. Moving a session's only tab leaves the session empty, and
 **Closing last tab** decides what happens to it:
 
-- **Close session** closes the empty session once Rex confirms the move,
-  unless the app finds other work in it, such as a detached pane or a tab
-  another client added. Closing can wait for an earlier **Undo Close** hold
-  to expire. **Undo Close** can't bring back a session closed this way, but
-  the moved tab's programs keep running.
+- **Close session** closes the empty session once Rex confirms the move.
+  The app keeps the session if it finds a tab or a detached pane there, or
+  if another client is attached to it, because that client may still be able
+  to undo a close there. A second window showing the session counts as
+  another client, even when it is idle. The app also keeps the session if a
+  check fails or the connection changes. Another client can still add work
+  after the last check, and that work closes with the session. Closing can
+  wait for this window's own earlier **Undo Close** hold to expire. **Undo
+  Close** can't bring back a session closed this way, but the moved tab's
+  programs keep running.
 - **Keep session** leaves the empty session open.
+
+Dragging a tab never closes the session it leaves.
 
 The actions have no default keys: assign them in
 **Settings > Shortcuts**, or bind `client.tab.move_to_previous_session` and

@@ -206,6 +206,7 @@ pub enum Msg {
     SessionEnding {
         connection: u64,
         session: String,
+        after_move: bool,
     },
     /// A session this window set out to close stays, or may: the close
     /// failed or went unanswered, or the session was the host's only one or

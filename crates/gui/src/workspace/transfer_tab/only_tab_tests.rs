@@ -28,15 +28,29 @@ struct Lab {
     reply: &'static str,
     detached: bool,
     peer_tab: bool,
-    omits_tabs: bool,
+    /// Another client closes the source's other tab after the last check before the move.
+    loses_sibling: bool,
+    /// What `windows` holds in a view with no tabs, or nothing to leave the key out.
+    empty: Option<Value>,
+    /// The reply to `session.list_clients`, or nothing to refuse it.
+    clients: Option<Value>,
+    selected: Option<Value>,
+    refuses_destroy: bool,
     /// Ends the source before the window's switch to the destination can land.
     ends_during_switch: bool,
-    /// Runs once, before the lab answers this method for the source.
-    before: Option<(&'static str, Change)>,
+    /// Runs once, at a point in the cleanup of the source.
+    at: Option<(At, Change)>,
+}
+
+enum At {
+    /// The first read proved the source empty, and the window is about to hear of it.
+    Proof,
+    Asked(&'static str),
+    Answered(&'static str),
 }
 
 type Handle = WindowHandle<Workspace>;
-type Change = fn(&mut Workspace);
+type Change = fn(&mut Workspace, &mut Lab, &mut Context<Workspace>);
 
 fn lab(name: &str, run: impl FnOnce(Handle, &mut VisualTestContext, &mut Lab)) {
     with_test_native_input_workspace(module_path!(), name, |handle, cx| {
@@ -49,14 +63,18 @@ fn lab(name: &str, run: impl FnOnce(Handle, &mut VisualTestContext, &mut Lab)) {
             ctl: ctl.clone(),
             peer,
             messages,
-            sessions: BTreeMap::from([("s", (6, vec!["w"])), ("d", (10, vec!["d1"]))]),
+            sessions: BTreeMap::from([("s", (6, vec!["w"])), ("d", (10, vec!["d1"])), ("x", (3, vec!["x1"]))]),
             calls: Vec::new(),
             reply: "moved",
             detached: false,
             peer_tab: false,
-            omits_tabs: false,
+            loses_sibling: false,
+            empty: Some(Value::Null),
+            clients: Some(json!({"clients":null})),
+            selected: None,
+            refuses_destroy: false,
             ends_during_switch: false,
-            before: None,
+            at: None,
         };
         let attachments = Attachments::new(ctl.clone(), ctl.connection(), "s".into());
         handle
@@ -90,12 +108,11 @@ impl Lab {
             }]})
         };
         let windows: Vec<_> = tabs.iter().map(window).collect();
-        // The destination shows its own tab until it is asked for the moved one.
-        let moved = self.sent("session.focus_window") > 0 && session == "d";
-        let active = if moved { Some(&"w") } else { tabs.first() };
-        let mut view = json!({"session_id":session, "revision":revision, "active_window_id":active, "windows":windows});
-        if tabs.is_empty() && self.omits_tabs {
-            view.as_object_mut().unwrap().remove("windows");
+        let selected = self.selected.as_ref().filter(|focus| focus["session_id"] == session);
+        let active = selected.map_or(json!(tabs.first()), |focus| focus["window_id"].clone());
+        let mut view = json!({"session_id":session, "revision":revision, "active_window_id":active});
+        if let Some(windows) = if tabs.is_empty() { self.empty.clone() } else { Some(json!(windows)) } {
+            view["windows"] = windows;
         }
         view
     }
@@ -112,8 +129,25 @@ impl Lab {
                 let entries: Vec<_> = self.sessions.keys().map(|id| json!({"session_id":id, "label":id})).collect();
                 json!({"sessions":entries})
             }
-            "session.list_blocks" if self.detached => json!({"blocks":[{"block_id":"kept", "placement":"detached"}]}),
-            "session.list_blocks" => json!({"blocks":null}),
+            "session.list_blocks" => {
+                let tabs = self.sessions[session].1.iter();
+                let mut blocks: Vec<_> =
+                    tabs.map(|tab| json!({"block_id":format!("{tab}-pane"), "window_id":tab})).collect();
+                blocks.extend(self.detached.then(|| json!({"block_id":"kept", "placement":"detached"})));
+                json!({"blocks":(!blocks.is_empty()).then_some(blocks)})
+            }
+            "session.list_clients" => {
+                return self.clients.clone().ok_or_else(|| json!({"code":"internal", "message":"no list"}));
+            }
+            "session.focus_window" => {
+                let tabs = &self.sessions[session].1;
+                if !tabs.iter().any(|tab| payload["window_id"] == *tab) {
+                    return Err(json!({"code":"not_found", "message":"no such tab"}));
+                }
+                self.selected = Some(payload.clone());
+                json!({})
+            }
+            "session.destroy" if self.refuses_destroy => return Err(json!({"code":"conflict", "message":"refused"})),
             "session.transfer_window" if self.reply == "refused" => {
                 return Err(json!({"code":"conflict", "message":"refused"}));
             }
@@ -121,7 +155,7 @@ impl Lab {
                 assert_eq!(*payload, mutation());
                 let source = self.sessions.get_mut("s").unwrap();
                 source.0 += 1;
-                source.1.retain(|tab| *tab != "w");
+                source.1.retain(|tab| *tab != "w" && !self.loses_sibling);
                 let revision = source.0;
                 if self.peer_tab {
                     *source = (revision + 1, vec!["peer"]);
@@ -133,7 +167,22 @@ impl Lab {
         })
     }
 
-    /// Answers requests and delivers replies until both sides are quiet.
+    fn change(&mut self, ws: Handle, cx: &mut VisualTestContext, due: impl FnOnce(&At) -> bool) {
+        if let Some((_, change)) = self.at.take_if(|(at, _)| due(at)) {
+            ws.update(cx, |ws, _, cx| change(ws, self, cx)).unwrap();
+        }
+    }
+
+    /// Rex ends the source and says so.
+    fn end(&mut self, ws: Handle, cx: &mut VisualTestContext) {
+        self.sessions.remove("s");
+        let event = json!({"type":"session_destroyed", "payload":{"session_id":"s"}});
+        let (connection, received_at) = (self.ctl.connection(), Instant::now());
+        let event = control::Event::Server { connection, seq: 100, event, received_at };
+        ws.update(cx, |ws, window, cx| ws.on_event(event, window, cx)).unwrap();
+    }
+
+    /// Answers requests and delivers replies until both sides are quiet, or the window closes.
     fn settle(&mut self, ws: Handle, cx: &mut VisualTestContext) {
         loop {
             let next = self.rt.block_on(async {
@@ -148,31 +197,31 @@ impl Lab {
             let rpc: Value = match next {
                 Err(_) => break,
                 Ok(Ok(msg)) => {
-                    ws.update(cx, |ws, _, cx| ws.on_msg(msg, cx)).unwrap();
+                    if matches!(msg, Msg::MoveEmptied { .. }) {
+                        self.change(ws, cx, |at| matches!(at, At::Proof));
+                    }
+                    if ws.update(cx, |ws, _, cx| ws.on_msg(msg, cx)).is_err() {
+                        break;
+                    }
                     continue;
                 }
                 Ok(Err(frame)) => serde_json::from_str(frame.to_text().unwrap()).unwrap(),
             };
             let (method, payload) = (rpc["method"].as_str().unwrap().to_owned(), rpc["payload"].clone());
-            if payload["session_id"] == "s"
-                && self.calls.iter().any(|(sent, _)| sent == "session.transfer_window")
-                && let Some((_, change)) = self.before.take_if(|(awaited, _)| *awaited == method)
-            {
-                ws.update(cx, |ws, _, _| change(ws)).unwrap();
-            }
-            let ends = method == "session.destroy" || (self.ends_during_switch && method == "session.focus_window");
+            let of_source = payload["session_id"] == "s" && self.sent("session.transfer_window") > 0;
+            self.change(ws, cx, |at| of_source && matches!(at, At::Asked(awaited) if *awaited == method));
             let mut response = json!({"type":"response", "id":rpc["id"], "seq":0});
-            match self.answer(&method, &payload) {
+            let answer = self.answer(&method, &payload);
+            let ends = (method == "session.destroy" && answer.is_ok())
+                || (self.ends_during_switch && method == "session.focus_window");
+            match answer {
                 Ok(value) => response["payload"] = value,
                 Err(error) => response["error"] = error,
             }
+            self.change(ws, cx, |at| of_source && matches!(at, At::Answered(awaited) if *awaited == method));
             self.calls.push((method, payload));
             if ends {
-                self.sessions.remove("s");
-                let event = json!({"type":"session_destroyed", "payload":{"session_id":"s"}});
-                let (connection, received_at) = (self.ctl.connection(), Instant::now());
-                let event = control::Event::Server { connection, seq: 100, event, received_at };
-                ws.update(cx, |ws, window, cx| ws.on_event(event, window, cx)).unwrap();
+                self.end(ws, cx);
             }
             self.rt.block_on(send(&mut self.peer, response));
         }
@@ -195,6 +244,8 @@ fn next(ws: Handle, cx: &mut VisualTestContext) {
 }
 
 fn assert_follows(ws: Handle, cx: &mut VisualTestContext, lab: &mut Lab) {
+    let focus: Vec<_> = lab.calls.iter().filter(|(method, _)| method == "session.focus_window").collect();
+    assert!(matches!(focus[..], [(_, tab)] if *tab == json!({"session_id":"d", "window_id":"w"})), "{focus:?}");
     ws.update(cx, |ws, window, _| {
         assert_eq!((ws.shown_id(), ws.main_tab_id()), ("d", Some("w")));
         assert!(!ws.is_switching() && !ws.was_destroyed());
@@ -226,6 +277,10 @@ fn follows_then_closes(name: &str, start: fn(&mut Workspace, &mut Window, &mut C
         let at = |method| lab.calls.iter().position(|(sent, _)| sent == method).unwrap();
         assert!(at("session.focus_window") < at("session.destroy"), "{:?}", lab.calls);
         assert_eq!(lab.calls[at("session.destroy")].1, json!({"session_id":"s"}));
+        let of_source = lab.calls[..=at("session.destroy")].iter().filter(|(_, payload)| payload["session_id"] == "s");
+        let asked: Vec<_> = of_source.map(|(method, _)| method.as_str()).collect();
+        let last = ["session.list_clients", "session.list_blocks", "session.view", "session.destroy"];
+        assert!(asked.ends_with(&last), "the last checks are not next to the close: {asked:?}");
         assert_follows(ws, cx, lab);
     });
 }
@@ -255,23 +310,41 @@ cases! { follows_then_closes:
 fn a_source_that_ends_before_the_switch_lands_still_ends_on_the_moved_tab() {
     lab("a_source_that_ends_before_the_switch_lands_still_ends_on_the_moved_tab", |ws, cx, lab| {
         lab.ends_during_switch = true;
-        next(ws, cx);
+        ws.update(cx, |ws, window, cx| {
+            // The window would show "x" after losing "s", so only the follow can reach "d".
+            load_sessions(ws, &["s", "x", "d"]);
+            ws.command_in(Command::MoveTabToSession(false), window, cx);
+        })
+        .unwrap();
         lab.settle(ws, cx);
         assert_eq!(lab.sent("session.destroy"), 0);
         assert_follows(ws, cx, lab);
     });
 }
 
-/// Moves the front tab and expects the source to stay open.
+/// As if the window had been opened for the program in the only tab.
+fn launch(ws: &mut Workspace) {
+    ws.closes_with_session = ClosesWith::Session { id: "s".into(), block: Some(PANE.into()) };
+}
+
+/// Moves the front tab and expects the source to stay open, and to still be the window's own.
 fn stays(name: &str, arrange: fn(&mut Workspace, &mut Lab)) {
     lab(name, |ws, cx, lab| {
-        ws.update(cx, |ws, _, _| arrange(ws, lab)).unwrap();
+        ws.update(cx, |ws, _, _| {
+            launch(ws);
+            arrange(ws, lab);
+        })
+        .unwrap();
         next(ws, cx);
         lab.settle(ws, cx);
-        assert!(lab.before.is_none(), "the change never happened: {:?}", lab.calls);
+        assert!(lab.at.is_none(), "the change never happened: {:?}", lab.calls);
         lab.assert_closed(false, name);
         let shown = if lab.reply == "moved" { "d" } else { "s" };
-        ws.update(cx, |ws, _, _| assert_eq!(ws.shown_id(), shown)).unwrap();
+        ws.update(cx, |ws, _, _| {
+            assert_eq!(ws.shown_id(), shown);
+            assert!(ws.closes_with("s"), "the window forgot the session it was opened for");
+        })
+        .unwrap();
     });
 }
 
@@ -279,7 +352,30 @@ cases! { stays:
     keep_session_leaves_the_emptied_session: |ws, _| ws.implicit_end.update(LastTabClosing::KeepSession);
     a_detached_pane_keeps_the_emptied_session: |_, lab| lab.detached = true;
     another_clients_tab_keeps_the_session: |_, lab| lab.peer_tab = true;
-    a_view_that_omits_its_tabs_is_not_proof: |_, lab| lab.omits_tabs = true;
+    a_view_that_omits_its_tabs_is_not_proof: |_, lab| lab.empty = None;
+    a_last_view_that_omits_its_tabs_is_not_proof: |_, lab| {
+        lab.at = Some((At::Answered("session.list_blocks"), |_, lab, _| lab.empty = None));
+    };
+    a_tab_that_returns_after_the_first_read_keeps_the_session: |_, lab| {
+        lab.at = Some((At::Proof, |_, lab, _| drop(lab.sessions.insert("s", (8, vec!["w"])))));
+    };
+    a_tab_that_returns_after_the_inventory_keeps_the_session: |_, lab| {
+        lab.at = Some((At::Answered("session.list_blocks"), |_, lab, _| {
+            lab.sessions.insert("s", (8, vec!["w"]));
+        }));
+    };
+    a_tab_that_returns_and_leaves_again_keeps_the_session: |_, lab| {
+        lab.at = Some((At::Answered("session.list_blocks"), |_, lab, _| {
+            lab.sessions.insert("s", (9, vec![]));
+        }));
+    };
+    another_clients_attachment_keeps_the_session: |ws, lab| {
+        let own = ws.installed_control().unwrap().client_id.clone();
+        let peer = json!({"client_id":"peer", "connection_state":"disconnected"});
+        lab.clients = Some(json!({"clients":[{"client_id":own}, peer]}));
+    };
+    a_refused_client_list_keeps_the_session: |_, lab| lab.clients = None;
+    an_unclear_client_list_keeps_the_session: |_, lab| lab.clients = Some(json!({}));
     a_session_with_more_tabs_stays: |ws, lab| {
         lab.sessions.insert("s", (7, vec!["w", "other"]));
         show_test_snapshot(ws, lab.view("s"));
@@ -287,10 +383,12 @@ cases! { stays:
     an_unconfirmed_only_tab_move_closes_nothing: |_, lab| lab.reply = "unclear";
     a_refused_only_tab_move_closes_nothing: |_, lab| lab.reply = "refused";
     choosing_keep_session_before_the_close_keeps_it: |_, lab| {
-        lab.before = Some(("session.list_blocks", |ws| ws.implicit_end.update(LastTabClosing::KeepSession)));
+        lab.at = Some((At::Asked("session.list_blocks"), |ws, _, _| {
+            ws.implicit_end.update(LastTabClosing::KeepSession);
+        }));
     };
     choosing_keep_then_close_session_during_the_first_read_keeps_it: |_, lab| {
-        lab.before = Some(("session.view", |ws| {
+        lab.at = Some((At::Proof, |ws, _, _| {
             ws.implicit_end.update(LastTabClosing::KeepSession);
             ws.implicit_end.update(LastTabClosing::CloseSession);
         }));
@@ -300,51 +398,118 @@ cases! { stays:
 #[::core::prelude::v1::test]
 fn a_connection_replaced_during_the_first_read_closes_nothing() {
     lab("a_connection_replaced_during_the_first_read_closes_nothing", |ws, cx, lab| {
-        lab.before = Some(("session.view", reinstall_test_control_at_accepted_epoch));
+        lab.at = Some((At::Proof, |ws, _, _| reinstall_test_control_at_accepted_epoch(ws)));
         next(ws, cx);
         lab.settle(ws, cx);
-        assert!(lab.before.is_none());
+        assert!(lab.at.is_none());
         lab.assert_closed(false, "replaced");
         assert_eq!(lab.sent("session.list_blocks"), 0, "{:?}", lab.calls);
     });
 }
 
+/// Moves the launched tab, but keeps showing the session it leaves.
+fn launched_stays_behind(ws: Handle, cx: &mut VisualTestContext, lab: &mut Lab) {
+    let own = ws.update(cx, |ws, _, _| {
+        launch(ws);
+        ws.installed_control().unwrap().client_id.clone()
+    });
+    lab.clients = Some(json!({"clients":[{"client_id":own.unwrap()}]}));
+    lab.empty = Some(json!([]));
+    next(ws, cx);
+    // Navigating away cancels the follow.
+    ws.update(cx, |ws, _, _| ws.choose_switch_target()).unwrap();
+    lab.settle(ws, cx);
+}
+
 #[::core::prelude::v1::test]
 fn a_window_launched_for_the_session_outlives_it() {
     lab("a_window_launched_for_the_session_outlives_it", |ws, cx, lab| {
-        ws.update(cx, |ws, _, _| {
-            ws.closes_with_session = ClosesWith::Session { id: "s".into(), block: Some(PANE.into()) };
+        launched_stays_behind(ws, cx, lab);
+        lab.assert_closed(true, "launched");
+        ws.update(cx, |ws, _, _| assert_eq!(ws.shown_id(), "d"))
+            .expect("the window closed with the session its program left");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_launched_window_still_ends_with_its_session_after_a_refused_close() {
+    lab("a_launched_window_still_ends_with_its_session_after_a_refused_close", |ws, cx, lab| {
+        lab.refuses_destroy = true;
+        launched_stays_behind(ws, cx, lab);
+        assert_eq!(lab.sent("session.destroy"), 1);
+        ws.update(cx, |ws, _, _| assert!(ws.shown_id() == "s" && ws.closes_with("s"))).unwrap();
+        lab.end(ws, cx);
+        lab.settle(ws, cx);
+        assert!(ws.update(cx, |_, _, _| ()).is_err(), "the window showed another session instead of closing");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_drag_that_empties_its_session_never_closes_it() {
+    lab("a_drag_that_empties_its_session_never_closes_it", |ws, cx, lab| {
+        lab.loses_sibling = true;
+        lab.sessions.insert("s", (6, vec!["w", "other"]));
+        ws.update(cx, |ws, _, cx| {
+            launch(ws);
+            show_test_snapshot(ws, {
+                lab.sessions.get_mut("s").unwrap().0 = 7;
+                lab.view("s")
+            });
+            drop_on_destination(ws, cx);
         })
         .unwrap();
-        next(ws, cx);
-        // Navigating away cancels the follow, so the window still shows the session when it ends.
-        ws.update(cx, |ws, _, _| ws.choose_switch_target()).unwrap();
         lab.settle(ws, cx);
-        lab.assert_closed(true, "launched");
-        ws.update(cx, |ws, _, _| {
-            assert_eq!(ws.closes_with_session, ClosesWith::Never);
-            assert_eq!(ws.shown_id(), "d");
-        })
-        .expect("the window closed with the session its program left");
+        lab.assert_closed(false, "drag");
+        assert_eq!(lab.sessions["s"], (8, vec![]));
+        ws.update(cx, |ws, _, _| assert!(ws.shown_id() == "s" && ws.closes_with("s"))).unwrap();
     });
+}
+
+fn hold_undo(ws: Handle, cx: &mut VisualTestContext, lab: &Lab) -> Attachments {
+    let attachments = ws.update(cx, |ws, _, _| ws.attachments.clone().unwrap()).unwrap();
+    lab.rt.block_on(async {
+        let mut held = attachments.begin(lab.ctl.connection()).await.unwrap();
+        let closed = (Ok(json!({"revision":6})), None);
+        held.finish_close("session.close_window", "s", Duration::from_secs(61), closed).await.unwrap();
+    });
+    attachments
+}
+
+fn expire(attachments: Attachments, ws: Handle, cx: &mut VisualTestContext, lab: &mut Lab) {
+    let connection = lab.ctl.connection();
+    lab.rt.spawn(async move { attachments.begin(connection).await.unwrap().clear_history().await });
+    lab.settle(ws, cx);
 }
 
 #[::core::prelude::v1::test]
 fn an_undo_close_hold_delays_the_close() {
     lab("an_undo_close_hold_delays_the_close", |ws, cx, lab| {
-        let attachments = ws.update(cx, |ws, _, _| ws.attachments.clone().unwrap()).unwrap();
-        lab.rt.block_on(async {
-            let mut held = attachments.begin(lab.ctl.connection()).await.unwrap();
-            let closed = (Ok(json!({"revision":6})), None);
-            held.finish_close("session.close_window", "s", Duration::from_secs(61), closed).await.unwrap();
-        });
+        let attachments = hold_undo(ws, cx, lab);
         next(ws, cx);
         lab.settle(ws, cx);
         lab.assert_closed(false, "held");
         ws.update(cx, |ws, _, _| assert_eq!(ws.shown_id(), "d")).unwrap();
-        let connection = lab.ctl.connection();
-        lab.rt.spawn(async move { attachments.begin(connection).await.unwrap().clear_history().await });
+        expire(attachments, ws, cx, lab);
+        lab.assert_closed(true, "expired");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_late_older_read_does_not_replace_a_newer_held_close() {
+    lab("a_late_older_read_does_not_replace_a_newer_held_close", |ws, cx, lab| {
+        let attachments = hold_undo(ws, cx, lab);
+        // The tab went back and left again before the first read's result arrived.
+        lab.at = Some((At::Proof, |ws, lab, cx| {
+            lab.sessions.insert("s", (9, vec![]));
+            let stamp = Stamp { incarnation: ws.incarnation(), connection: lab.ctl.connection() };
+            let permit = ws.implicit_end.clone();
+            ws.on_msg(Msg::MoveEmptied { stamp, session: "s".into(), revision: 9, permit }, cx);
+        }));
+        next(ws, cx);
         lab.settle(ws, cx);
+        assert!(lab.at.is_none());
+        lab.assert_closed(false, "held");
+        expire(attachments, ws, cx, lab);
         lab.assert_closed(true, "expired");
     });
 }

@@ -147,6 +147,7 @@ impl Workspace {
         if self.switches.navigation == self.navigation {
             self.onboarding_done = None;
         }
+        self.settle_held_move(false);
         if self.selected_session_destination().is_some() {
             self.retire_session_composition();
         }
@@ -509,6 +510,7 @@ impl Workspace {
         let (inbox, data_rx) = self.terminals.renew_for_switch();
         Self::pump_data(inbox, data_rx, cx);
         let installed = self.apply_view(view);
+        self.settle_held_move(true);
         self.refresh_cached_pane_hosts();
         self.take_outcomes();
         self.remember_shown();
