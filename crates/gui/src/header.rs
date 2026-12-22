@@ -44,6 +44,8 @@ const TITLE_ICON_PAD: f32 = 8.0;
 const TITLE_TILE_WIDTH: f32 = (TITLE_TILE_HEIGHT * tile_paint::ASPECT / 2.0).ceil() * 2.0;
 const TITLE_START: f32 = TITLE_ICON_PAD + TITLE_TILE_WIDTH + 3.0;
 const TITLE_MIN: f32 = TITLE_TILE_WIDTH + 2.0;
+/// Where the pill that drags a pane starts, from the title's left edge.
+const PILL_INSET: f32 = 6.0;
 pub(crate) const UI_FONT: &str = ".SystemUIFont";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -396,6 +398,21 @@ fn drag_handle_rect(bar: Bounds<Pixels>, max: f32) -> Option<Bounds<Pixels>> {
     })
 }
 
+/// The pill around a tiled pane's icon and title, or around the icon when only it fits.
+fn drag_pill_rect(layout: &HeaderLayout, title: HeaderTitle<'_>, window: &mut Window) -> Option<Bounds<Pixels>> {
+    let max = layout.title_max();
+    let icon = drag_handle_rect(layout.title, max)?;
+    let Some(label) = title_line(layout.title, title, [transparent_black(); 2], max, true, window) else {
+        return Some(icon);
+    };
+    let left = layout.title.left() + px(PILL_INSET);
+    let mut right = label.at.x + label.line.width + px(TITLE_ICON_PAD);
+    if let Some((_, button)) = layout.buttons.first() {
+        right = right.min(button.left() - px(BTN_PITCH - BTN));
+    }
+    Some(Bounds { origin: point(left, icon.top()), size: size(right - left, icon.size.height) })
+}
+
 #[derive(Clone, Copy)]
 enum TitleIcon {
     Glyph(IconName),
@@ -431,10 +448,7 @@ impl TitleIcon {
                 let bounds = bounds();
                 tile.paint(bounds, window, cx);
             }
-            Self::Handle { bounds, wash, ink } => {
-                window.paint_quad(fill(bounds, wash).corner_radii(px(BTN / 2.0)));
-                icons::paint(IconName::Move, bounds, ICON, ink, window, cx);
-            }
+            Self::Handle { ink, .. } => icons::paint(IconName::Move, slot, ICON, ink, window, cx),
         }
     }
 }
@@ -523,6 +537,9 @@ fn paint_title(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<HeaderArtwork> {
+    if let TitleIcon::Handle { bounds, wash, .. } = icon {
+        window.paint_quad(fill(bounds, wash).corner_radii(px(BTN / 2.0)));
+    }
     let label = title_line(bar, title, ink, max, matches!(icon, TitleIcon::Handle { .. }), window);
     if let Some(TitleLine { at, line, .. }) = &label {
         let _ = line.paint(*at, bar.size.height, TextAlign::Left, None, window, cx);
@@ -756,18 +773,16 @@ impl Workspace {
 
     /// Tracks the pointer for bars shown on hover and for button highlights.
     /// Returns whether anything changed.
-    pub fn header_pointer(&mut self, p: Option<Point<Pixels>>, cx: &mut Context<Self>) -> bool {
+    pub fn header_pointer(&mut self, p: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unoccluded = |p: &Point<Pixels>| !self.surface.float_shelf.occludes_point(*p);
         let at = p.filter(unoccluded);
         let previous = self.surface.pointer.filter(unoccluded);
         let surface = at.and_then(|p| self.header_surface_at(p).map(|(s, r)| (s, r, p)));
         let old = self.hovered_pane_header(previous);
         let mut changed = surface.map(|(s, _, _)| s.key()) != old;
-        // The bar's reveal can stay up below the strip that shows the handle.
-        if let Some((Surface::Tiled(block), r, p)) = surface
-            && let Some(hb) = self.painted_tiled_bar(block, r)
-        {
-            changed |= hb.contains(&p) != previous.is_some_and(|p| hb.contains(&p));
+        if let Some((Surface::Tiled(block), r, p)) = surface {
+            let mut on_pill = |p| self.on_drag_pill(block, r, p, window);
+            changed |= on_pill(p) != previous.is_some_and(on_pill);
         }
         let btn = surface.and_then(|(s, r, p)| self.button_on(s, r, p)).map(|h| (h.key, h.btn));
         self.surface.pointer = p;
@@ -951,12 +966,27 @@ impl Workspace {
             && (self.settings.pane_headers != HeaderMode::Hidden || self.painted_tiled_bar(block, pane).is_some())
     }
 
-    /// The tiled handle at a point already routed to the stage. Use the press
+    /// The pill that drags `block`, beside the buttons that hovering its bar `hb` brings up.
+    fn tiled_drag_pill(&self, block: &str, hb: Bounds<Pixels>, window: &mut Window) -> Option<Bounds<Pixels>> {
+        let layout = self.tiled_header_layout(block, hb, Some(self.header_allow(block)));
+        let base = self.block_presentation(block).title;
+        drag_pill_rect(&layout, HeaderTitle { base: &base, host: self.pane_host_label(block) }, window)
+    }
+
+    /// Whether `p` can hover or press `block`'s pill, which responds over the bar's full height.
+    fn on_drag_pill(&self, block: &str, pane: Bounds<Pixels>, p: Point<Pixels>, window: &mut Window) -> bool {
+        self.painted_tiled_bar(block, pane).is_some_and(|hb| {
+            hb.intersect(&pane).contains(&p)
+                && self.tiled_drag_pill(block, hb, window).is_some_and(|pill| pill.left() <= p.x && p.x < pill.right())
+        })
+    }
+
+    /// The tiled pane whose pill is at a point already routed to the stage. Use the press
     /// position itself as the hover so a click needn't wait for a repaint.
     pub(crate) fn tiled_drag_handle_at(
         &self,
         p: Point<Pixels>,
-        window: &Window,
+        window: &mut Window,
         can_drag_tiled: impl FnOnce(&str) -> bool,
     ) -> Option<String> {
         if self.surface.float_shelf.covers_point(p) {
@@ -965,14 +995,9 @@ impl Workspace {
         let (Surface::Tiled(block), pane) = self.header_surface_at(p)? else {
             return None;
         };
-        let hb = self.painted_tiled_bar(block, pane)?;
-        if !hb.contains(&p) || !can_drag_tiled(block) {
-            return None;
-        }
-        let layout = self.tiled_header_layout(block, hb, Some(self.header_allow(block)));
-        let handle = drag_handle_rect(layout.title, layout.title_max())?;
         let viewport = Bounds { origin: Point::default(), size: window.viewport_size() };
-        handle.intersect(&pane).intersect(&viewport).contains(&p).then(|| block.to_owned())
+        (viewport.contains(&p) && can_drag_tiled(block) && self.on_drag_pill(block, pane, p, window))
+            .then(|| block.to_owned())
     }
 
     /// Sample once before GPUI builds the tree so paint and accessibility use the same frame.
@@ -988,8 +1013,26 @@ impl Workspace {
         !s.settled()
     }
 
-    fn shows_drag_handle(&self, block: &str, hb: Bounds<Pixels>, hovered: bool) -> bool {
-        hovered && self.surface.pointer.is_some_and(|p| hb.contains(&p)) && self.can_drag_tiled(block)
+    fn shows_drag_handle(&self, block: &str, pane: Bounds<Pixels>, hovered: bool, window: &mut Window) -> bool {
+        hovered
+            && self.can_drag_tiled(block)
+            && self.surface.pointer.is_some_and(|p| self.on_drag_pill(block, pane, p, window))
+    }
+
+    /// How far `block`'s pill has faded in. Hiding it is immediate.
+    fn drag_pill_fade(&mut self, block: &str, shown: bool, now: Instant, moving: &mut bool) -> f32 {
+        if !shown {
+            self.surface.drag_pill.take_if(|(b, _)| b == block);
+            return 0.0;
+        }
+        if self.surface.drag_pill.as_ref().is_none_or(|(b, _)| b != block) {
+            self.surface.drag_pill = Some((block.to_owned(), Spring::new(0.0, crate::motion::DRAG_PILL)));
+        }
+        let Some((_, fade)) = &mut self.surface.drag_pill else { unreachable!() };
+        fade.set(1.0);
+        let value = fade.step(self.motion, now);
+        *moving |= !fade.settled();
+        value
     }
 
     fn tiled_header_layout(&self, block: &str, hb: Bounds<Pixels>, allow: Option<Allow>) -> HeaderLayout {
@@ -1054,13 +1097,16 @@ impl Workspace {
             ink.a *= shown;
             ink
         });
-        let icon = if self.shows_drag_handle(block, hb, hovered)
-            && let Some(bounds) = drag_handle_rect(title, title_max)
-        {
+        let pill = self
+            .shows_drag_handle(block, r, hovered, window)
+            .then(|| self.tiled_drag_pill(block, hb, window))
+            .flatten();
+        let fade = self.drag_pill_fade(block, pill.is_some(), now, moving);
+        let icon = if let Some(bounds) = pill {
             let ground = contrast_bg.map(|bg| bg.with_wash(theme.text, 0.08));
             let mut ink = header_ink(color(theme.muted), ground, 3.0);
             ink.a *= shown;
-            TitleIcon::Handle { bounds, wash: alpha(theme.text, 0.08 * shown), ink }
+            TitleIcon::Handle { bounds, wash: alpha(theme.text, 0.08 * shown * fade), ink }
         } else {
             let show_artwork = show_artwork && (reserved || self.surface.header_shown[block].settled());
             let look = MarkLook { focused: is_focus, fade: shown, show_artwork };

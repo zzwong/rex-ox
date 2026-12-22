@@ -222,10 +222,7 @@ impl Workspace {
             return false;
         }
         let Some(window) = self.stage_tab().filter(|w| !zoomed(*w)) else { return false };
-        if self.surface.stage_window.as_deref() != window.id() || self.surface.placement.float_of(block).is_some() {
-            return false;
-        }
-        self.focused_block().as_deref() != Some(block) || window.blocks().count() == 1
+        self.surface.stage_window.as_deref() == window.id() && self.surface.placement.float_of(block).is_none()
     }
 
     pub(crate) fn arm_tiled_drag(&mut self, source: String, at: Point<Pixels>) -> bool {
@@ -342,6 +339,10 @@ impl Workspace {
             return false;
         }
         capture.moved(at);
+        if capture.started {
+            // A press soon after a drag must not count as the second of a double click.
+            self.surface.last_click = None;
+        }
         self.toolbar_pointer_at(at, window, cx);
         self.update_tiled_hover(window, cx);
         true
@@ -376,6 +377,7 @@ impl Workspace {
             Release::Focus => {
                 self.surface.focus.focus(window, cx);
                 self.close_find(window, cx);
+                self.clear_pointer_selections(&capture.source);
                 self.focus_pane(&capture.source, cx);
             }
             Release::Drop(target) => self.enqueue_pane_drop(&capture, target, at),

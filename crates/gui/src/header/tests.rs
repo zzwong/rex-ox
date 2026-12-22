@@ -192,10 +192,10 @@ fn buttons_pack_against_the_right_end_in_order() {
 }
 
 #[::core::prelude::v1::test]
-fn tiled_drag_handle_hits_only_the_visible_leading_slot() {
+fn tiled_drag_handle_hits_the_visible_pill_over_the_height_of_the_bar() {
     crate::workspace::tests::with_test_workspace(
         module_path!(),
-        "tiled_drag_handle_hits_only_the_visible_leading_slot",
+        "tiled_drag_handle_hits_the_visible_pill_over_the_height_of_the_bar",
         |workspace, cx| {
             workspace
                 .update(cx, |ws, window, cx| {
@@ -207,12 +207,16 @@ fn tiled_drag_handle_hits_only_the_visible_leading_slot() {
                     ws.surface.pointer = None;
                     ws.surface.header_hover = None;
                     let at = |x, y| point(px(x), px(y));
-                    let hit = |ws: &Workspace, x, y| ws.tiled_drag_handle_at(at(x, y), window, |b| b == "tile");
+                    let hit = |ws: &Workspace, x, y, window: &mut Window| {
+                        ws.tiled_drag_handle_at(at(x, y), window, |b| b == "tile")
+                    };
 
-                    assert_eq!(hit(ws, 77.0, 68.0).as_deref(), Some("tile"));
+                    assert_eq!(hit(ws, 77.0, 68.0, window).as_deref(), Some("tile"));
                     assert_eq!(ws.tiled_drag_handle_at(at(77.0, 68.0), window, |_| false), None);
-                    assert_eq!(hit(ws, 105.0, 68.0), None);
-                    assert_eq!(hit(ws, 77.0, 50.0), None);
+                    assert_eq!(hit(ws, 105.0, 81.0, window).as_deref(), Some("tile"));
+                    assert_eq!(hit(ws, 65.0, 68.0, window), None);
+                    assert_eq!(hit(ws, 250.0, 68.0, window), None);
+                    assert_eq!(hit(ws, 77.0, 50.0, window), None);
                     for (_, action) in button_rects(bar(pane), TILED) {
                         let p = action.center();
                         assert!(ws.button_at(p).is_some());
@@ -220,10 +224,10 @@ fn tiled_drag_handle_hits_only_the_visible_leading_slot() {
                     }
 
                     // A reveal can stay up in the slack below the bar, but its handle should not.
-                    ws.header_pointer(Some(at(77.0, 83.0)), cx);
-                    assert!(ws.header_pointer(Some(at(77.0, 81.0)), cx));
-                    assert!(!ws.header_pointer(Some(at(78.0, 80.0)), cx));
-                    assert!(ws.header_pointer(Some(at(77.0, 83.0)), cx));
+                    ws.header_pointer(Some(at(77.0, 83.0)), window, cx);
+                    assert!(ws.header_pointer(Some(at(77.0, 81.0)), window, cx));
+                    assert!(!ws.header_pointer(Some(at(78.0, 80.0)), window, cx));
+                    assert!(ws.header_pointer(Some(at(77.0, 83.0)), window, cx));
 
                     ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
                     ws.sidebar.snap(0.0);
@@ -233,18 +237,19 @@ fn tiled_drag_handle_hits_only_the_visible_leading_slot() {
                         0.0
                     };
                     assert_eq!(ws.sidebar_toggle_at(at(76.0 + lead, 68.0), window).as_deref(), Some("tile"));
-                    assert_eq!(hit(ws, 76.0 + lead, 68.0), None);
-                    assert_eq!(hit(ws, 109.0 + lead, 68.0).as_deref(), Some("tile"));
+                    assert_eq!(hit(ws, 76.0 + lead, 68.0, window), None);
+                    assert_eq!(hit(ws, 109.0 + lead, 68.0, window).as_deref(), Some("tile"));
 
                     ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
                     ws.settings.pane_headers = HeaderMode::Hidden;
                     ws.surface.header_shown.insert("tile".into(), Spring::new(0.0, Feel::Quick));
-                    assert_eq!(hit(ws, 77.0, 68.0), None);
+                    assert_eq!(hit(ws, 77.0, 68.0, window), None);
                     ws.settings.pane_headers = HeaderMode::Hover;
                     ws.surface.header_shown.get_mut("tile").unwrap().snap(0.5);
-                    assert_eq!(hit(ws, 77.0, 55.0).as_deref(), Some("tile"));
-                    assert_eq!(hit(ws, 77.0, 51.0), None);
-                    assert_eq!(hit(ws, 77.0, 74.0), None);
+                    assert_eq!(hit(ws, 77.0, 55.0, window).as_deref(), Some("tile"));
+                    assert_eq!(hit(ws, 77.0, 51.0, window), None);
+                    assert_eq!(hit(ws, 77.0, 74.0, window).as_deref(), Some("tile"));
+                    assert_eq!(hit(ws, 77.0, 76.0, window), None);
 
                     let float = b(65.0, 40.0, 180.0, 90.0);
                     ws.surface.placement.floats.push(Float {
@@ -254,7 +259,7 @@ fn tiled_drag_handle_hits_only_the_visible_leading_slot() {
                         blocks: vec!["a".into()],
                     });
                     ws.surface.painted.push(("a".into(), float));
-                    assert_eq!(hit(ws, 77.0, 55.0), None);
+                    assert_eq!(hit(ws, 77.0, 55.0, window), None);
 
                     ws.toolbar.header_buttons = [Some(b(60.0, 54.0, 32.0, 28.0)), Some(b(396.0, 54.0, 64.0, 28.0))];
                     assert_eq!(ws.header_action_band(bar(pane)), b(92.0, 54.0, 304.0, 28.0));
@@ -281,6 +286,46 @@ fn handle_has_room_after_sidebar_toggle_and_controls_or_is_omitted() {
     let hb = bar(b(4.0, 0.0, 140.0, 50.0));
     let title = title_bar(hb, lead, Some(toggle));
     assert_eq!(drag_handle_rect(title, title_max(title, &button_rects(hb, TILED))), None);
+}
+
+#[::core::prelude::v1::test]
+fn the_drag_pill_encloses_the_title_and_stops_before_the_buttons() {
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "the_drag_pill_encloses_the_title_and_stops_before_the_buttons",
+        |workspace, cx| {
+            workspace
+                .update(cx, |_, window, _| {
+                    let title = HeaderTitle::plain("sleep ~/projects/lab-alpha");
+                    let [mut icon_only, mut shortened, mut whole] = [0; 3];
+                    for width in 150..500 {
+                        let hb = bar(b(10., 30., width as f32, 200.));
+                        let layout = HeaderLayout { title: hb, toggle: None, buttons: button_rects(hb, TILED) };
+                        let max = layout.title_max();
+                        let pill = drag_pill_rect(&layout, title, window);
+                        let icon = drag_handle_rect(hb, max);
+                        let label = title_line(hb, title, [color(0); 2], max, true, window);
+                        let Some(label) = label.filter(|_| icon.is_some()) else {
+                            assert_eq!(pill, icon, "at {width}");
+                            icon_only += usize::from(pill.is_some());
+                            continue;
+                        };
+                        let (pill, end) = (pill.unwrap(), label.at.x + label.line.width);
+                        assert_eq!((pill.left(), pill.size.height), (hb.left() + px(6.), px(22.)));
+                        assert_eq!(pill.center().y, hb.center().y);
+                        assert!(pill.right() < layout.buttons[0].1.left(), "at {width}");
+                        assert!(pill.right() >= end + px(4.), "at {width}");
+                        if label.line.text.ends_with('…') {
+                            shortened += 1;
+                        } else if pill.right() == end + px(8.) {
+                            whole += 1;
+                        }
+                    }
+                    assert!(icon_only > 0 && shortened > 0 && whole > 0);
+                })
+                .unwrap();
+        },
+    );
 }
 
 #[::core::prelude::v1::test]

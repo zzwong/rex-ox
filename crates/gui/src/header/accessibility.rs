@@ -149,7 +149,7 @@ impl Workspace {
             {
                 let allow = (focused == Some(block) || hovered == Some(block)).then(|| self.header_allow(block));
                 let layout = self.tiled_header_layout(block, hb, allow);
-                let handle = self.shows_drag_handle(block, hb, hovered == Some(block));
+                let handle = self.shows_drag_handle(block, *r, hovered == Some(block), window);
                 append(Surface::Tiled(block), block, *r, layout, handle, window);
             }
         }
