@@ -9,8 +9,8 @@ use crate::{
     settings::{ToolbarBehavior, ToolbarLayout},
     tooltip::DELAY,
     workspace::tests::{
-        install_test_mirror, install_title_card_test_peer, show_test_snapshot, test_workspace_child,
-        test_workspace_root,
+        install_test_mirror, install_title_card_test_peer, pin_test_quick_tab, show_test_snapshot,
+        test_workspace_child, test_workspace_root,
     },
 };
 
@@ -29,7 +29,18 @@ struct PaintedCard {
     detail_glyphs: Vec<Bounds<ScaledPixels>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaneDrag {
+    Enabled,
+    QuickTerminal,
+    UnsupportedServer,
+}
+
 fn run(name: &str, test: impl FnOnce(&mut Fixture, &mut dyn FnMut() -> bool)) {
+    run_with_pane_drag(name, PaneDrag::Enabled, test);
+}
+
+fn run_with_pane_drag(name: &str, drag: PaneDrag, test: impl FnOnce(&mut Fixture, &mut dyn FnMut() -> bool)) {
     if !test_workspace_child(module_path!(), name, |_, _| {}) {
         return;
     }
@@ -54,10 +65,18 @@ fn run(name: &str, test: impl FnOnce(&mut Fixture, &mut dyn FnMut() -> bool)) {
                     "window_id":"w", "focused_block_id":"left", "layers":[{"layer_id":"base", "kind":"tiled", "blocks":[
                         {"block_id":"left", "flavor":shell, "label":"Local pane"},
                         {"block_id":"right", "flavor":shell, "label":ORIGINAL, "host":"lab-remote"}],
-                        "layout":{"split":{"direction":"horizontal", "ratio":0.65,
+                        "layout":{"split":{"direction":"horizontal",
+                            "ratio": if drag == PaneDrag::Enabled { 0.65 } else { 0.5 },
                             "before":{"block_id":"left"}, "after":{"block_id":"right"}}}}]
                 }]});
-                drop_queued = Some(install_title_card_test_peer(&mut ws, &rt, view, cx));
+                let pane_drag = drag != PaneDrag::UnsupportedServer;
+                drop_queued = Some(install_title_card_test_peer(&mut ws, &rt, view, pane_drag, cx));
+                if drag != PaneDrag::Enabled {
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                }
+                if drag == PaneDrag::QuickTerminal {
+                    pin_test_quick_tab(&mut ws);
+                }
                 ws.activity.load_front(
                     "s",
                     "right",
@@ -87,7 +106,7 @@ fn run(name: &str, test: impl FnOnce(&mut Fixture, &mut dyn FnMut() -> bool)) {
         assert_eq!(ws.pane_host_label("right"), Some("Lab Beta"));
     });
     f.capture();
-    assert!(f.read(|ws| ws.can_arm_tiled_drag("right")), "enable the drag pill in the fixture");
+    assert_eq!(f.read(|ws| ws.can_arm_tiled_drag("right")), drag == PaneDrag::Enabled);
     test(&mut f, &mut drop_queued.unwrap());
 }
 
@@ -199,7 +218,7 @@ impl Fixture {
         self.send(motion(title, None));
         assert!(self.capture().is_none(), "the card starts with a delay");
         self.advance(DELAY);
-        self.capture().expect("the card opens over an enabled pill")
+        self.capture().expect("the card opens over the title")
     }
 
     fn replace_title(&mut self, text: &str) {
@@ -292,6 +311,71 @@ fn pane_title_timer_requests_redraw_at_the_deadline() {
         f.advance(Duration::from_millis(1));
         assert!(notifications.get() > 0, "the hover timer must request a redraw without a forced draw");
         assert!(f.capture().is_some());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_opens_in_quick_terminal_without_a_drag_pill() {
+    assert_card_without_pane_drag(
+        "pane_title_card_opens_in_quick_terminal_without_a_drag_pill",
+        PaneDrag::QuickTerminal,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_opens_without_server_move_or_swap() {
+    assert_card_without_pane_drag("pane_title_card_opens_without_server_move_or_swap", PaneDrag::UnsupportedServer);
+}
+
+fn assert_card_without_pane_drag(name: &str, drag: PaneDrag) {
+    run_with_pane_drag(name, drag, |f, drop_queued| {
+        let title = f.title();
+        let icon = title - point(px(50. - TITLE_ICON_PAD - TITLE_TILE_WIDTH / 2.), px(0.));
+        let painted_icon = |f: &mut Fixture| {
+            f.app
+                .update_window(f.ws.into(), |_, window, cx| {
+                    let wash = alpha(f.root.read(cx).interface_theme().text, 0.08);
+                    let at = icon.scale(window.scale_factor());
+                    let scene = f.probe.capture(window);
+                    assert!(
+                        !scene
+                            .quads
+                            .iter()
+                            .any(|q| { q.background.as_solid() == Some(wash) && q.bounds.contains(&at) }),
+                        "no pill is painted"
+                    );
+                    scene.glyphs.iter().find(|g| g.bounds.contains(&at)).map(|g| g.tile.tile_id)
+                })
+                .unwrap()
+        };
+        let resting_icon = painted_icon(f).expect("the pane has an icon at rest");
+        for at in [title, icon] {
+            f.send(motion(at, None));
+            assert!(f.capture().is_none(), "the card starts with a delay");
+            f.advance(DELAY);
+            assert!(f.capture().is_some(), "the card opens at {at:?} without a drag pill");
+            assert_eq!(painted_icon(f), Some(resting_icon), "hover keeps the pane icon instead of four arrows");
+            f.read(|ws| assert!(ws.surface.drag_pill.is_none()));
+            f.send(motion(at - point(px(0.), px(HEADER / 2. - 1.)), None));
+            f.assert_hidden("blank space on the same header is outside the title and icon");
+        }
+        f.open();
+        f.update(Workspace::open_find);
+        assert!(f.capture().is_none(), "Find also hides a card without a drag pill");
+        f.advance(DELAY);
+        assert!(f.capture().is_none(), "Find prevents the card from reopening");
+        f.update(Workspace::close_find);
+        f.send(motion(title + point(px(0.), px(65.)), None));
+        f.open();
+        f.send(down(title, MouseButton::Left));
+        f.read(|ws| {
+            assert!(ws.surface.drag.is_none(), "the title press doesn't arm a pane drag");
+            assert_eq!(ws.chosen_pane(), Some("right"), "an ordinary header press focuses immediately");
+            assert_eq!(ws.surface.header_press, Some(title), "the press still arms the window grip in sidebar layout");
+        });
+        f.assert_hidden("the press closes the card");
+        f.send(up(title, MouseButton::Left));
+        assert!(!drop_queued());
     });
 }
 

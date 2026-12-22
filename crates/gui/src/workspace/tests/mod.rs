@@ -805,6 +805,7 @@ pub(crate) fn install_title_card_test_peer(
     ws: &mut Workspace,
     rt: &tokio::runtime::Runtime,
     snapshot: Value,
+    pane_drag: bool,
     cx: &mut Context<Workspace>,
 ) -> impl FnMut() -> bool + use<> {
     let (ctl, _, mut peer) = rt.block_on(test_control_peer());
@@ -812,7 +813,8 @@ pub(crate) fn install_title_card_test_peer(
     bootstrap_test_display(ws, "s", connection);
     mark_test_attached(ws);
     bootstrap_test_control(ws, ctl, connection);
-    ws.pane_drop_methods = Some(super::tiled_drag::protocol::MethodCache::test_methods(ws.incarnation(), connection));
+    let methods = super::tiled_drag::protocol::MethodCache::test_methods(ws.incarnation(), connection);
+    ws.pane_drop_methods = Some(if pane_drag { methods } else { methods.without_pane_drag() });
     let (tx, mut ordered) = super::ordered_queue::channel();
     ws.ordered_tx = Some(tx);
     show_test_snapshot(ws, snapshot);

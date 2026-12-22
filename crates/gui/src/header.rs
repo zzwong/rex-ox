@@ -71,7 +71,7 @@ use HeaderBtn::{Close, Dock, Float as FloatButton, Minimize, SplitDown, SplitRig
 #[derive(Default)]
 pub(crate) struct TitleHover {
     tracking: bool,
-    anchor: Option<(String, Bounds<Pixels>)>,
+    pub(crate) painted: Option<(String, TitleArea)>,
     rest: Option<(String, Instant)>,
 }
 
@@ -79,6 +79,24 @@ impl TitleHover {
     pub(crate) fn track(&mut self, tracking: bool) -> bool {
         self.rest.take_if(|_| !tracking);
         std::mem::replace(&mut self.tracking, tracking) != tracking
+    }
+}
+
+pub(crate) struct TitleArea {
+    icon: Option<Bounds<Pixels>>,
+    text: Option<Bounds<Pixels>>,
+}
+
+impl TitleArea {
+    fn contains(&self, at: Point<Pixels>) -> bool {
+        [self.icon, self.text].into_iter().flatten().any(|r| r.contains(&at))
+    }
+
+    fn bounds(&self) -> Option<Bounds<Pixels>> {
+        match (self.icon, self.text) {
+            (Some(icon), Some(text)) => Some(icon.union(&text)),
+            (icon, text) => icon.or(text),
+        }
     }
 }
 
@@ -542,6 +560,41 @@ fn title_line(
     Some(TitleLine { at: bar.origin + point(px(offset), px(0.0)), line, beside_icon })
 }
 
+fn shows_title_icon(max: f32, label: Option<&TitleLine>) -> bool {
+    max >= TITLE_MIN && label.is_none_or(|l| l.beside_icon)
+}
+
+fn title_area(
+    bar: Bounds<Pixels>,
+    label: Option<&TitleLine>,
+    icon: TitleIcon,
+    max: f32,
+    clip: Bounds<Pixels>,
+    window: &Window,
+) -> TitleArea {
+    let clipped = |bounds: Bounds<Pixels>| {
+        let bounds = bounds.intersect(&clip);
+        (!bounds.is_empty()).then_some(bounds)
+    };
+    let icon = shows_title_icon(max, label).then(|| {
+        let slot = title_icon(bar);
+        match icon {
+            TitleIcon::Shell { .. } | TitleIcon::Program(_) => {
+                tile_paint::centered(slot, tile_paint::dimensions(TITLE_TILE_HEIGHT), window)
+            }
+            TitleIcon::Glyph(_) | TitleIcon::Handle { .. } => {
+                Bounds::new(slot.center() - point(px(ICON / 2.), px(ICON / 2.)), size(px(ICON), px(ICON)))
+            }
+        }
+    });
+    let text = label.map(|l| {
+        let height = l.line.ascent + l.line.descent;
+        let top = l.at.y + (bar.size.height - height) / 2.0;
+        Bounds::new(point(l.at.x, top), size(l.line.width, height))
+    });
+    TitleArea { icon: icon.and_then(clipped), text: text.and_then(clipped) }
+}
+
 /// The icon and title at a bar's left, in no more than `max` width.
 fn paint_title(
     bar: Bounds<Pixels>,
@@ -558,7 +611,7 @@ fn paint_title(
     if let Some(TitleLine { at, line, .. }) = &label {
         let _ = line.paint(*at, bar.size.height, TextAlign::Left, None, window, cx);
     }
-    if max < TITLE_MIN || label.is_some_and(|l| !l.beside_icon) {
+    if !shows_title_icon(max, label.as_ref()) {
         return None;
     }
     let slot = title_icon(bar);
@@ -810,12 +863,12 @@ impl Workspace {
         let mut changed = surface.map(|(s, _, _)| s.key()) != old;
         if let Some((Surface::Tiled(block), _, p)) = surface
             && !changed
-            && let Some(area) = self.surface.painted_drag_pills.get(block)
         {
-            let crossed = |area: &Bounds<Pixels>| area.contains(&p) != previous.is_some_and(|p| area.contains(&p));
-            changed |= crossed(area);
-            if let Some((key, anchor)) = &self.surface.title_hover.anchor {
-                changed |= key == block && crossed(anchor);
+            if let Some(area) = self.surface.painted_drag_pills.get(block) {
+                changed |= area.contains(&p) != previous.is_some_and(|p| area.contains(&p));
+            }
+            if let Some((key, area)) = &self.surface.title_hover.painted {
+                changed |= key == block && (area.contains(p) != previous.is_some_and(|p| area.contains(p)));
             }
         }
         let btn = surface.and_then(|(s, r, p)| self.button_on(s, r, p)).map(|h| (h.key, h.btn));
@@ -1005,7 +1058,7 @@ impl Workspace {
             && (self.settings.pane_headers != HeaderMode::Hidden || self.painted_tiled_bar(block, pane).is_some())
     }
 
-    fn pill_pointer(
+    fn title_pointer(
         &self,
         block: &str,
         pointer: Option<Point<Pixels>>,
@@ -1016,13 +1069,23 @@ impl Workspace {
         let viewport = Bounds { origin: Point::default(), size: window.viewport_size() };
         (viewport.contains(&p)
             && self.header_live(block)
-            && self.can_arm_tiled_drag(block)
+            && !self.tiled_drag_obscured()
             && self.surface.drag.is_none()
             && !active_drag
             && !window.has_active_prompt()
             && !self.surface.float_shelf.occludes_point(p)
             && !self.over_folding_toolbar(p, window))
         .then_some(p)
+    }
+
+    fn pill_pointer(
+        &self,
+        block: &str,
+        pointer: Option<Point<Pixels>>,
+        window: &Window,
+        active_drag: bool,
+    ) -> Option<Point<Pixels>> {
+        self.title_pointer(block, pointer, window, active_drag).filter(|_| self.can_arm_tiled_drag(block))
     }
 
     /// The tiled pane whose last painted icon or title is under a stage press.
@@ -1162,12 +1225,6 @@ impl Workspace {
                 pill = Some(bounds);
             }
         }
-        if self.surface.title_hover.tracking
-            && let Some(pill) = pill
-            && self.surface.pointer.is_some_and(|p| pill.intersect(&r).contains(&p))
-        {
-            self.surface.title_hover.anchor = Some((block.to_owned(), pill.intersect(&r)));
-        }
         let fade = self.drag_pill_fade(block, pill.is_some(), now, moving);
         let icon = if let Some(bounds) = pill {
             let ground = contrast_bg.map(|bg| bg.with_wash(theme.text, 0.08));
@@ -1186,6 +1243,11 @@ impl Workspace {
         };
         let HeaderLayout { title, toggle, buttons } = layout;
         window.with_content_mask(Some(ContentMask { bounds: r }), |window| {
+            if hovered && self.surface.title_hover.tracking && self.header_live(block) {
+                let clip = window.content_mask().bounds;
+                let area = title_area(title, line.as_ref(), icon, title_max, clip, window);
+                self.surface.title_hover.painted = Some((block.to_owned(), area));
+            }
             if let Some(t) = toggle {
                 crate::bounds::painted("toggle-sidebar", t, window);
                 let hovered =
@@ -1372,12 +1434,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let anchor = self.surface.title_hover.anchor.take();
         if self.surface.drag.is_some() {
             self.surface.title_hover.track(false);
             return;
         }
         let Some((key, btn)) = self.surface.hovered_btn.clone() else {
+            let anchor = self.surface.title_hover.painted.as_ref().and_then(|(block, area)| {
+                let at = self.title_pointer(block, self.surface.pointer, window, cx.has_active_drag())?;
+                area.bounds().filter(|_| area.contains(at)).map(|bounds| (block.clone(), bounds))
+            });
             if let Some((anchor, card, show)) = self.title_tooltip(anchor, stage.size, interface, window, cx) {
                 *moving |= show < 1.0;
                 let placed = crate::tooltip::place(anchor, card.size, stage, crate::tooltip::Side::Below);
