@@ -858,6 +858,54 @@ class ProductDrag(DragCheck):
             self.bounds.wait_for("w:" + tab)
             time.sleep(0.6)
 
+    def hidden_drops(self, layout, tab, before):
+        """Move the same running tab from hidden to hidden, then into the shown session."""
+        label = "Lab Transit"
+        self.cli(["new", label, "-c", str(self.lab.home), "--", "/bin/sh", "-i"])
+        transit = next(s["session_id"] for s in self.sessions() if s["label"] == label)
+        try:
+            for source, destination, anchor in ((self.peer_session, transit, None), (transit, self.sid, before)):
+                self.surface = self.buffer(self.source)
+                if anchor is None:
+                    target = self.center("s:" + destination)
+                else:
+                    rect = self.bounds.wait_for("w:" + anchor)
+                    target = self.surface.x + rect.center[0], self.surface.y + rect.y + rect.h // 4
+                start = self.center(f"cached:{len(source)}:{source}:{tab}")
+                self.move_to_control(start)
+                attached = self.resources()[2][source]
+                origin = View.read(self.observer, source)
+                active = {sid: self.view(sid)["active_window_id"] for sid in (source, destination, self.sid)}
+                order = [row["window_id"] for row in self.view(destination)["windows"]]
+                order.insert(len(order) if anchor is None else order.index(anchor), tab)
+                fixture = self.fixtures[tab]
+                sample = fixture.sample(time.monotonic() + 8, self.lab.check_interrupt)
+                positions = {actor: len(path.read_text()) for actor, path in self.audits.items()}
+                self.drag("sidebar", "transfer", start, target, False)
+                self.wait_for("the hidden tab to land", lambda:
+                              [row["window_id"] for row in self.view(destination)["windows"]] == order)
+                self.wait_for("the temporary attachment to go away", lambda: self.resources()[2][source] == attached)
+                self.bounds.wait_gone(f"cached:{len(source)}:{source}:{tab}")
+                self.bounds.wait_for("w:" + active[self.sid])
+                need(all(self.view(sid)["active_window_id"] == wid for sid, wid in active.items()),
+                     "the drop changed an active tab")
+                landed = View.read(self.observer, destination)
+                need(landed.panes[tab] == origin.panes[tab] and all(
+                    landed.owners[pane] == origin.owners[pane] for pane in landed.panes[tab]),
+                    "the drop changed the moved tab's panes or their owners")
+                after = fixture.sample(time.monotonic() + 8, self.lab.check_interrupt)
+                need(after.grid == sample.grid and after.counts == sample.counts == (0, 0, 0),
+                     "the hidden drop changed the PTY grid or sent terminal input")
+                requests = self.requests(positions)
+                source_requests = requests["A"]
+                mutations = [name for name in source_requests if name not in TRANSFER_FOLLOWUPS]
+                need(mutations == ["session.attach", "session.transfer_window", "session.detach"],
+                     f"unexpected hidden drop requests: {requests}")
+                emit(phase="product", backend=self.backend, revision=self.args.revision, layout=layout,
+                     case="hidden-to-hidden" if anchor is None else "hidden-to-shown", status="pass", requests=requests)
+        finally:
+            self.observer.call("session.destroy", session_id=transit)
+
     def check_existing(self, case, tab, other, wid):
         lane = "sidebar" if self.layout in ("left", "right") else "toolbar"
         prefix = "w:" if lane == "sidebar" else "pill:"
@@ -1025,6 +1073,7 @@ class ProductDrag(DragCheck):
                 self.slot_drops(layout, beta, alpha)
                 self.surface = self.buffer(self.source)
                 self.product_case(layout, "transfer", beta, self.center("s:" + self.peer_session))
+                self.hidden_drops(layout, beta, alpha)
             if self.backend == "x11" and layout == "above":
                 self.product_case(layout, "lost", beta)
 

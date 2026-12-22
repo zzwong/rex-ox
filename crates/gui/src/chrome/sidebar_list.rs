@@ -895,7 +895,8 @@ impl Workspace {
                 crate::sidebar::FilteredSessionStatus::Loaded(matched_tabs) => {
                     let step = row_step / scale;
                     let lane = TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
-                    for (i, m) in matched_tabs.into_iter().enumerate() {
+                    let mut tabs = matched_tabs.into_iter().enumerate().peekable();
+                    while let Some((i, m)) = tabs.next() {
                         let wid = m.tab.window_id.clone();
                         let (position, lifted, moving) =
                             lane.as_ref().map_or((i as f32 * step, false, false), |lane| {
@@ -1061,9 +1062,14 @@ impl Workspace {
                                 .children(close)
                                 .children(hint)
                                 .when(!lifted && !s.collapsed, |d| {
-                                    // Every drop on the shown session is refused, so where it would land doesn't matter.
-                                    let slots = &self.tab_reorder;
-                                    d.children(slots.drop_slots(&host.canonical, &s.id, Some(&wid), None, slot_line))
+                                    let next = tabs.peek().map(|(_, m)| m.tab.window_id.as_str());
+                                    d.children(self.tab_reorder.drop_slots(
+                                        &host.canonical,
+                                        &s.id,
+                                        Some(&wid),
+                                        next,
+                                        slot_line,
+                                    ))
                                 })
                                 .on_mouse_down(
                                     MouseButton::Right,

@@ -1,7 +1,9 @@
 use super::*;
 use crate::{
     sidebar::SessionTabsState,
-    workspace::tests::{TestPeer, show_test_session, test_control_peer, with_test_workspace},
+    workspace::tests::{
+        TestPeer, connect_test_peer, reconnect_test_peer, show_test_session, test_control_peer, with_test_workspace,
+    },
 };
 use futures::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -82,17 +84,14 @@ async fn sibling_gone_refusal_and_timeout_never_issue_a_follow_up_mutation() {
         (&["w", "other"][..], Some(Err(anyhow::anyhow!("destination refused"))), Some("destination refused")),
         (&["w", "other"][..], Some(Err(control::Unanswered { waited: Duration::ZERO }.into())), None),
     ] {
-        let mut script = [Some(Ok(view("s", 4, tabs))), reply].into_iter().flatten();
-        let mut methods = ["session.view", "session.transfer_window"].into_iter();
         let outcome = job(42)
-            .transfer(|connection, method, args| {
+            .transfer(Ok(view("s", 4, tabs)), |connection, method, args| {
                 assert_eq!(connection, 42);
-                assert_eq!(Some(method), methods.next());
-                assert_eq!(args, if method == "session.view" { json!({"session_id":"s"}) } else { mutation() });
-                std::future::ready(script.next().expect("unexpected request"))
+                assert_eq!(method, "session.transfer_window");
+                assert_eq!(args, mutation());
+                std::future::ready(reply.expect("unexpected request"))
             })
             .await;
-        assert!(script.next().is_none(), "prewritten response left unread");
         if let Some(reason) = refusal {
             assert!(matches!(outcome, Outcome::Refused(refused) if refused.contains(reason)));
         } else {
@@ -103,30 +102,36 @@ async fn sibling_gone_refusal_and_timeout_never_issue_a_follow_up_mutation() {
 
 #[tokio::test]
 async fn a_source_read_timeout_does_not_imply_a_move_was_sent() {
-    let mut calls = 0;
     let outcome = job(42)
-        .transfer(|_, method, _| {
-            calls += 1;
-            assert_eq!(method, "session.view");
-            std::future::ready(Err(control::Unanswered { waited: Duration::ZERO }.into()))
+        .transfer(Err(control::Unanswered { waited: Duration::ZERO }.into()), |_, _, _| -> std::future::Ready<_> {
+            panic!("move after a source timeout")
         })
         .await;
-    assert_eq!(calls, 1);
     assert!(matches!(outcome, Outcome::Refused(reason) if reason.starts_with("Couldn't read the source session")));
 }
 
 #[tokio::test]
-async fn disconnect_before_the_mutation_reply_does_not_report_an_acknowledgment() {
-    let (ctl, _events, mut peer) = test_control_peer().await;
+async fn disconnect_during_a_hidden_move_releases_its_attachment_on_resume_without_retry() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
     let connection = ctl.connection();
+    let attachments = Attachments::new(ctl.clone(), connection, "shown".into());
     let (tx, mut replies) = mpsc::unbounded_channel();
-    tokio::join!(job(connection).run(&ctl, &tx, 1), async {
-        let id = request(&mut peer, "session.view", json!({"session_id":"s"})).await;
-        send(&mut peer, json!({"type":"response", "id":id, "seq":0, "payload":view("s",4,&["w","other"])})).await;
+    tokio::join!(job(connection).run(&attachments, &tx, 1), async {
+        let id = request(&mut peer, "session.attach", json!({"session_id":"s"})).await;
+        send(&mut peer, json!({"type":"response", "id":id, "seq":0, "payload":{"view":view("s",4,&["w","other"])}}))
+            .await;
         request(&mut peer, "session.transfer_window", mutation()).await;
         drop(peer);
     });
     assert!(matches!(replies.try_recv(), Ok(Msg::TabTransferred { outcome: Outcome::NotConfirmed, .. })));
+    let mut peer = reconnect_test_peer(&listener, &ctl, true).await;
+    let (guard, resumed) = attachments.reconnect(ctl.connection(), connection).await.unwrap();
+    assert!(resumed);
+    drop(guard);
+    let id = request(&mut peer, "session.detach", json!({"session_id":"s"})).await;
+    send(&mut peer, json!({"type":"response", "id":id, "seq":0, "payload":{}})).await;
+    assert!(tokio::time::timeout(Duration::from_millis(70), peer.next()).await.is_err());
     assert!(replies.try_recv().is_err());
     ctl.close();
 }
@@ -139,13 +144,14 @@ fn a_lost_transfer_reply_warns_the_origin_after_the_link_goes_down() {
         let (queue, mut jobs) = ordered_queue::channel();
         ws.update(cx, |ws, _, cx| {
             setup_source(ws, &ctl, rt.handle(), queue);
-            ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, cx);
+            ws.start_tab_transfer(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, false, cx).unwrap();
         })
         .unwrap();
         let Ok(Ordered::TransferTab(transfer, None)) = jobs.try_recv() else { panic!("drop was not submitted") };
         let (tx, mut messages) = mpsc::unbounded_channel();
+        let attachments = Attachments::new(ctl.clone(), ctl.connection(), "s".into());
         rt.block_on(async {
-            tokio::join!(transfer.run(&ctl, &tx, 1), async {
+            tokio::join!(transfer.run(&attachments, &tx, 1), async {
                 let id = request(&mut peer, "session.view", json!({"session_id":"s"})).await;
                 send(&mut peer, json!({"type":"response", "id":id, "seq":0, "payload":view("s",4,&["w","other"])}))
                     .await;
@@ -375,7 +381,8 @@ fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
                 load_sessions(ws, &["s", "d"]);
                 let stamp = Stamp { incarnation: 1, connection: ctl.connection() };
 
-                ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, cx);
+                ws.start_tab_transfer(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, false, cx)
+                    .unwrap();
                 assert!(jobs.try_recv().is_ok());
                 ws.tab_transferred(stamp, Outcome::Moved { source_revision: 5, destination_revision: 11 }, cx);
                 assert!(!ws.is_switching());
@@ -416,7 +423,8 @@ fn a_destination_window_takes_the_flags_even_if_it_saw_the_move_before_confirmat
                     setup_source(ws, &ctl, rt.handle(), queue);
                     ws.attention = crate::attention::Store::at(Some(path.clone()), ws.endpoint());
                     ws.attention.set_tab("s", "w", flags);
-                    ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, cx);
+                    ws.start_tab_transfer(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, false, cx)
+                        .unwrap();
                 })
                 .unwrap();
             let dest = open_test_workspace(rt.handle(), cx);
@@ -527,10 +535,16 @@ fn acknowledgment_carries_pruned_flags_and_rejects_old_shown_cached_and_switch_v
                     assert!(!ws.can_transfer_tab(&scope, "w"));
                     ws.tab_transfers.finish_new_window(stamp);
                     let navigated = Scope { navigation: scope.navigation + 1, ..scope.clone() };
-                    ws.transfer_tab_to_session(navigated, "w".into(), "d".into(), None, cx);
-                    ws.transfer_tab_to_session(scope.clone(), "w".into(), "missing".into(), None, cx);
+                    assert_eq!(
+                        ws.start_tab_transfer(navigated, "w".into(), "d".into(), None, false, cx),
+                        Err(NotSent::NotReady)
+                    );
+                    assert_eq!(
+                        ws.start_tab_transfer(scope.clone(), "w".into(), "missing".into(), None, false, cx),
+                        Err(NotSent::NotReady)
+                    );
                     assert!(rx.try_recv().is_err());
-                    ws.transfer_tab_to_session(scope, "w".into(), "d".into(), None, cx);
+                    ws.start_tab_transfer(scope, "w".into(), "d".into(), None, false, cx).unwrap();
                     assert!(matches!(rx.try_recv(), Ok(Ordered::TransferTab(..))));
                     assert!(ws.tab_for_new_window(Some("w")).is_err());
                     ws.on_view(view("s", 4, &["other"]));

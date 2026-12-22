@@ -655,9 +655,7 @@ fn tab_transfer_refusal(why: NotSent) -> Refusal {
     match why {
         NotSent::Unavailable(why) => tab_move_refusal(why),
         NotSent::NotReady => refused(TAB_MOVE_NOT_READY),
-        NotSent::Disconnected | NotSent::OtherHost | NotSent::Closing | NotSent::SourceNotShown => {
-            refused(why.message())
-        }
+        NotSent::Disconnected | NotSent::OtherHost | NotSent::Closing => refused(why.message()),
     }
 }
 
