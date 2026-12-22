@@ -59,12 +59,6 @@ impl Ends {
         }
     }
 
-    /// Without either mark, the exit of a pane that leaves with its tab can't explain the empty session.
-    pub fn forget(&mut self, block: &str) {
-        self.typed.take_if(|(typed, _)| typed == block);
-        self.launched.take_if(|launched| launched == block);
-    }
-
     pub fn typed(&mut self, block: &str, now: Instant) {
         self.exited = None;
         match &mut self.typed {

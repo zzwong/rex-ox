@@ -122,15 +122,14 @@ to the program. Only the first pane gets this setting.
 Without `--hold`, the usual **Closing last tab** behavior in
 **Settings > Interface > Closing tabs** applies. If the first view the window
 receives includes the launched pane, its exit can count as closing the last
-tab even when you did not type into it. This no longer applies after you try
-to move its tab to another session, even if the move fails. A window opened
-with any of these options ends with its session: when the session closes, the window
-closes too, instead of showing another session. Moving the only tab to
-another session can close the session it leaves. Once the app asks Rex for
-that close, the window no longer ends with that session, even if Rex
-refuses or doesn't answer. If the app keeps the session instead, the window
-still ends with it. In its new session, the moved program counts as any
-other: its exit doesn't close the window.
+tab even when you did not type into it. A window opened with any of these
+options ends with its session: when the session closes, the window closes
+too, instead of showing another session. Moving the only tab to another
+session can close the session it leaves. Once the app asks Rex for that
+close, the window no longer ends with that session, even if Rex refuses or
+doesn't answer. If the app keeps the session instead, the window still ends
+with it. In its new session, the moved program counts as any other: its
+exit doesn't close the window.
 
 With **Closing last tab** set to **Close session**, if the app confirms
 that the exit left the host's only session empty with no detached programs,

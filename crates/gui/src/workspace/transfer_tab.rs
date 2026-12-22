@@ -461,9 +461,6 @@ impl Workspace {
             cx.notify();
             return Err(NotSent::Disconnected);
         }
-        if let Some(moving) = self.displayed.snapshot().window(&tab) {
-            moving.blocks().filter_map(|block| block.id()).for_each(|block| self.ends.forget(block));
-        }
         let stamp = Stamp { incarnation: scope.incarnation, connection: scope.connection };
         self.tab_transfers.pending = Some(Pending::ToSession {
             stamp,
