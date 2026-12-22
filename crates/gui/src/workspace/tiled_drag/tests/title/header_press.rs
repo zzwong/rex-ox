@@ -95,7 +95,7 @@ fn a_quick_press_on_an_inactive_float_title_focuses_it() {
             .update(cx, |ws, window, _| {
                 assert_eq!(ws.stage_focused_block(), Some("target"));
                 let viewport = Bounds::new(at(0., 0.), window.viewport_size());
-                let nodes = ws.pane_header_nodes(&ws.surface.painted, at(0., 0.), None, viewport, window);
+                let nodes = ws.pane_header_nodes(&ws.surface.painted, at(0., 0.), None, viewport, false, window);
                 let bounds = nodes.iter().find(|n| n.node.value() == Some(title)).unwrap().node.bounds().unwrap();
                 let scale = f64::from(window.scale_factor());
                 let y = ((bounds.y0 + bounds.y1) / (2. * scale)) as f32;

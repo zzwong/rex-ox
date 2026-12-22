@@ -489,6 +489,12 @@ impl Workspace {
             let finger = ev.source == ScrollSource::Pointer && gpui_linux::current_scroll_is_finger();
             if phase == DispatchPhase::Capture {
                 let _ = key.update(&this, cx, |ws, cx| {
+                    let delta = ev.delta.pixel_delta(px(1.0));
+                    if [delta.x, delta.y].into_iter().map(Pixels::as_f32).any(|d| d.is_finite() && d != 0.0)
+                        && ws.surface.title_hover.track(false)
+                    {
+                        ws.redraw_entered_stage(cx);
+                    }
                     if ws.pane_drag_captures_pointer() {
                         if main {
                             ws.sidebar_swipe.reset();
@@ -746,14 +752,12 @@ impl Workspace {
             self.redraw_entered_stage(cx);
             return;
         }
-        let pill = (main && ev.button == MouseButton::Left && !self.over_folding_toolbar(ev.position, window))
-            .then(|| self.tiled_drag_handle_at(ev.position, window, |block| self.can_drag_tiled(block)))
-            .flatten();
-        if let Some(block) = &pill
-            && self.can_arm_tiled_drag(block)
+        if main
+            && ev.button == MouseButton::Left
+            && let Some(block) = self.tiled_drag_handle_at(ev.position, window, cx)
         {
             self.press_elsewhere(ev, window, cx);
-            if self.arm_tiled_drag(block.clone(), ev.position) {
+            if self.arm_tiled_drag(block, ev.position) {
                 self.hover_link(None, false, cx);
                 cx.stop_propagation();
                 cx.notify();
@@ -884,11 +888,13 @@ impl Workspace {
         self.focus_pane(&block, cx);
         if on_header.is_some() {
             if main && ev.button == MouseButton::Left {
+                let pill = (!self.over_folding_toolbar(ev.position, window))
+                    .then(|| self.tiled_drag_title_at(ev.position, window))
+                    .flatten();
                 let kind = if pill.as_ref() == Some(&block) { "pane-drag" } else { "header" };
                 if self.double_click(&format!("{kind}:{block}")) {
                     self.command_on(&block, Command::RenamePane, window, cx);
                 } else if self.settings.toolbar_layout.has_sidebar() && pill.is_none() {
-                    // An overlay can block a pane drag without turning its title into a window grip.
                     self.surface.header_press = Some(ev.position);
                 }
             }

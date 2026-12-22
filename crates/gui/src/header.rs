@@ -1005,12 +1005,43 @@ impl Workspace {
             && (self.settings.pane_headers != HeaderMode::Hidden || self.painted_tiled_bar(block, pane).is_some())
     }
 
+    fn pill_pointer(
+        &self,
+        block: &str,
+        pointer: Option<Point<Pixels>>,
+        window: &Window,
+        active_drag: bool,
+    ) -> Option<Point<Pixels>> {
+        let p = pointer?;
+        let viewport = Bounds { origin: Point::default(), size: window.viewport_size() };
+        (viewport.contains(&p)
+            && self.header_live(block)
+            && self.can_arm_tiled_drag(block)
+            && self.surface.drag.is_none()
+            && !active_drag
+            && !window.has_active_prompt()
+            && !self.surface.float_shelf.occludes_point(p)
+            && !self.over_folding_toolbar(p, window))
+        .then_some(p)
+    }
+
     /// The tiled pane whose last painted icon or title is under a stage press.
-    pub(crate) fn tiled_drag_handle_at(
+    pub(crate) fn tiled_drag_handle_at(&self, p: Point<Pixels>, window: &mut Window, cx: &App) -> Option<String> {
+        self.tiled_title_at(p, window, |block, window| {
+            self.pill_pointer(block, Some(p), window, cx.has_active_drag()).is_some()
+        })
+    }
+
+    /// An overlay can hide the pill without turning the title into a window grip.
+    pub(crate) fn tiled_drag_title_at(&self, p: Point<Pixels>, window: &mut Window) -> Option<String> {
+        self.tiled_title_at(p, window, |block, _| self.header_live(block) && self.can_drag_tiled(block))
+    }
+
+    fn tiled_title_at(
         &self,
         p: Point<Pixels>,
         window: &mut Window,
-        can_drag_tiled: impl FnOnce(&str) -> bool,
+        eligible: impl FnOnce(&str, &Window) -> bool,
     ) -> Option<String> {
         if self.surface.float_shelf.covers_point(p) {
             return None;
@@ -1019,11 +1050,8 @@ impl Workspace {
             return None;
         };
         let viewport = Bounds { origin: Point::default(), size: window.viewport_size() };
-        (viewport.contains(&p)
-            && self.header_live(block)
-            && self.surface.painted_drag_pills.get(block)?.contains(&p)
-            && can_drag_tiled(block))
-        .then(|| block.to_owned())
+        (viewport.contains(&p) && self.surface.painted_drag_pills.get(block)?.contains(&p) && eligible(block, window))
+            .then(|| block.to_owned())
     }
 
     /// Sample once before GPUI builds the tree so paint and accessibility use the same frame.
@@ -1127,7 +1155,10 @@ impl Workspace {
         {
             let hit = pill_hit_area(hb, r, bounds).intersect(&window.content_mask().bounds);
             self.surface.painted_drag_pills.insert(block.to_owned(), hit);
-            if hovered && self.surface.pointer.is_some_and(|p| hit.contains(&p)) && self.can_arm_tiled_drag(block) {
+            if self
+                .pill_pointer(block, self.surface.pointer.filter(|_| hovered), window, cx.has_active_drag())
+                .is_some_and(|p| hit.contains(&p))
+            {
                 pill = Some(bounds);
             }
         }
@@ -1322,14 +1353,14 @@ impl Workspace {
         let show = crate::tooltip::show_for(rest, self.motion)?;
         let title = self.block_presentation(block).title;
         let folder = self.activity.terminals.get(block).and_then(|term| {
-            let cwd = term.cwd.as_deref().filter(|s| !s.is_empty())?;
-            let folder = crate::block_view::title_directory(cwd, term.home.as_deref());
-            (!title.ends_with(cwd) && !title.ends_with(&folder)).then_some(folder)
+            let cwd = term.cwd.as_deref().and_then(crate::activity::clean_title_text)?;
+            let home = term.home.as_deref().and_then(crate::activity::clean_title_text);
+            let folder = crate::block_view::title_directory(&cwd, home.as_deref());
+            (!title.ends_with(&cwd) && !title.ends_with(&folder)).then_some(folder)
         });
-        let host = self.pane_host_label(block).map(str::to_owned);
-        let rows = std::iter::once((title, alpha(theme.text, show)))
-            .chain(folder.into_iter().chain(host).map(|text| (text, alpha(theme.muted, show))));
-        Some((bounds, crate::tooltip::Card::wrapped(rows, stage, window)?, show))
+        let details = [folder.as_deref(), self.pane_host_label(block)];
+        let ink = [theme.text, theme.muted].map(|rgb| alpha(rgb, show));
+        Some((bounds, crate::tooltip::Card::pane_title(&title, details, ink, stage, window)?, show))
     }
 
     pub fn paint_tooltip(
@@ -1347,7 +1378,6 @@ impl Workspace {
             return;
         }
         let Some((key, btn)) = self.surface.hovered_btn.clone() else {
-            let anchor = anchor.filter(|_| !cx.has_active_drag() && !self.drag_obscured_by_overlay());
             if let Some((anchor, card, show)) = self.title_tooltip(anchor, stage.size, interface, window, cx) {
                 *moving |= show < 1.0;
                 let placed = crate::tooltip::place(anchor, card.size, stage, crate::tooltip::Side::Below);

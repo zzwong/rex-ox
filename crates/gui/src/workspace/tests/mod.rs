@@ -801,6 +801,46 @@ pub(crate) fn show_test_session(ws: &mut Workspace, session: &str) {
     ws.displayed.finish_switch(confirmed);
 }
 
+pub(crate) fn install_title_card_test_peer(
+    ws: &mut Workspace,
+    rt: &tokio::runtime::Runtime,
+    snapshot: Value,
+    cx: &mut Context<Workspace>,
+) -> impl FnMut() -> bool + use<> {
+    let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+    let connection = ctl.connection();
+    bootstrap_test_display(ws, "s", connection);
+    mark_test_attached(ws);
+    bootstrap_test_control(ws, ctl, connection);
+    ws.pane_drop_methods = Some(super::tiled_drag::protocol::MethodCache::test_methods(ws.incarnation(), connection));
+    let (tx, mut ordered) = super::ordered_queue::channel();
+    ws.ordered_tx = Some(tx);
+    show_test_snapshot(ws, snapshot);
+
+    let (tx, mut msgs) = mpsc::unbounded_channel();
+    let original = std::mem::replace(&mut ws.msg_tx, tx);
+    ws.reset_pane_hosts(Some(connection));
+    ws.observe_pane_hosts();
+    let msg = rt.block_on(async {
+        let req = drag_resize::request_method(&mut peer, "hosts.list").await;
+        drag_resize::reply(&mut peer, req["id"].clone(), json!({"hosts":[{"id":"lab-remote","label":"Lab Beta"}]}))
+            .await;
+        tokio::time::timeout(Duration::from_secs(5), msgs.recv()).await.unwrap().unwrap()
+    });
+    ws.msg_tx = original;
+    assert!(matches!(msg, Msg::PaneHosts(_)));
+    ws.on_msg(msg, cx);
+    move || {
+        let _keep_connected = &peer;
+        while let Ok(job) = ordered.try_recv() {
+            if matches!(job, super::Ordered::PaneDrop(_)) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// Admit a synthetic snapshot without launching followers or other view effects.
 pub(crate) fn show_test_snapshot(ws: &mut Workspace, snapshot: Value) {
     let admitted = ws.displayed.admit(snapshot, &ws.sidebar_state).expect("fixture view must be admissible");

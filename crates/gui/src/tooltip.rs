@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod hover_tips;
+mod title_card;
 pub(crate) use hover_tips::{HoverCallbacks, HoverTips, SidebarOverlay};
 
 /// How long a pointer rests on a control before its tooltip comes up. Every
@@ -338,7 +339,7 @@ impl Element for Gated {
 
 enum CardText {
     Control(Box<ShapedLine>, Option<crate::keycaps::Keycaps>),
-    Wrapped(Vec<WrappedLine>),
+    PaneTitle(Vec<ShapedLine>),
 }
 
 /// A tooltip's text, shaped and ready to place.
@@ -361,26 +362,6 @@ impl Card {
         let gap = if hint_line.is_some() { 10.0 } else { 0.0 };
         let w = label_line.width + px(gap) + hint_line.as_ref().map_or(px(0.0), |l| l.width) + 2 * CARD_PAD;
         Self { text: CardText::Control(Box::new(label_line), hint_line), size: size(w, px(HEIGHT)) }
-    }
-
-    pub(crate) fn wrapped(
-        rows: impl IntoIterator<Item = (String, Hsla)>,
-        stage: Size<Pixels>,
-        window: &mut Window,
-    ) -> Option<Self> {
-        let limit = (stage.width - px(2.0 * EDGE)).min(px(320.0)) - 2 * CARD_PAD;
-        let height = stage.height - px(2.0 * EDGE);
-        if limit <= px(0.0) || height < WRAPPED_LINE + 2 * WRAPPED_INSET {
-            return None;
-        }
-        let mut lines = Vec::new();
-        for (text, ink) in rows {
-            let run = ui_run(&text, ink, FontWeight::NORMAL);
-            lines.extend(window.text_system().shape_text(text.into(), px(12.0), &[run], Some(limit), None).ok()?);
-        }
-        let w = lines.iter().map(|l| l.width()).max().unwrap_or_default() + 2 * CARD_PAD;
-        let h = lines.iter().map(|l| l.size(WRAPPED_LINE).height).sum::<Pixels>() + 2 * WRAPPED_INSET;
-        Some(Self { text: CardText::Wrapped(lines), size: size(w, h.min(height)) })
     }
 
     pub(crate) fn paint(
@@ -422,11 +403,11 @@ impl Card {
                     keys.paint(at, window, cx);
                 }
             }
-            CardText::Wrapped(lines) => window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+            CardText::PaneTitle(lines) => window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
                 let mut y = b.top() + WRAPPED_INSET;
                 for line in lines {
                     let _ = line.paint(point(x, y), WRAPPED_LINE, TextAlign::Left, None, window, cx);
-                    y += line.size(WRAPPED_LINE).height;
+                    y += WRAPPED_LINE;
                 }
             }),
         }
