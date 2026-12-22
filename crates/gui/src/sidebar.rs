@@ -327,6 +327,11 @@ impl SidebarState {
             if self.older_than_tab_transfer(session, *revision))
     }
 
+    /// Whether the list is still old and no read of it is under way, as after a failed one.
+    pub(crate) fn needs_read_after_transfer(&self, session: &str) -> bool {
+        self.tabs_older_than_transfer(session) && !self.refresh_in_flight.contains(session)
+    }
+
     pub(crate) fn reset_tab_transfer_floors(&mut self) {
         self.tab_transfer_floors = Default::default();
     }

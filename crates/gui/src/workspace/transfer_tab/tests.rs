@@ -528,13 +528,7 @@ fn acknowledgment_carries_pruned_flags_and_rejects_old_shown_cached_and_switch_v
                     ws.tab_transfers.finish_new_window(stamp);
                     let navigated = Scope { navigation: scope.navigation + 1, ..scope.clone() };
                     ws.transfer_tab_to_session(navigated, "w".into(), "d".into(), None, cx);
-                    ws.transfer_tab_to_session(
-                        ws.tab_transfer_scope().unwrap(),
-                        "w".into(),
-                        "missing".into(),
-                        None,
-                        cx,
-                    );
+                    ws.transfer_tab_to_session(scope.clone(), "w".into(), "missing".into(), None, cx);
                     assert!(rx.try_recv().is_err());
                     ws.transfer_tab_to_session(scope, "w".into(), "d".into(), None, cx);
                     assert!(matches!(rx.try_recv(), Ok(Ordered::TransferTab(..))));

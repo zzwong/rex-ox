@@ -12,7 +12,7 @@ use crate::{
 const NOT_CONFIRMED: &str = "Tab move not confirmed; check both sessions";
 pub(crate) const NOT_CONNECTED: &str = "Couldn't move the tab: not connected";
 /// The code `not_found` doesn't say which one is gone, and Rex's text names it by an internal ID.
-const SLOT_GONE: &str = "Couldn't move the tab: a tab or session there has closed.";
+const SLOT_GONE: &str = "Couldn't move the tab: a tab or session is no longer available.";
 pub(crate) const TAB_MOVE_STALE: &str = "Tab move is no longer available";
 
 /// Why a move to another session sent nothing.
@@ -246,8 +246,16 @@ impl Workspace {
             // Released before a paint could show where the tab would land.
             (Ok(()), _) if target.slot && !self.tab_reorder.slot_line_shown() => {}
             (Ok(()), Some(scope)) => self.transfer_tab_to_session(scope, tab, target.session, target.before, cx),
-            (checked, _) => {
-                self.toast(checked.err().unwrap_or(NotSent::NotReady).message(), false);
+            (checked, scope) => {
+                let why = checked.err().unwrap_or(NotSent::NotReady);
+                if *slot
+                    && why == NotSent::NotReady
+                    && scope.is_some_and(|scope| self.current_tab_scope(&scope))
+                    && self.sidebar_state.needs_read_after_transfer(session)
+                {
+                    self.refresh_tab_session(session, u64::MAX);
+                }
+                self.toast(why.message(), false);
                 cx.notify();
             }
         }

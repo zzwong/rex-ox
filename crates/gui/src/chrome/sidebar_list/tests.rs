@@ -1127,15 +1127,19 @@ fn scrolling_to_the_last_tab_restores_its_menu_target() {
     );
 }
 
+/// The lower of a shade's contrasts with the plain and the lit row.
+fn worst_contrast(theme: &Theme, shade: u32) -> f32 {
+    let on = |row| crate::themes::contrast_ratio(shade, row);
+    on(theme.chrome).min(on(super::row_fill(theme, 1.0)))
+}
+
 #[test]
 fn a_slot_line_stands_out_from_the_rows_it_sits_between() {
     for theme in [Theme::kiln(), Theme::paper()] {
         for high_contrast in [false, true] {
             let theme = theme.for_interface_with_contrast(true, theme.dark, high_contrast);
             let line = super::slot_line_color(&theme);
-            for row in [theme.chrome, super::row_fill(&theme, 1.0)] {
-                assert!(crate::themes::contrast_ratio(line, row) >= 3.0, "{}: #{line:06x} on #{row:06x}", theme.name);
-            }
+            assert!(worst_contrast(&theme, line) >= 3.0, "{}: #{line:06x}", theme.name);
         }
     }
     assert_eq!(super::slot_line_color(&Theme::kiln()), Theme::kiln().accent, "a readable accent is left alone");
@@ -1143,19 +1147,14 @@ fn a_slot_line_stands_out_from_the_rows_it_sits_between() {
 
 #[test]
 fn a_slot_line_reads_on_both_rows_whenever_a_shade_can() {
-    let worst = |theme: &Theme, shade| {
-        [theme.chrome, super::row_fill(theme, 1.0)]
-            .map(|row| crate::themes::contrast_ratio(shade, row))
-            .into_iter()
-            .fold(f64::INFINITY, |a, b| a.min(b.into()))
-    };
     let gray = "background = 888888\nforeground = ffffff\ncursor-color = 440000";
     let gray = crate::themes::parse("gray", gray);
     let line = super::slot_line_color(&gray);
-    assert!(worst(&gray, line) >= 3.0, "#{line:06x} reaches {}", worst(&gray, line));
+    assert!(worst_contrast(&gray, line) >= 3.0, "#{line:06x} reaches {}", worst_contrast(&gray, line));
 
     let split = Theme { chrome: 0x404040, raised: 0xffffff, accent: 0x440000, ..Theme::kiln() };
-    let best = (0..=0xff).map(|gray| worst(&split, gray * 0x010101)).fold(0.0, f64::max);
+    let best = (0..=0xff).map(|gray| worst_contrast(&split, gray * 0x010101)).fold(0.0, f32::max);
     let line = super::slot_line_color(&split);
-    assert!(best < 3.0 && worst(&split, line) > best - 0.2, "#{line:06x} reaches {} of {best}", worst(&split, line));
+    let reached = worst_contrast(&split, line);
+    assert!(best < 3.0 && reached > best - 0.2, "#{line:06x} reaches {reached} of {best}");
 }

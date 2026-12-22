@@ -450,6 +450,7 @@ impl TabReorder {
 
     fn arm(&mut self, scope: Option<Scope>, track: Rc<Track>, tab: String, start: f32, press: Point<Pixels>) {
         self.landing = None;
+        self.labels.forget_line();
         let origin = track.area.get().origin;
         self.drag = Some(Drag {
             scope,

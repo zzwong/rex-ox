@@ -189,7 +189,7 @@ fn a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once() {
             let stamp = Stamp { incarnation: ws.incarnation(), connection: ws.accepted_epoch() };
             ws.tab_transferred(stamp, outcome, cx);
             let said = ws.toast.take().unwrap().text.to_string();
-            assert_eq!(said, "Couldn't move the tab: a tab or session there has closed.");
+            assert_eq!(said, "Couldn't move the tab: a tab or session is no longer available.");
             assert!(!ws.tab_transfer_pending());
         })
         .unwrap();
@@ -302,6 +302,85 @@ fn an_old_tab_list_takes_no_drop_between_its_tabs() {
     });
 }
 
+#[::core::prelude::v1::test]
+fn a_refused_drop_reads_an_old_tab_list_again_once() {
+    fixture("a_refused_drop_reads_an_old_tab_list_again_once", |ws, cx, _| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
+        let (queue, mut jobs) = ordered_queue::channel();
+        let (tx, mut replies) = mpsc::unbounded_channel();
+        ws.update(cx, |ws, _, _| {
+            show_active(ws, &ctl, rt.handle(), queue);
+            load_sessions(ws, &["s", "birch", "d"]);
+            ws.sidebar_state.cache_view("birch", &view("birch", 4, &["b1", "b2"]));
+            ws.msg_tx = tx;
+            ws.sidebar_state.note_tab_transfer("birch", 9);
+            ws.refresh_tab_session("birch", 9);
+        })
+        .unwrap();
+        draw(cx);
+        let reads = |peer: &mut TestPeer| {
+            rt.block_on(async {
+                let mut ids = Vec::new();
+                while let Ok(frame) = tokio::time::timeout(Duration::from_millis(70), peer.next()).await {
+                    let sent: Value = serde_json::from_str(&frame.unwrap().unwrap().into_text().unwrap()).unwrap();
+                    assert_ne!(sent["method"], "session.transfer_window");
+                    if sent["method"] == "session.view" && sent["payload"]["session_id"] == "birch" {
+                        ids.push(sent["id"].clone());
+                    }
+                }
+                ids
+            })
+        };
+        let mut answer = |cx: &mut VisualTestContext, peer: &mut TestPeer, mut reply: Value| {
+            reply["type"] = json!("response");
+            reply["seq"] = json!(0);
+            let read = rt.block_on(async {
+                send(peer, reply).await;
+                loop {
+                    let sent = tokio::time::timeout(Duration::from_secs(2), replies.recv()).await.unwrap().unwrap();
+                    if matches!(&sent, Msg::SessionView { session, .. } if session == "birch") {
+                        return sent;
+                    }
+                }
+            });
+            ws.update(cx, |ws, _, cx| ws.on_msg(read, cx)).unwrap();
+            draw(cx);
+        };
+        let (from, to) = (at(cx, "sidebar-title:w:other"), slot(cx, "session-name:birch", 1, 0.25));
+        let mut refused = |cx: &mut VisualTestContext| {
+            drag(cx, from, to, SLOW);
+            release(cx, to);
+            let said = ws.update(cx, |ws, _, _| ws.toast.take().map(|toast| toast.text.to_string())).unwrap();
+            assert_eq!(said.as_deref(), Some("Waiting for the session to update"));
+            assert_unmoved(ws, cx, &mut jobs, "an old list");
+        };
+
+        let first = reads(&mut peer);
+        assert_eq!(first.len(), 1, "the read after the move");
+        refused(cx);
+        assert!(reads(&mut peer).is_empty(), "a read was already under way");
+        answer(cx, &mut peer, json!({"id": first[0], "error": {"code": "internal", "message": "fixture"}}));
+        assert!(reads(&mut peer).is_empty(), "a drop during the read queued another");
+        refused(cx);
+        refused(cx);
+        let again = reads(&mut peer);
+        assert_eq!(again.len(), 1, "reads after two refused drops");
+        answer(cx, &mut peer, json!({"id": again[0], "payload": view("birch", 9, &["b1", "b3", "b2"])}));
+        assert!(reads(&mut peer).is_empty(), "the list is current");
+        drag(cx, from, to, SLOW);
+        release(cx, to);
+        let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("the drop sent no move") };
+        assert_eq!((job.destination.as_str(), job.before.as_deref()), ("birch", Some("b3")));
+        ctl.close();
+    });
+}
+
+fn press(window: &mut Window, cx: &mut App, at: Point<Pixels>) {
+    let down = MouseDownEvent { button: MouseButton::Left, position: at, click_count: 1, ..Default::default() };
+    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+}
+
 /// Called inside one update, so nothing is painted between the two events.
 fn move_and_release(window: &mut Window, cx: &mut App, to: Point<Pixels>) {
     let held = Some(MouseButton::Left);
@@ -319,9 +398,7 @@ fn a_release_lands_at_the_last_painted_line() {
 
         cx.simulate_mouse_move(from, None, Modifiers::default());
         cx.update(|window, cx| {
-            let press =
-                MouseDownEvent { button: MouseButton::Left, position: from, click_count: 1, ..Default::default() };
-            window.dispatch_event(PlatformInput::MouseDown(press), cx);
+            press(window, cx, from);
             move_and_release(window, cx, upper);
         });
         draw(cx);
@@ -348,6 +425,32 @@ fn a_release_lands_at_the_last_painted_line() {
         draw(cx);
         assert_unmoved(ws, cx, jobs, "the line was in another session");
         assert!(ws.update(cx, |ws, _, _| ws.toast.is_none()).unwrap());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_second_drag_does_not_land_at_the_first_ones_line() {
+    fixture("a_second_drag_does_not_land_at_the_first_ones_line", |ws, cx, jobs| {
+        let (from, d) = (at(cx, "sidebar-title:w:other"), at(cx, "session-name:d"));
+        let (upper, lower) = (slot(cx, "session-name:birch", 0, 0.25), slot(cx, "session-name:birch", 0, 0.75));
+        let off = point(d.x, d.y + px(120.0));
+        for (to, lands) in [(lower, None), (d, Some("d"))] {
+            drag(cx, from, upper, SLOW);
+            assert_eq!(lines(ws, cx).len(), 1);
+            cx.update(|window, cx| {
+                move_and_release(window, cx, off);
+                press(window, cx, from);
+                move_and_release(window, cx, to);
+            });
+            let sent = match jobs.try_recv() {
+                Ok(Ordered::TransferTab(job, _)) => Some((job.destination, job.before)),
+                _ => None,
+            };
+            assert_eq!(sent, lands.map(|session| (session.to_owned(), None)));
+            assert_unmoved(ws, cx, jobs, "the second drag");
+            ws.update(cx, |ws, _, _| ws.tab_transfers.pending = None).unwrap();
+            draw(cx);
+        }
     });
 }
 

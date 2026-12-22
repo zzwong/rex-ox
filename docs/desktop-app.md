@@ -1749,7 +1749,9 @@ session, mean the end. A row at the edge of the list takes a drop only where
 its line is in view. You can drop onto a collapsed session's label, but
 dragging over it doesn't open it. Dragging doesn't scroll the list either.
 Right after a tab moves into a session, you can't drop another between that
-session's tabs until the list updates. Its label still takes a drop.
+session's tabs until the list updates. A drop there shows a notice and, if
+the last read of the list failed, starts another. The label still takes a
+drop.
 
 Moving a tab this way requires Rex API r22 or later and at least two tabs in
 the source session. While the pointer is above or below the tab's own list,
@@ -1761,8 +1763,9 @@ drop on another session's label or tabs and `rex-gui` can tell that the move
 isn't allowed, a notice says why and the move isn't requested. For example,
 tabs can't move to another host, and a tab from a session the window isn't
 showing can't move until you show that session. Rex can still refuse a move
-that was requested, such as when the tab below the line has closed. A notice
-says so, the tab stays where it was, and `rex-gui` doesn't try again.
+that was requested, such as when the tab below the line has closed or moved.
+A notice says the move failed, the tab stays where it was, and `rex-gui`
+doesn't try again.
 
 On another host you can expand a session, see a tab's activity, mute and
 unread marks, and choose it. **New Tab** on another host opens that host

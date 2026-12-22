@@ -55,6 +55,11 @@ impl Labels {
         self.target(host, source, |hitbox| hitbox.is_hovered(window))
     }
 
+    /// Forgets the last drag's line, which can still be on screen when the next drag starts.
+    pub(super) fn forget_line(&self) {
+        self.0.borrow_mut().iter_mut().for_each(|label| label.lined = false);
+    }
+
     /// The slot whose line is on screen.
     pub(super) fn line(&self) -> Option<Target> {
         self.0.borrow().iter().find(|label| label.lined)?.target.clone()
