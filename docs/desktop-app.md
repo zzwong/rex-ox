@@ -1152,8 +1152,10 @@ keys typed during the pause, as it does when you switch tabs. If Rex refuses
 the drop, typing resumes in the tab you started from. If Rex doesn't answer,
 this pause ends after a new read of the session, or after 30 seconds at the
 latest. Typing can still wait after that, for example while the window
-refreshes the session. The pause doesn't apply to tab and pane windows. While
-one is open, typing in the main window is paused for the whole of a drop into
+refreshes the session. If Rex stops answering partway through a drop, check
+which pane has focus before you type: a key can reach a pane the window
+doesn't show. The pause doesn't apply to tab and pane windows. While one is
+open, typing in the main window is paused for the whole of a drop into
 another tab, and the 30-second limit doesn't apply.
 
 A pane that changes size can reflow before the server applies the new size:
