@@ -124,10 +124,11 @@ Without `--hold`, the usual **Closing last tab** behavior in
 receives includes the launched pane, its exit can count as closing the last
 tab even when you did not type into it. A window opened with any of these
 options ends with its session: when the session closes, the window closes
-too, instead of showing another session. With **Closing last tab** set to
-**Close session**, if the app confirms that the exit left the host's only
-session empty with no detached programs, the window closes and leaves that
-session on the server. If the session stays open with no tabs, the window
+too, instead of showing another session. It stays open if the session
+closes because you moved its only tab to another session. With **Closing
+last tab** set to **Close session**, if the app confirms that the exit left
+the host's only session empty with no detached programs, the window closes
+and leaves that session on the server. If the session stays open with no tabs, the window
 shows **New Tab** and **Close Session**. If other tabs remain, the window
 continues to show them. These windows do not change the session that a
 later `rex-gui` launch reopens.
@@ -1026,9 +1027,18 @@ sessions, is waiting for an updated session view, or can't send the move,
 so the caller can try again.
 
 Both actions move the tab the same way as dropping it on that session's
-label in the sidebar, then show it there. They are disabled for a
-session's only tab, whichever **Closing last tab** choice is set, and when
-there is no other session. They have no default keys: assign them in
+label in the sidebar, then show it there. They are disabled when there is
+no other session. Moving a session's only tab leaves the session empty, and
+**Closing last tab** decides what happens to it:
+
+- **Close session** closes the empty session once Rex confirms the move,
+  unless the app finds other work in it, such as a detached pane or a tab
+  another client added. Closing can wait for an earlier **Undo Close** hold
+  to expire. **Undo Close** can't bring back a session closed this way, but
+  the moved tab's programs keep running.
+- **Keep session** leaves the empty session open.
+
+The actions have no default keys: assign them in
 **Settings > Shortcuts**, or bind `client.tab.move_to_previous_session` and
 `client.tab.move_to_next_session` in Rex. If a move isn't confirmed, check
 both sessions; the client doesn't retry.
@@ -1043,9 +1053,10 @@ shortcut to move the tab in front.
 The picker lists the other sessions in sidebar order and skips those that
 are closing. Type to filter the list, then choose a session. If the tab is
 in front when you choose, the window follows it. Otherwise, the window
-stays where it is. Escape goes back to your search if you opened the picker
-from the **Command Palette**. Otherwise, it closes the picker and returns
-you to the terminal.
+stays where it is. A session's only tab can move too, and **Closing last
+tab** applies to the session it leaves, as for **Move Tab to Next Session**.
+Escape goes back to your search if you opened the picker from the **Command
+Palette**. Otherwise, it closes the picker and returns you to the terminal.
 
 If the move is unavailable, the menu and palette show why. If a move isn't
 confirmed, check both sessions; the client doesn't retry.

@@ -303,7 +303,8 @@ fn picker_remote_request_has_the_same_disabled_reasons() {
         check(ws, window, cx, MovePending, Code::Refused);
         ws.tab_transfers.finish_new_window(stamp);
         ws.on_view(active_view("s", 6, &["w"]));
-        check(ws, window, cx, OnlyTab, Code::Refused);
+        remote_picker(ws, window, cx).expect("a session's only tab can move");
+        ws.dismiss_palette(window, cx);
         ws.on_view(view("s", 7, &[]));
         check(ws, window, cx, NoTab, Code::Refused);
         drop(ws.control_state.take_for_disconnect());

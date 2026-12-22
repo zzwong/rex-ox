@@ -1088,6 +1088,9 @@ impl Workspace {
                     self.ending.remove(&session);
                 }
             }
+            Msg::MoveEmptied { stamp, session, revision, permit } => {
+                self.move_emptied(stamp, session, revision, &permit);
+            }
             Msg::ClosePolicyPrompt(close) => self.begin_close_policy_prompt(close, cx),
             Msg::PresentedCloseSettled(ticket) => self.presented_close_settled(ticket, cx),
             Msg::PresentedPaneClosed(ticket) => self.presented_pane_closed(ticket),

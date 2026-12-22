@@ -486,18 +486,14 @@ fn transferring_a_tab_uses_the_negotiated_revision_and_exact_target() {
 }
 
 #[::core::prelude::v1::test]
-fn a_sole_tab_or_a_stale_or_missing_active_tab_cannot_move() {
+fn a_sole_tab_can_move_but_a_stale_or_missing_active_tab_cannot() {
     let view = serde_json::json!({
         "session_id": "shown",
         "active_window_id": "only-tab",
         "windows": [{"window_id": "only-tab"}],
     });
     let transfer = |view, tab| transfer_tab(Some(22), "shown", SessionView::of(view), tab);
-    assert_eq!(transfer(&view, Some("only-tab")), Err(TabMoveUnavailable::OnlyTab));
-    assert_eq!(
-        transfer_tab(Some(22), "shown", SessionView::of(&view), Some("only-tab")),
-        Err(TabMoveUnavailable::OnlyTab)
-    );
+    assert_eq!(transfer(&view, Some("only-tab")), Ok("only-tab"));
     let mut stale = view.clone();
     stale["windows"].as_array_mut().unwrap().push(serde_json::json!({"window_id": "second-tab"}));
     stale["active_window_id"] = serde_json::json!("gone");

@@ -214,6 +214,14 @@ pub enum Msg {
         connection: u64,
         session: String,
     },
+    /// A confirmed tab move left this session with no tabs at `revision`.
+    MoveEmptied {
+        stamp: transfer_tab::Stamp,
+        session: String,
+        revision: u64,
+        /// Taken at confirmation, so a later choice can't widen it.
+        permit: crate::closing::ImplicitEnd,
+    },
     PresentedCloseSettled(CloseTicket),
     PresentedPaneClosed(CloseTicket),
     /// A tab made in a session the window wasn't showing, to show there.

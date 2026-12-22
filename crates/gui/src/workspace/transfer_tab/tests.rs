@@ -10,12 +10,15 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[path = "drop_tests.rs"]
 mod drop;
+#[path = "only_tab_tests.rs"]
+mod only_tab;
 #[path = "picker_tests.rs"]
 mod picker;
 
 fn job(connection: u64) -> TransferTab {
     let attention = crate::attention::Store::at(None, "fake-transfer").capture_tab_transfer("s", "w", "d");
-    TransferTab { connection, source: "s".into(), tab: "w".into(), destination: "d".into(), before: None, attention }
+    let [source, tab, destination] = ["s", "w", "d"].map(String::from);
+    TransferTab { connection, source, tab, destination, before: None, can_empty: false, attention }
 }
 
 fn view(session: &str, revision: u64, tabs: &[&str]) -> Value {
@@ -282,7 +285,7 @@ fn adjacent_moves_pick_the_neighbor_in_sidebar_order_and_wrap() {
             assert_eq!(ws.adjacent_tab_transfer(true), Err(TabMoveUnavailable::NoOtherSession));
             load_sessions(ws, &["s", "d"]);
             ws.on_view(active_view("s", 6, &["w"]));
-            assert_eq!(ws.adjacent_tab_transfer(true), Err(TabMoveUnavailable::OnlyTab));
+            assert_eq!(ws.adjacent_tab_transfer(true), Ok(("w", "d")), "a session's only tab can move");
         })
         .unwrap();
         ctl.close();

@@ -132,6 +132,14 @@ impl Socket {
             .is_ok_and(|v| empty_revision(&session::unwrap_view(v), session) == Some(revision))
     }
 
+    /// Unlike `still_empty_at`, a view that doesn't mention tabs is not proof.
+    pub(crate) async fn reports_empty_at(&self, session: &str, revision: u64) -> bool {
+        self.call("session.view", json!({"session_id": session})).await.is_ok_and(|v| {
+            let view = session::unwrap_view(v);
+            view.get("windows").is_some() && empty_revision(&view, session) == Some(revision)
+        })
+    }
+
     async fn only_close_targets(&self, session: &str, tab: &str, pane: Option<&str>) -> bool {
         // Ending the session would also close detached programs, which aren't in the view.
         self.call("session.list_blocks", json!({"session_id": session})).await.is_ok_and(|list| {
@@ -176,7 +184,7 @@ impl ImplicitEnd {
         }
     }
 
-    fn allowed(&self) -> bool {
+    pub(crate) fn allowed(&self) -> bool {
         *self.0.lock().unwrap()
     }
 
