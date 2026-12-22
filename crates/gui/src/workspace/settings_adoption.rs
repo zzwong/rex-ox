@@ -157,7 +157,7 @@ impl Workspace {
 
     /// Changes a setting as its action asks, then saves and spreads it as
     /// the Settings window does.
-    pub(super) fn change_setting(
+    pub(crate) fn change_setting(
         &mut self,
         name: &str,
         value: Option<Value>,

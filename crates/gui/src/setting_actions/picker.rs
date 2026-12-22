@@ -270,7 +270,7 @@ impl Decl {
     /// two rows that would read the same need telling apart. Empty for every
     /// other choice, so the theme catalog is read only where it is listed.
     fn theme_hints(&self) -> BTreeMap<String, String> {
-        if !matches!(self.name, "client.setting.themes.light.palette" | "client.setting.themes.dark.palette") {
+        if ![false, true].map(super::theme_action).contains(&self.name) {
             return BTreeMap::new();
         }
         crate::themes::catalog().into_iter().filter_map(|entry| Some((entry.name, entry.hint?.to_owned()))).collect()

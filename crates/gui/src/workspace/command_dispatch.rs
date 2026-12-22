@@ -514,7 +514,10 @@ impl Workspace {
             Command::OpenSettingStep(name) => self.open_setting_step(name, window, cx),
             Command::OpenAddHostStep => self.open_palette(Mode::AddHost, window, cx),
             Command::Setting(name, value) => {
-                if let Err(err) = self.change_setting(name, value, true, window, cx) {
+                // The window already shows a theme picked for the mode in use.
+                let shown =
+                    name == crate::setting_actions::theme_action(self.settings.effective_dark(self.system_dark));
+                if let Err(err) = self.change_setting(name, value, !shown, window, cx) {
                     self.toast(err, true);
                     cx.notify();
                 }

@@ -1632,6 +1632,11 @@ fn ssh_agent_values() -> Vec<(String, String)> {
     values
 }
 
+/// The action that chooses the theme for Light or Dark Mode.
+pub(crate) fn theme_action(dark: bool) -> &'static str {
+    if dark { "client.setting.themes.dark.palette" } else { "client.setting.themes.light.palette" }
+}
+
 pub fn find(name: &str) -> Option<&'static Decl> {
     DECLS.iter().find(|d| d.name == name)
 }
