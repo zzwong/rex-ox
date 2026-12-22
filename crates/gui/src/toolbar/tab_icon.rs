@@ -33,7 +33,8 @@ impl Workspace {
         let window = rex_core::view::Window::of(w);
         let focused = window.focused_block_id();
         let mark = |id, b: rex_core::view::Block<'_>| {
-            self.tab_mark_for_view(id, rex_core::block_view::Interface::of_row(b.raw()).view())
+            let p = crate::block_view::interface_presentation(&rex_core::block_view::Interface::of_row(b.raw()), None);
+            tab_mark_for_presentation(&p, self.activity.tab_mark(id))
         };
         let first = focused.into_iter().map(|id| match window.block(id) {
             Some(b) => mark(id, b),
@@ -62,14 +63,7 @@ impl Workspace {
     }
 
     pub(crate) fn pane_tab_mark(&self, block: &str) -> Option<TabMark> {
-        self.tab_mark_for_view(block, self.block_presentation(block).view)
-    }
-
-    fn tab_mark_for_view(&self, block: &str, view: rex_core::block_view::View) -> Option<TabMark> {
-        match view {
-            rex_core::block_view::View::Terminal => self.activity.tab_mark(block),
-            view => Some(TabMark::Block(view)),
-        }
+        tab_mark_for_presentation(&self.block_presentation(block), self.activity.tab_mark(block))
     }
 
     pub(crate) fn tab_card_icon(&self, mark: Option<&TabMark>, focus: IconFocus, theme: &Theme) -> AnyElement {
@@ -79,6 +73,18 @@ impl Workspace {
 
     pub(crate) fn tab_icon_style(&self) -> TabIconStyle {
         TabIconStyle { tint: self.settings.tab_icon_color, shell: self.settings.shell_icon_theme }
+    }
+}
+
+pub(crate) fn tab_mark_for_presentation(p: &crate::block_view::Presentation, mark: Option<TabMark>) -> Option<TabMark> {
+    if p.view == rex_core::block_view::View::Terminal && mark.is_some() {
+        mark
+    } else if p.icon != crate::block_view::icon(p.view) {
+        Some(TabMark::Icon(p.icon))
+    } else if p.view == rex_core::block_view::View::Terminal {
+        None
+    } else {
+        Some(TabMark::Block(p.view))
     }
 }
 
@@ -225,6 +231,7 @@ impl TabIconStyle {
         }
         let (name, is_shell) = match program {
             Some(TabMark::Block(view)) => (crate::block_view::icon(*view), false),
+            Some(TabMark::Icon(icon)) => (*icon, false),
             Some(TabMark::Shell(role)) => (role.icon(), true),
             _ => (IconName::Terminal, true),
         };

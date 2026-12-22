@@ -190,16 +190,15 @@ impl Workspace {
         pane_order(focused, ids.iter().copied())
             .into_iter()
             .map(|block| {
-                let Presentation { view, mut title, .. } =
-                    interface_presentation(&tab.interface(block), tab.labels.get(block).map(String::as_str));
+                let p = interface_presentation(&tab.interface(block), tab.labels.get(block).map(String::as_str));
                 let terminal = activity.terminals.get(block);
-                let mark = match view {
-                    View::Terminal => {
-                        title = tab.terminal_name(block, activity, self.settings.prefer_generated).unwrap_or(title);
-                        terminal.and_then(|_| activity.tab_mark(block))
-                    }
-                    view => Some(TabMark::Block(view)),
-                };
+                let mark =
+                    crate::toolbar::tab_mark_for_presentation(&p, terminal.and_then(|_| activity.tab_mark(block)));
+                let view = p.view;
+                let mut title = p.title;
+                if view == View::Terminal {
+                    title = tab.terminal_name(block, activity, self.settings.prefer_generated).unwrap_or(title);
+                }
                 Pane {
                     mark,
                     title,

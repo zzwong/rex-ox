@@ -13,6 +13,30 @@ use crate::{
 };
 
 #[::core::prelude::v1::test]
+fn browser_tab_icon_and_program_precedence() {
+    use rex_core::block_view::Interface;
+    use serde_json::json;
+
+    let row = |flavor| json!({"flavor": flavor, "ui": ["terminal"], "client_api_revision": 47});
+    let mark = |flavor, program| {
+        let p = crate::block_view::interface_presentation(&Interface::of_row(&row(flavor)), None);
+        tab_mark_for_presentation(&p, program)
+    };
+    let browser = "com.superlogical.fs.browser";
+    let folder = mark(browser, None);
+    assert_eq!(folder, Some(TabMark::Icon(IconName::Folder)));
+    let style = TabIconStyle { tint: TabIconColor::Never, shell: ShellIconTheme::Default };
+    assert!(matches!(
+        style.resolve(&Theme::kiln(), folder.as_ref(), IconFocus::default(), true, true),
+        IconFace::Symbol { glyph: Some((IconName::Folder, _)), .. }
+    ));
+    assert_eq!(mark(browser, Some(TabMark::Known(Program::Lua))), Some(TabMark::Known(Program::Lua)));
+    assert_eq!(mark("com.superlogical.terminal.shell", None), None);
+    assert_eq!(mark("com.superlogical.fs.browser.extra", None), None);
+    assert_eq!(mark("org.example.unknown", None), None);
+}
+
+#[::core::prelude::v1::test]
 fn untinted_dark_tab_strip_uses_the_interface_well_and_raised_surfaces() {
     let interface = Theme::kiln().for_interface(false, true);
     let strip = StripColors::new(&interface);

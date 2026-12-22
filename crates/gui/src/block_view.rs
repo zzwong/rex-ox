@@ -1,7 +1,7 @@
 //! Block presentation shared by pane headers, content and navigation.
 
 use rex_core::{
-    block_view::{self, Interface, View},
+    block_view::{Interface, View},
     session,
 };
 
@@ -19,16 +19,13 @@ pub struct Presentation {
 }
 
 pub fn presentation(kind: Option<&str>, title: Option<&str>) -> Presentation {
-    let p = block_view::presentation(kind, title);
-    from_core(p)
+    interface_presentation(&Interface::from_flavor(kind), title)
 }
 
 pub fn interface_presentation(interface: &Interface, title: Option<&str>) -> Presentation {
-    from_core(interface.presentation(title))
-}
-
-fn from_core(p: block_view::Presentation) -> Presentation {
-    Presentation { icon: icon(p.view), view: p.view, title: p.title, placeholder: p.placeholder }
+    let p = interface.presentation(title);
+    let icon = if interface.flavor() == Some("com.superlogical.fs.browser") { IconName::Folder } else { icon(p.view) };
+    Presentation { icon, view: p.view, title: p.title, placeholder: p.placeholder }
 }
 
 pub fn icon(view: View) -> IconName {
@@ -203,6 +200,13 @@ mod tests {
         assert_eq!(resolved(&activity).as_deref(), Some("vim /work"));
         activity.apply_front("s", "b", &shell, 6);
         assert_eq!(resolved(&activity).as_deref(), Some("bash /work"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn browser_header_icon_keeps_terminal_interface_and_title() {
+        let row = json!({"flavor": "com.superlogical.fs.browser", "ui": ["terminal"], "client_api_revision": 47});
+        let p = interface_presentation(&Interface::of_row(&row), Some("Files"));
+        assert_eq!((p.icon, p.view, p.title.as_str()), (IconName::Folder, View::Terminal, "Files"));
     }
 
     #[::core::prelude::v1::test]
