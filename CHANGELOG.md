@@ -23,7 +23,7 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
-- In `rex-gui`, if you paste and click another pane, typing in that pane no longer loses a letter when Rex confirms the paste.
+- In `rex-gui`, if you paste, click another pane and keep typing, a letter is no longer lost while the window refreshes to show the pane you clicked.
 - On Wayland, **Toggle Visibility** now reports immediately when it cannot submit a window activation request. It still waits for focus after a successful request.
 - Both clients stop reconnecting and say why if they receive the server's device-policy close. In `rex-gui`, use **Switch Host** or click the current host's sidebar row to connect again once the listener is available. The sidebar row also reconnects the current host after you explicitly disconnect it. In `rex-tui`, rerun the same command.
 - In `rex-gui`, every final disconnect reason shows its chip above the panes in **Hidden**, **Show on hover**, the sidebar layouts, and **Quick Terminal**.

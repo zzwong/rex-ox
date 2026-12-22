@@ -2278,6 +2278,60 @@ fn a_second_click_owns_typing_during_the_first_clicks_refresh() {
     });
 }
 
+fn a_clicked_pane_stops_taking_keys(name: &str, interrupt: fn(&mut Workspace)) {
+    with_test_clipboard_workspace(module_path!(), name, |workspace, app| {
+        let mut peer = Peer::new();
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    start_split(ws, &peer);
+                    ws.focus_pane(B, cx);
+                    ws.displayed.announce(SESSION, 2);
+                    ws.refresh_announced_view();
+                    ws.send_key(RexKey::typed('a'), cx);
+                })
+                .unwrap();
+        });
+        let focus = peer.request("session.focus_block");
+        let _read = peer.request("session.view");
+        peer.reply(&focus, json!({"payload": {"revision": 2}}));
+        for letter in ["a", "b"] {
+            if letter == "b" {
+                app.update(|cx| workspace.update(cx, |ws, _, cx| ws.send_key(RexKey::typed('b'), cx)).unwrap());
+            }
+            let key = peer.request("client.key");
+            assert_eq!(key["payload"]["block_id"], B);
+            assert_eq!(key["payload"]["key"]["text"], letter);
+            peer.reply(&key, json!({"payload": {}}));
+        }
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    interrupt(ws);
+                    ws.send_key(RexKey::typed('x'), cx);
+                    let notice = ws.toast.as_ref().map(|toast| toast.text.as_ref());
+                    assert_eq!(notice, Some("Input wasn’t sent while refreshing the session."));
+                })
+                .unwrap();
+        });
+        peer.expect_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_newer_change_stops_typing_in_a_clicked_pane() {
+    a_clicked_pane_stops_taking_keys("a_newer_change_stops_typing_in_a_clicked_pane", |ws| {
+        ws.displayed.announce(SESSION, 3);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_slow_refresh_stops_typing_in_a_clicked_pane() {
+    a_clicked_pane_stops_taking_keys("a_slow_refresh_stops_typing_in_a_clicked_pane", |_| {
+        std::thread::sleep(crate::workspace::displayed::REFRESH_NOTICE_DELAY);
+    });
+}
+
 #[::core::prelude::v1::test]
 fn typing_through_a_click_after_a_slow_paste_keeps_every_letter() {
     let name = "typing_through_a_click_after_a_slow_paste_keeps_every_letter";
