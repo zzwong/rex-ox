@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 212 184" color-interpolation-filters="sRGB">
+  <!-- Alpha masks for the raised robot, lit from the top left. Only opacity counts: the app draws one group
+       at a time and tints it. It points the last line at glow, body, shade, light or flat, and fills in the
+       "ink" table for the tint. -->
+  <defs>
+    <path id="robot" d="M80 23.4L80.2 22.6L80.4 21.3L80.7 19.8L81.1 18.1L81.5 16.6L82 15.2L82.6 14.1L83.3 13L84.1 12L84.9 11.1L85.8 10.2
+    L86.7 9.4L87.7 8.6L88.7 8L89.8 7.4L91 6.8L92.1 6.2L93.2 5.6L93.3 5.9L93.5 6.2L93.6 6.4L93.8 6.7L93.9 7L94.1 7.3
+    L93.6 8.4L93.1 9.6L92.6 10.7L92.2 11.9L91.8 13L91.4 14.1L91.1 15.1L90.8 16.1L90.6 17L90.4 18L90.4 18.9L90.5 19.9
+    L90.8 21L91.2 22.1L91.8 23.2L92.5 24.3L93.2 25.4L93.7 26.5L94.7 26.2L95.6 25.8L96.5 25.4L97.5 25.1L98.5 24.8
+    L99.6 24.6L100.8 24.5L102.1 24.4L103.5 24.4L104.9 24.4L106.4 24.5L107.8 24.6L109.3 24.8L111 25.1L112.6 25.4
+    L114.3 25.7L115.8 26L117.2 26.2L118.4 26.4L119.5 26.6L120.4 26.8L121.4 26.9L122.3 27L123.3 27.2L124 26.6L124.8 26
+    L125.6 25.4L126.3 24.8L127 24.2L127.5 23.4L127.9 22.7L128.2 21.8L128.4 21L128.5 20.1L128.6 19.1L128.6 18.2
+    L128.4 17.1L128.2 16L127.9 14.8L127.5 13.6L127.2 12.6L127 11.7L126.9 11L126.9 10.5L126.9 10.1L126.9 9.7L126.9 9.3
+    L126.9 8.9L127.2 8.8L127.5 8.7L127.8 8.7L128.1 8.6L128.4 8.5L128.7 8.4L129.3 9.1L130 9.6L130.6 10.2L131.3 10.8
+    L131.9 11.5L132.4 12.3L132.9 13.2L133.5 14.2L133.9 15.3L134.4 16.5L134.7 17.6L135 18.8L135.2 19.9L135.3 21.1
+    L135.4 22.2L135.4 23.4L135.3 24.6L135.1 25.8L134.9 26.9L134.5 28.1L134 29.2L133.6 30.3L133.1 31.4L132.7 32.6
+    L134 33.4L135.3 34.2L136.6 35L138 35.9L139.3 36.7L140.6 37.7L142 38.8L143.4 40L144.9 41.2L146.3 42.5L147.6 43.8
+    L148.8 45.1L149.9 46.4L150.9 47.7L151.9 49.1L152.8 50.4L153.5 51.8L154.2 53.3L154.8 54.9L155.3 56.5L155.7 58.2
+    L156 59.9L156.3 61.6L156.4 63.3L156.5 64.9L156.6 66.5L156.5 68.1L156.4 69.6L156.2 71.2L156 72.7L155.7 74.1
+    L155.4 75.5L155 76.8L154.6 78.2L154.1 79.5L153.8 80.9L153.5 81.1L153.2 81.3L153 81.6L152.7 81.8L152.5 82L152.2 82.3
+    L152 83.1L151.8 83.9L151.6 84.8L151.3 85.6L151 86.4L150.5 87.3L149.8 88.2L149.1 89.1L148.3 90.1L147.4 91L146.3 91.9
+    L145.1 92.8L143.7 93.7L142.2 94.6L140.5 95.4L138.7 96.3L136.8 97L134.8 97.7L132.5 98.4L130.1 98.9L127.6 99.4
+    L124.9 99.8L122.3 100.3L119.8 100.8L119.9 101L120 101.2L120.1 101.5L120.2 101.7L120.4 102L120.5 102.2L121.4 102.6
+    L122.4 103L123.3 103.3L124.3 103.8L125.2 104.3L126 104.9L126.7 105.7L127.4 106.6L128 107.6L128.6 108.7L129.1 109.7
+    L129.5 110.7L129.8 111.8L130 112.8L130.1 113.9L130.2 115L130.2 115.9L130.1 116.6L129.9 117.1L129.7 117.5L129.3 117.8
+    L129 118L128.6 118.1L128.2 118.4L127.8 118.6L127.5 118.9L127.1 119.2L126.6 119.4L126.2 119.5L125.9 119.5L125.5 119.3
+    L125.2 119L124.8 118.5L124.5 118.1L124.1 117.6L123.6 117.2L123.1 116.9L122.6 116.6L122 116.3L121.4 116L120.8 115.7
+    L120.2 115.4L120.1 116.8L120 118.2L119.9 119.6L119.8 121L119.7 122.4L119.8 123.6L119.9 124.8L120.2 125.8L120.6 126.8
+    L120.9 127.8L121.2 128.9L121.4 130.1L121.4 131.5L121.4 133L121.3 134.6L121.2 136.2L121 137.9L120.9 139.5L105.3 139.5
+    L89.6 139.5L73.9 139.5L58.3 139.5L42.6 139.5L27 139.5L26 138.4L25 137.3L24 136.2L23 135.1L22 134L21.1 133L20.2 132
+    L19.4 131L18.6 130L17.8 129L17.1 128.1L16.4 127.1L15.8 126.3L15.3 125.5L14.8 124.7L14.4 124L13.9 123.2L13.5 122.5
+    L13.9 122.2L14.3 122L14.7 121.8L15.1 121.6L15.5 121.4L15.9 121.2L16.2 120.4L16.5 119.6L16.8 118.9L17 118.1
+    L17.3 117.4L17.6 116.6L18 116.4L18.4 116.3L18.8 116.1L19.2 116L19.6 115.8L20 115.7L20.8 116.4L21.6 117.1L22.4 117.9
+    L23.2 118.6L24 119.4L24.8 120.1L25 118.8L25.2 117.6L25.4 116.3L25.6 115L25.8 113.8L26 112.5L26.7 112.1L27.3 111.6
+    L27.9 111.2L28.6 110.8L29.2 110.4L29.9 109.9L31.1 110.6L32.3 111.4L33.5 112.1L34.6 112.8L35.8 113.5L37 114.3
+    L37.6 113.9L38.2 113.5L38.7 113.1L39.3 112.7L39.9 112.3L40.4 111.9L39.6 110.5L38.8 109.2L37.9 107.8L37.1 106.4
+    L36.2 105.1L35.4 103.7L35.9 102.9L36.5 102.1L37 101.4L37.6 100.6L38.1 99.8L38.7 99L39.8 99L40.9 99.1L42 99.1L43 99.1
+    L44.1 99.1L45.2 99.1L45.2 98.5L45.2 97.9L45.2 97.3L45.2 96.7L45.1 96.1L45.1 95.5L44.7 94.7L44.3 93.9L43.9 93.2
+    L43.6 92.4L43.2 91.6L42.8 90.8L41 90.6L39.3 90.3L37.5 90.1L35.7 89.8L34 89.5L32.2 89.3L31.9 87.8L31.5 86.3L31.2 84.8
+    L30.8 83.3L30.5 81.8L30.1 80.3L31.6 79.3L33 78.3L34.5 77.3L36 76.4L37.4 75.4L38.9 74.4L38.9 72.9L38.9 71.3L39 69.7
+    L39 68.2L39 66.6L39 65L37.6 63.9L36.3 62.8L34.9 61.7L33.5 60.6L32.1 59.5L30.7 58.4L31.2 57L31.6 55.6L32.1 54.3
+    L32.5 52.9L32.9 51.5L33.4 50.2L35.2 50L37 49.8L38.8 49.6L40.7 49.4L42.5 49.2L44.3 49L45.1 48L45.9 47L46.8 46.1
+    L47.6 45.1L48.4 44.1L49.2 43.1L48.5 41.6L47.9 40.1L47.2 38.6L46.5 37L45.8 35.5L45.1 34L46.2 32.9L47.3 31.7L48.5 30.6
+    L49.6 29.5L50.7 28.3L51.8 27.2L53.2 28L54.6 28.9L56.1 29.7L57.5 30.5L58.9 31.4L60.4 32.2L61.6 31.5L62.8 30.9L64 30.2
+    L65.3 29.5L66.5 28.8L67.7 28.1L67.9 26.6L68 25L68.1 23.4L68.3 21.9L68.4 20.3L68.6 18.8L69.9 18.4L71.3 18L72.7 17.6
+    L74 17.2L75.4 16.8L76.8 16.4L77.4 17.4L78 18.4L78.7 19.5L79.3 20.5L80 21.5L80.6 22.5L80.5 22.8L80.3 23.2L80.2 23.5
+    L80 23.8L80 23.8Z"/>
+    <circle id="eye" cx="100" cy="60.4" r="8.5"/>
+    <linearGradient id="lift" x1="0" y1="0" x2="1" y2="1"><stop/><stop offset="1" stop-opacity="0"/></linearGradient>
+    <mask id="around-eye" maskUnits="userSpaceOnUse" x="-16" y="-16" width="212" height="184">
+      <rect x="-16" y="-16" width="212" height="184" fill="#fff"/><use href="#eye"/>
+    </mask>
+    <filter id="outside-glow" filterUnits="userSpaceOnUse" x="-8" y="-15" width="176" height="170">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="5"/><feOffset dx="-4" dy="-4"/>
+      <feComposite operator="out" in2="SourceAlpha"/>
+    </filter>
+    <filter id="outside-shadow" filterUnits="userSpaceOnUse" x="-2" y="-10" width="179" height="170">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="5"/><feOffset dx="4" dy="4"/>
+      <feComposite operator="out" in2="SourceAlpha"/>
+    </filter>
+    <filter id="inside-shadow" filterUnits="userSpaceOnUse" x="-1" y="-9" width="172" height="163">
+      <feComponentTransfer in="SourceAlpha"><feFuncA type="table" tableValues="1 0"/></feComponentTransfer>
+      <feGaussianBlur stdDeviation="3.5"/><feOffset dx="-3" dy="-3"/>
+      <feComposite operator="in" in2="SourceAlpha"/>
+    </filter>
+    <filter id="inside-light" filterUnits="userSpaceOnUse" x="2" y="-6" width="166" height="157">
+      <feComponentTransfer in="SourceAlpha"><feFuncA type="table" tableValues="1 0"/></feComponentTransfer>
+      <feGaussianBlur stdDeviation="2"/><feOffset dx="2.2" dy="2.2"/>
+      <feComposite operator="in" in2="SourceAlpha"/>
+    </filter>
+    <filter id="dent-shadow" filterUnits="userSpaceOnUse" x="80" y="40" width="40" height="40">
+      <feComponentTransfer in="SourceAlpha"><feFuncA type="table" tableValues="1 0"/></feComponentTransfer>
+      <feGaussianBlur stdDeviation="3"/><feOffset dx="3.2" dy="3.2"/>
+      <feComposite operator="in" in2="SourceAlpha"/>
+    </filter>
+    <filter id="dent-light" filterUnits="userSpaceOnUse" x="80" y="40" width="40" height="40">
+      <feComponentTransfer in="SourceAlpha"><feFuncA type="table" tableValues="1 0"/></feComponentTransfer>
+      <feGaussianBlur stdDeviation="2.2"/><feOffset dx="-2.4" dy="-2.4"/>
+      <feComposite operator="in" in2="SourceAlpha"/>
+    </filter>
+    <use id="glow" href="#robot" filter="url(#outside-glow)"/>
+    <g id="body">
+      <g mask="url(#around-eye)"><use href="#robot" fill="url(#lift)"/></g>
+      <use href="#eye" opacity=".5"/>
+    </g>
+    <g id="shade">
+      <use href="#robot" filter="url(#outside-shadow)"/>
+      <use href="#robot" filter="url(#inside-shadow)" opacity=".55"/>
+      <use href="#eye" opacity=".2"/>
+      <use href="#eye" filter="url(#dent-shadow)"/>
+    </g>
+    <g id="light">
+      <use href="#robot" filter="url(#inside-light)" opacity=".8"/>
+      <use href="#eye" filter="url(#dent-light)"/>
+    </g>
+    <g id="flat" mask="url(#around-eye)"><use href="#robot"/></g>
+    <filter id="ink" filterUnits="userSpaceOnUse" x="-16" y="-16" width="212" height="184">
+      <feComponentTransfer><feFuncA type="table" tableValues="0 1"/></feComponentTransfer>
+    </filter>
+  </defs>
+  <g filter="url(#ink)"><use href="#glow"/></g>
+</svg>

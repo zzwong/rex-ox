@@ -1070,8 +1070,14 @@ the main window closes. It doesn't reopen when you relaunch the app.
 
 ### Empty sessions and appearance
 
-An empty session offers **New Tab** and **Close Session**. The palette also
-switches between light and dark, or back to following the desktop.
+An empty session shows "Nothing open in" and its name, with **New Tab** and
+**Close Session** below. **New Tab** shows its shortcut if it has one. The
+Rex Ox robot above the name takes the window's color and hides when the
+window is too short for it. With **High Contrast** on, the robot is a flat
+shape with no shadows.
+
+The palette also switches between light and dark, or back to following the
+desktop.
 
 ### Pointer, selection and Find
 
