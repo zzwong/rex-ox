@@ -205,6 +205,7 @@ pub(crate) struct EmptyCleanup {
     /// Cleared when the session was the host's last as its program ended,
     /// so a session made later is no reason to end this one.
     may_destroy: bool,
+    /// The program the window was opened for left with the tab.
     after_move: bool,
 }
 
@@ -246,7 +247,8 @@ impl EmptyCleanup {
         if !destroy && !self.closes_window {
             return;
         }
-        if self.after_move && !socket.no_other_client(session).await {
+        // A plain destroy also kills what another client still holds for Undo Close.
+        if destroy && !socket.no_other_client(session).await {
             return;
         }
         // A detached program has no tab and doesn't advance the view

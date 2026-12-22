@@ -407,6 +407,8 @@ enum Fresh {
     Other,
     /// The launch session is the host's last one.
     Last,
+    /// Another session remains, but another client is attached to this one.
+    Attached,
     /// The last session, but a detached program still runs in it.
     Detached,
     /// The launched pane was moved to another session, shown in this
@@ -420,6 +422,15 @@ fn a_command_exit_without_typing_ends_its_session_when_another_remains() {
         "a_command_exit_without_typing_ends_its_session_when_another_remains",
         true,
         Fresh::Other,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_command_exit_keeps_its_session_while_another_client_is_attached() {
+    assert_command_exit_cleanup(
+        "a_command_exit_keeps_its_session_while_another_client_is_attached",
+        true,
+        Fresh::Attached,
     );
 }
 
@@ -516,7 +527,9 @@ fn assert_command_exit_cleanup(name: &str, cached_other: bool, fresh: Fresh) {
         ws.on_block_event(1, &json!({"name":"child_exited", "block_id":"pane"}), (0, Instant::now(), window), cx);
         assert!(ws.apply_view(view_of(emptied, revision, json!([]))));
         let sessions: Vec<Value> =
-            [launched].into_iter().chain(matches!(fresh, Fresh::Other | Fresh::Moved).then_some(other)).collect();
+            [launched].into_iter().chain((!matches!(fresh, Fresh::Last | Fresh::Detached)).then_some(other)).collect();
+        let mut clients = vec![json!({"client_id":ws.installed_control().unwrap().client_id})];
+        clients.extend((fresh == Fresh::Attached).then(|| json!({"client_id":"peer"})));
         let blocks =
             if fresh == Fresh::Detached { json!([{"block_id":"helper", "placement":"detached"}]) } else { json!([]) };
         let (methods, kept) = rt.block_on(async {
@@ -533,6 +546,7 @@ fn assert_command_exit_cleanup(name: &str, cached_other: bool, fresh: Fresh) {
                             let method = rpc["method"].as_str().unwrap().to_owned();
                             let reply = match method.as_str() {
                                 "session.list" => json!({"sessions":sessions}),
+                                "session.list_clients" => json!({"clients":clients}),
                                 "session.list_blocks" => json!({"blocks":blocks}),
                                 "session.view" => view_of(emptied, revision, json!([])),
                                 _ => json!({}),
@@ -546,7 +560,9 @@ fn assert_command_exit_cleanup(name: &str, cached_other: bool, fresh: Fresh) {
             .await;
             (methods, kept)
         });
-        if fresh != Fresh::Moved {
+        if fresh == Fresh::Attached {
+            assert_eq!(methods.last().map(String::as_str), Some("session.list_clients"), "{methods:?}");
+        } else if fresh != Fresh::Moved {
             assert!(methods.iter().any(|m| m == "session.list_blocks"), "the fresh checks ran: {methods:?}");
         }
         assert_eq!(methods.iter().any(|m| m == "session.destroy"), fresh == Fresh::Other, "{methods:?}");

@@ -494,11 +494,7 @@ destinations and the empty source session stays open.
 **Move Tab to Previous Session**, **Move Tab to Next Session** and **Move
 Tab to Session…** accept a session's only tab. After Rex confirms one of
 these moves, `rex-gui` reads the source. If it has no tabs at the reply's
-`revision`, the last-tab cleanup below applies, with one stricter check.
-The source's `session.list_clients` reply must name no other client, even a
-disconnected one that Rex keeps for resume: the live view and
-`session.list_blocks` leave out panes another client holds for **Undo
-Close**.
+`revision`, the last-tab cleanup below applies.
 
 Rex Server 1.0.1, preview.25 and 1.1.0-snapshot.3555 leave `windows` out of
 the view of a session with no tabs. `rex-gui` counts a missing key, null and
@@ -1377,6 +1373,15 @@ With **Close session** (default), `rex-gui` reads `session.list_blocks`
 (including detached blocks) and rechecks `session.view` before replacing an
 addressed close with `session.destroy`. It closes only the requested tab
 or pane if it sees other work, the view revision changes, or a check fails.
+
+An empty session left by a program's exit or a tab move gets a plain
+`session.destroy`. On Rex Server 1.0.1, preview.25 and 1.1.0-snapshot.3555,
+that also ends a program another client holds for **Undo Close**, and that
+client's undo then finds nothing to restore. The live view and
+`session.list_blocks` don't show those programs. `rex-gui` therefore reads
+`session.list_clients` first and keeps the empty session if the reply names
+another client, even a disconnected one that Rex keeps for resume, or if
+the read fails.
 
 No Rex API revision from r20 to r57 can check the target and all live
 blocks atomically with session removal. A narrow race remains in **Close
