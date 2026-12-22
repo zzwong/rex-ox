@@ -213,6 +213,13 @@ impl Workspace {
             || self.tab_reorder.any_pending()
     }
 
+    pub(super) fn main_tab_move_pending(&self) -> bool {
+        if matches!(&self.tab_transfers.pending, Some(Pending::ToSession { source, .. }) if source != self.shown_id()) {
+            return Arc::strong_count(&self.tab_transfers.direct_reorders) > 1 || self.tab_reorder.any_pending();
+        }
+        self.tab_move_pending()
+    }
+
     pub(crate) fn can_transfer_tab(&self, scope: &Scope, tab: &str) -> bool {
         self.current_tab_scope(scope)
             && !self.tab_move_pending()
@@ -243,15 +250,14 @@ impl Workspace {
         if self.tab_move_pending() {
             return Err(NotSent::Unavailable(TabMoveUnavailable::MovePending));
         }
+        if session.is_empty() || self.old_tab_drop_views(source, session, slot).contains(&true) {
+            return Err(NotSent::NotReady);
+        }
         let hidden = source != scope.session;
         if hidden {
             self.check_cached_drag_tab(source, tab).map_err(NotSent::Unavailable)?;
         } else {
             self.tab_for_transfer(Some(tab)).map_err(NotSent::Unavailable)?;
-        }
-        // A slot depends on the drawn order, and a hidden source depends on the cached views.
-        if self.tab_drop_view_is_old(source) || ((slot || hidden) && self.tab_drop_view_is_old(session)) {
-            return Err(NotSent::NotReady);
         }
         (source != session && (session == scope.session || self.sessions.position(session).is_some()))
             .then_some(())
@@ -270,6 +276,11 @@ impl Workspace {
             return Err(TabMoveUnavailable::OnlyTab);
         }
         Ok(())
+    }
+
+    fn old_tab_drop_views(&self, source: &str, session: &str, slot: bool) -> [bool; 2] {
+        // A slot depends on the drawn order, and a hidden source depends on the cached views.
+        [self.tab_drop_view_is_old(source), (slot || source != self.shown_id()) && self.tab_drop_view_is_old(session)]
     }
 
     fn tab_drop_view_is_old(&self, session: &str) -> bool {
@@ -303,8 +314,12 @@ impl Workspace {
             (checked, scope) => {
                 let why = checked.err().unwrap_or(NotSent::NotReady);
                 if why == NotSent::NotReady && scope.is_some_and(|scope| self.current_tab_scope(&scope)) {
-                    for id in [source, session] {
-                        if self.sidebar_state.needs_read_after_transfer(id) {
+                    for (id, old) in [source, session].into_iter().zip(self.old_tab_drop_views(source, session, *slot))
+                    {
+                        if old && id == self.shown_id() {
+                            self.displayed.retry_stalled_refresh();
+                            self.refresh_announced_view();
+                        } else if old && !self.sidebar_state.refresh_in_flight(id) {
                             self.refresh_tab_session(id, u64::MAX);
                         }
                     }
@@ -489,8 +504,10 @@ impl Workspace {
         for (session, revision) in revisions {
             self.displayed.announce(session, *revision);
             self.sidebar_state.note_tab_transfer(session, *revision);
-            if session != self.shown_id() || self.view_floor() < *revision {
+            if session != self.shown_id() {
                 self.refresh_tab_session(session, *revision);
+            } else if self.view_floor() < *revision {
+                self.refresh_announced_view();
             }
         }
     }

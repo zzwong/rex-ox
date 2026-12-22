@@ -1741,11 +1741,11 @@ if you return over a different tab or a session label before releasing.
 The window shadow counts as outside. Press Escape to cancel a drag.
 With **Toolbar layout** set to **Left** or **Right**, drag a tab from any
 expanded session on the current host. Drop it on another session's name to
-add it at the end, or between that session's tabs to choose its place. The
-window keeps showing the same session and tab, and keyboard focus stays
-where it was. Dropping outside does nothing for tabs from sessions the
-window isn't showing. Over another session's tabs, a line shows where the
-tab will land:
+add it at the end, or between that session's tabs to choose its place.
+Dragging doesn't switch sessions or follow the moved tab. If you drag a tab
+from a session the window isn't showing, the window keeps showing the same
+tab, keyboard focus stays where it was, and dropping outside does nothing.
+Over another session's tabs, a line shows where the tab will land:
 above a row while the pointer is in its upper half, below it in the lower
 half. The lower half of the last row, and the **No tabs** row of an empty
 session, mean the end. A row at the edge of the list takes a drop only where

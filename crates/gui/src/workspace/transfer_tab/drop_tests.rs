@@ -2,7 +2,12 @@ use super::*;
 use crate::{
     motion::Style,
     settings::{ToolbarBehavior, ToolbarLayout},
-    workspace::{host_sidebar::tests::seed_fold_workspace, tests::with_test_native_input_workspace},
+    workspace::{
+        host_sidebar::tests::seed_fold_workspace,
+        tests::{
+            bootstrap_test_display, install_test_terminal_control, show_test_snapshot, with_test_native_input_workspace,
+        },
+    },
 };
 use gpui_kit::{
     App, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
@@ -636,6 +641,96 @@ fn a_hidden_tab_moves_into_a_shown_slot_without_taking_focus() {
     );
 }
 
+fn hidden_drop_with_input(name: &str, destination: &str) {
+    fixture(name, |ws, cx, _| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        let (queue, jobs) = ordered_queue::channel();
+        let (tx, mut replies) = mpsc::unbounded_channel();
+        let attachments = Attachments::new(ctl.clone(), ctl.connection(), "s".into());
+        ws.update(cx, |ws, window, cx| {
+            install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |err| panic!("{err}"));
+            bootstrap_test_display(ws, "s", ctl.connection());
+            ws.ordered_tx = Some(queue);
+            ws.msg_tx = tx.clone();
+            let mut shown = active_view("s", 6, &["w", "other"]);
+            shown["windows"][0] = json!({"window_id":"w", "focused_block_id":"pane", "layers":[{
+                "kind":"tiled", "layout":{"block_id":"pane"},
+                "blocks":[{"block_id":"pane", "flavor":"com.superlogical.terminal.shell", "ui":["terminal"]}]
+            }]});
+            ws.terminals.install_test_follower("pane");
+            show_test_snapshot(ws, shown);
+            ws.open_test_presenter("other", cx);
+            window.activate_window();
+            ws.surface.focus.focus(window, cx);
+            assert!(ws.main_surface_target(cx).is_some());
+            drop(rt.spawn(run_ordered(jobs, ctl, attachments, tx, ws.incarnation())));
+        })
+        .unwrap();
+        draw(cx);
+        let from = slot(cx, "session-name:birch", 0, 0.5);
+        let to = at(cx, if destination == "d" { "session-name:d" } else { "session-name:s" });
+        drag(cx, from, to, SLOW);
+        release(cx, to);
+        rt.block_on(async {
+            let source = json!({"session_id":"birch"});
+            let id = request(&mut peer, "session.attach", source.clone()).await;
+            answer(&mut peer, id, json!({"view":view("birch",4,&["b1","b2"])})).await;
+            let args = json!({"session_id":"birch", "window_id":"b1", "to_session_id":destination, "focus":false});
+            let transfer = request(&mut peer, "session.transfer_window", args).await;
+            let keys = ['x', 'y'].map(rex_core::keys::RexKey::typed);
+            ws.update(cx, |ws, _, cx| {
+                assert!(ws.tab_move_pending());
+                keys.iter().for_each(|key| ws.send_key(key.clone(), cx));
+            })
+            .unwrap();
+            for key in keys {
+                let payload = json!({"session_id":"s", "block_id":"pane", "key":key.to_json()});
+                let id = request(&mut peer, "client.key", payload).await;
+                answer(&mut peer, id, json!({"handled":false})).await;
+            }
+            assert!(tokio::time::timeout(Duration::from_millis(70), peer.next()).await.is_err());
+            if destination == "s" {
+                return;
+            }
+            answer(&mut peer, transfer, json!({"revision":6, "to_revision":7})).await;
+            let id = request(&mut peer, "session.detach", source).await;
+            answer(&mut peer, id, json!({})).await;
+            let install = |cx: &mut VisualTestContext, msg| ws.update(cx, |ws, _, cx| ws.on_msg(msg, cx)).unwrap();
+            install(cx, next_reply(&mut replies).await);
+            for _ in 0..2 {
+                let rpc = next_rpc(&mut peer, "session.view").await;
+                assert_eq!(rpc["method"], "session.view");
+                let view = match rpc["payload"]["session_id"].as_str() {
+                    Some("birch") => active_view("birch", 6, &["b2"]),
+                    Some("d") => active_view("d", 7, &["d1", "b1"]),
+                    _ => panic!("unexpected read: {rpc}"),
+                };
+                answer(&mut peer, rpc["id"].clone(), view).await;
+                install(cx, next_reply(&mut replies).await);
+            }
+            draw(cx);
+            ws.update(cx, |ws, window, _| {
+                assert!(ws.sidebar_state.cached_tab("birch", "b1").is_none());
+                assert!(ws.sidebar_state.cached_tab("d", "b1").is_some());
+                assert_eq!((ws.shown_id(), ws.main_tab_id()), ("s", Some("w")));
+                assert!(ws.surface.focus.is_focused(window));
+            })
+            .unwrap();
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_pending_hidden_to_hidden_drop_keeps_main_input_and_focus_through_readback() {
+    hidden_drop_with_input("a_pending_hidden_to_hidden_drop_keeps_main_input_and_focus_through_readback", "d");
+}
+
+#[::core::prelude::v1::test]
+fn a_pending_hidden_to_shown_drop_keeps_main_input() {
+    hidden_drop_with_input("a_pending_hidden_to_shown_drop_keeps_main_input", "s");
+}
+
 #[::core::prelude::v1::test]
 fn a_hidden_source_goes_stale_or_closes_during_the_drag() {
     fixture("a_hidden_source_goes_stale_or_closes_during_the_drag", |ws, cx, jobs| {
@@ -710,6 +805,10 @@ fn a_refused_drop_says_why_and_sends_nothing() {
         refused(cx, other, slot, "Another tab move is pending");
         ws.update(cx, |ws, _, _| {
             ws.tab_transfers.finish_new_window(stamp);
+            load_sessions(ws, &["s", "birch", "d", ""]);
+            let scope = ws.tab_transfer_scope().unwrap();
+            assert_eq!(ws.check_tab_drop(Some(&scope), "s", "other", &scope.host, "", false), Err(NotSent::NotReady));
+            load_sessions(ws, &["s", "birch", "d"]);
             ws.sidebar_state.note_tab_transfer("s", 9);
         })
         .unwrap();

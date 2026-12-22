@@ -27,9 +27,13 @@ fn mutation() -> Value {
     json!({"session_id":"s", "window_id":"w", "to_session_id":"d", "focus":false})
 }
 
+async fn next_rpc(peer: &mut TestPeer, expected: &str) -> Value {
+    let frame = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.expect(expected).unwrap().unwrap();
+    serde_json::from_str(&frame.into_text().unwrap()).unwrap()
+}
+
 async fn request(peer: &mut TestPeer, method: &str, payload: Value) -> Value {
-    let frame = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap();
-    let request: Value = serde_json::from_str(&frame.into_text().unwrap()).unwrap();
+    let request = next_rpc(peer, method).await;
     assert_eq!(request["method"], method);
     assert_eq!(request["payload"], payload);
     request["id"].clone()
@@ -37,6 +41,14 @@ async fn request(peer: &mut TestPeer, method: &str, payload: Value) -> Value {
 
 async fn send(peer: &mut TestPeer, response: Value) {
     peer.send(Message::text(response.to_string())).await.unwrap();
+}
+
+async fn answer(peer: &mut TestPeer, id: Value, payload: Value) {
+    send(peer, json!({"type":"response", "id":id, "seq":0, "payload":payload})).await;
+}
+
+async fn next_reply(replies: &mut mpsc::UnboundedReceiver<Msg>) -> Msg {
+    tokio::time::timeout(Duration::from_secs(2), replies.recv()).await.unwrap().unwrap()
 }
 
 #[tokio::test]
@@ -197,6 +209,53 @@ fn show_active(ws: &mut Workspace, ctl: &Control, rt: &Handle, queue: OrderedTx)
 fn load_sessions(ws: &mut Workspace, ids: &[&str]) {
     let entries = ids.iter().map(|id| SessionEntry { id: (*id).into(), label: format!("Lab {id}") }).collect();
     ws.sessions.load(entries, 0, ws.sessions.epoch());
+}
+
+fn stale_drop_rereads(name: &str, destination: &'static str) {
+    with_test_workspace(module_path!(), name, move |ws, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        let (queue, mut jobs) = ordered_queue::channel();
+        let (tx, mut replies) = mpsc::unbounded_channel();
+        let drop_tab = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+            let scope = ws.tab_transfer_scope().unwrap();
+            let target = Target { host: scope.host.clone(), session: destination.into(), slot: false, before: None };
+            ws.drop_tab_on_session(Some(scope), "birch", "b1".into(), target, cx);
+        };
+        ws.update(cx, |ws, _, cx| {
+            show_active(ws, &ctl, rt.handle(), queue);
+            load_sessions(ws, &["s", "birch", "d"]);
+            ws.sidebar_state.cache_view("birch", &view("birch", 4, &["b1", "b2"]));
+            ws.msg_tx = tx;
+            ws.displayed.announce(destination, 9);
+            ws.sidebar_state.note_tab_transfer(destination, 9);
+            assert!(ws.sidebar_state.tabs_of(destination).is_none());
+            drop_tab(ws, cx);
+            drop_tab(ws, cx);
+            assert!(jobs.try_recv().is_err());
+            let read = rt.block_on(async {
+                let id = request(&mut peer, "session.view", json!({"session_id":destination})).await;
+                answer(&mut peer, id, active_view(destination, 9, &["w", "other"])).await;
+                next_reply(&mut replies).await
+            });
+            ws.on_msg(read, cx);
+            drop_tab(ws, cx);
+            assert!(matches!(jobs.try_recv(), Ok(Ordered::TransferTab(job, None)) if job.destination == destination));
+        })
+        .unwrap();
+        assert!(rt.block_on(async { tokio::time::timeout(Duration::from_millis(70), peer.next()).await }).is_err());
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_refused_drop_reads_a_missing_hidden_list_once() {
+    stale_drop_rereads("a_refused_drop_reads_a_missing_hidden_list_once", "d");
+}
+
+#[::core::prelude::v1::test]
+fn a_refused_drop_reads_a_stale_shown_view_once() {
+    stale_drop_rereads("a_refused_drop_reads_a_stale_shown_view_once", "s");
 }
 
 #[::core::prelude::v1::test]

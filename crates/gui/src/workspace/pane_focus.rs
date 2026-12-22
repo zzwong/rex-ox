@@ -516,7 +516,7 @@ impl Workspace {
                 || self.is_switching()
                 || self.has_chosen_host_switch()
                 || self.focus_navigation.in_flight()
-                || self.tab_move_pending()
+                || self.main_tab_move_pending()
                 || self.float_tab_in_progress()
                 || self.shown_pane_drop_pending())
     }
