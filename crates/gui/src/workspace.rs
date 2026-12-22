@@ -408,8 +408,8 @@ pub struct Workspace {
     pub(crate) onboarding_footer_focus: Option<crate::onboarding::OnboardingFooterFocus>,
     /// The session the walkthrough was opened from, to return to.
     pub(crate) onboarding_return: Option<String>,
-    /// The finished walkthrough's session, destroyed once the window has
-    /// moved off it.
+    /// The finished walkthrough's session, destroyed once the switch that
+    /// finishing started has landed. No other switch may end it.
     pub(crate) onboarding_done: Option<String>,
     /// Whether the settings file was missing when this window opened.
     first_run: bool,

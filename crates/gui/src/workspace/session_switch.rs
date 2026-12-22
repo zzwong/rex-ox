@@ -121,9 +121,11 @@ impl Workspace {
             TabChoice::Defer => {
                 if intent == SwitchIntent::Chosen {
                     let using_current_switch = self.switches.navigation == self.navigation;
+                    let onboarding_done = self.onboarding_done.take();
                     self.reset_navigation();
                     // A tab position is relative to the destination the user already picked.
                     if using_current_switch {
+                        self.onboarding_done = onboarding_done;
                         self.switches.navigation = self.navigation;
                     }
                 }
@@ -142,6 +144,9 @@ impl Workspace {
     }
 
     pub(super) fn finish_session_switch_failed(&mut self, error: Option<String>) {
+        if self.switches.navigation == self.navigation {
+            self.onboarding_done = None;
+        }
         if self.selected_session_destination().is_some() {
             self.retire_session_composition();
         }
