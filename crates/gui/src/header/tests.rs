@@ -192,78 +192,16 @@ fn buttons_pack_against_the_right_end_in_order() {
 }
 
 #[::core::prelude::v1::test]
-fn tiled_drag_handle_hits_the_visible_pill_over_the_height_of_the_bar() {
+fn header_action_band_excludes_window_controls_only_where_they_overlap() {
     crate::workspace::tests::with_test_workspace(
         module_path!(),
-        "tiled_drag_handle_hits_the_visible_pill_over_the_height_of_the_bar",
+        "header_action_band_excludes_window_controls_only_where_they_overlap",
         |workspace, cx| {
             workspace
-                .update(cx, |ws, window, _| {
-                    ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
-                    ws.settings.pane_headers = HeaderMode::Always;
-                    let pane = b(60.0, 54.0, 400.0, 100.0);
-                    ws.surface.placement = Placement { panes: vec![("tile".into(), pane)], ..Placement::default() };
-                    ws.surface.painted = ws.surface.placement.panes.clone();
-                    ws.surface.pointer = None;
-                    ws.surface.header_hover = None;
-                    let at = |x, y| point(px(x), px(y));
-                    ws.surface.painted_drag_pills.insert("tile".into(), b(66., 54., 75., HEADER));
-                    let hit = |ws: &Workspace, x, y, window: &mut Window| {
-                        ws.tiled_drag_handle_at(at(x, y), window, |b| b == "tile")
-                    };
-
-                    assert_eq!(hit(ws, 77.0, 68.0, window).as_deref(), Some("tile"));
-                    assert_eq!(ws.tiled_drag_handle_at(at(77.0, 68.0), window, |_| false), None);
-                    assert_eq!(hit(ws, 105.0, 81.0, window).as_deref(), Some("tile"));
-                    assert_eq!(hit(ws, 65.0, 68.0, window), None);
-                    assert_eq!(hit(ws, 250.0, 68.0, window), None);
-                    assert_eq!(hit(ws, 77.0, 50.0, window), None);
-                    for (_, action) in button_rects(bar(pane), TILED) {
-                        let p = action.center();
-                        assert!(ws.button_at(p).is_some());
-                        assert_eq!(ws.tiled_drag_handle_at(p, window, |_| true), None);
-                    }
-
-                    ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
-                    ws.sidebar.snap(0.0);
-                    let lead = if matches!(window.window_decorations(), Decorations::Client { .. }) {
-                        crate::toolbar::CONTROLS_W
-                    } else {
-                        0.0
-                    };
-                    ws.surface.painted_drag_pills.insert("tile".into(), b(92. + lead, 54., 75., HEADER));
-                    assert_eq!(ws.sidebar_toggle_at(at(76.0 + lead, 68.0), window).as_deref(), Some("tile"));
-                    assert_eq!(hit(ws, 76.0 + lead, 68.0, window), None);
-                    assert_eq!(hit(ws, 109.0 + lead, 68.0, window).as_deref(), Some("tile"));
-
-                    ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
-                    ws.settings.pane_headers = HeaderMode::Hidden;
-                    ws.surface.header_shown.insert("tile".into(), Spring::new(0.0, Feel::Quick));
-                    assert_eq!(hit(ws, 77.0, 68.0, window), None);
-                    ws.settings.pane_headers = HeaderMode::Hover;
-                    let opening = ws.surface.header_shown.get_mut("tile").unwrap();
-                    opening.snap(0.5);
-                    opening.set(1.0);
-                    let visible = ws.painted_tiled_bar("tile", pane).unwrap().intersect(&pane);
-                    ws.surface.painted_drag_pills.insert("tile".into(), b(66., 54., 75., visible.size.height.as_f32()));
-                    assert_eq!(hit(ws, 77.0, 55.0, window).as_deref(), Some("tile"));
-                    assert_eq!(hit(ws, 77.0, 51.0, window), None);
-                    assert_eq!(hit(ws, 77.0, 74.0, window).as_deref(), Some("tile"));
-                    assert_eq!(hit(ws, 77.0, 76.0, window), None);
-
-                    let float = b(65.0, 40.0, 180.0, 90.0);
-                    ws.surface.placement.floats.push(Float {
-                        layer: "float".into(),
-                        bounds: float,
-                        wire_bounds: [0.0; 4],
-                        blocks: vec!["a".into()],
-                    });
-                    ws.surface.painted.push(("a".into(), float));
-                    assert_eq!(hit(ws, 77.0, 55.0, window), None);
-
-                    ws.toolbar.header_buttons = [Some(b(60.0, 54.0, 32.0, 28.0)), Some(b(396.0, 54.0, 64.0, 28.0))];
-                    assert_eq!(ws.header_action_band(bar(pane)), b(92.0, 54.0, 304.0, 28.0));
-                    let lower = b(60.0, 162.0, 400.0, 28.0);
+                .update(cx, |ws, _, _| {
+                    ws.toolbar.header_buttons = [Some(b(60., 54., 32., 28.)), Some(b(396., 54., 64., 28.))];
+                    assert_eq!(ws.header_action_band(b(60., 54., 400., 28.)), b(92., 54., 304., 28.));
+                    let lower = b(60., 162., 400., 28.);
                     assert_eq!(ws.header_action_band(lower), lower);
                 })
                 .unwrap();

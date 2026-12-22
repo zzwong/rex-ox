@@ -766,7 +766,10 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if let Some(hit) = self.button_at(ev.position) {
+        // A resting title can extend into the unpainted button row.
+        if pill.is_none()
+            && let Some(hit) = self.button_at(ev.position)
+        {
             if ev.button == MouseButton::Left && hit.enabled && self.pointer_pane_current(&hit.block) {
                 self.surface.drag = Some(Drag::HeaderButton { key: hit.key.clone(), block: hit.block, btn: hit.btn });
                 self.surface.hovered_btn = Some((hit.key, hit.btn));

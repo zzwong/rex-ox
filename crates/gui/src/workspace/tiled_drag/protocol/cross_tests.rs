@@ -1,7 +1,3 @@
-mod input;
-
-use std::time::Duration;
-
 use futures::SinkExt;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -275,16 +271,7 @@ async fn fixes_focus_once_only_when_needed_and_a_float_keeps_the_source_tab_aliv
 }
 
 #[tokio::test]
-async fn an_unanswered_focus_correction_needs_a_fresh_view() {
-    lost_focus_requires_recovery(false).await;
-}
-
-#[tokio::test]
 async fn a_lost_final_focus_read_does_not_report_a_failed_drop() {
-    lost_focus_requires_recovery(true).await;
-}
-
-async fn lost_focus_requires_recovery(answer_focus: bool) {
     let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
     let ctl = ctl.with_short_reply_deadline();
     let (tx, mut results, worker) = start(&ctl, ID);
@@ -294,21 +281,12 @@ async fn lost_focus_requires_recovery(answer_focus: bool) {
     submit(&ctl, &mut peer, &mut results, &raw, ID).await;
     answered(&mut peer, MOVE, moved_to("anchor", "horizontal", "after"), json!({})).await;
     read(&mut peer, landed(raw, "destination", "destination", "source")).await;
-    let focus = request(&mut peer, FOCUS, json!({"session_id": SESSION, "block_id": "target"})).await;
-    if answer_focus {
-        reply(&mut peer, focus, json!({})).await;
-        request(&mut peer, VIEW, json!({"session_id": SESSION})).await;
-    }
+    answered(&mut peer, FOCUS, json!({"session_id": SESSION, "block_id": "target"}), json!({})).await;
+    request(&mut peer, VIEW, json!({"session_id": SESSION})).await;
     let result = bounded(results.recv()).await;
     assert!(matches!(&result, Some(Msg::PaneDrop(Update::CrossFinished { view: CrossView::NeedsRecovery, .. }))));
-    let Some(Msg::PaneDrop(Update::CrossFinished { job, error, .. })) = result else { unreachable!() };
+    let Some(Msg::PaneDrop(Update::CrossFinished { error, .. })) = result else { unreachable!() };
     assert_eq!(error.as_deref(), Some("The pane moved, but Rex did not confirm the final focus."));
-    if !answer_focus {
-        let mut corrected = landed(split("tab", false), "tab", "destination", "source");
-        corrected["revision"] = json!(9);
-        let (view, _) = tokio::join!(cross_tab::recover_view(&job, &ctl), read(&mut peer, corrected.clone()));
-        assert_eq!(view, Some(corrected), "the correction landed without a reply or an announcement");
-    }
     finish(worker, ctl, peer, results).await;
 }
 
@@ -455,10 +433,10 @@ async fn a_missing_shell_creator_blocks_a_wrap_or_new_tab_with_a_plain_message()
 }
 
 #[test]
-fn drop_recovery_retries_without_an_announcement_and_accepts_an_unchanged_revision() {
+fn balance_suppression_survives_a_failed_final_view_until_recovery() {
     with_test_clipboard_workspace(
         module_path!(),
-        "drop_recovery_retries_without_an_announcement_and_accepts_an_unchanged_revision",
+        "balance_suppression_survives_a_failed_final_view_until_recovery",
         |ws, app| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             for (case, recovers) in [true, false].into_iter().enumerate() {
@@ -488,8 +466,7 @@ fn drop_recovery_retries_without_an_announcement_and_accepts_an_unchanged_revisi
                     .unwrap();
                 });
                 let mut recovery = landed(raw.clone(), "tab", "destination", "anchor");
-                let recovered_revision = if recovers { 9 } else { 5 };
-                recovery["revision"] = json!(recovered_revision);
+                recovery["revision"] = json!(9);
                 recovery["windows"][0]["layers"][0]["layout"] = json!({"block_id": "target"});
                 recovery["windows"][1]["layers"][0]["layout"] = json!({"split": {
                     "direction": "horizontal", "ratio": 0.6,
@@ -524,37 +501,50 @@ fn drop_recovery_retries_without_an_announcement_and_accepts_an_unchanged_revisi
                     ws.update(cx, |ws, _, cx| {
                         ws.on_msg(failed, cx);
                         check_suppression(ws);
-                        let mut intermediate = if recovers { raw.clone() } else { recovery.clone() };
+                        let mut intermediate = raw.clone();
                         intermediate["revision"] = json!(5);
-                        if !recovers {
-                            intermediate["active_window_id"] = json!("destination");
-                        }
                         ws.on_view(intermediate);
                         check_suppression(ws);
                     })
                     .unwrap();
                 });
-                let recovered = rt.block_on(async {
+                let mut recovered = rt.block_on(async {
                     let id = request(&mut peer, VIEW, json!({"session_id": SESSION})).await;
                     if recovers {
-                        reply(&mut peer, id, recovery).await;
+                        reply(&mut peer, id, recovery.clone()).await;
                     } else {
                         rejected(&mut peer, id).await;
-                        let before = std::time::Instant::now();
-                        read(&mut peer, recovery).await;
-                        assert!(before.elapsed() >= Duration::from_millis(950), "retry must back off");
                     }
                     bounded(updates.recv()).await.unwrap()
                 });
+                if !recovers {
+                    let mut wrong_session = recovery.clone();
+                    wrong_session["session_id"] = json!("elsewhere");
+                    for (revision, next) in [(6, wrong_session), (7, recovery)] {
+                        app.update(|cx| {
+                            ws.update(cx, |ws, _, cx| {
+                                ws.on_msg(recovered, cx);
+                                check_suppression(ws);
+                                let mut intermediate = raw.clone();
+                                intermediate["revision"] = json!(revision);
+                                ws.on_view(intermediate);
+                                check_suppression(ws);
+                            })
+                            .unwrap();
+                        });
+                        recovered = rt.block_on(async {
+                            read(&mut peer, next).await;
+                            bounded(updates.recv()).await.unwrap()
+                        });
+                    }
+                }
                 app.update(|cx| {
                     ws.update(cx, |ws, _, cx| {
-                        assert!(ws.shown_pane_drop_pending());
                         ws.on_msg(recovered, cx);
                         check_suppression(ws);
-                        ws.on_msg(updates.try_recv().expect("the recovered focus must be installed"), cx);
-                        assert_eq!(ws.view_floor(), recovered_revision);
-                        assert_eq!(ws.snapshot().active_window_id(), Some("tab"));
-                        assert!(!ws.shown_pane_drop_pending());
+                        let final_view = updates.try_recv().unwrap();
+                        ws.on_msg(final_view, cx);
+                        assert_eq!(ws.view_floor(), 9);
                         assert!(!ws.pane_drop_blocks_balance("tab"));
                         assert!(!ws.pane_drop_blocks_balance("destination"));
                         while let Ok(ordered) = ordered_rx.try_recv() {

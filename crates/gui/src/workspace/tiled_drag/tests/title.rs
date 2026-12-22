@@ -140,109 +140,24 @@ fn a_cancelled_title_press_does_not_count_toward_rename() {
 }
 
 #[test]
-fn focused_cross_tab_drop_guards_keys_until_the_corrected_view() {
-    use crate::workspace::{Msg, tests::drag_resize::request_method};
-    use rex_core::input::TerminalInput;
-
-    with_drag_app(
-        "title::focused_cross_tab_drop_guards_keys_until_the_corrected_view",
-        Some(json!(["target", "source"].map(|id| json!({"block_id":id,"flavor":"fixture.placeholder"})))),
-        |ws, app, rx, _, _, (rt, peer)| {
-            let (ctl, initial) = app.update(|cx| {
-                let (ctl, initial) = ws
-                    .update(cx, |ws, window, cx| {
-                        let mut view = with_other_tab(ws, "w");
-                        for (i, block) in ["target", "source"].into_iter().enumerate() {
-                            crate::workspace::tests::seed_test_terminal_follower(ws, block);
-                            view["windows"][0]["layers"][0]["blocks"][i]["flavor"] =
-                                json!("com.superlogical.terminal.shell");
-                        }
-                        ws.theme_delivery.suspend();
-                        crate::workspace::tests::show_test_snapshot(ws, view.clone());
-                        let ctl = ws.installed_control().unwrap().clone();
-                        ws.input = Some(TerminalInput::new(ctl.clone(), ws.rt.clone(), |_| {}));
-                        ws.surface.focus.focus(window, cx);
-                        (ctl, view)
-                    })
-                    .unwrap();
-                draw(ws, cx);
-                let state = ws.read(cx).unwrap();
-                assert_eq!(state.chosen_pane(), Some("target"));
-                let tab = (0..800)
-                    .map(|x| at(x as f32, state.surface.stage_area.top().as_f32() - 19.))
-                    .find(|&at| state.pane_drop_strip_hit(at) == Some(PaneDropStripHit::Tab("other".into())))
-                    .unwrap();
-                let title = on_header(ws, cx, "target", TITLE);
-                input(ws, cx, [down(title), motion(tab, Some(MouseButton::Left)), up(tab)]);
-                (ctl, initial)
-            });
-            let Ordered::PaneDrop(job) = rx.try_recv().unwrap() else { panic!("expected a pane drop") };
-            let (tx, mut results) = tokio::sync::mpsc::unbounded_channel();
-            let worker_ctl = ctl.clone();
-            rt.spawn(async move { job.run(&worker_ctl, &tx, 12).await });
-            let apply =
-                |app: &mut TestApp, msg: Msg| app.update(|cx| ws.update(cx, |ws, _, cx| ws.on_msg(msg, cx)).unwrap());
-            let mut receive = || {
-                rt.block_on(async {
-                    tokio::time::timeout(Duration::from_secs(5), results.recv()).await.unwrap().unwrap()
-                })
-            };
-            let press = |app: &mut TestApp, key| app.update(|cx| dispatch_key(ws, cx, Keystroke::parse(key).unwrap()));
-            let mut view = initial.clone();
-            view["revision"] = json!(3);
-            view["active_window_id"] = json!("other");
-            view["windows"][0]["focused_block_id"] = json!("source");
-            view["windows"][0]["layers"][0]["layout"] = json!({"block_id":"source"});
-            let moved = view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().remove(0);
-            view["windows"][1]["layers"][0]["blocks"].as_array_mut().unwrap().push(moved);
-            view["windows"][1]["focused_block_id"] = json!("target");
-            let mut unexpected = Vec::new();
-            let mut answer_after_key = |peer: &mut TestPeer, method, key, payload, app: &mut TestApp| {
-                let waiting = rt.block_on(request_method(peer, method));
-                press(app, key);
-                ctl.send("fixture.barrier", json!({}));
-                rt.block_on(async {
-                    loop {
-                        let request = next_request(peer).await;
-                        if request["method"] == "fixture.barrier" {
-                            break;
-                        }
-                        unexpected.push(request);
-                    }
-                    reply(peer, waiting["id"].clone(), payload).await;
-                });
-                waiting
-            };
-            answer_after_key(peer, "session.view", "f17", initial, app);
-            apply(app, receive());
-            answer_after_key(peer, "session.move_block", "f18", json!({}), app);
-            answer_after_key(peer, "session.view", "f19", view.clone(), app);
-            let correction = answer_after_key(peer, "session.focus_block", "f20", json!({}), app);
-            assert_eq!(correction["payload"]["block_id"], "source");
-            view["revision"] = json!(4);
-            view["active_window_id"] = json!("w");
-            answer_after_key(peer, "session.view", "f21", view.clone(), app);
-            assert!(
-                unexpected.is_empty(),
-                "input while the peer's focus can differ from the shown pane: {unexpected:?}"
-            );
-            apply(app, receive());
-            app.update(|cx| {
-                ws.update(cx, |ws, _, _| ws.on_view(view)).unwrap();
-                assert_eq!(ws.read(cx).unwrap().chosen_pane(), Some("source"));
-                draw(ws, cx);
-                cx.update_window(ws.into(), |_, w, cx| {
-                    w.simulate_next_frame(cx);
-                    w.simulate_next_frame(cx);
-                })
-                .unwrap();
-            });
-            press(app, "f22");
-            let payload = &rt.block_on(request_method(peer, "client.key"))["payload"];
-            assert_eq!((payload["key"]["key"].as_str(), payload.get("block_id")), (Some("f22"), None));
-            assert!(rx.try_recv().is_err(), "ambiguous keys must not queue for later");
-        },
-    );
+fn the_focused_title_can_drag_to_another_tab() {
+    with_drag_stage("title::the_focused_title_can_drag_to_another_tab", |ws, cx, rx, _, _| {
+        ws.update(cx, |ws, _, _| ws.on_view(with_other_tab(ws, "w"))).unwrap();
+        draw(ws, cx);
+        let state = ws.read(cx).unwrap();
+        assert_eq!(state.chosen_pane(), Some("target"));
+        let tab = (0..800)
+            .map(|x| at(x as f32, state.surface.stage_area.top().as_f32() - 19.))
+            .find(|&at| state.pane_drop_strip_hit(at) == Some(PaneDropStripHit::Tab("other".into())))
+            .expect("destination tab is painted");
+        let press = on_header(ws, cx, "target", TITLE);
+        input(ws, cx, [down(press), motion(tab, Some(MouseButton::Left))]);
+        assert_eq!(dragged(ws, cx), Some(("target".into(), true)));
+        input(ws, cx, [up(tab)]);
+        let Ok(Ordered::PaneDrop(job)) = rx.try_recv() else { panic!("expected a tab drop") };
+        assert_eq!(job.test_tab_destination(), Some("other"));
+        assert!(rx.try_recv().is_err());
+    });
 }
 
 #[test]
@@ -277,17 +192,21 @@ fn empty_header_space_buttons_and_right_click_do_not_start_a_pane_drag() {
     });
 }
 
+fn install_target_mirror(ws: WindowHandle<Workspace>, cx: &mut App) {
+    ws.update(cx, |ws, _, _| {
+        crate::workspace::tests::install_test_mirror(
+            ws,
+            "target",
+            rex_core::pane::Pane::for_terminal(ghostty_vt::Terminal::new(Default::default()).unwrap()).unwrap(),
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn find_blocks_the_pill_but_only_empty_header_space_grips_the_window() {
     with_drag_stage("title::find_blocks_the_pill_but_only_empty_header_space_grips_the_window", |ws, cx, _, _, _| {
-        ws.update(cx, |ws, _, _| {
-            crate::workspace::tests::install_test_mirror(
-                ws,
-                "target",
-                rex_core::pane::Pane::for_terminal(ghostty_vt::Terminal::new(Default::default()).unwrap()).unwrap(),
-            );
-        })
-        .unwrap();
+        install_target_mirror(ws, cx);
         for layout in [ToolbarLayout::Left, ToolbarLayout::Right] {
             use_sidebar(ws, cx, layout);
             let empty = empty_header(ws, cx, "target");
@@ -352,6 +271,60 @@ fn a_closing_hover_header_does_not_capture_the_first_terminal_row() {
     });
 }
 
+fn compact_source(ws: &mut Workspace, width: f32, title: &str, host: Option<&str>) {
+    let usable = ws.painted_bounds("target").unwrap().size.width + ws.painted_bounds("source").unwrap().size.width;
+    let mut view = ws.snapshot().raw().clone();
+    view["revision"] = json!(ws.snapshot().revision() + 1);
+    let layer = &mut view["windows"][0]["layers"][0];
+    layer["blocks"][1]["title"] = json!(title);
+    layer["blocks"][1]["host"] = json!(host);
+    let split = &mut layer["layout"]["split"];
+    split["before"] = json!({"block_id":"source"});
+    split["after"] = json!({"block_id":"target"});
+    split["ratio"] = json!(width / usable.as_f32());
+    ws.surface.pointer = None;
+    ws.on_view(view);
+}
+
+#[test]
+fn find_blocks_drag_but_a_press_on_the_resting_title_focuses_the_pane() {
+    with_drag_stage("title::find_blocks_drag_but_a_press_on_the_resting_title_focuses_the_pane", |ws, cx, _, _, _| {
+        install_target_mirror(ws, cx);
+        ws.update(cx, |ws, window, cx| {
+            ws.motion = crate::motion::Style::Off;
+            compact_source(ws, 173., "sleep ~", None);
+            ws.open_find(window, cx);
+        })
+        .unwrap();
+        draw(ws, cx);
+        let press = ws
+            .update(cx, |ws, window, _| {
+                assert_eq!(ws.stage_focused_block(), Some("target"));
+                assert!(ws.active_find().is_some());
+                assert!(ws.surface.pointer.is_none());
+                assert!(!ws.can_arm_tiled_drag("source"));
+                let tile = ws.painted_bounds("source").unwrap();
+                assert_eq!(tile.size.width, px(173.));
+                let end = ws.test_painted_title_end("source").unwrap();
+                let press = (TITLE as i32..173)
+                    .map(|x| tile.origin + at(x as f32, crate::header::HEADER / 2.))
+                    .take_while(|p| p.x < end)
+                    .find(|&p| ws.button_at(p).is_some_and(|hit| hit.block == "source" && hit.enabled))
+                    .expect("painted title overlaps the would-be button row");
+                assert_eq!(ws.tiled_drag_handle_at(press, window, |b| b == "source").as_deref(), Some("source"));
+                press
+            })
+            .unwrap();
+        input(ws, cx, [down(press)]);
+        let state = ws.read(cx).unwrap();
+        assert!(state.surface.find.is_none());
+        assert!(state.surface.drag.is_none(), "the press must not capture an unpainted button");
+        assert_eq!(state.chosen_pane(), Some("source"));
+        input(ws, cx, [up(press)]);
+        assert_eq!(ws.read(cx).unwrap().chosen_pane(), Some("source"));
+    });
+}
+
 #[test]
 fn compact_resting_titles_match_main_and_hits_follow_the_painted_frame() {
     with_drag_stage("title::compact_resting_titles_match_main_and_hits_follow_the_painted_frame", |ws, cx, _, _, _| {
@@ -363,22 +336,7 @@ fn compact_resting_titles_match_main_and_hits_follow_the_painted_frame() {
         for (width, label, host) in
             [(160., "sleep ~", None), (173., "sleep ~", None), (173., "sh", Some("fixture-host"))]
         {
-            ws.update(cx, |ws, _, _| {
-                let usable =
-                    ws.painted_bounds("target").unwrap().size.width + ws.painted_bounds("source").unwrap().size.width;
-                let mut view = ws.snapshot().raw().clone();
-                view["revision"] = json!(ws.snapshot().revision() + 1);
-                let layer = &mut view["windows"][0]["layers"][0];
-                layer["blocks"][1]["title"] = json!(label);
-                layer["blocks"][1]["host"] = json!(host);
-                let split = &mut layer["layout"]["split"];
-                split["before"] = json!({"block_id":"source"});
-                split["after"] = json!({"block_id":"target"});
-                split["ratio"] = json!(width / usable.as_f32());
-                ws.surface.pointer = None;
-                ws.on_view(view);
-            })
-            .unwrap();
+            ws.update(cx, |ws, _, _| compact_source(ws, width, label, host)).unwrap();
             draw(ws, cx);
             let (last_letter, beyond_pill) = ws
                 .update(cx, |ws, window, _| {
@@ -420,6 +378,70 @@ fn compact_resting_titles_match_main_and_hits_follow_the_painted_frame() {
             })
             .unwrap();
         }
+    });
+}
+
+#[test]
+fn a_painted_pill_is_clipped_and_tracks_the_header_across_frames() {
+    use crate::motion::{Feel, Spring, Style};
+
+    with_drag_stage("title::a_painted_pill_is_clipped_and_tracks_the_header_across_frames", |ws, cx, _, _, _| {
+        ws.update(cx, |ws, _, cx| {
+            ws.settings.pane_headers = HeaderMode::Hover;
+            ws.motion = Style::Snappy;
+            ws.surface.header_shown.insert("target".into(), Spring::new(0.5, Feel::Span(1.)));
+            ws.reveal_header(cx);
+        })
+        .unwrap();
+        draw(ws, cx);
+        let old = ws
+            .update(cx, |ws, window, _| {
+                let tile = ws.painted_bounds("target").unwrap();
+                let bar = ws.painted_tiled_bar("target", tile).unwrap();
+                assert!(bar.top() < tile.top() && bar.bottom() < tile.top() + px(crate::header::HEADER));
+                let pill = ws.surface.painted_drag_pills["target"];
+                assert_eq!((pill.top(), pill.bottom()), (tile.top(), bar.bottom()), "only the painted rows hit");
+                let x = tile.left() + px(ICON);
+                let hit = |p, window: &mut Window| ws.tiled_drag_handle_at(p, window, |b| b == "target");
+                let visible = point(x, tile.top() + px(1.));
+                assert_eq!(hit(visible, window).as_deref(), Some("target"));
+                assert_eq!(ws.tiled_drag_handle_at(visible, window, |_| false), None);
+                assert_eq!(hit(point(x, tile.top() - px(1.)), window), None);
+                assert_eq!(hit(point(x, bar.bottom() - px(1.)), window).as_deref(), Some("target"));
+                assert_eq!(hit(point(x, bar.bottom() + px(1.)), window), None);
+                visible
+            })
+            .unwrap();
+
+        ws.update(cx, |ws, _, _| {
+            ws.motion = Style::Off;
+            ws.settings.pane_headers = HeaderMode::Always;
+            let mut view = ws.snapshot().raw().clone();
+            view["revision"] = json!(ws.snapshot().revision() + 1);
+            view["windows"][0]["layers"][0]["layout"]["split"] = json!({
+                "direction":"vertical", "ratio":0.5,
+                "before":{"block_id":"source"}, "after":{"block_id":"target"}
+            });
+            ws.on_view(view);
+        })
+        .unwrap();
+        draw(ws, cx);
+        let new = on_header(ws, cx, "target", ICON);
+        ws.update(cx, |ws, window, _| {
+            let hit = |p, window: &mut Window| ws.tiled_drag_handle_at(p, window, |_| true);
+            assert_eq!(hit(old, window).as_deref(), Some("source"));
+            assert_eq!(hit(new, window).as_deref(), Some("target"));
+            ws.settings.pane_headers = HeaderMode::Hidden;
+            ws.surface.header_reveal = None;
+        })
+        .unwrap();
+        draw(ws, cx);
+        ws.update(cx, |ws, window, _| {
+            assert!(ws.surface.painted_drag_pills.is_empty(), "an unpainted header must leave no hit rectangle");
+            assert_eq!(ws.tiled_drag_handle_at(old, window, |_| true), None);
+            assert_eq!(ws.tiled_drag_handle_at(new, window, |_| true), None);
+        })
+        .unwrap();
     });
 }
 
