@@ -19,6 +19,7 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, a session with no tabs says "Nothing open in" and its name under a raised figure of the Rex Ox robot, and **New Tab** shows its shortcut.
 - In the main `rex-gui` workspace, you can drag an eligible tiled pane by its title or its icon, including the focused pane. Hovering over either shows one pill around both. With **Toolbar layout** set to **Left** or **Right**, dragging the pill moves the pane and dragging empty header space moves the window.
 - `rex-gui` shows a folder icon instead of the terminal icon for panes running Rex's file browser, and tab hover cards list them as **File Browser** instead of **Terminal**.
+- In `rex-gui`, the walkthrough moves between steps instead of switching pages. The picture, the heading and **Continue** travel to their new places while the rest fades, in both directions, and the new step takes clicks and keys at once. The robot is the picture on every step, **Back** is a round arrow button beside **Continue**, and picking a theme scrolls it to the middle of the row. The appearance step no longer has **Choose Theme…**, since its row already holds every theme. The **Color scheme** and **Toolbar layout** choices, there and in **Settings > Interface**, are small drawings of a window.
 
 ### Fixed
 

@@ -5,6 +5,17 @@ or run `rex-gui` from a terminal. Run **Open Onboarding Session** from the
 **Command Palette** to walk through setup. See the [README](../README.md)
 for the other Linux client.
 
+The walkthrough has five steps: a first page, appearance, coding agents,
+your terminal configuration, and a last page with three shortcuts. The
+round **Back** button beside **Continue** returns to the step before. The
+appearance step changes the app as you pick. Its **Theme** row holds every
+theme for the light or dark appearance in use, your own first, and scrolls
+the theme you pick to its middle. When you change step, the picture, the
+heading and the main button move to their new places while the rest fades.
+You can click or type on the new step straight away. With **Animation
+style** set to **Off**, or animations turned off on the desktop, steps and
+the theme row change at once.
+
 ## Launching and session restore
 
 ```sh

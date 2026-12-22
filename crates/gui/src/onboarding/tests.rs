@@ -325,7 +325,7 @@ fn first_name_reads_the_gecos_field() {
 
 #[::core::prelude::v1::test]
 fn walkthrough_offers_every_toolbar_layout() {
-    let mut offered: Vec<_> = TOOLBAR_LAYOUT_SEGMENTS.iter().map(|c| c.2.key()).collect();
+    let mut offered: Vec<_> = TOOLBAR_LAYOUT_TILES.iter().map(|c| c.1.key()).collect();
     let mut all: Vec<_> = crate::settings::ToolbarLayout::ALL.iter().map(|l| l.key()).collect();
     offered.sort_unstable();
     all.sort_unstable();

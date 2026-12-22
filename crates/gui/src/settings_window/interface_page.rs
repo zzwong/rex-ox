@@ -4,7 +4,7 @@ use gpui_kit::{prelude::*, *};
 use rex_core::hosts::THIS_COMPUTER;
 
 use super::{
-    SettingsWindow, kit,
+    SettingsWindow, drawings, kit,
     model::{AnimationStyle, ColorScheme, HeaderMode, Page, PaneStyle},
     option_menu::enum_dropdown,
 };
@@ -15,18 +15,17 @@ use crate::{
         ClosePolicy, IconStyle, LastTabClosing, QuickTerminalHost, Settings, SidebarSwipeMode, SidebarTextSize,
         ToolbarBehavior, ToolbarLayout,
     },
-    theme::{Theme, alpha, color},
+    theme::{Theme, color},
 };
 
 const VIM_LIST_MOTIONS_HELP: &str = "Ctrl+J and Ctrl+K move the highlight in the Command Palette, its pickers, Go to Anything, Change Session and the Activity filter.";
 
-/// The Toolbar layout segments, in the Mac's order, each with the icon of
-/// where the tabs go.
-pub(crate) const TOOLBAR_LAYOUT_SEGMENTS: [(&str, IconName, ToolbarLayout); 4] = [
-    ("Above", IconName::PanelTop, ToolbarLayout::Above),
-    ("Left", IconName::PanelLeft, ToolbarLayout::Left),
-    ("Right", IconName::PanelRight, ToolbarLayout::Right),
-    ("Below", IconName::PanelBottom, ToolbarLayout::Below),
+/// The Toolbar layout tiles, in the Mac's order.
+pub(crate) const TOOLBAR_LAYOUT_TILES: [(&str, ToolbarLayout); 4] = [
+    ("Above", ToolbarLayout::Above),
+    ("Left", ToolbarLayout::Left),
+    ("Right", ToolbarLayout::Right),
+    ("Below", ToolbarLayout::Below),
 ];
 
 fn quick_host_options(settings: &Settings) -> Vec<(QuickTerminalHost, String)> {
@@ -79,7 +78,7 @@ pub(crate) fn appearance_tile(
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(5.0))
         .cursor_pointer()
         .on_click(on_click)
         .role(Role::RadioButton)
@@ -88,70 +87,11 @@ pub(crate) fn appearance_tile(
         .child(kit::picture_ring(selected, theme).child(thumb))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(color(theme.text)))
                 .when(!selected, |d| d.text_color(color(theme.muted)))
                 .child(label.to_owned()),
         )
-}
-
-pub(crate) fn scheme_mini_preview(scheme: ColorScheme, theme: &Theme) -> AnyElement {
-    let bg = match scheme {
-        ColorScheme::Light => color(0xf6f5f0),
-        ColorScheme::Dark => color(0x13161b),
-        ColorScheme::Auto => color(0x283852),
-    };
-    let left_pane = match scheme {
-        ColorScheme::Light => color(0xffffff),
-        ColorScheme::Dark => color(0x1c2026),
-        ColorScheme::Auto => color(0xffffff),
-    };
-    let right_pane = match scheme {
-        ColorScheme::Light => color(0xebe8df),
-        ColorScheme::Dark => color(0x0f1217),
-        ColorScheme::Auto => color(0x13161b),
-    };
-    div()
-        .w(px(82.0))
-        .h(px(60.0))
-        .p(px(7.0))
-        .rounded(px(9.0))
-        .bg(color(0x164a84))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .w(px(64.0))
-                .h(px(44.0))
-                .rounded(px(6.0))
-                .bg(bg)
-                .border_1()
-                .border_color(alpha(0xffffff, 0.22))
-                .p(px(4.0))
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(2.5))
-                        .child(div().size(px(4.0)).rounded_full().bg(color(0xff5f57)))
-                        .child(div().size(px(4.0)).rounded_full().bg(color(0xfebc2e)))
-                        .child(div().size(px(4.0)).rounded_full().bg(color(0x28c840))),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .gap(px(3.0))
-                        .child(div().flex_1().h_full().rounded(px(3.0)).bg(left_pane))
-                        .child(div().flex_1().h_full().rounded(px(3.0)).bg(right_pane)),
-                ),
-        )
-        .border_1()
-        .border_color(kit::hairline(theme))
-        .into_any_element()
 }
 
 impl SettingsWindow {
@@ -200,6 +140,11 @@ impl SettingsWindow {
         )
     }
 
+    fn pick_toolbar_layout(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.data.toolbar_layout = TOOLBAR_LAYOUT_TILES[idx].1;
+        self.save_and_notify(cx);
+    }
+
     fn set_sidebar_text_size(&mut self, size: SidebarTextSize, cx: &mut Context<Self>) {
         if self.data.sidebar_text_size != size {
             self.data.sidebar_text_size = size;
@@ -226,7 +171,7 @@ impl SettingsWindow {
                 SharedString::from(format!("if-scheme-{}", scheme.key())),
                 scheme.label(),
                 selected,
-                scheme_mini_preview(scheme, theme),
+                drawings::scheme(scheme),
                 theme,
                 cx.listener(move |sw, _, _, cx| {
                     sw.data.color_scheme = s_val;
@@ -303,30 +248,53 @@ impl SettingsWindow {
             .child(kit::card(theme, vec![top_appearance, tint, icon_style]));
 
         // Toolbar section
-        let layouts = TOOLBAR_LAYOUT_SEGMENTS.iter().map(|&(label, icon, layout)| {
-            (
+        let layout_index = TOOLBAR_LAYOUT_TILES.iter().position(|&(_, l)| l == self.data.toolbar_layout).unwrap_or(0);
+        let mut layout_tiles = div()
+            .id("if-tb-layouts")
+            .role(Role::RadioGroup)
+            .aria_label("Toolbar layout")
+            .flex()
+            .flex_wrap()
+            .gap(px(10.0));
+        for (idx, (label, layout)) in TOOLBAR_LAYOUT_TILES.into_iter().enumerate() {
+            let selected = idx == layout_index;
+            let tile = appearance_tile(
+                ("if-tb-layout", idx),
                 label,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .child(compact(icon))
-                    .child(label.to_owned())
-                    .into_any_element(),
-                layout == self.data.toolbar_layout,
-                None,
-            )
-        });
-        let tb_seg = kit::segments(
-            "if-tb-layout",
+                selected,
+                drawings::layout(layout, theme),
+                theme,
+                cx.listener(move |sw, _, _, cx| sw.pick_toolbar_layout(idx, cx)),
+            );
+            layout_tiles = layout_tiles.child(if selected {
+                self.primary_focus("Toolbar layout", "if-tb-layout", cx).track(tile).on_key_down(cx.listener(
+                    move |sw, ev: &KeyDownEvent, window, cx| {
+                        let count = TOOLBAR_LAYOUT_TILES.len();
+                        let pick = match ev.keystroke.key.as_str() {
+                            _ if ev.keystroke.modifiers.modified() => return,
+                            "left" | "up" => (idx + count - 1) % count,
+                            "right" | "down" => (idx + 1) % count,
+                            _ => return,
+                        };
+                        sw.pick_toolbar_layout(pick, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    },
+                ))
+            } else {
+                tile
+            });
+        }
+        let toolbar_layout = self.control_cell(
             "Toolbar layout",
-            layouts,
             theme,
-            Some(&self.primary_focus("Toolbar layout", "if-tb-layout", cx)),
-            cx.listener(|sw, &idx: &usize, _, cx| {
-                sw.data.toolbar_layout = TOOLBAR_LAYOUT_SEGMENTS[idx].2;
-                sw.save_and_notify(cx);
-            }),
+            div()
+                .p(px(14.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(div().text_size(px(11.5)).text_color(color(theme.muted)).child("Toolbar layout"))
+                .child(layout_tiles),
         );
         let tb_open = self.menu_is_open("if-tb-behavior");
         let tb_menu = tb_open.then(|| {
@@ -343,7 +311,7 @@ impl SettingsWindow {
             )
         });
         let toolbar_rows = vec![
-            self.row("Toolbar layout", None, tb_seg, theme).into_any_element(),
+            toolbar_layout.into_any_element(),
             self.row(
                 "Toolbar behavior",
                 None,

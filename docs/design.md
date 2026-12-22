@@ -10,6 +10,13 @@ What rex-ox builds natively and what it leaves to the Rex server and external to
 - **General capabilities over specialized workflows.** Focus native work on terminal interaction, navigation, accessibility, and reliable Rex scripting and action interfaces. Project launchers, agent orchestration, and custom dashboards belong in Lua scripts, command-line tools, and external integrations. Add a native feature only when it improves core interaction or exposes a general capability that existing Rex actions and Lua scripts cannot provide.
 - **Coherent defaults and a small surface.** Pick sensible defaults and keep the interface restrained. Revise those choices when real use shows a clearer path rather than expanding the surface for every edge case.
 
+## Look and motion
+
+- **Position moves, color cuts.** When something changes place, it travels there from where it was, and a change midway sets off from where it has got to. Colors change in one frame, so a theme or color scheme never fades through a mix of two.
+- **The new state takes input first.** A click or key acts on what is arriving, from its first frame. Motion never makes the user wait.
+- **The robot has no gestures.** The robot is the app's picture. It can change place and size with the page, but it doesn't blink, wave or react.
+- **Reduced motion is a cut.** With **Animation style** set to **Off**, or animations turned off on the desktop, everything goes straight to where it ends.
+
 ## Client architecture
 
 For contributors: internal connection, session view, terminal stream, and sizing invariants for `rex-gui` and `rex-tui` live in [Client architecture](architecture.md).

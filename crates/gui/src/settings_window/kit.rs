@@ -996,25 +996,19 @@ pub enum TileSize {
     Small,
     /// 30 px, leading a card, a host's row or a sheet.
     Large,
-    /// 60 px, over a page of the walkthrough, with the 20 px glyph drawn at
-    /// twice its size.
-    Hero,
 }
 
 impl TileSize {
     pub const fn grid(self) -> Grid {
         match self {
             Self::Small => Grid::Px16,
-            Self::Large | Self::Hero => Grid::Px20,
+            Self::Large => Grid::Px20,
         }
     }
 
     /// The side the glyph is drawn at.
     pub const fn mark(self) -> f32 {
-        match self {
-            Self::Hero => self.grid().side() * 2.0,
-            _ => self.grid().side(),
-        }
+        self.grid().side()
     }
 
     pub const fn side(self) -> f32 {
@@ -1038,11 +1032,6 @@ fn glyph_mark(glyph: Glyph, size: TileSize) -> Icon {
 
 pub fn symbol_tile(bg: u32, glyph: Glyph, size: TileSize, icons: &IconFinish) -> Div {
     tile(bg, size, Finish::Tint, icons, || glyph_mark(glyph, size))
-}
-
-/// A tile with a Lucide icon for a mark, for a picture no glyph covers.
-pub fn icon_tile(bg: u32, icon: IconName, size: TileSize, icons: &IconFinish) -> Div {
-    tile(bg, size, Finish::Tint, icons, || crate::icons::sized(icon, size.mark()))
 }
 
 pub fn section_tile(section: Section, icons: &IconFinish) -> Div {
@@ -1566,7 +1555,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn every_tile_centres_its_glyph_on_whole_pixels() {
-        for size in [TileSize::Small, TileSize::Large, TileSize::Hero] {
+        for size in [TileSize::Small, TileSize::Large] {
             let margin = size.side() - size.mark();
             assert_eq!(size.side().fract(), 0.0, "{size:?}");
             assert_eq!(margin % 2.0, 0.0, "{size:?} leaves a margin of {margin}");

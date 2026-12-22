@@ -425,6 +425,7 @@ impl Workspace {
             onboarding_steps: HashMap::new(),
             onboarding_migration: HashMap::new(),
             onboarding_themes: Default::default(),
+            onboarding_motion: Default::default(),
             onboarding_footer_focus: None,
             onboarding_return: None,
             onboarding_done: None,

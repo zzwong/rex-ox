@@ -406,6 +406,7 @@ pub struct Workspace {
     pub onboarding_steps: HashMap<String, String>,
     pub(crate) onboarding_migration: HashMap<String, crate::onboarding::Migration>,
     pub(crate) onboarding_themes: crate::onboarding::ThemeStrip,
+    pub(crate) onboarding_motion: crate::onboarding::StepMotion,
     pub(crate) onboarding_footer_focus: Option<crate::onboarding::OnboardingFooterFocus>,
     /// The session the walkthrough was opened from, to return to.
     pub(crate) onboarding_return: Option<String>,
@@ -1147,6 +1148,8 @@ impl Workspace {
                 self.finish_sidebar_session_view(epoch, session, from_refresh, result);
             }
             Msg::OnboardingStep { block, step } => {
+                // A walkthrough picked up where it was left opens on its step.
+                self.onboarding_motion.cut();
                 self.onboarding_steps.insert(block, step);
             }
             Msg::Keymap { client, incarnation, connection, request, value, ready } => {

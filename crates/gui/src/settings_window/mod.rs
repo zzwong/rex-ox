@@ -4,6 +4,7 @@ mod advanced_font_page;
 mod default_folder;
 mod detail_focus;
 mod developer_page;
+pub(crate) mod drawings;
 pub(crate) mod font_picker;
 #[cfg(test)]
 mod frame_tests;
