@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 use super::{Item, LaneId, TerminalInput, budget, encoded_len};
 
@@ -48,10 +48,16 @@ pub(super) enum MouseReport {
 #[derive(Default)]
 pub(super) struct Press {
     pub(super) ack: OnceLock<bool>,
+    settled: Notify,
     cancelled: AtomicBool,
 }
 
 impl Press {
+    pub(super) fn settle(&self, delivered: bool) {
+        let _ = self.ack.set(delivered);
+        self.settled.notify_one();
+    }
+
     pub(super) fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }
@@ -89,6 +95,18 @@ impl TerminalInput {
 }
 
 impl MouseHold {
+    /// Waits for the press to be written and says whether Rex took it. One caller may wait.
+    /// A lane dropped with its connection never settles, so tie the wait to the gesture.
+    pub fn delivered(&self) -> impl Future<Output = bool> + Send + use<> {
+        let press = self.press.clone();
+        async move {
+            while press.ack.get().is_none() {
+                press.settled.notified().await;
+            }
+            press.confirmed()
+        }
+    }
+
     pub fn connection(&self) -> u64 {
         self.connection
     }
@@ -238,7 +256,7 @@ impl MouseWrite {
         items.extend(fence.map(Item::Fence));
         let accepted = shared.submit_to(self.lane.clone(), &self.session, items);
         if !accepted && let Some(press) = ack {
-            let _ = press.ack.set(false);
+            press.settle(false);
         }
         accepted
     }
@@ -247,7 +265,7 @@ impl MouseWrite {
 impl Drop for MouseWrite {
     fn drop(&mut self) {
         if let Some(MouseReport::Press { press, .. }) = &self.report {
-            let _ = press.ack.set(false);
+            press.settle(false);
         }
     }
 }

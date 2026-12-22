@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{Capture, Target, Zone, tiled_contains};
-use crate::workspace::{Msg, Ordered, SurfaceKey, Workspace};
+use crate::workspace::{Msg, Ordered, SurfaceKey, Workspace, file_drag};
 
 mod cross_tab;
 pub(crate) use cross_tab::PendingDrops;
@@ -42,6 +42,8 @@ pub(crate) struct MethodCache {
     connection: u64,
     methods: HashSet<String>,
     shell: bool,
+    /// The server's host, when it can say which files a drag holds.
+    file_host: Option<String>,
 }
 
 impl MethodCache {
@@ -52,11 +54,12 @@ impl MethodCache {
             connection,
             methods: [VIEW, MOVE, FLOAT, SWAP, FOCUS, FOCUS_WINDOW].map(str::to_owned).into(),
             shell: false,
+            file_host: None,
         }
     }
 
     fn pending(control_id: u64, connection: u64) -> Self {
-        Self { control_id, connection, methods: HashSet::new(), shell: false }
+        Self { control_id, connection, methods: HashSet::new(), shell: false, file_host: None }
     }
 
     pub(in crate::workspace) fn matches(&self, control_id: u64, connection: u64) -> bool {
@@ -80,6 +83,15 @@ impl MethodCache {
                 .flatten()
                 .filter_map(|method| method["name"].as_str().map(str::to_owned))
                 .collect();
+            let drags = help["block_types"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|block| block["methods"].as_array().into_iter().flatten())
+                .any(|method| method["invoke"]["method"] == file_drag::METHOD);
+            if drags && let Ok(status) = ctl.call_on_connection(self.connection, "server.status", json!({})).await {
+                self.file_host = status["host_id"].as_str().filter(|host| !host.is_empty()).map(str::to_owned);
+            }
         }
     }
 
@@ -415,6 +427,10 @@ impl Workspace {
             .as_ref()
             .filter(|cache| cache.matches(self.incarnation(), self.accepted_epoch()))
             .filter(|cache| self.current_control(cache.connection))
+    }
+
+    pub(in crate::workspace) fn file_drag_host(&self) -> Option<&str> {
+        self.pane_drop_method_cache()?.file_host.as_deref()
     }
 
     pub(in crate::workspace) fn pane_drop_capabilities(&self) -> Capabilities {

@@ -1160,6 +1160,29 @@ frame, with the focused pane first. A click, a program's mouse report or the
 wheel over a reflowed pane ends the reflow first. Turn it off under
 **Settings > Terminal > Resizing** (**Smooth terminal resizing**).
 
+### Dragging a path from the file browser
+
+In Rex's file browser, drag a file or folder onto a shell in the same tab.
+Its path is typed at the shell's cursor, quoted if needed, with a space
+after it. Nothing is copied, Enter is not sent, and the file browser keeps
+the focus.
+
+A label beside the pointer names what you are dragging. A thin blue outline
+marks a shell that can take the path. Releasing anywhere else does nothing.
+Press Escape or right-click to cancel.
+
+If you let go before Rex says what is on the row, **Checking…** stays at the
+release point for up to half a second. Typing, clicking, scrolling or
+switching tabs in that time cancels the drop. If Rex doesn't answer in
+time, nothing is typed and a notice says so. The drag also ends if the row
+changes before Rex answers.
+
+This needs Rex API r55 or later. The file browser and the shell must both
+run on the server's own machine: a pane shown from another host can't take
+part. A name that contains a control character, such as a line break, can't
+be typed. A click, double-click, scroll or Shift+drag in the file browser
+works as before.
+
 ### Blocks without a view
 
 Blocks without a view in this client show their title or kind, a neutral

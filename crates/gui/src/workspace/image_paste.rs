@@ -572,7 +572,7 @@ impl Workspace {
         }
     }
 
-    fn prepare_paste_input(&mut self, target: &PasteTarget, cx: &mut Context<Self>) {
+    pub(super) fn prepare_paste_input(&mut self, target: &PasteTarget, cx: &mut Context<Self>) {
         if let Some(surface) = &target.surface {
             self.prepare_addressed_terminal_input(surface, cx);
         } else {

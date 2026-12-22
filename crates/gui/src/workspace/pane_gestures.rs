@@ -24,6 +24,8 @@ pub enum Drag {
         header: Option<crate::float_resize::HeaderDrag>,
     },
     Tiled(Box<tiled_drag::Capture>),
+    /// A file browser row past the drag threshold. `Surface::file_drag` holds the rest.
+    File,
     MinimizedFloat(crate::float_shelf::Press),
     /// A press held on a header button, which acts if it's let go over it.
     HeaderButton {
@@ -87,7 +89,7 @@ impl Workspace {
     }
 
     pub(crate) fn pane_drag_captures_pointer(&self) -> bool {
-        matches!(self.surface.drag, Some(Drag::Tiled(_)))
+        matches!(self.surface.drag, Some(Drag::Tiled(_) | Drag::File))
             || matches!(
                 self.surface.left_drag_release,
                 Some(ReleaseSuppression::Held | ReleaseSuppression::UnknownButton)

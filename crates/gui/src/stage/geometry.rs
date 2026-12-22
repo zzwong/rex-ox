@@ -105,6 +105,11 @@ impl GridView {
         self.link_view.is_some_and(|view| view.is_current(term, self.fraction > 0.0, row))
     }
 
+    #[cfg(test)]
+    pub(crate) fn cell_center(self, x: u16, y: u16) -> Point<Pixels> {
+        self.origin + point(self.cell_w * (f32::from(x) + 0.5), self.line_h * (f32::from(y) + 0.5))
+    }
+
     pub(super) fn report_hit(self, at: Point<Pixels>) -> Option<MouseHit> {
         // Program reports refer to the aligned grid, not translated history.
         (!self.projected).then(|| MouseHit {

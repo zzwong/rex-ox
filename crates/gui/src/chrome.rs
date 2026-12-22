@@ -104,6 +104,7 @@ impl Render for Workspace {
         if self.tiled_drag_obscured() {
             self.cancel_tiled_drag();
         }
+        self.validate_file_drag();
         let now = Instant::now();
         self.close_guard.begin_frame(now);
         self.sync_hover_tip(window, cx);
@@ -381,7 +382,13 @@ impl Render for Workspace {
                 if ev.keystroke.key == "escape" {
                     crate::terminal_bench::tab_drag::while_held(window, "escape");
                 }
-                if ev.keystroke.key == "escape" && ws.escape_pane_drag() {
+                let escape = ev.keystroke.key == "escape";
+                if ws.input_during_file_drag(escape, ws.surface.focus.is_focused(window), cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if escape && ws.escape_pane_drag() {
                     window.prevent_default();
                     cx.stop_propagation();
                     cx.notify();
@@ -560,6 +567,7 @@ impl Render for Workspace {
             .children(tooltip)
             .when(navigation, |root| root.child(tab_drag::input(cx)))
             .children(self.tiled_drag_ghost(&interface, frame_origin, viewport))
+            .children(self.file_drag_ghost(&interface, frame_origin, viewport, window))
             .when(self.pane_drag_captures_pointer(), |root| root.child(crate::workspace::tiled_drag::hover_input(cx)))
             .child(crate::workspace::pane_gestures::cancelled_release_input(self.surface.key, cx));
         self.tab_reorder.end_frame(now);

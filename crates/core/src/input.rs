@@ -1574,7 +1574,7 @@ impl Shared {
         } else {
             None
         };
-        let (report, discarded) = {
+        let (report, discarded, paste_end) = {
             let mut state = self.state.lock().unwrap();
             if let Some(press) = press {
                 let reaches_terminal = result.as_ref().is_ok_and(|value| value["handled"].as_bool() != Some(true));
@@ -1638,14 +1638,11 @@ impl Shared {
                     (None, None)
                 }
             };
-            if let Some(paste_end) = paste_end {
-                let _ = paste_end.send(outcome);
-            }
             if lane.idle() {
                 lanes.remove(id);
             }
             self.pump_waiting(lanes, order, finished);
-            (report, discarded)
+            (report, discarded, paste_end.map(|end| (end, outcome)))
         };
         if let Some(failure) = failure {
             self.failure(id.connection, capture, failure);
@@ -1655,6 +1652,10 @@ impl Shared {
         self.failure(id.connection, discarded, InputFailure::WaitingDiscarded);
         if let Some(msg) = report.or_else(|| key_notice.filter(|_| self.is_live(id.connection)).map(str::to_owned)) {
             (self.report)(msg);
+        }
+        // Report first, so the paste's owner can replace the general notice with its own.
+        if let Some((paste_end, outcome)) = paste_end {
+            let _ = paste_end.send(outcome);
         }
     }
 }
@@ -1699,7 +1700,7 @@ impl Lane {
 }
 
 fn finish_mouse_press(press: Arc<MousePress>, delivered: bool, order: &mut InputOrder) {
-    let _ = press.ack.set(delivered);
+    press.settle(delivered);
     order.finished += 1;
 }
 

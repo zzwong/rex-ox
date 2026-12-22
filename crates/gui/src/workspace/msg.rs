@@ -69,6 +69,11 @@ pub enum Msg {
         reply: refresh::Reply,
     },
     PanePaste(image_paste::PanePaste),
+    /// What became of dragged paths typed into a shell.
+    FilePaste {
+        block: String,
+        notice: Option<&'static str>,
+    },
     DragResizeResult {
         control_id: u64,
         update: DragUpdate,
