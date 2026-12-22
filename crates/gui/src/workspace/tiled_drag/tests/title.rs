@@ -88,11 +88,18 @@ fn a_click_on_the_pill_focuses_and_a_double_click_renames() {
                 input(ws, cx, [down(press)]);
                 assert!(ws.read(cx).unwrap().rename.is_none(), "the second press may still start a drag");
                 input(ws, cx, [up(press)]);
-                ws.update(cx, |ws, _, _| {
-                    let field = ws.rename.take().expect("the double click must leave the field open");
-                    assert_eq!(field.target, rename::Target::Pane(block.into()));
+                draw(ws, cx);
+                let field = ws.read(cx).unwrap().rename.as_ref().expect("the double click must open the field");
+                assert_eq!(field.target, rename::Target::Pane(block.into()));
+                let input = field.input.clone();
+                cx.update_window(ws.into(), |_, window, cx| {
+                    use gpui_kit::Focusable as _;
+                    assert!(input.read(cx).focus_handle(cx).is_focused(window));
+                    assert!(window.dispatch_keystroke(Keystroke::parse("z").unwrap(), cx));
                 })
                 .unwrap();
+                assert_eq!(input.read(cx).value().as_ref(), "z");
+                ws.update(cx, |ws, _, _| ws.rename = None).unwrap();
                 while let Ok(job) = rx.try_recv() {
                     assert!(!matches!(job, Ordered::PaneDrop(_)));
                 }
@@ -102,32 +109,34 @@ fn a_click_on_the_pill_focuses_and_a_double_click_renames() {
 }
 
 #[test]
-fn escape_cancels_a_focused_title_drag_and_the_next_press_does_not_rename() {
-    with_drag_stage(
-        "title::escape_cancels_a_focused_title_drag_and_the_next_press_does_not_rename",
-        |ws, cx, rx, _, _| {
-            let press = on_header(ws, cx, "target", TITLE);
-            let over = ws.read(cx).unwrap().painted_bounds("source").unwrap().center();
-            for (moved, escape) in [(true, true), (false, true), (false, false)] {
-                input(ws, cx, [down(press)]);
-                if moved {
-                    input(ws, cx, [motion(over, Some(MouseButton::Left))]);
-                    assert_eq!(dragged(ws, cx), Some(("target".into(), true)));
-                }
-                if escape {
-                    dispatch_key(ws, cx, Keystroke::parse("escape").unwrap());
-                    assert_eq!(dragged(ws, cx), None);
-                }
-                input(ws, cx, [up(if escape && !moved { press } else { press + at(15., 0.) })]);
-                assert!(rx.try_recv().is_err());
-                input(ws, cx, [down(press)]);
-                assert!(ws.read(cx).unwrap().rename.is_none());
-                assert_eq!(dragged(ws, cx), Some(("target".into(), false)));
-                dispatch_key(ws, cx, Keystroke::parse("escape").unwrap());
-                input(ws, cx, [up(press)]);
+fn a_cancelled_title_press_does_not_count_toward_rename() {
+    with_drag_stage("title::a_cancelled_title_press_does_not_count_toward_rename", |ws, cx, rx, _, _| {
+        let press = on_header(ws, cx, "target", TITLE);
+        let over = ws.read(cx).unwrap().painted_bounds("source").unwrap().center();
+        for (moved, escape, prior_click) in [(true, true, false), (false, true, true), (false, false, false)] {
+            ws.update(cx, |ws, _, _| ws.surface.last_click = None).unwrap();
+            if prior_click {
+                input(ws, cx, [down(press), up(press)]);
             }
-        },
-    );
+            input(ws, cx, [down(press)]);
+            if moved {
+                input(ws, cx, [motion(over, Some(MouseButton::Left))]);
+                assert_eq!(dragged(ws, cx), Some(("target".into(), true)));
+            }
+            if escape {
+                dispatch_key(ws, cx, Keystroke::parse("escape").unwrap());
+                assert_eq!(dragged(ws, cx), None);
+            }
+            input(ws, cx, [up(if escape && !moved { press } else { press + at(15., 0.) })]);
+            assert!(rx.try_recv().is_err());
+            input(ws, cx, [down(press)]);
+            assert!(ws.read(cx).unwrap().rename.is_none());
+            assert_eq!(dragged(ws, cx), Some(("target".into(), false)));
+            input(ws, cx, [up(press)]);
+            assert!(ws.read(cx).unwrap().rename.is_none(), "the cancelled press must not count as a click");
+            assert!(rx.try_recv().is_err());
+        }
+    });
 }
 
 #[test]
@@ -344,37 +353,73 @@ fn a_closing_hover_header_does_not_capture_the_first_terminal_row() {
 }
 
 #[test]
-fn compact_title_can_be_pressed_at_its_last_visible_character() {
-    with_drag_stage("title::compact_title_can_be_pressed_at_its_last_visible_character", |ws, cx, _, _, _| {
-        use_sidebar(ws, cx, ToolbarLayout::Left);
+fn compact_resting_titles_match_main_and_hits_follow_the_painted_frame() {
+    with_drag_stage("title::compact_resting_titles_match_main_and_hits_follow_the_painted_frame", |ws, cx, _, _, _| {
         ws.update(cx, |ws, _, _| {
-            let mut view = ws.snapshot().raw().clone();
-            view["revision"] = json!(2);
-            let layer = &mut view["windows"][0]["layers"][0];
-            layer["blocks"][0]["title"] = json!("Synthetic long title");
-            layer["layout"]["split"]["ratio"] = json!(181. / ws.surface.stage_area.size.width.as_f32());
-            ws.on_view(view);
+            ws.motion = crate::motion::Style::Off;
+            ws.settings.focus_follows_mouse = false;
         })
         .unwrap();
-        draw(ws, cx);
-        let (press, empty) = ws
-            .update(cx, |ws, window, _| {
-                let tile = ws.painted_bounds("target").unwrap();
-                assert!((164. ..195.).contains(&tile.size.width.as_f32()), "expected compact pane: {tile:?}");
-                let x = ws.test_resting_title_end("target", tile, window) - px(0.5);
-                let y = tile.top() + px(crate::header::HEADER / 2.);
-                let beyond = (1..11)
-                    .map(|dx| point(x + px(dx as f32), y))
-                    .find(|&at| ws.tiled_drag_handle_at(at, window, |_| true).is_none())
-                    .unwrap();
-                (point(x, y), beyond)
+        for (width, label, host) in
+            [(160., "sleep ~", None), (173., "sleep ~", None), (173., "sh", Some("fixture-host"))]
+        {
+            ws.update(cx, |ws, _, _| {
+                let usable =
+                    ws.painted_bounds("target").unwrap().size.width + ws.painted_bounds("source").unwrap().size.width;
+                let mut view = ws.snapshot().raw().clone();
+                view["revision"] = json!(ws.snapshot().revision() + 1);
+                let layer = &mut view["windows"][0]["layers"][0];
+                layer["blocks"][1]["title"] = json!(label);
+                layer["blocks"][1]["host"] = json!(host);
+                let split = &mut layer["layout"]["split"];
+                split["before"] = json!({"block_id":"source"});
+                split["after"] = json!({"block_id":"target"});
+                split["ratio"] = json!(width / usable.as_f32());
+                ws.surface.pointer = None;
+                ws.on_view(view);
             })
             .unwrap();
-        input(ws, cx, [down(press)]);
-        assert_eq!(dragged(ws, cx), Some(("target".into(), false)));
-        input(ws, cx, [up(press), down(empty)]);
-        assert_eq!(dragged(ws, cx), None);
-        assert_eq!(ws.read(cx).unwrap().surface.header_press, Some(empty));
+            draw(ws, cx);
+            let (last_letter, beyond_pill) = ws
+                .update(cx, |ws, window, _| {
+                    let tile = ws.painted_bounds("source").unwrap();
+                    assert_eq!(tile.size.width, px(width));
+                    assert_eq!(ws.stage_focused_block(), Some("target"));
+                    assert_eq!(ws.pane_host_label("source").is_some(), host.is_some());
+                    let end = ws.test_main_resting_title_end("source", tile, window);
+                    assert_eq!(ws.test_painted_title_end("source"), Some(end), "{width}px, {host:?}");
+                    let y = tile.top() + px(crate::header::HEADER / 2.);
+                    let pill = ws.surface.painted_drag_pills["source"];
+                    (point(end - px(0.5), y), point(pill.right() + px(0.5), y))
+                })
+                .unwrap();
+            input(ws, cx, [down(last_letter)]);
+            assert_eq!(dragged(ws, cx), Some(("source".into(), false)));
+            dispatch_key(ws, cx, Keystroke::parse("escape").unwrap());
+            input(ws, cx, [up(last_letter)]);
+            ws.update(cx, |ws, window, _| {
+                assert!(ws.tiled_drag_handle_at(beyond_pill, window, |_| true).is_none());
+            })
+            .unwrap();
+            let icon = on_header(ws, cx, "source", ICON);
+            input(ws, cx, [motion(icon, None)]);
+            draw(ws, cx);
+            ws.update(cx, |ws, window, _| {
+                assert!(ws.tiled_drag_handle_at(last_letter, window, |_| true).is_none());
+                if width == 173. && host.is_none() {
+                    let hit = ws.surface.painted_drag_pills["source"];
+                    assert_eq!(hit.size.width, px(24.));
+                    let clip = Bounds::new(at(0., 0.), window.viewport_size());
+                    let nodes = ws.pane_header_nodes(&ws.surface.painted, at(0., 0.), Some(icon), clip, window);
+                    let node =
+                        nodes.iter().find(|n| n.node.value() == Some(label)).expect("the icon needs its full title");
+                    let bounds = node.node.bounds().unwrap();
+                    assert!(bounds.x0 >= f64::from(hit.left().as_f32() * window.scale_factor()));
+                    assert!(bounds.x1 <= f64::from(hit.right().as_f32() * window.scale_factor()));
+                }
+            })
+            .unwrap();
+        }
     });
 }
 

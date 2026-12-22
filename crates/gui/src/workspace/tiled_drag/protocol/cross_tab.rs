@@ -1,5 +1,8 @@
+use std::time::Duration;
+
 use anyhow::{Context as _, Result, anyhow};
 use rex_core::session::create::{Direction, MalformedCreateReply, Side};
+use tokio::task::JoinHandle;
 
 use super::{super::presentation::only_block, *};
 
@@ -203,8 +206,9 @@ impl CrossPlan {
         let Some(block) = self.focus.correction(job, view, landed) else { return (Some(raw), None) };
         let focus = session::FocusRequest::Block(block.to_owned());
         let focused = ctl.call_on_connection(job.connection, focus.method(), focus.payload(&job.session)).await;
-        if focused.is_err() {
-            return (Some(raw), Some(FocusUnconfirmed.into()));
+        if let Err(error) = focused {
+            let known = !control::is_outcome_unknown(&error);
+            return (known.then_some(raw), Some(FocusUnconfirmed.into()));
         }
         // Do not hand the GUI the pre-correction active tab as the final view.
         match job.read_view(ctl).await {
@@ -287,6 +291,7 @@ struct Pending {
     destination: Option<String>,
     holder: Option<String>,
     holder_window: Option<String>,
+    input_notice: bool,
     view: DropView,
 }
 
@@ -294,8 +299,29 @@ enum DropView {
     Queued,
     Working,
     Through(u64),
-    Reading,
-    AwaitNewer { revision: u64, job: Box<PaneDrop> },
+    Reading { _task: Recovery },
+}
+
+struct Recovery(JoinHandle<()>);
+
+impl Drop for Recovery {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(super) async fn recover_view(job: &PaneDrop, ctl: &Control) -> Option<Value> {
+    let mut delay = Duration::from_secs(1);
+    while ctl.is_up() && ctl.connection() == job.connection {
+        match job.read_view(ctl).await {
+            Ok(view) if SessionView::of(&view).supersedes(&job.session, 0) => return Some(view),
+            Err(error) if matches!(control::rpc_error_code(&error), Some("session_not_found" | "not_found")) => break,
+            _ => {}
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(10));
+    }
+    None
 }
 
 impl Pending {
@@ -331,6 +357,7 @@ impl PendingDrops {
             destination: job.route.window().map(str::to_owned),
             holder: None,
             holder_window: None,
+            input_notice: false,
             view: DropView::Queued,
         });
         id
@@ -344,6 +371,14 @@ impl PendingDrops {
 
     pub(super) fn cancel(&mut self, id: u64) {
         self.entries.retain(|p| p.id != id);
+    }
+
+    pub(in crate::workspace) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub(in crate::workspace) fn forget_session(&mut self, connection: u64, session: &str) {
+        self.entries.retain(|p| p.connection != connection || p.session != session);
     }
 
     fn get_mut(&mut self, id: u64) -> Option<&mut Pending> {
@@ -362,6 +397,26 @@ impl Workspace {
 
     pub(in crate::workspace) fn shown_pane_drop_pending(&self) -> bool {
         self.shown_pane_drops().next().is_some()
+    }
+
+    pub(in crate::workspace) fn reject_pane_drop_key(&mut self, cx: &mut gpui_kit::Context<Self>) -> bool {
+        if !self.shown_pane_drop_pending() {
+            return false;
+        }
+        let (control_id, connection) = (self.incarnation(), self.last_direct_epoch());
+        let session = self.shown_id().to_owned();
+        let mut notice = false;
+        for pending in &mut self.pane_drop_pending.entries {
+            if pending.in_scope(control_id, connection, &session) {
+                notice |= !std::mem::replace(&mut pending.input_notice, true);
+            }
+        }
+        if notice {
+            self.reject_refreshing_input(cx);
+        } else {
+            self.clear_key_repeat();
+        }
+        true
     }
 
     pub(crate) fn pane_drop_blocks_balance(&self, window: &str) -> bool {
@@ -391,26 +446,14 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn observe_pane_drop_view(&mut self) {
-        let mut entries = std::mem::take(&mut self.pane_drop_pending.entries);
-        let (control_id, connection) = (self.incarnation(), self.last_direct_epoch());
-        let (session, revision) = (self.shown_id(), self.snapshot().revision());
-        let mut reads = Vec::new();
+        let (control_id, connection) = (self.incarnation(), self.accepted_epoch());
+        let (session, revision) = (self.shown_id().to_owned(), self.snapshot().revision());
         // Autobalance has now recorded this layout without resizing it.
-        entries.retain_mut(|p| {
-            if !p.in_scope(control_id, connection, session) {
-                return false;
-            }
-            if matches!(p.view, DropView::AwaitNewer { revision: after, .. } if revision > after)
-                && let DropView::AwaitNewer { job, .. } = std::mem::replace(&mut p.view, DropView::Reading)
-            {
-                reads.push(*job);
-            }
-            !matches!(p.view, DropView::Through(through) if revision >= through)
+        self.pane_drop_pending.entries.retain(|p| {
+            p.control_id == control_id
+                && p.connection == connection
+                && !matches!(p.view, DropView::Through(through) if p.session != session || revision >= through)
         });
-        self.pane_drop_pending.entries = entries;
-        for job in reads {
-            self.read_pane_drop_recovery(control_id, job);
-        }
     }
 
     pub(super) fn note_pane_drop_holder(&mut self, control_id: u64, id: u64, holder: String, window: Option<String>) {
@@ -420,18 +463,6 @@ impl Workspace {
         }
     }
 
-    fn read_pane_drop_recovery(&self, control_id: u64, job: PaneDrop) {
-        let Some(ctl) = self.installed_control().cloned().filter(|_| self.current_control(job.connection)) else {
-            return;
-        };
-        let tx = self.msg_tx.clone();
-        self.rt.spawn(async move {
-            let recovered =
-                job.read_view(&ctl).await.ok().filter(|view| SessionView::of(view).supersedes(&job.session, 0));
-            job.finish_cross(&tx, control_id, CrossView::Recovered(recovered), None);
-        });
-    }
-
     pub(super) fn finish_cross_tab_drop(
         &mut self,
         control_id: u64,
@@ -439,48 +470,50 @@ impl Workspace {
         view: CrossView,
         error: Option<String>,
     ) {
-        let in_scope = control_id == self.incarnation()
-            && job.connection == self.last_direct_epoch()
+        let same_connection = control_id == self.incarnation()
             && job.connection == self.accepted_epoch()
-            && job.session == self.shown_id()
-            && !self.was_destroyed()
             && self.installed_control().is_some_and(|ctl| ctl.connection() == job.connection);
-        let current = in_scope && self.current_control(job.connection);
-        let refresh = error.is_some() && current && matches!(view, CrossView::Skipped | CrossView::NeedsRecovery);
+        let shown = job.session == self.shown_id();
+        let in_scope = same_connection && shown && job.connection == self.last_direct_epoch() && !self.was_destroyed();
+        let live = same_connection && self.current_control(job.connection);
+        let current = in_scope && live;
+        let refresh = error.is_some() && current && matches!(view, CrossView::Skipped);
         if let Some(error) = error.filter(|_| in_scope) {
             self.toast(error, true);
         }
         let floor = self.view_floor();
+        let shown_view = self.displayed.snapshot();
+        let recovery_control = self
+            .installed_control()
+            .filter(|_| matches!(view, CrossView::NeedsRecovery) && live && (!shown || !self.was_destroyed()))
+            .cloned();
         let mut pending = job.pending.and_then(|id| {
             self.pane_drop_pending.get_mut(id).filter(|p| p.in_scope(control_id, job.connection, &job.session))
         });
         let view = match view {
-            CrossView::NeedsRecovery if current => {
-                if let Some(pending) = &mut pending {
-                    pending.view = DropView::Reading;
-                    self.read_pane_drop_recovery(control_id, job.clone());
-                    return;
-                }
-                None
-            }
-            CrossView::Recovered(None) if current => {
-                if let Some(pending) = pending {
-                    // A subsequent event can still describe an intermediate
-                    // layout. Use it to trigger one new read, not to lift the
-                    // guard or to repeat any mutation.
-                    pending.view = DropView::AwaitNewer { revision: floor, job: Box::new(job.clone()) };
-                }
+            CrossView::NeedsRecovery
+                if let Some(ctl) = recovery_control
+                    && let Some(pending) = &mut pending =>
+            {
+                let (tx, job) = (self.msg_tx.clone(), job.clone());
+                let task = self.rt.spawn(async move {
+                    let view = recover_view(&job, &ctl).await;
+                    job.finish_cross(&tx, control_id, CrossView::Recovered(view), None);
+                });
+                pending.view = DropView::Reading { _task: Recovery(task) };
                 return;
             }
             CrossView::Final(view) => Some(view),
-            CrossView::Recovered(view) if pending.is_some() => view,
+            CrossView::Recovered(view)
+                if pending.as_ref().is_some_and(|p| matches!(p.view, DropView::Reading { .. })) =>
+            {
+                view
+            }
             CrossView::Recovered(_) => return,
             CrossView::Skipped | CrossView::NeedsRecovery => None,
         };
-        let view = view.filter(|v| {
-            let view = SessionView::of(v);
-            current && view.supersedes(&job.session, floor) && view.revision() > floor
-        });
+        let view =
+            view.filter(|v| current && SessionView::of(v).supersedes(&job.session, floor) && v != shown_view.raw());
         if let Some(pending) = pending {
             if let Some(ref view) = view {
                 // The final layout itself must still be exempt from balancing.

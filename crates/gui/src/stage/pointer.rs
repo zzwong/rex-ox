@@ -359,7 +359,7 @@ impl Workspace {
                         if main {
                             ws.toolbar_pointer(None, window, cx);
                         }
-                        if ws.header_pointer(None, window, cx) || drag_changed {
+                        if ws.header_pointer(None, cx) || drag_changed {
                             ws.redraw_entered_stage(cx);
                         }
                     }
@@ -434,7 +434,7 @@ impl Workspace {
                                     ws.toolbar_pointer_at(ev.position, window, cx);
                                 }
                             }
-                            ws.update_release_hover(ev, stage_hovered, window, cx);
+                            ws.update_release_hover(ev, stage_hovered, cx);
                             cx.stop_propagation();
                             ws.redraw_entered_stage(cx);
                             return;
@@ -449,7 +449,7 @@ impl Workspace {
                         let geometry_released = ws.release_geometry_drag(ev, window, cx);
                         let report_released = !geometry_released && ws.release_mouse_report(ev);
                         if geometry_released || (report_released && ev.modifiers.control && ws.surface.drag.is_none()) {
-                            ws.update_release_hover(ev, stage_hovered, window, cx);
+                            ws.update_release_hover(ev, stage_hovered, cx);
                         }
                         if geometry_released || report_released {
                             cx.stop_propagation();
@@ -1264,7 +1264,7 @@ impl Workspace {
             self.surface.hovered_divider = None;
             // Keep tracking through the silhouette so hover can recover when it fades.
             let pointer = (!over_shelf).then_some(ev.position);
-            self.header_pointer(pointer, window, cx);
+            self.header_pointer(pointer, cx);
             self.hover_link(pointer, ev.modifiers.control, cx);
             self.redraw_entered_stage(cx);
             return;
@@ -1299,7 +1299,7 @@ impl Workspace {
             Some(Drag::Report { .. }) => unreachable!("reports are handled before local gestures"),
             None => {
                 let pointer = stage_hovered.then_some(ev.position);
-                let headers = self.header_pointer(pointer, window, cx);
+                let headers = self.header_pointer(pointer, cx);
                 self.hover_link(pointer, ev.modifiers.control, cx);
                 if !stage_hovered {
                     if self.surface.hovered_divider.take().is_some() || headers {
@@ -1434,21 +1434,15 @@ impl Workspace {
             }
             return;
         }
-        if self.update_release_hover(ev, stage_hovered, window, cx) || was_dragging {
+        if self.update_release_hover(ev, stage_hovered, cx) || was_dragging {
             self.redraw_entered_stage(cx);
         }
     }
 
-    fn update_release_hover(
-        &mut self,
-        ev: &MouseUpEvent,
-        stage_hovered: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn update_release_hover(&mut self, ev: &MouseUpEvent, stage_hovered: bool, cx: &mut Context<Self>) -> bool {
         let pointer = (stage_hovered && !self.surface.float_shelf.covers_point(ev.position)).then_some(ev.position);
         self.hover_link(pointer, ev.modifiers.control, cx);
-        self.header_pointer(pointer, window, cx)
+        self.header_pointer(pointer, cx)
     }
 
     pub(crate) fn focus_pane(&mut self, block: &str, cx: &mut Context<Self>) {

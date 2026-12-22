@@ -117,6 +117,7 @@ pub struct Surface {
     pub header_hover: Option<String>,
     /// The tiled pane whose drag pill shows, and how far it has faded in.
     pub(crate) drag_pill: Option<(String, Spring)>,
+    pub(crate) painted_drag_pills: HashMap<String, Bounds<Pixels>>,
     /// A bar brought up by Reveal Pane Header, and when.
     pub header_reveal: Option<(String, Instant)>,
     /// Where each drawn pane's exit or error note goes this frame, replaced
@@ -194,6 +195,7 @@ impl Surface {
             header_shown: HashMap::new(),
             header_hover: None,
             drag_pill: None,
+            painted_drag_pills: HashMap::new(),
             header_reveal: None,
             note_bounds: HashMap::new(),
             menu: None,

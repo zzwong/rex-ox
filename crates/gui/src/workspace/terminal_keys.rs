@@ -144,7 +144,8 @@ impl Workspace {
             self.clear_repeat_for_press(press);
             return;
         }
-        if self.reject_pending_session_input(cx)
+        if self.reject_pane_drop_key(cx)
+            || self.reject_pending_session_input(cx)
             || self.main_window_input_pending()
             || !self.server_focus_matches_main()
         {
@@ -228,7 +229,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // The drop can change Rex's focus before the corrected view reaches this window.
-        if self.shown_pane_drop_pending() {
+        if self.reject_pane_drop_key(cx) {
             return;
         }
         let Some(gate) = self.ordered_tx.as_ref().map(|tx| tx.undo_input.clone()) else {
@@ -461,7 +462,7 @@ impl Workspace {
             self.reject_pending_session_input(cx);
             return;
         }
-        if self.main_window_input_pending() || self.shown_pane_drop_pending() {
+        if self.reject_pane_drop_key(cx) || self.main_window_input_pending() {
             return;
         }
         let mut held = std::mem::take(&mut self.surface.held_terminal_keys);
@@ -710,13 +711,14 @@ impl Workspace {
                 input.release(release);
             }
         };
+        let drop_pending = self.shown_pane_drop_pending();
         if let Some(gate) = self.ordered_tx.as_ref().map(|tx| tx.undo_input.clone()) {
             gate.admit(|run| {
-                let fenced = run.is_some_and(|run| run.guards_input(self));
+                let fenced = drop_pending || run.is_some_and(|run| run.guards_input(self));
                 submit(self, fenced);
             });
         } else {
-            submit(self, false);
+            submit(self, drop_pending);
         }
     }
 

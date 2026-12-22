@@ -207,6 +207,7 @@ fn tiled_drag_handle_hits_the_visible_pill_over_the_height_of_the_bar() {
                     ws.surface.pointer = None;
                     ws.surface.header_hover = None;
                     let at = |x, y| point(px(x), px(y));
+                    ws.surface.painted_drag_pills.insert("tile".into(), b(66., 54., 75., HEADER));
                     let hit = |ws: &Workspace, x, y, window: &mut Window| {
                         ws.tiled_drag_handle_at(at(x, y), window, |b| b == "tile")
                     };
@@ -230,6 +231,7 @@ fn tiled_drag_handle_hits_the_visible_pill_over_the_height_of_the_bar() {
                     } else {
                         0.0
                     };
+                    ws.surface.painted_drag_pills.insert("tile".into(), b(92. + lead, 54., 75., HEADER));
                     assert_eq!(ws.sidebar_toggle_at(at(76.0 + lead, 68.0), window).as_deref(), Some("tile"));
                     assert_eq!(hit(ws, 76.0 + lead, 68.0, window), None);
                     assert_eq!(hit(ws, 109.0 + lead, 68.0, window).as_deref(), Some("tile"));
@@ -242,6 +244,8 @@ fn tiled_drag_handle_hits_the_visible_pill_over_the_height_of_the_bar() {
                     let opening = ws.surface.header_shown.get_mut("tile").unwrap();
                     opening.snap(0.5);
                     opening.set(1.0);
+                    let visible = ws.painted_tiled_bar("tile", pane).unwrap().intersect(&pane);
+                    ws.surface.painted_drag_pills.insert("tile".into(), b(66., 54., 75., visible.size.height.as_f32()));
                     assert_eq!(hit(ws, 77.0, 55.0, window).as_deref(), Some("tile"));
                     assert_eq!(hit(ws, 77.0, 51.0, window), None);
                     assert_eq!(hit(ws, 77.0, 74.0, window).as_deref(), Some("tile"));
@@ -285,14 +289,17 @@ fn handle_has_room_after_sidebar_toggle_and_controls_or_is_omitted() {
 }
 
 impl Workspace {
-    pub(crate) fn test_resting_title_end(&self, block: &str, pane: Bounds<Pixels>, window: &mut Window) -> Pixels {
-        let draggable = self.can_drag_tiled(block);
-        let allow = (draggable || self.stage_focused_block() == Some(block)).then(|| self.header_allow(block));
-        let layout = self.tiled_header_layout(block, bar(pane), allow);
+    pub(crate) fn test_main_resting_title_end(&self, block: &str, pane: Bounds<Pixels>, window: &mut Window) -> Pixels {
+        // Main shapes inactive titles without button or icon reservations.
+        let layout = self.tiled_header_layout(block, bar(pane), None);
         let base = self.block_presentation(block).title;
-        let title = HeaderTitle::plain(&base);
-        let label = title_line(layout.title, title, [color(0); 2], layout.title_max(), draggable, window).unwrap();
+        let title = HeaderTitle { base: &base, host: self.pane_host_label(block) };
+        let label = title_line(layout.title, title, [color(0); 2], layout.title_max(), false, window).unwrap();
         label.at.x + label.line.width
+    }
+
+    pub(crate) fn test_painted_title_end(&self, block: &str) -> Option<Pixels> {
+        self.surface.painted_drag_pills.get(block).map(|pill| pill.right() - px(TITLE_ICON_PAD))
     }
 }
 
@@ -313,7 +320,7 @@ fn the_drag_pill_encloses_the_title_and_stops_before_the_buttons() {
                         let label = title_line(hb, title, [color(0); 2], max, true, window);
                         let pill = drag_pill_rect(&layout, label.as_ref());
                         let icon = drag_handle_rect(hb, max);
-                        let Some(label) = label.filter(|_| icon.is_some()) else {
+                        let Some(label) = label else {
                             assert_eq!(pill, icon, "at {width}");
                             icon_only += usize::from(pill.is_some());
                             continue;

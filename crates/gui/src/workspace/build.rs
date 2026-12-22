@@ -181,6 +181,7 @@ impl Workspace {
                 presenter_window::retire_closed_workspace(workspace.clone(), cx);
                 let _ = workspace.update(cx, |ws, _| {
                     ws.cancel_geometry_capture();
+                    ws.pane_drop_pending.clear();
                     ws.connection_receipt.clear();
                     ws.file_choice = None;
                     if let Some(input) = ws.input.take() {

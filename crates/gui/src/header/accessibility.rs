@@ -75,6 +75,7 @@ impl Workspace {
         drawn: &[(String, Bounds<Pixels>)],
         shift: Point<Pixels>,
         pointer: Option<Point<Pixels>>,
+        frame_clip: Bounds<Pixels>,
         window: &mut Window,
     ) -> Vec<HeaderNode> {
         let mut nodes = Vec::new();
@@ -85,16 +86,19 @@ impl Workspace {
                           clip,
                           layout: HeaderLayout,
                           reserve_icon,
-                          show_buttons,
                           window: &mut Window| {
-            let clip = window.content_mask().bounds.intersect(&clip);
+            let clip = frame_clip.intersect(&clip);
             let scale = window.scale_factor();
             let key = surface.key();
             let base = self.block_presentation(block).title;
             let title = HeaderTitle { base: &base, host: self.pane_host_label(block) };
-            let title_bounds =
-                title_line(layout.title, title, [transparent_black(); 2], layout.title_max(), reserve_icon, window)
-                    .map(|label| Bounds::new(label.at, size(label.line.width, layout.title.size.height)));
+            let max = layout.title_max();
+            let title_bounds = title_line(layout.title, title, [transparent_black(); 2], max, reserve_icon, window)
+                .map(|label| Bounds::new(label.at, size(label.line.width, layout.title.size.height)))
+                .or_else(|| {
+                    (max >= TITLE_MIN)
+                        .then(|| tile_paint::centered(title_icon(layout.title), size(px(ICON), px(ICON)), window))
+                });
             let visible = |bounds: Bounds<Pixels>| {
                 let bounds = bounds.intersect(&clip);
                 let at = bounds.center();
@@ -122,8 +126,11 @@ impl Workspace {
                 });
                 nodes.push(HeaderNode::new(surface, Item::Sidebar, TOGGLE_SIDEBAR, bounds, None, action, scale));
             }
+            if layout.buttons.is_empty() {
+                return;
+            }
             let zoomed = self.header_allow(block).zoomed;
-            for (btn, bounds) in layout.buttons.into_iter().filter(|_| show_buttons) {
+            for (btn, bounds) in layout.buttons {
                 let Some(bounds) = visible(bounds) else { continue };
                 let at = bounds.center();
                 let action = self
@@ -148,11 +155,10 @@ impl Workspace {
             if self.surface.placement.float_of(block).is_none()
                 && let Some(hb) = self.painted_tiled_bar(block, *r)
             {
-                let draggable = self.can_drag_tiled(block);
                 let show_buttons = focused == Some(block) || hovered == Some(block);
-                let allow = (show_buttons || draggable).then(|| self.header_allow(block));
+                let allow = show_buttons.then(|| self.header_allow(block));
                 let layout = self.tiled_header_layout(block, hb, allow);
-                append(Surface::Tiled(block), block, *r, layout, draggable, show_buttons, window);
+                append(Surface::Tiled(block), block, *r, layout, show_buttons && self.can_drag_tiled(block), window);
             }
         }
         for f in &self.surface.placement.floats {
@@ -167,7 +173,6 @@ impl Workspace {
                 r,
                 self.float_header_layout(bar(r), show_buttons),
                 false,
-                show_buttons,
                 window,
             );
         }

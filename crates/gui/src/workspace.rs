@@ -1197,6 +1197,7 @@ impl Workspace {
                 if let Some(newly_destroyed) = self.displayed.resolve_missing_probe(&session, current, gone, switching)
                 {
                     if newly_destroyed {
+                        self.pane_drop_pending.forget_session(connection, &session);
                         self.presenters_transition(presenter_window::Transition::Destroyed, cx);
                         self.retire_tab_menu();
                         self.cancel_navigation_step();
@@ -1342,6 +1343,7 @@ impl Workspace {
                 }
             },
             control::Event::Lost(why) => {
+                self.pane_drop_pending.clear();
                 self.clear_shortcut_sequence();
                 self.note_sidebar_control_lost();
                 self.connection_receipt.observe(ReceiptTransition::Lost, cx);
@@ -1364,6 +1366,7 @@ impl Workspace {
             }
             control::Event::Back { resumed, connection } => self.on_back(connection, resumed, cx),
             control::Event::Gone(why) => {
+                self.pane_drop_pending.clear();
                 self.clear_shortcut_sequence();
                 self.clipboard_binding = None;
                 self.connection_receipt.observe(ReceiptTransition::Gone, cx);
@@ -1441,6 +1444,7 @@ impl Workspace {
             }
             Some("session_destroyed") => {
                 let id = ev["payload"]["session_id"].as_str().unwrap_or_default();
+                self.pane_drop_pending.forget_session(source.0, id);
                 // The shown one is still ending until the window has moved on.
                 if self.displayed.mark_destroyed(id) {
                     self.presenters_transition(presenter_window::Transition::Destroyed, cx);

@@ -524,6 +524,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let StageFrame { hits, now, mut moving, pointer, .. } = frame;
+        self.surface.painted_drag_pills.clear();
         let style = self.motion;
         let Some(m) = self.surface.metrics.clone() else {
             self.surface.cursor_blink_timer = None;
