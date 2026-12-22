@@ -291,14 +291,7 @@ impl Workspace {
         let viewport_fixture =
             interactive.then(|| terminal_viewport_fixture::prepaint(self, &hits, window, cx)).flatten();
         let nodes = if interactive && window.is_a11y_active() {
-            self.pane_header_nodes(
-                &hits.drawn,
-                hits.shift,
-                pointer,
-                window.content_mask().bounds,
-                cx.has_active_drag(),
-                window,
-            )
+            self.pane_header_nodes(&hits.drawn, hits.shift, pointer, window.content_mask().bounds, window)
         } else {
             Vec::new()
         };

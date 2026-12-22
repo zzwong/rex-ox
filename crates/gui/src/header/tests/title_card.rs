@@ -9,8 +9,8 @@ use crate::{
     settings::{NotificationPosition, ToolbarBehavior, ToolbarLayout},
     tooltip::DELAY,
     workspace::tests::{
-        install_test_mirror, install_title_card_test_peer, pin_test_quick_tab, show_test_snapshot,
-        test_workspace_child, test_workspace_root,
+        hold_test_root, install_test_mirror, install_title_card_test_peer, pin_test_quick_tab, send_ime_text,
+        show_link_prompt, show_test_snapshot, test_workspace_child, test_workspace_root,
     },
 };
 
@@ -270,7 +270,6 @@ impl Fixture {
                             Point::default(),
                             Some(title),
                             window.content_mask().bounds,
-                            false,
                             window,
                         );
                         let node =
@@ -293,6 +292,31 @@ impl Fixture {
             .unwrap();
         self.app.update_window(reference.into(), |_, w, cx| w.draw(cx).clear(cx)).unwrap();
         result.get()
+    }
+
+    /// Whether the last frame painted the drag pill around the title.
+    fn pill_painted(&mut self) -> bool {
+        let title = self.title();
+        self.app
+            .update_window(self.window, |_, window, cx| {
+                let wash = alpha(self.root.read(cx).interface_theme().text, 0.08);
+                let at = title.scale(window.scale_factor());
+                let quads = self.probe.capture(window).quads;
+                quads.iter().any(|q| q.background.as_solid() == Some(wash) && q.bounds.contains(&at))
+            })
+            .unwrap()
+    }
+
+    /// Composes and commits over an open card, with no key press.
+    fn assert_ime_hides(&mut self, open: impl Fn(&mut Self)) {
+        for (text, commit) in [("に", false), ("日本", true)] {
+            open(self);
+            self.app.update(|cx| send_ime_text(self.window, text, commit, cx));
+            self.assert_hidden(if commit { "input method commit" } else { "input method preedit" });
+        }
+        open(self);
+        self.app.update(|cx| send_ime_text(self.window, "", false, cx));
+        assert!(self.capture().is_some(), "an empty preedit is not typing");
     }
 
     fn assert_hidden(&mut self, reason: &str) {
@@ -490,6 +514,7 @@ fn pane_title_closes_while_the_header_is_still_sliding_out() {
 fn pane_title_card_keeps_the_pills_click_and_drag() {
     run("pane_title_card_keeps_the_pills_click_and_drag", |f, drop_queued| {
         f.open();
+        assert!(f.pill_painted());
         let title = f.title();
         assert_eq!(f.read(|ws| ws.chosen_pane().map(str::to_owned)).as_deref(), Some("left"));
         f.update(|ws, w, cx| ws.command_in(Command::Leader, w, cx));
@@ -499,6 +524,7 @@ fn pane_title_card_keeps_the_pills_click_and_drag() {
             assert!(ws.leader.is_none(), "a title press settles the leader");
         });
         assert!(f.capture().is_none(), "the press closes the card");
+        assert!(f.pill_painted(), "the pill stays while the button is down");
         f.send(up(title, MouseButton::Left));
         assert_eq!(f.read(|ws| ws.chosen_pane().map(str::to_owned)).as_deref(), Some("right"));
         f.open();
@@ -675,6 +701,47 @@ fn pane_title_card_hides_under_a_notice() {
 }
 
 #[::core::prelude::v1::test]
+fn pane_title_card_hides_under_the_link_prompt() {
+    run("pane_title_card_hides_under_the_link_prompt", |f, _| {
+        let title = f.title();
+        f.open();
+        f.update(|_, window, cx| show_link_prompt(window, cx));
+        f.assert_hidden("the prompt's backdrop covers the title under a still pointer");
+        f.send(motion(title + point(px(1.), px(0.)), None));
+        f.assert_hidden("the pointer moves on the backdrop");
+        f.send(down(title, MouseButton::Left));
+        f.send(up(title, MouseButton::Left));
+        f.update(|ws, window, _| {
+            assert!(window.has_active_prompt(), "a click on the backdrop leaves the prompt up");
+            assert_eq!(ws.chosen_pane(), Some("left"), "the click doesn't reach the pane under the backdrop");
+        });
+        f.send(key("escape"));
+        assert!(!f.update(|_, window, _| window.has_active_prompt()));
+        f.open();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_closes_for_an_input_method() {
+    run("pane_title_card_closes_for_an_input_method", |f, _| {
+        f.assert_ime_hides(|f| drop(f.open()));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_title_card_ends_with_the_stage() {
+    run("pane_title_card_ends_with_the_stage", |f, _| {
+        f.open();
+        f.update(|ws, _, cx| {
+            hold_test_root(ws, false, "Lab Beta");
+            cx.notify();
+        });
+        f.capture();
+        f.read(|ws| assert!(ws.surface.title_hover.rest.is_none(), "a stage that stopped drawing keeps no timer"));
+    });
+}
+
+#[::core::prelude::v1::test]
 fn pane_title_card_waits_for_the_rename_field_to_close() {
     run("pane_title_card_waits_for_the_rename_field_to_close", |f, _| {
         let title = f.title();
@@ -814,6 +881,8 @@ fn pane_title_card_opens_in_a_tab_window() {
             f.send(event);
             f.assert_hidden(reason);
         }
+        f.assert_ime_hides(open);
+        f.send(motion(away, None));
         open(f);
         f.focus_other_window(title);
         f.assert_hidden("focus leaves the tab's window");

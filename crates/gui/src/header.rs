@@ -1177,10 +1177,7 @@ impl Workspace {
         {
             let hit = pill_hit_area(hb, r, bounds).intersect(&window.content_mask().bounds);
             self.surface.painted_drag_pills.insert(block.to_owned(), hit);
-            if self
-                .pill_pointer(block, self.surface.pointer.filter(|_| hovered), window, cx.has_active_drag())
-                .is_some_and(|p| hit.contains(&p))
-            {
+            if hovered && self.surface.pointer.is_some_and(|p| hit.contains(&p)) && self.can_arm_tiled_drag(block) {
                 pill = Some(bounds);
             }
         }

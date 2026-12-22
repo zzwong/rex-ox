@@ -76,7 +76,6 @@ impl Workspace {
         shift: Point<Pixels>,
         pointer: Option<Point<Pixels>>,
         frame_clip: Bounds<Pixels>,
-        active_drag: bool,
         window: &mut Window,
     ) -> Vec<HeaderNode> {
         let mut nodes = Vec::new();
@@ -164,7 +163,7 @@ impl Workspace {
                 let show_buttons = focused == Some(block) || hovered == Some(block);
                 let allow = show_buttons.then(|| self.header_allow(block));
                 let layout = self.tiled_header_layout(block, hb, allow);
-                let p = self.pill_pointer(block, pointer.filter(|_| hovered == Some(block)), window, active_drag);
+                let p = pointer.filter(|_| hovered == Some(block) && self.can_arm_tiled_drag(block));
                 append(
                     Surface::Tiled(block),
                     block,

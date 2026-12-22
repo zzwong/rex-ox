@@ -32,6 +32,10 @@ const LOOPBACK: &str = "http://localhost:54321/check";
 const WEB: &str = "https://example.invalid/link";
 const DIAL: &str = "block:fixture-dial";
 
+pub(crate) fn show_link_prompt(window: &mut Window, cx: &mut App) {
+    let _ = Consent { question: "Open this link?", detail: WEB.into(), yes: "Open Link" }.show(window, cx);
+}
+
 fn profile(path: &Path) -> Settings {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(

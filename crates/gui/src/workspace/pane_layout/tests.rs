@@ -891,7 +891,6 @@ fn dock_button_on_a_background_stage_with_no_tiled_pane_is_disabled() {
                             gpui_kit::point(px(0.), px(0.)),
                             Some(hit.bounds.center()),
                             window.content_mask().bounds,
-                            false,
                             window,
                         );
                         let dock = nodes.iter().find(|n| n.node.label() == Some("Dock Pane")).unwrap();

@@ -602,7 +602,7 @@ pub(super) async fn test_control_peer() -> (Control, mpsc::UnboundedReceiver<con
     connect_test_peer(&listener).await
 }
 
-pub(crate) use super::open_target::tests::fixture_with_revision as with_terminal_forward_fixture;
+pub(crate) use super::open_target::tests::{fixture_with_revision as with_terminal_forward_fixture, show_link_prompt};
 
 pub(crate) type TestPeer = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
@@ -852,6 +852,21 @@ pub(crate) fn install_title_card_test_peer(
             }
         }
         false
+    }
+}
+
+/// Delivers text as an input method does, with no key press before it.
+pub(crate) fn send_ime_text(window: AnyWindowHandle, text: &str, commit: bool, cx: &mut App) {
+    fn send<V: EntityInputHandler + Render>(window: WindowHandle<V>, text: &str, commit: bool, cx: &mut App) {
+        let sent = window.update(cx, |view, window, cx| match commit {
+            true => view.replace_text_in_range(None, text, window, cx),
+            false => view.replace_and_mark_text_in_range(None, text, None, window, cx),
+        });
+        sent.unwrap();
+    }
+    match window.downcast::<Workspace>() {
+        Some(main) => send(main, text, commit, cx),
+        None => send(window.downcast::<super::presenter_window::PresenterWindow>().unwrap(), text, commit, cx),
     }
 }
 

@@ -266,6 +266,13 @@ impl PresenterWindow {
         ws.presenter_command_target(self.token)
     }
 
+    /// An input method can send text without the key press that hides the card.
+    fn dismiss_title_card(&self, text: &str, cx: &mut Context<Self>) {
+        if !text.is_empty() {
+            SurfaceKey::Presenter(self.token).update(&self.owner, cx, |ws, cx| ws.dismiss_title_card(cx));
+        }
+    }
+
     fn capture_input_target(&mut self, composing: bool, cx: &mut Context<Self>) -> Option<SurfaceTarget> {
         let surface = SurfaceKey::Presenter(self.token);
         let below_floor = self
@@ -534,6 +541,7 @@ impl EntityInputHandler for PresenterWindow {
         if !window.is_window_active() || !self.focus.is_focused(window) {
             return;
         }
+        self.dismiss_title_card(text, cx);
         let (target, by) = if let Some(target) = composition {
             (target, None)
         } else if let Some((target, by)) = typed {
@@ -569,6 +577,7 @@ impl EntityInputHandler for PresenterWindow {
         if !window.is_window_active() || !self.focus.is_focused(window) {
             return;
         }
+        self.dismiss_title_card(text, cx);
         let has_mark = self.marked.is_some();
         self.empty_preedit.mark(has_mark, text.is_empty());
         if self.composition.is_none() && (!text.is_empty() || self.empty_preedit == EmptyPreedit::ComposingKey) {

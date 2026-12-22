@@ -363,7 +363,7 @@ fn compact_resting_titles_match_main_and_hits_follow_the_painted_frame() {
                     let hit = ws.surface.painted_drag_pills["source"];
                     assert_eq!(hit.size.width, px(24.));
                     let clip = Bounds::new(at(0., 0.), window.viewport_size());
-                    let nodes = ws.pane_header_nodes(&ws.surface.painted, at(0., 0.), Some(icon), clip, false, window);
+                    let nodes = ws.pane_header_nodes(&ws.surface.painted, at(0., 0.), Some(icon), clip, window);
                     let node =
                         nodes.iter().find(|n| n.node.value() == Some(label)).expect("the icon needs its full title");
                     let bounds = node.node.bounds().unwrap();

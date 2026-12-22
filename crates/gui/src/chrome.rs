@@ -312,6 +312,7 @@ impl Render for Workspace {
         };
         if !drawing_stage {
             self.surface.cursor_blink_timer = None;
+            self.surface.title_hover = Default::default();
         }
         let stage = match stage_disconnect {
             Some(row) => div()
