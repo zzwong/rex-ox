@@ -321,6 +321,12 @@ impl SidebarState {
         self.tab_transfer_floors.newer_than(session, revision)
     }
 
+    /// Whether the listed tabs were read before the last confirmed move into or out of the session.
+    pub(crate) fn tabs_older_than_transfer(&self, session: &str) -> bool {
+        matches!(self.tabs.get(session), Some(SessionTabsState::Loaded { revision, .. })
+            if self.older_than_tab_transfer(session, *revision))
+    }
+
     pub(crate) fn reset_tab_transfer_floors(&mut self) {
         self.tab_transfer_floors = Default::default();
     }

@@ -526,6 +526,9 @@ impl TabReorder {
             let source = drag.track.session().to_owned();
             return Some(Drop::Transfer { scope: drag.scope, source, tab: drag.tab, target });
         }
+        if self.labels.line().is_some() {
+            return None;
+        }
         let frame = drag.frame?;
         let from = frame.index(&drag.tab)?;
         let to = frame.slot_at(pointer);
@@ -772,7 +775,7 @@ pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
                                 super::visible_frame(window),
                                 &shown,
                                 |labels, source| {
-                                    if names_take_drops { labels.target_at(&host, source, window) } else { None }
+                                    if names_take_drops { labels.drop_at(&host, source, window) } else { None }
                                 },
                             ) {
                                 Some(Drop::Reorder { session, movement }) => {

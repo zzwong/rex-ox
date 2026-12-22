@@ -583,10 +583,9 @@ impl Workspace {
             } else {
                 label.into_any_element()
             };
-            let takes_tab = self.takes_dragged_tab(&host.canonical, &s.id);
-            let slot_line = takes_tab.then(|| color(slot_line_color(theme)));
+            let slot_line = self.takes_dragged_tab(&host.canonical, &s.id, true).then(|| color(slot_line_color(theme)));
             let label = if in_sidebar && !leaving && !renaming && !activity_full {
-                let wash = takes_tab.then(|| alpha(theme.accent, 0.30));
+                let wash = self.takes_dragged_tab(&host.canonical, &s.id, false).then(|| alpha(theme.accent, 0.30));
                 self.tab_reorder.session_label(label, &host.canonical, &s.id, wash)
             } else {
                 label
@@ -691,7 +690,10 @@ impl Workspace {
                         let key = row_key(host, multi_host, &format!("empty:{}", s.id));
                         rows.push(
                             quiet_sidebar_row(key, "No tabs", title_x, row_h, insets, theme)
-                                .children(self.tab_reorder.drop_slots(&host.canonical, &s.id, None, None, slot_line))
+                                .when(!s.collapsed, |d| {
+                                    let slots = &self.tab_reorder;
+                                    d.children(slots.drop_slots(&host.canonical, &s.id, None, None, slot_line))
+                                })
                                 .into_any_element(),
                         );
                         y += row_step;
@@ -1465,9 +1467,14 @@ fn row_fill(theme: &Theme, hover: f32) -> u32 {
     crate::themes::mix(theme.chrome, theme.raised, 0.7 * hover)
 }
 
-/// The accent, moved away from the lit row the line is drawn on and the plain row beside it if it's too close to them.
+/// The shade nearest the accent that reads on both the lit row the line is drawn on and the plain row beside it.
 pub(crate) fn slot_line_color(theme: &Theme) -> u32 {
-    [theme.chrome, row_fill(theme, 1.0)].into_iter().fold(theme.accent, crate::themes::ensure_contrast)
+    use crate::themes::{contrast_ratio, mix};
+    let (plain, lit) = (theme.chrome, row_fill(theme, 1.0));
+    let worst = |shade: u32| contrast_ratio(shade, plain).min(contrast_ratio(shade, lit));
+    let shades = (0..=20).flat_map(|step| [0x000000, 0xffffff].map(|end| mix(theme.accent, end, step as f32 / 20.0)));
+    let readable = shades.clone().find(|shade| worst(*shade) >= 3.0);
+    readable.or_else(|| shades.max_by(|a, b| worst(*a).total_cmp(&worst(*b)))).unwrap_or(theme.accent)
 }
 
 /// The end of a tab row, measured in from the row's right edge.

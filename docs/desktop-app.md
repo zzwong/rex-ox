@@ -1745,8 +1745,11 @@ session's tabs to choose its place. Neither switches sessions or opens a
 window. Over another session's tabs, a line shows where the tab will land:
 above a row while the pointer is in its upper half, below it in the lower
 half. The lower half of the last row, and the **No tabs** row of an empty
-session, mean the end. You can drop onto a collapsed session's label, but
+session, mean the end. A row at the edge of the list takes a drop only where
+its line is in view. You can drop onto a collapsed session's label, but
 dragging over it doesn't open it. Dragging doesn't scroll the list either.
+Right after a tab moves into a session, you can't drop another between that
+session's tabs until the list updates. Its label still takes a drop.
 
 Moving a tab this way requires Rex API r22 or later and at least two tabs in
 the source session. While the pointer is above or below the tab's own list,

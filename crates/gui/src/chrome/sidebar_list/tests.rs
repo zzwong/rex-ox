@@ -1140,3 +1140,22 @@ fn a_slot_line_stands_out_from_the_rows_it_sits_between() {
     }
     assert_eq!(super::slot_line_color(&Theme::kiln()), Theme::kiln().accent, "a readable accent is left alone");
 }
+
+#[test]
+fn a_slot_line_reads_on_both_rows_whenever_a_shade_can() {
+    let worst = |theme: &Theme, shade| {
+        [theme.chrome, super::row_fill(theme, 1.0)]
+            .map(|row| crate::themes::contrast_ratio(shade, row))
+            .into_iter()
+            .fold(f64::INFINITY, |a, b| a.min(b.into()))
+    };
+    let gray = "background = 888888\nforeground = ffffff\ncursor-color = 440000";
+    let gray = crate::themes::parse("gray", gray);
+    let line = super::slot_line_color(&gray);
+    assert!(worst(&gray, line) >= 3.0, "#{line:06x} reaches {}", worst(&gray, line));
+
+    let split = Theme { chrome: 0x404040, raised: 0xffffff, accent: 0x440000, ..Theme::kiln() };
+    let best = (0..=0xff).map(|gray| worst(&split, gray * 0x010101)).fold(0.0, f64::max);
+    let line = super::slot_line_color(&split);
+    assert!(best < 3.0 && worst(&split, line) > best - 0.2, "#{line:06x} reaches {} of {best}", worst(&split, line));
+}
