@@ -398,7 +398,9 @@ impl Workspace {
         };
         let Phase::Released { at, target } = &drag.phase else { return };
         match &drag.answer {
-            _ if at.elapsed() >= FILE_DROP_GRACE => self.file_drag_notice(TIMED_OUT, cx),
+            _ if cx.background_executor().now().saturating_duration_since(*at) >= FILE_DROP_GRACE => {
+                self.file_drag_notice(TIMED_OUT, cx)
+            }
             Answer::Refused(notice) => self.file_drag_notice(notice, cx),
             Answer::Files(files)
                 if self.shell_takes(&target.pane.block, files)
@@ -546,7 +548,7 @@ impl Workspace {
             .and_then(|(block, _)| self.file_target(&block, false, cx));
         let Some(target) = target else { return true };
         drag.pointer = ev.position;
-        drag.phase = Phase::Released { at: Instant::now(), target: Box::new(target) };
+        drag.phase = Phase::Released { at: cx.background_executor().now(), target: Box::new(target) };
         self.surface.file_drag = Some(drag);
         self.settle_file_drag(cx);
         self.file_drag_timer(FILE_DROP_GRACE, cx, |ws, cx| {
