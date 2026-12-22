@@ -505,39 +505,21 @@ of program status event or Tailscale sign-in and approval.
 
 ## Tab transfer placement
 
-On each tested server and API revision, an attached caller placed a tab
-immediately before the destination's `before_window_id`. A caller attached
-to neither session received `conflict` for the same request. The
-[headless probe](lab.md#check-tab-transfer-placement) used separate servers
-for the two caller states. The reader stayed attached to both sessions in
-all 12 runs.
+The [headless probe](lab.md#check-tab-transfer-placement) passed all five
+cases on preview.25 (r22, r24), 1.0.1 (r22, r31), 1.0.2-snapshot.3468
+(r55) and 1.1.0-snapshot.3555 (r57).
 
-| Server | Selected API for both peers | Attached: source and stale anchors | Attached: source after its only tab moves | Unattached: all four requests |
-| --- | ---: | --- | --- | --- |
-| preview.25 | r22 | `not_found` | Listed; `windows` missing; revision matches | `conflict` |
-| preview.25 | r24 | `not_found` | Listed; `windows` missing; revision matches | `conflict` |
-| 1.0.1 | r22 | `not_found` | Listed; `windows` missing; revision matches | `conflict` |
-| 1.0.1 | r31 | `not_found` | Listed; `windows` missing; revision matches | `conflict` |
-| 1.0.2-snapshot.3468 | r55 | `not_found` | Listed; `windows` missing; revision matches | `conflict` |
-| 1.1.0-snapshot.3555 | r57 | `not_found` | Listed; `windows` missing; revision matches | `conflict` |
+| Caller attachment | Valid `before_window_id` | Source or stale anchor |
+| --- | --- | --- |
+| Source only or both | Inserts immediately before the anchor | `not_found`; both sessions unchanged |
+| Destination only or neither | `conflict`; both sessions unchanged | `conflict`; both sessions unchanged |
+| Attach to source, move, then detach | Move remains in place after detach | Not tested |
 
-With the caller attached, the destination order after the first move was
-`d1, s1, d2, d3`. After the reader closed `d3` and the caller moved the
-source's only remaining tab, the order was `s2, d1, s1, d2`. In both moves,
-`d1` stayed active with `focus: false`. Block IDs stayed the same, and the
-same PTY process wrote a fresh numbered marker after moving. For the
-only-tab move, both the reply's `revision` and the source view revision
-were 4. The view omitted `windows` instead of reporting `null` or `[]`.
-
-Both sessions' views and block inventories stayed unchanged after each
-refusal. For the unattached caller, the reader closed `s1` after the first
-move was refused and the stale anchor was tested. Rex also refused the
-move of the now-sole `s2`. The source stayed listed with `s2` in its view.
-There was no transfer reply revision to compare. The probe exited nonzero
-at every pin: the attached case lacked an explicit empty `windows` field,
-and the unattached case could not move a tab.
-
-The probe did not test a caller attached to only one of the two sessions.
+Rex reports `stream is not attached to session <source session ID>` when
+the source attachment is missing. Successful moves kept the block IDs and
+PTY processes and left the destination active tab unchanged with
+`focus: false`; after the only tab moved, the listed source omitted
+`windows` and its view revision matched the transfer reply.
 
 ## Terminal drops from r49
 
