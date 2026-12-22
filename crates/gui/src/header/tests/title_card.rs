@@ -142,7 +142,7 @@ impl Fixture {
                 Some(PaintedCard {
                     bounds: b(r.left().0 / scale, r.top().0 / scale, r.size.width.0 / scale, r.size.height.0 / scale),
                     title_glyphs: glyphs(theme.text).count(),
-                    detail_glyphs: sorted_glyphs(glyphs(theme.muted).collect()),
+                    detail_glyphs: glyphs(theme.muted).collect(),
                 })
             })
             .unwrap()
@@ -186,16 +186,17 @@ impl Fixture {
                 self.probe.capture(window).glyphs.into_iter().map(|g| g.bounds).collect::<Vec<_>>()
             })
             .unwrap();
-        let glyphs = sorted_glyphs(glyphs);
         assert!(!glyphs.is_empty());
         assert_eq!(card.detail_glyphs.len(), glyphs.len());
-        for (actual, expected) in card.detail_glyphs.iter().zip(glyphs) {
+        let mut unmatched = card.detail_glyphs.clone();
+        for expected in glyphs {
             // The recorded quad is snapped, so its text origin can differ by a device pixel.
             let coordinates = |r: &Bounds<ScaledPixels>| [r.left().0, r.right().0, r.top().0, r.bottom().0];
-            assert!(
-                coordinates(actual).into_iter().zip(coordinates(&expected)).all(|(a, b)| (a - b).abs() <= 1.0),
-                "{actual:?} does not match {expected:?}"
-            );
+            let near = |r: &Bounds<ScaledPixels>| {
+                coordinates(r).into_iter().zip(coordinates(&expected)).all(|(a, b)| (a - b).abs() <= 1.0)
+            };
+            let found = unmatched.iter().position(near);
+            unmatched.swap_remove(found.unwrap_or_else(|| panic!("no glyph at {expected:?} in {unmatched:?}")));
         }
     }
 
@@ -275,11 +276,6 @@ impl Fixture {
         self.advance(DELAY);
         assert!(self.capture().is_none(), "{reason}: the card must not reopen without a move");
     }
-}
-
-fn sorted_glyphs(mut glyphs: Vec<Bounds<ScaledPixels>>) -> Vec<Bounds<ScaledPixels>> {
-    glyphs.sort_by(|a, b| a.left().0.total_cmp(&b.left().0).then(a.top().0.total_cmp(&b.top().0)));
-    glyphs
 }
 
 fn motion(position: Point<Pixels>, pressed_button: Option<MouseButton>) -> PlatformInput {
