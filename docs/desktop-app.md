@@ -2687,8 +2687,10 @@ Noto Color Emoji before Symbola by default. Add a monochrome family in
 text variation selector stays monochrome. A digit stays text unless it
 is part of an emoji keycap.
 
-The file browser's icons need an installed Nerd Font or symbols-only Nerd
-Font. You can name another installed family in **Fallback fonts**.
+Rex's file browser marks files and folders with symbols that only Nerd
+Fonts contain. If its rows start with an empty box, install a Nerd Font or
+the symbols-only Nerd Font. To choose which one draws them, name it in
+**Fallback fonts**.
 
 If a display scale makes a color drawing too expensive, the terminal can
 use a lower-resolution tile at the same size and position. It tries

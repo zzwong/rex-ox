@@ -56,16 +56,8 @@ const MONO_FAMILIES: &[&str] = &[
     "Liberation Mono",
     "Adwaita Mono",
 ];
-const DEFAULT_FALLBACKS: &[&str] = &[
-    "Noto Color Emoji",
-    "Symbols Nerd Font Mono",
-    "Symbols Nerd Font",
-    "Symbola",
-    "Noto Sans Symbols 2",
-    "Noto Sans Symbols",
-    "DejaVu Sans Mono",
-    "DejaVu Sans",
-];
+const DEFAULT_FALLBACKS: &[&str] =
+    &["Noto Color Emoji", "Symbola", "Noto Sans Symbols 2", "Noto Sans Symbols", "DejaVu Sans Mono", "DejaVu Sans"];
 
 #[derive(Clone, Copy)]
 pub struct GridView {

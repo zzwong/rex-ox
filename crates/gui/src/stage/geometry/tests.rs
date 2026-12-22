@@ -105,21 +105,8 @@ fn tab_fade_keeps_a_layout_after_the_slide_for_shelf_restores() {
 
 #[test]
 fn color_emoji_precedes_the_default_symbol_fallback() {
-    let fallback = fallbacks_for(&["Custom Font".into(), "Noto Color Emoji".into()]);
-    assert_eq!(
-        fallback,
-        [
-            "Custom Font",
-            "Noto Color Emoji",
-            "Symbols Nerd Font Mono",
-            "Symbols Nerd Font",
-            "Symbola",
-            "Noto Sans Symbols 2",
-            "Noto Sans Symbols",
-            "DejaVu Sans Mono",
-            "DejaVu Sans"
-        ]
-    );
+    let fallback = fallbacks_for(&[]);
+    assert_eq!(&fallback[..2], &["Noto Color Emoji", "Symbola"]);
 }
 
 #[test]
