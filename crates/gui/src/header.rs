@@ -688,11 +688,30 @@ impl Workspace {
         self.header_surface_at(pointer?).map(|(surface, _)| surface.key())
     }
 
-    /// The header button at `p`. The pointer itself reveals the button row,
-    /// even when the click arrives before the next paint.
+    /// The header button that hovering at `p` would reveal.
     pub fn button_at(&self, p: Point<Pixels>) -> Option<BtnHit> {
         let (surface, r) = self.header_surface_at(p)?;
         self.button_on(surface, r, p)
+    }
+
+    pub(crate) fn painted_button_at(&self, p: Point<Pixels>) -> Option<BtnHit> {
+        // The frame and the current layout must agree on what the press targets.
+        let hit = self.button_at(p)?;
+        let painted = self.surface.painted_header_buttons.iter().find(|b| {
+            b.key == hit.key
+                && b.block == hit.block
+                && b.float == hit.float
+                && b.btn == hit.btn
+                && b.bounds.contains(&p)
+        })?;
+        Some(BtnHit { enabled: painted.enabled && hit.enabled, ..painted.clone() })
+    }
+
+    fn record_painted_button(&mut self, mut hit: BtnHit, window: &Window) {
+        hit.bounds = hit.bounds.intersect(&window.content_mask().bounds);
+        if !hit.bounds.is_empty() {
+            self.surface.painted_header_buttons.push(hit);
+        }
     }
 
     fn button_on(&self, surface: Surface<'_>, r: Bounds<Pixels>, p: Point<Pixels>) -> Option<BtnHit> {
@@ -1150,6 +1169,10 @@ impl Workspace {
                         crate::bounds::painted(format!("{name}:{block}"), b, window);
                     }
                     let enabled = allow.enabled(btn);
+                    self.record_painted_button(
+                        BtnHit { key: block.into(), block: block.into(), btn, bounds: b, enabled, float: false },
+                        window,
+                    );
                     let hover = self.btn_hover(block, btn, enabled, now, moving);
                     let look = Look {
                         hover,
@@ -1223,6 +1246,10 @@ impl Workspace {
                     }
                 }
                 let enabled = self.float_button_enabled(btn, &block);
+                self.record_painted_button(
+                    BtnHit { key: f.layer.clone(), block: block.clone(), btn, bounds: b, enabled, float: true },
+                    window,
+                );
                 let hover = self.btn_hover(&f.layer, btn, enabled, now, moving);
                 let look = Look {
                     hover,

@@ -1,3 +1,5 @@
+mod header_press;
+
 use super::*;
 use crate::rename;
 
@@ -161,22 +163,14 @@ fn the_focused_title_can_drag_to_another_tab() {
 }
 
 #[test]
-fn empty_header_space_buttons_and_right_click_do_not_start_a_pane_drag() {
-    with_drag_stage("title::empty_header_space_buttons_and_right_click_do_not_start_a_pane_drag", |ws, cx, _, _, _| {
+fn empty_header_space_and_right_click_do_not_start_a_pane_drag() {
+    with_drag_stage("title::empty_header_space_and_right_click_do_not_start_a_pane_drag", |ws, cx, _, _, _| {
         use_sidebar(ws, cx, ToolbarLayout::Left);
         for (block, _) in PANES {
             let empty = empty_header(ws, cx, block);
             input(ws, cx, [down(empty)]);
             assert_eq!(ws.read(cx).unwrap().surface.header_press, Some(empty), "a drag here moves the window");
             assert_eq!(dragged(ws, cx), None);
-            input(ws, cx, [up(empty)]);
-
-            let button = empty + at(21., 0.);
-            assert!(ws.read(cx).unwrap().button_at(button).is_some());
-            input(ws, cx, [down(button)]);
-            assert!(
-                matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::HeaderButton { block: b, .. }) if b == block)
-            );
             input(ws, cx, [up(empty)]);
 
             let PlatformInput::MouseDown(mut right) = down(on_header(ws, cx, block, TITLE)) else { unreachable!() };

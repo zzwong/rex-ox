@@ -24,6 +24,7 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
+- In `rex-gui`, clicking a pane header can only activate a button that was drawn there. Double-clicking a tiled pane title while **Find** is open closes **Find** and opens the rename field.
 - On Wayland, **Toggle Visibility** now reports immediately when it cannot submit a window activation request. It still waits for focus after a successful request.
 - Both clients stop reconnecting and say why if they receive the server's device-policy close. In `rex-gui`, use **Switch Host** or click the current host's sidebar row to connect again once the listener is available. The sidebar row also reconnects the current host after you explicitly disconnect it. In `rex-tui`, rerun the same command.
 - In `rex-gui`, every final disconnect reason shows its chip above the panes in **Hidden**, **Show on hover**, the sidebar layouts, and **Quick Terminal**.

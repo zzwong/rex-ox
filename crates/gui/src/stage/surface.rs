@@ -73,6 +73,7 @@ pub struct Surface {
     /// Panes where they were last drawn.
     pub painted: Vec<(String, Bounds<Pixels>)>,
     pub painted_grids: HashMap<String, crate::stage::GridView>,
+    pub(crate) painted_header_buttons: Vec<crate::header::BtnHit>,
     pub(crate) progress: HashMap<String, Spring>,
     /// Where the focused pane's cursor was last drawn, and the smear from
     /// its previous place while it fades.
@@ -196,6 +197,7 @@ impl Surface {
             header_hover: None,
             drag_pill: None,
             painted_drag_pills: HashMap::new(),
+            painted_header_buttons: Vec::new(),
             header_reveal: None,
             note_bounds: HashMap::new(),
             menu: None,

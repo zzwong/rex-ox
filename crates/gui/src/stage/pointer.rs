@@ -766,10 +766,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        // A resting title can extend into the unpainted button row.
-        if pill.is_none()
-            && let Some(hit) = self.button_at(ev.position)
-        {
+        if let Some(hit) = self.painted_button_at(ev.position) {
             if ev.button == MouseButton::Left && hit.enabled && self.pointer_pane_current(&hit.block) {
                 self.surface.drag = Some(Drag::HeaderButton { key: hit.key.clone(), block: hit.block, btn: hit.btn });
                 self.surface.hovered_btn = Some((hit.key, hit.btn));
@@ -879,7 +876,8 @@ impl Workspace {
         self.focus_pane(&block, cx);
         if on_header.is_some() {
             if main && ev.button == MouseButton::Left {
-                if self.double_click(&format!("header:{block}")) {
+                let kind = if pill.as_ref() == Some(&block) { "pane-drag" } else { "header" };
+                if self.double_click(&format!("{kind}:{block}")) {
                     self.command_on(&block, Command::RenamePane, window, cx);
                 } else if self.settings.toolbar_layout.has_sidebar() && pill.is_none() {
                     // An overlay can block a pane drag without turning its title into a window grip.
@@ -1402,7 +1400,7 @@ impl Workspace {
                 if stage_hovered
                     && !self.surface.float_shelf.occludes_point(ev.position)
                     && let Some(hit) = self
-                        .button_at(ev.position)
+                        .painted_button_at(ev.position)
                         .filter(|h| h.key == key && h.block == block && h.btn == btn && h.enabled)
                 {
                     self.run_header_button(&hit, window, cx);
