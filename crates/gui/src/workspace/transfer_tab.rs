@@ -209,6 +209,9 @@ impl Workspace {
         session: &str,
     ) -> Result<(), NotSent> {
         let scope = scope.filter(|scope| self.current_tab_scope(scope)).ok_or(NotSent::NotReady)?;
+        if self.ending.contains(source) {
+            return Err(NotSent::Closing);
+        }
         if host != scope.host {
             return Err(NotSent::OtherHost);
         }

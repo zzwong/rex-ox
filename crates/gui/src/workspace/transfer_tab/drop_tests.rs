@@ -66,11 +66,30 @@ fn release(cx: &mut VisualTestContext, at: Point<Pixels>) {
     draw(cx);
 }
 
+fn highlighted(ws: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    ws.update(cx, |ws, window, _| ws.highlighted_session(window)).unwrap()
+}
+
+/// Nothing was sent: neither a queued move nor a reorder, which skips the queue.
+fn assert_unmoved(
+    ws: WindowHandle<Workspace>,
+    cx: &mut VisualTestContext,
+    jobs: &mut ordered_queue::OrderedRx,
+    case: &str,
+) {
+    assert!(jobs.try_recv().is_err(), "{case}");
+    ws.update(cx, |ws, _, _| {
+        assert!(!ws.tab_reorder.any_pending(), "{case}");
+        assert_eq!(ws.shown_tab_order(), ["w", "other"], "{case}");
+    })
+    .unwrap();
+}
+
 fn moves_to_the_named_session(name: &str, stride: f32) {
     fixture(name, |ws, cx, jobs| {
         let (from, to) = (at(cx, "sidebar-title:w:other"), at(cx, "session-name:d"));
         drag(cx, from, to, stride);
-        assert!(ws.update(cx, |ws, _, _| ws.tab_reorder.carrying()).unwrap());
+        assert_eq!(highlighted(ws, cx).as_deref(), Some("d"));
         release(cx, to);
         let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("the drop sent no move") };
         assert_eq!((job.source.as_str(), job.tab.as_str(), job.destination.as_str()), ("s", "other", "d"));
@@ -103,27 +122,27 @@ fn a_slow_drag_within_the_list_still_reorders() {
 #[::core::prelude::v1::test]
 fn a_refused_drop_says_why_and_sends_nothing() {
     fixture("a_refused_drop_says_why_and_sends_nothing", |ws, cx, jobs| {
-        let mut refused = |cx: &mut VisualTestContext, from, to, session: &str, why: &str| {
+        let mut refused = |cx: &mut VisualTestContext, from, to, why: &str| {
             drag(cx, from, to, SLOW);
-            let highlighted = ws.update(cx, |ws, _, _| {
-                assert!(ws.toast.is_none(), "a held tab already said: {why}");
-                ws.takes_dragged_tab(&ws.tab_transfer_scope().unwrap().host, session)
-            });
-            assert!(!highlighted.unwrap(), "{why}");
+            assert!(ws.update(cx, |ws, _, _| ws.toast.is_none()).unwrap(), "a held tab already said: {why}");
+            assert_eq!(highlighted(ws, cx), None, "{why}");
             release(cx, to);
             let said = ws.update(cx, |ws, _, _| ws.toast.take().map(|toast| toast.text.to_string())).unwrap();
             assert_eq!(said.as_deref(), Some(why));
-            assert!(jobs.try_recv().is_err(), "{why}");
+            assert_unmoved(ws, cx, jobs, why);
         };
         let (w, other, d) = (at(cx, "sidebar-title:w:w"), at(cx, "sidebar-title:w:other"), at(cx, "session-name:d"));
         let birch = at(cx, "session-name:birch");
         let birch_tab = point(other.x, birch.y + (other.y - w.y));
-        for (to, session) in [(d, "d"), (at(cx, "session-name:s"), "s")] {
-            refused(cx, birch_tab, to, session, "Show this session to move its tabs");
+        for to in [d, at(cx, "session-name:s")] {
+            refused(cx, birch_tab, to, "Show this session to move its tabs");
         }
 
-        ws.update(cx, |ws, _, _| ws.ending.insert("d".into())).unwrap();
-        refused(cx, other, d, "d", "That session is closing");
+        for (closing, to) in [("d", d), ("s", birch)] {
+            ws.update(cx, |ws, _, _| ws.ending.insert(closing.into())).unwrap();
+            refused(cx, other, to, "That session is closing");
+            ws.update(cx, |ws, _, _| ws.ending.remove(closing)).unwrap();
+        }
 
         let stamp = ws
             .update(cx, |ws, _, _| {
@@ -132,13 +151,13 @@ fn a_refused_drop_says_why_and_sends_nothing() {
                 stamp
             })
             .unwrap();
-        refused(cx, other, birch, "birch", "Another tab move is pending");
+        refused(cx, other, birch, "Another tab move is pending");
         ws.update(cx, |ws, _, _| {
             ws.tab_transfers.finish_new_window(stamp);
             ws.sidebar_state.note_tab_transfer("s", 9);
         })
         .unwrap();
-        refused(cx, other, birch, "birch", "Waiting for the session to update");
+        refused(cx, other, birch, "Waiting for the session to update");
     });
 }
 
@@ -162,7 +181,7 @@ fn a_drop_on_another_host_says_why() {
             assert_eq!(ws.toast.as_ref().map(|t| t.text.as_ref()), Some("Tabs can't move to another host"));
         })
         .unwrap();
-        assert!(jobs.try_recv().is_err());
+        assert_unmoved(ws, cx, jobs, "another host");
     });
 }
 
@@ -174,20 +193,52 @@ fn a_cancelled_drag_and_a_release_off_every_name_stay_silent() {
         for (to, escape) in [(to, true), (gap, false), (at(cx, "session-name:s"), false)] {
             drag(cx, from, to, SLOW);
             if escape {
-                assert!(
-                    ws.update(cx, |ws, _, _| ws.takes_dragged_tab(&ws.tab_transfer_scope().unwrap().host, "d"))
-                        .unwrap()
-                );
+                assert_eq!(highlighted(ws, cx).as_deref(), Some("d"));
                 cx.simulate_keystrokes("escape");
                 draw(cx);
             }
             release(cx, to);
-            ws.update(cx, |ws, _, _| {
-                assert!(ws.toast.is_none());
-                assert!(!ws.tab_reorder.any_pending());
-            })
-            .unwrap();
-            assert!(jobs.try_recv().is_err());
+            assert!(ws.update(cx, |ws, _, _| ws.toast.is_none()).unwrap());
+            assert_unmoved(ws, cx, jobs, "silent");
         }
     });
+}
+
+fn release_over_the_buttons(name: &str, layout: ToolbarLayout) {
+    fixture(name, |ws, cx, jobs| {
+        ws.update(cx, |ws, _, _| ws.settings.toolbar_layout = layout).unwrap();
+        draw(cx);
+        draw(cx);
+        for (button, closing) in [("+", false), ("chevron", false), ("+", true), ("chevron", true)] {
+            let case = format!("{button}, closing: {closing}");
+            let (from, name) = (at(cx, "sidebar-title:w:other"), at(cx, "session-name:d"));
+            drag(cx, from, name, SLOW);
+            draw(cx);
+            let buttons = cx.debug_bounds("session-buttons:d").expect("hovering a name shows its buttons");
+            let x = if button == "+" { buttons.left() + px(6.0) } else { buttons.right() - px(6.0) };
+            let over = point(x, buttons.center().y);
+            ws.update(cx, |ws, _, _| closing.then(|| ws.ending.insert("d".into()))).unwrap();
+            cx.simulate_mouse_move(over, Some(MouseButton::Left), Modifiers::default());
+            draw(cx);
+            draw(cx);
+            assert!(cx.debug_bounds("session-buttons:d").is_some(), "the row lost its hover: {case}");
+            let lit = highlighted(ws, cx);
+            release(cx, over);
+            let said = ws.update(cx, |ws, _, _| ws.toast.take().map(|toast| toast.text.to_string())).unwrap();
+            let sent = matches!(jobs.try_recv(), Ok(Ordered::TransferTab(..)));
+            assert_eq!((lit, said, sent), (None, None, false), "highlight, notice, move: {case}");
+            assert_unmoved(ws, cx, jobs, &case);
+            ws.update(cx, |ws, _, _| ws.ending.remove("d")).unwrap();
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_release_over_a_names_buttons_does_nothing_on_the_left() {
+    release_over_the_buttons("a_release_over_a_names_buttons_does_nothing_on_the_left", ToolbarLayout::Left);
+}
+
+#[::core::prelude::v1::test]
+fn a_release_over_a_names_buttons_does_nothing_on_the_right() {
+    release_over_the_buttons("a_release_over_a_names_buttons_does_nothing_on_the_right", ToolbarLayout::Right);
 }

@@ -535,7 +535,16 @@ impl Workspace {
             let controls = if hover > 0.0 && !leaving && !renaming {
                 let new_tab = self.new_tab_button(host.clone(), s.id.clone(), theme, cx);
                 let chevron = (!filtering).then(|| chevron.into_any_element());
-                Some(row_end_overlay(std::iter::once(new_tab).chain(chevron), row_fill(theme, hover), hover, true))
+                let buttons = div()
+                    .debug_selector(|| format!("session-buttons:{}", s.id))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(new_tab)
+                    .children(chevron);
+                let buttons = self.tab_reorder.cover_session_name(buttons).into_any_element();
+                Some(row_end_overlay([buttons], row_fill(theme, hover), hover, true))
             } else {
                 None
             };

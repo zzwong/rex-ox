@@ -1743,12 +1743,14 @@ In the Left or Right sidebar, drag a tab from the shown session onto another
 session's label to move it to the end of that session without switching
 sessions or opening a window. You can drop onto a collapsed session. This
 requires Rex API r22 or later and at least two tabs in the source session.
-While the pointer is in the sidebar but outside the tab's own list, the tab
-rests in its slot, and a label is highlighted only if the tab can move
-there. If you drop on another session's label and the tab can't move, a
-notice says why and nothing is sent to Rex. For example, tabs can't move to
-another host, and a tab from a session the window isn't showing can't move
-until you show that session.
+While the pointer is above or below the tab's own list, within the width of
+the sidebar's rows, the tab rests in its slot. A label is highlighted only
+if the tab can move there. The + and chevron buttons beside a label don't
+take a drop. When you drop on another session's label and `rex-gui` can tell
+that the move isn't allowed, a notice says why and the move isn't requested.
+For example, tabs can't move to another host, and a tab from a session the
+window isn't showing can't move until you show that session. Rex can still
+refuse a move that was requested, and a notice says so.
 On another host you can expand a session, see a tab's activity, mute and
 unread marks, and choose it. **New Tab** on another host opens that host
 with the new tab selected. Confirming **Close Tab** switches to its host and
