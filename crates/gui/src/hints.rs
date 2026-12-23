@@ -380,7 +380,7 @@ impl Workspace {
                                 .h(px(HEADER_H - 6.0))
                                 .mb(px(6.0))
                                 .text_size(px(11.0))
-                                .text_color(color(theme.faint))
+                                .text_color(color(crate::popover::secondary_text(theme)))
                                 .child(header),
                         )
                         .child(body),

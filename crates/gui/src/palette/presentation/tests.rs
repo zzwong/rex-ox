@@ -57,7 +57,7 @@ fn palette_detail_yields_to_the_painted_title() {
             };
             (
                 bounds(&[color(theme.text), color(theme.accent)]).unwrap(),
-                bounds(&[color(theme.faint)]),
+                bounds(&[color(theme.legible(theme.faint, [theme.raised]))]),
                 bounds(&[color(theme.muted)]),
             )
         })

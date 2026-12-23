@@ -11,7 +11,7 @@ releases, see [stable recipe pins][pins].
 
 ### Added
 
-- `rex-gui` draws Nerd Font icons in terminal panes, tab titles and pane titles without installing a font. Your fonts keep priority. Terminal icons fit inside their cell at cursor, selection, Find and background edges, and their underlines and strikethroughs stay on the cell.
+- `rex-gui` draws Nerd Font icons in terminal panes, tab titles and pane titles without installing a font. Icons in your own fonts come first. Terminal icons fit inside their cell at cursor, selection, Find and background edges, and their underlines and strikethroughs stay on the cell.
 - Hover over a pane's icon or title in `rex-gui` to see the full title, its folder, and the host label for a pane on another host. The card leaves out a folder or host label that the title already ends with.
 - In `rex-gui`, drag a file or folder from Rex's file browser onto a shell in the same tab to type its quoted path there. Nothing is copied and Enter is not sent. This needs Rex API r55 or later, and both panes must run on the server's own machine.
 - The first time you open `rex-gui`, a short opening plays before the walkthrough: the Rex Ox robot lights up in the dark, and his outline opens onto the first page. It takes 1.2 seconds, or up to 2 seconds longer while the page loads, and plays once. Any click or key ends it, and so does a message, an error or a question. It doesn't play if you have used `rex-gui` before, while a screen reader is connected, with **Animation style** set to **Off**, with animations turned off on the desktop, or if the desktop takes more than about 300 ms to say whether it allows them.
@@ -36,6 +36,9 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
+- In `rex-gui`, empty **Activity** messages and other faint popover text are easier to read.
+- In `rex-gui`, **Diagnostics > Rex Server** keeps **Endpoint** on one line. Hover over a shortened value to read it in full.
+- In `rex-gui`, the font sample in **Settings > Terminal** fits in a narrow window.
 - In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, closing a tab under the pointer no longer shows the next tab's **Close Tab** tooltip until you move the pointer.
 - In `rex-gui`, long notices in tab and pane windows wrap so **Dismiss** stays inside the window.
 - In `rex-gui`, **Settings > Themes** stops showing **Following Ghostty** as soon as it detects that the Ghostty configuration is missing, even while the last colors are still in use.
@@ -62,7 +65,7 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, finishing **Welcome** during a session switch closes its session only after you land in a session that still exists and Rex confirms there is no other work or client using the walkthrough session.
 - In `rex-gui`, if a question is open when a switch to another host finishes, the keys you press no longer go to the new terminal behind it. A question about closing something on the old host then goes away by itself, and nothing is closed.
 - In `rex-gui`, when a tab, pane or session can't be closed, the message says what wasn't closed in plain words instead of naming a Rex API method. If something changed after you confirmed, it names the command to choose again.
-- In `rex-gui`, Powerline separators join prompt colors without gaps, even when you increase **Line height**.
+- In `rex-gui`, Powerline separators join prompt colors without gaps, even when you increase **Line height**. The app draws them itself, even if your font has them.
 
 ## [1.8.0] - 2026-12-22
 
