@@ -178,10 +178,12 @@ class DriverTests(unittest.TestCase):
 
     def test_product_inside_drop_requires_one_mutation_from_the_source(self):
         for mutation in ("session.move_window", "session.transfer_window"):
-            self.assertTrue(product_requests({"A": [mutation, "session.view"], "B": []}, mutation))
+            follows = mutation == "session.transfer_window"
+            self.assertEqual(product_requests({"A": [mutation, "session.view"], "B": []}, mutation), not follows)
             self.assertFalse(product_requests({"A": [], "B": [mutation]}, mutation))
             self.assertFalse(product_requests({"A": [mutation, mutation], "B": []}, mutation))
-            self.assertFalse(product_requests({"A": [mutation, "session.focus_window"], "B": []}, mutation))
+            self.assertEqual(product_requests({"A": [mutation, "session.focus_window"], "B": []}, mutation), follows)
+            self.assertFalse(product_requests({"A": ["session.focus_window", mutation], "B": []}, mutation))
 
     def test_trace_ignores_other_stderr_but_rejects_truncation(self):
         self.assertEqual(read_trace('unrelated\ntab-drag {"event":"release"}\n'), [{"event": "release"}])
