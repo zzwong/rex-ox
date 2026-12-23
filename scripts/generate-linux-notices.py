@@ -113,6 +113,7 @@ def reviewed_file_sets(packages, kit, icons):
     sets.update({
         "settings masks": (masks, list(masks.glob("*.svg"))),
         "launcher": (launcher, list(launcher.rglob("*.png"))),
+        "opening": (assets / "opening", [path for path in (assets / "opening").iterdir() if path.is_file()]),
         "GPUI Kit icons": (kit, [kit / "assets/icons" / name for name in icons]
                            + [kit / "default-icons.txt", kit / "LICENSE-LUCIDE"]),
         "notice snapshots": (INPUTS, list(INPUTS.glob("*.txt"))),

@@ -1,26 +1,33 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashSet},
     rc::Rc,
 };
 
 use gpui_kit::{prelude::*, *};
 use serde_json::json;
 
-use super::{CARD_PADDING, card_button, section_label};
+use super::{
+    CARD_PADDING, CHOICE_GAP, SECTION_PADDING, section_label,
+    steps::StepPage,
+    stops::{Choices, RING, Stop},
+    theme_row::{RowMotion, Want},
+};
 use crate::{
     scrollbars,
     settings::Settings,
     settings_window::{
-        kit::{self, ButtonStyle},
+        kit,
         model::{custom_theme_names, load_all_themes},
-        themes_page::{STRIP_GROUP_GAP, STRIP_HAIRLINE_W, STRIP_TILE_GAP, strip_groups, strip_offset_by},
+        themes_page::strip_groups,
     },
     theme::{Theme, color},
+    themes::{CUSTOM_HINT, shared_labels},
     workspace::{Command, Workspace},
 };
 
-// Round the thumbnail, group label and gap up to a whole pixel before adding the track.
-const STRIP_HEIGHT: Pixels = px(142.0 + scrollbars::TRACK_WIDTH_PX);
+// The thumbnail and its label, rounded up to a whole pixel, above the track.
+const STRIP_HEIGHT: Pixels = px(RING + 116.0 + scrollbars::TRACK_WIDTH_PX);
 
 #[derive(Default)]
 pub(crate) struct ThemeStrip(CatalogState);
@@ -56,7 +63,7 @@ impl ThemeStrip {
         true
     }
 
-    /// Takes the previews of a newer scan and keeps the scroll position.
+    /// Takes the previews of a newer scan and keeps each row where it is.
     pub(crate) fn reread(
         &mut self,
         light: &[Theme],
@@ -65,8 +72,23 @@ impl ThemeStrip {
         custom: &HashSet<String>,
     ) {
         let Some(catalog) = self.catalog() else { return };
-        (catalog.light.themes, catalog.dark.themes) = (light.to_vec(), dark.to_vec());
-        (catalog.labels, catalog.custom) = (labels.clone(), custom.clone());
+        let new = Catalog::new(light.to_vec(), dark.to_vec(), labels.clone(), custom);
+        (catalog.light.themes, catalog.dark.themes) = (new.light.themes, new.dark.themes);
+        (catalog.labels, catalog.twins) = (new.labels, new.twins);
+    }
+
+    /// Puts the picked themes in the middle of their rows on the next draw, without motion.
+    pub(super) fn place_picked(&mut self) {
+        if let Some(catalog) = self.catalog() {
+            for slot in [&catalog.light, &catalog.dark] {
+                slot.row.borrow_mut().want = Want::Place;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn row_scroll(&mut self, dark: bool) -> Option<ScrollHandle> {
+        self.catalog().map(|catalog| catalog.slot(dark).scroll.clone())
     }
 
     fn catalog(&mut self) -> Option<&mut Catalog> {
@@ -81,45 +103,35 @@ struct Catalog {
     light: ThemeSlot,
     dark: ThemeSlot,
     labels: BTreeMap<String, String>,
-    custom: HashSet<String>,
+    /// The user's own themes that read the same as another.
+    twins: BTreeSet<String>,
 }
 
 impl Catalog {
-    fn new(light: Vec<Theme>, dark: Vec<Theme>, labels: BTreeMap<String, String>, custom: HashSet<String>) -> Self {
-        Self { light: ThemeSlot::new(light), dark: ThemeSlot::new(dark), labels, custom }
+    fn new(light: Vec<Theme>, dark: Vec<Theme>, labels: BTreeMap<String, String>, custom: &HashSet<String>) -> Self {
+        let shared = shared_labels(labels.values());
+        let twin = |name: &&String| labels.get(*name).is_some_and(|label| shared.contains(label));
+        let twins = custom.iter().filter(twin).cloned().collect();
+        Self { light: ThemeSlot::new(&light, custom), dark: ThemeSlot::new(&dark, custom), labels, twins }
     }
 
-    fn select(&mut self, dark: bool, saved: &str) -> (&ThemeSlot, &HashSet<String>, &BTreeMap<String, String>) {
-        let slot = if dark { &mut self.dark } else { &mut self.light };
-        slot.select(saved, &self.custom);
-        (slot, &self.custom, &self.labels)
+    fn slot(&self, dark: bool) -> &ThemeSlot {
+        if dark { &self.dark } else { &self.light }
     }
 }
 
 struct ThemeSlot {
+    /// Every theme for this appearance, the user's own first.
     themes: Vec<Theme>,
-    selected: Option<String>,
     scroll: ScrollHandle,
+    row: Rc<RefCell<RowMotion>>,
 }
 
 impl ThemeSlot {
-    fn new(themes: Vec<Theme>) -> Self {
-        Self { themes, selected: None, scroll: ScrollHandle::new() }
-    }
-
-    fn select(&mut self, saved: &str, custom: &HashSet<String>) {
-        if self.selected.as_deref() != Some(saved) {
-            let x = strip_offset_by(&self.themes, saved, |name| custom.contains(name));
-            let left = px(CARD_PADDING + x) + self.scroll.offset().x;
-            if left < px(0.0) || left + px(kit::THEME_TILE_W) > self.scroll.bounds().size.width {
-                self.scroll.set_offset(point(px(-x), px(0.0)));
-            }
-            self.selected = Some(saved.to_owned());
-        }
-    }
-
-    fn is_selected(&self, name: &str) -> bool {
-        self.selected.as_deref() == Some(name)
+    fn new(themes: &[Theme], custom: &HashSet<String>) -> Self {
+        let themes =
+            strip_groups(themes, |name| custom.contains(name)).flat_map(|group| group.tiles).cloned().collect();
+        Self { themes, scroll: ScrollHandle::new(), row: Rc::new(RefCell::new(RowMotion::new())) }
     }
 }
 
@@ -129,8 +141,24 @@ fn palette_slot(data: &Settings, system_dark: bool) -> (bool, &'static str) {
 }
 
 impl Workspace {
-    pub(super) fn appearance_themes(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(load) = self.onboarding_themes.begin_load() {
+    fn pick_walkthrough_theme(
+        &mut self,
+        (dark, action): (bool, &'static str),
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slot) = self.onboarding_themes.catalog().map(|catalog| catalog.slot(dark)) else { return };
+        let Some(name) = slot.themes.get(index).map(|theme| json!(theme.name)) else { return };
+        // The row may have been scrolled away from a theme that is already the saved one.
+        slot.row.borrow_mut().want = Want::Travel;
+        self.command_in(Command::Setting(action, Some(name)), window, cx);
+    }
+
+    pub(super) fn appearance_themes(&mut self, at: &StepPage, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if at.live
+            && let Some(load) = self.onboarding_themes.begin_load()
+        {
             cx.spawn(async move |this, cx| {
                 let (light, dark, labels, custom) = cx
                     .background_executor()
@@ -141,7 +169,7 @@ impl Workspace {
                     })
                     .await;
                 let _ = this.update(cx, |ws, cx| {
-                    if ws.onboarding_themes.complete_load(&load, Catalog::new(light, dark, labels, custom)) {
+                    if ws.onboarding_themes.complete_load(&load, Catalog::new(light, dark, labels, &custom)) {
                         cx.notify();
                     }
                 });
@@ -149,19 +177,28 @@ impl Workspace {
             .detach();
         }
 
-        let selected = self.saved_theme_name();
+        let saved = self.saved_theme_name();
+        let motion = self.motion;
+        let palette @ (dark, _) = palette_slot(&self.settings, self.system_dark);
+        let ready = self.onboarding_themes.catalog().is_some_and(|catalog| !catalog.slot(dark).themes.is_empty());
+        let stop = ready.then(|| self.stop("onboarding-themes", at, cx)).flatten();
         let strip = if let Some(catalog) = self.onboarding_themes.catalog() {
-            let (dark, action) = palette_slot(&self.settings, self.system_dark);
-            let (slot, custom, labels) = catalog.select(dark, &selected);
+            let (catalog, slot) = (&*catalog, catalog.slot(dark));
+            let (count, picked) = (slot.themes.len(), slot.themes.iter().position(|theme| theme.name == saved));
+            slot.row.borrow_mut().aim(picked, stop.as_ref().is_some_and(Stop::arrived));
+            let choices = Choices::new(stop, picked, count, move |i, ws: &mut Workspace, window, cx| {
+                ws.pick_walkthrough_theme(palette, i, window, cx)
+            });
             let scroll = slot.scroll.clone();
             let wheel_scroll = scroll.clone();
             let strip_id = if dark { "onboarding-dark-strip" } else { "onboarding-light-strip" };
-            let mut strip = div()
+            let strip = div()
                 .id(strip_id)
                 .w_full()
                 .min_w_0()
                 .h_full()
                 .px(px(CARD_PADDING))
+                .pt(px(RING))
                 .pb(scrollbars::TRACK_WIDTH)
                 .overflow_x_scroll()
                 .track_scroll(&scroll)
@@ -173,44 +210,39 @@ impl Workspace {
                 })
                 .flex()
                 .items_start()
-                .gap(px(STRIP_GROUP_GAP));
-            for (i, group) in strip_groups(&slot.themes, |name| custom.contains(name)).enumerate() {
-                if i > 0 {
-                    strip = strip.child(
-                        div().w(px(STRIP_HAIRLINE_W)).h(px(64.0)).mt(px(28.0)).flex_shrink_0().bg(kit::hairline(theme)),
-                    );
-                }
-                let tiles = group.tiles.into_iter().map(|preview| {
+                .gap(px(CHOICE_GAP))
+                .children(slot.themes.iter().enumerate().map(|(i, preview)| {
                     let name = &preview.name;
                     let id = SharedString::from(format!("onboarding-theme-{name}"));
-                    let label = labels.get(name).map_or(name.as_str(), String::as_str);
-                    let command = Command::Setting(action, Some(json!(name)));
-                    crate::bounds::watching(
-                        kit::theme_thumbnail(
-                            id.clone(),
-                            preview,
-                            label,
-                            slot.is_selected(name),
-                            theme,
-                            cx.listener(move |ws, _, window, cx| ws.command_in(command.clone(), window, cx)),
-                        ),
-                        id,
-                    )
-                });
-                strip = strip.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .flex_shrink_0()
-                        .child(section_label(theme, group.label))
-                        .child(div().flex().items_start().gap(px(STRIP_TILE_GAP)).children(tiles)),
-                );
-            }
+                    let label = catalog.labels.get(name).map_or(name.as_str(), String::as_str);
+                    let tile = kit::hinted_theme_thumbnail(
+                        id.clone(),
+                        preview,
+                        label,
+                        catalog.twins.contains(name).then_some(CUSTOM_HINT),
+                        picked == Some(i),
+                        theme,
+                        cx.listener(move |ws, _, window, cx| ws.pick_walkthrough_theme(palette, i, window, cx)),
+                    );
+                    crate::bounds::watching(choices.tile(i, tile, theme, cx), id)
+                }));
+            // It comes first so the row is laid out where this puts it.
+            let (row, row_scroll, now) = (slot.row.clone(), scroll.clone(), at.now);
+            let follow = canvas(
+                move |bounds, window, _| {
+                    if row.borrow_mut().step(&row_scroll, count, bounds.size.width.as_f32(), motion, now) {
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0();
             div()
                 .relative()
                 .size_full()
                 .min_w_0()
+                .child(follow)
                 .child(strip)
                 .child(scrollbars::horizontal(&scroll, theme).id((ElementId::from(strip_id), "thumb")))
                 .into_any_element()
@@ -222,24 +254,18 @@ impl Workspace {
                 .child("Loading themes…")
                 .into_any_element()
         };
-        let choose = kit::button(
-            "onboarding-choose-theme",
-            "Choose Theme…",
-            ButtonStyle::Neutral,
-            true,
-            theme,
-            cx.listener(|ws, _, window, cx| ws.command_in(Command::ChooseTheme, window, cx)),
-        );
-        // The strip runs to the card's edges, which clip it, and keeps the
-        // insets at the ends of its scroll range.
+        // The strip runs to the card's edges, which clip it, and keeps the insets at the ends of its scroll range.
         div()
             .w_full()
-            .py(px(CARD_PADDING))
+            .py(px(SECTION_PADDING))
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .child(crate::bounds::watching(div().min_w_0().h(STRIP_HEIGHT).child(strip), "onboarding-theme-strip"))
-            .child(div().px(px(CARD_PADDING)).flex().child(card_button(choose, "onboarding-choose-theme")))
+            .gap(px(8.0))
+            .child(section_label(theme, "Theme").px(px(CARD_PADDING)))
+            .child(crate::bounds::watching(
+                div().mt(px(-RING)).min_w_0().h(STRIP_HEIGHT).child(strip),
+                "onboarding-theme-strip",
+            ))
             .into_any_element()
     }
 }
@@ -248,22 +274,18 @@ impl Workspace {
 mod tests {
     use std::{fs, path::Path};
 
-    use ::gpui::TestAppContext;
-
     use super::*;
     use crate::{
+        motion::Style,
+        onboarding::{steps::tests::show_walkthrough, theme_row::centered},
         scrollbar_style,
         settings::{ColorScheme, ToolbarLayout},
         settings_window::model::load_theme_files,
-        workspace::tests::{
-            focused_pane_view, mark_test_attached, show_test_session, show_test_snapshot,
-            with_test_native_input_workspace,
-        },
+        workspace::tests::with_test_native_input_workspace,
     };
 
     const LIGHT: &str = "background = #fafafa\nforeground = #111111\n";
     const DARK: &str = "background = #111111\nforeground = #fafafa\n";
-    const SECOND_TILE_X: f32 = kit::THEME_TILE_W + 2.0 * STRIP_GROUP_GAP + STRIP_HAIRLINE_W;
 
     fn fixtures(dir: &Path) -> Catalog {
         let files = fs::read_dir(dir)
@@ -274,11 +296,7 @@ mod tests {
             })
             .collect();
         let (light, dark, labels) = load_theme_files(files, None);
-        Catalog::new(light, dark, labels, HashSet::new())
-    }
-
-    fn selected(slot: &ThemeSlot) -> Vec<&str> {
-        slot.themes.iter().filter(|t| slot.is_selected(&t.name)).map(|t| t.name.as_str()).collect()
+        Catalog::new(light, dark, labels, &HashSet::new())
     }
 
     #[::core::prelude::v1::test]
@@ -289,9 +307,9 @@ mod tests {
             let fresh = crate::themes::load("Nord").unwrap();
             workspace
                 .update(cx, |ws, window, cx| {
-                    show_appearance_step(ws);
+                    show_walkthrough(ws, "appearance");
                     let stale = Theme { bg: fresh.bg ^ 0xff, ..fresh.clone() };
-                    let catalog = Catalog::new(Vec::new(), vec![stale], BTreeMap::new(), HashSet::new());
+                    let catalog = Catalog::new(Vec::new(), vec![stale], BTreeMap::new(), &HashSet::new());
                     catalog.dark.scroll.set_offset(point(px(-40.0), px(0.0)));
                     ws.onboarding_themes.0 = CatalogState::Ready(Box::new(catalog));
                     ws.open_settings(Some(crate::settings_window::Section::Themes), window, cx);
@@ -326,69 +344,149 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn each_slot_selects_its_saved_tile_and_scrolls_only_when_it_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("Light Fixture"), LIGHT).unwrap();
-        fs::write(dir.path().join("Dark Fixture"), DARK).unwrap();
-        let mut catalog = fixtures(dir.path());
-        let (dark, _, _) = catalog.select(true, "Kiln");
-        assert_eq!(selected(dark), ["Kiln"]);
-        dark.scroll.set_offset(point(px(-70.0), px(0.0)));
-        let (light, _, _) = catalog.select(false, "Light Fixture");
-        assert_eq!(selected(light), ["Light Fixture"]);
-        assert_eq!(light.scroll.offset().x, px(-SECOND_TILE_X));
-        assert_eq!(catalog.select(true, "Kiln").0.scroll.offset().x, px(-70.0));
-        let (dark, _, _) = catalog.select(true, "Dark Fixture");
-        assert_eq!(selected(dark), ["Dark Fixture"]);
-        assert_eq!(dark.scroll.offset().x, px(-SECOND_TILE_X));
-        assert_eq!(selected(catalog.select(false, "Light Fixture").0), ["Light Fixture"]);
+    fn the_row_holds_every_theme_the_picker_lists_with_the_users_own_first() {
+        use crate::themes::Listed;
+        let user = tempfile::tempdir().unwrap();
+        fs::write(user.path().join("My Lab Theme"), DARK).unwrap();
+        fs::write(user.path().join("My Lab Paper"), LIGHT).unwrap();
+        let mut files = crate::themes::listing();
+        for name in ["My Lab Theme", "My Lab Paper"] {
+            files.insert(name.into(), Listed::File(user.path().join(name)));
+        }
+        let mut listed: Vec<String> = files.keys().cloned().chain(["Kiln".into(), "Paper".into()]).collect();
+        let (light, dark, labels) = load_theme_files(files, Some(user.path()));
+        let custom = ["My Lab Theme", "My Lab Paper"].map(String::from).into();
+        let catalog = Catalog::new(light, dark, labels, &custom);
+        assert_eq!(catalog.dark.themes[0].name, "My Lab Theme");
+        assert_eq!(catalog.light.themes[0].name, "My Lab Paper");
+        let mut held: Vec<String> =
+            catalog.light.themes.iter().chain(&catalog.dark.themes).map(|t| t.name.clone()).collect();
+        held.sort_unstable();
+        listed.sort_unstable();
+        listed.dedup();
+        assert_eq!(held, listed);
     }
 
     #[::core::prelude::v1::test]
-    fn visible_tile_selection_keeps_the_scroll_offset() {
-        let dir = tempfile::tempdir().unwrap();
-        for name in ["First", "Middle", "Third", "Z Last"] {
-            fs::write(dir.path().join(name), DARK).unwrap();
-        }
-        let mut catalog = fixtures(dir.path());
-        let scroll = catalog.select(true, "Kiln").0.scroll.clone();
-        struct Viewport(ScrollHandle);
-        impl Render for Viewport {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().pl(px(50.0)).child(
-                    div()
-                        .id("test-strip")
-                        .w(px(400.0))
-                        .h(px(100.0))
-                        .px(px(CARD_PADDING))
-                        .overflow_x_scroll()
-                        .track_scroll(&self.0)
-                        .child(div().w(px(800.0))),
-                )
-            }
-        }
-        let mut cx = TestAppContext::single();
-        let window = cx.add_window(|_, _| Viewport(scroll.clone()));
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
-        assert_eq!(scroll.bounds().size.width, px(400.0));
-        scroll.set_offset(point(px(-100.0), px(0.0)));
-        let (slot, _, _) = catalog.select(true, "Middle");
-        assert_eq!(selected(slot), ["Middle"]);
-        assert_eq!(scroll.offset().x, px(-100.0));
-        let (slot, _, _) = catalog.select(true, "Z Last");
-        assert_eq!(selected(slot), ["Z Last"]);
-        assert_eq!(scroll.offset().x, px(-(SECOND_TILE_X + 3.0 * (kit::THEME_TILE_W + STRIP_TILE_GAP))));
+    fn a_picked_theme_scrolls_to_the_middle_and_then_the_window_rests() {
+        let name = "a_picked_theme_scrolls_to_the_middle_and_then_the_window_rests";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1000.0), px(800.0)));
+            let (scroll, names) = workspace
+                .update(cx, |ws, _, cx| {
+                    show_walkthrough(ws, "appearance");
+                    ws.motion = Style::Snappy;
+                    ws.settings = Settings::update_committed(|saved| saved.color_scheme = ColorScheme::Dark).unwrap();
+                    let (light, mut dark, labels) = load_all_themes();
+                    dark.truncate(12);
+                    let catalog = Catalog::new(light, dark, labels, &HashSet::new());
+                    let names: Vec<_> = catalog.dark.themes.iter().map(|theme| theme.name.clone()).collect();
+                    let scroll = catalog.dark.scroll.clone();
+                    ws.onboarding_themes.0 = CatalogState::Ready(Box::new(catalog));
+                    cx.notify();
+                    (scroll, names)
+                })
+                .unwrap();
+            let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+            let step = |cx: &mut VisualTestContext| {
+                let more = cx.update(|window, cx| window.simulate_next_frame(cx)) > 0;
+                cx.background_executor.advance_clock(std::time::Duration::from_millis(16));
+                draw(cx);
+                more
+            };
+            let rest = |cx: &mut VisualTestContext| {
+                let frames = (0..60).take_while(|_| step(cx)).count();
+                assert!(frames < 60, "the window never comes to rest");
+                frames
+            };
+            let tile = |i| scroll.bounds_for_item(i).unwrap().center() + scroll.offset();
+            let saved = |cx: &mut VisualTestContext| workspace.update(cx, |ws, _, _| ws.saved_theme_name()).unwrap();
+            draw(cx);
+            draw(cx);
+            let middle = |i| px(centered(i, names.len(), scroll.bounds().size.width.as_f32()));
+            let opened = names.iter().position(|name| *name == saved(cx)).unwrap();
+            assert_eq!(scroll.offset().x, middle(opened), "the step opens with the saved theme in view");
+            rest(cx);
+
+            let at = scroll.offset().x;
+            let shown = |i: &usize| *i != opened && middle(*i) < at - px(50.0) && scroll.bounds().contains(&tile(*i));
+            let next = (0..names.len()).find(shown).expect("a theme in view that isn't in the middle");
+            cx.simulate_click(tile(next), Default::default());
+            assert_eq!(saved(cx), names[next]);
+            draw(cx);
+            let first = scroll.offset().x;
+            assert!(first < at && first > middle(next), "{first:?} must be on the way to {:?}", middle(next));
+            let frames = (0..60).take_while(|_| scroll.offset().x != middle(next) && step(cx)).count();
+            assert!((9..=12).contains(&frames), "170 ms at 60 Hz took {frames} frames");
+            assert_eq!(scroll.offset().x, middle(next));
+            rest(cx);
+
+            // A press on a tile that is on its way holds the row, so the pick isn't lost.
+            cx.simulate_click(tile(next + 1), Default::default());
+            step(cx);
+            step(cx);
+            let (at, pressed) = (scroll.offset(), tile(next + 2));
+            cx.simulate_mouse_down(pressed, MouseButton::Left, Default::default());
+            (0..12).for_each(|_| assert!(step(cx)));
+            assert_eq!(scroll.offset(), at, "the row moved from under the pointer");
+            cx.simulate_mouse_up(pressed, MouseButton::Left, Default::default());
+            assert_eq!(saved(cx), names[next + 2]);
+            rest(cx);
+            assert_eq!(scroll.offset().x, middle(next + 2));
+
+            // The saved theme, scrolled partly out of the row.
+            let edge = -scroll.bounds_for_item(next + 2).unwrap().center().x + scroll.bounds().left() + px(4.0);
+            scroll.set_offset(point(edge, px(0.0)));
+            draw(cx);
+            cx.simulate_click(tile(next + 2), Default::default());
+            assert_eq!(saved(cx), names[next + 2]);
+            rest(cx);
+
+            // Another window has saved a theme since, so the pick must reach the file even though it changes nothing here.
+            Settings::update_committed(|on_disk| on_disk.theme_dark = Some(names[next].clone())).unwrap();
+            cx.simulate_click(tile(next + 2), Default::default());
+            assert_eq!(Settings::read_committed().unwrap().themes().name(true), names[next + 2]);
+            assert_eq!(saved(cx), names[next + 2]);
+            rest(cx);
+            assert_eq!(scroll.offset().x, middle(next + 2), "picking the saved theme again brings it back");
+        });
     }
 
-    fn show_appearance_step(ws: &mut Workspace) {
-        show_test_session(ws, "lab-appearance");
-        let mut snapshot = focused_pane_view(crate::onboarding::FLAVOR);
-        let layer = &mut snapshot["windows"][0]["layers"][0];
-        layer["kind"] = json!("tiled");
-        layer["layout"] = json!({"block_id": "b1"});
-        show_test_snapshot(ws, snapshot);
-        mark_test_attached(ws);
-        ws.onboarding_steps.insert("b1".into(), "appearance".into());
+    #[::core::prelude::v1::test]
+    fn two_themes_that_read_the_same_say_which_is_the_users() {
+        use crate::themes::Listed;
+        let name = "two_themes_that_read_the_same_say_which_is_the_users";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1000.0), px(800.0)));
+            let user = tempfile::tempdir().unwrap();
+            let import = user.path().join("Ghostty: Nord");
+            fs::write(&import, format!("{}\n{DARK}", crate::themes::IMPORT_MARKER)).unwrap();
+            let mut files = crate::themes::listing();
+            files.retain(|name, _| name == "Nord");
+            assert_eq!(files.len(), 1);
+            files.insert("Ghostty: Nord".into(), Listed::File(import));
+            let (light, dark, labels) = load_theme_files(files, Some(user.path()));
+            assert_eq!(labels["Ghostty: Nord"], labels["Nord"]);
+            let catalog = Catalog::new(light, dark, labels, &["Ghostty: Nord".to_owned()].into());
+            workspace
+                .update(cx, |ws, _, _| {
+                    show_walkthrough(ws, "appearance");
+                    ws.settings.color_scheme = ColorScheme::Dark;
+                    ws.onboarding_themes.0 = CatalogState::Ready(Box::new(catalog));
+                })
+                .unwrap();
+            cx.simulate_accessibility_activation();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap().values();
+            let mut nord: Vec<_> = nodes
+                .filter_map(|node| node["aria"]["label"].as_str().filter(|label| label.starts_with("Nord")))
+                .collect();
+            nord.sort_unstable();
+            assert_eq!(nord, ["Nord", "Nord, Custom"]);
+        });
     }
 
     #[::core::prelude::v1::test]
@@ -398,7 +496,7 @@ mod tests {
             cx.simulate_window_resize(workspace.into(), size(px(820.0), px(440.0)));
             workspace
                 .update(cx, |ws, _, _| {
-                    show_appearance_step(ws);
+                    show_walkthrough(ws, "appearance");
                     ws.settings.toolbar_layout = ToolbarLayout::Above;
                 })
                 .unwrap();
@@ -424,7 +522,7 @@ mod tests {
                     let (strip, ink) = workspace
                         .update(cx, |ws, _, cx| {
                             ws.settings.color_scheme = scheme;
-                            let catalog = Catalog::new(themes(false), themes(true), BTreeMap::new(), HashSet::new());
+                            let catalog = Catalog::new(themes(false), themes(true), BTreeMap::new(), &HashSet::new());
                             let slot = if is_dark { &catalog.dark } else { &catalog.light };
                             let strip = slot.scroll.clone();
                             ws.onboarding_themes.0 = CatalogState::Ready(Box::new(catalog));
@@ -464,8 +562,7 @@ mod tests {
                     assert_eq!(thumb.is_some(), overflowing, "horizontal scrollbar visibility for {scheme:?}");
 
                     if let Some(from) = thumb {
-                        // The first group's bottom is the bottom of its row of theme tiles.
-                        let tile_bottom = strip.bounds_for_item(0).expect("the first theme group").bottom();
+                        let tile_bottom = strip.bounds_for_item(0).expect("the first theme").bottom();
                         let track_top = strip.bounds().bottom() - scrollbars::TRACK_WIDTH;
                         assert!(
                             tile_bottom <= track_top,
@@ -504,7 +601,7 @@ mod tests {
             let tile_bg = 0x345678;
             let (strip, ink) = workspace
                 .update(cx, |ws, _, cx| {
-                    show_appearance_step(ws);
+                    show_walkthrough(ws, "appearance");
                     ws.settings.toolbar_layout = ToolbarLayout::Left;
                     ws.settings.preserve_sidebar_width = true;
                     ws.settings.sidebar_width = 380.0;
@@ -519,7 +616,7 @@ mod tests {
                             theme
                         })
                         .collect();
-                    let catalog = Catalog::new(Vec::new(), themes, BTreeMap::new(), HashSet::new());
+                    let catalog = Catalog::new(Vec::new(), themes, BTreeMap::new(), &HashSet::new());
                     let strip = catalog.dark.scroll.clone();
                     ws.onboarding_themes.0 = CatalogState::Ready(Box::new(catalog));
                     cx.notify();
@@ -604,11 +701,11 @@ mod tests {
         with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
             let strip = workspace
                 .update(cx, |ws, _, cx| {
-                    show_appearance_step(ws);
+                    show_walkthrough(ws, "appearance");
                     ws.motion = crate::motion::Style::Off;
-                    ws.settings.color_scheme = ColorScheme::Dark;
+                    ws.settings = Settings::update_committed(|saved| saved.color_scheme = ColorScheme::Dark).unwrap();
                     let themes = ["Kiln", "Nord"].map(|name| crate::themes::load(name).unwrap()).into();
-                    let catalog = Catalog::new(Vec::new(), themes, BTreeMap::new(), HashSet::new());
+                    let catalog = Catalog::new(Vec::new(), themes, BTreeMap::new(), &HashSet::new());
                     let strip = catalog.dark.scroll.clone();
                     ws.onboarding_themes.0 = CatalogState::Ready(Box::new(catalog));
                     ws.toast = None;
@@ -617,8 +714,7 @@ mod tests {
                 })
                 .unwrap();
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            // Children are the Default group, a hairline and the Built-in group.
-            let nord = strip.bounds_for_item(2).unwrap().center();
+            let nord = strip.bounds_for_item(1).unwrap().center();
             cx.simulate_mouse_down(nord, MouseButton::Left, Default::default());
             cx.simulate_mouse_up(nord, MouseButton::Left, Default::default());
             workspace
@@ -635,7 +731,7 @@ mod tests {
                     let (_, danger) = pick(ws, true, "No Such Theme").expect("a failure always shows");
                     assert!(danger);
                     assert_eq!(ws.settings.explicit_theme(true), Some("Kiln"));
-                    ws.settings.color_scheme = ColorScheme::Light;
+                    ws.settings = Settings::update_committed(|saved| saved.color_scheme = ColorScheme::Light).unwrap();
                     assert_eq!(pick(ws, true, "Nord"), Some(("Dark Theme: Nord".to_owned(), false)));
                     ws.change_setting(action(false), Some(json!("Paper")), true, window, cx).unwrap();
                     let remote = ws.toast.take().expect("a remote action says what it changed");
@@ -654,9 +750,9 @@ mod tests {
         assert!(strip.catalog().is_none());
         assert!(strip.begin_load().is_none());
         assert!(strip.complete_load(&load, fixtures(dir.path())));
-        let (slot, _, labels) = strip.catalog().unwrap().select(false, "Light Fixture");
-        assert_eq!(labels["Light Fixture"], "Light Fixture");
-        assert_eq!(selected(slot), ["Light Fixture"]);
+        let catalog = strip.catalog().unwrap();
+        assert_eq!(catalog.labels["Light Fixture"], "Light Fixture");
+        assert!(catalog.light.themes.iter().any(|t| t.name == "Light Fixture"));
         assert!(strip.begin_load().is_none());
     }
 
@@ -667,7 +763,7 @@ mod tests {
         let mut strip = ThemeStrip::default();
         let load = strip.begin_load().unwrap();
         assert!(strip.complete_load(&load, fixtures(dir.path())));
-        let slot = strip.catalog().unwrap().select(true, "Kiln").0;
+        let slot = &strip.catalog().unwrap().dark;
         assert!(slot.themes.iter().any(|t| t.name == "Old Fixture"));
         slot.scroll.set_offset(point(px(-70.0), px(0.0)));
         strip.reset();
@@ -681,9 +777,10 @@ mod tests {
         assert!(!strip.complete_load(&stale_load, stale));
         assert!(strip.catalog().is_none());
         assert!(strip.complete_load(&new_load, fixtures(dir.path())));
-        let (slot, _, _) = strip.catalog().unwrap().select(true, "New Fixture");
+        let slot = &strip.catalog().unwrap().dark;
         assert!(!slot.themes.iter().any(|t| t.name == "Old Fixture"));
-        assert_eq!(selected(slot), ["New Fixture"]);
-        assert_eq!(slot.scroll.offset().x, px(-SECOND_TILE_X));
+        assert!(slot.themes.iter().any(|t| t.name == "New Fixture"));
+        assert_eq!(slot.scroll.offset().x, px(0.0));
+        assert_eq!(slot.row.borrow().want, Want::Place);
     }
 }

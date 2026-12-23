@@ -18,8 +18,8 @@ redistribution clearance.
 | `crates/gui/assets/marks/colour/lua.svg` | One SVG carrier containing the unmodified official Lua logo PNG from the Lua 5.4.8 release. [Lua.org's logo terms](https://www.lua.org/images/) allow copying and redistribution, including commercial use, subject to their conditions. Copyright © 1998 Lua.org. Graphic design by Alexandre Nakonechnyj. The terms and source hashes ship in [Program mark sources](../crates/gui/assets/marks/SOURCES.md#notices). |
 | Official colour program marks from `crates/gui/assets/marks/colour/` | Ninety upstream SVGs ship alongside the retained masks and the Lua logo. The Buck2 file omits editor export metadata, and the Boundary file adjusts the `viewBox` to centre the symbol. [Program mark sources](../crates/gui/assets/marks/SOURCES.md#official-colour-svgs) records the pinned sources, retrieval dates, hashes, attributions, policy labels, and licence and trademark notices. Of the 91 rows, 22 record policy `silent`, 33 `restricted` and 4 `permits`; the other 31 carry a source policy link or `None recorded`, and Lua's row records the logo terms. Silent and restricted files are retained without a grant. The four files recorded under CC BY-NC-SA 4.0 (`julia.svg`, `vite.svg`, `vitest.svg` and `vite-plus.svg`) ship unmodified with that licence and its notice, by maintainer decision. The record points to the exact Corresponding Source for the MPL-2.0 Helix and Syncthing SVGs. |
 | Terminal themes from `crates/gui/assets/themes/` | Twenty-eight unchanged Ghostty theme files from iTerm2-Color-Schemes, the same files as Ghostty 1.4.0's theme pack. [Terminal theme sources](../crates/gui/assets/themes/SOURCES.md) records each file's pinned source, SHA-256, licence and copyright line. It ships the collection's MIT notice, twelve upstream MIT notices, and the Apache-2.0 text for the three TokyoNight files. Gruvbox's upstream declares MIT in `package.json` without a licence file or copyright line, so the record ships the MIT text without one. |
-| Chrome and Settings | The GPUI Kit Assets 1.0.0 inventory contains 155 unique SVGs. It includes 143 exact Lucide 1.43.0 files and six retained Lucide variants, covered by `LICENSE-LUCIDE` (ISC and Feather MIT). The seven shell command icons are among the exact files. Microsoft Fluent's MIT attribution ships for the 16 derived glyphs. The six original glyphs and two masks use the app's `LICENSE`. The six other Kit fallback drawings are retained as recorded below. |
-| `packaging/linux/icons/hicolor/` | Retained by project decision: the introducing change did not record a grant for the launcher illustration. The eight PNGs are sizes of the same illustration. The GUI embeds the 128 and 256 px images, and `assets/empty/robot.svg`, an outline traced from the illustration. |
+| Chrome and Settings | The GPUI Kit Assets 1.0.0 inventory contains 154 unique SVGs. It includes 142 exact Lucide 1.43.0 files and six retained Lucide variants, covered by `LICENSE-LUCIDE` (ISC and Feather MIT). The seven shell command icons are among the exact files. Microsoft Fluent's MIT attribution ships for the 16 derived glyphs. The six original glyphs and two masks use the app's `LICENSE`. The six other Kit fallback drawings are retained as recorded below. |
+| `packaging/linux/icons/hicolor/` | Retained by project decision: the introducing change did not record a grant for the launcher illustration. The eight PNGs are sizes of the same illustration. The GUI embeds the 128 and 256 px images, a picture cut from the 512 px one, and `assets/empty/robot.svg`, an outline traced from the illustration. |
 | Modified GPUI | `gpui`, `gpui_platform_linux` and `gpui_renderer_wgpu` use the published 0.3.0 sources plus the patches listed in `patches/README.md`; `gpui-base` 1.0.0 uses `745edb5b11f99f3d6cbb22530395a07cdb383c57`. The modification summary and Apache-2.0 terms ship. |
 | Modified `vendor/ghostty-vt-sys` and `vendor/ghostty-vt` | Published `0.9.0+ghostty-vt.1.0.1` crates, changed to build libghostty-vt 1.1.0 as listed in `patches/README.md`. The build script skips the absent submodule when tracking inputs. The safe crate omits Ghostty's shell integration scripts and module. The Apache-2.0 terms and the modification summary ship. Ghostty's MIT notice ships with the native section. |
 | Modified `vendor/accesskit_atspi_common` | Published 0.21.2 with an expanded-state change. The package and source ship the Apache-2.0 option and the Chromium BSD-3-Clause notice from the pinned AccessKit source. |
@@ -149,13 +149,14 @@ tarball icons. The `launcher` digest binds all eight paths and files.
 
 | Size in pixels | Additional uses |
 | --- | --- |
-| 16, 24, 32, 48, 64, 512 | Desktop icon theme only. |
+| 16, 24, 32, 48, 64 | Desktop icon theme only. |
 | 128 | [`window_icon`](../crates/gui/src/icons.rs) embeds the X11 window icon. On Wayland it returns no image. |
 | 256 | [`APP_LOGO`](../crates/gui/src/icons.rs) supplies **About Rex Ox** and onboarding. The README references this file directly. |
+| 512 | The first launch's opening embeds two files made from this one: [`robot.png`](../crates/gui/assets/opening/robot.png), cut along the robot's edge, and [`robot-outline.json`](../crates/gui/assets/opening/robot-outline.json), the edge itself. The `opening` digest binds both. |
 
-The [notice generator](../scripts/generate-linux-notices.py) reads 85
+The [notice generator](../scripts/generate-linux-notices.py) reads 83
 selected icons from `RexIcons` and 107 defaults from the pinned Kit crate.
-Their union has 155 files. All six Kit drawings with incomplete records
+Their union has 154 files. All six Kit drawings with incomplete records
 in the table above occur only in the default list. Their source paths are
 `assets/icons/<filename>` in that crate. The `GPUI Kit icons` digest also
 covers `default-icons.txt` and `LICENSE-LUCIDE`. The `marks` digest covers
@@ -186,10 +187,11 @@ decision to retain or replace the asset.
 The generator needs the active Rust toolchain's `rust-docs` component; this
 supplies the standard library's copyright inventory and standard texts.
 `review.toml` binds the names and bytes of the marks and glyphs and their
-source records, masks, launcher PNGs, selected and default Kit icons, notice
-snapshots, and modified crates. A change to any of these groups requires a
-review of its disposition before updating the digest. Review the effective
-RPM terms again if the inputs or linking change.
+source records, masks, launcher PNGs, the opening's picture and outline,
+selected and default Kit icons, notice snapshots, and modified crates. A
+change to any of these groups requires a review of its disposition before
+updating the digest. Review the effective RPM terms again if the inputs or
+linking change.
 
 To inspect either graph without building archives:
 

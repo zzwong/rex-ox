@@ -4,6 +4,7 @@ mod advanced_font_page;
 mod default_folder;
 mod detail_focus;
 mod developer_page;
+pub(crate) mod drawings;
 pub(crate) mod font_picker;
 #[cfg(test)]
 mod frame_tests;
@@ -933,9 +934,8 @@ impl SettingsWindow {
                 if let Some(option) = page_option {
                     self.page_list.reveal(option, self.searching());
                     cx.notify();
-                } else if !self.searching() {
-                    self.detail_tab_reveal = next.map(detail_focus::TabReveal::new);
-                    cx.notify();
+                } else {
+                    self.reveal_focused(window, cx);
                 }
             }
             window.prevent_default();

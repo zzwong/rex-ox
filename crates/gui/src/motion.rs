@@ -19,6 +19,11 @@ pub(crate) struct SystemMotion(pub Style);
 
 impl gpui_kit::Global for SystemMotion {}
 
+/// Set while the desktop has yet to say whether it wants motion.
+pub(crate) struct MotionUnknown;
+
+impl gpui_kit::Global for MotionUnknown {}
+
 impl Style {
     pub(crate) fn natural_only(self) -> Self {
         match self {
@@ -34,6 +39,11 @@ impl Style {
 
 pub(crate) fn configured(setting: crate::settings::AnimationStyle, cx: &App) -> Style {
     chosen(Style::system(cx), std::env::var("REX_GUI_MOTION").ok().as_deref(), setting)
+}
+
+/// Whether the user has turned motion off in the app, whatever the desktop says.
+pub(crate) fn opted_out(setting: crate::settings::AnimationStyle) -> bool {
+    chosen(Style::Natural, std::env::var("REX_GUI_MOTION").ok().as_deref(), setting) == Style::Off
 }
 
 /// The motion to use: the system's "no animations" always wins, then the
@@ -91,6 +101,47 @@ pub const SESSION_FOLD: Feel = Feel::Span(0.13);
 pub const DRAG_PILL: Feel = Feel::Span(0.05);
 /// A toolbar tab growing from nothing or shrinking back to it.
 pub const TOOLBAR_TAB: Feel = Feel::Span(0.27);
+/// The walkthrough's picture, heading and main button going to their places on the next step.
+pub const STEP_CHANGE: Feel = Feel::Span(0.28);
+/// The step before it fading out: quicker, so two pages of text never read as one.
+pub const STEP_LEAVE: Feel = Feel::Span(0.14);
+/// The walkthrough's theme row bringing the picked theme to its middle.
+pub const THEME_ROW: Feel = Feel::Span(0.17);
+
+/// One part of a longer scene, in seconds from the scene's start.
+#[derive(Clone, Copy, Debug)]
+pub struct Beat {
+    pub from: f32,
+    pub to: f32,
+}
+
+impl Beat {
+    /// How far through it the scene is at `t`.
+    pub fn progress(self, t: f32) -> f32 {
+        ((t - self.from) / (self.to - self.from)).clamp(0.0, 1.0)
+    }
+}
+
+/// The first launch's opening: one scene played by the clock, as long in Natural as in Snappy.
+pub mod opening {
+    use super::Beat;
+
+    /// The robot's eye comes on, falters, and comes on again.
+    pub const FLICKER: [f32; 3] = [0.15, 0.20, 0.24];
+    pub const EYE_ON: Beat = Beat { from: 0.24, to: 0.32 };
+    /// The eye's light reaching the rest of him.
+    pub const LIGHT: Beat = Beat { from: 0.20, to: 0.55 };
+    /// He draws back a little before the outline opens.
+    pub const DIP: Beat = Beat { from: 0.64, to: 0.78 };
+    pub const FILL: Beat = Beat { from: 0.76, to: 0.88 };
+    /// The outline opening onto the page, and the end of the scene.
+    pub const GROW: Beat = Beat { from: 0.90, to: 1.20 };
+    pub const AMBER_OUT: Beat = Beat { from: 0.975, to: 1.17 };
+    /// How long the window stays dark for the desktop to say whether it wants motion.
+    pub const DESKTOP_WAIT: f32 = 0.3;
+    /// How long the lit robot waits for a page that isn't ready.
+    pub const LONGEST_WAIT: f32 = 2.0;
+}
 
 /// Natural's spans against Snappy's. It keeps Snappy's curve, which doesn't
 /// overshoot: most of these motions end against an edge (a width of zero, a

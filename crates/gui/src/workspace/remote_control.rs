@@ -44,6 +44,10 @@ impl State {
         }
     }
 
+    pub(super) fn has_notices(&self) -> bool {
+        !self.notices.is_empty()
+    }
+
     pub(super) fn pin_host(&mut self, host: Option<HostIdentity>) {
         // A replacement row must not acquire the old socket's attachment.
         self.host = host;

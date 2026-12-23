@@ -406,14 +406,16 @@ pub struct Workspace {
     pub onboarding_steps: HashMap<String, String>,
     pub(crate) onboarding_migration: HashMap<String, crate::onboarding::Migration>,
     pub(crate) onboarding_themes: crate::onboarding::ThemeStrip,
-    pub(crate) onboarding_footer_focus: Option<crate::onboarding::OnboardingFooterFocus>,
+    pub(crate) onboarding_motion: crate::onboarding::StepMotion,
+    pub(crate) opening: Option<crate::onboarding::Opening>,
+    pub(crate) onboarding_stops: Option<crate::onboarding::Stops>,
     /// The session the walkthrough was opened from, to return to.
     pub(crate) onboarding_return: Option<String>,
     /// The finished walkthrough's session, destroyed once the window has
     /// moved off it.
     pub(crate) onboarding_done: Option<String>,
     /// Whether the settings file was missing when this window opened.
-    first_run: bool,
+    pub(crate) first_run: bool,
     /// The window reopens a remote host from the last run, and opens This
     /// Computer if it can't connect.
     falls_back: bool,
@@ -1147,6 +1149,8 @@ impl Workspace {
                 self.finish_sidebar_session_view(epoch, session, from_refresh, result);
             }
             Msg::OnboardingStep { block, step } => {
+                // A walkthrough picked up where it was left opens on its step.
+                self.onboarding_motion.cut();
                 self.onboarding_steps.insert(block, step);
             }
             Msg::Keymap { client, incarnation, connection, request, value, ready } => {

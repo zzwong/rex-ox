@@ -109,6 +109,7 @@ impl Workspace {
                 }
             }
             if !ws.surface.window_active {
+                ws.onboarding_motion.release(cx.background_executor().now());
                 // Ctrl can be released while another window has the keyboard.
                 ws.surface.link_ctrl = false;
                 ws.sidebar_swipe = Default::default();
@@ -143,6 +144,9 @@ impl Workspace {
                 route.revealed = true;
             }
             ws.sidebar_window_visible = visibility.is_visible();
+            if !visibility.is_visible() {
+                ws.onboarding_motion.release(cx.background_executor().now());
+            }
             ws.reset_cursor_blink_at(Instant::now());
             ws.reconcile_sidebar_hosts();
             cx.notify();
@@ -208,7 +212,8 @@ impl Workspace {
 
         window.set_rem_size(px(14.0));
         crate::settings_window::kit::set_icon_style(settings.icon_style, cx);
-        let motion = motion::configured(settings.animation_style, cx);
+        let animation = settings.animation_style;
+        let motion = motion::configured(animation, cx);
         crate::scrollbars::follow_motion(settings.animation_style, cx);
         subscriptions.push(cx.observe_global::<SystemMotion>(|ws, cx| {
             if ws.refresh_motion(cx) {
@@ -425,7 +430,11 @@ impl Workspace {
             onboarding_steps: HashMap::new(),
             onboarding_migration: HashMap::new(),
             onboarding_themes: Default::default(),
-            onboarding_footer_focus: None,
+            onboarding_motion: Default::default(),
+            opening: (role == WorkspaceRole::Normal && opening.is_some())
+                .then(|| crate::onboarding::Opening::first_launch(first_run, animation, window, cx))
+                .flatten(),
+            onboarding_stops: None,
             onboarding_return: None,
             onboarding_done: None,
             role,

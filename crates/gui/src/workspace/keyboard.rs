@@ -748,7 +748,7 @@ impl Workspace {
         if !composing
             && !k.modifiers.modified()
             && matches!(k.key.as_str(), "enter" | "space")
-            && self.onboarding_footer_has_focus(window)
+            && self.onboarding_has_focus(window)
         {
             // The focused GPUI button owns this press and synthesizes its click on key-up.
             return;
@@ -1193,7 +1193,7 @@ impl Workspace {
             return;
         }
         if !self.overlay_has_keys(window, cx)
-            && (self.onboarding_footer_tab(back, window, cx) || self.presented_stage_tab_key(window, cx))
+            && (self.onboarding_tab(back, window, cx) || self.presented_stage_tab_key(window, cx))
         {
             return;
         }
