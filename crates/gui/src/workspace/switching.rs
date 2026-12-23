@@ -91,6 +91,7 @@ struct SwitchProgress {
 
 // Orca can discard a result immediately following progress or another result.
 const SWITCH_SPEECH_GAP: Duration = Duration::from_millis(150);
+pub(super) const SWITCH_KEYS_NOT_SENT: &str = "Input wasn’t sent while switching sessions.";
 
 #[derive(Default)]
 struct SwitchNotices {
@@ -120,10 +121,9 @@ pub(super) struct SwitchState {
     session_seq: u64,
     notices: SwitchNotices,
     pub(super) attempt: Option<u64>,
-    // Creations also use the attachment lane. Only a known destination
-    // in another session makes the shown pane ambiguous for typing.
-    // A timed-out attach also keeps its destination so the successor cannot retry it.
+    // A creation has no destination to fence input on the shown session.
     pub(super) destination: Option<String>,
+    retired_attaches: Vec<RetiredAttach>,
     // A late attachment may still need release. It must not start a new
     // focus request once the user has abandoned the selection.
     focus_intent: Option<Arc<()>>,
@@ -146,6 +146,12 @@ pub(super) struct SwitchState {
     pub(super) deferred_reopen: Option<u64>,
     // A choice made before the replacement root exists has no attach ID yet.
     startup_exact: Option<(Option<u64>, ExactOpening)>,
+}
+
+struct RetiredAttach {
+    id: String,
+    // Without a worker to settle it, the result is still unknown until the attachment changes.
+    waiting: Option<u64>,
 }
 
 pub(super) enum ReconnectInput {
@@ -414,7 +420,7 @@ impl Workspace {
         let message = if self.pending_tab_choice().is_some() {
             "Input wasn’t sent while switching tabs."
         } else {
-            "Input wasn’t sent while switching sessions."
+            SWITCH_KEYS_NOT_SENT
         };
         self.toast_wrapped(message, true);
         cx.notify();
@@ -553,14 +559,34 @@ impl SwitchState {
     }
 
     pub(super) fn cancel_session(&mut self) {
-        self.attempt = None;
-        self.destination = None;
+        if let (Some(seq), Some(id)) = (self.attempt.take(), self.destination.take()) {
+            self.retired_attaches.push(RetiredAttach { id, waiting: Some(seq) });
+        }
         self.choose();
+    }
+
+    pub(super) fn settle_retired_attach(&mut self, seq: u64, target: Option<&str>, deadline: bool) -> bool {
+        if let Some(index) = self.retired_attaches.iter().position(|attach| attach.waiting == Some(seq)) {
+            if deadline {
+                self.retired_attaches[index].waiting = None;
+            } else {
+                self.retired_attaches.swap_remove(index);
+            }
+            return true;
+        }
+        if deadline
+            && self.attempt == Some(seq)
+            && let Some(id) = target
+        {
+            self.retired_attaches.push(RetiredAttach { id: id.to_owned(), waiting: None });
+        }
+        false
     }
 
     pub(super) fn reconnect(&mut self) {
         // A switch from the lost socket can no longer change the UI.
         self.cancel_session();
+        self.retired_attaches.clear();
         // The refreshed list can supply a successor, but not a second replacement.
         if let Some(handover) = &mut self.handover {
             handover.reset_after_reconnect();
@@ -569,6 +595,7 @@ impl SwitchState {
 
     pub(super) fn finish_attachment(&mut self) {
         self.handover = None;
+        self.retired_attaches.retain(|attach| attach.waiting.is_some());
     }
 
     pub(super) fn is_handover_from(&self, shown: &str) -> bool {
@@ -595,21 +622,12 @@ impl SwitchState {
             .then(|| self.next.take().unwrap_or_else(|| (shown.to_owned(), SessionTarget::Restored)))
     }
 
-    pub(super) fn next_after_destroy(
-        &mut self,
-        shown: &str,
-        successor: Option<&str>,
-        navigation: u64,
-    ) -> Option<DestroyedSuccessor> {
+    pub(super) fn next_after_destroy(&mut self, shown: &str, successor: Option<&str>) -> Option<DestroyedSuccessor> {
+        if successor.is_some_and(|id| self.retired_attaches.iter().any(|attach| attach.id == id)) {
+            return None;
+        }
         if !self.is_handover_from(shown) {
-            let mut handover = Handover::new(shown);
-            // A switch in flight or past its attach deadline already tried this destination.
-            if self.navigation == navigation
-                && let Some(target) = &self.destination
-            {
-                handover.attempted.insert(target.clone());
-            }
-            self.handover = Some(handover);
+            self.handover = Some(Handover::new(shown));
         }
         self.handover.as_mut().and_then(|h| h.next(successor))
     }
@@ -884,6 +902,7 @@ impl Workspace {
     }
 
     pub(crate) fn choose_switch_target(&mut self) -> u64 {
+        self.discard_follow_keys();
         if self.session_input_paused()
             || self.ordered_tx.as_ref().is_some_and(|tx| {
                 tx.undo_input.admit(|run| run.is_some_and(|run| run.guards_input(self) && run.owns_input(self)))

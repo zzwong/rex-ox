@@ -245,7 +245,10 @@ impl Lab {
             let (method, payload) = (rpc["method"].as_str().unwrap().to_owned(), rpc["payload"].clone());
             let of_source = payload["session_id"] == "s"
                 && (method == "session.transfer_window" || self.sent("session.transfer_window") > 0);
-            self.change(ws, cx, |at| of_source && matches!(at, At::Asked(awaited) if *awaited == method));
+            let attaches_to_destination = method == "session.attach" && payload["session_id"] == "d";
+            self.change(ws, cx, |at| {
+                (of_source || attaches_to_destination) && matches!(at, At::Asked(awaited) if *awaited == method)
+            });
             let mut response = json!({"type":"response", "id":rpc["id"], "seq":0});
             let answer = self.answer(&method, &payload);
             let ends = (method == "session.destroy" && answer.is_ok())
@@ -257,7 +260,7 @@ impl Lab {
             self.change(ws, cx, |at| of_source && matches!(at, At::Answered(awaited) if *awaited == method));
             let lost = (method == "session.destroy" && self.loses_destroy_reply && self.sent(&method) == 0)
                 || (method == "session.transfer_window" && self.reply == "lost")
-                || (method == "session.attach" && payload["session_id"] == "d" && self.loses_attach_reply);
+                || (attaches_to_destination && self.loses_attach_reply);
             self.calls.push((method, payload));
             if lost {
                 continue;
@@ -364,6 +367,22 @@ fn a_source_that_ends_before_the_switch_lands_still_ends_on_the_moved_tab() {
         lab.settle(ws, cx);
         assert_eq!(lab.sent("session.destroy"), 0);
         assert_follows(ws, cx, lab);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn cancelling_an_unanswered_attach_does_not_retry_it_after_the_source_closes() {
+    let name = "cancelling_an_unanswered_attach_does_not_retry_it_after_the_source_closes";
+    lab(name, |ws, cx, lab| {
+        lab.sessions.remove("x");
+        lab.loses_attach_reply = true;
+        lab.at = Some((At::Asked("session.attach"), |ws, _, cx| assert!(ws.escape_session_switch(cx))));
+        next(ws, cx);
+        lab.settle(ws, cx);
+        assert!(lab.at.is_none(), "the attach never started");
+        lab.assert_closed(true, name);
+        assert_eq!(lab.sent("session.attach"), 1, "{:#?}", lab.calls);
+        ws.update(cx, |ws, _, _| assert!(!ws.is_switching() && ws.was_destroyed())).unwrap();
     });
 }
 

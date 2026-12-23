@@ -27,7 +27,9 @@ releases, see [stable recipe pins][pins].
 ### Fixed
 
 - In `rex-gui`, you can drag the shown session's only tab out of the sidebar to show it in its own window.
+- In `rex-gui`, cancelling the switch after moving the only tab no longer repeats an unanswered request to attach to the destination when the empty session closes.
 - In `rex-gui`, with **Closing last tab** set to **Close session**, an empty session now stays open after its last program exits if another client is attached to it. Closing it could end a program that client could still bring back with **Undo Close**.
+- In `rex-gui`, keys typed while the front tab moves to another session wait until the tab is shown there. If the move is not confirmed, the keys are discarded and the move notice explains why.
 - On Wayland, **Toggle Visibility** now reports immediately when it cannot submit a window activation request. It still waits for focus after a successful request.
 - Both clients stop reconnecting and say why if they receive the server's device-policy close. In `rex-gui`, use **Switch Host** or click the current host's sidebar row to connect again once the listener is available. The sidebar row also reconnects the current host after you explicitly disconnect it. In `rex-tui`, rerun the same command.
 - In `rex-gui`, every final disconnect reason shows its chip above the panes in **Hidden**, **Show on hover**, the sidebar layouts, and **Quick Terminal**.
