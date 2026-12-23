@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use gpui_kit::{component::input::Input, prelude::*, *};
+use gpui_kit::{HoverListenerMode::InputModalityIndependent, component::input::Input, prelude::*, *};
 
 use super::{
     TITLE_H, frame_resize_clearance, frame_viewport, hint_tip, hover_tracker, icon_button, sidebar_resize, sidebar_ui,
@@ -12,6 +12,7 @@ use crate::{
     scrollbars,
     settings::ToolbarLayout,
     settings_window::kit,
+    sidebar::MatchedTab,
     tab_status::{SCRIM_GAP, TrailCover, scrim_fade},
     theme::{Theme, alpha, color},
     toolbar::{IconFocus, TAB_ICON, stack_step, tab_icon_group, tab_icons_width},
@@ -633,6 +634,16 @@ impl Workspace {
                 continue;
             }
             let (tabs_from, tabs_y) = (rows.len(), y);
+            let tab_drop_row = |ws: &Workspace, row: Stateful<Div>, lifted, tabs: &[MatchedTab], i| {
+                if lifted {
+                    ws.tab_reorder.cover_drops(row)
+                } else if !s.collapsed {
+                    let tab = |i| tabs.get(i).map(|m: &MatchedTab| m.tab.window_id.as_str());
+                    row.children(ws.tab_reorder.drop_slots(&host.canonical, &s.id, tab(i), tab(i + 1), slot_line))
+                } else {
+                    row
+                }
+            };
             match s.status {
                 crate::sidebar::FilteredSessionStatus::Collapsed => {}
                 crate::sidebar::FilteredSessionStatus::Loading => {
@@ -701,8 +712,7 @@ impl Workspace {
                         let step = row_step / scale;
                         let lane =
                             TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
-                        let mut tabs = matched_tabs.into_iter().enumerate().peekable();
-                        while let Some((i, m)) = tabs.next() {
+                        for (i, m) in matched_tabs.iter().enumerate() {
                             let wid = m.tab.window_id.clone();
                             let (position, lifted, moving) =
                                 lane.as_ref().map_or((i as f32 * step, false, false), |lane| {
@@ -810,16 +820,7 @@ impl Workspace {
                                     .children(icon_group)
                                     .child(label)
                                     .children(close)
-                                    .when(!lifted && !s.collapsed, |d| {
-                                        let next = tabs.peek().map(|(_, m)| m.tab.window_id.as_str());
-                                        d.children(self.tab_reorder.drop_slots(
-                                            &host.canonical,
-                                            &s.id,
-                                            Some(&wid),
-                                            next,
-                                            slot_line,
-                                        ))
-                                    })
+                                    .map(|row| tab_drop_row(self, row, lifted, &matched_tabs, i))
                                     .when(host.is_current, |d| {
                                         d.on_mouse_down(
                                             MouseButton::Right,
@@ -895,7 +896,7 @@ impl Workspace {
                 crate::sidebar::FilteredSessionStatus::Loaded(matched_tabs) => {
                     let step = row_step / scale;
                     let lane = TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
-                    for (i, m) in matched_tabs.into_iter().enumerate() {
+                    for (i, m) in matched_tabs.iter().enumerate() {
                         let wid = m.tab.window_id.clone();
                         let (position, lifted, moving) =
                             lane.as_ref().map_or((i as f32 * step, false, false), |lane| {
@@ -1060,11 +1061,7 @@ impl Workspace {
                                 .children(restore)
                                 .children(close)
                                 .children(hint)
-                                .when(!lifted && !s.collapsed, |d| {
-                                    // Every drop on the shown session is refused, so where it would land doesn't matter.
-                                    let slots = &self.tab_reorder;
-                                    d.children(slots.drop_slots(&host.canonical, &s.id, Some(&wid), None, slot_line))
-                                })
+                                .map(|row| tab_drop_row(self, row, lifted, &matched_tabs, i))
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
@@ -1382,7 +1379,7 @@ impl Workspace {
             .when(pane_drag && !activity_full, |d| d.child(self.pane_drop_row_preview(theme.accent, cx)))
             .children(
                 (in_sidebar && self.sidebar_open && self.sidebar.settled())
-                    .then(|| sidebar_resize::handle(self.settings.toolbar_layout, viewport, cx)),
+                    .then(|| sidebar_resize::handle(self, viewport, cx)),
             )
     }
 
@@ -1457,6 +1454,7 @@ impl Workspace {
                 .bg(alpha(theme.raised, 0.7 * hover))
                 .cursor_pointer()
                 .on_hover(hover_tracker(key_owned))
+                .when(self.tab_reorder.carrying(), |d| d.hover_listener_mode(InputModalityIndependent))
                 .active(|s| s.bg(alpha(theme.raised, 1.0))),
             probed,
         )

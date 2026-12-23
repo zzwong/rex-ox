@@ -12,7 +12,7 @@ pub(super) struct Labels {
 }
 
 struct Label {
-    /// None for the buttons drawn over a name or a row, which take no drop.
+    /// None for surfaces that cover a name or slot and take no drop.
     target: Option<Target>,
     hitbox: Hitbox,
 }
@@ -54,7 +54,8 @@ impl Labels {
     }
 
     pub(super) fn target_at(&self, host: &str, source: &str, window: &Window) -> Option<Target> {
-        self.target(host, source, |hitbox| hitbox.is_hovered(window))
+        // A drag uses the pointer hit even when typing suppresses GPUI's hover styles.
+        self.target(host, source, |hitbox| hitbox.should_handle_scroll(window))
     }
 
     /// Forgets the last drag's line, which can still be on screen when the next drag starts.
@@ -102,8 +103,8 @@ impl Labels {
             },
             move |bounds, id, window, _| {
                 if let Some(wash) = tint
-                    && id.is_hovered(window)
-                    && paint_labels.with_hit(|h| h.is_hovered(window), |label| label.hitbox.id) == Some(id)
+                    && id.should_handle_scroll(window)
+                    && paint_labels.with_hit(|h| h.should_handle_scroll(window), |label| label.hitbox.id) == Some(id)
                 {
                     window.paint_quad(fill(bounds, wash).corner_radii(px(5.0)));
                 }
@@ -177,9 +178,9 @@ impl TabReorder {
             },
             move |_, halves, window, _| {
                 if let Some(line) = line
-                    && halves.iter().any(|(id, _)| id.is_hovered(window))
-                    && let Some((id, Some(target))) =
-                        paint_labels.with_hit(|h| h.is_hovered(window), |label| (label.hitbox.id, label.target.clone()))
+                    && halves.iter().any(|(id, _)| id.should_handle_scroll(window))
+                    && let Some((id, Some(target))) = paint_labels
+                        .with_hit(|h| h.should_handle_scroll(window), |label| (label.hitbox.id, label.target.clone()))
                     && let Some((_, edge)) = halves.into_iter().find(|(half, _)| *half == id)
                 {
                     window.paint_quad(fill(edge, line));
@@ -190,14 +191,14 @@ impl TabReorder {
         Some(slots.absolute().inset_0())
     }
 
-    /// Keeps drops off what these buttons cover; blocking the mouse would end the row's hover and hide them.
-    pub(in crate::chrome) fn cover_drops<T: ParentElement + Styled>(&self, buttons: T) -> T {
+    /// Blocks drops without changing the surface's hover or scroll behavior.
+    pub(in crate::chrome) fn cover_drops<T: ParentElement + Styled>(&self, element: T) -> T {
         let labels = self.labels.clone();
         let cover = canvas(
             move |bounds, window, _| labels.record(None, window.insert_hitbox(bounds, HitboxBehavior::Normal)),
             |_, _, _, _| {},
         );
-        buttons.relative().child(cover.absolute().inset_0())
+        element.relative().child(cover.absolute().inset_0())
     }
 }
 
@@ -215,7 +216,7 @@ impl Workspace {
     /// The name or slot under the pointer that shows it would take the tab.
     #[cfg(test)]
     pub(crate) fn highlighted_target(&self, window: &Window) -> Option<Target> {
-        let target = self.tab_reorder.labels.with_hit(|h| h.is_hovered(window), |label| label.target.clone())??;
+        let target = self.tab_reorder.labels.with_hit(|h| h.should_handle_scroll(window), |l| l.target.clone())??;
         self.takes_dragged_tab(&target.host, &target.session, target.slot).then_some(target)
     }
 

@@ -381,7 +381,13 @@ impl TabMoveUnavailable {
     }
 }
 
-pub(crate) const TAB_TRANSFER_REVISION: u64 = 22;
+const TAB_TRANSFER_REVISION: u64 = 22;
+
+pub(crate) fn check_tab_transfer_revision(revision: Option<u64>) -> Result<(), TabMoveUnavailable> {
+    (revision.ok_or(TabMoveUnavailable::Disconnected)? >= TAB_TRANSFER_REVISION)
+        .then_some(())
+        .ok_or(TabMoveUnavailable::RequiresRevision)
+}
 
 fn transfer_tab<'v>(
     revision: Option<u64>,
@@ -389,10 +395,7 @@ fn transfer_tab<'v>(
     view: SessionView<'v>,
     tab: Option<&str>,
 ) -> Result<&'v str, TabMoveUnavailable> {
-    let revision = revision.ok_or(TabMoveUnavailable::Disconnected)?;
-    if revision < TAB_TRANSFER_REVISION {
-        return Err(TabMoveUnavailable::RequiresRevision);
-    }
+    check_tab_transfer_revision(revision)?;
     if shown.is_empty() || view.session_id() != Some(shown) {
         return Err(TabMoveUnavailable::NoTab);
     }
