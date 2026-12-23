@@ -495,7 +495,7 @@ fn seed_settings(settings: &Settings) {
 }
 
 /// Opens Settings at `page` with `settings`, at the test's own socket.
-fn open_at(page: Page, settings: Settings, cx: &mut App) -> WindowHandle<SettingsWindow> {
+pub(super) fn open_at(page: Page, settings: Settings, cx: &mut App) -> WindowHandle<SettingsWindow> {
     let socket = Settings::settings_path().unwrap().with_file_name("local.sock");
     let local = format!("unix://{}", socket.display());
     open_with(

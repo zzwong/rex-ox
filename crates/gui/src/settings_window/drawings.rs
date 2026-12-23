@@ -129,26 +129,44 @@ pub(crate) fn layout(layout: ToolbarLayout, theme: &Theme) -> AnyElement {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::icons::AppIcons;
+    use crate::{
+        settings::Settings,
+        settings_window::{Page, Section, secondary_focus_tests::open_at},
+    };
+
+    /// Draws `window` until its pictures have loaded, and looks for each scheme's own and every layout's.
+    pub(crate) fn assert_drawn(window: AnyWindowHandle, app: &mut TestApp) {
+        let draw = |app: &mut TestApp| {
+            app.update(|cx| {
+                window
+                    .update(cx, |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        let of = |width| size(px(width), px(HEIGHT)).scale(window.scale_factor());
+                        let sprites = window.painted_polychrome_sprites();
+                        [SCHEME_WIDTH, LAYOUT_WIDTH].map(|width| {
+                            let drawn = sprites.iter().filter(|sprite| sprite.bounds.size == of(width));
+                            drawn.map(|sprite| sprite.tile.tile_id).collect::<Vec<_>>()
+                        })
+                    })
+                    .unwrap()
+            })
+        };
+        draw(app);
+        draw(app);
+        app.run_until_parked();
+        let [mut schemes, layouts] = draw(app);
+        schemes.dedup();
+        assert_eq!((schemes.len(), layouts.len()), (ColorScheme::ALL.len(), ToolbarLayout::ALL.len()));
+    }
 
     #[::core::prelude::v1::test]
-    fn every_drawing_loads_as_an_svg() {
-        let load = |path: &str| {
-            let drawing = AppIcons.load(path).unwrap().unwrap_or_else(|| panic!("the app has no {path}"));
-            let drawing = String::from_utf8(drawing.into_owned()).unwrap();
-            assert!(drawing.starts_with("<svg") && drawing.ends_with("</svg>"), "{path}");
-            drawing
-        };
-        for scheme in ColorScheme::ALL.iter().copied() {
-            let path = format!("{SCHEME_PREFIX}{}.svg", scheme.key());
-            let drawing = load(&path);
-            let has = |theme: Theme| drawing.contains(&format!("#{:06x}", theme.bg));
-            assert_eq!(has(Theme::paper()), scheme != ColorScheme::Dark, "{path}");
-            assert_eq!(has(Theme::kiln()), scheme != ColorScheme::Light, "{path}");
-        }
-        load(WALLPAPER);
-        assert!(svg("settings/scheme-other.svg").is_none());
+    fn interface_settings_draw_every_choice() {
+        let name = "interface_settings_draw_every_choice";
+        crate::workspace::tests::with_test_clipboard_workspace(module_path!(), name, |_, app| {
+            let settings = app.update(|cx| open_at(Page::Section(Section::Interface), Settings::default(), cx));
+            assert_drawn(settings.into(), app);
+        });
     }
 }
