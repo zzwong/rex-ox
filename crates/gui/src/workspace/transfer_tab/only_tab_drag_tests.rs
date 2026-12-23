@@ -46,8 +46,7 @@ fn close_and_follow(name: &str, (launch_window, slot): (bool, bool)) {
     lab(name, |ws, cx, lab| {
         sidebar(ws, cx, lab, "s", if slot { ToolbarLayout::Right } else { ToolbarLayout::Left });
         lab.at = Some((At::Asked("session.destroy"), |ws, _, _| {
-            assert_eq!(ws.shown_id(), "s");
-            assert!(!ws.is_switching(), "followed before the close");
+            assert!(ws.is_switching() || ws.shown_id() == "d", "the close should not gate the follow");
         }));
         if launch_window {
             ws.update(cx, |ws, _, _| launch(ws)).unwrap();
@@ -62,11 +61,11 @@ fn close_and_follow(name: &str, (launch_window, slot): (bool, bool)) {
 }
 
 cases! { close_and_follow:
-    a_shown_only_tab_dropped_on_a_name_follows_the_close: (false, false);
+    a_shown_only_tab_dropped_on_a_name_follows_before_the_close: (false, false);
     a_launched_window_survives_and_follows_a_drop_at_a_slot: (true, true);
 }
 
-fn does_not_follow(name: &str, (shown, closed, arrange): (&str, bool, fn(&mut Workspace, &mut Lab))) {
+fn follows_with_cleanup(name: &str, (shown, closed, arrange): (&str, bool, fn(&mut Workspace, &mut Lab))) {
     lab_on(module_path!(), name, shown, |ws, cx, lab| {
         sidebar(ws, cx, lab, shown, ToolbarLayout::Left);
         ws.update(cx, |ws, _, _| arrange(ws, lab)).unwrap();
@@ -82,17 +81,11 @@ fn does_not_follow(name: &str, (shown, closed, arrange): (&str, bool, fn(&mut Wo
             assert!(sent("session.transfer_window") < sent("session.detach"));
             assert!(sent("session.detach") < sent("session.list_clients"));
         }
-        assert_eq!(lab.sent("session.focus_window"), 0);
-        ws.update(cx, |ws, window, _| {
-            assert_eq!((ws.shown_id(), ws.main_tab_id()), (shown, (shown == "x").then_some("x1")));
-            assert!(ws.surface.focus.is_focused(window));
-            assert!(!ws.is_switching() && ws.tab_transfers.handover.is_none());
-        })
-        .unwrap();
+        assert_follows(ws, cx, lab);
     });
 }
 
-cases! { does_not_follow:
+cases! { follows_with_cleanup:
     a_shown_only_tab_leaves_an_empty_session_with_keep_session: ("s", false, |ws, _| ws.implicit_end.update(LastTabClosing::KeepSession));
     a_hidden_only_tab_leaves_an_empty_session_with_keep_session: ("x", false, |ws, _| ws.implicit_end.update(LastTabClosing::KeepSession));
     a_hidden_only_tab_closes_its_source_after_detaching: ("x", true, |_, _| {});
@@ -132,27 +125,32 @@ cases! { does_not_close:
     a_destination_that_closes_before_the_drop_refuses_the_move: ("moved", true);
 }
 
-fn closes_after(name: &str, (change, expected): (Change, (&str, &str))) {
+fn ends_up_in(name: &str, (at, change, closed, expected): (At, Change, bool, (&str, &str))) {
     lab(name, |ws, cx, lab| {
         sidebar(ws, cx, lab, "s", ToolbarLayout::Left);
-        lab.at = Some((At::Asked("session.destroy"), change));
+        lab.at = Some((at, change));
         drop_only(ws, cx, "s", false);
         lab.settle(ws, cx);
-        lab.assert_closed(true, name);
+        assert!(lab.at.is_none());
+        lab.assert_closed(closed, name);
         ws.update(cx, |ws, _, _| assert_eq!((ws.shown_id(), ws.main_tab_id().unwrap()), expected)).unwrap();
     });
 }
 
-cases! { closes_after:
-    a_choice_during_the_close_wins: (|ws, _, _| ws.switch_to("d".into()), ("d", "d1"));
-    a_new_navigation_cancels_the_preference: (|ws, _, _| {
-        assert!(ws.tab_transfers.handover.is_some());
+cases! { ends_up_in:
+    a_choice_during_the_close_wins: (At::Asked("session.destroy"), |ws, _, _| ws.switch_to("x".into()), true, ("x", "x1"));
+    a_new_navigation_before_confirmation_uses_the_normal_successor: (At::Answered("session.transfer_window"), |ws, _, _| {
         ws.choose_switch_target();
-        assert!(ws.tab_transfers.handover.is_none());
-    }, ("x", "x1"));
-    a_link_loss_cancels_the_preference: (|ws, _, _| ws.tab_transfers.connection_lost(), ("x", "x1"));
-    a_gone_destination_uses_the_normal_successor: (|_, lab, _| { lab.sessions.remove("d"); }, ("x", "x1"));
-    a_gone_tab_shows_the_session_it_moved_to: (|_, lab, _| { lab.sessions.insert("d", (12, vec!["d1"])); }, ("d", "d1"));
+    }, true, ("x", "x1"));
+    a_replaced_connection_does_not_follow_a_drag: (At::Answered("session.transfer_window"), |ws, _, _| {
+        crate::workspace::tests::reinstall_test_control_at_accepted_epoch(ws);
+    }, false, ("s", "w"));
+    a_gone_destination_uses_the_normal_successor: (At::Answered("session.transfer_window"), |_, lab, _| {
+        lab.sessions.remove("d");
+    }, true, ("x", "x1"));
+    a_gone_tab_shows_the_session_it_moved_to: (At::Answered("session.transfer_window"), |_, lab, _| {
+        lab.sessions.insert("d", (12, vec!["d1"]));
+    }, true, ("d", "d1"));
 }
 
 fn close_without_confirmation(name: &str, (lost, new_tab): (bool, bool)) {
@@ -163,31 +161,25 @@ fn close_without_confirmation(name: &str, (lost, new_tab): (bool, bool)) {
         drop_only(ws, cx, "s", false);
         lab.settle(ws, cx);
         assert_eq!(lab.sent("session.destroy"), 1);
-        assert_eq!(lab.sent("session.focus_window"), 0);
         ws.update(cx, |ws, _, _| {
-            assert_eq!(ws.shown_id(), "s");
+            assert_eq!(ws.shown_id(), "d", "follow does not wait for cleanup");
             assert!(ws.toast.as_ref().unwrap().text.starts_with("session.destroy:"));
             if new_tab {
-                ws.on_view(view("s", 8, &["new"]));
-                ws.on_view(view("s", 9, &[]));
+                ws.sidebar_state.cache_view("s", &view("s", 8, &["new"]));
             }
         })
         .unwrap();
         lab.end(ws, cx);
         lab.settle(ws, cx);
         assert_eq!(lab.sent("session.destroy"), 1);
-        if lost && !new_tab {
-            assert_follows(ws, cx, lab);
-        } else {
-            ws.update(cx, |ws, _, _| assert_eq!(ws.shown_id(), "x")).unwrap();
-        }
+        assert_follows(ws, cx, lab);
     });
 }
 
 cases! { close_without_confirmation:
-    a_lost_close_reply_waits_until_the_source_is_known_gone: (true, false);
-    a_newer_view_with_tabs_cancels_the_preference: (true, true);
-    a_refused_close_cannot_follow_a_later_close: (false, false);
+    a_lost_close_reply_does_not_delay_the_follow: (true, false);
+    a_newer_source_view_after_a_lost_close_reply_does_not_move_the_window: (true, true);
+    a_refused_close_and_later_close_do_not_move_the_window: (false, false);
 }
 
 fn attaches_to_the_neighbour_once(name: &str, lost: bool) {
@@ -196,7 +188,7 @@ fn attaches_to_the_neighbour_once(name: &str, lost: bool) {
         sidebar(ws, cx, lab, "s", ToolbarLayout::Left);
         lab.loses_attach_reply = lost;
         if !lost {
-            lab.at = Some((At::Asked("session.destroy"), |_, lab, _| {
+            lab.at = Some((At::Answered("session.transfer_window"), |_, lab, _| {
                 lab.sessions.insert("d", (12, vec!["d1"]));
             }));
         }
@@ -214,13 +206,13 @@ fn attaches_to_the_neighbour_once(name: &str, lost: bool) {
 }
 
 cases! { attaches_to_the_neighbour_once:
-    a_timed_out_handover_attach_is_not_repeated_for_the_neighbour: true;
+    a_timed_out_follow_attach_is_not_repeated_for_the_neighbour: true;
     a_gone_tab_in_the_neighbour_uses_the_attached_view: false;
 }
 
 #[::core::prelude::v1::test]
-fn a_confirmed_manual_close_during_the_checks_uses_the_neighbour() {
-    lab("a_confirmed_manual_close_during_the_checks_uses_the_neighbour", |ws, cx, lab| {
+fn a_confirmed_manual_close_during_the_checks_keeps_the_destination() {
+    lab("a_confirmed_manual_close_during_the_checks_keeps_the_destination", |ws, cx, lab| {
         sidebar(ws, cx, lab, "s", ToolbarLayout::Left);
         lab.loses_destroy_reply = true;
         lab.at = Some((At::Answered("session.list_blocks"), |ws, lab, _| {
@@ -231,7 +223,7 @@ fn a_confirmed_manual_close_during_the_checks_uses_the_neighbour() {
         drop_only(ws, cx, "s", false);
         lab.settle(ws, cx);
         assert_eq!(lab.sent("session.destroy"), 2, "one automatic and one explicit close");
-        ws.update(cx, |ws, _, _| assert_eq!(ws.shown_id(), "x")).unwrap();
+        ws.update(cx, |ws, _, _| assert_eq!(ws.shown_id(), "d")).unwrap();
     });
 }
 

@@ -1078,34 +1078,22 @@ impl Workspace {
             Msg::SessionCreateUnconfirmed { control_id, text } => {
                 self.notice_session_create_unconfirmed(control_id, text);
             }
-            Msg::SessionEnding { connection, session, after_move, handover } => {
+            Msg::SessionEnding { connection, session, after_move } => {
                 // The program this window was opened for left with the tab, whatever becomes of the close.
                 if after_move && self.closes_with(&session) {
                     self.closes_with_session = ClosesWith::Never;
                 }
                 if self.current_control(connection) {
-                    self.forget_move_handover(&session);
-                    if let Some(handover) = handover
-                        && !self.ending.contains(&session)
-                        && self.can_follow_moved_tab(&handover)
-                        && self.snapshot().revision() <= handover.revision
-                    {
-                        self.tab_transfers.handover = Some(handover);
-                    }
                     self.ending.insert(session);
                 }
             }
-            Msg::SessionKept { connection, session, outcome_unknown } => {
+            Msg::SessionKept { connection, session } => {
                 if self.current_control(connection) {
                     self.ending.remove(&session);
-                    // An unanswered close can still take effect; only confirmed disappearance lets it follow.
-                    if !outcome_unknown {
-                        self.forget_move_handover(&session);
-                    }
                 }
             }
-            Msg::MoveEmptied { stamp, session, revision, permit, handover } => {
-                self.move_emptied(stamp, session, revision, &permit, handover);
+            Msg::MoveEmptied { stamp, session, revision, permit } => {
+                self.move_emptied(stamp, session, revision, &permit);
             }
             Msg::ClosePolicyPrompt(close) => self.begin_close_policy_prompt(close, cx),
             Msg::PresentedCloseSettled(ticket) => self.presented_close_settled(ticket, cx),

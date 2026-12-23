@@ -152,7 +152,7 @@ fn palette_picker_does_not_replace_a_closed_source_tab_before_opening() {
     });
 }
 
-fn menu_move(name: &str, front_on_choice: bool, confirm: bool) {
+fn menu_move(name: &str, front_on_choice: bool) {
     fixture(name, move |ws, window, cx, ctl, jobs, _| {
         ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), "s".into()));
         let tab = "other";
@@ -172,36 +172,23 @@ fn menu_move(name: &str, front_on_choice: bool, confirm: bool) {
         assert_eq!((job.source.as_str(), job.tab.as_str(), job.destination.as_str()), ("s", tab, "d"));
         assert!(jobs.try_recv().is_err(), "the picker sent more than one move");
         let stamp = Stamp { incarnation: ws.incarnation(), connection: ctl.connection() };
-        let outcome = if confirm {
-            Outcome::Moved { source_revision: 7, destination_revision: 11 }
-        } else {
-            Outcome::NotConfirmed
-        };
-        ws.tab_transferred(stamp, outcome, cx);
-        assert_eq!(ws.is_switching(), front_on_choice && confirm);
+        assert!(!ws.is_switching(), "the picker followed before confirmation");
+        ws.tab_transferred(stamp, Outcome::Moved { source_revision: 7, destination_revision: 11 }, cx);
+        assert_eq!(ws.is_switching(), front_on_choice);
         if !front_on_choice {
             assert_eq!(ws.main_tab_id(), Some("w"));
-        }
-        if !confirm {
-            assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), NOT_CONFIRMED);
-            assert!(jobs.try_recv().is_err(), "the unconfirmed move was retried");
         }
     });
 }
 
 #[::core::prelude::v1::test]
 fn picker_background_tab_stays_in_source() {
-    menu_move("picker_background_tab_stays_in_source", false, true);
+    menu_move("picker_background_tab_stays_in_source", false);
 }
 
 #[::core::prelude::v1::test]
 fn picker_follows_the_tab_in_front_at_choice_time() {
-    menu_move("picker_follows_the_tab_in_front_at_choice_time", true, true);
-}
-
-#[::core::prelude::v1::test]
-fn picker_unconfirmed_move_is_not_retried() {
-    menu_move("picker_unconfirmed_move_is_not_retried", true, false);
+    menu_move("picker_follows_the_tab_in_front_at_choice_time", true);
 }
 
 enum Change {

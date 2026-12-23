@@ -317,7 +317,6 @@ impl Workspace {
         self.cancel_tiled_navigation();
         self.cancel_resume_focus();
         self.onboarding_done = None;
-        self.tab_transfers.handover = None;
         self.navigation += 1;
     }
 

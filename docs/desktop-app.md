@@ -1777,12 +1777,12 @@ The window shadow counts as outside. Press Escape to cancel a drag.
 With **Toolbar layout** set to **Left** or **Right**, drag a tab from any
 expanded session on the current host. Drop it on another session's name to
 add it at the end, or between that session's tabs to choose its place.
-You can drag a session's only tab. After Rex confirms the move, **Closing
-last tab** decides what happens to the empty session. The window stays where
-it is unless the session it was showing closes because of the move. Then it
-shows the moved tab in its new session, or the usual neighbouring session if
-that session has closed too. Dropping outside does nothing for a tab from a
-session the window isn't showing.
+Once Rex confirms the move, the window shows the moved tab unless you
+navigated elsewhere or the connection changed. You can drag a session's
+only tab. **Closing last tab** decides what happens to the empty session.
+If you drag a tab from a session the window isn't showing, you can keep
+typing until Rex confirms the move. Dropping that tab outside the window
+does nothing.
 If another client was sizing the moved pane, Rex can release that control
 or give it to this window.
 Over another session's tabs, a line shows where the tab will land:

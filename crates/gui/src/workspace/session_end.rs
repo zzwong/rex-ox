@@ -115,10 +115,6 @@ impl Workspace {
         });
     }
 
-    pub(crate) fn forget_move_handover(&mut self, session: &str) {
-        self.tab_transfers.handover.take_if(|h| h.scope.session == session);
-    }
-
     /// The shown session is gone: show the one that took its place in the
     /// list, or the one before it, or a new one, but make at most one.
     pub(super) fn shown_session_closed(&mut self) {
@@ -126,17 +122,9 @@ impl Workspace {
             let warn = !self.ending.contains(self.displayed.shown_id());
             self.toast(format!("{} was closed", self.session_label()), warn);
         }
-        let handover = self.tab_transfers.handover.take().filter(|h| {
-            self.can_follow_moved_tab(h)
-                && self.is_other_tab_session(&h.destination)
-                && self.sessions.position(&h.destination).is_some()
-        });
         let successor = self.displayed.successor(&self.sessions);
-        let preferred = handover.as_ref().map(|h| h.destination.as_str());
-        match self.switches.next_after_destroy(self.displayed.shown_id(), preferred.or(successor)) {
-            Some(DestroyedSuccessor::Switch(id)) => {
-                self.request_session_switch(id, handover.map(|h| crate::anything::Aim::Tab(h.tab)));
-            }
+        match self.switches.next_after_destroy(self.displayed.shown_id(), successor) {
+            Some(DestroyedSuccessor::Switch(id)) => self.request_session_switch(id, None),
             Some(DestroyedSuccessor::Create) => self.replace_last_session(),
             None => return,
         }

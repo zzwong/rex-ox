@@ -135,10 +135,6 @@ impl Workspace {
             self.clear_key_repeat();
         }
         let rev = arriving.revision();
-        if self.tab_transfers.handover.as_ref().is_some_and(|h| rev > h.revision) && arriving.windows().next().is_some()
-        {
-            self.tab_transfers.handover = None;
-        }
         self.reconcile_ordinary_pane_focus(rev);
         crate::attention::reassign_pending_tabs(&mut self.outcomes, arriving);
         // An empty view may be from our transfer, whose reply owns the cleanup.

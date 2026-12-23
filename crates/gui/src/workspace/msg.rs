@@ -207,7 +207,6 @@ pub enum Msg {
         connection: u64,
         session: String,
         after_move: bool,
-        handover: Option<crate::closing::MoveHandover>,
     },
     /// A session this window set out to close stays, or may: the close
     /// failed or went unanswered, or the session was the host's only one or
@@ -215,7 +214,6 @@ pub enum Msg {
     SessionKept {
         connection: u64,
         session: String,
-        outcome_unknown: bool,
     },
     /// A confirmed tab move left this session with no tabs at `revision`.
     MoveEmptied {
@@ -224,7 +222,6 @@ pub enum Msg {
         revision: u64,
         /// Taken at confirmation, so a later choice can't widen it.
         permit: crate::closing::ImplicitEnd,
-        handover: Option<crate::closing::MoveHandover>,
     },
     PresentedCloseSettled(CloseTicket),
     PresentedPaneClosed(CloseTicket),

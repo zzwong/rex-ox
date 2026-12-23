@@ -697,7 +697,7 @@ fn a_late_older_read_does_not_replace_a_newer_held_close() {
             lab.sessions.insert("s", (9, vec![]));
             let stamp = Stamp { incarnation: ws.incarnation(), connection: lab.ctl.connection() };
             let permit = ws.implicit_end.clone();
-            ws.on_msg(Msg::MoveEmptied { stamp, session: "s".into(), revision: 9, permit, handover: None }, cx);
+            ws.on_msg(Msg::MoveEmptied { stamp, session: "s".into(), revision: 9, permit }, cx);
         }));
         next(ws, cx);
         lab.settle(ws, cx);
