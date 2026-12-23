@@ -561,7 +561,7 @@ struct CommandAvailability {
     connected: bool,
     tab_move: Option<TabMoveUnavailable>,
     /// Why the active tab can't move to the previous or the next session.
-    tab_to_session: [Option<TabMoveUnavailable>; 2],
+    tab_to_session: Option<TabMoveUnavailable>,
     tab_to_chosen_session: Option<&'static str>,
     tab_float: Option<&'static str>,
     tab_window_show: Option<&'static str>,
@@ -577,9 +577,7 @@ impl CommandAvailability {
             Action::UnavailableFavorite(_) => Some("Unavailable"),
             Action::Run(Command::UndoClose) => (!self.connected).then_some(UNDO_CLOSE_DISCONNECTED),
             Action::Run(Command::MoveTabToNewWindow) => self.tab_move.map(TabMoveUnavailable::message),
-            Action::Run(Command::MoveTabToSession(forward)) => {
-                self.tab_to_session[usize::from(*forward)].map(TabMoveUnavailable::message)
-            }
+            Action::Run(Command::MoveTabToSession(_)) => self.tab_to_session.map(TabMoveUnavailable::message),
             Action::Run(Command::MoveTabToChosenSession) => self.tab_to_chosen_session,
             Action::Run(Command::FloatTab(None)) => self.tab_float,
             Action::Run(Command::ShowTabWindow(None)) => self.tab_window_show,
@@ -958,7 +956,7 @@ impl Workspace {
         CommandAvailability {
             connected: self.close_connection().is_some(),
             tab_move: self.tab_for_new_window(None).err(),
-            tab_to_session: [false, true].map(|forward| self.adjacent_tab_transfer(forward).err()),
+            tab_to_session: self.adjacent_tab_transfer(true).err(),
             tab_to_chosen_session: self.tab_session_picker_target(None).err().map(|why| why.message()),
             tab_float: self.can_float_tab(None).err(),
             tab_window_show: self.tab_to_show_in_window(None).err(),
