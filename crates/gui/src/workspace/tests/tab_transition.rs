@@ -316,6 +316,62 @@ fn cancelled_session_switch_ignores_late_completion() {
 }
 
 #[::core::prelude::v1::test]
+fn only_the_switch_that_finishes_the_walkthrough_closes_its_session() {
+    let name = "only_the_switch_that_finishes_the_walkthrough_closes_its_session";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        handle
+            .update(app, |ws, window, cx| {
+                let mut closed = Vec::new();
+                for case in ["landed", "tab picked", "failed", "cancelled", "superseded"] {
+                    let _rx = fixture(ws, &rt, &ctl);
+                    let mut walkthrough = view("source", "left", &["left"], 1);
+                    walkthrough["windows"][0]["layers"][0]["blocks"][0]["flavor"] = json!(crate::onboarding::FLAVOR);
+                    ws.on_view(walkthrough);
+                    ws.onboarding_return = Some("destination".into());
+                    ws.finish_onboarding(window, cx);
+                    assert_eq!(ws.onboarding_done.as_deref(), Some("source"), "{case}");
+                    let (control_id, connection) = (ws.incarnation(), ctl.connection());
+                    let reply = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+                        let (msg, mut handoff) =
+                            late_reply(control_id, connection, ws.switches.attempt.expect(case), None);
+                        ws.on_msg(msg, cx);
+                        handoff.try_recv().ok()
+                    };
+                    match case {
+                        "tab picked" => ws.go_to_tab(TabTarget::Last, SwitchIntent::Chosen),
+                        "failed" => {
+                            let (seq, error) = (ws.switches.attempt.unwrap(), Some("refused".into()));
+                            let (target, attach_outcome) = (None, None);
+                            let failed =
+                                Msg::SwitchFailed { control_id, connection, seq, target, error, attach_outcome };
+                            ws.on_msg(failed, cx);
+                        }
+                        "cancelled" => assert!(ws.escape_session_switch(cx)),
+                        _ => {}
+                    }
+                    if matches!(case, "failed" | "cancelled") {
+                        assert_eq!(ws.onboarding_done, None, "{case}");
+                    }
+                    if !matches!(case, "landed" | "tab picked") {
+                        // A tab move follows its tab this way.
+                        ws.switch_to_tab("destination".into(), Some("target".into()));
+                    }
+                    if case == "superseded" {
+                        assert!(reply(ws, cx).is_none());
+                    }
+                    let Some(SwitchHandoff::Shown(done)) = reply(ws, cx) else { panic!("{case}: did not land") };
+                    closed.extend(done.map(|session| (case, session)));
+                }
+                assert_eq!(closed, [("landed", "source".into()), ("tab picked", "source".into())]);
+            })
+            .unwrap();
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn vanished_exact_tab_does_not_install_the_active_substitute() {
     rejects_reply(
         "vanished_exact_tab_does_not_install_the_active_substitute",

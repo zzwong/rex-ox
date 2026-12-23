@@ -121,9 +121,11 @@ impl Workspace {
             TabChoice::Defer => {
                 if intent == SwitchIntent::Chosen {
                     let using_current_switch = self.switches.navigation == self.navigation;
+                    let onboarding_done = self.onboarding_done.take();
                     self.reset_navigation();
                     // A tab position is relative to the destination the user already picked.
                     if using_current_switch {
+                        self.onboarding_done = onboarding_done;
                         self.switches.navigation = self.navigation;
                     }
                 }
@@ -142,6 +144,10 @@ impl Workspace {
     }
 
     pub(super) fn finish_session_switch_failed(&mut self, error: Option<String>) {
+        if self.switches.navigation == self.navigation {
+            self.onboarding_done = None;
+        }
+        self.settle_held_move(false);
         if self.selected_session_destination().is_some() {
             self.retire_session_composition();
         }
@@ -151,6 +157,7 @@ impl Workspace {
             }
             self.toast(error, true);
         }
+        self.switches.destination = None;
         self.continue_session_switch(false);
         self.check_shown();
     }
@@ -505,6 +512,7 @@ impl Workspace {
         let (inbox, data_rx) = self.terminals.renew_for_switch();
         Self::pump_data(inbox, data_rx, cx);
         let installed = self.apply_view(view);
+        self.settle_held_move(true);
         self.refresh_cached_pane_hosts();
         self.take_outcomes();
         self.remember_shown();

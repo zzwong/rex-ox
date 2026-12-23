@@ -42,7 +42,8 @@ fn slot_drop_refuses_keys_until_the_front_tab_move_is_answered() {
         "slot_drop_refuses_keys_until_the_front_tab_move_is_answered",
         |ws, cx| {
             let scope = ws.tab_transfer_scope().unwrap();
-            ws.queue_tab_transfer(&scope, &scope.session, "w1".into(), ("d".into(), Some("before".into())), true, cx)
+            let source = scope.session.clone();
+            ws.queue_tab_transfer(&source, "w1".into(), ("d".into(), Some("before".into())), Some(scope), false, cx)
                 .unwrap();
         },
         Land::Unconfirmed,

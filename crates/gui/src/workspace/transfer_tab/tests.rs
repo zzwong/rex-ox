@@ -12,12 +12,17 @@ use tokio_tungstenite::tungstenite::Message;
 mod addressed_input;
 #[path = "drop_tests.rs"]
 mod drop;
+#[path = "held_tests.rs"]
+mod held;
+#[path = "only_tab_tests.rs"]
+mod only_tab;
 #[path = "picker_tests.rs"]
 mod picker;
 
 fn job(connection: u64) -> TransferTab {
     let attention = crate::attention::Store::at(None, "fake-transfer").capture_tab_transfer("s", "w", "d");
-    TransferTab { connection, source: "s".into(), tab: "w".into(), destination: "d".into(), before: None, attention }
+    let [source, tab, destination] = ["s", "w", "d"].map(String::from);
+    TransferTab { connection, source, tab, destination, before: None, can_empty: false, attention }
 }
 
 fn view(session: &str, revision: u64, tabs: &[&str]) -> Value {
@@ -289,7 +294,7 @@ fn adjacent_moves_pick_the_neighbor_in_sidebar_order_and_wrap() {
             assert_eq!(ws.adjacent_tab_transfer(true), Err(TabMoveUnavailable::NoOtherSession));
             load_sessions(ws, &["s", "d"]);
             ws.on_view(active_view("s", 6, &["w"]));
-            assert_eq!(ws.adjacent_tab_transfer(true), Err(TabMoveUnavailable::OnlyTab));
+            assert_eq!(ws.adjacent_tab_transfer(true), Ok(("w", "d")), "a session's only tab can move");
         })
         .unwrap();
         ctl.close();
@@ -337,62 +342,6 @@ fn a_keyboard_move_shows_the_tab_in_its_new_session_once_confirmed() {
             });
             assert_eq!(focus["method"], "session.focus_window");
             assert_eq!(focus["payload"], json!({"session_id": "d", "window_id": "w"}));
-        })
-        .unwrap();
-        ctl.close();
-    });
-}
-
-#[::core::prelude::v1::test]
-fn a_held_move_follows_the_same_tab_into_a_third_session() {
-    with_test_workspace(module_path!(), "a_held_move_follows_the_same_tab_into_a_third_session", |ws, cx| {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _events, _peer) = rt.block_on(test_control_peer());
-        ws.update(cx, |ws, window, cx| {
-            let (queue, mut jobs) = ordered_queue::channel();
-            show_active(ws, &ctl, rt.handle(), queue);
-            ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), "s".into()));
-            load_sessions(ws, &["s", "d", "third"]);
-            ws.take_keymap(&json!({"bindings": [
-                {"keys": ["ctrl+j"], "action": "client.tab.move_to_next_session"}
-            ]}));
-            let press = |ws: &mut Workspace, is_held, window: &mut Window, cx: &mut Context<Workspace>| {
-                ws.on_key_down(
-                    &gpui_kit::KeyDownEvent {
-                        keystroke: gpui_kit::Keystroke::parse("ctrl-j").unwrap(),
-                        is_held,
-                        prefer_character_input: false,
-                    },
-                    window,
-                    cx,
-                );
-            };
-            press(ws, false, window, cx);
-            let Ok(Ordered::TransferTab(first, _)) = jobs.try_recv() else { panic!("missing first move") };
-            assert_eq!((first.source.as_str(), first.tab.as_str(), first.destination.as_str()), ("s", "w", "d"));
-            let stamp = Stamp { incarnation: ws.incarnation(), connection: ctl.connection() };
-            ws.tab_transferred(stamp, Outcome::Moved { source_revision: 6, destination_revision: 11 }, cx);
-            press(ws, true, window, cx);
-            assert!(jobs.try_recv().is_err(), "cannot repeat until the destination is shown");
-            let (shown, mut handoff) = tokio::sync::oneshot::channel();
-            ws.on_msg(
-                Msg::Switched {
-                    control_id: ws.incarnation(),
-                    connection: ctl.connection(),
-                    seq: ws.switches.attempt.unwrap(),
-                    session_id: "d".into(),
-                    view: active_view("d", 11, &["w", "sibling"]),
-                    exact: None,
-                    shown,
-                    attach_outcome: None,
-                },
-                cx,
-            );
-            assert!(matches!(handoff.try_recv(), Ok(SwitchHandoff::Shown(_))));
-            assert_eq!(ws.adjacent_tab_transfer(true), Ok(("w", "third")));
-            press(ws, true, window, cx);
-            let Ok(Ordered::TransferTab(next, _)) = jobs.try_recv() else { panic!("missing held move") };
-            assert_eq!((next.source.as_str(), next.tab.as_str(), next.destination.as_str()), ("d", "w", "third"));
         })
         .unwrap();
         ctl.close();

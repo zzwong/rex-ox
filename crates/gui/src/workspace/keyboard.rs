@@ -473,6 +473,9 @@ impl Workspace {
         if cmd == Command::OpenPalette && self.has_waiting_question() && self.open_waiting_question(window, cx) {
             return;
         }
+        if matches!(cmd, Command::MoveTabToSession(_)) {
+            return self.move_tab_from_key(|ws| ws.command_from_action(cmd, intent, window, cx));
+        }
         self.command_from_action(cmd, intent, window, cx);
     }
 
@@ -878,6 +881,8 @@ pub(super) struct RepeatKey {
     code: Option<u32>,
     pub(super) focus: Option<super::pane_focus::FocusReply>,
     pub(super) undo: Option<std::sync::Arc<super::group_undo_input::UndoInput>>,
+    /// The tab a move to another session started with, or an empty ID.
+    pub(super) moving: Option<String>,
 }
 
 enum RepeatIdentity {
@@ -890,7 +895,7 @@ impl RepeatKey {
         let identity = physical
             .and_then(|p| p.name)
             .map_or_else(|| RepeatIdentity::Logical(k.key.clone()), RepeatIdentity::Physical);
-        Self { press, identity, code: terminal_keys::down_code(), focus: None, undo: None }
+        Self { press, identity, code: terminal_keys::down_code(), focus: None, undo: None, moving: None }
     }
 
     // A shell without release reports has no KeyHold. Until the press is accepted,

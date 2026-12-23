@@ -411,8 +411,7 @@ pub struct Workspace {
     pub(crate) onboarding_stops: Option<crate::onboarding::Stops>,
     /// The session the walkthrough was opened from, to return to.
     pub(crate) onboarding_return: Option<String>,
-    /// The finished walkthrough's session, destroyed once the window has
-    /// moved off it.
+    /// Only the switch that finished the walkthrough may close its session.
     pub(crate) onboarding_done: Option<String>,
     /// Whether the settings file was missing when this window opened.
     pub(crate) first_run: bool,
@@ -1040,6 +1039,7 @@ impl Workspace {
                 if switching && installed {
                     self.report_switch("Session switched");
                 }
+                self.switches.destination = None;
                 self.continue_session_switch(true);
                 self.check_shown();
                 self.badge_front_changed(cx);
@@ -1056,6 +1056,17 @@ impl Workspace {
                 }
             }
             Msg::SwitchFailed { control_id, connection, seq, target, error, attach_outcome } => {
+                if control_id == self.incarnation()
+                    && connection == self.accepted_epoch()
+                    && self.switches.settle_retired_attach(
+                        seq,
+                        target.as_deref(),
+                        attach_outcome == Some(session::AttachOutcome::Deadline),
+                    )
+                {
+                    self.check_shown();
+                    return;
+                }
                 let matching = control_id == self.incarnation() && self.switches.attempt == Some(seq);
                 let live = matching && self.current_control(connection);
                 // The socket can close before the worker reports the missing reply.
@@ -1084,7 +1095,11 @@ impl Workspace {
             Msg::SessionCreateUnconfirmed { control_id, text } => {
                 self.notice_session_create_unconfirmed(control_id, text);
             }
-            Msg::SessionEnding { connection, session } => {
+            Msg::SessionEnding { connection, session, after_move } => {
+                // The program this window was opened for left with the tab, whatever becomes of the close.
+                if after_move && self.closes_with(&session) {
+                    self.closes_with_session = ClosesWith::Never;
+                }
                 if self.current_control(connection) {
                     self.ending.insert(session);
                 }
@@ -1093,6 +1108,9 @@ impl Workspace {
                 if self.current_control(connection) {
                     self.ending.remove(&session);
                 }
+            }
+            Msg::MoveEmptied { stamp, session, revision, permit } => {
+                self.move_emptied(stamp, session, revision, &permit);
             }
             Msg::ClosePolicyPrompt(close) => self.begin_close_policy_prompt(close, cx),
             Msg::PresentedCloseSettled(ticket) => self.presented_close_settled(ticket, cx),

@@ -404,19 +404,24 @@ fn transfer_tab<'v>(
         .and_then(|id| view.window(id))
         .and_then(|w| w.id())
         .ok_or(TabMoveUnavailable::NoTab)?;
-    if view.windows().take(2).count() < 2 {
-        return Err(TabMoveUnavailable::OnlyTab);
-    }
     Ok(tab)
 }
 
 impl Workspace {
     /// Checks an exact tab when given, or the active tab when not.
-    pub(crate) fn tab_for_new_window(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {
+    pub(crate) fn tab_for_session_move(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {
         if self.tab_move_pending() {
             return Err(TabMoveUnavailable::MovePending);
         }
         self.tab_for_transfer(tab)
+    }
+
+    pub(crate) fn tab_for_new_window(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {
+        self.tab_for_session_move(tab).and_then(|tab| self.with_other_tabs(tab))
+    }
+
+    pub(crate) fn with_other_tabs<'a>(&self, tab: &'a str) -> Result<&'a str, TabMoveUnavailable> {
+        (self.snapshot().windows().nth(1).is_some()).then_some(tab).ok_or(TabMoveUnavailable::OnlyTab)
     }
 
     pub(crate) fn tab_for_transfer(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {

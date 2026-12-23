@@ -164,13 +164,21 @@ Without `--hold`, the usual **Closing last tab** behavior in
 receives includes the launched pane, its exit can count as closing the last
 tab even when you did not type into it. A window opened with any of these
 options ends with its session: when the session closes, the window closes
-too, instead of showing another session. With **Closing last tab** set to
-**Close session**, if the app confirms that the exit left the host's only
-session empty with no detached programs, the window closes and leaves that
-session on the server. If the session stays open with no tabs, the window
-shows **New Tab** and **Close Session**. If other tabs remain, the window
-continues to show them. These windows do not change the session that a
-later `rex-gui` launch reopens.
+too, instead of showing another session. Moving the only tab to another
+session can close the session it leaves. Once the app asks Rex for that
+close, the window no longer ends with that session, even if Rex refuses or
+doesn't answer. If the app keeps the session instead, the window still ends
+with it. In its new session, the moved program counts as any other: its
+exit doesn't close the window.
+
+With **Closing last tab** set to **Close session**, if the app confirms
+that the exit left the host's only session empty with no detached programs,
+the window closes and leaves that session on the server. If the host has
+another session and another client is attached to this one, the empty
+session and the window stay open. If the session stays open with no tabs,
+the window shows **New Tab** and **Close Session**. If other tabs remain,
+the window continues to show them. These windows do not change the session
+that a later `rex-gui` launch reopens.
 
 The desktop entry declares `X-TerminalArgExec=-e`, `X-TerminalArgDir=--dir=`,
 `X-TerminalArgTitle=--title=`, `X-TerminalArgAppId=--app-id=` and
@@ -1031,7 +1039,12 @@ program exits:
   the session if it is the host's only one or the checks find other work,
   such as a detached pane or audio block. Another client can still add
   work after the last check. When you type `exit` in the last shell,
-  cleanup can wait for an earlier **Undo Close** hold to expire.
+  cleanup can wait for an earlier **Undo Close** hold to expire. After a
+  program exits, the app also keeps the empty session if another client is
+  attached to it, because that client may still be able to undo a close
+  there. A second window showing the session counts as another client, even
+  when it is idle. The session stays open after that client leaves; use
+  **Close Session** to close it.
 - **Keep session** closes only the selected tab or pane. Work outside that
   target stays live. If no tabs remain, the session shows **New Tab** and
   **Close Session**. The same empty stage appears when the last program
@@ -1066,15 +1079,35 @@ the session above or below the shown one in the sidebar. The last session
 wraps to the first on the same host.
 Sessions that are closing are skipped. Once Rex confirms the move, the
 window shows the tab in its new session, so holding a bound key keeps
-moving it. A key that repeats while a move is in flight is ignored. A
+moving it. A key that repeats while a move is in flight is ignored. A held
+key moves only the tab it started with. It stops if the move is refused or
+not confirmed, or if the window can't follow the tab. It also stops if
+another tab is in front when the window arrives or when the key next
+repeats. Press the key again to move a tab after that. A
 **Remote Control** request is refused instead when the window is changing
 sessions, is waiting for an updated session view, or can't send the move,
 so the caller can try again.
 
 Both actions move the tab the same way as dropping it on that session's
-label in the sidebar, then show it there. They are disabled for a
-session's only tab, whichever **Closing last tab** choice is set, and when
-there is no other session. They have no default keys: assign them in
+label in the sidebar, then show it there. They are disabled when there is
+no other session. Moving a session's only tab leaves the session empty, and
+**Closing last tab** decides what happens to it:
+
+- **Close session** closes the empty session once Rex confirms the move.
+  The app keeps the session if it finds a tab or a detached pane there, or
+  if another client is attached to it, as after a program exits. The app
+  also keeps the session if a check fails or the connection changes during
+  the checks. Another client can still add work after the last check, and
+  that work closes with the session. Closing can wait for this window's own
+  earlier **Undo Close** hold to expire. If the connection drops during that
+  wait and soon resumes, the session can still close after the hold, once
+  the checks pass again. **Undo Close** can't bring back a session closed
+  this way, but the moved tab's programs keep running.
+- **Keep session** leaves the empty session open.
+
+You can't drag a session's only tab to another session.
+
+The actions have no default keys: assign them in
 **Settings > Shortcuts**, or bind `client.tab.move_to_previous_session` and
 `client.tab.move_to_next_session` in Rex. If a move isn't confirmed, check
 both sessions; the client doesn't retry.
@@ -1089,9 +1122,10 @@ shortcut to move the tab in front.
 The picker lists the other sessions in sidebar order and skips those that
 are closing. Type to filter the list, then choose a session. If the tab is
 in front when you choose, the window follows it. Otherwise, the window
-stays where it is. Escape goes back to your search if you opened the picker
-from the **Command Palette**. Otherwise, it closes the picker and returns
-you to the terminal.
+stays where it is. A session's only tab can move too, and **Closing last
+tab** applies to the session it leaves, as for **Move Tab to Next Session**.
+Escape goes back to your search if you opened the picker from the **Command
+Palette**. Otherwise, it closes the picker and returns you to the terminal.
 
 While Rex confirms a move of the front tab, typing shows the notice
 “Input wasn’t sent while switching sessions.” Wait for the tab to open

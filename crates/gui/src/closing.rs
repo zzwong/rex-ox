@@ -127,7 +127,7 @@ fn sole_target_tab<'a>(view: &'a Value, method: &str, payload: &Value) -> Option
 }
 
 impl Socket {
-    async fn still_empty_at(&self, session: &str, revision: u64) -> bool {
+    pub(crate) async fn still_empty_at(&self, session: &str, revision: u64) -> bool {
         self.call("session.view", json!({"session_id": session}))
             .await
             .is_ok_and(|v| empty_revision(&session::unwrap_view(v), session) == Some(revision))
@@ -177,7 +177,7 @@ impl ImplicitEnd {
         }
     }
 
-    fn allowed(&self) -> bool {
+    pub(crate) fn allowed(&self) -> bool {
         *self.0.lock().unwrap()
     }
 
@@ -200,11 +200,22 @@ pub(crate) struct EmptyCleanup {
     /// Cleared when the session was the host's last as its program ended,
     /// so a session made later is no reason to end this one.
     may_destroy: bool,
+    /// The program the window was opened for left with the tab.
+    after_move: bool,
 }
 
 impl EmptyCleanup {
     pub(crate) fn new(revision: u64, replies: mpsc::UnboundedSender<Msg>, permit: ImplicitEnd) -> Self {
-        Self { revision, replies, permit, closes_window: false, may_destroy: true }
+        Self { revision, replies, permit, closes_window: false, may_destroy: true, after_move: false }
+    }
+
+    pub(crate) fn after_move(mut self, after_move: bool) -> Self {
+        self.after_move = after_move;
+        self
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub(crate) fn closing_window(mut self, closes_window: bool) -> Self {
@@ -231,6 +242,10 @@ impl EmptyCleanup {
         if !destroy && !self.closes_window {
             return;
         }
+        // A plain destroy also kills what another client still holds for Undo Close.
+        if destroy && !socket.no_other_client(session).await {
+            return;
+        }
         // A detached program has no tab and doesn't advance the view
         // revision. A plain destroy would permanently kill it, too.
         if !socket.call("session.list_blocks", payload.clone()).await.is_ok_and(|v| no_live_blocks(&v))
@@ -248,7 +263,8 @@ impl EmptyCleanup {
         // No qualified Rex API revision offers an atomic check-and-end.
         // A new tab or detached pane can appear between the last read and destroy.
         let answer = self.permit.submit(|| {
-            let _ = self.replies.send(Msg::SessionEnding { connection, session: session.to_owned() });
+            let after_move = self.after_move;
+            let _ = self.replies.send(Msg::SessionEnding { connection, session: session.to_owned(), after_move });
             socket.request("session.destroy", payload)
         });
         if let Some(answer) = answer
@@ -301,13 +317,15 @@ fn no_live_blocks(list: &Value) -> bool {
 }
 
 fn empty_revision(view: &Value, session: &str) -> Option<u64> {
-    // The wire view may represent no windows as null rather than an empty array.
+    // Rex leaves `windows` out of a view with no tabs, and indexing reads a missing key as null.
     let empty = view["windows"].is_null() || view["windows"].as_array().is_some_and(Vec::is_empty);
     if view["session_id"].as_str() == Some(session) && empty { view["revision"].as_u64() } else { None }
 }
 
 pub(crate) enum EmptyAfter {
     Shown(u64),
+    /// This window's own command moved the last tab away.
+    Moved(u64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -909,7 +927,7 @@ impl UndoableClose {
         let submit = move || {
             if let Some(payload) = destroy_payload
                 && let Some(answer) = implicit_end.submit(|| {
-                    let _ = notices.send(Msg::SessionEnding { connection, session: session_id });
+                    let _ = notices.send(Msg::SessionEnding { connection, session: session_id, after_move: false });
                     socket.request_close("session.destroy", payload)
                 })
             {
@@ -1279,19 +1297,24 @@ impl Workspace {
 
     /// A newer empty view can be the result of a transfer rather than this
     /// close. Keep the session if the revisions differ or if it's the only one.
-    pub(crate) fn close_if_emptied(&mut self, session: String, EmptyAfter::Shown(revision): EmptyAfter) {
+    pub(crate) fn close_if_emptied(&mut self, session: String, after: EmptyAfter) {
         if !self.implicit_end.allowed() {
             return;
         }
         let (Some(connection), Some(attachments)) = (self.close_connection(), self.attachments.clone()) else { return };
+        let (revision, after_move) = match after {
+            EmptyAfter::Shown(revision) => (revision, false),
+            EmptyAfter::Moved(revision) => (revision, true),
+        };
         // Close session keeps the host's last session, though a window
-        // opened for its program still closes.
-        let closes_window = self.closes_with(&session);
+        // opened for its program still closes, unless the program moved away.
+        let closes_window = !after_move && self.closes_with(&session);
         if !closes_window && !self.sessions.entries.iter().any(|entry| entry.id != session) {
             return;
         }
-        let cleanup =
-            EmptyCleanup::new(revision, self.msg_tx.clone(), self.implicit_end.clone()).closing_window(closes_window);
+        let cleanup = EmptyCleanup::new(revision, self.msg_tx.clone(), self.implicit_end.clone())
+            .closing_window(closes_window)
+            .after_move(after_move);
         self.rt.spawn(async move {
             if let Ok(mut tx) = attachments.begin(connection).await {
                 tx.cleanup_after_hold(&session, cleanup).await;

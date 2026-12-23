@@ -293,6 +293,9 @@ fn finishing_closes_the_session_showing_the_walkthrough_whatever_it_is_called() 
     with_test_workspace(module_path!(), name, |handle, app| {
         handle
             .update(app, |ws, window, cx| {
+                let (_rt, _peer) = install_test_terminal_peer(ws);
+                let ctl = ws.installed_control().unwrap().clone();
+                ws.attachments = Some(Attachments::new(ctl, ws.accepted_epoch(), "renamed".into()));
                 // The session named Onboarding holds the migration agent and must stay.
                 ws.sessions.entries =
                     vec![entry("main", "Main"), entry("left", SESSION_LABEL), entry("renamed", "Setup")];

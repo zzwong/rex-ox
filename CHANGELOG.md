@@ -17,6 +17,7 @@ releases, see [stable recipe pins][pins].
 - Every step of the walkthrough in `rex-gui` works from the keyboard. Tab goes through its controls, and the arrow keys pick a color scheme, a toolbar layout, a theme or an agent. Before, Tab reached only the buttons under the first two steps.
 - In `rex-gui`, **Move Tab to Session…** in the tab menu and **Command Palette** moves a tab and its running programs to a session you choose on the same host.
 - In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, you can drag a tab from any expanded session on the current host into another session. A line shows where the tab will land. Dropping it on the session's name adds it to the end. The window shows the moved tab once Rex confirms the move.
+- In `rex-gui`, **Move Tab to Previous Session**, **Move Tab to Next Session** and **Move Tab to Session…** can move a session's only tab. With **Closing last tab** set to **Close session**, the empty session then closes unless the app finds other work in it or another client is attached to it. **Undo Close** can't bring that session back. A held shortcut moves only the tab it started with, and stops if the move isn't confirmed.
 
 ### Changed
 
@@ -38,6 +39,9 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, picking a **Toolbar layout** in **Settings > Interface** with the arrow keys scrolls to the choice if it is out of view.
 - In `rex-gui`, typing while Rex confirms a move of the front tab shows a notice instead of sending keys to the tab left behind.
 - In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, a tab dragged slowly onto another session's name in the sidebar now moves there. When `rex-gui` can tell as you drop the tab that the move isn't allowed, a notice says why and the move isn't requested.
+- In `rex-gui`, cancelling the switch after moving the only tab no longer repeats an unanswered request to attach to the destination when the empty session closes.
+- In `rex-gui`, with **Closing last tab** set to **Close session**, an empty session now stays open after its last program exits if another client is attached to it. Closing it could end a program that client could still bring back with **Undo Close**.
+- In `rex-gui`, if you finish the walkthrough and the switch to your next session fails or you choose another place first, a later switch no longer closes the walkthrough's session, along with anything running there.
 
 ## [1.8.0] - 2026-12-22
 

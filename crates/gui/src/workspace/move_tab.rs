@@ -264,11 +264,11 @@ fn session_name(title: &str, labels: &HashSet<&str>) -> String {
     unreachable!("a server's session count is bounded")
 }
 
-pub(super) fn check_source(view: Value, source: &str, tab: &str) -> Result<()> {
+pub(super) fn check_source(view: Value, source: &str, tab: &str, can_empty: bool) -> Result<()> {
     let view = session::unwrap_view(view);
     let view = SessionView::of(&view);
     ensure!(view.session_id() == Some(source) && view.window(tab).is_some(), "The tab is no longer in this session");
-    ensure!(view.windows().take(2).count() == 2, "This is the session's only tab");
+    ensure!(can_empty || view.windows().nth(1).is_some(), "This is the session's only tab");
     Ok(())
 }
 
@@ -280,7 +280,7 @@ async fn transfer<F: Future<Output = Result<Value>>, C: Future<Output = Result<S
     create: impl FnOnce(CreateSession) -> C,
 ) -> Result<Destination> {
     let source_id = json!({"session_id": source});
-    check_source(call("session.view", source_id.clone()).await?, source, tab)?;
+    check_source(call("session.view", source_id.clone()).await?, source, tab, false)?;
     let list = call("session.list", json!({})).await?;
     let labels: HashSet<_> = list["sessions"]
         .as_array()
@@ -304,7 +304,7 @@ async fn transfer<F: Future<Output = Result<Value>>, C: Future<Output = Result<S
     }
     let moved = async {
         // Another local action or a second client may have closed the other tab during create.
-        check_source(call("session.view", source_id).await?, source, tab)?;
+        check_source(call("session.view", source_id).await?, source, tab, false)?;
         let reply = call(
             "session.transfer_window",
             json!({"session_id":source,"window_id":tab,"to_session_id":dest,"focus":true}),
