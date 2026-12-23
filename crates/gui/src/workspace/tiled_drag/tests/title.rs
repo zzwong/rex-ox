@@ -250,14 +250,14 @@ fn an_outside_press_dismisses_program_resume_and_arms_the_pill() {
 fn a_closing_hover_header_does_not_capture_the_first_terminal_row() {
     with_drag_stage("title::a_closing_hover_header_does_not_capture_the_first_terminal_row", |ws, cx, _, _, _| {
         let title = on_header(ws, cx, "target", TITLE) - at(0., 8.);
-        ws.update(cx, |ws, window, _| {
+        ws.update(cx, |ws, window, cx| {
             ws.settings.pane_headers = HeaderMode::Hover;
             let mut closing = crate::motion::Spring::new(0.01, crate::motion::Feel::Quick);
             closing.set(0.);
             ws.surface.header_shown.insert("target".into(), closing);
             let tile = ws.painted_bounds("target").unwrap();
             assert!(ws.painted_tiled_bar("target", tile).unwrap().contains(&title));
-            assert!(ws.tiled_drag_handle_at(title, window, |_| true).is_none());
+            assert!(ws.tiled_drag_handle_at(title, window, cx).is_none());
         })
         .unwrap();
         input(ws, cx, [motion(title, None), down(title)]);
@@ -292,7 +292,7 @@ fn find_blocks_drag_but_a_press_on_the_resting_title_focuses_the_pane() {
         .unwrap();
         draw(ws, cx);
         let press = ws
-            .update(cx, |ws, window, _| {
+            .update(cx, |ws, window, cx| {
                 assert_eq!(ws.stage_focused_block(), Some("target"));
                 assert!(ws.active_find().is_some());
                 assert!(ws.surface.pointer.is_none());
@@ -305,7 +305,8 @@ fn find_blocks_drag_but_a_press_on_the_resting_title_focuses_the_pane() {
                     .take_while(|p| p.x < end)
                     .find(|&p| ws.button_at(p).is_some_and(|hit| hit.block == "source" && hit.enabled))
                     .expect("painted title overlaps the would-be button row");
-                assert_eq!(ws.tiled_drag_handle_at(press, window, |b| b == "source").as_deref(), Some("source"));
+                assert_eq!(ws.tiled_drag_title_at(press, window).as_deref(), Some("source"));
+                assert!(ws.tiled_drag_handle_at(press, window, cx).is_none());
                 press
             })
             .unwrap();
@@ -349,15 +350,15 @@ fn compact_titles_keep_their_resting_width_and_track_hits() {
             assert_eq!(dragged(ws, cx), Some(("source".into(), false)));
             dispatch_key(ws, cx, Keystroke::parse("escape").unwrap());
             input(ws, cx, [up(last_letter)]);
-            ws.update(cx, |ws, window, _| {
-                assert!(ws.tiled_drag_handle_at(beyond_pill, window, |_| true).is_none());
+            ws.update(cx, |ws, window, cx| {
+                assert!(ws.tiled_drag_handle_at(beyond_pill, window, cx).is_none());
             })
             .unwrap();
             let icon = on_header(ws, cx, "source", ICON);
             input(ws, cx, [motion(icon, None)]);
             draw(ws, cx);
-            ws.update(cx, |ws, window, _| {
-                assert!(ws.tiled_drag_handle_at(last_letter, window, |_| true).is_none());
+            ws.update(cx, |ws, window, cx| {
+                assert!(ws.tiled_drag_handle_at(last_letter, window, cx).is_none());
                 if width == 173. && host.is_none() {
                     let hit = ws.surface.painted_drag_pills["source"];
                     assert_eq!(hit.size.width, px(24.));
@@ -389,17 +390,16 @@ fn a_painted_pill_is_clipped_and_tracks_the_header_across_frames() {
         .unwrap();
         draw(ws, cx);
         let old = ws
-            .update(cx, |ws, window, _| {
+            .update(cx, |ws, window, cx| {
                 let tile = ws.painted_bounds("target").unwrap();
                 let bar = ws.painted_tiled_bar("target", tile).unwrap();
                 assert!(bar.top() < tile.top() && bar.bottom() < tile.top() + px(crate::header::HEADER));
                 let pill = ws.surface.painted_drag_pills["target"];
                 assert_eq!((pill.top(), pill.bottom()), (tile.top(), bar.bottom()), "only the painted rows hit");
                 let x = tile.left() + px(ICON);
-                let hit = |p, window: &mut Window| ws.tiled_drag_handle_at(p, window, |b| b == "target");
+                let hit = |p, window: &mut Window| ws.tiled_drag_handle_at(p, window, cx);
                 let visible = point(x, tile.top() + px(1.));
                 assert_eq!(hit(visible, window).as_deref(), Some("target"));
-                assert_eq!(ws.tiled_drag_handle_at(visible, window, |_| false), None);
                 assert_eq!(hit(point(x, tile.top() - px(1.)), window), None);
                 assert_eq!(hit(point(x, bar.bottom() - px(1.)), window).as_deref(), Some("target"));
                 assert_eq!(hit(point(x, bar.bottom() + px(1.)), window), None);
@@ -421,8 +421,8 @@ fn a_painted_pill_is_clipped_and_tracks_the_header_across_frames() {
         .unwrap();
         draw(ws, cx);
         let new = on_header(ws, cx, "target", ICON);
-        ws.update(cx, |ws, window, _| {
-            let hit = |p, window: &mut Window| ws.tiled_drag_handle_at(p, window, |_| true);
+        ws.update(cx, |ws, window, cx| {
+            let hit = |p, window: &mut Window| ws.tiled_drag_handle_at(p, window, cx);
             assert_eq!(hit(old, window).as_deref(), Some("source"));
             assert_eq!(hit(new, window).as_deref(), Some("target"));
             ws.settings.pane_headers = HeaderMode::Hidden;
@@ -430,10 +430,10 @@ fn a_painted_pill_is_clipped_and_tracks_the_header_across_frames() {
         })
         .unwrap();
         draw(ws, cx);
-        ws.update(cx, |ws, window, _| {
+        ws.update(cx, |ws, window, cx| {
             assert!(ws.surface.painted_drag_pills.is_empty(), "an unpainted header must leave no hit rectangle");
-            assert_eq!(ws.tiled_drag_handle_at(old, window, |_| true), None);
-            assert_eq!(ws.tiled_drag_handle_at(new, window, |_| true), None);
+            assert_eq!(ws.tiled_drag_handle_at(old, window, cx), None);
+            assert_eq!(ws.tiled_drag_handle_at(new, window, cx), None);
         })
         .unwrap();
     });

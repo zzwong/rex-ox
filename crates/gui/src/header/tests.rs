@@ -1,4 +1,5 @@
 mod scene;
+mod title_card;
 
 use gpui_kit::{Bounds, point, px, size};
 

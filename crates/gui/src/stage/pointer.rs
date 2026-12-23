@@ -327,6 +327,7 @@ impl Workspace {
             move |ev: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     let _ = key.update(&this, cx, |ws, cx| {
+                        ws.dismiss_title_card(cx);
                         if main {
                             ws.sidebar_swipe.reset();
                         }
@@ -359,6 +360,7 @@ impl Workspace {
                         if main {
                             ws.toolbar_pointer(None, window, cx);
                         }
+                        ws.dismiss_title_card(cx);
                         if ws.header_pointer(None, cx) || drag_changed {
                             ws.redraw_entered_stage(cx);
                         }
@@ -382,6 +384,8 @@ impl Workspace {
                     let _ = key.update(&this, cx, |ws, cx| ws.mouse_move(ev, stage_hovered, window, cx));
                 } else {
                     let _ = key.update(&this, cx, |ws, cx| {
+                        ws.surface.title_hover.armed = ev.pressed_button.is_none();
+                        ws.follow_title(&stage, window, cx);
                         if main
                             && ws.sidebar_swipe.pending()
                             && (!ws.sidebar_swipe_allowed(ev.modifiers, window, cx)
@@ -481,6 +485,8 @@ impl Workspace {
             let finger = ev.source == ScrollSource::Pointer && gpui_linux::current_scroll_is_finger();
             if phase == DispatchPhase::Capture {
                 let _ = key.update(&this, cx, |ws, cx| {
+                    ws.surface.title_hover.armed &= ev.delta.pixel_delta(px(1.0)) == Point::default();
+                    ws.follow_title(&stage, window, cx);
                     if ws.pane_drag_captures_pointer() {
                         if main {
                             ws.sidebar_swipe.reset();
@@ -738,14 +744,12 @@ impl Workspace {
             self.redraw_entered_stage(cx);
             return;
         }
-        let pill = (main && ev.button == MouseButton::Left && !self.over_folding_toolbar(ev.position, window))
-            .then(|| self.tiled_drag_handle_at(ev.position, window, |block| self.can_drag_tiled(block)))
-            .flatten();
-        if let Some(block) = &pill
-            && self.can_arm_tiled_drag(block)
+        if main
+            && ev.button == MouseButton::Left
+            && let Some(block) = self.tiled_drag_handle_at(ev.position, window, cx)
         {
             self.press_elsewhere(ev, window, cx);
-            if self.arm_tiled_drag(block.clone(), ev.position) {
+            if self.arm_tiled_drag(block, ev.position) {
                 self.hover_link(None, false, cx);
                 cx.stop_propagation();
                 cx.notify();
@@ -878,8 +882,10 @@ impl Workspace {
             if main && ev.button == MouseButton::Left {
                 if self.double_click(&format!("header:{block}")) {
                     self.command_on(&block, Command::RenamePane, window, cx);
-                } else if self.settings.toolbar_layout.has_sidebar() && pill.is_none() {
-                    // An overlay can block a pane drag without turning its title into a window grip.
+                } else if self.settings.toolbar_layout.has_sidebar()
+                    && (self.over_folding_toolbar(ev.position, window)
+                        || self.tiled_drag_title_at(ev.position, window).is_none())
+                {
                     self.surface.header_press = Some(ev.position);
                 }
             }

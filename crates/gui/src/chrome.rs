@@ -311,6 +311,7 @@ impl Render for Workspace {
         };
         if !drawing_stage {
             self.surface.cursor_blink_timer = None;
+            self.surface.title_hover = Default::default();
         }
         let stage = match stage_disconnect {
             Some(row) => div()
@@ -400,6 +401,7 @@ impl Render for Workspace {
             .capture_key_up(cx.listener(|ws, _: &KeyUpEvent, _, _| ws.release_terminal_key()))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_modifiers_changed(cx.listener(|ws, ev: &ModifiersChangedEvent, _, cx| {
+                ws.dismiss_title_card(cx);
                 if !ws.sidebar_swipe.enabled(ws.settings.sidebar_swipe, ev.modifiers) {
                     ws.sidebar_swipe.reset();
                 }

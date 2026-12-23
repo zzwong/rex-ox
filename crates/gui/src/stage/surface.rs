@@ -111,6 +111,7 @@ pub struct Surface {
     /// The header button under the pointer, by the bar's key, and since when.
     pub hovered_btn: Option<(String, crate::header::HeaderBtn)>,
     pub btn_hover_at: Instant,
+    pub(crate) title_hover: crate::header::TitleHover,
     pub header_button_hovers: HashMap<(String, crate::header::HeaderBtn), Spring>,
     /// How far each tiled pane's header bar has come in, 0 to 1.
     pub header_shown: HashMap<String, Spring>,
@@ -192,6 +193,7 @@ impl Surface {
             hovered_divider: None,
             hovered_btn: None,
             btn_hover_at: Instant::now(),
+            title_hover: Default::default(),
             header_button_hovers: HashMap::new(),
             header_shown: HashMap::new(),
             header_hover: None,

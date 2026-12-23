@@ -602,7 +602,7 @@ pub(super) async fn test_control_peer() -> (Control, mpsc::UnboundedReceiver<con
     connect_test_peer(&listener).await
 }
 
-pub(crate) use super::open_target::tests::fixture_with_revision as with_terminal_forward_fixture;
+pub(crate) use super::open_target::tests::{fixture_with_revision as with_terminal_forward_fixture, show_link_prompt};
 
 pub(crate) type TestPeer = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
@@ -799,6 +799,75 @@ pub(crate) fn show_test_session(ws: &mut Workspace, session: &str) {
     let shown = ws.displayed.show_switch(landing);
     let confirmed = ws.displayed.confirm_switch(shown, epoch);
     ws.displayed.finish_switch(confirmed);
+}
+
+pub(crate) fn install_title_card_test_peer(
+    ws: &mut Workspace,
+    rt: &tokio::runtime::Runtime,
+    snapshot: Value,
+    pane_drag: bool,
+    cx: &mut Context<Workspace>,
+) -> impl FnMut() -> bool + use<> {
+    let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+    let connection = ctl.connection();
+    bootstrap_test_display(ws, "s", connection);
+    mark_test_attached(ws);
+    bootstrap_test_control(ws, ctl, connection);
+    if pane_drag {
+        ws.pane_drop_methods =
+            Some(super::tiled_drag::protocol::MethodCache::test_methods(ws.incarnation(), connection));
+    }
+    let (tx, mut ordered) = super::ordered_queue::channel();
+    ws.ordered_tx = Some(tx);
+    show_test_snapshot(ws, snapshot);
+
+    let (tx, mut msgs) = mpsc::unbounded_channel();
+    let original = std::mem::replace(&mut ws.msg_tx, tx);
+    if !pane_drag {
+        ws.fetch_pane_drop_methods();
+        let msg = rt.block_on(async {
+            let req = drag_resize::request_method(&mut peer, "help.all").await;
+            drag_resize::reply(&mut peer, req["id"].clone(), json!({"methods":[{"name":"session.view"}]})).await;
+            tokio::time::timeout(Duration::from_secs(5), msgs.recv()).await.unwrap().unwrap()
+        });
+        assert!(matches!(msg, Msg::PaneDrop(_)));
+        ws.on_msg(msg, cx);
+    }
+    ws.reset_pane_hosts(Some(connection));
+    ws.observe_pane_hosts();
+    let msg = rt.block_on(async {
+        let req = drag_resize::request_method(&mut peer, "hosts.list").await;
+        drag_resize::reply(&mut peer, req["id"].clone(), json!({"hosts":[{"id":"lab-remote","label":"Lab Beta"}]}))
+            .await;
+        tokio::time::timeout(Duration::from_secs(5), msgs.recv()).await.unwrap().unwrap()
+    });
+    ws.msg_tx = original;
+    assert!(matches!(msg, Msg::PaneHosts(_)));
+    ws.on_msg(msg, cx);
+    move || {
+        let _keep_connected = &peer;
+        while let Ok(job) = ordered.try_recv() {
+            if matches!(job, super::Ordered::PaneDrop(_)) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Delivers text as an input method does, with no key press before it.
+pub(crate) fn send_ime_text(window: AnyWindowHandle, text: &str, commit: bool, cx: &mut App) {
+    fn send<V: EntityInputHandler + Render>(window: WindowHandle<V>, text: &str, commit: bool, cx: &mut App) {
+        let sent = window.update(cx, |view, window, cx| match commit {
+            true => view.replace_text_in_range(None, text, window, cx),
+            false => view.replace_and_mark_text_in_range(None, text, None, window, cx),
+        });
+        sent.unwrap();
+    }
+    match window.downcast::<Workspace>() {
+        Some(main) => send(main, text, commit, cx),
+        None => send(window.downcast::<super::presenter_window::PresenterWindow>().unwrap(), text, commit, cx),
+    }
 }
 
 /// Admit a synthetic snapshot without launching followers or other view effects.

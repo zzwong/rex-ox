@@ -35,6 +35,45 @@ fn a_painted_button_runs_its_command() {
 }
 
 #[test]
+fn a_press_on_a_nondraggable_title_focuses_the_pane_without_running_a_button() {
+    with_drag_stage(
+        "title::header_press::a_press_on_a_nondraggable_title_focuses_the_pane_without_running_a_button",
+        |ws, cx, _, _, _| {
+            ws.update(cx, |ws, _, _| {
+                ws.motion = crate::motion::Style::Off;
+                ws.settings.focus_follows_mouse = false;
+                ws.pane_drop_methods = None;
+                compact_source(ws, 173., "A long synthetic pane title", None);
+            })
+            .unwrap();
+            draw(ws, cx);
+            let press = ws
+                .update(cx, |ws, window, _| {
+                    assert_eq!(ws.stage_focused_block(), Some("target"));
+                    assert!(!ws.can_drag_tiled("source"));
+                    assert!(!ws.surface.painted_drag_pills.contains_key("source"));
+                    let tile = ws.painted_bounds("source").unwrap();
+                    let end = ws.test_resting_title_end("source", tile, window);
+                    let press = (TITLE as i32..tile.size.width.as_f32() as i32)
+                        .map(|x| tile.origin + at(x as f32, header::HEADER / 2.))
+                        .take_while(|p| p.x < end)
+                        .find(|&p| ws.button_at(p).is_some_and(|hit| hit.block == "source" && hit.enabled))
+                        .expect("the resting title reaches into the would-be button row");
+                    assert!(ws.painted_button_at(press).is_none());
+                    press
+                })
+                .unwrap();
+            input(ws, cx, [down(press)]);
+            let state = ws.read(cx).unwrap();
+            assert!(state.surface.drag.is_none(), "the press must not capture an unpainted button");
+            assert_eq!(state.chosen_pane(), Some("source"));
+            input(ws, cx, [up(press)]);
+            assert_eq!(ws.read(cx).unwrap().chosen_pane(), Some("source"));
+        },
+    );
+}
+
+#[test]
 fn a_zoom_installed_after_paint_does_not_turn_the_title_into_a_button() {
     with_drag_stage(
         "title::header_press::a_zoom_installed_after_paint_does_not_turn_the_title_into_a_button",

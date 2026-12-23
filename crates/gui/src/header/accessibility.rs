@@ -85,7 +85,7 @@ impl Workspace {
                           block: &str,
                           clip,
                           layout: HeaderLayout,
-                          reserve_icon,
+                          (reserve_icon, pill_pointer): (bool, Option<Point<Pixels>>),
                           window: &mut Window| {
             let clip = frame_clip.intersect(&clip);
             let scale = window.scale_factor();
@@ -93,8 +93,13 @@ impl Workspace {
             let base = self.block_presentation(block).title;
             let title = HeaderTitle { base: &base, host: self.pane_host_label(block) };
             let max = layout.title_max();
-            let title_bounds = title_line(layout.title, title, [transparent_black(); 2], max, reserve_icon, window)
-                .map(|label| Bounds::new(label.at, size(label.line.width, layout.title.size.height)))
+            let line = title_line(layout.title, title, [transparent_black(); 2], max, reserve_icon, window);
+            let pill = pill_pointer.and_then(|p| {
+                drag_pill_rect(&layout, line.as_ref())
+                    .filter(|&pill| pill_hit_area(layout.title, clip, pill).contains(&p))
+            });
+            let title_bounds = pill
+                .or_else(|| line.map(|label| Bounds::new(label.at, size(label.line.width, layout.title.size.height))))
                 .or_else(|| {
                     (max >= TITLE_MIN)
                         .then(|| tile_paint::centered(title_icon(layout.title), size(px(ICON), px(ICON)), window))
@@ -158,7 +163,15 @@ impl Workspace {
                 let show_buttons = focused == Some(block) || hovered == Some(block);
                 let allow = show_buttons.then(|| self.header_allow(block));
                 let layout = self.tiled_header_layout(block, hb, allow);
-                append(Surface::Tiled(block), block, *r, layout, show_buttons && self.can_drag_tiled(block), window);
+                let p = pointer.filter(|_| hovered == Some(block) && self.can_arm_tiled_drag(block));
+                append(
+                    Surface::Tiled(block),
+                    block,
+                    *r,
+                    layout,
+                    (show_buttons && self.can_drag_tiled(block), p),
+                    window,
+                );
             }
         }
         for f in &self.surface.placement.floats {
@@ -172,7 +185,7 @@ impl Workspace {
                 &self.float_target(f),
                 r,
                 self.float_header_layout(bar(r), show_buttons),
-                false,
+                (false, None),
                 window,
             );
         }

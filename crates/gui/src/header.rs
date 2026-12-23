@@ -63,6 +63,8 @@ mod accessibility;
 pub(crate) use accessibility::{HeaderAction, HeaderNode};
 pub(crate) mod title;
 use title::HeaderTitle;
+mod title_hover;
+pub(crate) use title_hover::TitleHover;
 #[cfg(test)]
 mod window_controls_tests;
 
@@ -528,6 +530,10 @@ fn title_line(
     Some(TitleLine { at: bar.origin + point(px(offset), px(0.0)), line, beside_icon })
 }
 
+fn shows_title_icon(max: f32, label: Option<&TitleLine>) -> bool {
+    max >= TITLE_MIN && label.is_none_or(|l| l.beside_icon)
+}
+
 /// The icon and title at a bar's left, in no more than `max` width.
 fn paint_title(
     bar: Bounds<Pixels>,
@@ -544,7 +550,7 @@ fn paint_title(
     if let Some(TitleLine { at, line, .. }) = &label {
         let _ = line.paint(*at, bar.size.height, TextAlign::Left, None, window, cx);
     }
-    if max < TITLE_MIN || label.is_some_and(|l| !l.beside_icon) {
+    if !shows_title_icon(max, label.as_ref()) {
         return None;
     }
     let slot = title_icon(bar);
@@ -833,15 +839,18 @@ impl Workspace {
         self.surface.hovered_btn = btn;
         self.surface.btn_hover_at = Instant::now();
         if self.surface.hovered_btn.is_some() {
-            // The tooltip comes up after a rest, which nothing else redraws for.
-            let key = self.surface.key;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(crate::tooltip::DELAY).await;
-                key.update(&this, cx, |ws, cx| ws.redraw_entered_stage(cx));
-            })
-            .detach();
+            self.tooltip_wake(cx).detach();
         }
         true
+    }
+
+    /// A tooltip comes up after a rest, which nothing else redraws for.
+    fn tooltip_wake(&self, cx: &mut Context<Self>) -> Task<()> {
+        let key = self.surface.key;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::tooltip::DELAY).await;
+            key.update(&this, cx, |ws, cx| ws.redraw_entered_stage(cx));
+        })
     }
 
     /// Shows the focused pane's bar for a moment when bars are hidden or
@@ -983,11 +992,28 @@ impl Workspace {
     }
 
     /// The tiled pane whose last painted icon or title is under a stage press.
-    pub(crate) fn tiled_drag_handle_at(
+    pub(crate) fn tiled_drag_handle_at(&self, p: Point<Pixels>, window: &mut Window, cx: &App) -> Option<String> {
+        self.tiled_title_at(p, window, |block, window| {
+            self.header_live(block)
+                && self.can_arm_tiled_drag(block)
+                && self.surface.drag.is_none()
+                && !cx.has_active_drag()
+                && !window.has_active_prompt()
+                && !self.surface.float_shelf.occludes_point(p)
+                && !self.over_folding_toolbar(p, window)
+        })
+    }
+
+    /// An overlay can hide the pill without turning the title into a window grip.
+    pub(crate) fn tiled_drag_title_at(&self, p: Point<Pixels>, window: &mut Window) -> Option<String> {
+        self.tiled_title_at(p, window, |block, _| self.header_live(block) && self.can_drag_tiled(block))
+    }
+
+    fn tiled_title_at(
         &self,
         p: Point<Pixels>,
         window: &mut Window,
-        can_drag_tiled: impl FnOnce(&str) -> bool,
+        eligible: impl FnOnce(&str, &Window) -> bool,
     ) -> Option<String> {
         if self.surface.float_shelf.covers_point(p) {
             return None;
@@ -996,11 +1022,8 @@ impl Workspace {
             return None;
         };
         let viewport = Bounds { origin: Point::default(), size: window.viewport_size() };
-        (viewport.contains(&p)
-            && self.header_live(block)
-            && self.surface.painted_drag_pills.get(block)?.contains(&p)
-            && can_drag_tiled(block))
-        .then(|| block.to_owned())
+        (viewport.contains(&p) && self.surface.painted_drag_pills.get(block)?.contains(&p) && eligible(block, window))
+            .then(|| block.to_owned())
     }
 
     /// Sample once before GPUI builds the tree so paint and accessibility use the same frame.
@@ -1098,9 +1121,10 @@ impl Workspace {
         let mut ink = title_ink(contrast_bg);
         let mut line = title_line(layout.title, label, ink, title_max, reserve_icon, window);
         let mut pill = None;
+        let title_pill = drag_pill_rect(&layout, line.as_ref());
         if draggable
             && self.header_live(block)
-            && let Some(bounds) = drag_pill_rect(&layout, line.as_ref())
+            && let Some(bounds) = title_pill
         {
             let hit = pill_hit_area(hb, r, bounds).intersect(&window.content_mask().bounds);
             self.surface.painted_drag_pills.insert(block.to_owned(), hit);
@@ -1126,6 +1150,14 @@ impl Workspace {
         };
         let HeaderLayout { title, toggle, buttons } = layout;
         window.with_content_mask(Some(ContentMask { bounds: r }), |window| {
+            if self.header_live(block)
+                && let Some(area) = title_pill
+            {
+                let area = area.intersect(&window.content_mask().bounds);
+                if !area.is_empty() {
+                    self.surface.title_hover.painted.insert(block.to_owned(), area);
+                }
+            }
             if let Some(t) = toggle {
                 crate::bounds::painted("toggle-sidebar", t, window);
                 let hovered =
@@ -1233,6 +1265,12 @@ impl Workspace {
         let artwork = window.with_content_mask(Some(ContentMask { bounds: f_b }), |window| {
             let label = HeaderTitle { base: &presentation.title, host: self.pane_host_label(&block) };
             let line = title_line(layout.title, label, ink, title_max, false, window);
+            if let Some(area) = drag_pill_rect(&layout, line.as_ref()) {
+                let area = area.intersect(&window.content_mask().bounds);
+                if !area.is_empty() {
+                    self.surface.title_hover.painted.insert(block.clone(), area);
+                }
+            }
             let artwork = paint_title(layout.title, line, icon, ink[0], title_max, window, cx);
             for (btn, b) in layout.buttons {
                 if crate::bounds::enabled() && !animating {

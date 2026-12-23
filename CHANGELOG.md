@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Added
+
+- Hover over a pane's icon or title in `rex-gui` to see the full title, its folder, and the host label for a pane on another host. The card leaves out a folder or host label that the title already ends with.
+
 ### Changed
 
 - In `rex-gui`, a session with no tabs says "Nothing open in" and its name under a raised figure of the Rex Ox robot, and **New Tab** shows its shortcut.
@@ -21,6 +25,7 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, changing **Toolbar layout** puts the toolbar or sidebar and the pane area in their new places on the first frame. Visible tabs and the walkthrough page move with them. Terminal text follows **Smooth terminal resizing**, and **Toggle Sidebar** still animates.
 - In `rex-gui`, clicking a pane header can only activate a button that was drawn there. Double-clicking a tiled pane title while **Find** is open closes **Find** and opens the rename field.
 - `rex-gui` now starts when none of the fonts it knows by name, such as DejaVu Sans, Noto Sans or Ubuntu, is installed. Before, it crashed before a window opened, even with other fonts such as Liberation Sans installed. It now uses another installed font that can draw text. If there is none, it exits with a message that asks you to install one.
+- In `rex-gui`, clicking the dimmed area around a `rex open` question such as **Open this link?** no longer reaches the pane behind it.
 
 ## [1.8.0] - 2026-12-22
 
