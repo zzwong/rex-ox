@@ -1015,10 +1015,10 @@ impl UndoableClose {
     }
 }
 
-/// A press this soon after the question opens was meant for what was there before.
+/// A press this soon after the question opens, or stops applying, was meant for what was there before.
 const QUICK_ANSWER: Duration = Duration::from_millis(300);
 
-struct ClosePrompt {
+pub(crate) struct ClosePrompt {
     title: SharedString,
     detail: SharedString,
     focus: FocusHandle,
@@ -1026,6 +1026,28 @@ struct ClosePrompt {
     /// How long presses do nothing once the question shows. Escape and Tab always work.
     wait: Duration,
     ready: Option<Instant>,
+    /// The question no longer applies. It takes no answer and keeps the keys until it goes.
+    expired: bool,
+}
+
+impl ClosePrompt {
+    fn answer(&self, answer: usize, cx: &mut Context<Self>) {
+        if !self.expired {
+            cx.emit(PromptResponse(answer));
+        }
+    }
+
+    fn expire(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.expired = true;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(QUICK_ANSWER).await;
+            // Until a frame shows it gone, the question still looks like the place a key goes.
+            cx.on_next_frame(move |_, cx| {
+                let _ = this.update(cx, |_, cx| cx.emit(PromptResponse(0)));
+            });
+        })
+        .detach();
+    }
 }
 
 impl EventEmitter<PromptResponse> for ClosePrompt {}
@@ -1052,7 +1074,7 @@ impl Render for ClosePrompt {
                 style,
                 true,
                 &self.theme,
-                cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(answer))),
+                cx.listener(move |prompt, _, _, cx| prompt.answer(answer, cx)),
             )
             .map_element(|element| crate::bounds::watching(element, id).debug_selector(move || id.to_owned()))
         };
@@ -1070,7 +1092,7 @@ impl Render for ClosePrompt {
                 })
                 .capture_key_down(cx.listener(move |prompt, ev: &KeyDownEvent, window, cx| {
                     if ev.keystroke.key == "escape" {
-                        cx.emit(PromptResponse(0));
+                        prompt.answer(0, cx);
                         cx.stop_propagation();
                     } else {
                         crate::a11y::dialog_tab(ev, &prompt.focus, window, cx);
@@ -1260,8 +1282,15 @@ impl Workspace {
         });
     }
 
+    /// For a question about a host the window has left.
+    pub(crate) fn expire_close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.close_prompt.take() {
+            let _ = prompt.update(cx, |prompt, cx| prompt.expire(window, cx));
+        }
+    }
+
     fn show_close_prompt(
-        &self,
+        &mut self,
         title: String,
         detail: String,
         wait: Duration,
@@ -1275,7 +1304,9 @@ impl Workspace {
             theme: self.theme.clone(),
             wait,
             ready: None,
+            expired: false,
         });
+        self.close_prompt = Some(prompt.downgrade());
         cx.set_prompt_builder(move |_, _, _, _, handle, window, cx| handle.with_view(prompt.clone(), window, cx));
         window.activate_window();
         let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &["Keep Running", "Close"], cx);

@@ -254,7 +254,8 @@ impl Workspace {
         // Forwards belong to the old host's session.
         self.stop_all_forwards();
         self.drop_script_questions();
-        if let Some(ctl) = self.installed_control() {
+        // Taken first, so a close question still being prepared can't open over the new host.
+        if let Some(ctl) = self.control_state.take_for_disconnect() {
             ctl.close();
         }
         let settings = self.settings_window.take();
@@ -338,6 +339,7 @@ impl Workspace {
                         }
                         ws
                     });
+                    ws.expire_close_prompt(window, cx);
                     if notification_raise == Some(NotificationRaise::OnFinish) {
                         activate_notification_window(window, cx);
                     }

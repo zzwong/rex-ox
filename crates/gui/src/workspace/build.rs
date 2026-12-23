@@ -51,7 +51,11 @@ impl Workspace {
         let (terminals, (inbox, data_rx)) = TerminalStreams::new();
         let (msg_tx, msg_rx) = mpsc::unbounded_channel();
         let focus = cx.focus_handle();
-        focus.focus(window, cx);
+        // A prompt can outlive the root that opened it, and it keeps the keys until it ends.
+        let focus_after_prompt = window.has_active_prompt();
+        if !focus_after_prompt {
+            focus.focus(window, cx);
+        }
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.on_blur(&focus, window, |ws, _, _| {
             ws.surface.typed_by = None;
@@ -355,6 +359,8 @@ impl Workspace {
             palette_snapshot: None,
             palette_flash: None,
             close_policy_pending: false,
+            close_prompt: None,
+            focus_after_prompt,
             close_batches: CloseBatchIssuer::default(),
             pending_action: None,
             pending_transfer_input: None,

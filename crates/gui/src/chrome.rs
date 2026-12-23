@@ -65,6 +65,11 @@ const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The prompt gives the focus back to what had it before this root. Text input registers during this draw.
+        if self.focus_after_prompt && !window.has_active_prompt() {
+            self.focus_after_prompt = false;
+            self.surface.focus.focus(window, cx);
+        }
         self.run_pending(window, cx);
         self.settle_ssh_ask(window, cx);
         self.settle_terminal_link(window, cx);

@@ -237,6 +237,8 @@ pub struct Workspace {
     pub ends: crate::closing::Ends,
     pub(crate) implicit_end: crate::closing::ImplicitEnd,
     pub(crate) close_policy_pending: bool,
+    pub(crate) close_prompt: Option<WeakEntity<crate::closing::ClosePrompt>>,
+    pub(crate) focus_after_prompt: bool,
     close_batches: CloseBatchIssuer,
     /// Bytes `write` was given, for tests of what reaches a program.
     #[cfg(test)]
