@@ -63,8 +63,7 @@ impl ThemeStrip {
         true
     }
 
-    /// Puts the picked themes in the middle of their rows on the next draw,
-    /// without motion.
+    /// Puts the picked themes in the middle of their rows on the next draw, without motion.
     pub(super) fn place_picked(&mut self) {
         if let Some(catalog) = self.catalog() {
             for slot in [&catalog.light, &catalog.dark] {
@@ -244,8 +243,7 @@ impl Workspace {
                 .child("Loading themes…")
                 .into_any_element()
         };
-        // The strip runs to the card's edges, which clip it, and keeps the
-        // insets at the ends of its scroll range.
+        // The strip runs to the card's edges, which clip it, and keeps the insets at the ends of its scroll range.
         div()
             .w_full()
             .py(px(SECTION_PADDING))
@@ -340,7 +338,7 @@ mod tests {
                 .update(cx, |ws, _, cx| {
                     show_walkthrough(ws, "appearance");
                     ws.motion = Style::Snappy;
-                    ws.settings.color_scheme = ColorScheme::Dark;
+                    ws.settings = Settings::update_committed(|saved| saved.color_scheme = ColorScheme::Dark).unwrap();
                     let (light, mut dark, labels) = load_all_themes();
                     dark.truncate(12);
                     let catalog = Catalog::new(light, dark, labels, &HashSet::new());
@@ -406,6 +404,13 @@ mod tests {
             scroll.set_offset(point(edge, px(0.0)));
             draw(cx);
             cx.simulate_click(tile(next + 2), Default::default());
+            assert_eq!(saved(cx), names[next + 2]);
+            rest(cx);
+
+            // Another window has saved a theme since, so the pick must reach the file even though it changes nothing here.
+            Settings::update_committed(|on_disk| on_disk.theme_dark = Some(names[next].clone())).unwrap();
+            cx.simulate_click(tile(next + 2), Default::default());
+            assert_eq!(Settings::read_committed().unwrap().themes().name(true), names[next + 2]);
             assert_eq!(saved(cx), names[next + 2]);
             rest(cx);
             assert_eq!(scroll.offset().x, middle(next + 2), "picking the saved theme again brings it back");
