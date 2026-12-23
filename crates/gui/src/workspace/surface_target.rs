@@ -172,7 +172,7 @@ impl Workspace {
     pub(crate) fn main_stage_requires_address(&self) -> bool {
         self.keeps_main_tab()
             || self.post_restore.is_some()
-            || self.tab_transfers.input != super::transfer_tab::MoveInput::Normal
+            || self.tab_transfers.input != crate::workspace::transfer_tab::MoveInput::Normal
     }
 
     pub(in crate::workspace) fn surface_presents(&self, surface: Presenter, block: &str) -> bool {
