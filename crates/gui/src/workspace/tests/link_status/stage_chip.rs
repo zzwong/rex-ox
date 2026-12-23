@@ -235,6 +235,28 @@ fn revealing_the_toolbar_cannot_show_an_unearned_recovery() {
 }
 
 #[::core::prelude::v1::test]
+fn drops_during_an_outage_do_not_restart_its_delay() {
+    with_stage("drops_during_an_outage_do_not_restart_its_delay", |workspace, view| {
+        workspace
+            .update(view, |ws, _, cx| {
+                ws.settings.toolbar_layout = ToolbarLayout::Left;
+                cx.notify();
+            })
+            .unwrap();
+        lose(workspace, view);
+        advance(view, Duration::from_millis(250));
+        lose(workspace, view);
+        advance(view, Duration::from_millis(150));
+        assert_eq!(chips(&tree(view), "Reconnecting"), 1);
+        lose(workspace, view);
+        assert_eq!(chips(&tree(view), "Reconnecting"), 1, "still shown after another drop");
+        lose(workspace, view);
+        restore(workspace, view);
+        assert_eq!(chips(&tree(view), "Connected"), 1);
+    });
+}
+
+#[::core::prelude::v1::test]
 fn folding_toolbar_hands_off_at_half_without_restarting_the_fade() {
     with_stage("folding_toolbar_hands_off_at_half_without_restarting_the_fade", |workspace, view| {
         workspace

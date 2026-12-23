@@ -1382,6 +1382,9 @@ impl Workspace {
                 self.clear_shelf_tabs();
                 self.theme_delivery.suspend();
                 self.suspend_open_forwards();
+                if !matches!(self.status(), Link::Lost(_)) {
+                    self.link_chip = crate::chrome::LinkChip::lost(cx.background_executor().now());
+                }
                 self.control_state.lost(why);
                 self.reset_pane_hosts(None);
                 self.presenters_transition(presenter_window::Transition::Lost, cx);
@@ -1389,7 +1392,6 @@ impl Workspace {
                 self.tab_reorder.disconnect();
                 self.tab_transfers.connection_lost();
                 self.restored_expiry = None;
-                self.link_chip = crate::chrome::LinkChip::lost(cx.background_executor().now());
             }
             control::Event::Back { resumed, connection } => self.on_back(connection, resumed, cx),
             control::Event::Gone(why) => {
