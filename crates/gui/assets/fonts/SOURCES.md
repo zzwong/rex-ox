@@ -24,7 +24,7 @@ ship in the Linux package notices. Logos belong to their respective owners.
 | Extraglyphs | [Hack](https://github.com/source-foundry/Hack/tree/v3.003), [pinned glyph source](https://github.com/ryanoasis/nerd-fonts/blob/v3.5.1/src/glyphs/extraglyphs.sfd) | MIT; retain Hack's Bitstream Vera terms and names `Bitstream` and `Vera` |
 | Font Awesome Free 6.5.1 | [Font Awesome](https://github.com/FortAwesome/Font-Awesome/tree/6.5.1) | CC BY 4.0 for SVG and JS, SIL OFL 1.1 for fonts; reserved font name `Font Awesome` |
 | Font Awesome Extension 0.0.3 | [Font Awesome Extension](https://github.com/AndreLZGava/font-awesome-extension) | MIT |
-| Font Logos 1.3.0 | [Font Logos](https://github.com/lukas-w/font-logos/tree/v1.3.0) | Unlicense for upstream's work; the Nerd Fonts release lists it as “unlicensed” |
+| Font Logos 1.4.0 | [Font Logos](https://github.com/lukas-w/font-logos/releases/tag/v1.4.0) | Unlicense for upstream's work; the Nerd Fonts release lists it as “unlicensed” |
 | Material Design Icons | [Material Design Icons Desktop](https://github.com/Templarian/MaterialDesign-Font), [pinned source record](https://github.com/ryanoasis/nerd-fonts/tree/v3.5.1/src/glyphs/materialdesign) | Apache-2.0 for the font, with upstream's notice on individual icons; Nerd Fonts fixed U+F1522 |
 | Octicons 18.3.0 | [Primer Octicons](https://github.com/primer/octicons/tree/v18.3.0) | MIT |
 | Seti and Original 0.8.1 | [Seti UI](https://github.com/jesseweed/seti-ui/tree/v0.8.1), [Nerd Fonts glyph sources](https://github.com/ryanoasis/nerd-fonts/tree/v3.5.1/src/svgs) | MIT |

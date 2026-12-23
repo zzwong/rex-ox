@@ -1196,6 +1196,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 Pomicons — Gabriele Lana, Reserved Font Name Pomicons
 =====================================================
 
+Copyright (c) 2014 by Davide Bignotti. All rights reserved.
 Copyright (c) 2021, Gabriele Lana gabriele.lana@gmail.com
 with Reserved Font Name Pomicons.
 

@@ -1,16 +1,20 @@
 use std::{borrow::Cow, sync::Arc};
 
 use gpui_kit::{
-    Bounds, Font, FontFallbacks, FontId, FontRun, GlyphId, LineLayout, PlatformTextSystem, TextSystem, font, point, px,
-    size,
+    AppContext, Bounds, Context, Font, FontFallbacks, FontId, FontRun, GlyphId, IntoElement, LineLayout,
+    PlatformTextSystem, Render, TextSystem, Underline, Window, canvas, font, point, px, size,
 };
 use gpui_wgpu::CosmicTextSystem;
+use rex_core::find::Hit;
 
 use super::{FONT, GridInk, eligible, fit, install};
 use crate::{
-    settings::Settings,
-    stage::Metrics,
-    term::{Look, RowPaint, Span},
+    marks::test_scene::{PaintedScene, SceneProbe},
+    selection_paint,
+    settings::{SelectionColorSource, Settings},
+    stage::{Metrics, set_span},
+    term::{Frame, Look, RowPaint, Span},
+    theme::Theme,
 };
 
 const PRIMARY: &str = "Lab Icon Primary";
@@ -81,12 +85,19 @@ fn installed_copy_stays_selectable_and_wins() {
     let primary = font(PRIMARY);
     let installed = Font { fallbacks: Some(FontFallbacks::from_fonts(vec![name.to_owned()])), ..primary.clone() };
     let expected = one(&ts, FOLDER, &installed);
+    let automatic_before = one(&ts, FOLDER, &primary);
     assert_ne!(expected.1, GlyphId(0));
     install(&*ts);
     assert_eq!(one(&ts, FOLDER, &installed), expected);
     assert!(ts.missing_glyph_font().is_none());
-    // Automatic discovery may miss a symbols-only family; its private copy must not change the listed face.
-    assert_eq!(one(&ts, FOLDER, &primary).1, expected.1);
+    let automatic = one(&ts, FOLDER, &primary);
+    if automatic_before.1 == GlyphId(0) {
+        assert_eq!(Some(automatic.0), ts.missing_glyph_font());
+        assert_ne!(automatic.0, expected.0);
+    } else {
+        assert_eq!(automatic.0, automatic_before.0);
+    }
+    assert_eq!(automatic.1, expected.1);
     assert_eq!(one(&ts, FOLDER, &installed), expected);
     assert_eq!(ts.all_font_names().into_iter().filter(|family| family == name).count(), 1);
 }
@@ -156,7 +167,15 @@ fn full_size_with_room_but_fits_before_ink_or_the_edge() {
         }],
         ..RowPaint::default()
     };
-    let grid = GridInk { row: &row, cols: 4, cursor_col: None, cell: size(px(10.0), px(20.0)) };
+    let grid = GridInk {
+        row: &row,
+        cols: 4,
+        row_index: 0,
+        cursor_col: None,
+        selection: None,
+        hits: &[],
+        cell: size(px(10.0), px(20.0)),
+    };
     let ink = Bounds::new(point(px(0.0), px(-10.0)), size(px(16.0), px(14.0)));
     let at = |col| fit(ink, grid.available(col, 1), grid.cell.height, px(14.0), px(1.0));
     assert!(at(0).is_none());
@@ -164,5 +183,163 @@ fn full_size_with_room_but_fits_before_ink_or_the_edge() {
         let (factor, offset) = at(col).unwrap();
         assert!(ink.right() * factor + offset.x <= px(10.0));
         assert!(factor >= 0.5);
+    }
+}
+
+const CELL_W: f32 = 10.0;
+const LEFT: f32 = 20.0;
+
+struct InkScene {
+    frame: Frame,
+    cursor: Option<u16>,
+    hits: Vec<Hit>,
+    selection_paper: SelectionColorSource,
+}
+
+impl InkScene {
+    fn new(text: &str, cols: u16) -> Self {
+        let starts: Vec<_> = text.char_indices().map(|(i, _)| i as u32).collect();
+        let span = Span {
+            col: 0,
+            cells: starts.len() as u16,
+            text: text.into(),
+            starts,
+            look: Look { fg: 0xffffff, bold: false, italic: false, faint: false, underline: false, strike: false },
+            wide: false,
+        };
+        let row = RowPaint { spans: vec![span], ..RowPaint::default() };
+        Self {
+            frame: Frame { cols, rows: vec![row], ..Frame::default() },
+            cursor: None,
+            hits: Vec::new(),
+            selection_paper: SelectionColorSource::Theme,
+        }
+    }
+
+    fn draw(self) -> (PaintedScene, Vec<Underline>) {
+        let renderer = system(&[]);
+        install(&*renderer);
+        let probe = SceneProbe::default();
+        let mut app = probe.app_with_text_system(renderer);
+        let window = app.open_window(size(px(120.0), px(80.0)), |_, cx| cx.new(|_| self)).unwrap();
+        app.simulate_window_scale_factor_change(window.into(), 1.0);
+        app.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            (probe.capture(window), window.painted_underlines())
+        })
+        .unwrap()
+    }
+}
+
+impl Render for InkScene {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let frame = self.frame.clone();
+        let cursor = self.cursor;
+        let hits = self.hits.clone();
+        let paper = self.selection_paper;
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, cx| {
+                let row = &frame.rows[0];
+                let mut m = Metrics::measure(window.text_system(), PRIMARY, 18.0, &Settings::default());
+                m.cell_w = px(CELL_W);
+                let grid = GridInk {
+                    row,
+                    cols: frame.cols,
+                    row_index: 0,
+                    cursor_col: cursor,
+                    selection: selection_paint::row_runs(
+                        &frame,
+                        0,
+                        &Theme::kiln(),
+                        (SelectionColorSource::Theme, paper),
+                    ),
+                    hits: &hits,
+                    cell: size(m.cell_w, m.line_h),
+                };
+                let span = &row.spans[0];
+                let line = set_span(span, &m, span.look.color(), window.text_system());
+                grid.paint(&line, span, point(px(LEFT), px(20.0)), window, cx);
+            },
+        )
+    }
+}
+
+fn folder_right(scene: InkScene) -> f32 {
+    let (scene, _) = scene.draw();
+    assert_eq!(scene.glyphs.len(), 1);
+    scene.glyphs[0].bounds.right().as_f32()
+}
+
+#[test]
+fn shrinks_a_folder_at_cursor_selection_find_and_background_edges() {
+    let folder = || InkScene::new("\u{f07b}", 2);
+    let edge = LEFT + CELL_W;
+    assert!(folder_right(folder()) > edge, "the folder can borrow a plain blank");
+    for col in [0, 1] {
+        let mut scene = folder();
+        scene.cursor = Some(col);
+        assert!(folder_right(scene) <= edge, "cursor in column {col}");
+
+        let mut scene = folder();
+        scene.frame.selection = vec![Some((col, col))];
+        assert!(folder_right(scene) <= edge, "selection in column {col}");
+
+        let mut scene = folder();
+        scene.hits.push(Hit { row: 0, from: col, to: col, selected: col == 0 });
+        assert!(folder_right(scene) <= edge, "Find match in column {col}");
+
+        let mut scene = folder();
+        scene.frame.rows[0].bgs = vec![(col, 1, 0x123456)];
+        assert!(folder_right(scene) <= edge, "background in column {col}");
+    }
+
+    let mut scene = folder();
+    scene.frame.selection = vec![Some((0, 1))];
+    scene.frame.rows[0].bgs = vec![(0, 2, 0x123456)];
+    scene.hits.push(Hit { row: 0, from: 0, to: 1, selected: true });
+    scene.hits.push(Hit { row: 1, from: 0, to: 0, selected: false });
+    assert!(folder_right(scene) > edge, "both cells have the same paper");
+
+    let mut scene = folder();
+    scene.frame.selection = vec![Some((0, 1))];
+    scene.frame.rows[0].selection_fgs = vec![(0, 1, 0xffffff)];
+    scene.selection_paper = SelectionColorSource::CellForeground;
+    assert!(folder_right(scene) <= edge, "cell-sourced selection paper changes inside the selection");
+}
+
+#[test]
+fn fitted_icon_decorations_cover_only_their_cell() {
+    for (underline, strike) in [(true, false), (false, true)] {
+        let mut scene = InkScene::new("\u{e0b0}", 2);
+        scene.frame.rows[0].spans[0].look.underline = underline;
+        scene.frame.rows[0].spans[0].look.strike = strike;
+        let (scene, rules) = scene.draw();
+        assert_eq!(scene.glyphs.len(), 1);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].bounds.left().as_f32(), LEFT, "underline={underline}, strike={strike}");
+        assert_eq!(rules[0].bounds.right().as_f32(), LEFT + CELL_W, "underline={underline}, strike={strike}");
+    }
+}
+
+#[test]
+fn fits_icons_first_last_and_adjacent_without_displacing_neighbours() {
+    let (plain, _) = InkScene::new("m", 1).draw();
+    let plain = plain.glyphs[0].bounds;
+    for text in ["\u{f07b}\u{f07b}m\u{f07b}", "m\u{f07b}\u{f07b}m"] {
+        let (mut scene, _) = InkScene::new(text, 4).draw();
+        assert_eq!(scene.glyphs.len(), 4, "{text}");
+        scene.glyphs.sort_by(|a, b| a.bounds.left().as_f32().total_cmp(&b.bounds.left().as_f32()));
+        for (col, (ch, glyph)) in text.chars().zip(scene.glyphs).enumerate() {
+            let x = CELL_W * col as f32;
+            if ch == FOLDER {
+                let left = LEFT + x;
+                assert!(glyph.bounds.left().as_f32() >= left, "{text}, column {col}: {:?}", glyph.bounds);
+                assert!(glyph.bounds.right().as_f32() <= left + CELL_W, "{text}, column {col}: {:?}", glyph.bounds);
+            } else {
+                assert_eq!(glyph.bounds.left().as_f32(), plain.left().as_f32() + x, "{text}, column {col}");
+                assert_eq!(glyph.bounds.size, plain.size, "{text}, column {col}");
+            }
+        }
     }
 }

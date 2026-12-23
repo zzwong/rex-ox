@@ -1292,11 +1292,6 @@ fn faded(ink: Hsla, amount: f32) -> Hsla {
     if amount > 0.0 { Hsla { a: ink.a * (1.0 - amount), ..ink } } else { ink }
 }
 
-/// The color painted behind cell `col` of `row`, if the row paints its own.
-fn bg_under(row: &RowPaint, col: u16) -> Option<u32> {
-    row.bgs.iter().find(|(x, n, _)| (*x..x.saturating_add(*n)).contains(&col)).map(|&(_, _, c)| c)
-}
-
 /// Thickness of a bar or underline cursor, in logical pixels.
 const CURSOR_THICKNESS: f32 = 2.0;
 
@@ -1535,14 +1530,17 @@ fn paint_term(
     let grid_ink = |y, row| crate::terminal_icons::GridInk {
         row,
         cols: f.cols,
+        row_index: y,
+        // The blink phase changes the cursor's paint, not the room its glyph gets.
         cursor_col: cursor.filter(|c| usize::from(c.row) == y).map(|c| c.col),
+        selection: selection_at(y),
+        hits: marks.map_or(&[], |m| m.hits),
         cell: cell_size,
     };
     for (y, row) in rows().enumerate() {
         let grid_ink = grid_ink(y, row);
-        let selection = selection_at(y);
-        let cuts = cuts(y, row, selection.as_ref());
-        let selected_ink = |col| selection.as_ref().and_then(|s| s.ink_at(col));
+        let cuts = cuts(y, row, grid_ink.selection.as_ref());
+        let selected_ink = |col| grid_ink.selection.as_ref().and_then(|s| s.ink_at(col));
         for span in &row.spans {
             #[cfg(feature = "terminal-bench")]
             crate::terminal_bench::observe(&span.text);
@@ -1551,7 +1549,7 @@ fn paint_term(
                 fg = crate::contrast::nearest(fg, palette);
             }
             if improve_contrast {
-                fg = crate::contrast::readable(fg, bg_under(row, span.col).unwrap_or(f.bg));
+                fg = crate::contrast::readable(fg, row.bg_at(span.col).unwrap_or(f.bg));
             }
             let ink = faded(span_color(span, fg), fade.content);
             let mut paint_piece = |cells, dim| {
@@ -1593,7 +1591,8 @@ fn paint_term(
         for h in marks.hits.iter().filter(|h| h.selected) {
             let y = usize::from(h.row);
             let Some(row) = f.rows.get(y) else { continue };
-            let cuts = cuts(y, row, selection_at(y).as_ref());
+            let grid_ink = grid_ink(y, row);
+            let cuts = cuts(y, row, grid_ink.selection.as_ref());
             let lit = Bounds { origin: at(h.from, y), size: size(cw * f32::from(h.to.saturating_sub(h.from) + 1), lh) };
             window.with_content_mask(Some(ContentMask { bounds: lit }), |window| {
                 for span in &row.spans {
@@ -1603,7 +1602,7 @@ fn paint_term(
                             continue;
                         }
                         let line = set_span(&piece, m, ink, window.text_system());
-                        grid_ink(y, row).paint(&line, &piece, at(piece.col, y), window, cx);
+                        grid_ink.paint(&line, &piece, at(piece.col, y), window, cx);
                     }
                 }
                 for sp in &row.sprites {
@@ -1654,7 +1653,7 @@ fn paint_term(
     };
     let behind = selection_at(usize::from(cur.row)).and_then(|selection| {
         let (_, paper) = selection.paper().find(|(cols, _)| cols.contains(&cur.col))?;
-        let under = cursor_row.and_then(|row| bg_under(row, cur.col)).unwrap_or(f.bg);
+        let under = cursor_row.and_then(|row| row.bg_at(cur.col)).unwrap_or(f.bg);
         Some(crate::contrast::mix(under, paper, selection.opacity))
     });
     if let Some(edge) = behind.and_then(|behind| cursor_edge(cursor_rgb, behind)) {

@@ -5,7 +5,12 @@ use std::sync::Arc;
 use gpui_kit::*;
 use skrifa::{FontRef, MetadataProvider, prelude::Size as FontSize};
 
-use crate::term::{RowPaint, Span};
+use rex_core::find::Hit;
+
+use crate::{
+    selection_paint::RowRuns,
+    term::{RowPaint, Span},
+};
 
 #[cfg(test)]
 mod tests;
@@ -29,7 +34,10 @@ fn eligible(ch: char) -> bool {
 pub(crate) struct GridInk<'a> {
     pub row: &'a RowPaint,
     pub cols: u16,
+    pub row_index: usize,
     pub cursor_col: Option<u16>,
+    pub selection: Option<RowRuns<'a>>,
+    pub hits: &'a [Hit],
     pub cell: Size<Pixels>,
 }
 
@@ -38,13 +46,16 @@ impl GridInk<'_> {
         let next = col + cells;
         let blank = cells == 1
             && next < self.cols
+            && self.cursor_col != Some(col)
             && self.cursor_col != Some(next)
             && self.row.sprites.binary_search_by_key(&next, |s| s.col).is_err()
-            && self
-                .row
-                .spans
-                .get(self.row.spans.partition_point(|s| s.col + s.cells <= next))
-                .is_none_or(|s| s.col > next || (!s.wide && s.cell_text(usize::from(next - s.col)) == " "));
+            && self.row.spans.get(self.row.spans.partition_point(|s| s.col + s.cells <= next)).is_none_or(|s| {
+                s.col > next
+                    || (!s.wide && !s.look.underline && !s.look.strike && s.cell_text(usize::from(next - s.col)) == " ")
+            })
+            && self.row.bg_at(col) == self.row.bg_at(next)
+            && self.selection.as_ref().is_none_or(|s| s.same_paper(col, next))
+            && !self.hits.iter().any(|h| usize::from(h.row) == self.row_index && (h.from == next || h.to == col));
         self.cell.width * f32::from(cells + u16::from(blank))
     }
 
@@ -76,7 +87,7 @@ impl GridInk<'_> {
                 let baseline = (self.cell.height + line.ascent - line.descent) / 2.0 + glyph.position.y;
                 if let Some((factor, offset)) = fit(ink, width, self.cell.height, baseline, px(1.0 / scale)) {
                     let end = index + span.text[index..].chars().next().unwrap().len_utf8();
-                    adjustments.push((index, end, factor, offset));
+                    adjustments.push((index, end, factor, offset, width));
                 }
             }
         }
@@ -87,21 +98,21 @@ impl GridInk<'_> {
         adjustments.sort_unstable_by_key(|&(index, ..)| index);
         let mut cursor = line.cursor();
         let mut start = 0;
-        for (index, end, factor, offset) in adjustments {
+        let decorated = span.look.underline || span.look.strike;
+        for (index, end, factor, mut offset, width) in adjustments {
             if index > start {
                 let x = cursor.x_offset();
                 paint(&cursor.take_until(index), x, window, cx);
             }
             let x = cursor.x_offset();
             let mut icon = cursor.take_until(end);
-            let mut layout = LineLayout {
-                font_size: icon.font_size * factor,
-                ascent: icon.ascent,
-                descent: icon.descent,
-                width: self.cell.width * if span.wide { 2.0 } else { 1.0 },
-                len: icon.len(),
-                runs: icon.runs.clone(),
-            };
+            let layout = Arc::get_mut(&mut icon).expect("the split owns its layout");
+            layout.font_size *= factor;
+            layout.width = self.cell.width * if span.wide { 2.0 } else { 1.0 };
+            // GPUI starts both decorations at the first glyph's x position.
+            if decorated {
+                offset.x = px(0.0);
+            }
             for run in &mut layout.runs {
                 let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
                 for glyph in &mut glyphs {
@@ -109,8 +120,12 @@ impl GridInk<'_> {
                 }
                 run.glyphs = ShapedGlyphs::from_vec(glyphs);
             }
-            *icon = Arc::new(layout);
-            paint(&icon, x, window, cx);
+            if decorated {
+                let bounds = Bounds::new(origin + point(x, px(0.0)), size(width, self.cell.height));
+                window.with_content_mask(Some(ContentMask { bounds }), |window| paint(&icon, x, window, cx));
+            } else {
+                paint(&icon, x, window, cx);
+            }
             start = end;
         }
         if start < line.len() {
