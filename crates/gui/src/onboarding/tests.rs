@@ -1,3 +1,8 @@
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex},
+};
+
 use super::*;
 
 #[::core::prelude::v1::test]
@@ -16,6 +21,7 @@ fn page_scrollbar_keeps_the_padded_viewport_and_fixed_footer() {
                 .items_center()
                 .justify_center()
                 .child(PageContent {
+                    reveal: None,
                     head: div().h(self.height),
                     thumb_colors: scrollbars::ThumbColors::new(&Theme::for_appearance(true)),
                 })
@@ -67,245 +73,87 @@ fn page_scrollbar_keeps_the_padded_viewport_and_fixed_footer() {
     assert_eq!(footer, Bounds::new(point(px(120.0), px(134.0)), size(px(80.0), px(32.0))).scale(scale));
 }
 
-#[::core::prelude::v1::test]
-fn welcome_tab_routes_to_the_footer_and_enter_advances() {
-    use crate::workspace::{
-        bind_keys,
-        tests::{focused_pane_view, with_test_workspace},
-    };
+/// A text system that keeps every line it is asked to lay out.
+struct Shaped {
+    text: Arc<dyn PlatformTextSystem>,
+    lines: Arc<Mutex<Vec<String>>>,
+}
 
-    let name = "welcome_tab_routes_to_the_footer_and_enter_advances";
-    with_test_workspace(module_path!(), name, |workspace, app| {
-        bind_keys(app);
-        workspace
-            .update(app, |ws, window, cx| {
-                crate::workspace::tests::show_test_session(ws, "welcome-fixture");
-                let mut snapshot = focused_pane_view(FLAVOR);
-                let layer = &mut snapshot["windows"][0]["layers"][0];
-                layer["kind"] = json!("tiled");
-                layer["layout"] = json!({"block_id": "b1"});
-                crate::workspace::tests::show_test_snapshot(ws, snapshot);
-                crate::workspace::tests::mark_test_attached(ws);
-                ws.surface.focus.focus(window, cx);
-            })
-            .unwrap();
-        let (advance, skip, pane) = app
-            .update_window(workspace.into(), |root, window, cx| {
-                window.draw(cx).clear(cx);
-                let ws = root.downcast::<crate::workspace::Workspace>().unwrap().read(cx);
-                let focus = ws.current_footer_focus().expect("the tiled Welcome pane and its footer rendered");
-                (focus.first.clone(), focus.second.clone(), ws.surface.focus.clone())
-            })
-            .unwrap();
-        let send = |app: &mut App, key: &'static str, down: bool, up: bool| {
-            app.update_window(workspace.into(), |_, window, cx| {
-                let keystroke = Keystroke::parse(key).unwrap();
-                if down {
-                    window.dispatch_event(
-                        PlatformInput::KeyDown(KeyDownEvent {
-                            keystroke: keystroke.clone(),
-                            is_held: false,
-                            prefer_character_input: false,
-                        }),
-                        cx,
-                    );
-                }
-                if up {
-                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
-                }
-            })
-            .unwrap();
-        };
-        let stroke = |app: &mut App, key: &'static str, expected: &FocusHandle| {
-            app.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
-            send(app, key, true, true);
-            app.update_window(workspace.into(), |_, window, _| {
-                assert!(expected.is_focused(window), "wrong focus after {key}");
-            })
-            .unwrap();
-        };
-        workspace
-            .update(app, |ws, window, cx| {
-                gpui_kit::EntityInputHandler::replace_and_mark_text_in_range(ws, None, "", None, window, cx);
-            })
-            .unwrap();
-        send(app, "multi_key", true, true);
-        stroke(app, "tab", &pane);
-        workspace
-            .update(app, |ws, window, cx| {
-                gpui_kit::EntityInputHandler::replace_and_mark_text_in_range(ws, None, "´", None, window, cx);
-            })
-            .unwrap();
-        stroke(app, "shift-tab", &pane);
-        workspace.update(app, gpui_kit::EntityInputHandler::unmark_text).unwrap();
-        stroke(app, "tab", &advance);
-        stroke(app, "tab", &skip);
-        stroke(app, "shift-tab", &advance);
-        stroke(app, "escape", &advance);
-        assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Welcome));
-        stroke(app, "enter", &pane);
-        assert_eq!(workspace.read(app).unwrap().onboarding_steps.get("b1").map(String::as_str), Some("appearance"));
+impl PlatformTextSystem for Shaped {
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> anyhow::Result<()> {
+        self.text.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        self.text.all_font_names()
+    }
+
+    fn font_id(&self, font: &Font) -> anyhow::Result<FontId> {
+        self.text.font_id(font)
+    }
+
+    fn font_metrics(&self, font: FontId) -> FontMetrics {
+        self.text.font_metrics(font)
+    }
+
+    fn typographic_bounds(&self, font: FontId, glyph: GlyphId) -> anyhow::Result<Bounds<f32>> {
+        self.text.typographic_bounds(font, glyph)
+    }
+
+    fn advance(&self, font: FontId, glyph: GlyphId) -> anyhow::Result<Size<f32>> {
+        self.text.advance(font, glyph)
+    }
+
+    fn glyph_for_char(&self, font: FontId, ch: char) -> Option<GlyphId> {
+        self.text.glyph_for_char(font, ch)
+    }
+
+    fn glyph_raster_bounds(&self, glyph: &RenderGlyphParams) -> anyhow::Result<Bounds<DevicePixels>> {
+        self.text.glyph_raster_bounds(glyph)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        glyph: &RenderGlyphParams,
+        bounds: Bounds<DevicePixels>,
+    ) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
+        self.text.rasterize_glyph(glyph, bounds)
+    }
+
+    fn layout_line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
+        self.lines.lock().unwrap().push(text.to_owned());
+        self.text.layout_line(text, size, runs)
+    }
+
+    fn recommended_rendering_mode(&self, font: FontId, size: Pixels) -> TextRenderingMode {
+        self.text.recommended_rendering_mode(font, size)
+    }
+}
+
+#[::core::prelude::v1::test]
+fn the_last_page_names_shortcuts_as_settings_does() {
+    let name = "the_last_page_names_shortcuts_as_settings_does";
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let keep = |text| -> Arc<dyn PlatformTextSystem> { Arc::new(Shaped { text, lines: lines.clone() }) };
+    steps::tests::with_walkthrough_text(module_path!(), name, crate::motion::Style::Off, keep, |workspace, cx| {
+        lines.lock().unwrap().clear();
+        workspace.update(cx, |ws, _, _| ws.onboarding_steps.insert("b1".into(), "finish".into())).unwrap();
+        steps::tests::draw(cx);
+        let shown = lines.lock().unwrap();
+        for title in ["Command Palette", "Change Session", "Split Pane Right"] {
+            assert!(shown.iter().any(|line| line == title), "no {title:?} among {shown:?}");
+        }
     });
 }
 
 #[::core::prelude::v1::test]
-fn appearance_footer_routes_keyboard_and_rejects_a_stale_release() {
-    use crate::workspace::{
-        bind_keys,
-        tests::{focused_pane_view, with_test_workspace},
-    };
-
-    let name = "appearance_footer_routes_keyboard_and_rejects_a_stale_release";
-    with_test_workspace(module_path!(), name, |workspace, app| {
-        bind_keys(app);
-        workspace
-            .update(app, |ws, window, cx| {
-                crate::workspace::tests::show_test_session(ws, "appearance-fixture");
-                let mut snapshot = focused_pane_view(FLAVOR);
-                let layer = &mut snapshot["windows"][0]["layers"][0];
-                layer["kind"] = json!("tiled");
-                layer["layout"] = json!({"block_id": "b1"});
-                crate::workspace::tests::show_test_snapshot(ws, snapshot);
-                crate::workspace::tests::mark_test_attached(ws);
-                ws.onboarding_steps.insert("b1".into(), "appearance".into());
-                ws.surface.focus.focus(window, cx);
-            })
-            .unwrap();
-
-        let draw = |app: &mut App| {
-            app.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
-        };
-        let handles = |app: &App| {
-            let focus = workspace.read(app).unwrap().current_footer_focus().expect("a placed footer");
-            assert!(focus.page == FooterPage::Appearance);
-            (focus.first.clone(), focus.second.clone())
-        };
-        let send = |app: &mut App, key: &'static str, down: bool, up: bool| {
-            app.update_window(workspace.into(), |_, window, cx| {
-                let keystroke = Keystroke::parse(key).unwrap();
-                if down {
-                    window.dispatch_event(
-                        PlatformInput::KeyDown(KeyDownEvent {
-                            keystroke: keystroke.clone(),
-                            is_held: false,
-                            prefer_character_input: false,
-                        }),
-                        cx,
-                    );
-                }
-                if up {
-                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
-                }
-            })
-            .unwrap();
-        };
-        let stroke = |app: &mut App, key, expected: &FocusHandle| {
-            draw(app);
-            send(app, key, true, true);
-            app.update_window(workspace.into(), |_, window, _| {
-                assert!(expected.is_focused(window), "wrong focus after {key}");
-            })
-            .unwrap();
-        };
-        draw(app);
-        draw(app);
-        let (back, advance) = handles(app);
-        let pane = workspace.read(app).unwrap().surface.focus.clone();
-        workspace
-            .update(app, |ws, window, cx| {
-                gpui_kit::EntityInputHandler::replace_and_mark_text_in_range(ws, None, "", None, window, cx);
-            })
-            .unwrap();
-        send(app, "multi_key", true, true);
-        stroke(app, "tab", &pane);
-        workspace
-            .update(app, |ws, window, cx| {
-                gpui_kit::EntityInputHandler::replace_and_mark_text_in_range(ws, None, "´", None, window, cx);
-            })
-            .unwrap();
-        stroke(app, "shift-tab", &pane);
-        workspace.update(app, gpui_kit::EntityInputHandler::unmark_text).unwrap();
-        stroke(app, "tab", &back);
-        stroke(app, "tab", &advance);
-        stroke(app, "shift-tab", &back);
-        draw(app);
-        send(app, "space", true, true);
-        assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Welcome));
-        draw(app);
-
-        workspace
-            .update(app, |ws, _, _| {
-                ws.onboarding_steps.insert("b1".into(), "appearance".into());
-            })
-            .unwrap();
-        draw(app);
-        let (back, advance) = handles(app);
-        stroke(app, "tab", &back);
-        stroke(app, "tab", &advance);
-        draw(app);
-        send(app, "enter", true, false);
-        workspace
-            .update(app, |ws, _, _| {
-                // The old frame may still dispatch key-up while another session has taken over.
-                crate::workspace::tests::show_test_session(ws, "other-fixture");
-            })
-            .unwrap();
-        assert!(workspace.read(app).unwrap().current_footer_focus().is_none());
-        send(app, "enter", false, true);
-        assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Appearance));
-
-        workspace
-            .update(app, |ws, window, cx| {
-                crate::workspace::tests::show_test_session(ws, "appearance-fixture");
-                ws.surface.focus.focus(window, cx);
-            })
-            .unwrap();
-        draw(app);
-        let (back, advance) = handles(app);
-        stroke(app, "tab", &back);
-        stroke(app, "tab", &advance);
-        draw(app);
-        send(app, "enter", true, false);
-        workspace
-            .update(app, |ws, window, _| {
-                // Change only the accepted step while the old frame still owns focus.
-                ws.onboarding_steps.insert("b1".into(), String::new());
-                assert!(advance.is_focused(window));
-                assert!(ws.current_footer_focus().is_none());
-            })
-            .unwrap();
-        send(app, "enter", false, true);
-        assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Welcome));
-
-        draw(app);
-        let welcome = workspace
-            .update(app, |ws, window, cx| {
-                let focus = ws.current_footer_focus().expect("the new Welcome footer rendered");
-                assert!(focus.page == FooterPage::Welcome);
-                assert!(focus.first != advance);
-                let first = focus.first.clone();
-                ws.surface.focus.focus(window, cx);
-                first
-            })
-            .unwrap();
-        stroke(app, "tab", &welcome);
-        draw(app);
-        send(app, "space", true, true);
-        assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Appearance));
-
-        draw(app);
-        let (back, advance) = handles(app);
-        stroke(app, "tab", &back);
-        stroke(app, "tab", &advance);
-        draw(app);
-        send(app, "enter", true, true);
-        // Check the result, then restore Appearance before teardown can render Agents and start its probe.
-        assert_eq!(workspace.read(app).unwrap().onboarding_steps.get("b1").map(String::as_str), Some("agents"));
-        workspace
-            .update(app, |ws, _, _| {
-                ws.onboarding_steps.insert("b1".into(), "appearance".into());
-            })
-            .unwrap();
+fn the_appearance_step_draws_every_choice() {
+    let name = "the_appearance_step_draws_every_choice";
+    crate::workspace::tests::with_test_clipboard_workspace(module_path!(), name, |workspace, app| {
+        app.update(|cx| {
+            workspace.update(cx, |ws, _, _| steps::tests::show_walkthrough(ws, "appearance")).unwrap();
+        });
+        drawings::tests::assert_drawn(workspace.into(), app);
     });
 }
 
@@ -325,7 +173,7 @@ fn first_name_reads_the_gecos_field() {
 
 #[::core::prelude::v1::test]
 fn walkthrough_offers_every_toolbar_layout() {
-    let mut offered: Vec<_> = TOOLBAR_LAYOUT_SEGMENTS.iter().map(|c| c.2.key()).collect();
+    let mut offered: Vec<_> = TOOLBAR_LAYOUT_TILES.iter().map(|c| c.1.key()).collect();
     let mut all: Vec<_> = crate::settings::ToolbarLayout::ALL.iter().map(|l| l.key()).collect();
     offered.sort_unstable();
     all.sort_unstable();

@@ -1,4 +1,4 @@
-use super::{Theme, kit, strip_groups, strip_offset_by};
+use super::{Theme, catalog_tile_offset, kit, strip_groups};
 
 const CUSTOM: [&str; 3] = ["Custom A", "Custom B", "Custom C"];
 const BUILT_IN: [&str; 3] = ["Built-in A", "Built-in B", "Built-in C"];
@@ -62,7 +62,7 @@ fn strip_offset_puts_the_selected_tile_at_the_left_edge() {
     let one_tile_and_separator = kit::THEME_TILE_W + 21.0;
     for count in [0, 1, 3] {
         let list = theme_list(count, &BUILT_IN);
-        let offset = |name| strip_offset_by(&list, name, custom);
+        let offset = |name| catalog_tile_offset(&list, name, custom).unwrap_or(0.0);
         assert_eq!(offset(CUSTOM[0]), 0.0);
         let default_x = if count == 0 {
             assert_eq!(offset(CUSTOM[2]), 0.0);
