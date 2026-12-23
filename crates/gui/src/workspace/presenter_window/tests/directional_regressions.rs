@@ -1,5 +1,8 @@
 use super::*;
-use crate::workspace::tests::{open_test_workspace, test_workspace_child};
+use crate::{
+    keys::{self, AltGr},
+    workspace::tests::{open_test_workspace, test_workspace_child},
+};
 use gpui_kit::TestApp;
 
 fn fixture(name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut TestApp)) {
@@ -52,5 +55,50 @@ fn refused_forwarded_press_cannot_repeat() {
         assert!(ordered.try_recv().is_err(), "the second press must be refused");
         assert!(app.read(|cx| owner.read(cx).unwrap().repeat_for("f6", None).is_none()), "refused press can repeat");
         drop(first);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_holds_literal_altgr_repeats_without_sending_a_release() {
+    fixture("tab_window_holds_literal_altgr_repeats_without_sending_a_release", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } = tab_window_move(owner, app);
+        app.update(|cx| {
+            presenter
+                .update(cx, |this, window, cx| {
+                    let mut keystroke = Keystroke::parse("q").unwrap();
+                    keystroke.key_char = Some("@".into());
+                    terminal_keys::TEST_DOWN.set(Some(24));
+                    keys::TEST_PHYSICAL.set(Some(keys::physical(24, u32::from('q'), false, Some(AltGr::Text))));
+                    for is_held in [false, true, true] {
+                        this.key_down(
+                            &KeyDownEvent { keystroke: keystroke.clone(), is_held, prefer_character_input: false },
+                            window,
+                            cx,
+                        );
+                    }
+                    keys::TEST_PHYSICAL.set(None);
+                    terminal_keys::TEST_DOWN.set(None);
+                })
+                .unwrap()
+        });
+        tab_release(app, presenter, "q", 24);
+        assert_eq!(hold_len(app, owner, surface), Some(4), "three literal keys and their local key-up");
+        admit(app, owner, hold_view(2, ALT));
+        paint(app, presenter);
+        reply(&rt, &mut peer, &mut messages, owner, app, surface, &focus, json!({"revision": 2}));
+        drain(app, owner);
+        rt.block_on(async {
+            for action in ["press", "repeat", "repeat"] {
+                let request = next_input(&mut peer).await;
+                assert_eq!(request["method"], "client.key", "{request}");
+                assert_eq!(request["payload"]["block_id"], ALT, "{request}");
+                let key = &request["payload"]["key"];
+                assert_eq!(key["key"], "unidentified");
+                assert_eq!(key["text"], "@");
+                assert_eq!(key["action"], action);
+                answer_request(&mut peer, &request, json!({"handled": false})).await;
+            }
+            expect_nothing(&mut peer).await;
+        });
     });
 }
