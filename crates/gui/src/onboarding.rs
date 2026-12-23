@@ -1,7 +1,4 @@
-//! The first-run walkthrough. It is an ordinary Rex session, labeled as the
-//! Rex app labels it, that starts with an onboarding block as its only pane;
-//! terminals can open beside it. The pages below are drawn over that pane, and
-//! the block keeps the step so it survives a window closing and opening again.
+//! The first-run walkthrough: a Rex session whose onboarding block keeps the step, with the pages drawn over its pane.
 
 use std::{
     fs,
@@ -302,12 +299,10 @@ async fn launch_migration(
 /// A handler for a button or link.
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Below this pane height the picture shrinks, so more of the card shows above
-/// the Back and Continue row at 900x620.
+/// Below this pane height the picture shrinks, so more of the card shows above the buttons.
 const SHORT_PANE: f32 = 700.0;
 
-/// The picture's side on a step: large where it is most of the page, small
-/// above a tall card.
+/// The picture's side on a step: large where it is most of the page, small above a tall card.
 fn hero_side(step: &str, short: bool) -> f32 {
     match (step, short) {
         ("appearance" | "agents" | "migrate", false) => 64.0,
@@ -328,9 +323,7 @@ const FINISH_SHORTCUTS: [Command; 3] = [Command::OpenPalette, Command::OpenSessi
 /// Between the pictures in a row of choices.
 const CHOICE_GAP: f32 = 12.0;
 
-/// What a step draws over the walkthrough's pane under the picture: a title
-/// and a line under it, an optional card, and the actions that stay in view
-/// below the scrolling part.
+/// What a step draws under the picture. The footer stays in view while the rest scrolls.
 struct Page {
     title: &'static str,
     subtitle: &'static str,
@@ -376,8 +369,7 @@ impl RenderOnce for PageContent {
     }
 }
 
-/// The app icon, with a check on the finish page, as the Mac app ends.
-/// `check` is how much of the check shows.
+/// The app icon. `check` is how much of the finish page's check shows.
 fn app_hero(theme: &Theme, side: f32, check: f32) -> AnyElement {
     let badge = side * 0.3;
     div()
@@ -430,8 +422,7 @@ fn subtitle(theme: &Theme, text: &str) -> AnyElement {
         .into_any_element()
 }
 
-/// A card no wider than `width`, set off from the page by its ground, with a
-/// hairline between sections. High contrast gives it an edge as well.
+/// A card no wider than `width`, with a hairline between sections and, in high contrast, an edge.
 fn card(theme: &Theme, width: f32, sections: Vec<AnyElement>) -> AnyElement {
     let line = kit::hairline(theme);
     div()
@@ -936,8 +927,7 @@ impl Workspace {
             .children(
                 page.card.map(|card| div().w_full().mt(px(18.0)).flex().justify_center().opacity(opacity).child(card)),
             );
-        // The content scrolls on its own and the actions stay below it, so a
-        // short pane never pushes Back and Continue out of view.
+        // The actions stay below the scrolling content, so a short pane never pushes Back and Continue out of view.
         let reveal = self.onboarding_stops.as_ref().filter(|_| at.live).map(|stops| stops.reveal.clone());
         let content = PageContent { head, reveal, thumb_colors: scrollbars::ThumbColors::new(theme) };
         let drawn = div()

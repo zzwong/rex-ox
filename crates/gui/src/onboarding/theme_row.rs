@@ -1,5 +1,4 @@
-//! Where the walkthrough's theme row is scrolled to. Opening the step puts the
-//! picked theme in the middle; picking another scrolls to it.
+//! Where the walkthrough's theme row is scrolled to: with the picked theme in the middle.
 
 use std::time::Instant;
 
@@ -13,8 +12,7 @@ use crate::{
 
 const TILE_STEP: f32 = THEME_TILE_W + CHOICE_GAP;
 
-/// The scroll offset that puts tile `index` of `count` in the middle of a row
-/// `width` wide, or as near as the row's ends allow.
+/// The offset that puts tile `index` in the middle of a row `width` wide, as near as the row's ends allow.
 pub(super) fn centered(index: usize, count: usize, width: f32) -> f32 {
     let content = 2.0 * CARD_PADDING + count as f32 * TILE_STEP - CHOICE_GAP;
     let left = CARD_PADDING + index as f32 * TILE_STEP - (width - THEME_TILE_W) / 2.0;
@@ -47,8 +45,7 @@ impl RowMotion {
         Self { want: Want::Place, target: None, x: Spring::pixels(0.0, THEME_ROW) }
     }
 
-    /// Goes to tile `target` if it isn't where the row last went, or, with
-    /// `show`, if it is out of view.
+    /// Goes to tile `target` if the row last went elsewhere or, with `show`, if the tile is out of view.
     pub fn aim(&mut self, target: Option<usize>, show: bool) {
         let changed = std::mem::replace(&mut self.target, target) != target;
         if self.want == Want::Rest && (changed || show) {

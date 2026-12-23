@@ -101,11 +101,9 @@ pub const SESSION_FOLD: Feel = Feel::Span(0.13);
 pub const DRAG_PILL: Feel = Feel::Span(0.05);
 /// A toolbar tab growing from nothing or shrinking back to it.
 pub const TOOLBAR_TAB: Feel = Feel::Span(0.27);
-/// The walkthrough's picture, heading and main button going to their places
-/// on the next step, while the rest of that step fades in.
+/// The walkthrough's picture, heading and main button going to their places on the next step.
 pub const STEP_CHANGE: Feel = Feel::Span(0.28);
-/// The step before it fading out: quicker, so two pages of text never read
-/// as one.
+/// The step before it fading out: quicker, so two pages of text never read as one.
 pub const STEP_LEAVE: Feel = Feel::Span(0.14);
 /// The walkthrough's theme row bringing the picked theme to its middle.
 pub const THEME_ROW: Feel = Feel::Span(0.17);
@@ -124,8 +122,7 @@ impl Beat {
     }
 }
 
-/// The first launch's opening. It is one scene played by the clock, so it
-/// takes as long in Natural as in Snappy.
+/// The first launch's opening: one scene played by the clock, as long in Natural as in Snappy.
 pub mod opening {
     use super::Beat;
 

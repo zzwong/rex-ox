@@ -1,5 +1,4 @@
-//! The small window drawings that stand for a color scheme or a toolbar
-//! layout, in Settings and in the walkthrough. Nobody needs to read the tabs.
+//! The small window drawings for a color scheme or toolbar layout. Nobody needs to read their tabs.
 
 use gpui_kit::{prelude::*, *};
 
