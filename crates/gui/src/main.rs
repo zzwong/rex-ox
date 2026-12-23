@@ -103,6 +103,7 @@ mod tailnet;
 mod term;
 #[cfg(feature = "terminal-bench")]
 mod terminal_bench;
+mod terminal_icons;
 mod text_field_chrome;
 mod theme;
 mod themes;
@@ -275,6 +276,7 @@ fn main() -> Result<ExitCode> {
     if platform.text_system().last_resort_font_id(&gpui_kit::Font::default()).is_none() {
         bail!("no usable font is installed; install one, such as DejaVu Sans, and start rex-gui again");
     }
+    terminal_icons::install(&*platform.text_system());
     let platform: Rc<dyn gpui_kit::Platform> = if quiet {
         Rc::new(updates::restart::quiet::RestorePlatform(platform, Cell::new(targets.as_ref().map_or(0, Vec::len))))
     } else {

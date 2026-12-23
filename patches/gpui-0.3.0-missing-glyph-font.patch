@@ -1,0 +1,33 @@
+diff --git a/vendor/gpui/src/platform.rs b/vendor/gpui/src/platform.rs
+index b4327ff2..af83bfb3 100644
+--- a/vendor/gpui/src/platform.rs
++++ b/vendor/gpui/src/platform.rs
+@@ -1702,6 +1702,12 @@ pub trait PlatformDispatcher: Send + Sync {
+ #[expect(missing_docs)]
+ pub trait PlatformTextSystem: Send + Sync {
+     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
++    /// Sets a private face for eligible, unresolved single-character glyphs before first layout.
++    fn set_missing_glyph_font(&self, _bytes: &'static [u8], _eligible: fn(char) -> bool) {}
++    /// Returns the private face's ID if it has been loaded.
++    fn missing_glyph_font(&self) -> Option<FontId> {
++        None
++    }
+     /// Installs a nonblocking sink for unresolved grapheme clusters.
+     fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
+     /// Get all available font names.
+diff --git a/vendor/gpui/src/text_system.rs b/vendor/gpui/src/text_system.rs
+index 1bbbe7d0..c3a18888 100644
+--- a/vendor/gpui/src/text_system.rs
++++ b/vendor/gpui/src/text_system.rs
+@@ -311,6 +311,11 @@ impl TextSystem {
+         Ok(())
+     }
+ 
++    /// Returns the private missing-glyph font's ID if it has been loaded.
++    pub fn missing_glyph_font(&self) -> Option<FontId> {
++        self.platform_text_system.missing_glyph_font()
++    }
++
+     /// Takes the receiver for missing-glyph reports.
+     ///
+     /// Only one receiver is available for each text system. Returns `None` when

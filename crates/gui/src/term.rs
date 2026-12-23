@@ -98,6 +98,13 @@ pub struct RowPaint {
     pub sprites: Vec<SpriteCell>,
 }
 
+impl RowPaint {
+    pub fn bg_at(&self, col: u16) -> Option<u32> {
+        let i = self.bgs.partition_point(|&(start, _, _)| start <= col);
+        self.bgs[..i].last().filter(|&&(start, len, _)| col < start.saturating_add(len)).map(|&(_, _, rgb)| rgb)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CursorShape {
     Block,
