@@ -876,8 +876,7 @@ impl Workspace {
         self.focus_pane(&block, cx);
         if on_header.is_some() {
             if main && ev.button == MouseButton::Left {
-                let kind = if pill.as_ref() == Some(&block) { "pane-drag" } else { "header" };
-                if self.double_click(&format!("{kind}:{block}")) {
+                if self.double_click(&format!("header:{block}")) {
                     self.command_on(&block, Command::RenamePane, window, cx);
                 } else if self.settings.toolbar_layout.has_sidebar() && pill.is_none() {
                     // An overlay can block a pane drag without turning its title into a window grip.

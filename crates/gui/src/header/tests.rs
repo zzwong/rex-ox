@@ -227,8 +227,8 @@ fn handle_has_room_after_sidebar_toggle_and_controls_or_is_omitted() {
 }
 
 impl Workspace {
-    pub(crate) fn test_main_resting_title_end(&self, block: &str, pane: Bounds<Pixels>, window: &mut Window) -> Pixels {
-        // Main shapes inactive titles without button or icon reservations.
+    pub(crate) fn test_resting_title_end(&self, block: &str, pane: Bounds<Pixels>, window: &mut Window) -> Pixels {
+        // A resting title has no room reserved for buttons or the drag handle.
         let layout = self.tiled_header_layout(block, bar(pane), None);
         let base = self.block_presentation(block).title;
         let title = HeaderTitle { base: &base, host: self.pane_host_label(block) };
