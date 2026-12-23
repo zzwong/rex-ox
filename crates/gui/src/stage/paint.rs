@@ -1532,7 +1532,14 @@ fn paint_term(
         p.push(theme.fg);
         p
     });
+    let grid_ink = |y, row| crate::terminal_icons::GridInk {
+        row,
+        cols: f.cols,
+        cursor_col: cursor.filter(|c| usize::from(c.row) == y).map(|c| c.col),
+        cell: cell_size,
+    };
     for (y, row) in rows().enumerate() {
+        let grid_ink = grid_ink(y, row);
         let selection = selection_at(y);
         let cuts = cuts(y, row, selection.as_ref());
         let selected_ink = |col| selection.as_ref().and_then(|s| s.ink_at(col));
@@ -1553,7 +1560,7 @@ fn paint_term(
                 // While Find has a query, the text it didn't match steps back.
                 let ink = if dim { crate::match_paint::dim(ink) } else { ink };
                 let line = set_span(&piece, m, ink, window.text_system());
-                let _ = line.paint(at(piece.col, y), lh, TextAlign::Left, None, window, cx);
+                grid_ink.paint(&line, &piece, at(piece.col, y), window, cx);
             };
             // Keep unrelated row cuts out of the shaper and Find's scratch space.
             let cuts = span.interior_cuts(&cuts);
@@ -1596,7 +1603,7 @@ fn paint_term(
                             continue;
                         }
                         let line = set_span(&piece, m, ink, window.text_system());
-                        let _ = line.paint(at(piece.col, y), lh, TextAlign::Left, None, window, cx);
+                        grid_ink(y, row).paint(&line, &piece, at(piece.col, y), window, cx);
                     }
                 }
                 for sp in &row.sprites {
@@ -1673,7 +1680,7 @@ fn paint_term(
                     let cells = if span.wide { 2 } else { 1 };
                     let one = Span { text: ch, cells, col: cur.col, starts: vec![0], ..span.clone() };
                     let line = set_span(&one, m, ink, window.text_system());
-                    let _ = line.paint(cell.origin, lh, TextAlign::Left, None, window, cx);
+                    grid_ink(usize::from(cur.row), row).paint(&line, &one, cell.origin, window, cx);
                 }
             } else if let Some(sp) = row.sprites.iter().find(|s| s.col == cur.col) {
                 paint_sprite_cell(sp, cell.origin, size(width, lh), ink, window);

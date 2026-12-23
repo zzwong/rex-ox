@@ -1,0 +1,133 @@
+diff --git a/vendor/gpui_renderer_wgpu/src/cosmic_text_system.rs b/vendor/gpui_renderer_wgpu/src/cosmic_text_system.rs
+index 7d457fa0..a4fa32c8 100644
+--- a/vendor/gpui_renderer_wgpu/src/cosmic_text_system.rs
++++ b/vendor/gpui_renderer_wgpu/src/cosmic_text_system.rs
+@@ -60,6 +60,8 @@ struct LoadedFontKey {
+     font: FontKey,
+ }
+ 
++type GlyphEligibility = fn(char) -> bool;
++
+ struct CosmicTextSystemState {
+     font_system: FontSystem,
+     scratch: ShapeBuffer,
+@@ -83,6 +85,8 @@ struct CosmicTextSystemState {
+     preferred_ui_family: String,
+     system_ui_fallback: Option<String>,
+     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
++    pending_missing_glyph_font: Option<(&'static [u8], GlyphEligibility)>,
++    missing_glyph_font: Option<(FontId, GlyphEligibility)>,
+ }
+ 
+ struct GlyphRaster {
+@@ -274,6 +278,8 @@ impl CosmicTextSystem {
+             preferred_ui_family: preferred_ui_family.to_owned(),
+             system_ui_fallback: None,
+             missing_glyph_sink: None,
++            pending_missing_glyph_font: None,
++            missing_glyph_font: None,
+         }))
+     }
+ 
+@@ -303,6 +309,8 @@ impl CosmicTextSystem {
+             preferred_ui_family: preferred_ui_family.to_owned(),
+             system_ui_fallback: None,
+             missing_glyph_sink: None,
++            pending_missing_glyph_font: None,
++            missing_glyph_font: None,
+         }))
+     }
+ }
+@@ -312,6 +320,14 @@ impl PlatformTextSystem for CosmicTextSystem {
+         self.0.write().add_fonts(fonts)
+     }
+ 
++    fn set_missing_glyph_font(&self, bytes: &'static [u8], eligible: fn(char) -> bool) {
++        self.0.write().pending_missing_glyph_font = Some((bytes, eligible));
++    }
++
++    fn missing_glyph_font(&self) -> Option<FontId> {
++        self.0.read().missing_glyph_font.map(|(id, _)| id)
++    }
++
+     fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
+         self.0.write().missing_glyph_sink = sink;
+     }
+@@ -985,7 +1001,7 @@ impl CosmicTextSystemState {
+     ) -> Result<FontId> {
+         let database_id = self.original_face(database_id);
+         let font = self.loaded_font(metadata);
+-        let base = if font.font.id() == database_id {
++        let base = if database_id == DatabaseId::dummy() || font.font.id() == database_id {
+             font.base_id
+         } else {
+             self.fallback_base(database_id)?
+@@ -1026,6 +1042,60 @@ impl CosmicTextSystemState {
+         Ok(base)
+     }
+ 
++    fn private_glyph_font(&mut self, ch: char) -> Option<FontId> {
++        if let Some((id, eligible)) = self.missing_glyph_font {
++            return eligible(ch).then_some(id);
++        }
++        let (bytes, eligible) = self.pending_missing_glyph_font.filter(|(_, eligible)| eligible(ch))?;
++        self.pending_missing_glyph_font = None;
++        // A separate database keeps this face out of lookup, automatic fallback and font pickers.
++        let mut db = cosmic_text::fontdb::Database::new();
++        let faces = db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
++        let font = Arc::new(CosmicTextFont::new(&db, *faces.first()?, Weight::NORMAL)?);
++        let id = FontId(self.loaded_fonts.len());
++        self.loaded_fonts.push(FontEntry::Drawable(LoadedFont {
++            base_id: id,
++            font,
++            features: CosmicFontFeatures::new(),
++            #[cfg(target_os = "linux")]
++            has_color_tables: false,
++            #[cfg(target_os = "linux")]
++            emoji_family: false,
++            #[cfg(not(target_os = "linux"))]
++            has_color_glyphs: false,
++            user_fallback_chain: Arc::from([]),
++            variable_weight: None,
++            coords: SmallVec::new(),
++        }));
++        self.missing_glyph_font = Some((id, eligible));
++        Some(id)
++    }
++
++    fn fill_missing_glyphs(&mut self, line: &mut ShapeLine, text: &str) {
++        if text.is_ascii() || (self.pending_missing_glyph_font.is_none() && self.missing_glyph_font.is_none()) {
++            return;
++        }
++        for glyph in line.spans.iter_mut().flat_map(|span| &mut span.words).flat_map(|word| &mut word.glyphs) {
++            if glyph.glyph_id != 0 {
++                continue;
++            }
++            let Some(cluster) = text.get(glyph.start..glyph.end) else { continue };
++            let mut chars = cluster.chars();
++            let (Some(ch), None) = (chars.next(), chars.next()) else { continue };
++            let Some(id) = self.private_glyph_font(ch) else { continue };
++            let Some(glyph_id) = self.glyph_for_char(id, ch) else { continue };
++            let std::result::Result::Ok(advance) = self.advance(id, glyph_id) else { continue };
++            // Keep the existing line metrics; only the missing glyph and its horizontal advance change.
++            glyph.glyph_id = glyph_id.0 as u16;
++            glyph.font_id = DatabaseId::dummy();
++            glyph.metadata = id.0;
++            glyph.font_weight = Weight::NORMAL;
++            glyph.x_advance = advance.width / f32::from(self.loaded_font(id).font.metrics().units_per_em);
++            glyph.x_offset = 0.;
++            glyph.y_offset = 0.;
++        }
++    }
++
+     fn retry_fallback_clusters(
+         &self,
+         text: &str,
+@@ -1229,6 +1299,7 @@ impl CosmicTextSystemState {
+         }
+         #[cfg(target_os = "linux")]
+         let emoji = self.select_emoji(&mut line, text, font_runs, font_size);
++        self.fill_missing_glyphs(&mut line, text);
+         let mut layout_lines = Vec::with_capacity(1);
+         line.layout_to_buffer(
+             &mut self.scratch,

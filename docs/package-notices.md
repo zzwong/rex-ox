@@ -18,6 +18,7 @@ redistribution clearance.
 | `crates/gui/assets/marks/colour/lua.svg` | One SVG carrier containing the unmodified official Lua logo PNG from the Lua 5.4.8 release. [Lua.org's logo terms](https://www.lua.org/images/) allow copying and redistribution, including commercial use, subject to their conditions. Copyright © 1998 Lua.org. Graphic design by Alexandre Nakonechnyj. The terms and source hashes ship in [Program mark sources](../crates/gui/assets/marks/SOURCES.md#notices). |
 | Official colour program marks from `crates/gui/assets/marks/colour/` | Ninety upstream SVGs ship alongside the retained masks and the Lua logo. The Buck2 file omits editor export metadata, and the Boundary file adjusts the `viewBox` to centre the symbol. [Program mark sources](../crates/gui/assets/marks/SOURCES.md#official-colour-svgs) records the pinned sources, retrieval dates, hashes, attributions, policy labels, and licence and trademark notices. Of the 91 rows, 22 record policy `silent`, 33 `restricted` and 4 `permits`; the other 31 carry a source policy link or `None recorded`, and Lua's row records the logo terms. Silent and restricted files are retained without a grant. The four files recorded under CC BY-NC-SA 4.0 (`julia.svg`, `vite.svg`, `vitest.svg` and `vite-plus.svg`) ship unmodified with that licence and its notice, by maintainer decision. The record points to the exact Corresponding Source for the MPL-2.0 Helix and Syncthing SVGs. |
 | Terminal themes from `crates/gui/assets/themes/` | Twenty-eight unchanged Ghostty theme files from iTerm2-Color-Schemes, the same files as Ghostty 1.4.0's theme pack. [Terminal theme sources](../crates/gui/assets/themes/SOURCES.md) records each file's pinned source, SHA-256, licence and copyright line. It ships the collection's MIT notice, twelve upstream MIT notices, and the Apache-2.0 text for the three TokyoNight files. Gruvbox's upstream declares MIT in `package.json` without a licence file or copyright line, so the record ships the MIT text without one. |
+| Terminal icon font from `crates/gui/assets/fonts/` | `rex-gui` embeds the unmodified Symbols Nerd Font Regular v3.5.1. [Font sources](../crates/gui/assets/fonts/SOURCES.md) and the [full notices](../crates/gui/assets/fonts/NOTICES.txt) ship with the package notices. They record MIT, CC BY 4.0, Apache-2.0, Unlicense, SIL OFL 1.1 and the retained Bitstream Vera terms. |
 | Chrome and Settings | The GPUI Kit Assets 1.0.0 inventory contains 154 unique SVGs. It includes 142 exact Lucide 1.43.0 files and six retained Lucide variants, covered by `LICENSE-LUCIDE` (ISC and Feather MIT). The seven shell command icons are among the exact files. Microsoft Fluent's MIT attribution ships for the 16 derived glyphs. The six original glyphs and two masks use the app's `LICENSE`. The six other Kit fallback drawings are retained as recorded below. |
 | `packaging/linux/icons/hicolor/` | Retained by project decision: the introducing change did not record a grant for the launcher illustration. The eight PNGs are sizes of the same illustration. The GUI embeds the 128 and 256 px images, a picture cut from the 512 px one, and `assets/empty/robot.svg`, an outline traced from the illustration. |
 | Modified GPUI | `gpui`, `gpui_platform_linux` and `gpui_renderer_wgpu` use the published 0.3.0 sources plus the patches listed in `patches/README.md`; `gpui-base` 1.0.0 uses `745edb5b11f99f3d6cbb22530395a07cdb383c57`. The modification summary and Apache-2.0 terms ship. |
@@ -53,6 +54,8 @@ another licence review. The tag includes `CC-BY-3.0`, `CC-BY-4.0`,
 `CC-BY-SA-2.5` and `CC-BY-SA-4.0` for the official colour logos,
 `CC-BY-NC-SA-4.0` for the Julia, Vite, Vitest and Vite+ masks and colour
 files, and `FSL-1.1-MIT` for the Crush mask and colour file.
+For the terminal icon font it includes `OFL-1.1-RFN`, `OFL-1.1-no-RFN`,
+`Bitstream-Vera` and `Unlicense` in addition to the terms already listed.
 `THIRD-PARTY-NOTICES.txt` carries the detailed artwork terms, including the
 Lua logo terms and terms specific to the retained masks. The tag does not
 assign a licence to undocumented artwork.
@@ -186,8 +189,8 @@ decision to retain or replace the asset.
 
 The generator needs the active Rust toolchain's `rust-docs` component; this
 supplies the standard library's copyright inventory and standard texts.
-`review.toml` binds the names and bytes of the marks and glyphs and their
-source records, masks, launcher PNGs, the opening's picture and outline,
+`review.toml` binds the names and bytes of the marks, glyphs, fonts and
+their source records, masks, launcher PNGs, the opening's picture and outline,
 selected and default Kit icons, notice snapshots, and modified crates. A
 change to any of these groups requires a review of its disposition before
 updating the digest. Review the effective RPM terms again if the inputs or
