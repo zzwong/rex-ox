@@ -471,12 +471,20 @@ impl Workspace {
             }
             Outcome::Moved { .. } => self.discard_tab_move_keys(),
             Outcome::NotConfirmed => {
+                let front = self.tab_transfers.typing.is_some() && source == self.shown_id();
                 self.discard_tab_move_keys();
                 self.toast(NOT_CONFIRMED, true);
                 // Reconnect already refreshes the sessions; never use the old RPC generation.
                 if stamp.current(self) {
                     for session in [source, destination] {
-                        self.refresh_tab_session(&session, u64::MAX);
+                        if front && session == self.shown_id() {
+                            // The source may already have a different server focus.
+                            self.displayed.announce(&session, self.view_floor());
+                            self.displayed.retry_stalled_refresh();
+                            self.refresh_announced_view();
+                        } else {
+                            self.refresh_tab_session(&session, u64::MAX);
+                        }
                     }
                 }
             }
@@ -498,8 +506,11 @@ impl Workspace {
         for (session, revision) in revisions {
             self.displayed.announce(session, *revision);
             self.sidebar_state.note_tab_transfer(session, *revision);
-            if session != self.shown_id() || self.view_floor() < *revision {
+            if session != self.shown_id() {
                 self.refresh_tab_session(session, *revision);
+            } else if self.view_floor() < *revision {
+                self.displayed.retry_stalled_refresh();
+                self.refresh_announced_view();
             }
         }
     }
