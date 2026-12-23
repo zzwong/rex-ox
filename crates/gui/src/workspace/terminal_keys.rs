@@ -147,10 +147,14 @@ impl Workspace {
             self.clear_repeat_for_press(press);
             return;
         }
-        if self.reject_pending_session_input(cx)
-            || self.main_window_input_pending()
-            || !self.server_focus_matches_main()
-        {
+        if self.reject_pending_session_input(cx) {
+            return;
+        }
+        if self.main_window_input_pending() {
+            self.clear_repeat_for_press(press);
+            return;
+        }
+        if !self.server_focus_matches_main() {
             return;
         }
         let Some(target) = captured.unwrap_or_else(|| self.main_surface_target(cx)).filter(|t| t.is_current(self))

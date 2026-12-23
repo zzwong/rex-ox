@@ -333,15 +333,18 @@ impl PresenterWindow {
                 self.marked = None;
                 self.empty_preedit = EmptyPreedit::Idle;
                 let composed = self.composition.take();
+                let position = position
+                    .filter(|_| composed.is_none())
+                    .map(|position| PhysicalKey { pair_release: false, ..position });
                 let surface = SurfaceKey::Presenter(self.token);
                 let _ = self.owner.update(cx, |ws, cx| {
                     let refused = if composed.is_some() {
                         ws.refuse_during_directional_hold(surface, directional_hold::TEXT_NOT_SENT, cx)
                     } else {
-                        ws.hold_directional_key(surface, &mut self.held, &key, &[], None, cx)
+                        ws.hold_directional_key(surface, &mut self.held, &key, &[], position, cx)
                     };
                     if !refused {
-                        ws.send_surface_key(&mut self.held, composed.unwrap_or(target), key, &[], None, cx);
+                        ws.send_surface_key(&mut self.held, composed.unwrap_or(target), key, &[], position, cx);
                     }
                 });
                 window.prevent_default();

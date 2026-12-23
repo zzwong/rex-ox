@@ -2442,10 +2442,10 @@ pane again, even after the hold expires.
 When the view Rex named hasn't arrived 3 seconds after the move,
 `rex-gui` reads the session once. A failed read or an older view leaves
 the floor in place. Each notice shows once per hold. Repeats and releases
-wait with held presses that carry a physical key identity. Literal AltGr
-text in tab and pane windows lacks that identity, so its held press does
-not repeat. Repeats and releases of keys pressed before the move take
-the route they would take without the hold.
+wait with held presses that carry a physical key identity. AltGr text
+uses that identity locally without sending a physical key name or a
+release to Rex. Repeats and releases of keys pressed before the move
+take the route they would take without the hold.
 
 Both clients compare layout fractions from the server view. Pane gaps,
 minimum drawn sizes and cell rounding do not change the result. A pane

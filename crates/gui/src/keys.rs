@@ -53,7 +53,16 @@ pub(crate) fn physical(code: u32, unshifted: u32, shift: bool, altgr: Option<Alt
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_PHYSICAL: std::cell::Cell<Option<Physical>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn current_physical() -> Option<Physical> {
+    #[cfg(test)]
+    if let Some(physical) = TEST_PHYSICAL.get() {
+        return Some(physical);
+    }
     gpui_linux::last_key_info().map(|(code, u)| {
         let altgr = gpui_linux::last_key_altgr()
             .then(|| if gpui_linux::last_key_altgr_text() { AltGr::Text } else { AltGr::Held });
