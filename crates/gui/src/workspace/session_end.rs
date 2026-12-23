@@ -118,11 +118,16 @@ impl Workspace {
     /// The shown session is gone: show the one that took its place in the
     /// list, or the one before it, or a new one, but make at most one.
     pub(super) fn shown_session_closed(&mut self) {
-        if !self.switches.is_handover_from(self.displayed.shown_id()) {
+        let successor = self.displayed.successor(&self.sessions);
+        let keep_error = self.toast.as_ref().is_some_and(|toast| toast.danger)
+            && !self.is_switching()
+            && self.switches.navigation == self.navigation
+            && successor.is_some()
+            && self.switches.destination.as_deref() == successor;
+        if !keep_error && !self.switches.is_handover_from(self.displayed.shown_id()) {
             let warn = !self.ending.contains(self.displayed.shown_id());
             self.toast(format!("{} was closed", self.session_label()), warn);
         }
-        let successor = self.displayed.successor(&self.sessions);
         match self.switches.next_after_destroy(self.displayed.shown_id(), successor, self.navigation) {
             Some(DestroyedSuccessor::Switch(id)) => self.request_session_switch(id, None),
             Some(DestroyedSuccessor::Create) => self.replace_last_session(),
