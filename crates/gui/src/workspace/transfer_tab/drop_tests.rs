@@ -8,15 +8,21 @@ use gpui_kit::{
     App, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
     VisualTestContext, Window, WindowHandle, point, px, size,
 };
+use ordered_queue::OrderedRx;
+use tokio::runtime::Runtime;
 
-fn fixture(
+fn fixture(name: &str, run: impl FnOnce(WindowHandle<Workspace>, &mut VisualTestContext, &mut OrderedRx)) {
+    fixture_with_peer(name, |handle, cx, mut jobs, _, _, _| run(handle, cx, &mut jobs));
+}
+
+fn fixture_with_peer(
     name: &str,
-    run: impl FnOnce(WindowHandle<Workspace>, &mut VisualTestContext, &mut ordered_queue::OrderedRx),
+    run: impl FnOnce(WindowHandle<Workspace>, &mut VisualTestContext, OrderedRx, &Runtime, &Control, TestPeer),
 ) {
     with_test_native_input_workspace(module_path!(), name, |handle, cx| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _events, _peer) = rt.block_on(test_control_peer());
-        let (queue, mut jobs) = ordered_queue::channel();
+        let (ctl, _events, peer) = rt.block_on(test_control_peer());
+        let (queue, jobs) = ordered_queue::channel();
         cx.simulate_resize(size(px(1000.0), px(700.0)));
         handle
             .update(cx, |ws, _, _| {
@@ -30,7 +36,7 @@ fn fixture(
             })
             .unwrap();
         draw(cx);
-        run(handle, cx, &mut jobs);
+        run(handle, cx, jobs, &rt, &ctl, peer);
         ctl.close();
     });
 }
@@ -149,7 +155,8 @@ fn a_quick_drag_lands_in_the_slot_under_the_pointer_on_the_right() {
 
 #[::core::prelude::v1::test]
 fn a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once() {
-    fixture("a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once", |ws, cx, jobs| {
+    let name = "a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once";
+    fixture_with_peer(name, |ws, cx, mut jobs, rt, ctl, mut peer| {
         let (from, to) = (at(cx, "sidebar-title:w:other"), slot(cx, "session-name:birch", 0, 0.25));
         drag(cx, from, to, SLOW);
         assert_eq!(target(ws, cx).unwrap().before.as_deref(), Some("b1"));
@@ -159,8 +166,6 @@ fn a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once() {
         release(cx, to);
         let Ok(Ordered::TransferTab(mut job, _)) = jobs.try_recv() else { panic!("the drop sent no move") };
 
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
         let mut refuse = |job: &TransferTab, code: &str| {
             let mut args = json!({"session_id": "s", "window_id": "other", "to_session_id": "birch", "focus": false});
             if let Some(before) = &job.before {
@@ -184,7 +189,6 @@ fn a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once() {
             let Outcome::Refused(said) = refuse(&job, code) else { panic!("{code} is a refusal") };
             assert_eq!(said, format!("Couldn't move the tab: {code}: before window window:01a2"));
         }
-        ctl.close();
         ws.update(cx, |ws, _, cx| {
             let stamp = Stamp { incarnation: ws.incarnation(), connection: ws.accepted_epoch() };
             ws.tab_transferred(stamp, outcome, cx);
@@ -193,7 +197,7 @@ fn a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once() {
             assert!(!ws.tab_transfer_pending());
         })
         .unwrap();
-        assert_unmoved(ws, cx, jobs, "refused");
+        assert_unmoved(ws, cx, &mut jobs, "refused");
     });
 }
 
@@ -287,32 +291,19 @@ fn an_old_tab_list_takes_no_drop_between_its_tabs() {
             assert_eq!(said.as_deref(), Some("Waiting for the session to update"));
             assert_unmoved(ws, cx, jobs, "an old list");
         }
-        let mut lands = |cx: &mut VisualTestContext, to, before: Option<&str>| {
-            drag(cx, from, to, SLOW);
-            release(cx, to);
-            let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("the drop sent no move") };
-            assert_eq!((job.destination.as_str(), job.before.as_deref()), ("birch", before));
-            ws.update(cx, |ws, _, _| ws.tab_transfers.pending = None).unwrap();
-        };
-        lands(cx, name, None);
-        ws.update(cx, |ws, _, _| ws.sidebar_state.cache_view("birch", &view("birch", 9, &["b1", "b3", "b2"]))).unwrap();
-        draw(cx);
-        let to = slot(cx, "session-name:birch", 1, 0.25);
-        lands(cx, to, Some("b3"));
+        drag(cx, from, name, SLOW);
+        release(cx, name);
+        let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("the drop sent no move") };
+        assert_eq!((job.destination.as_str(), job.before.as_deref()), ("birch", None));
     });
 }
 
 #[::core::prelude::v1::test]
 fn a_refused_drop_reads_an_old_tab_list_again_once() {
-    fixture("a_refused_drop_reads_an_old_tab_list_again_once", |ws, cx, _| {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
-        let (queue, mut jobs) = ordered_queue::channel();
+    let name = "a_refused_drop_reads_an_old_tab_list_again_once";
+    fixture_with_peer(name, |ws, cx, mut jobs, rt, _, mut peer| {
         let (tx, mut replies) = mpsc::unbounded_channel();
         ws.update(cx, |ws, _, _| {
-            show_active(ws, &ctl, rt.handle(), queue);
-            load_sessions(ws, &["s", "birch", "d"]);
-            ws.sidebar_state.cache_view("birch", &view("birch", 4, &["b1", "b2"]));
             ws.msg_tx = tx;
             ws.sidebar_state.note_tab_transfer("birch", 9);
             ws.refresh_tab_session("birch", 9);
@@ -372,7 +363,6 @@ fn a_refused_drop_reads_an_old_tab_list_again_once() {
         release(cx, to);
         let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("the drop sent no move") };
         assert_eq!((job.destination.as_str(), job.before.as_deref()), ("birch", Some("b3")));
-        ctl.close();
     });
 }
 

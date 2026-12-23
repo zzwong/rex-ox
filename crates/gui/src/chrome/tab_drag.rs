@@ -527,7 +527,7 @@ impl TabReorder {
             let source = drag.track.session().to_owned();
             return Some(Drop::Transfer { scope: drag.scope, source, tab: drag.tab, target });
         }
-        if self.labels.line().is_some() {
+        if self.slot_line_shown() {
             return None;
         }
         let frame = drag.frame?;
