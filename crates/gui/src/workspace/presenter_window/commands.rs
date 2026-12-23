@@ -522,7 +522,7 @@ impl Workspace {
         let interface = self.high_contrast.then(|| self.interface_theme());
         let overlay_theme = interface.as_ref().unwrap_or(&theme);
         let menu = self.context_menu_overlay(overlay_theme, origin, viewport, now, &mut animating, cx);
-        let notice = self.pane_window_notice_overlay(cx);
+        let notice = self.pane_window_notice_overlay(window, cx);
         let overlays = self
             .pane_rename_overlay(overlay_theme, origin, viewport, cx)
             .into_iter()
@@ -537,35 +537,49 @@ impl Workspace {
         overlays
     }
 
-    fn pane_window_notice_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn pane_window_notice_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::theme::color;
         use gpui_kit::{InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px};
 
         let text = self.surface.pane_window_notice?;
         let key = self.surface.key;
+        let inset = px(8.0);
+        let max_height =
+            (crate::chrome::content_frame(window).size.height - px(crate::chrome::TITLE_H) - inset).max(px(0.0));
+        let text_height = (max_height - 2.0 * (inset + px(1.0))).max(px(0.0));
         Some(
             crate::bounds::watching(
                 div()
                     .absolute()
-                    .top(px(8.))
-                    .left(px(8.))
-                    .right(px(8.))
+                    .top(inset)
+                    .left(inset)
+                    .right(inset)
+                    .max_h(max_height)
                     .occlude()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .p(px(8.))
+                    .when(max_height < px(80.0), |d| d.items_start())
+                    .gap(inset)
+                    .p(inset)
                     .border_1()
                     .border_color(color(self.theme.danger))
                     .rounded(px(6.))
                     .bg(color(self.theme.raised))
                     .text_color(color(self.theme.text))
-                    .child(div().flex_1().child(text))
-                    .child(div().id("pane-window-notice-dismiss").cursor_pointer().child("Dismiss").on_click(
-                        cx.listener(move |ws, _, _, cx| {
-                            ws.with_surface(key, |ws| ws.surface.pane_window_notice = None);
-                            cx.notify();
-                        }),
+                    .child(div().flex_1().min_w_0().max_h(text_height).overflow_hidden().child(text))
+                    .child(crate::bounds::watching(
+                        div()
+                            .id("pane-window-notice-dismiss")
+                            .debug_selector(|| "pane-window-notice-dismiss".into())
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .child("Dismiss")
+                            .on_click(cx.listener(move |ws, _, _, cx| {
+                                ws.with_surface(key, |ws| ws.surface.pane_window_notice = None);
+                                cx.notify();
+                            })),
+                        "pane-window-notice-dismiss",
                     )),
                 "pane-window-notice",
             )

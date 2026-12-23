@@ -185,6 +185,26 @@ fn follows_omarchy_theme_directory_swaps_and_a_switch_while_closed() {
 }
 
 #[test]
+fn missing_config_stops_following_before_its_colors_expire() {
+    let mut previous = Palettes::default();
+    previous.light.theme.bg = 0x101010;
+    previous.dark.theme.bg = 0x202020;
+    previous.light.from_config = true;
+    previous.dark.from_config = true;
+    let now = Instant::now();
+    let due = now + REMOVED;
+
+    assert!(removal_palette(now, due, &previous, false).is_none());
+    let held = removal_palette(now, due, &previous, true).expect("publish missing config during grace");
+    for dark in [false, true] {
+        assert!(!held.slot(dark).from_config);
+        assert_eq!(held.slot(dark).theme.bg, previous.slot(dark).theme.bg);
+    }
+    assert!(removal_palette(due - Duration::from_millis(1), due, &held, true).is_none());
+    assert!(removal_palette(due, due, &held, true).unwrap().same_presentation(&Palettes::default()));
+}
+
+#[test]
 fn removing_the_colors_or_the_config_goes_back_to_the_apps_own_themes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -198,15 +218,17 @@ fn removing_the_colors_or_the_config_goes_back_to_the_apps_own_themes() {
             fs::remove_file(&config).unwrap();
         } else {
             fs::write(&config, "font-size = 11\n").unwrap();
+            reader.unchanged();
         }
-        reader.unchanged();
         let deadline = Instant::now() + REMOVED + Duration::from_secs(5);
-        while !reader.value.has_changed().unwrap() {
+        let pair = loop {
+            let pair = reader.value.borrow_and_update().clone();
+            if pair.same_presentation(&Palettes::default()) {
+                break pair;
+            }
             assert!(Instant::now() < deadline, "waiting for the app's own themes");
             thread::sleep(Duration::from_millis(10));
-        }
-        let pair = reader.value.borrow_and_update().clone();
-        assert!(pair.same_presentation(&Palettes::default()));
+        };
         assert!([false, true].map(|dark| pair.slot(dark).from_config).into_iter().all(|followed| !followed));
         reader.unchanged();
     }
@@ -334,7 +356,7 @@ fn superseded_or_stopped_scan_cannot_publish() {
                         pair.dark.theme.bg = 0x123456;
                     }
                     scans += 1;
-                    Resolution { palettes: Ok(Some(pair)), dependencies: BTreeSet::new() }
+                    Resolution { palettes: Ok(Some(pair)), config_missing: false, dependencies: BTreeSet::new() }
                 },
                 &signal,
                 &send,

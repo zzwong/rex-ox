@@ -13,7 +13,7 @@ use crate::{
 
 mod hover_tips;
 mod title_card;
-pub(crate) use hover_tips::{HoverCallbacks, HoverTips, SidebarOverlay};
+pub(crate) use hover_tips::{HoverCallbacks, HoverTips, SIDEBAR_CLOSE_PREFIX, SidebarOverlay};
 
 /// How long a pointer rests on a control before its tooltip comes up. Every
 /// tooltip in the window keeps the same pace.

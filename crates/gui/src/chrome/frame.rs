@@ -332,7 +332,7 @@ pub(crate) fn visible_frame(window: &Window) -> Bounds<Pixels> {
 }
 
 /// The workspace's absolute children start inside the client frame's rim.
-pub(super) fn content_frame(window: &Window) -> Bounds<Pixels> {
+pub(crate) fn content_frame(window: &Window) -> Bounds<Pixels> {
     let decorations = window.window_decorations();
     let mut insets = client_frame_insets(decorations);
     if let Decorations::Client { tiling } = decorations {

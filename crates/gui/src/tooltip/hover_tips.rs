@@ -97,10 +97,20 @@ impl HoverCallbacks {
     }
 }
 
+pub(crate) const SIDEBAR_CLOSE_PREFIX: &str = "sidebar-close:";
+
+/// The sidebar close button the pointer last moved over.
+struct CloseRest {
+    key: String,
+    at: Point<Pixels>,
+    replaced: bool,
+}
+
 pub(crate) struct HoverTips {
     callbacks: HoverCallbacks,
     shown: Option<Shown>,
     dismissed: Option<String>,
+    close_rest: Option<CloseRest>,
 }
 
 pub(crate) struct Shown {
@@ -128,7 +138,7 @@ impl HoverTips {
     }
 
     fn new(callbacks: HoverCallbacks) -> Self {
-        Self { callbacks, shown: None, dismissed: None }
+        Self { callbacks, shown: None, dismissed: None, close_rest: None }
     }
 
     pub(crate) fn begin_frame(&self, window: &Window) {
@@ -152,6 +162,15 @@ impl HoverTips {
         self.reconcile(window_key(window), window.mouse_position(), sidebar_tabs)
     }
 
+    /// Notes a pointer move over a sidebar close button. True if a held tooltip can start now.
+    pub(crate) fn sidebar_close_moved(&mut self, key: &str, at: Point<Pixels>) -> bool {
+        if self.close_rest.as_ref().is_some_and(|rest| rest.at == at) {
+            return false;
+        }
+        let rest = CloseRest { key: key.to_owned(), at, replaced: false };
+        self.close_rest.replace(rest).is_some_and(|rest| rest.replaced)
+    }
+
     // A new rest needs a frame when the delay expires, even without pointer motion.
     fn reconcile(&mut self, id: u64, p: Point<Pixels>, sidebar_tabs: bool) -> bool {
         let mut hover = self.callbacks.latest(id);
@@ -173,6 +192,13 @@ impl HoverTips {
                     hover = self.callbacks.latest(id);
                 }
             }
+        }
+        if let Some(rest) = self.close_rest.as_mut().filter(|rest| rest.at == p)
+            && hover.as_ref().is_some_and(|tip| tip.key.starts_with(SIDEBAR_CLOSE_PREFIX) && tip.key != rest.key)
+        {
+            // A row that slid under a still pointer waits for the pointer to move.
+            rest.replaced = true;
+            hover = None;
         }
         // Keep the card on the way across the close button without taking away the button's tooltip.
         if sidebar_tabs

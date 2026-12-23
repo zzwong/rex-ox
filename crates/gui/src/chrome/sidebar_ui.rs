@@ -425,7 +425,8 @@ impl Workspace {
         }
         let drop_target = (self.pane_drag_captures_pointer() && host.is_current && session == self.shown_id())
             .then(|| tab.to_owned());
-        let (tip_key, guard_key) = (key.clone(), key.clone());
+        let tip_key = format!("{}{key}", crate::tooltip::SIDEBAR_CLOSE_PREFIX);
+        let (moved_key, guard_key) = (tip_key.clone(), key.clone());
         let probed = SharedString::from(key);
         let button = slot
             .flex()
@@ -452,6 +453,11 @@ impl Workspace {
                     }
                 })
             })
+            .on_mouse_move(cx.listener(move |ws, ev: &MouseMoveEvent, window, _| {
+                if ws.hover_tips.sidebar_close_moved(&moved_key, ev.position) {
+                    window.refresh();
+                }
+            }))
             .on_click(cx.listener(move |ws, ev: &ClickEvent, window, cx| {
                 if matches!(ev, ClickEvent::Mouse(_)) && !ws.close_guard.take_press(&guard_key) {
                     return;
@@ -848,6 +854,94 @@ mod tests {
                 assert!(hovered.is_none_or(|key| !key.ends_with("close:fixture:fixture-tab-1")));
                 draw_once(cx);
                 assert!(workspace.update(cx, |ws, _, _| ws.hover_tips.shown().is_none()).unwrap());
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_replacement_sidebar_close_tooltip_waits_for_pointer_motion() {
+        use crate::workspace::tests::install_test_switch;
+
+        let view = |revision: u64, tabs: &[&str]| {
+            json!({
+                "session_id": "fixture", "revision": revision, "active_window_id": tabs[0],
+                "windows": tabs.iter().map(|id| json!({"window_id": id, "label": "Lab Tab"})).collect::<Vec<_>>(),
+            })
+        };
+        crate::workspace::tests::with_test_text_workspace(
+            module_path!(),
+            "a_replacement_sidebar_close_tooltip_waits_for_pointer_motion",
+            |_| std::sync::Arc::new(::gpui::NoopTextSystem::new()),
+            |workspace, cx| {
+                cx.simulate_resize(size(px(1000.0), px(700.0)));
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        ws.settings.toolbar_layout = ToolbarLayout::Left;
+                        ws.settings.toolbar_behavior = ToolbarBehavior::AlwaysShow;
+                        ws.sidebar_open = true;
+                        ws.motion = Style::Off;
+                        assert!(install_test_switch(ws, "fixture", view(1, &["one", "two", "three", "four"]), cx));
+                        ws.sessions.load(
+                            vec![rex_core::session::SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                            0,
+                            ws.sessions.epoch(),
+                        );
+                    })
+                    .unwrap();
+                let draw = |cx: &mut VisualTestContext| {
+                    for _ in 0..4 {
+                        cx.update(|window, cx| {
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                        });
+                    }
+                };
+                let close_tip =
+                    |cx: &mut VisualTestContext| {
+                        workspace
+                            .update(cx, |ws, _, _| {
+                                ws.hover_tips.shown().filter(|shown| matches!(&shown.hover.body,
+                            crate::tooltip::Body::Text { label, .. } if label == crate::toolbar::CLOSE_TAB
+                        )).map(|shown| shown.hover.key.clone())
+                            })
+                            .unwrap()
+                    };
+                draw(cx);
+                let row = cx.debug_bounds("sidebar-title:w:two").unwrap().center();
+                cx.simulate_mouse_move(row, None, Modifiers::default());
+                draw(cx);
+                let at = cx.debug_bounds("debug-sidebar-close:fixture:two").unwrap().center();
+                cx.simulate_mouse_move(at, None, Modifiers::default());
+                draw(cx);
+                assert!(close_tip(cx).unwrap().ends_with(":close:fixture:two"));
+                workspace
+                    .update(cx, |ws, _, _| {
+                        ws.hover_tips.make_due_for_test();
+                    })
+                    .unwrap();
+                draw(cx);
+                workspace.update(cx, |ws, _, _| ws.on_view(view(2, &["one", "three", "four"]))).unwrap();
+                draw(cx);
+                assert!(cx.debug_bounds("debug-sidebar-close:fixture:three").unwrap().contains(&at));
+                assert_eq!(close_tip(cx), None, "a replacement must not start the delay at a still pointer");
+                let dx = gpui_kit::point(px(1.0), px(0.0));
+                cx.simulate_mouse_move(at + dx, None, Modifiers::default());
+                assert!(
+                    close_tip(cx).is_some_and(|tip| tip.ends_with(":close:fixture:three")),
+                    "motion alone must draw the frame that starts the replacement's delay"
+                );
+                let key = close_tip(cx).unwrap();
+                assert!(
+                    !workspace.update(cx, |ws, _, _| ws.hover_tips.sidebar_close_moved(&key, at + dx * 2.0)).unwrap(),
+                    "ordinary motion over the button must not redraw"
+                );
+                let other_row = cx.debug_bounds("sidebar-title:w:one").unwrap().center();
+                cx.simulate_mouse_move(other_row, None, Modifiers::default());
+                draw(cx);
+                let other = cx.debug_bounds("debug-sidebar-close:fixture:one").unwrap().center();
+                cx.simulate_mouse_move(other, None, Modifiers::default());
+                draw(cx);
+                assert!(close_tip(cx).unwrap().ends_with(":close:fixture:one"));
             },
         );
     }

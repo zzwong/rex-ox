@@ -20,6 +20,7 @@ mod key_release;
 
 mod focus_restore;
 mod key_focus;
+mod notices;
 mod opening;
 mod pointer_focus;
 mod window_lifecycle;

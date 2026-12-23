@@ -1011,7 +1011,7 @@ mod tests {
     };
     use crate::{
         settings::{ColorScheme, Settings},
-        settings_window::Section,
+        settings_window::{Page, Section},
         theme::Theme,
         themes,
         workspace::tests::{with_test_native_input_workspace, with_test_workspace},
@@ -1296,6 +1296,53 @@ mod tests {
                 .unwrap();
             assert_eq!(shown_columns(settings, cx), [2, 1]);
         });
+    }
+
+    #[test]
+    fn returning_to_themes_does_not_show_a_known_missing_ghostty_source() {
+        use crate::{desktop_theme, ghostty_config::source::follow::Palettes};
+
+        let name = "returning_to_themes_does_not_show_a_known_missing_ghostty_source";
+        crate::workspace::tests::with_test_text_workspace(
+            module_path!(),
+            name,
+            |_| std::sync::Arc::new(::gpui::NoopTextSystem::new()),
+            |workspace, cx| {
+                let mut pair = Palettes::default();
+                pair.dark.from_config = true;
+                pair.dark.theme.bg = 0x243648;
+                let (publish, palettes) = tokio::sync::watch::channel(std::sync::Arc::new(pair));
+                cx.update(|_, cx| desktop_theme::install(palettes, cx));
+                let data = Settings { color_scheme: ColorScheme::Dark, ..Settings::default() };
+                let settings = open_themes(workspace, &data, &["Kiln", "Nord"], cx);
+                let visit = |cx: &mut VisualTestContext| {
+                    settings
+                        .update(cx, |sw, _, cx| {
+                            sw.navigate(Page::Section(Section::Interface), cx);
+                            sw.navigate(Page::Section(Section::Themes), cx);
+                            use_catalog(sw, &["Kiln", "Nord"]);
+                        })
+                        .unwrap();
+                    shown_columns(settings, cx)
+                };
+                assert_eq!(visit(cx), [3, 1], "an unchanged source stays visible on the first frame");
+
+                let now = std::time::Instant::now();
+                let due = now + std::time::Duration::from_secs(2);
+                let previous = desktop_theme::snapshot();
+                assert!(desktop_theme::removal_palette(now, due, &previous, false).is_none());
+                let removed = desktop_theme::removal_palette(now, due, &previous, true);
+                if let Some(palette) = removed {
+                    publish.send_replace(palette.into());
+                }
+                assert_eq!(visit(cx), [2, 1], "do not claim to follow a source known to be missing");
+                assert_eq!(
+                    settings.update(cx, |sw, _, _| sw.theme.bg).unwrap(),
+                    0x243648,
+                    "keep the colors during the grace period"
+                );
+            },
+        );
     }
 
     #[test]

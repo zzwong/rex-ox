@@ -32,7 +32,7 @@ pub(crate) use frame::{
 #[cfg(test)]
 pub(crate) use frame::{GROUP_GAP, TestButtonLayout};
 pub use frame::{client_frame_insets, frame_corner_radii, frame_viewport, window_frame};
-pub(crate) use frame::{frame_content_radii, frame_resize_clearance, visible_frame};
+pub(crate) use frame::{content_frame, frame_content_radii, frame_resize_clearance, visible_frame};
 #[cfg(test)]
 pub(crate) use hover::CLOSE_READY;
 pub(crate) use hover::CloseGuard;
