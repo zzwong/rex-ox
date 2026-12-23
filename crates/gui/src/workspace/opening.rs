@@ -243,11 +243,6 @@ impl Workspace {
         !explicit && !crate::settings::Settings::file_exists()
     }
 
-    /// Whether the window starts anew instead of coming back from an earlier run.
-    pub(crate) fn opens_fresh(opening: &Opening) -> bool {
-        !matches!(opening, Opening::Restore(_) | Opening::Transferred { .. })
-    }
-
     /// Whether the window has a message, an error or a question for the user, which nothing may cover.
     pub(crate) fn needs_the_user(&self, window: &Window) -> bool {
         let connected = matches!(self.status(), Link::Connecting | Link::Up | Link::Restored(_));

@@ -18,8 +18,6 @@ mod stops;
 mod theme_row;
 
 pub(crate) use appearance::ThemeStrip;
-#[cfg(test)]
-pub(crate) use opening::Offered;
 pub(crate) use opening::Opening;
 pub(crate) use steps::StepMotion;
 use steps::{Part, StepPage, travelers};
@@ -105,10 +103,6 @@ pub fn prev(step: &str) -> &'static str {
         Some(at) => STEPS[at.saturating_sub(1)],
         None => "",
     }
-}
-
-fn past_first_page(step: &str) -> bool {
-    STEPS[1..].contains(&step)
 }
 
 fn agents_setup_naming(status: &Result<SkillStatus, String>, settings: &Settings) -> Option<bool> {
@@ -771,26 +765,13 @@ impl Workspace {
     /// Moves the walkthrough and remembers the step without waiting for the
     /// server to say it changed.
     fn set_onboarding_step(&mut self, block: &str, step: &str, cx: &mut Context<Self>) {
-        self.note_onboarding_step(block.to_owned(), step.to_owned());
+        self.onboarding_steps.insert(block.to_owned(), step.to_owned());
         let session = self.shown_id().to_owned();
         self.call(
             "com.superlogical.onboarding.set_step",
             json!({"session_id": session, "block_id": block, "args": {"step": step}}),
         );
         cx.notify();
-    }
-
-    pub(crate) fn note_onboarding_step(&mut self, block: String, step: String) {
-        if past_first_page(&step) {
-            opening::miss();
-        }
-        self.onboarding_steps.insert(block, step);
-    }
-
-    /// The step of the walkthrough in the session shown, once the server has said.
-    fn shown_onboarding_step(&self) -> Option<&str> {
-        let block = session::blocks(self.snapshot().raw()).find(|b| is_onboarding(b))?;
-        self.onboarding_steps.get(block["block_id"].as_str()?).map(String::as_str)
     }
 
     /// Asks the walkthrough for the step of any of its blocks seen for the
@@ -818,7 +799,7 @@ impl Workspace {
     pub fn onboarding_step_changed(&mut self, ev: &Value, cx: &mut Context<Self>) {
         let Some(block) = ev["block_id"].as_str() else { return };
         let step = ev["payload"]["step"].as_str().unwrap_or_default().to_owned();
-        self.note_onboarding_step(block.to_owned(), step);
+        self.onboarding_steps.insert(block.to_owned(), step);
         cx.notify();
     }
 
@@ -841,7 +822,8 @@ impl Workspace {
         Some(
             canvas(
                 move |_, window, cx| {
-                    let (rect, mut page) = workspace.update(cx, |ws, cx| ws.onboarding_page_at_pane(&theme, window, cx))?;
+                    let (rect, mut page) =
+                        workspace.update(cx, |ws, cx| ws.onboarding_page_at_pane(&theme, window, cx))?;
                     page.prepaint_as_root(rect.origin, rect.size.map(AvailableSpace::Definite), window, cx);
                     Some(page)
                 },
