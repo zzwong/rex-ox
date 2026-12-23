@@ -23,15 +23,43 @@ fn plays(destination: Opening, template: WindowHandle<Workspace>, cx: &mut App) 
     launch(&destination, template, cx).read(cx).unwrap().opening.is_some()
 }
 
+fn start_a_new_run(cx: &mut App) {
+    if cx.has_global::<crate::onboarding::Offered>() {
+        cx.remove_global::<crate::onboarding::Offered>();
+    }
+}
+
+/// Whether the first window of a run of its own does.
+fn plays_in_a_new_run(destination: Opening, template: WindowHandle<Workspace>, cx: &mut App) -> bool {
+    start_a_new_run(cx);
+    plays(destination, template, cx)
+}
+
 #[::core::prelude::v1::test]
 fn the_first_launch_plays_the_opening_before_the_desktop_answers() {
     let name = "the_first_launch_plays_the_opening_before_the_desktop_answers";
     with_test_workspace(module_path!(), name, |template, cx| {
         desktop_a11y::expect_answer(cx);
         assert!(cx.global::<SystemMotion>().0 == Style::Off && cx.has_global::<MotionUnknown>());
-        assert!(!plays(Opening::Pick(Some("lab".into())), template, cx), "an asked-for session has no walkthrough");
-        assert!(plays(Opening::Pick(None), template, cx));
-        assert!(!plays(Opening::Restore("lab".into()), template, cx), "a window put back is no first launch");
+        let state = crate::last_session::state_dir().unwrap();
+        let start = |left: &[&str]| {
+            let _ = std::fs::remove_dir_all(&state);
+            std::fs::create_dir_all(&state).unwrap();
+            left.iter().for_each(|name| std::fs::write(state.join(name), "{}").unwrap());
+        };
+        start(&[]);
+        let asked_for = Opening::Pick(Some("lab".into()));
+        assert!(!plays_in_a_new_run(asked_for, template, cx), "an asked-for session has no walkthrough");
+        start(&[]);
+        assert!(plays_in_a_new_run(Opening::Pick(None), template, cx));
+        start(&[]);
+        assert!(
+            !plays_in_a_new_run(Opening::Restore("lab".into()), template, cx),
+            "a window put back is no first launch"
+        );
+        start(&["last-session.json", "opening-due"]);
+        assert!(plays_in_a_new_run(Opening::Restore("lab".into()), template, cx), "the launch before put it off");
+        assert!(!plays(Opening::Pick(None), template, cx), "a second window is no first launch");
     });
 }
 
@@ -43,7 +71,7 @@ fn someone_from_an_earlier_version_does_not_get_the_opening() {
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(state.join("last-session.json"), "{}").unwrap();
         assert!(!crate::settings::Settings::file_exists());
-        assert!(!plays(Opening::Pick(None), template, cx));
+        assert!(!plays_in_a_new_run(Opening::Pick(None), template, cx));
     });
 }
 
@@ -78,6 +106,7 @@ fn nothing_for_the_user_waits_behind_the_opening() {
             ("a failed start", |ws, _, _| ws.on_initial_failure(StartupFailure::unconfirmed(Unconfirmed::Create))),
         ];
         for (what, tell) in tell {
+            start_a_new_run(cx);
             let window = launch(&Opening::Pick(None), template, cx);
             let draw = |cx: &mut App| {
                 cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();

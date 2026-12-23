@@ -432,8 +432,8 @@ impl Workspace {
             onboarding_migration: HashMap::new(),
             onboarding_themes: Default::default(),
             onboarding_motion: Default::default(),
-            opening: first_run
-                .then(|| crate::onboarding::Opening::first_launch(fresh, animation, window, cx))
+            opening: (role == WorkspaceRole::Normal && opening.is_some())
+                .then(|| crate::onboarding::Opening::first_launch(first_run, fresh, animation, window, cx))
                 .flatten(),
             onboarding_stops: None,
             onboarding_return: None,

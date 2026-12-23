@@ -1151,7 +1151,7 @@ impl Workspace {
             Msg::OnboardingStep { block, step } => {
                 // A walkthrough picked up where it was left opens on its step.
                 self.onboarding_motion.cut();
-                self.onboarding_steps.insert(block, step);
+                self.note_onboarding_step(block, step);
             }
             Msg::Keymap { client, incarnation, connection, request, value, ready } => {
                 if incarnation != self.incarnation()

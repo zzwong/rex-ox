@@ -140,7 +140,7 @@ pub mod opening {
     /// The outline opening onto the page, and the end of the scene.
     pub const GROW: Beat = Beat { from: 0.90, to: 1.20 };
     pub const AMBER_OUT: Beat = Beat { from: 0.975, to: 1.17 };
-    /// How long the window stays dark for the desktop to say whether it wants motion.
+    /// How long the window waits in the dark to learn whether the opening may play.
     pub const DESKTOP_WAIT: f32 = 0.3;
     /// How long the lit robot waits for a page that isn't ready.
     pub const LONGEST_WAIT: f32 = 2.0;

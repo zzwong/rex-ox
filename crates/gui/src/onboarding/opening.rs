@@ -8,7 +8,7 @@ use gpui_kit::{prelude::*, *};
 use rex_core::session;
 
 use self::art::{Art, GLOW, Light, glow};
-use super::is_onboarding;
+use super::{is_onboarding, past_first_page};
 use crate::{
     icons::APP_LOGO,
     motion::{self, MotionUnknown, Style, ease_out_cubic, opening as beats},
@@ -19,11 +19,12 @@ use crate::{
 
 mod art;
 
-/// Its presence says the opening has started once. It isn't a setting: a
-/// settings file would make the next launch skip a walkthrough not yet finished.
+/// Its presence says the opening has had its one chance, whether it played or a
+/// page showed without it. It isn't a setting: a settings file would make the
+/// next launch skip a walkthrough not yet finished.
 const PLAYED: &str = "opening-played";
-/// Left by a launch whose desktop was too slow to allow the opening, so that
-/// the next launch may still play it.
+/// Left by a launch whose desktop never said whether it allows motion, so that
+/// the next launch may still play the opening.
 const DUE: &str = "opening-due";
 /// What only an earlier run leaves in the state directory. Someone with any of
 /// it has used the app before, even without a settings file.
@@ -44,7 +45,7 @@ fn is_due(state_dir: &Path) -> bool {
     !has(PLAYED) && (has(DUE) || !EARLIER_RUN.into_iter().any(has))
 }
 
-/// Records that the opening has played, or says that it already had.
+/// Uses up the opening's one chance, or says that it already was.
 fn claim(state_dir: &Path) -> io::Result<bool> {
     fs::create_dir_all(state_dir)?;
     match fs::OpenOptions::new().write(true).create_new(true).open(state_dir.join(PLAYED)) {
@@ -60,6 +61,12 @@ fn claim(state_dir: &Path) -> io::Result<bool> {
 fn put_off(state_dir: &Path) -> io::Result<()> {
     fs::create_dir_all(state_dir)?;
     fs::write(state_dir.join(DUE), "")
+}
+
+/// Lets go of a chance an earlier launch left, now that the walkthrough has
+/// gone past the page the opening opens onto.
+pub(super) fn miss() {
+    record(|dir| if dir.join(DUE).exists() { claim(dir) } else { Ok(false) });
 }
 
 /// Does `work` in the state directory, or says why the opening can't be recorded there.
@@ -80,7 +87,7 @@ struct Clock {
 }
 
 impl Clock {
-    /// Whether the desktop still has time to say if it wants motion.
+    /// Whether there is still time to learn if the opening may play.
     fn waits(&mut self, now: Instant) -> bool {
         let asked = *self.asked.get_or_insert(now);
         now.saturating_duration_since(asked).as_secs_f32() < beats::DESKTOP_WAIT
@@ -134,8 +141,15 @@ impl Look {
     }
 }
 
+/// Set once a window of this run has had its chance at the opening.
+pub(crate) struct Offered;
+
+impl Global for Offered {}
+
 pub(crate) struct Opening {
     art: Art,
+    /// An earlier launch left it, so the walkthrough may be past its first page.
+    put_off: bool,
     clock: Clock,
     robot: Option<(Light, Arc<RenderImage>)>,
     glow: Option<(f32, Arc<RenderImage>)>,
@@ -143,18 +157,26 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
-    /// The opening for a window that opens the walkthrough by itself, if it
-    /// has yet to play. `fresh` is false for a window put back from an earlier run.
+    /// The opening for the first window of a run, if it has yet to play and
+    /// that window opens the `walkthrough` by itself. `fresh` is false for a
+    /// window put back from an earlier run, which gets it only if that run put it off.
     pub(crate) fn first_launch(
+        walkthrough: bool,
         fresh: bool,
         setting: AnimationStyle,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Option<Self> {
+        if cx.has_global::<Offered>() {
+            return None;
+        }
+        cx.set_global(Offered);
+        let dir = crate::last_session::state_dir().filter(|dir| is_due(dir))?;
+        let put_off = dir.join(DUE).exists();
         let moves = !motion::opted_out(setting)
             && (motion::configured(setting, cx) != Style::Off || cx.has_global::<MotionUnknown>());
-        let due = crate::last_session::state_dir().is_some_and(|dir| is_due(&dir));
-        if !fresh || !moves || !due || window.is_a11y_active() {
+        if !walkthrough || !(fresh || put_off) || !moves || window.is_a11y_active() {
+            record(claim);
             return None;
         }
         let art = Art::load().inspect_err(|error| eprintln!("rex-gui: Could not load the opening: {error:#}")).ok()?;
@@ -170,7 +192,7 @@ impl Opening {
                 window.prevent_default();
             }
         });
-        Some(Self { art, clock: Clock::default(), robot: None, glow: None, _keys: keys })
+        Some(Self { art, put_off, clock: Clock::default(), robot: None, glow: None, _keys: keys })
     }
 
     /// Moves on to `now`, or none once it is over. It counts as played from
@@ -180,16 +202,6 @@ impl Opening {
             return None;
         }
         self.clock.step(ready, now)
-    }
-
-    /// Whether to stay in the dark for the desktop's answer. Without one in
-    /// time the page shows, and the opening is left for the next launch.
-    fn waits(&mut self, now: Instant) -> bool {
-        let waits = self.clock.waits(now);
-        if !waits {
-            record(put_off);
-        }
-        waits
     }
 
     /// The pictures for `look`, made again only when the light has changed.
@@ -308,6 +320,7 @@ impl Workspace {
     /// Ends the opening where it is and says whether there was one.
     pub(crate) fn end_opening(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(mut opening) = self.opening.take() else { return false };
+        record(claim);
         opening.drop_pictures(window);
         cx.notify();
         true
@@ -338,17 +351,27 @@ impl Workspace {
         let ready = self.opening_may_finish(page, still, window, cx);
         // It is only a picture, so it must not be in the way of anything the user has to hear of or answer.
         let unwanted = window.is_a11y_active() || self.needs_the_user(window);
+        let step = self.shown_onboarding_step();
+        let (unwanted, page_known) = (unwanted || step.is_some_and(past_first_page), step.is_some());
         let opening = self.opening.as_mut()?;
         let now = cx.background_executor().now();
+        let unanswered = self.motion == Style::Off && cx.has_global::<MotionUnknown>();
         // The dark before the robot has no look yet.
         let look = if unwanted {
             None
+        } else if unanswered || (self.motion != Style::Off && opening.put_off && !page_known) {
+            opening.clock.waits(now).then_some(None)
         } else if self.motion != Style::Off {
             opening.play(ready, now).map(|at| Some(Look::at(at)))
         } else {
-            (cx.has_global::<MotionUnknown>() && opening.waits(now)).then_some(None)
+            None
         };
         let Some(look) = look else {
+            if unanswered && !unwanted {
+                record(put_off);
+            } else {
+                record(claim);
+            }
             opening.drop_pictures(window);
             self.opening = None;
             return None;

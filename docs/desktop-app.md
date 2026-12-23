@@ -11,18 +11,19 @@ seconds longer if the page isn't ready. Any click or key ends it. A key
 also reaches the page, except Enter on its own. A message, an error or a
 question, such as SSH asking for a passphrase, ends it at once.
 
-The opening plays once and is recorded as `rex-gui/opening-played` in the
-state directory when the robot appears, apart from whether you finish the
-walkthrough. It doesn't play if the state directory shows that you have used
-Rex Ox before, or while a screen reader is connected. **Open Onboarding
-Session** doesn't play it.
+The opening has one chance to play. The chance is used up when the robot
+appears, or when Rex Ox shows a window without the opening, and is recorded
+as `rex-gui/opening-played` in the state directory, apart from whether you
+finish the walkthrough. The opening doesn't play if the state directory shows
+that you have used Rex Ox before, or while a screen reader is connected.
+**Open Onboarding Session** doesn't play it.
 
 With **Animation style** set to **Off** or `REX_GUI_MOTION=off`, nothing
 covers the window, even for a moment. Otherwise the window can stay dark for
-up to 0.3 seconds while the desktop says whether it allows animations. If it
-doesn't, or hasn't answered by then, the page shows. When the desktop was
-too slow to answer, the opening can still play the next time you open Rex
-Ox.
+about 300 ms while the desktop says whether it allows animations. If it
+doesn't, or hasn't answered by then, the page shows. Only when the desktop
+hasn't answered can the opening still play the next time you open Rex Ox,
+and then only if the walkthrough is still on its first page.
 
 The walkthrough has five steps: a first page, appearance, coding agents,
 your terminal configuration, and a last page with three shortcuts. The
