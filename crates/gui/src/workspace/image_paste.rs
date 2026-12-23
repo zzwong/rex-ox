@@ -280,7 +280,8 @@ impl PasteTarget {
     }
 
     pub(super) fn is_current(&self, ws: &Workspace) -> bool {
-        !ws.session_input_paused()
+        let surface = self.surface.as_ref().map_or(SurfaceKey::Main, SurfaceTarget::surface_key);
+        !ws.session_input_paused_on(surface)
             && ws.incarnation() == self.control
             && ws.accepted_epoch() == self.connection
             && ws.installed_control().is_none_or(|ctl| ctl.connection() == self.connection)
