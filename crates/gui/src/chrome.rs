@@ -124,18 +124,19 @@ impl Render for Workspace {
         }
         self.tab_reorder.begin_frame(navigation && self.tab_transfer_allowed(window, cx), window);
         let layout = self.settings.toolbar_layout;
-        let above = !layout.has_sidebar();
-        let content_width = if navigation { self.sidebar_content_width(viewport.width.as_f32()) } else { 0.0 };
-        let target = if navigation && self.sidebar_open && !above { content_width } else { 0.0 };
-        if target == 0.0 || !window.is_visible() || self.sidebar_resize.is_some_and(|drag| drag.layout != layout) {
+        let horizontal = !layout.has_sidebar();
+        let sidebar_out = navigation && self.sidebar_open && !horizontal;
+        if !sidebar_out || !window.is_visible() {
             self.sidebar_resize = None;
         }
-        let snap_sidebar_layout = std::mem::take(&mut self.toolbar.snap_sidebar_layout);
+        let content_width = if navigation { self.sidebar_content_width(viewport.width.as_f32()) } else { 0.0 };
+        let target = if sidebar_out { content_width } else { 0.0 };
+        let layout_changed = std::mem::take(&mut self.toolbar.layout_changed);
         if !navigation {
             self.sidebar.snap(0.0);
         } else if self.sidebar_resize.is_some() {
             self.sidebar.snap(content_width);
-        } else if snap_sidebar_layout || (narrow_changed && self.surface.stage_window.is_none()) {
+        } else if layout_changed || (narrow_changed && self.surface.stage_window.is_none()) {
             self.sidebar.snap(target);
         } else if target != self.sidebar.target()
             && (target > 0.0) == (self.sidebar.target() > 0.0)
@@ -149,7 +150,7 @@ impl Render for Workspace {
             self.sidebar.set_feel(if hiding { crate::motion::SIDEBAR_HIDE } else { crate::motion::SIDEBAR_SHOW });
             self.sidebar.set(target);
         }
-        if (!navigation || !self.sidebar_open || above)
+        if (!navigation || !self.sidebar_open || horizontal)
             && (self.sidebar_filter_focused(window, cx)
                 || self.sidebar_filter_button.is_focused(window)
                 || self.activity_focus.is_focused(window))
@@ -159,25 +160,23 @@ impl Render for Workspace {
         let sidebar_w =
             self.sidebar.step(self.motion, now).min(sidebar_resize::available_width(viewport.width.as_f32()));
         let sidebar_sliding = !self.sidebar.settled();
-        let layout_t = if navigation { self.toolbar.layout.step(self.motion, now).clamp(0.0, 1.0) } else { 0.0 };
-        let toolbar_layout_moving = navigation && !self.toolbar.layout.settled();
-        animating |= sidebar_sliding || toolbar_layout_moving;
-        // The toolbar's reveal overlays the panes; only its reserved slot can resize them.
-        let stage_bounds_moving = (sidebar_sliding && window.is_visible())
-            || self.sidebar_resize.is_some()
-            || (above && toolbar_layout_moving);
+        animating |= sidebar_sliding;
+        let stage_bounds_moving = (sidebar_sliding && window.is_visible()) || self.sidebar_resize.is_some();
         // The toolbar takes a whole row, or folds into a strip that the
         // toolbar slides back out of over the panes. In the sidebar layouts
         // the same reveal folds the sidebar's own top row.
-        let bar_slot =
-            if navigation { crate::toolbar::bar_slot_height(self.settings.toolbar_behavior, layout_t) } else { 0.0 };
+        let bar_slot = crate::toolbar::bar_slot_height(self.settings.toolbar_behavior, navigation && horizontal);
         let folds = navigation && self.settings.toolbar_behavior != ToolbarBehavior::AlwaysShow;
         let reveal = if !navigation {
             self.toolbar.reveal.snap(0.0);
             0.0
         } else if folds {
-            let target = self.toolbar_reveal_target(now, window, cx);
-            self.toolbar.reveal.set(target);
+            let target = self.toolbar_reveal_target(window, cx);
+            if layout_changed {
+                self.toolbar.reveal.snap(target);
+            } else {
+                self.toolbar.reveal.set(target);
+            }
             let v = self.toolbar.reveal.step(self.motion, now).clamp(0.0, 1.0);
             // Either way it is moving, a spring left without frames would stop
             // halfway and leave the toolbar hanging over the panes.
@@ -212,7 +211,7 @@ impl Render for Workspace {
         let bar = if !navigation || layout.has_sidebar() {
             div().into_any_element()
         } else {
-            self.titlebar(&interface, now, &mut animating, layout_t, bar_slot, viewport, window, cx).into_any_element()
+            self.titlebar(&interface, now, &mut animating, bar_slot, viewport, window, cx).into_any_element()
         };
         let sidebar = if sidebar_w > 0.0 && window.is_visible() {
             self.sidebar(&interface, sidebar_w, now, &mut animating, reveal, window, cx).into_any_element()
@@ -239,7 +238,7 @@ impl Render for Workspace {
         // Compact chrome also keeps navigation controls out of pane headers.
         self.toolbar.chrome_title_strip = !navigation || title_strip;
         let final_on_stage = self.final_disconnect_on_stage();
-        let folding_above = final_on_stage && folds && above && !below;
+        let folding_above = final_on_stage && folds && horizontal && !below;
         let stage_bounds_moving = stage_bounds_moving || (folding_above && !self.toolbar.reveal.settled());
         let stage_disconnect = final_on_stage.then(|| {
             let chip = self.final_disconnect_chip(&interface).expect("final disconnect has a chip");
@@ -306,7 +305,7 @@ impl Render for Workspace {
                 }
                 None => {
                     drawing_stage = true;
-                    stage::stage(cx.entity(), stage_bounds_moving).into_any_element()
+                    stage::stage(cx.entity(), stage_bounds_moving, layout_changed).into_any_element()
                 }
             },
         };
@@ -457,7 +456,7 @@ impl Render for Workspace {
         let root = root.when(navigation, |root| {
             root.children(self.folding_toolbar(&interface, now, &mut animating, reveal, viewport, window, cx))
         });
-        let root = root.children(overlays).children(self.onboarding_overlay(&interface, frame_origin, cx));
+        let root = root.children(overlays).children(self.onboarding_overlay(drawing_stage, &interface, cx));
         let root = root.children(self.chip_overlay(&interface, window, now, &mut animating));
         let root = root.children(self.switcher_overlay(&interface, now, &mut animating, hang, viewport, cx));
         self.sync_switcher_shortcuts(window, cx);

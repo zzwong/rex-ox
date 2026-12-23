@@ -757,6 +757,12 @@ toolbar above or below the panes, or in a sidebar on the left or right of
 the window. Below the panes, the toolbar moves the window and holds its
 buttons, and what it opens opens upward. On the right, the title row's
 sidebar toggle sits over the sidebar, beside the window's buttons.
+Changing **Toolbar layout** puts the toolbar or sidebar and the pane area
+in their new places on the first frame. Visible tabs and the walkthrough
+page move with them. Terminal text follows **Smooth terminal resizing**, as
+when you resize the window. With it off, a smaller pane can clip the old
+grid until Rex resizes it. **Toggle Sidebar** still animates.
+
 **Settings > Interface > Window** lets you set **Sidebar text size** to
 System, 14 pt or 15 pt. Use the reset arrow to return to System. Titles,
 rename fields and **Activity** rows follow the size without changing the
@@ -1070,8 +1076,14 @@ the main window closes. It doesn't reopen when you relaunch the app.
 
 ### Empty sessions and appearance
 
-An empty session offers **New Tab** and **Close Session**. The palette also
-switches between light and dark, or back to following the desktop.
+An empty session shows "Nothing open in" and its name, with **New Tab** and
+**Close Session** below. **New Tab** shows its shortcut if it has one. The
+Rex Ox robot above the name takes the window's color and hides when the
+window is too short for it. With **High Contrast** on, the robot is a flat
+shape with no shadows.
+
+The palette also switches between light and dark, or back to following the
+desktop.
 
 ### Pointer, selection and Find
 
@@ -1151,6 +1163,18 @@ invalid release leaves the layout unchanged. If Rex refuses or doesn't
 confirm a drop, `rex-gui` reports it and refreshes the view without
 retrying; check the refreshed layout before trying a cross-tab drop again,
 because a multi-step route can leave a partial change.
+
+When you drop a pane into a new tab, `rex-gui` pauses input in the main window
+once Rex has made the tab, until the window shows the pane there. It discards
+keys typed during the pause, as it does when you switch tabs. If Rex refuses
+the drop, typing resumes in the tab you started from. If Rex doesn't answer,
+this pause ends after a new read of the session, or after 30 seconds at the
+latest. Typing can still wait after that, for example while the window
+refreshes the session. If Rex stops answering partway through a drop, check
+which pane has focus before you type: a key can reach a pane the window
+doesn't show. The pause doesn't apply to tab and pane windows. While one is
+open, typing in the main window is paused for the whole of a drop into
+another tab, and the 30-second limit doesn't apply.
 
 A pane that changes size can reflow before the server applies the new size:
 while a gap or the sidebar edge is dragged, a pane is split or zoomed, the

@@ -758,10 +758,41 @@ impl Workspace {
     /// The walkthrough's pages, over the pane its block is drawn in.
     pub fn onboarding_overlay(
         &mut self,
+        drawing_stage: bool,
         theme: &Theme,
-        frame_origin: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !drawing_stage || !session::blocks(self.snapshot().raw()).any(is_onboarding) {
+            self.onboarding_footer_focus = None;
+            return None;
+        }
+        let workspace = cx.entity();
+        let theme = theme.clone();
+        // Prepaint after the stage has placed its panes, but before the popovers above the page.
+        Some(
+            canvas(
+                move |_, window, cx| {
+                    let (rect, mut page) = workspace.update(cx, |ws, cx| ws.onboarding_page_at_pane(&theme, cx))?;
+                    page.prepaint_as_root(rect.origin, rect.size.map(AvailableSpace::Definite), window, cx);
+                    Some(page)
+                },
+                |_, page, window, cx| {
+                    if let Some(mut page) = page {
+                        page.paint(window, cx);
+                    }
+                },
+            )
+            .absolute()
+            .size(px(0.0))
+            .into_any_element(),
+        )
+    }
+
+    fn onboarding_page_at_pane(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<(Bounds<Pixels>, AnyElement)> {
         let Some((block, pane)) = session::blocks(self.snapshot().raw())
             .filter(|b| is_onboarding(b))
             .filter_map(|b| b["block_id"].as_str())
@@ -775,7 +806,7 @@ impl Workspace {
         }
         let inset = self.pane_inset(&block, pane);
         let rect = Bounds {
-            origin: point(pane.origin.x - frame_origin.x, pane.origin.y - frame_origin.y + px(inset)),
+            origin: point(pane.origin.x, pane.origin.y + px(inset)),
             size: size(pane.size.width, (pane.size.height - px(inset)).max(px(0.0))),
         };
         let short = rect.size.height < px(SHORT_PANE);
@@ -792,13 +823,12 @@ impl Workspace {
         // The content scrolls on its own and the actions stay below it, so a
         // short pane never pushes Back and Continue out of view.
         let content = PageContent { head, thumb_colors: scrollbars::ThumbColors::new(theme) };
-        Some(
+        Some((
+            rect,
             div()
-                .absolute()
-                .left(rect.origin.x)
-                .top(rect.origin.y)
                 .w(rect.size.width)
                 .h(rect.size.height)
+                .debug_selector(|| "onboarding-page".into())
                 .occlude()
                 .bg(color(theme.bg))
                 .p(px(24.0))
@@ -809,7 +839,7 @@ impl Workspace {
                 .child(content)
                 .child(div().flex_none().mt(px(20.0)).child(page.footer))
                 .into_any_element(),
-        )
+        ))
     }
 
     fn onboarding_page(&mut self, block: &str, short: bool, theme: &Theme, cx: &mut Context<Self>) -> Page {

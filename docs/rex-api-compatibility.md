@@ -503,6 +503,24 @@ The snapshot.2742 comparison included clipboard and notification events,
 configuration reload, and an onboarding block. It did not cover every kind
 of program status event or Tailscale sign-in and approval.
 
+## Tab transfer placement
+
+The [headless probe](lab.md#check-tab-transfer-placement) passed all five
+cases on preview.25 (r22, r24), 1.0.1 (r22, r31), 1.0.2-snapshot.3468
+(r55) and 1.1.0-snapshot.3555 (r57).
+
+| Caller attachment | Valid `before_window_id` | Source or stale anchor |
+| --- | --- | --- |
+| Source only or both | Inserts immediately before the anchor | `not_found`; both sessions unchanged |
+| Destination only or neither | `conflict`; both sessions unchanged | `conflict`; both sessions unchanged |
+| Attach to source, move, then detach | Move remains in place after detach | Not tested |
+
+Rex reports `stream is not attached to session <source session ID>` when
+the source attachment is missing. Successful moves kept the block IDs and
+PTY processes. With `focus: false`, the destination's active tab did not
+change. After its only tab moved, the source stayed listed, its view omitted
+`windows`, and the view revision matched the transfer reply.
+
 ## Terminal drops from r49
 
 `rex-gui` 1.8.0 keeps the **Insert File…** upload path for file-only
