@@ -91,7 +91,6 @@ struct SwitchProgress {
 
 // Orca can discard a result immediately following progress or another result.
 const SWITCH_SPEECH_GAP: Duration = Duration::from_millis(150);
-pub(super) const SWITCH_KEYS_NOT_SENT: &str = "Input wasn’t sent while switching sessions.";
 
 #[derive(Default)]
 struct SwitchNotices {
@@ -405,22 +404,27 @@ impl Workspace {
         None
     }
 
+    pub(super) fn reject_pending_tab_move_input(&mut self, cx: &mut Context<Self>) -> bool {
+        self.tab_transfers.input.waiting() && self.reject_pending_session_input(cx)
+    }
+
     /// While a live session choice is pending, the old pane is still on
     /// screen. Sending there or buffering for the new session would guess
     /// where the user meant to type. Reconnect has its own input lifetime.
     pub(super) fn reject_pending_session_input(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.displayed.awaiting_view_paint() {
+        let moving = self.tab_transfers.input.waiting();
+        if !moving && self.displayed.awaiting_view_paint() {
             self.reject_refreshing_input(cx);
             return true;
         }
-        if !self.session_input_paused() {
+        if !moving && !self.session_input_paused() {
             return false;
         }
         self.clear_key_repeat();
         let message = if self.pending_tab_choice().is_some() {
             "Input wasn’t sent while switching tabs."
         } else {
-            SWITCH_KEYS_NOT_SENT
+            "Input wasn’t sent while switching sessions."
         };
         self.toast_wrapped(message, true);
         cx.notify();
@@ -905,7 +909,6 @@ impl Workspace {
     }
 
     pub(crate) fn choose_switch_target(&mut self) -> u64 {
-        self.discard_follow_keys();
         if self.session_input_paused()
             || self.ordered_tx.as_ref().is_some_and(|tx| {
                 tx.undo_input.admit(|run| run.is_some_and(|run| run.guards_input(self) && run.owns_input(self)))

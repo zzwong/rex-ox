@@ -240,17 +240,6 @@ impl Displayed {
         true
     }
 
-    pub(super) fn focus_is_painted(&self, focus: Option<&str>) -> bool {
-        !self.awaiting_view_paint() && self.painted_focus.is_visible(focus)
-    }
-
-    pub(super) fn fence_first_focus_paint(&mut self) {
-        self.painted_focus = PaintedFocus::Peer;
-        if self.paint == RefreshPaint::Current {
-            self.paint = RefreshPaint::Ready(Instant::now());
-        }
-    }
-
     pub(super) fn painted(&mut self, focus: Option<String>) -> Option<Rc<()>> {
         self.drawn_revision = self.revision;
         let frame = self.painted_focus.submit(focus);
