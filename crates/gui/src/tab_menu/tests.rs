@@ -228,7 +228,7 @@ fn held_return_does_not_run_a_row() {
         ws.tab_menu_key(&enter, true, window, cx);
         assert!(ws.tab_menu_has_keys());
         ws.tab_menu_key(&enter, false, window, cx);
-        assert!(!ws.tab_menu_has_keys(), "the palette asks, not the menu");
+        assert!(!ws.tab_menu_has_keys(), "Close Session leaves the menu on the first press");
     });
 }
 

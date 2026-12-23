@@ -1022,7 +1022,8 @@ impl Render for ClosePrompt {
                         cx.stop_propagation();
                     } else {
                         crate::a11y::dialog_tab(ev, &prompt.focus, window, cx);
-                        if early(cx) {
+                        // A key held since before the question was ready must not press its button.
+                        if early(cx) || ev.is_held {
                             cx.stop_propagation();
                         }
                     }
@@ -1167,9 +1168,8 @@ impl Workspace {
                 Some(answer) => answer.await == Ok(1),
                 None => true,
             };
-            let first = closes.remove(0).confirmed_at(revision, inventory.as_ref());
-            closes.insert(0, first);
-            let _ = this.update(cx, |ws, cx| ws.settle_close_prompt(closes, accepted, cx));
+            let seen = Some((revision, inventory));
+            let _ = this.update(cx, |ws, cx| ws.settle_close_prompt(closes, accepted, seen, cx));
         })
         .detach();
     }
@@ -1202,7 +1202,7 @@ impl Workspace {
                     Some(answer) => answer.await == Ok(1),
                     None => false,
                 };
-                let _ = this.update(cx, |ws, cx| ws.settle_close_prompt(vec![close], accepted, cx));
+                let _ = this.update(cx, |ws, cx| ws.settle_close_prompt(vec![close], accepted, None, cx));
             })
             .detach();
         });
@@ -1231,12 +1231,22 @@ impl Workspace {
         answer
     }
 
-    fn settle_close_prompt(&mut self, mut closes: Vec<UndoableClose>, accepted: bool, cx: &mut Context<Self>) {
+    /// `seen` is the revision and inventory the question was about, when the first close doesn't hold them yet.
+    fn settle_close_prompt(
+        &mut self,
+        mut closes: Vec<UndoableClose>,
+        accepted: bool,
+        seen: Option<(u64, Option<Value>)>,
+        cx: &mut Context<Self>,
+    ) {
         self.close_policy_pending = false;
         let (_, connection) = closes[0].prompt_address();
         if accepted && self.current_control(connection) {
             let gate = Arc::new(AtomicBool::new(false));
-            let first = closes.remove(0).in_group(gate.clone(), true);
+            let mut first = closes.remove(0).in_group(gate.clone(), true);
+            if let Some((revision, inventory)) = seen {
+                first = first.confirmed_at(revision, inventory.as_ref());
+            }
             let ending = (first.method == "session.destroy").then(|| first.prompt_address().0.to_owned());
             let ticket = first.presenter;
             if self.enqueue_close(first) {

@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use gpui_kit::{
-    KeyUpEvent, Keystroke, Modifiers, MouseButton, PromptLevel, VisualTestContext, WindowHandle, point, px,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, PromptLevel, VisualTestContext, WindowHandle, point,
+    px,
 };
 use rex_core::session::SessionEntry;
 use serde_json::{Value, json};
@@ -197,6 +198,35 @@ fn a_quick_second_press_does_not_answer() {
                 assert!(!f.asks(), "route {route}");
                 assert_eq!(f.closed().as_deref(), Some("fixture"), "route {route}");
             }
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_key_held_from_before_does_not_answer() {
+    empty_session("a_key_held_from_before_does_not_answer", |mut f| {
+        for key in ["space", "enter"] {
+            let keystroke = Keystroke::parse(key).unwrap();
+            let down = |f: &mut Fixture, is_held| {
+                let keystroke = keystroke.clone();
+                f.cx.simulate_event(KeyDownEvent { keystroke, is_held, prefer_character_input: false });
+                f.settle();
+            };
+            let up = |f: &mut Fixture| {
+                f.cx.simulate_event(KeyUpEvent { keystroke: keystroke.clone() });
+                f.settle();
+            };
+            f.choose();
+            f.press("tab tab");
+            down(&mut f, false);
+            f.wait(300);
+            down(&mut f, true);
+            up(&mut f);
+            assert!(f.asks() && f.closed().is_none(), "{key}: nobody has pressed it since the question could be read");
+            down(&mut f, false);
+            down(&mut f, true);
+            up(&mut f);
+            assert_eq!(f.closed().as_deref(), Some("fixture"), "{key}: a new press answers, however long it is held");
         }
     });
 }
