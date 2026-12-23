@@ -563,7 +563,11 @@ fn a_drag_that_empties_its_session_never_closes_it() {
         lab.settle(ws, cx);
         lab.assert_closed(false, "drag");
         assert_eq!(lab.sessions["s"], (8, vec![]));
-        ws.update(cx, |ws, _, _| assert!(ws.shown_id() == "s" && ws.closes_with("s"))).unwrap();
+        ws.update(cx, |ws, _, _| {
+            assert_eq!((ws.shown_id(), ws.main_tab_id()), ("d", Some("w")));
+            assert!(ws.closes_with("s"));
+        })
+        .unwrap();
     });
 }
 
