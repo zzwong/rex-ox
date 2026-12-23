@@ -77,14 +77,15 @@ pub(super) fn front_tab_input(
                 ws.terminals.install_test_follower("b1");
                 let _ = ws.displayed.painted(Some("b1".into()));
                 load_sessions(ws, &[&source, "d"]);
-                ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), source.clone()));
+                let attachments = Attachments::new(ctl.clone(), ctl.connection(), source.clone());
+                ws.attachments = Some(attachments.clone());
                 let (queue, mut jobs) = ordered_queue::channel();
                 ws.ordered_tx = Some(queue);
                 let (tx, mut replies) = mpsc::unbounded_channel();
                 trigger(ws, cx);
                 let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("move was not queued") };
                 rt.block_on(async {
-                    tokio::join!(job.run(&ctl, &tx, ws.incarnation()), async {
+                    tokio::join!(job.run(&attachments, &tx, ws.incarnation()), async {
                         let socket = peer.as_mut().unwrap();
                         let id = request(socket, "session.view", json!({"session_id":source})).await;
                         send(socket, json!({"type":"response", "id":id, "seq":0, "payload":view})).await;
