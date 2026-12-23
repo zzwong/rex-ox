@@ -366,7 +366,7 @@ impl Workspace {
                         Ok(SwitchHandoff::Shown(done)) => {
                             attach.shown(&id).await;
                             if let Some(done) = done {
-                                attach.close_walkthrough(done).await;
+                                attach.close_walkthrough(done, &id).await;
                             }
                             return Ok(true);
                         }

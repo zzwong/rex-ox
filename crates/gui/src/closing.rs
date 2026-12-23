@@ -175,10 +175,14 @@ impl Socket {
 }
 
 impl Transaction<'_> {
-    pub(crate) async fn close_walkthrough(&self, FinishedWalkthrough { session, block }: FinishedWalkthrough) {
+    pub(crate) async fn close_walkthrough(
+        &self,
+        FinishedWalkthrough { session, block }: FinishedWalkthrough,
+        landed: &str,
+    ) {
         let socket = &self.socket;
         if self.has_hold(&session)
-            || !socket.has_other_session(&session).await
+            || !socket.list_sessions().await.is_ok_and(|(list, _)| list.iter().any(|s| s.id == landed))
             || !socket.cleanup_inventory(&session, Some(&block), true).await
         {
             return;

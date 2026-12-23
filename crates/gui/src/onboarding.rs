@@ -721,6 +721,9 @@ impl Workspace {
     /// Leaves the walkthrough for good: the session it came from, else any
     /// other one, else a new one.
     pub fn finish_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding_done.is_some() {
+            return;
+        }
         self.onboarding_themes.reset();
         self.settings.onboarded = true;
         self.save_settings(window, cx);
@@ -888,7 +891,12 @@ impl Workspace {
         headings.push((title, frame.page.opacity));
         // The pages under this one are only pictures of where the user was.
         pages.push(page.occlude());
-        let choose_pane = cx.listener(move |ws, _: &MouseDownEvent, _, cx| ws.focus_pane(&block, cx));
+        let choose_pane = cx.listener(move |ws, _: &MouseDownEvent, _, cx| {
+            // Focusing the walkthrough would replace the pending exit.
+            if ws.onboarding_done.is_none() {
+                ws.focus_pane(&block, cx);
+            }
+        });
         Some((
             rect,
             div()

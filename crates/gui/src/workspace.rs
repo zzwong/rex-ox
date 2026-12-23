@@ -835,10 +835,6 @@ impl Workspace {
                 let quick_keys = std::mem::take(&mut pending.quick_keys);
                 let expected = attachment.quick.as_mut().and_then(|quick| quick.input_destination.take());
                 let choice = self.switches.take_startup_exact(Some(id));
-                if choice.is_some() {
-                    // An explicit destination takes precedence over the walkthrough.
-                    self.first_run = false;
-                }
                 let connection = attachment.connection;
                 self.arm_close_with_session(&attachment.session_id, &attachment.view);
                 let installed = self.finish_attached(attachment, cx);

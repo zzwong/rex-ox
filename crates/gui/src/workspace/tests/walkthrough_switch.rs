@@ -18,15 +18,13 @@ fn queued_walkthrough_exit_closes_only_after_landing() {
                     let _rx = fixture(ws, &rt, &ctl);
                     ws.onboarding_steps.insert("walk".into(), String::new());
                     ws.on_view(walkthrough());
-                    if case == "tab queued" {
+                    if case != "last attach refused" {
                         ws.switch_to("refused".into());
                     }
                     ws.onboarding_return = Some("destination".into());
                     ws.finish_onboarding(window, cx);
                     if case == "tab queued" {
                         ws.go_to_tab(TabTarget::Last, SwitchIntent::Chosen);
-                    } else if case == "first attach refused" {
-                        ws.request_session_switch("unanswered".into(), None);
                     }
                     let fail = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
                         ws.on_msg(
@@ -47,15 +45,11 @@ fn queued_walkthrough_exit_closes_only_after_landing() {
                         assert!(!ws.is_switching());
                         ws.switch_to("destination".into());
                     }
-                    let landed = ws.switches.destination.clone().unwrap();
-                    let (mut msg, mut handoff) =
+                    assert_eq!(ws.switches.destination.as_deref(), Some("destination"));
+                    let (msg, mut handoff) =
                         late_reply(ws.incarnation(), ctl.connection(), ws.switches.attempt.unwrap(), None);
-                    if let Msg::Switched { session_id, view, .. } = &mut msg {
-                        session_id.clone_from(&landed);
-                        view["session_id"] = json!(landed);
-                    }
                     ws.on_msg(msg, cx);
-                    assert_eq!(ws.shown_id(), landed);
+                    assert_eq!(ws.shown_id(), "destination");
                     if case == "last attach refused" {
                         assert!(matches!(handoff.try_recv(), Ok(SwitchHandoff::Shown(None))));
                     } else {
@@ -95,7 +89,21 @@ fn same_session_reopen_does_not_arm_walkthrough_cleanup() {
 fn walkthrough_cleanup_rereads_clients_blocks_and_tabs() {
     let name = "walkthrough_cleanup_rereads_clients_blocks_and_tabs";
     with_test_workspace(module_path!(), name, |handle, app| {
-        for case in ["hold", "last", "split", "tab", "detached", "client", "read refused", "walkthrough alone"] {
+        for case in [
+            "hold",
+            "split",
+            "tab",
+            "detached",
+            "client",
+            "read refused",
+            "walkthrough alone",
+            "vanished",
+            "new vanished",
+            "new destination",
+        ] {
+            let create = matches!(case, "new vanished" | "new destination");
+            let vanished = matches!(case, "vanished" | "new vanished");
+            let destroy = matches!(case, "walkthrough alone" | "new destination");
             let rt = Builder::new_current_thread().enable_all().build().unwrap();
             let (ctl, _, mut peer) = rt.block_on(test_control_peer());
             let (attachments, mut rx) = handle
@@ -116,21 +124,17 @@ fn walkthrough_cleanup_rereads_clients_blocks_and_tabs() {
                                 .unwrap();
                         });
                     }
-                    if case == "last" {
+                    if create {
                         ws.sessions.entries.retain(|s| s.id == "source");
                     } else {
                         ws.onboarding_return = Some("destination".into());
                     }
                     ws.finish_onboarding(window, cx);
-                    if case == "last" {
-                        ws.finish_onboarding(window, cx);
-                        assert!(ws.onboarding_done.is_some(), "a second Skip must keep the exit already started");
-                    }
                     (ws.attachments.clone().unwrap(), rx)
                 })
                 .unwrap();
-            let switched = rt.block_on(async {
-                if case == "last" {
+            let (switched, sessions) = rt.block_on(async {
+                if create {
                     let create =
                         tokio::time::timeout(Duration::from_secs(4), peer.next()).await.unwrap().unwrap().unwrap();
                     let create: Value = serde_json::from_str(&create.into_text().unwrap()).unwrap();
@@ -138,28 +142,28 @@ fn walkthrough_cleanup_rereads_clients_blocks_and_tabs() {
                     respond(&mut peer, create["id"].clone(), json!({"payload":{"session_id":"destination"}})).await;
                 }
                 let attach = request(&mut peer, "session.attach", json!({"session_id":"destination"})).await;
-                respond(&mut peer, attach, json!({"payload":{"view":destination()}})).await;
-                tokio::time::timeout(Duration::from_secs(4), rx.recv()).await.unwrap().unwrap()
+                let reply = json!({"payload":{"view":destination()}});
+                // The destination can be destroyed before its attach reply reaches the client.
+                let survivor = if vanished { "unrelated" } else { "destination" };
+                let sessions = json!({"sessions":[{"session_id":"source"}, {"session_id":survivor}]});
+                respond(&mut peer, attach, reply).await;
+                (tokio::time::timeout(Duration::from_secs(4), rx.recv()).await.unwrap().unwrap(), sessions)
             });
             assert!(matches!(switched, Msg::Switched { .. }));
             deliver(handle, app, switched);
+            assert_eq!(handle.read(app).unwrap().shown_id(), "destination");
             rt.block_on(async {
                 let source = json!({"session_id":"source"});
                 let leave = if case == "hold" { "session.disown_block" } else { "session.detach" };
                 let mut calls = vec![(leave, source.clone(), json!({"payload":{}}))];
                 if case != "hold" {
-                    // The attach reply can outlive a newly created destination.
-                    let mut sessions = vec![json!({"session_id":"source"})];
-                    if case != "last" {
-                        sessions.push(json!({"session_id":"destination"}));
-                    }
-                    calls.push(("session.list", json!({}), json!({"payload":{"sessions":sessions}})));
+                    calls.push(("session.list", json!({}), json!({"payload":sessions})));
                 }
-                if !matches!(case, "hold" | "last") {
+                if case != "hold" && !vanished {
                     let clients = if case == "client" { json!([{"client_id":"peer"}]) } else { json!([]) };
                     calls.push(("session.list_clients", source.clone(), json!({"payload":{"clients":clients}})));
                 }
-                if !matches!(case, "hold" | "last" | "client") {
+                if !matches!(case, "hold" | "client") && !vanished {
                     let mut blocks = vec![json!({"block_id":"walk"})];
                     if matches!(case, "detached" | "split") {
                         blocks.push(json!({"block_id":"work"}));
@@ -171,7 +175,7 @@ fn walkthrough_cleanup_rereads_clients_blocks_and_tabs() {
                     };
                     calls.push(("session.list_blocks", source.clone(), list));
                 }
-                if matches!(case, "tab" | "walkthrough alone") {
+                if case == "tab" || destroy {
                     let mut fresh = walkthrough();
                     if case == "tab" {
                         fresh["revision"] = json!(2);
@@ -179,7 +183,7 @@ fn walkthrough_cleanup_rereads_clients_blocks_and_tabs() {
                     }
                     calls.push(("session.view", source.clone(), json!({"payload":fresh})));
                 }
-                if case == "walkthrough alone" {
+                if destroy {
                     calls.push(("session.destroy", source, json!({"payload":{}})));
                 }
                 let run = async {

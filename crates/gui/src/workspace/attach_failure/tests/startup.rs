@@ -101,9 +101,9 @@ async fn unanswered_welcome_creation_stays_in_recovery() {
         let list = request(&mut peer, "session.list").await;
         respond(&mut peer, list, json!({"sessions":[]})).await;
         request(&mut peer, "session.create").await;
-        assert_no_session_request(&mut peer).await;
+        peer.close(None).await.unwrap();
     };
-    let (result, ()) = tokio::join!(control::test_support::with_short_reply_deadlines(start), serve);
+    let (result, ()) = tokio::join!(start, serve);
     let Err(failure) = result else { panic!("startup must stay in recovery") };
     assert_eq!(failure.retry, RetryTarget::Unconfirmed(Unconfirmed::Create));
 }

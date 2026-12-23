@@ -254,7 +254,7 @@ impl Navigate {
                     if switching {
                         tx.shown(&target.session).await;
                         if let Some(done) = done {
-                            tx.close_walkthrough(done).await;
+                            tx.close_walkthrough(done, &target.session).await;
                         }
                     }
                     return Ok(None);

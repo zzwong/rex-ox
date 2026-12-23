@@ -40,11 +40,9 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, **Settings > Themes** stops showing **Following Ghostty** as soon as it detects that the Ghostty configuration is missing, even while the last colors are still in use.
 - In `rex-gui`, AltGr text typed in a tab or pane window keeps repeating while it waits for Rex to confirm a pane move.
 - In `rex-gui`, a forwarded shortcut refused while the main window is waiting for input to settle no longer sends repeats after the wait.
-- In `rex-gui`, relaunching during **Welcome** no longer flashes another session before the walkthrough opens. Launches that name a destination or already have a settings file skip automatic **Welcome**.
-- In `rex-gui`, if Rex refuses to create the **Welcome** session or tab, the window opens an ordinary session instead.
-- In `rex-gui`, the **Welcome** icon loads before the walkthrough opens when possible. The text stays in place while the icon loads.
-- In `rex-gui`, finishing **Welcome** during a session switch now closes the walkthrough session when the queued destination opens. If you stay in the walkthrough because the switch failed, its session stays open.
-- In `rex-gui`, finishing **Welcome** keeps its session if it is the last one, holds work for **Undo Close**, contains other work, is in use by another client, or Rex can't confirm it is safe to close.
+- In `rex-gui`, relaunching during **Welcome** no longer flashes another session before the walkthrough opens.
+- In `rex-gui`, the **Welcome** text stays in place while the icon loads.
+- In `rex-gui`, finishing **Welcome** during a session switch closes its session only after you land in a session that still exists and Rex confirms there is no other work or client using the walkthrough session.
 - In `rex-gui`, if you paste, click another pane and keep typing, a letter is no longer lost while the window refreshes to show the pane you clicked.
 - In `rex-gui`, when you drop a pane into a new tab on a slow connection, keys you type while the window still shows the old tab no longer go to the moved pane. Typing now pauses from when Rex makes the tab until the window shows the pane there, and keys typed during the pause are discarded, as they are when you switch tabs. The pause ends if Rex refuses the drop, and after 30 seconds at the latest if Rex doesn't answer, though typing can still wait for the session to refresh. If Rex stops answering partway through, a key can still reach a pane the window doesn't show. The pause doesn't apply to tab and pane windows. While one is open, typing in the main window is paused for the whole drop, without the 30-second limit.
 - In `rex-gui`, changing **Toolbar layout** puts the toolbar or sidebar and the pane area in their new places on the first frame. Visible tabs and the walkthrough page move with them. Terminal text follows **Smooth terminal resizing**, and **Toggle Sidebar** still animates.

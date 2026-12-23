@@ -8,6 +8,8 @@ use tokio_tungstenite::tungstenite::Message;
 use super::*;
 use crate::{
     attachments::Attachments,
+    motion::Style,
+    onboarding::steps::tests::{draw, drawn, show_walkthrough, with_walkthrough},
     workspace::{
         Command,
         tests::{TestPeer, install_test_terminal_peer, with_test_workspace},
@@ -291,6 +293,51 @@ fn a_session_is_created_when_the_second_list_still_has_none() {
         json!({"main": view_of(&[("m1", SHELL)])}),
         json!({"session_id": "made"}),
     );
+}
+
+#[::core::prelude::v1::test]
+fn double_clicking_skip_keeps_the_pending_walkthrough_exit() {
+    use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent, point, px};
+
+    let name = "double_clicking_skip_keeps_the_pending_walkthrough_exit";
+    with_walkthrough(module_path!(), name, Style::Off, |handle, cx| {
+        let (rt, mut peer, tx, mut rx) = handle
+            .update(cx, |ws, _, _| {
+                let (rt, peer) = install_test_terminal_peer(ws);
+                show_walkthrough(ws, "");
+                let ctl = ws.installed_control().unwrap().clone();
+                ws.attachments = Some(Attachments::new(ctl, ws.accepted_epoch(), ws.shown_id().to_owned()));
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                (rt, peer, std::mem::replace(&mut ws.msg_tx, tx), rx)
+            })
+            .unwrap();
+        draw(cx);
+        let main = drawn(handle, cx)[2];
+        let position = point(main.center().x, main.bottom() + px(20.0));
+        cx.simulate_click(position, Default::default());
+        let create = rt.block_on(request(&mut peer));
+        assert_eq!(create["method"], "session.create");
+
+        // The peer can list another client's session while the create reply is still held.
+        handle.update(cx, |ws, _, _| ws.sessions.entries.push(entry("peer", "Lab Peer"))).unwrap();
+        let (button, modifiers, click_count) = (MouseButton::Left, Default::default(), 2);
+        cx.simulate_event(MouseDownEvent { position, button, modifiers, click_count, first_mouse: false });
+        cx.simulate_event(MouseUpEvent { position, button, modifiers, click_count });
+
+        let switched = rt.block_on(async {
+            answer(&mut peer, &create, json!({"session_id":"made"})).await;
+            let attach = request(&mut peer).await;
+            assert_eq!(
+                (&attach["method"], &attach["payload"]["session_id"]),
+                (&json!("session.attach"), &json!("made"))
+            );
+            answer(&mut peer, &attach, json!({"view":{"session_id":"made","revision":1,"windows":[]}})).await;
+            tokio::time::timeout(SHORT, rx.recv()).await.unwrap().unwrap()
+        });
+        tx.send(switched).unwrap_or_else(|_| panic!("workspace message pump closed"));
+        cx.run_until_parked();
+        assert_eq!(handle.update(cx, |ws, _, _| ws.shown_id().to_owned()).unwrap(), "made");
+    });
 }
 
 #[::core::prelude::v1::test]
