@@ -44,6 +44,8 @@ const TITLE_ICON_PAD: f32 = 8.0;
 const TITLE_TILE_WIDTH: f32 = (TITLE_TILE_HEIGHT * tile_paint::ASPECT / 2.0).ceil() * 2.0;
 const TITLE_START: f32 = TITLE_ICON_PAD + TITLE_TILE_WIDTH + 3.0;
 const TITLE_MIN: f32 = TITLE_TILE_WIDTH + 2.0;
+/// Where the pill that drags a pane starts, from the title's left edge.
+const PILL_INSET: f32 = 6.0;
 pub(crate) const UI_FONT: &str = ".SystemUIFont";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -396,6 +398,23 @@ fn drag_handle_rect(bar: Bounds<Pixels>, max: f32) -> Option<Bounds<Pixels>> {
     })
 }
 
+/// The pill around a tiled pane's icon and title, or around the icon when only it fits.
+fn drag_pill_rect(layout: &HeaderLayout, label: Option<&TitleLine>) -> Option<Bounds<Pixels>> {
+    let Some(label) = label else {
+        return drag_handle_rect(layout.title, layout.title_max());
+    };
+    let left = layout.title.left() + px(PILL_INSET);
+    let mut right = label.at.x + label.line.width + px(TITLE_ICON_PAD);
+    if let Some((_, button)) = layout.buttons.first() {
+        right = right.min(button.left() - px(BTN_PITCH - BTN));
+    }
+    Some(Bounds::new(point(left, layout.title.center().y - px(BTN / 2.0)), size(right - left, px(BTN))))
+}
+
+fn pill_hit_area(bar: Bounds<Pixels>, pane: Bounds<Pixels>, pill: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(point(pill.left(), bar.top()), size(pill.size.width, bar.size.height)).intersect(&pane)
+}
+
 #[derive(Clone, Copy)]
 enum TitleIcon {
     Glyph(IconName),
@@ -431,10 +450,7 @@ impl TitleIcon {
                 let bounds = bounds();
                 tile.paint(bounds, window, cx);
             }
-            Self::Handle { bounds, wash, ink } => {
-                window.paint_quad(fill(bounds, wash).corner_radii(px(BTN / 2.0)));
-                icons::paint(IconName::Move, bounds, ICON, ink, window, cx);
-            }
+            Self::Handle { ink, .. } => icons::paint(IconName::Move, slot, ICON, ink, window, cx),
         }
     }
 }
@@ -504,8 +520,7 @@ fn title_line(
     window: &mut Window,
 ) -> Option<TitleLine> {
     let beside = max - TITLE_TILE_WIDTH - 1.0;
-    // Keep up to three em for the name before restoring the tile. As the
-    // pane grows, the icon must never replace letters already on screen.
+    // Without a drag pill, keep up to three em for the name before restoring the tile.
     let room = if reserve_icon && max >= TITLE_MIN { beside } else { beside.max(max.min(3.0 * TITLE_SIZE)) };
     let line = title.shape(room, ink, window)?;
     let beside_icon = line.width <= px(beside);
@@ -516,14 +531,16 @@ fn title_line(
 /// The icon and title at a bar's left, in no more than `max` width.
 fn paint_title(
     bar: Bounds<Pixels>,
-    title: HeaderTitle<'_>,
+    label: Option<TitleLine>,
     icon: TitleIcon,
-    ink: [Hsla; 2],
+    ink: Hsla,
     max: f32,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<HeaderArtwork> {
-    let label = title_line(bar, title, ink, max, matches!(icon, TitleIcon::Handle { .. }), window);
+    if let TitleIcon::Handle { bounds, wash, .. } = icon {
+        window.paint_quad(fill(bounds, wash).corner_radii(px(BTN / 2.0)));
+    }
     if let Some(TitleLine { at, line, .. }) = &label {
         let _ = line.paint(*at, bar.size.height, TextAlign::Left, None, window, cx);
     }
@@ -534,7 +551,7 @@ fn paint_title(
     match icon {
         TitleIcon::Program(tile) if tile.colour => Some(HeaderArtwork { tile, slot, clip: window.content_mask() }),
         _ => {
-            icon.paint(slot, ink[0], window, cx);
+            icon.paint(slot, ink, window, cx);
             None
         }
     }
@@ -604,15 +621,10 @@ impl Workspace {
             ShelfTitle::Overflow(n) => (format!("+{n} more"), TitleIcon::glyph(IconName::Layers2)),
         };
         let bar = Bounds { size: size(r.size.width, r.size.height.min(px(30.0))), ..r };
-        if let Some(artwork) = paint_title(
-            bar,
-            HeaderTitle::plain(&title),
-            icon,
-            [alpha(self.theme.text, opacity), alpha(self.theme.muted, opacity)],
-            r.size.width.as_f32() - 18.0,
-            window,
-            cx,
-        ) {
+        let max = r.size.width.as_f32() - 18.0;
+        let ink = [self.theme.text, self.theme.muted].map(|rgb| alpha(rgb, opacity));
+        let line = title_line(bar, HeaderTitle::plain(&title), ink, max, false, window);
+        if let Some(artwork) = paint_title(bar, line, icon, ink[0], max, window, cx) {
             artwork.paint(window, cx);
         }
     }
@@ -676,11 +688,30 @@ impl Workspace {
         self.header_surface_at(pointer?).map(|(surface, _)| surface.key())
     }
 
-    /// The header button at `p`. The pointer itself reveals the button row,
-    /// even when the click arrives before the next paint.
+    /// The header button that hovering at `p` would reveal.
     pub fn button_at(&self, p: Point<Pixels>) -> Option<BtnHit> {
         let (surface, r) = self.header_surface_at(p)?;
         self.button_on(surface, r, p)
+    }
+
+    pub(crate) fn painted_button_at(&self, p: Point<Pixels>) -> Option<BtnHit> {
+        // The frame and the current layout must agree on what the press targets.
+        let hit = self.button_at(p)?;
+        let painted = self.surface.painted_header_buttons.iter().find(|b| {
+            b.key == hit.key
+                && b.block == hit.block
+                && b.float == hit.float
+                && b.btn == hit.btn
+                && b.bounds.contains(&p)
+        })?;
+        Some(BtnHit { enabled: painted.enabled && hit.enabled, ..painted.clone() })
+    }
+
+    fn record_painted_button(&mut self, mut hit: BtnHit, window: &Window) {
+        hit.bounds = hit.bounds.intersect(&window.content_mask().bounds);
+        if !hit.bounds.is_empty() {
+            self.surface.painted_header_buttons.push(hit);
+        }
     }
 
     fn button_on(&self, surface: Surface<'_>, r: Bounds<Pixels>, p: Point<Pixels>) -> Option<BtnHit> {
@@ -763,11 +794,11 @@ impl Workspace {
         let surface = at.and_then(|p| self.header_surface_at(p).map(|(s, r)| (s, r, p)));
         let old = self.hovered_pane_header(previous);
         let mut changed = surface.map(|(s, _, _)| s.key()) != old;
-        // The bar's reveal can stay up below the strip that shows the handle.
-        if let Some((Surface::Tiled(block), r, p)) = surface
-            && let Some(hb) = self.painted_tiled_bar(block, r)
+        if let Some((Surface::Tiled(block), _, p)) = surface
+            && !changed
+            && let Some(area) = self.surface.painted_drag_pills.get(block)
         {
-            changed |= hb.contains(&p) != previous.is_some_and(|p| hb.contains(&p));
+            changed |= area.contains(&p) != previous.is_some_and(|p| area.contains(&p));
         }
         let btn = surface.and_then(|(s, r, p)| self.button_on(s, r, p)).map(|h| (h.key, h.btn));
         self.surface.pointer = p;
@@ -951,28 +982,25 @@ impl Workspace {
             && (self.settings.pane_headers != HeaderMode::Hidden || self.painted_tiled_bar(block, pane).is_some())
     }
 
-    /// The tiled handle at a point already routed to the stage. Use the press
-    /// position itself as the hover so a click needn't wait for a repaint.
+    /// The tiled pane whose last painted icon or title is under a stage press.
     pub(crate) fn tiled_drag_handle_at(
         &self,
         p: Point<Pixels>,
-        window: &Window,
+        window: &mut Window,
         can_drag_tiled: impl FnOnce(&str) -> bool,
     ) -> Option<String> {
         if self.surface.float_shelf.covers_point(p) {
             return None;
         }
-        let (Surface::Tiled(block), pane) = self.header_surface_at(p)? else {
+        let (Surface::Tiled(block), _) = self.header_surface_at(p)? else {
             return None;
         };
-        let hb = self.painted_tiled_bar(block, pane)?;
-        if !hb.contains(&p) || !can_drag_tiled(block) {
-            return None;
-        }
-        let layout = self.tiled_header_layout(block, hb, Some(self.header_allow(block)));
-        let handle = drag_handle_rect(layout.title, layout.title_max())?;
         let viewport = Bounds { origin: Point::default(), size: window.viewport_size() };
-        handle.intersect(&pane).intersect(&viewport).contains(&p).then(|| block.to_owned())
+        (viewport.contains(&p)
+            && self.header_live(block)
+            && self.surface.painted_drag_pills.get(block)?.contains(&p)
+            && can_drag_tiled(block))
+        .then(|| block.to_owned())
     }
 
     /// Sample once before GPUI builds the tree so paint and accessibility use the same frame.
@@ -988,8 +1016,20 @@ impl Workspace {
         !s.settled()
     }
 
-    fn shows_drag_handle(&self, block: &str, hb: Bounds<Pixels>, hovered: bool) -> bool {
-        hovered && self.surface.pointer.is_some_and(|p| hb.contains(&p)) && self.can_drag_tiled(block)
+    /// How far `block`'s pill has faded in. Hiding it is immediate.
+    fn drag_pill_fade(&mut self, block: &str, shown: bool, now: Instant, moving: &mut bool) -> f32 {
+        if !shown {
+            self.surface.drag_pill.take_if(|(b, _)| b == block);
+            return 0.0;
+        }
+        if self.surface.drag_pill.as_ref().is_none_or(|(b, _)| b != block) {
+            self.surface.drag_pill = Some((block.to_owned(), Spring::new(0.0, crate::motion::DRAG_PILL)));
+        }
+        let Some((_, fade)) = &mut self.surface.drag_pill else { unreachable!() };
+        fade.set(1.0);
+        let value = fade.step(self.motion, now);
+        *moving |= !fade.settled();
+        value
     }
 
     fn tiled_header_layout(&self, block: &str, hb: Bounds<Pixels>, allow: Option<Allow>) -> HeaderLayout {
@@ -1044,28 +1084,47 @@ impl Workspace {
                 window.paint_quad(fill(line, alpha(theme.faint, 0.30 * shown)));
             });
         }
+        let draggable = self.can_drag_tiled(block);
         let allow = (is_focus || hovered).then(|| self.header_allow(block));
+        let reserve_icon = draggable && allow.is_some();
         let layout = self.tiled_header_layout(block, hb, allow);
         let title_max = layout.title_max();
-        let HeaderLayout { title, toggle, buttons } = layout;
         let presentation = self.block_presentation(block);
-        let ink = [if is_focus { theme.text } else { theme.muted }, theme.muted].map(|color_rgb| {
-            let mut ink = header_ink(color(color_rgb), contrast_bg, 4.5);
-            ink.a *= shown;
-            ink
-        });
-        let icon = if self.shows_drag_handle(block, hb, hovered)
-            && let Some(bounds) = drag_handle_rect(title, title_max)
+        let label = HeaderTitle { base: &presentation.title, host: self.pane_host_label(block) };
+        let title_ink = |ground| {
+            [if is_focus { theme.text } else { theme.muted }, theme.muted]
+                .map(|rgb| header_ink(color(rgb), ground, 4.5).opacity(shown))
+        };
+        let mut ink = title_ink(contrast_bg);
+        let mut line = title_line(layout.title, label, ink, title_max, reserve_icon, window);
+        let mut pill = None;
+        if draggable
+            && self.header_live(block)
+            && let Some(bounds) = drag_pill_rect(&layout, line.as_ref())
         {
+            let hit = pill_hit_area(hb, r, bounds).intersect(&window.content_mask().bounds);
+            self.surface.painted_drag_pills.insert(block.to_owned(), hit);
+            if hovered && self.surface.pointer.is_some_and(|p| hit.contains(&p)) && self.can_arm_tiled_drag(block) {
+                pill = Some(bounds);
+            }
+        }
+        let fade = self.drag_pill_fade(block, pill.is_some(), now, moving);
+        let icon = if let Some(bounds) = pill {
             let ground = contrast_bg.map(|bg| bg.with_wash(theme.text, 0.08));
-            let mut ink = header_ink(color(theme.muted), ground, 3.0);
-            ink.a *= shown;
-            TitleIcon::Handle { bounds, wash: alpha(theme.text, 0.08 * shown), ink }
+            let washed_ink = title_ink(ground);
+            if ink != washed_ink {
+                ink = washed_ink;
+                let label = HeaderTitle { base: &presentation.title, host: self.pane_host_label(block) };
+                line = title_line(layout.title, label, ink, title_max, reserve_icon, window);
+            }
+            let ink = header_ink(color(theme.muted), ground, 3.0).opacity(shown);
+            TitleIcon::Handle { bounds, wash: alpha(theme.text, 0.08 * shown * fade), ink }
         } else {
             let show_artwork = show_artwork && (reserved || self.surface.header_shown[block].settled());
             let look = MarkLook { focused: is_focus, fade: shown, show_artwork };
             self.header_mark(block, presentation.view, look).unwrap_or(TitleIcon::glyph(presentation.icon))
         };
+        let HeaderLayout { title, toggle, buttons } = layout;
         window.with_content_mask(Some(ContentMask { bounds: r }), |window| {
             if let Some(t) = toggle {
                 crate::bounds::painted("toggle-sidebar", t, window);
@@ -1092,8 +1151,7 @@ impl Workspace {
                     crate::bounds::painted(format!("pane-drag-handle:{block}"), bounds, window);
                 }
             }
-            let label = HeaderTitle { base: &presentation.title, host: self.pane_host_label(block) };
-            let artwork = paint_title(title, label, icon, ink, title_max, window, cx);
+            let artwork = paint_title(title, line, icon, ink[0], title_max, window, cx);
             if let Some(allow) = allow {
                 if crate::bounds::enabled() && allow.zoomed {
                     crate::bounds::painted(format!("pane-zoomed:{block}"), hb, window);
@@ -1111,6 +1169,10 @@ impl Workspace {
                         crate::bounds::painted(format!("{name}:{block}"), b, window);
                     }
                     let enabled = allow.enabled(btn);
+                    self.record_painted_button(
+                        BtnHit { key: block.into(), block: block.into(), btn, bounds: b, enabled, float: false },
+                        window,
+                    );
                     let hover = self.btn_hover(block, btn, enabled, now, moving);
                     let look = Look {
                         hover,
@@ -1170,7 +1232,8 @@ impl Workspace {
         let icon = self.header_mark(&block, presentation.view, look).unwrap_or(TitleIcon::glyph(presentation.icon));
         let artwork = window.with_content_mask(Some(ContentMask { bounds: f_b }), |window| {
             let label = HeaderTitle { base: &presentation.title, host: self.pane_host_label(&block) };
-            let artwork = paint_title(layout.title, label, icon, ink, title_max, window, cx);
+            let line = title_line(layout.title, label, ink, title_max, false, window);
+            let artwork = paint_title(layout.title, line, icon, ink[0], title_max, window, cx);
             for (btn, b) in layout.buttons {
                 if crate::bounds::enabled() && !animating {
                     let name = match btn {
@@ -1183,6 +1246,10 @@ impl Workspace {
                     }
                 }
                 let enabled = self.float_button_enabled(btn, &block);
+                self.record_painted_button(
+                    BtnHit { key: f.layer.clone(), block: block.clone(), btn, bounds: b, enabled, float: true },
+                    window,
+                );
                 let hover = self.btn_hover(&f.layer, btn, enabled, now, moving);
                 let look = Look {
                     hover,

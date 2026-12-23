@@ -1529,8 +1529,9 @@ address editable. **Save** does not require a successful Test.
 
 ## Tiled pane drops
 
-Drag a tiled pane by the four-arrow handle in its header. In the same tab,
-the blue preview shows a half-tile split at an edge or a swap at the center.
+In the main workspace, drag an eligible tiled pane by its header icon or
+title. The blue preview shows a half-tile split at an edge or a swap at the
+center of a tile in the same tab.
 A short click focuses the pane. Escape, losing window focus, or switching
 sessions cancels the drag. Dropping on an edge makes an equal split without
 rebalancing the others; a same-tab swap keeps the existing split ratios and

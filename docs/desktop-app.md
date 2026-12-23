@@ -1122,13 +1122,19 @@ without a prompt. To skip the prompt, turn off
 Use **Move Pane to Tab…** or **Move Pane to New Tab** to move a pane
 between tabs.
 
-To move a tiled pane, hover over its header while another pane has focus
-(or in a single-pane tab), then drag the four-arrow handle. Drop near an
-edge of another tile to make an equal split there without rebalancing the
-others, or drop in the center of a tile in the same tab to swap the two
-panes without changing split ratios or focus. The blue preview shows a half
-tile for a split and the whole tile for a swap. Clicking the handle without
-dragging focuses the pane.
+In the main workspace, hover over the icon or title of a tiled pane that
+can be moved. The icon changes to four arrows, and one pill appears around
+the icon and title. Drag the pill. Drop near an edge of another tile to make
+an equal split there without rebalancing the others, or drop in the center
+of a tile in the same tab to swap the two panes without changing split
+ratios or focus. The blue preview shows a half tile for a split and the
+whole tile for a swap.
+
+Clicking the pill without dragging focuses the pane, and double-clicking it
+renames the pane. In a narrow pane the title shortens to leave room for the
+header buttons, and the pill holds only the icon when no title fits. With
+**Toolbar layout** set to **Left** or **Right**, dragging the empty part of a
+header moves the window.
 
 Within the same session, you can also drag a pane to another tab:
 

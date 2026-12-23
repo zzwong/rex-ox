@@ -853,7 +853,11 @@ impl Workspace {
         self.record_click(key, true)
     }
 
-    fn record_click(&mut self, key: &str, can_double: bool) -> bool {
+    pub(crate) fn take_double_click(&mut self, key: &str) -> bool {
+        self.surface.last_click.take().is_some_and(|(k, at)| k == key && at.elapsed() < DOUBLE_CLICK)
+    }
+
+    pub(crate) fn record_click(&mut self, key: &str, can_double: bool) -> bool {
         let now = Instant::now();
         let double = can_double
             && matches!(&self.surface.last_click, Some((k, at)) if k == key && now.duration_since(*at) < DOUBLE_CLICK);

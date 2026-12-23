@@ -164,6 +164,7 @@ impl Lab {
                     focus_before_drag: ws.location(),
                     area: ws.surface.stage_area,
                     title: source.to_owned().into(),
+                    rename_on_click: false,
                     press: at,
                     pointer: Some(at),
                     started: true,
