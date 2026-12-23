@@ -11,6 +11,8 @@ use crate::{
     workspace::Workspace,
 };
 
+pub(crate) const FILE_BROWSER: &str = "com.superlogical.fs.browser";
+
 pub struct Presentation {
     pub view: View,
     pub title: String,
@@ -24,7 +26,7 @@ pub fn presentation(kind: Option<&str>, title: Option<&str>) -> Presentation {
 
 pub fn interface_presentation(interface: &Interface, title: Option<&str>) -> Presentation {
     let p = interface.presentation(title);
-    let icon = if interface.flavor() == Some("com.superlogical.fs.browser") { IconName::Folder } else { icon(p.view) };
+    let icon = if interface.flavor() == Some(FILE_BROWSER) { IconName::Folder } else { icon(p.view) };
     Presentation { icon, view: p.view, title: p.title, placeholder: p.placeholder }
 }
 

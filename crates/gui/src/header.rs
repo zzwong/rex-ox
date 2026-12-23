@@ -480,7 +480,7 @@ pub(crate) fn gallery_icon(
         Some(TabMark::Known(program)) => look.icon(*program, theme, style.tint, true),
         Some(TabMark::Shell(role)) => TitleIcon::shell(role.icon(), theme, 1.0, true),
         Some(TabMark::Block(view)) => TitleIcon::glyph(crate::block_view::icon(*view)),
-        Some(TabMark::Icon(icon)) => TitleIcon::glyph(*icon),
+        Some(TabMark::FileBrowser) => TitleIcon::glyph(IconName::Folder),
         None => TitleIcon::shell(IconName::Terminal, theme, 1.0, true),
     };
     let ink = color(theme.text);
@@ -568,7 +568,7 @@ impl Workspace {
         use crate::activity::TabMark;
         let p = match self.pane_tab_mark(block) {
             Some(TabMark::Known(program)) => program,
-            Some(TabMark::Block(_) | TabMark::Icon(_)) => return None,
+            Some(TabMark::Block(_) | TabMark::FileBrowser) => return None,
             mark => {
                 let name = match mark {
                     Some(TabMark::Shell(role)) => role.icon(),

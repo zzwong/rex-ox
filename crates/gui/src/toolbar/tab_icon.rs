@@ -77,14 +77,12 @@ impl Workspace {
 }
 
 pub(crate) fn tab_mark_for_presentation(p: &crate::block_view::Presentation, mark: Option<TabMark>) -> Option<TabMark> {
-    if p.view == rex_core::block_view::View::Terminal && mark.is_some() {
-        mark
-    } else if p.icon != crate::block_view::icon(p.view) {
-        Some(TabMark::Icon(p.icon))
-    } else if p.view == rex_core::block_view::View::Terminal {
-        None
-    } else {
-        Some(TabMark::Block(p.view))
+    use rex_core::block_view::View::Terminal;
+    match (p.view, p.icon, mark) {
+        (Terminal, _, Some(mark)) => Some(mark),
+        (_, IconName::Folder, _) => Some(TabMark::FileBrowser),
+        (Terminal, _, None) => None,
+        (view, _, _) => Some(TabMark::Block(view)),
     }
 }
 
@@ -231,7 +229,7 @@ impl TabIconStyle {
         }
         let (name, is_shell) = match program {
             Some(TabMark::Block(view)) => (crate::block_view::icon(*view), false),
-            Some(TabMark::Icon(icon)) => (*icon, false),
+            Some(TabMark::FileBrowser) => (IconName::Folder, false),
             Some(TabMark::Shell(role)) => (role.icon(), true),
             _ => (IconName::Terminal, true),
         };

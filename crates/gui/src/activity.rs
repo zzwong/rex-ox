@@ -199,7 +199,7 @@ impl Record {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabMark {
     Block(rex_core::block_view::View),
-    Icon(crate::icons::IconName),
+    FileBrowser,
     Known(Program),
     Shell(crate::shell_roles::ShellRole),
 }

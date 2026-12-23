@@ -24,7 +24,7 @@ fn browser_tab_icon_and_program_precedence() {
     };
     let browser = "com.superlogical.fs.browser";
     let folder = mark(browser, None);
-    assert_eq!(folder, Some(TabMark::Icon(IconName::Folder)));
+    assert_eq!(folder, Some(TabMark::FileBrowser));
     let style = TabIconStyle { tint: TabIconColor::Never, shell: ShellIconTheme::Default };
     assert!(matches!(
         style.resolve(&Theme::kiln(), folder.as_ref(), IconFocus::default(), true, true),

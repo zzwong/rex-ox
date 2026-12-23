@@ -9,7 +9,6 @@ use crate::{
     activity::{Activity, Record, TabMark, Terminal},
     block_view::{Presentation, interface_presentation},
     dirs,
-    icons::IconName,
     sidebar::{CachedTab, SessionTabsState},
     theme::Theme,
     toolbar::IconFocus,
@@ -61,10 +60,9 @@ pub(crate) struct Pane<'a> {
 
 impl Pane<'_> {
     fn text(&self) -> (String, Option<String>) {
-        let name = match self.mark {
-            Some(TabMark::Icon(IconName::Folder)) => Some("File Browser".to_owned()),
-            _ => (self.view != View::Terminal).then(|| self.title.clone()),
-        };
+        let name = (self.mark == Some(TabMark::FileBrowser))
+            .then(|| "File Browser".to_owned())
+            .or_else(|| (self.view != View::Terminal).then(|| self.title.clone()));
         pane_text(self.terminal, name)
     }
 
@@ -260,7 +258,6 @@ mod tests {
     use super::{Pane, RowLine, activity_lines, pane_order, pane_text};
     use crate::{
         activity::{Activity, TabMark},
-        icons::IconName,
         toolbar::IconFocus,
     };
 
@@ -372,7 +369,7 @@ mod tests {
             view: View::Terminal,
             mark,
         };
-        let folder = || Some(TabMark::Icon(IconName::Folder));
+        let folder = || Some(TabMark::FileBrowser);
         assert_eq!(pane(None, folder()).text(), ("File Browser".to_owned(), None));
         assert_eq!(pane(None, None).text(), ("Terminal".to_owned(), None));
         let shell = shell();
