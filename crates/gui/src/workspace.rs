@@ -408,8 +408,7 @@ pub struct Workspace {
     pub(crate) onboarding_footer_focus: Option<crate::onboarding::OnboardingFooterFocus>,
     /// The session the walkthrough was opened from, to return to.
     pub(crate) onboarding_return: Option<String>,
-    /// The finished walkthrough's session, destroyed once the switch that
-    /// finishing started has landed. No other switch may end it.
+    /// Only the switch that finished the walkthrough may close its session.
     pub(crate) onboarding_done: Option<String>,
     /// Whether the settings file was missing when this window opened.
     first_run: bool,
@@ -1034,6 +1033,7 @@ impl Workspace {
                 if switching && installed {
                     self.report_switch("Session switched");
                 }
+                self.switches.destination = None;
                 self.continue_session_switch(true);
                 self.check_shown();
                 self.badge_front_changed(cx);
@@ -1050,6 +1050,17 @@ impl Workspace {
                 }
             }
             Msg::SwitchFailed { control_id, connection, seq, target, error, attach_outcome } => {
+                if control_id == self.incarnation()
+                    && connection == self.accepted_epoch()
+                    && self.switches.settle_retired_attach(
+                        seq,
+                        target.as_deref(),
+                        attach_outcome == Some(session::AttachOutcome::Deadline),
+                    )
+                {
+                    self.check_shown();
+                    return;
+                }
                 let matching = control_id == self.incarnation() && self.switches.attempt == Some(seq);
                 let live = matching && self.current_control(connection);
                 // The socket can close before the worker reports the missing reply.

@@ -67,8 +67,7 @@ enum Pending {
         tab: String,
         destination: String,
         attention: Arc<TabTransfer>,
-        /// The scope the window must still be in to show the tab in the
-        /// destination once the move is confirmed.
+        /// A late reply may follow the tab only if this scope is still current.
         follow: Option<Scope>,
         /// Whether **Closing last tab** applies to the source. A drag never closes it.
         cleans_up: bool,

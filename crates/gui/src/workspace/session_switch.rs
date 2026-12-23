@@ -157,6 +157,7 @@ impl Workspace {
             }
             self.toast(error, true);
         }
+        self.switches.destination = None;
         self.continue_session_switch(false);
         self.check_shown();
     }
