@@ -68,6 +68,7 @@ mod popover;
 mod program_gallery;
 mod qr;
 mod quick_terminal;
+mod raised_robot;
 mod remote;
 mod rename;
 mod resize_preview;

@@ -757,6 +757,12 @@ toolbar above or below the panes, or in a sidebar on the left or right of
 the window. Below the panes, the toolbar moves the window and holds its
 buttons, and what it opens opens upward. On the right, the title row's
 sidebar toggle sits over the sidebar, beside the window's buttons.
+Changing **Toolbar layout** puts the toolbar or sidebar and the pane area
+in their new places on the first frame. Visible tabs and the walkthrough
+page move with them. Terminal text follows **Smooth terminal resizing**, as
+when you resize the window. With it off, a smaller pane can clip the old
+grid until Rex resizes it. **Toggle Sidebar** still animates.
+
 **Settings > Interface > Window** lets you set **Sidebar text size** to
 System, 14 pt or 15 pt. Use the reset arrow to return to System. Titles,
 rename fields and **Activity** rows follow the size without changing the
@@ -1070,8 +1076,14 @@ the main window closes. It doesn't reopen when you relaunch the app.
 
 ### Empty sessions and appearance
 
-An empty session offers **New Tab** and **Close Session**. The palette also
-switches between light and dark, or back to following the desktop.
+An empty session shows "Nothing open in" and its name, with **New Tab** and
+**Close Session** below. **New Tab** shows its shortcut if it has one. The
+Rex Ox robot above the name takes the window's color and hides when the
+window is too short for it. With **High Contrast** on, the robot is a flat
+shape with no shadows.
+
+The palette also switches between light and dark, or back to following the
+desktop.
 
 ### Pointer, selection and Find
 
@@ -1110,13 +1122,19 @@ without a prompt. To skip the prompt, turn off
 Use **Move Pane to Tab…** or **Move Pane to New Tab** to move a pane
 between tabs.
 
-To move a tiled pane, hover over its header while another pane has focus
-(or in a single-pane tab), then drag the four-arrow handle. Drop near an
-edge of another tile to make an equal split there without rebalancing the
-others, or drop in the center of a tile in the same tab to swap the two
-panes without changing split ratios or focus. The blue preview shows a half
-tile for a split and the whole tile for a swap. Clicking the handle without
-dragging focuses the pane.
+In the main workspace, hover over the icon or title of a tiled pane that
+can be moved. The icon changes to four arrows, and one pill appears around
+the icon and title. Drag the pill. Drop near an edge of another tile to make
+an equal split there without rebalancing the others, or drop in the center
+of a tile in the same tab to swap the two panes without changing split
+ratios or focus. The blue preview shows a half tile for a split and the
+whole tile for a swap.
+
+Clicking the pill without dragging focuses the pane, and double-clicking it
+renames the pane. In a narrow pane the title shortens to leave room for the
+header buttons, and the pill holds only the icon when no title fits. With
+**Toolbar layout** set to **Left** or **Right**, dragging the empty part of a
+header moves the window.
 
 Within the same session, you can also drag a pane to another tab:
 
