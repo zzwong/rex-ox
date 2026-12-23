@@ -124,11 +124,14 @@ impl Workspace {
             && self.switches.navigation == self.navigation
             && successor.is_some()
             && self.switches.destination.as_deref() == successor;
-        if !keep_error && !self.switches.is_handover_from(self.displayed.shown_id()) {
+        let shown = self.displayed.shown_id();
+        let notify = !keep_error && !self.switches.is_handover_from(shown);
+        let next = self.switches.next_after_destroy(shown, successor, self.navigation);
+        if notify {
             let warn = !self.ending.contains(self.displayed.shown_id());
             self.toast(format!("{} was closed", self.session_label()), warn);
         }
-        match self.switches.next_after_destroy(self.displayed.shown_id(), successor, self.navigation) {
+        match next {
             Some(DestroyedSuccessor::Switch(id)) => self.request_session_switch(id, None),
             Some(DestroyedSuccessor::Create) => self.replace_last_session(),
             None => return,
