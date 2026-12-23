@@ -1350,6 +1350,11 @@ pub fn shortcut_for(cmd: &Command) -> Option<&'static str> {
     entries().iter().find(|e| e.shortcut.is_some() && e.command().as_ref() == Some(cmd)).and_then(|e| e.shortcut)
 }
 
+/// The name **Settings > Shortcuts** has for `cmd`.
+pub(crate) fn shortcut_title(cmd: &Command) -> Option<&'static str> {
+    Some(without_ellipsis(&by_shortcut(shortcut_for(cmd)?)?.title))
+}
+
 fn command_icon(entry: &Entry) -> IconName {
     use Command::*;
     match &entry.run {

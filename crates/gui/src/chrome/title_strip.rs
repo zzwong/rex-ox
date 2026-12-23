@@ -3,21 +3,20 @@ use std::time::Instant;
 use gpui_kit::{prelude::*, *};
 
 use super::{
-    client_frame_insets, command_tip,
+    client_frame_insets,
     frame::{WindowSizeIntent, window_drag},
-    frame_viewport, icon_button,
+    frame_viewport,
 };
 use crate::{
     header::{BTN, BTN_RADIUS, title::HeaderTitle},
-    icons::{IconName, compact, icon},
+    icons::IconName,
     settings::ToolbarBehavior,
     theme::{Theme, alpha, color},
-    toolbar::{Claim, TOOLBAR_H},
-    workspace::{Command, Workspace},
+    toolbar::TOOLBAR_H,
+    workspace::Workspace,
 };
 
-/// The title row's height: the whole row with the Left layout, and the top of
-/// the Above layout's toolbar as it grows out of it.
+/// The height of the title row in the sidebar layouts.
 pub const TITLE_H: f32 = 36.0;
 
 /// How a tab or pane window's title strip lays out its controls.
@@ -274,147 +273,30 @@ pub(super) fn window_drag_input(cx: &Context<Workspace>) -> impl IntoElement + u
 }
 
 impl Workspace {
-    /// The row over the panes, or under them in the Below layout, which
-    /// moves the window and holds its controls. `layout_t` runs from the
-    /// sidebar layouts' title row at 0 to the toolbar at 1; between them the
-    /// row grows and one content fades out as the other fades in. `bar_h` is
-    /// the height the row takes from the layout, which is the strip when the
-    /// toolbar folds away.
+    /// The row that drags the window in the Above and Below layouts.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn titlebar(
         &mut self,
         theme: &Theme,
         now: Instant,
         animating: &mut bool,
-        layout_t: f32,
         bar_h: f32,
         viewport: Size<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let [left, right] = self.toolbar.window_buttons;
         let bar = div()
             .id("titlebar")
+            .debug_selector(|| "titlebar".into())
             .h(px(bar_h))
             .flex_shrink_0()
             .when(theme.high_contrast, |d| d.bg(color(theme.chrome)).text_color(color(theme.text)));
         let bar = if self.pane_drag_captures_pointer() { bar } else { window_drag(bar, cx) };
         // Folded away, the row is only the strip that drags the window; the
         // toolbar itself slides over the panes.
-        let layout = self.settings.toolbar_layout;
-        if !layout.has_sidebar() && self.settings.toolbar_behavior != ToolbarBehavior::AlwaysShow {
-            return bar;
-        }
-        if layout_t >= 0.5 {
-            let fade = ((layout_t - 0.5) * 2.0).clamp(0.0, 1.0);
-            let width = viewport.width.as_f32();
-            return bar.child(self.above_bar(theme, now, animating, fade, width, window, cx));
-        }
-        let [pad_left, pad_right] = self.bar_pads();
-        let tab = self.stage_tab_entry().map(|(i, tab)| self.window_name(tab.raw(), i)).unwrap_or_default();
-        let link = if self.final_disconnect_on_stage() { None } else { self.link_indicator(theme, now, animating) };
-        let link_margin = crate::toolbar::LINK_CHIP_MARGIN;
-        let link_max = self.link_indicator_width(window, viewport.width.as_f32()) - link_margin;
-        let open = self.sidebar.value() >= self.sidebar_content_width(viewport.width.as_f32()) * 0.5;
-        let glyph = match (layout.is_right(), open) {
-            (false, true) => IconName::PanelLeftClose,
-            (false, false) => IconName::PanelLeft,
-            (true, true) => IconName::PanelRightClose,
-            (true, false) => IconName::PanelRight,
-        };
-        // The sidebar toggle, which turns as the sidebar folds away. It sits
-        // over the sidebar: first in the row, or last before the window
-        // controls.
-        let toggle = icon_button("toggle-sidebar", theme)
-            .role(Role::Button)
-            .aria_label(crate::commands::TOGGLE_SIDEBAR)
-            .aria_toggled(open.into())
-            .child(icon(glyph))
-            // A press on the toggle is not a press on the toolbar's empty
-            // space beside it.
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|ws, _, _, cx| ws.command(Command::ToggleSidebar, cx)));
-        let (lead, trail) = if layout.is_right() {
-            (None, Some(toggle.ml(px(crate::toolbar::TOGGLE_GAP))))
-        } else {
-            (Some(toggle), None)
-        };
-        let chip = div()
-            .id("sidebar-session-chip")
-            .role(Role::Button)
-            .aria_label(crate::toolbar::CHANGE_SESSION)
-            .aria_expanded(self.switcher_is_open())
-            .flex()
-            .gap(px(8.0))
-            .px(px(8.0))
-            .rounded(px(7.0))
-            .hover(|s| s.bg(color(theme.raised)))
-            .cursor_pointer()
-            .min_w_0()
-            .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, cx.listener(|ws, _, _, _| ws.toolbar.claim = Some(Claim::Chip)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|ws, _, window, cx| {
-                    cx.stop_propagation();
-                    ws.settle_open(window, cx);
-                    ws.open_switcher(window, cx);
-                }),
-            )
-            .on_click(cx.listener(|ws, _, window, cx| ws.toggle_switcher(window, cx)));
-        let label = div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(self.session_label());
-        let tab = div().min_w_0().text_color(color(theme.muted)).truncate().child(tab);
-        let (chip, remote_tab) = match self.settings.host_name(self.endpoint()) {
-            Some(host) => (
-                chip.items_center()
-                    .h(px(32.0))
-                    // Keep the host and session readable beside a long tab title.
-                    .min_w(px(crate::toolbar::CHIP_MIN_W))
-                    .child(div().flex_shrink_0().text_color(color(theme.muted)).child(compact(IconName::Globe)))
-                    .child(crate::toolbar::remote_session_labels(label.into_any_element(), host, theme)),
-                Some(tab.max_w(px(160.0))),
-            ),
-            None => (
-                chip.items_baseline()
-                    .py(px(5.0))
-                    .child(label)
-                    .child(div().flex_shrink_0().text_color(color(theme.faint)).child("/"))
-                    .child(tab),
-                None,
-            ),
-        };
-        let chip = if self.switcher_is_open() {
-            chip
-        } else {
-            command_tip(
-                chip,
-                "sidebar-session-chip",
-                crate::toolbar::CHANGE_SESSION,
-                &Command::OpenSessions,
-                &self.keys,
-                false,
-                theme,
-            )
-        };
-        bar.child(
-            div()
-                .size_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .pl(px(pad_left))
-                .pr(px(pad_right))
-                .opacity(((0.5 - layout_t) * 2.0).clamp(0.0, 1.0))
-                .children(left.render(true, theme, window))
-                .children(lead)
-                .child(chip)
-                .children(remote_tab)
-                .child(div().flex_1())
-                .children(link.map(|l| div().min_w_0().max_w(px(link_max)).mr(px(link_margin)).child(l)))
-                .child(self.toolbar_actions(theme, true, false, cx))
-                .children(trail)
-                .children(right.render(false, theme, window)),
-        )
+        bar.when(self.settings.toolbar_behavior == ToolbarBehavior::AlwaysShow, |bar| {
+            bar.child(self.above_bar(theme, now, animating, viewport.width.as_f32(), window, cx))
+        })
     }
 
     /// The toolbar while it folds away: drawn over the edge of the panes it
@@ -436,7 +318,7 @@ impl Workspace {
             return None;
         }
         let width = viewport.width.as_f32();
-        let bar = self.above_bar(theme, now, animating, 1.0, width, window, cx);
+        let bar = self.above_bar(theme, now, animating, width, window, cx);
         let at = px(crate::toolbar::TOOLBAR_STRIP - TOOLBAR_H * (1.0 - reveal));
         let below = layout.is_below();
         Some(

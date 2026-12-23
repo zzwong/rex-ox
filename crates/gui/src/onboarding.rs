@@ -1,7 +1,4 @@
-//! The first-run walkthrough. It is an ordinary Rex session, labeled as the
-//! Rex app labels it, whose only pane is an onboarding block; the pages below
-//! are drawn over that pane, and the block keeps the step so it survives a
-//! window closing and opening again.
+//! The first-run walkthrough: a Rex session whose onboarding block keeps the step, with the pages drawn over its pane.
 
 use std::{
     fs,
@@ -11,9 +8,18 @@ use std::{
 };
 
 mod appearance;
+mod opening;
 mod reopen;
+mod steps;
+mod stops;
+mod theme_row;
 
 pub(crate) use appearance::ThemeStrip;
+pub(crate) use opening::Opening;
+pub(crate) use steps::StepMotion;
+use steps::{Part, StepPage, travelers};
+pub(crate) use stops::Stops;
+use stops::{Choices, Reveal, Stop};
 
 use anyhow::Context as _;
 use gpui_kit::{prelude::*, *};
@@ -26,18 +32,18 @@ use rex_core::{
 };
 use serde_json::{Value, json};
 
-use crate::icons::{APP_LOGO, IconName, compact, sized};
+use crate::icons::{APP_LOGO, IconName, sized};
 
 use crate::{
     a11y::Control,
     integrations::{HarnessStatus, INTEGRATION_AGENTS, MIGRATION_AGENTS, RollupTone, SkillStatus, agent_program},
     scrollbars,
-    settings::{ColorScheme, Settings},
+    settings::{ColorScheme, Settings, ToolbarLayout},
     settings_window::{
+        drawings,
         integrations_page::{agent_tile, status_pill},
-        interface_page::{TOOLBAR_LAYOUT_SEGMENTS, appearance_tile, scheme_mini_preview},
-        kit::{self, ButtonStyle, TileSize},
-        model::Section,
+        interface_page::{TOOLBAR_LAYOUT_TILES, appearance_tile},
+        kit::{self, ButtonStyle},
     },
     theme::{Theme, alpha, color},
     themes::mix,
@@ -52,9 +58,6 @@ const WALKTHROUGH_TITLE: &str = "Get started with Rex Ox";
 /// The walkthrough's steps, in the order they go. Empty is the first.
 pub const STEPS: [&str; 5] = ["", "appearance", "agents", "migrate", "finish"];
 /// What the migration page hands a coding agent.
-// The settings file's path is split across two literals because the guard on
-// LIVE_SETTINGS_FIELDS reads every "settings." in the app's source as a field
-// access, and would take it for one.
 pub const MIGRATE_PROMPT: &str = "Help me move my terminal setup to Rex Ox. Look for my existing terminal and \
 multiplexer configuration, such as ~/.config/ghostty/config, ~/.config/kitty/kitty.conf, ~/.config/wezterm, \
 ~/.config/alacritty and ~/.tmux.conf. Summarize the font, theme and key bindings I use, then bring over what Rex Ox \
@@ -296,21 +299,32 @@ async fn launch_migration(
 /// A handler for a button or link.
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Below this pane height the step tiles go and the app icon shrinks, so the
-/// card and the Back and Continue row fit at 900x620.
+/// Below this pane height the picture shrinks, so more of the card shows above the buttons.
 const SHORT_PANE: f32 = 700.0;
+
+/// The picture's side on a step: large where it is most of the page, small above a tall card.
+fn hero_side(step: &str, short: bool) -> f32 {
+    match (step, short) {
+        ("appearance" | "agents" | "migrate", false) => 64.0,
+        ("appearance" | "agents" | "migrate", true) => 48.0,
+        ("finish", false) => 96.0,
+        ("finish", true) => 64.0,
+        (_, false) => 128.0,
+        (_, true) => 96.0,
+    }
+}
 
 /// The widest a step's card gets. The other steps' cards are narrower.
 const PAGE_WIDTH: f32 = 640.0;
 const APPEARANCE_WIDTH: f32 = 560.0;
 const AGENTS_WIDTH: f32 = 400.0;
 const FINISH_WIDTH: f32 = 420.0;
+const FINISH_SHORTCUTS: [Command; 3] = [Command::OpenPalette, Command::OpenSessions, Command::SplitRight];
+/// Between the pictures in a row of choices.
+const CHOICE_GAP: f32 = 12.0;
 
-/// What a step draws over the walkthrough's pane: a picture, a title and a
-/// line under it, an optional card, and the actions that stay in view
-/// below the scrolling part.
+/// What a step draws under the picture. The footer stays in view while the rest scrolls.
 struct Page {
-    hero: Option<AnyElement>,
     title: &'static str,
     subtitle: &'static str,
     card: Option<AnyElement>,
@@ -320,12 +334,16 @@ struct Page {
 #[derive(gpui_kit::IntoElement)]
 struct PageContent {
     head: Div,
+    reveal: Option<Reveal>,
     thumb_colors: scrollbars::ThumbColors,
 }
 
 impl RenderOnce for PageContent {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scroll = window.use_keyed_state("onboarding-scroll-handle", cx, |_, _| ScrollHandle::new()).read(cx);
+        if let Some(ring) = &self.reveal {
+            stops::reveal(ring, scroll);
+        }
         // Keep the overlay outside the viewport's measured children. Both stay
         // inside the padded pane, away from its resize boundaries and footer.
         div()
@@ -351,17 +369,18 @@ impl RenderOnce for PageContent {
     }
 }
 
-/// The app icon, with a check on the finish page, as the Mac app ends.
-fn app_hero(theme: &Theme, side: f32, done: bool) -> AnyElement {
+/// The app icon. `check` is how much of the finish page's check shows.
+fn app_hero(theme: &Theme, side: f32, check: f32) -> AnyElement {
     let badge = side * 0.3;
     div()
         .relative()
         .size(px(side))
         .flex_none()
         .child(img(APP_LOGO).size(px(side)))
-        .when(done, |d| {
+        .when(check > 0.0, |d| {
             d.child(
                 div()
+                    .opacity(check)
                     .absolute()
                     .right(px(-badge * 0.1))
                     .bottom(px(-badge * 0.1))
@@ -382,9 +401,10 @@ fn app_hero(theme: &Theme, side: f32, done: bool) -> AnyElement {
 
 fn heading(theme: &Theme, text: &str) -> AnyElement {
     div()
-        .text_size(px(30.0))
-        .line_height(relative(1.15))
-        .font_weight(FontWeight::BOLD)
+        .w_full()
+        .text_size(px(23.0))
+        .line_height(relative(1.2))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme.text))
         .text_center()
         .child(text.to_owned())
@@ -397,21 +417,37 @@ fn subtitle(theme: &Theme, text: &str) -> AnyElement {
         .text_size(px(14.0))
         .text_color(color(theme.muted))
         .text_center()
-        .max_w(px(420.0))
+        .max_w(px(430.0))
         .child(text.to_owned())
         .into_any_element()
 }
 
-/// A card as Settings draws one: hairline edge, inset hairlines between
-/// sections, and no wider than `width`.
+/// A card no wider than `width`, with a hairline between sections and, in high contrast, an edge.
 fn card(theme: &Theme, width: f32, sections: Vec<AnyElement>) -> AnyElement {
-    kit::card(theme, sections).w_full().max_w(px(width)).into_any_element()
+    let line = kit::hairline(theme);
+    div()
+        .w_full()
+        .max_w(px(width))
+        .rounded(px(14.0))
+        .bg(color(mix(theme.bg, theme.raised, 0.55)))
+        .when(theme.high_contrast, |d| d.border_1().border_color(line))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .children(
+            sections
+                .into_iter()
+                .enumerate()
+                .map(|(i, section)| div().when(i > 0, |d| d.border_t_1().border_color(line)).child(section)),
+        )
+        .into_any_element()
 }
 
-const CARD_PADDING: f32 = 16.0;
+const CARD_PADDING: f32 = 18.0;
+const SECTION_PADDING: f32 = 12.0;
 
 fn section(children: impl IntoIterator<Item = AnyElement>) -> Div {
-    div().p(px(CARD_PADDING)).flex().flex_col().gap(px(8.0)).children(children)
+    div().px(px(CARD_PADDING)).py(px(SECTION_PADDING)).flex().flex_col().gap(px(8.0)).children(children)
 }
 
 fn section_label(theme: &Theme, label: &str) -> Div {
@@ -421,17 +457,13 @@ fn section_label(theme: &Theme, label: &str) -> Div {
 /// The page's main action: a solid accent pill, with an arrow when it moves
 /// to the next step. Without a click it's the disabled form, tinted as the
 /// Mac app tints it.
-fn primary(id: &'static str, label: &str, arrow: bool, theme: &Theme, on_click: Option<Click>) -> AnyElement {
-    primary_with_focus(id, label, arrow, theme, on_click, None)
-}
-
-fn primary_with_focus(
+fn primary(
     id: &'static str,
     label: &str,
     arrow: bool,
     theme: &Theme,
     on_click: Option<Click>,
-    focus: Option<&FocusHandle>,
+    stop: Option<&Stop>,
 ) -> AnyElement {
     let enabled = on_click.is_some();
     let (bg, ink) = if enabled {
@@ -459,7 +491,7 @@ fn primary_with_focus(
         .when(arrow, |d| d.child(sized(IconName::ArrowRight, 16.0)));
     let button = match on_click {
         Some(on_click) => button
-            .when_some(focus, |d, focus| onboarding_action_focus(d, focus, ink))
+            .when_some(stop, |d, stop| action_focus(d, stop, ink))
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_click(on_click),
@@ -468,18 +500,14 @@ fn primary_with_focus(
     Control::new(crate::bounds::watching(button, id), enabled).into_any_element()
 }
 
-/// A text action in the accent colour, which tints under the pointer.
-fn link(id: &'static str, back: bool, label: &'static str, theme: &Theme, on_click: Click) -> AnyElement {
-    link_with_focus(id, back, label, theme, on_click, None)
-}
-
-fn link_with_focus(
+/// A text action, which tints under the pointer.
+fn link(
     id: &'static str,
-    back: bool,
     label: &'static str,
+    ink: u32,
     theme: &Theme,
     on_click: Click,
-    focus: Option<&FocusHandle>,
+    stop: Option<&Stop>,
 ) -> AnyElement {
     let hover = alpha(theme.accent, 0.12);
     let link = div()
@@ -494,44 +522,57 @@ fn link_with_focus(
         .rounded(px(7.0))
         .cursor_pointer()
         .text_size(px(13.0))
-        .text_color(color(theme.accent))
+        .text_color(color(ink))
         .hover(move |s| s.bg(hover))
-        .when_some(focus, |d, focus| onboarding_action_focus(d, focus, color(Theme::ink_on(theme.bg))))
+        .when_some(stop, |d, stop| action_focus(d, stop, color(Theme::ink_on(theme.bg))))
         .on_click(on_click)
-        .when(back, |d| d.child(sized(IconName::ArrowLeft, 14.0)))
         .child(label);
     crate::bounds::watching(link, id).into_any_element()
 }
 
-fn onboarding_action_focus(control: Stateful<Div>, focus: &FocusHandle, ink: Hsla) -> Stateful<Div> {
+/// The way back, beside the main button. Without a click it's dimmed.
+fn back_button(id: &'static str, theme: &Theme, on_click: Option<Click>, stop: Option<&Stop>) -> AnyElement {
+    let enabled = on_click.is_some();
+    let hover = alpha(theme.accent, 0.24);
+    let button = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label("Back")
+        .size(px(34.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(alpha(theme.accent, 0.16))
+        .text_color(color(theme.accent))
+        .child(sized(IconName::ArrowLeft, 16.0));
+    let button = match on_click {
+        Some(on_click) => button
+            .when_some(stop, |d, stop| action_focus(d, stop, color(Theme::ink_on(theme.bg))))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(on_click),
+        None => button.opacity(0.55),
+    };
+    Control::new(crate::bounds::watching(button, id), enabled).into_any_element()
+}
+
+fn action_focus(control: Stateful<Div>, stop: &Stop, ink: Hsla) -> Stateful<Div> {
     control
-        .track_focus(focus)
+        .track_focus(&stop.handle)
         .border_2()
         .border_color(transparent_black())
         .focus_visible(move |style| style.border_color(ink))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FooterPage {
-    Welcome,
-    Appearance,
-}
-
-pub(crate) struct OnboardingFooterFocus {
-    session: String,
-    block: String,
-    page: FooterPage,
-    first: FocusHandle,
-    second: FocusHandle,
-}
-
 /// A Settings button inside a card, reported under `id` for the lab.
-fn card_button(button: Control, id: &'static str) -> AnyElement {
-    button.map_element(|d| crate::bounds::watching(d, id)).into_any_element()
+fn card_button(button: Control, id: &'static str, stop: Option<Stop>, theme: &Theme) -> AnyElement {
+    let stopped = |d| match stop {
+        Some(stop) => stop.on(d, theme),
+        None => d,
+    };
+    button.map_element(|d| crate::bounds::watching(stopped(d), id)).into_any_element()
 }
-
-/// The migrate step's tile: an arrow on the Mac tile's warm pink.
-const MIGRATE_TILE: u32 = 0xf2545b;
 
 /// Five agents, a divider and Skip fit on one row of the migration card at
 /// these sizes, with the card at `PAGE_WIDTH`.
@@ -579,7 +620,7 @@ fn migration_tile(
     selected: bool,
     theme: &Theme,
     on_click: Option<Click>,
-) -> AnyElement {
+) -> Stateful<Div> {
     let hover_ring = kit::control_hover(theme);
     let ring = div()
         .w_full()
@@ -594,9 +635,8 @@ fn migration_tile(
         })
         .p(px(3.0))
         .child(face);
-    let id = id.into();
     let tile = div()
-        .id(id.clone())
+        .id(id.into())
         .group(kit::TILE_GROUP)
         .role(Role::RadioButton)
         .aria_label(label)
@@ -613,11 +653,10 @@ fn migration_tile(
         .child(ring)
         .child(div().font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(label))
         .children(note.map(|note| div().text_size(px(11.0)).child(note)));
-    let tile = match on_click {
+    match on_click {
         Some(on_click) => tile.cursor_pointer().on_click(on_click),
         None => tile,
-    };
-    crate::bounds::watching(tile, id).into_any_element()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -758,306 +797,282 @@ impl Workspace {
     /// The walkthrough's pages, over the pane its block is drawn in.
     pub fn onboarding_overlay(
         &mut self,
+        drawing_stage: bool,
         theme: &Theme,
-        frame_origin: Point<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !drawing_stage || !session::blocks(self.snapshot().raw()).any(is_onboarding) {
+            self.drop_stops(window, cx);
+            self.onboarding_motion.cut();
+            return None;
+        }
+        let workspace = cx.entity();
+        let theme = theme.clone();
+        // Prepaint after the stage has placed its panes, but before the popovers above the page.
+        Some(
+            canvas(
+                move |_, window, cx| {
+                    let (rect, mut page) =
+                        workspace.update(cx, |ws, cx| ws.onboarding_page_at_pane(&theme, window, cx))?;
+                    page.prepaint_as_root(rect.origin, rect.size.map(AvailableSpace::Definite), window, cx);
+                    Some(page)
+                },
+                |_, page, window, cx| {
+                    if let Some(mut page) = page {
+                        page.paint(window, cx);
+                    }
+                },
+            )
+            .absolute()
+            .size(px(0.0))
+            .into_any_element(),
+        )
+    }
+
+    fn onboarding_page_at_pane(
+        &mut self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Bounds<Pixels>, AnyElement)> {
         let Some((block, pane)) = session::blocks(self.snapshot().raw())
             .filter(|b| is_onboarding(b))
             .filter_map(|b| b["block_id"].as_str())
             .find_map(|b| self.painted_bounds(b).map(|r| (b.to_owned(), r)))
         else {
-            self.onboarding_footer_focus = None;
+            self.drop_stops(window, cx);
+            self.onboarding_motion.cut();
             return None;
         };
-        if self.footer_page(&block).is_none() {
-            self.onboarding_footer_focus = None;
-        }
         let inset = self.pane_inset(&block, pane);
         let rect = Bounds {
-            origin: point(pane.origin.x - frame_origin.x, pane.origin.y - frame_origin.y + px(inset)),
+            origin: point(pane.origin.x, pane.origin.y + px(inset)),
             size: size(pane.size.width, (pane.size.height - px(inset)).max(px(0.0))),
         };
         let short = rect.size.height < px(SHORT_PANE);
-        let page = self.onboarding_page(&block, short, theme, cx);
+        let step = self.onboarding_steps.get(&block).cloned().unwrap_or_default();
+        let mut frame = self.onboarding_motion.frame(&block, &step, self.motion, cx.background_executor().now());
+        if frame.moving() {
+            self.animate_stage_window(window);
+        }
+        if frame.entered && step == "appearance" {
+            self.onboarding_themes.place_picked();
+        }
+        if window.is_a11y_active() {
+            // Nothing can hide the old page's controls from a screen reader.
+            frame.leaving.clear();
+        }
+        let check = |step: &str, opacity| if step == "finish" { opacity } else { 0.0 };
+        let mut checked = check(&step, frame.page.opacity);
+        let mut headings = Vec::new();
+        let mut pages = Vec::new();
+        for at in &frame.leaving {
+            checked = f32::max(checked, check(&at.step, at.opacity));
+            let (title, page) = self.onboarding_step(&block, at, short, theme, cx);
+            headings.push((title, at.opacity));
+            pages.push(page.opacity(at.opacity));
+        }
+        self.begin_stops(&block, &step, window, cx);
+        let (title, page) = self.onboarding_step(&block, &frame.page, short, theme, cx);
+        self.end_stops(window, cx);
+        headings.push((title, frame.page.opacity));
+        // The pages under this one are only pictures of where the user was.
+        pages.push(page.occlude());
+        let choose_pane = cx.listener(move |ws, _: &MouseDownEvent, _, cx| ws.focus_pane(&block, cx));
+        Some((
+            rect,
+            div()
+                .w(rect.size.width)
+                .h(rect.size.height)
+                .debug_selector(|| "onboarding-page".into())
+                .occlude()
+                .overflow_hidden()
+                .bg(color(theme.bg))
+                .children(pages)
+                .children(travelers(&frame.page, headings, checked, theme))
+                .child(self.onboarding_motion.press_watch(choose_pane))
+                .into_any_element(),
+        ))
+    }
+
+    /// One step's page, with its title.
+    fn onboarding_step(
+        &mut self,
+        block: &str,
+        at: &StepPage,
+        short: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> (&'static str, Stateful<Div>) {
+        let step = at.step.as_str();
+        let page = match step {
+            "appearance" => self.appearance_page(block, at, theme, cx),
+            "agents" => self.agents_page(block, at, theme, cx),
+            "migrate" => self.migrate_page(block, at, theme, cx),
+            "finish" => self.finish_page(block, at, theme, cx),
+            _ => self.welcome_page(block, at, theme, cx),
+        };
+        let hero = app_hero(theme, hero_side(step, short), if step == "finish" { 1.0 } else { 0.0 });
+        // The leaving page fades as a whole, since the parts that travel aren't drawn in it.
+        let opacity = if at.live { at.opacity } else { 1.0 };
         let head = div()
             .w_full()
             .flex()
             .flex_col()
             .items_center()
-            .children(page.hero.map(|hero| div().mb(px(20.0)).child(hero)))
-            .child(heading(theme, page.title))
-            .child(subtitle(theme, page.subtitle))
-            .children(page.card.map(|card| div().w_full().mt(px(20.0)).flex().justify_center().child(card)));
-        // The content scrolls on its own and the actions stay below it, so a
-        // short pane never pushes Back and Continue out of view.
-        let content = PageContent { head, thumb_colors: scrollbars::ThumbColors::new(theme) };
-        Some(
-            div()
-                .absolute()
-                .left(rect.origin.x)
-                .top(rect.origin.y)
-                .w(rect.size.width)
-                .h(rect.size.height)
-                .occlude()
-                .bg(color(theme.bg))
-                .p(px(24.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .child(content)
-                .child(div().flex_none().mt(px(20.0)).child(page.footer))
-                .into_any_element(),
-        )
+            .child(at.part(Part::Hero, hero).mb(px(20.0)))
+            .child(at.part(Part::Heading, heading(theme, page.title)).w_full())
+            .child(div().opacity(opacity).child(subtitle(theme, page.subtitle)))
+            .children(
+                page.card.map(|card| div().w_full().mt(px(18.0)).flex().justify_center().opacity(opacity).child(card)),
+            );
+        // The actions stay below the scrolling content, so a short pane never pushes Back and Continue out of view.
+        let reveal = self.onboarding_stops.as_ref().filter(|_| at.live).map(|stops| stops.reveal.clone());
+        let content = PageContent { head, reveal, thumb_colors: scrollbars::ThumbColors::new(theme) };
+        let drawn = div()
+            .id(SharedString::from(format!("onboarding-page-{step}")))
+            .absolute()
+            .inset_0()
+            .px(px(24.0))
+            // Low enough for the appearance step to fit whole in a window 800 px high.
+            .py(px(14.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .child(content)
+            .child(div().flex_none().mt(px(18.0)).child(page.footer))
+            .children(at.carrier());
+        (page.title, drawn)
     }
 
-    fn onboarding_page(&mut self, block: &str, short: bool, theme: &Theme, cx: &mut Context<Self>) -> Page {
-        let step = self.onboarding_steps.get(block).cloned().unwrap_or_default();
-        let icons = kit::IconFinish::new(self.settings.icon_style, theme);
-        let tile = |tile: Div| (!short).then(|| tile.into_any_element());
-        match step.as_str() {
-            "appearance" => Page {
-                hero: tile(kit::section_tile_sized(Section::Themes, TileSize::Hero, &icons)),
-                ..self.appearance_page(block, theme, cx)
-            },
-            "agents" => Page {
-                hero: tile(kit::section_tile_sized(Section::Integrations, TileSize::Hero, &icons)),
-                ..self.agents_page(block, theme, cx)
-            },
-            "migrate" => Page {
-                hero: tile(kit::icon_tile(MIGRATE_TILE, IconName::ArrowRight, TileSize::Hero, &icons)),
-                ..self.migrate_page(block, theme, cx)
-            },
-            "finish" => Page {
-                hero: Some(app_hero(theme, if short { 64.0 } else { 96.0 }, true)),
-                ..self.finish_page(theme, cx)
-            },
-            _ => Page {
-                hero: Some(app_hero(theme, if short { 80.0 } else { 128.0 }, false)),
-                ..self.welcome_page(block, theme, cx)
-            },
-        }
-    }
-
-    fn footer_page(&self, block: &str) -> Option<FooterPage> {
-        match self.onboarding_steps.get(block).map(String::as_str).unwrap_or_default() {
-            "" => Some(FooterPage::Welcome),
-            "appearance" => Some(FooterPage::Appearance),
-            _ => None,
-        }
-    }
-
-    fn current_footer_focus(&self) -> Option<&OnboardingFooterFocus> {
-        let focus = self.onboarding_footer_focus.as_ref()?;
-        (focus.session == self.shown_id()
-            && self.chosen_pane() == Some(focus.block.as_str())
-            && self.footer_page(&focus.block) == Some(focus.page)
-            && self.painted_bounds(&focus.block).is_some()
-            && session::blocks(self.snapshot().raw())
-                .any(|block| block["block_id"] == focus.block && is_onboarding(block)))
-        .then_some(focus)
-    }
-
-    pub(crate) fn onboarding_footer_has_focus(&self, window: &Window) -> bool {
-        self.current_footer_focus()
-            .is_some_and(|focus| focus.first.is_focused(window) || focus.second.is_focused(window))
-    }
-
-    pub(crate) fn onboarding_footer_tab_target(&self, window: &Window, cx: &App) -> bool {
-        !self.overlay_has_keys(window, cx)
-            && self.current_footer_focus().is_some_and(|focus| {
-                self.surface.focus.is_focused(window)
-                    || focus.first.is_focused(window)
-                    || focus.second.is_focused(window)
-            })
-    }
-
-    pub(crate) fn onboarding_footer_tab(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(focus) = self.current_footer_focus() else { return false };
-        let next = if focus.first.is_focused(window) {
-            &focus.second
-        } else if focus.second.is_focused(window) {
-            &focus.first
-        } else if self.surface.focus.is_focused(window) {
-            if back { &focus.second } else { &focus.first }
-        } else {
-            return false;
-        };
-        next.focus(window, cx);
-        true
-    }
-
-    fn onboarding_footer_handles(
-        &mut self,
-        block: &str,
-        page: FooterPage,
-        cx: &mut Context<Self>,
-    ) -> Option<(FocusHandle, FocusHandle)> {
-        if self.footer_page(block) != Some(page) || self.chosen_pane() != Some(block) {
-            self.onboarding_footer_focus = None;
-            return None;
-        }
-        if self
-            .onboarding_footer_focus
-            .as_ref()
-            .is_none_or(|focus| focus.session != self.shown_id() || focus.block != block || focus.page != page)
-        {
-            self.onboarding_footer_focus = Some(OnboardingFooterFocus {
-                session: self.shown_id().to_owned(),
-                block: block.into(),
-                page,
-                first: cx.focus_handle().tab_stop(true),
-                second: cx.focus_handle().tab_stop(true),
-            });
-        }
-        let focus = self.onboarding_footer_focus.as_ref()?;
-        Some((focus.first.clone(), focus.second.clone()))
-    }
-
-    fn accepts_footer_click(&self, event: &ClickEvent, page: FooterPage, first: bool, window: &Window) -> bool {
-        !matches!(event, ClickEvent::Keyboard(_))
-            || self
-                .current_footer_focus()
-                .filter(|focus| focus.page == page)
-                .is_some_and(|focus| (if first { &focus.first } else { &focus.second }).is_focused(window))
-    }
-
-    fn welcome_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Page {
-        let handles = self.onboarding_footer_handles(block, FooterPage::Welcome, cx);
+    fn welcome_page(&mut self, block: &str, at: &StepPage, theme: &Theme, cx: &mut Context<Self>) -> Page {
+        let (advance, skip) = ("onboarding-welcome-continue", "onboarding-welcome-skip");
+        let [advance_stop, skip_stop] = [advance, skip].map(|id| self.stop(id, at, cx));
         let block = block.to_owned();
+        let go = Self::stop_click(advance, move |ws, _, cx| ws.set_onboarding_step(&block, "appearance", cx), cx);
+        let leave = Self::stop_click(skip, |ws, window, cx| ws.finish_onboarding(window, cx), cx);
         let footer = div()
             .flex()
             .flex_col()
             .items_center()
             .gap(px(8.0))
-            .tab_group()
-            .child(primary_with_focus(
-                "onboarding-welcome-continue",
-                "Continue",
-                true,
-                theme,
-                Some(Box::new(cx.listener(move |ws, event, window, cx| {
-                    if ws.accepts_footer_click(event, FooterPage::Welcome, true, window) {
-                        ws.set_onboarding_step(&block, "appearance", cx);
-                        if matches!(event, ClickEvent::Keyboard(_)) {
-                            ws.surface.focus.focus(window, cx);
-                        }
-                    }
-                }))),
-                handles.as_ref().map(|(first, _)| first),
-            ))
-            .child(link_with_focus(
-                "onboarding-welcome-skip",
-                false,
-                "Skip for now",
-                theme,
-                Box::new(cx.listener(|ws, event, window, cx| {
-                    if ws.accepts_footer_click(event, FooterPage::Welcome, false, window) {
-                        ws.finish_onboarding(window, cx);
-                    }
-                })),
-                handles.as_ref().map(|(_, second)| second),
-            ));
+            .child(at.main_action(primary(advance, "Continue", true, theme, Some(go), advance_stop.as_ref())))
+            .child(at.aside(link(skip, "Skip for now", theme.muted, theme, leave, skip_stop.as_ref())));
         Page {
-            hero: None,
             title: WALKTHROUGH_TITLE,
-            subtitle: "Pick how Rex Ox looks, set up your coding agents, and bring over your existing terminal config if \
-                       you want to.",
+            subtitle: "Pick how it looks, set up your coding agents, and bring your terminal config with you.",
             card: None,
             footer: footer.into_any_element(),
         }
     }
 
-    fn appearance_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Page {
+    fn appearance_page(&mut self, block: &str, at: &StepPage, theme: &Theme, cx: &mut Context<Self>) -> Page {
         let mut schemes = div()
             .id("onboarding-schemes")
             .role(Role::RadioGroup)
             .aria_label("Color scheme")
             .flex()
             .flex_wrap()
-            .gap(px(10.0));
-        for scheme in ColorScheme::ALL.iter().copied() {
-            let cmd = Command::Appearance(scheme.as_appearance());
+            .gap(px(CHOICE_GAP));
+        let pick = |scheme: ColorScheme| Command::Appearance(scheme.as_appearance());
+        let choices = Choices::new(
+            self.stop("onboarding-schemes", at, cx),
+            ColorScheme::ALL.iter().position(|scheme| *scheme == self.settings.color_scheme),
+            ColorScheme::ALL.len(),
+            move |i, ws, window, cx| ws.command_in(pick(ColorScheme::ALL[i]), window, cx),
+        );
+        for (i, scheme) in ColorScheme::ALL.iter().copied().enumerate() {
             let id = SharedString::from(format!("onboarding-scheme-{}", scheme.key()));
             let tile = appearance_tile(
                 id.clone(),
                 scheme.label(),
                 scheme == self.settings.color_scheme,
-                scheme_mini_preview(scheme, theme),
+                drawings::scheme(scheme),
                 theme,
-                cx.listener(move |ws, _, window, cx| ws.command_in(cmd.clone(), window, cx)),
+                cx.listener(move |ws, _, window, cx| ws.command_in(pick(scheme), window, cx)),
             );
-            schemes = schemes.child(crate::bounds::watching(tile.flex_none(), id));
+            schemes = schemes.child(crate::bounds::watching(choices.tile(i, tile, theme, cx).flex_none(), id));
         }
-        let current = self.settings.toolbar_layout;
-        let layouts = TOOLBAR_LAYOUT_SEGMENTS.iter().map(|&(label, icon, layout)| {
-            let item = div().flex().items_center().gap(px(5.0)).child(compact(icon)).child(label);
-            (label, item, layout == current, Some(layout.key()))
-        });
-        let layouts = kit::segments(
-            "onboarding-layout",
-            "Toolbar layout",
-            layouts,
-            theme,
-            None,
-            cx.listener(|ws, &idx: &usize, window, cx| {
-                let layout = TOOLBAR_LAYOUT_SEGMENTS[idx].2;
-                let cmd = Command::Setting("client.setting.interface.toolbar.layout", Some(json!(layout.key())));
-                ws.command_in(cmd, window, cx);
-            }),
-        )
-        .max_w_full()
-        .flex_wrap();
+        let mut layouts = div()
+            .id("onboarding-layout")
+            .role(Role::RadioGroup)
+            .aria_label("Toolbar layout")
+            .flex()
+            .flex_wrap()
+            .gap(px(CHOICE_GAP));
+        let pick = |layout: ToolbarLayout| {
+            Command::Setting("client.setting.interface.toolbar.layout", Some(json!(layout.key())))
+        };
+        let choices = Choices::new(
+            self.stop("onboarding-layout", at, cx),
+            TOOLBAR_LAYOUT_TILES.iter().position(|(_, layout)| *layout == self.settings.toolbar_layout),
+            TOOLBAR_LAYOUT_TILES.len(),
+            move |i, ws, window, cx| ws.command_in(pick(TOOLBAR_LAYOUT_TILES[i].1), window, cx),
+        );
+        for (i, (label, layout)) in TOOLBAR_LAYOUT_TILES.into_iter().enumerate() {
+            let id = SharedString::from(format!("onboarding-layout-{}", layout.key()));
+            let tile = appearance_tile(
+                id.clone(),
+                label,
+                layout == self.settings.toolbar_layout,
+                drawings::layout(layout, theme),
+                theme,
+                cx.listener(move |ws, _, window, cx| ws.command_in(pick(layout), window, cx)),
+            );
+            layouts = layouts.child(crate::bounds::watching(choices.tile(i, tile, theme, cx).flex_none(), id));
+        }
         let card = card(
             theme,
             APPEARANCE_WIDTH,
             vec![
                 section([section_label(theme, "Color scheme").into_any_element(), schemes.into_any_element()])
                     .into_any_element(),
-                section([])
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .child(section_label(theme, "Toolbar layout"))
-                    .child(crate::bounds::watching(layouts, "onboarding-layout"))
+                section([section_label(theme, "Toolbar layout").into_any_element(), layouts.into_any_element()])
                     .into_any_element(),
-                self.appearance_themes(theme, cx),
+                self.appearance_themes(at, theme, cx),
             ],
         );
         Page {
-            hero: None,
-            title: "Customize the look and feel of Rex Ox",
-            subtitle: "Choose a color scheme, toolbar layout and theme.",
+            title: "Make it yours",
+            subtitle: "Everything here changes as you pick it.",
             card: Some(card),
-            footer: self.footer(block, theme, cx),
+            footer: self.footer(block, at, theme, cx),
         }
     }
 
-    fn agents_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Page {
+    fn agents_page(&mut self, block: &str, at: &StepPage, theme: &Theme, cx: &mut Context<Self>) -> Page {
         let loaded = self.onboarding_agents.clone();
         let status = loaded.as_ref();
         let checking = status.is_none();
-        if checking && !self.onboarding_agents_probing {
+        if checking && at.live && !self.onboarding_agents_probing {
             self.start_agents_probe(cx);
         }
         let (tone, badge, skill_action) = skill_badge(status);
-        let install = |ws: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| ws.start_agents_setup(cx);
+        const INSTALL: &str = "onboarding-agents-install";
         let action = if self.onboarding_agents_installing || checking {
             let label = if checking { "Install" } else { "Installing…" };
             card_button(
-                kit::button("onboarding-agents-install", label, ButtonStyle::Accent, false, theme, |_, _, _| {}),
-                "onboarding-agents-install",
+                kit::button(INSTALL, label, ButtonStyle::Accent, false, theme, |_, _, _| {}),
+                INSTALL,
+                None,
+                theme,
             )
-        } else if skill_action == SkillAction::Reinstall {
-            link("onboarding-agents-install", false, skill_action.label(), theme, Box::new(cx.listener(install)))
         } else {
             let label = skill_action.label();
-            card_button(
-                kit::button("onboarding-agents-install", label, ButtonStyle::Accent, true, theme, cx.listener(install)),
-                "onboarding-agents-install",
-            )
+            let stop = self.stop(INSTALL, at, cx);
+            let install = Self::stop_click(INSTALL, |ws, _, cx| ws.start_agents_setup(cx), cx);
+            if skill_action == SkillAction::Reinstall {
+                link(INSTALL, label, theme.accent, theme, install, stop.as_ref())
+            } else {
+                card_button(
+                    kit::button(INSTALL, label, ButtonStyle::Accent, true, theme, install),
+                    INSTALL,
+                    stop,
+                    theme,
+                )
+            }
         };
         let (detail, detail_ink) = match status {
             Some(Err(e)) => (e.clone(), theme.danger),
@@ -1095,11 +1110,10 @@ impl Workspace {
             );
         }
         Page {
-            hero: None,
             title: "Let your agents drive Rex",
             subtitle: "Install the Rex skill so Claude Code, Codex, OpenCode and Pi know how to use Rex.",
             card: Some(card(theme, AGENTS_WIDTH, rows)),
-            footer: self.footer(block, theme, cx),
+            footer: self.footer(block, at, theme, cx),
         }
     }
 
@@ -1107,25 +1121,23 @@ impl Workspace {
         MigrationPage::new(self.endpoint(), &self.local_server, self.onboarding_agents.as_ref(), self.onboarding_agy)
     }
 
-    fn migration_choice_click(&self, block: &str, choice: MigrationChoice, cx: &Context<Self>) -> Click {
-        let block = block.to_owned();
-        Box::new(cx.listener(move |ws, _, _, cx| {
-            if ws.onboarding_steps.get(&block).is_none_or(|step| step != "migrate")
-                || !ws.migration_page_state().can_continue(Some(choice))
-            {
-                return;
-            }
-            let migration = ws.onboarding_migration.entry(block.clone()).or_default();
-            if !migration.launching {
-                migration.choice = Some(choice);
-                cx.notify();
-            }
-        }))
+    fn choose_migration(&mut self, block: &str, choice: MigrationChoice, cx: &mut Context<Self>) {
+        if self.onboarding_steps.get(block).is_none_or(|step| step != "migrate")
+            || !self.migration_page_state().can_continue(Some(choice))
+        {
+            return;
+        }
+        let migration = self.onboarding_migration.entry(block.to_owned()).or_default();
+        if !migration.launching {
+            migration.choice = Some(choice);
+            cx.notify();
+        }
     }
 
-    fn migrate_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Page {
+    fn migrate_page(&mut self, block: &str, at: &StepPage, theme: &Theme, cx: &mut Context<Self>) -> Page {
         let local = self.migration_page_state().local;
         if local
+            && at.live
             && (self.onboarding_agents.is_none() || self.onboarding_agy.is_none())
             && !self.onboarding_agents_probing
         {
@@ -1141,52 +1153,63 @@ impl Workspace {
             ..Migration::default()
         });
         let (choice, launching, notice) = (migration.choice, migration.launching, migration.notice);
-        let page = self.migration_page_state();
-        let tiles = MIGRATION_AGENTS.map(|id| {
-            let agent = MigrationChoice::Agent(id);
-            let enabled = page.agent_enabled(id);
-            migration_tile(
-                format!("onboarding-migrate-{id}"),
-                agent_name(id),
-                agent_face(id, enabled, theme),
-                page.agent_note(id),
-                choice == Some(agent) && enabled,
-                theme,
-                (enabled && !launching).then(|| self.migration_choice_click(block, agent, cx)),
-            )
+        let can_choose =
+            |choice: &MigrationChoice| !launching && self.migration_page_state().can_continue(Some(*choice));
+        let agents = MIGRATION_AGENTS.into_iter().map(MigrationChoice::Agent);
+        let open: Vec<_> = agents.chain([MigrationChoice::Skip]).filter(can_choose).collect();
+        let stop = (!open.is_empty()).then(|| self.stop("onboarding-migrate-choices", at, cx)).flatten();
+        let picked = open.iter().position(|open| choice == Some(*open));
+        let keys = Choices::new(stop, picked, open.len(), {
+            let (open, block) = (open.clone(), block.to_owned());
+            move |i, ws, _, cx| ws.choose_migration(&block, open[i], cx)
         });
-        let skip = migration_tile(
-            "onboarding-migrate-skip",
-            "Skip migration",
-            migration_face(None, theme).text_color(color(theme.muted)).child(sized(IconName::Ban, 28.0)),
-            None,
-            choice == Some(MigrationChoice::Skip),
-            theme,
-            (!launching).then(|| self.migration_choice_click(block, MigrationChoice::Skip, cx)),
-        );
-        let beside_block = block.to_owned();
-        let copy = kit::icon_button(
-            "onboarding-migrate-copy",
-            IconName::Copy,
-            "Copy Prompt",
-            ButtonStyle::Neutral,
-            true,
-            theme,
-            cx.listener(|ws, _, _, cx| {
+        let page = self.migration_page_state();
+        let mut tile = |id: &str, choice_here, label, face, note| {
+            let index = open.iter().position(|open| *open == choice_here);
+            let click = index.map(|_| -> Click {
+                let block = block.to_owned();
+                Box::new(cx.listener(move |ws, _, _, cx| ws.choose_migration(&block, choice_here, cx)))
+            });
+            let selected = choice == Some(choice_here) && page.can_continue(choice);
+            let id = format!("onboarding-migrate-{id}");
+            let tile = migration_tile(id.clone(), label, face, note, selected, theme, click);
+            let tile = match index {
+                Some(i) => keys.tile(i, tile, theme, cx),
+                None => tile,
+            };
+            crate::bounds::watching(tile, id)
+        };
+        let tiles = MIGRATION_AGENTS.map(|id| {
+            let face = agent_face(id, page.agent_enabled(id), theme);
+            tile(id, MigrationChoice::Agent(id), agent_name(id), face, page.agent_note(id))
+        });
+        let ban = migration_face(None, theme).text_color(color(theme.muted)).child(sized(IconName::Ban, 28.0));
+        let skip = tile("skip", MigrationChoice::Skip, "Skip migration", ban, None);
+        const COPY: &str = "onboarding-migrate-copy";
+        const TERMINAL: &str = "onboarding-migrate-terminal";
+        let copy = Self::stop_click(
+            COPY,
+            |ws, _, cx| {
                 write_explicit_clipboard(MIGRATE_PROMPT.to_owned(), cx);
                 ws.toast("Prompt copied", false);
                 cx.notify();
-            }),
+            },
+            cx,
         );
-        let beside = kit::icon_button(
-            "onboarding-migrate-terminal",
-            IconName::Columns2,
-            "Open a Terminal to the Right",
-            ButtonStyle::Neutral,
-            true,
-            theme,
-            cx.listener(move |ws, _, window, cx| ws.command_on(&beside_block, Command::SplitRight, window, cx)),
-        );
+        let copy = kit::icon_button(COPY, IconName::Copy, "Copy Prompt", ButtonStyle::Neutral, true, theme, copy);
+        let copy = card_button(copy, COPY, self.stop(COPY, at, cx), theme);
+        let beside = (choice == Some(MigrationChoice::Skip)).then(|| {
+            let block = block.to_owned();
+            let split = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                ws.command_on(&block, Command::SplitRight, window, cx);
+            };
+            let split = Self::stop_click(TERMINAL, split, cx);
+            let label = "Open a Terminal to the Right";
+            let button =
+                kit::icon_button(TERMINAL, IconName::Columns2, label, ButtonStyle::Neutral, true, theme, split);
+            card_button(button, TERMINAL, self.stop(TERMINAL, at, cx), theme)
+        });
+        let page = self.migration_page_state();
         let choices = div()
             .flex()
             .flex_wrap()
@@ -1203,16 +1226,8 @@ impl Workspace {
                     .child(div().mt(px(15.0)).w(px(1.0)).h(px(44.0)).bg(kit::hairline(theme)))
                     .child(skip),
             );
-        let buttons = div()
-            .flex()
-            .flex_wrap()
-            .justify_center()
-            .items_center()
-            .gap(px(8.0))
-            .child(card_button(copy, "onboarding-migrate-copy"))
-            .children(
-                (choice == Some(MigrationChoice::Skip)).then(|| card_button(beside, "onboarding-migrate-terminal")),
-            );
+        let buttons =
+            div().flex().flex_wrap().justify_center().items_center().gap(px(8.0)).child(copy).children(beside);
         let caption = page.caption(choice);
         let caption_text =
             StyledText::new(caption).with_highlights(caption.starts_with(SKIP_MIGRATION_LEAD).then(|| {
@@ -1244,11 +1259,10 @@ impl Workspace {
             .items_center()
             .gap(px(14.0));
         Page {
-            hero: None,
             title: "Migrate your config to Rex Ox",
             subtitle: "Choose an agent to find your config and migrate it to Rex Ox.",
             card: Some(card(theme, PAGE_WIDTH, vec![body.into_any_element()])),
-            footer: self.footer(block, theme, cx),
+            footer: self.footer(block, at, theme, cx),
         }
     }
 
@@ -1350,14 +1364,10 @@ impl Workspace {
         .detach();
     }
 
-    fn finish_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Page {
-        let rows = [
-            ("Command palette", Command::OpenPalette),
-            ("Switch session", Command::OpenSessions),
-            ("Split pane", Command::SplitRight),
-        ];
+    fn finish_page(&mut self, block: &str, at: &StepPage, theme: &Theme, cx: &mut Context<Self>) -> Page {
         let mut listed: Vec<AnyElement> = Vec::new();
-        for (index, (label, command)) in rows.into_iter().enumerate() {
+        for (index, command) in FINISH_SHORTCUTS.into_iter().enumerate() {
+            let label = crate::commands::shortcut_title(&command).unwrap_or_default();
             let keys = match self.keys.hint(&command) {
                 Some(hint) => crate::keycaps::keycaps(&hint, color(theme.muted))
                     .id(("onboarding-shortcut", index))
@@ -1368,119 +1378,66 @@ impl Workspace {
             };
             listed.push(kit::row(label, None, keys, theme).min_h(px(44.0)).into_any_element());
         }
-        let block = self.here_onboarding_block();
+        let (back, start) = ("onboarding-finish-back", "onboarding-finish-start");
+        let [back_stop, start_stop] = [back, start].map(|id| self.stop(id, at, cx));
+        let block = block.to_owned();
+        let go_back = Self::stop_click(back, move |ws, _, cx| ws.set_onboarding_step(&block, "migrate", cx), cx);
+        let finish = Self::stop_click(start, |ws, window, cx| ws.finish_onboarding(window, cx), cx);
         let footer = div()
             .flex()
-            .flex_col()
             .items_center()
-            .gap(px(8.0))
-            .child(primary(
-                "onboarding-finish-start",
+            .gap(px(10.0))
+            .child(at.aside(back_button(back, theme, Some(go_back), back_stop.as_ref())))
+            .child(at.main_action(primary(
+                start,
                 "Start Using Rex Ox",
                 false,
                 theme,
-                Some(Box::new(cx.listener(|ws, _, window, cx| ws.finish_onboarding(window, cx)))),
-            ))
-            .child(link(
-                "onboarding-finish-back",
-                true,
-                "Return to Migration",
-                theme,
-                Box::new(cx.listener(move |ws, _, _, cx| ws.set_onboarding_step(&block, "migrate", cx))),
-            ));
+                Some(finish),
+                start_stop.as_ref(),
+            )));
         Page {
-            hero: None,
             title: "You're all set",
-            subtitle: "A few keys worth knowing, from your keymap.",
+            subtitle: "Three shortcuts to start with.",
             card: Some(card(theme, FINISH_WIDTH, listed)),
             footer: footer.into_any_element(),
         }
     }
 
     /// The Back and Continue row under every step between the first and the last.
-    fn footer(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let step = self.onboarding_steps.get(block).cloned().unwrap_or_default();
-        let back_to = prev(&step);
-        let next_to = next(&step);
-        let back = block.to_owned();
-        let ahead = block.to_owned();
-        let appearance = step == "appearance";
-        let handles = if appearance { self.onboarding_footer_handles(block, FooterPage::Appearance, cx) } else { None };
-        let migration = (step == "migrate").then(|| self.onboarding_migration.get(block)).flatten();
+    fn footer(&mut self, block: &str, at: &StepPage, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        const BACK: &str = "onboarding-previous";
+        const AHEAD: &str = "onboarding-continue";
+        let (back_to, next_to) = (prev(&at.step), next(&at.step));
+        let migrate = at.step == "migrate";
+        let migration = self.onboarding_migration.get(block).filter(|_| migrate);
         let launching = migration.is_some_and(|m| m.launching);
-        let hover = alpha(theme.accent, 0.24);
-        let previous = div()
-            .id("onboarding-previous")
-            .role(Role::Button)
-            .aria_label("Back")
-            .size(px(34.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(alpha(theme.accent, 0.16))
-            .text_color(color(theme.accent))
-            .child(sized(IconName::ArrowLeft, 16.0));
-        let previous = if launching {
-            previous.opacity(0.55)
-        } else {
-            previous
-                .when_some(handles.as_ref().map(|(first, _)| first), |d, focus| {
-                    onboarding_action_focus(d, focus, color(Theme::ink_on(theme.bg)))
-                })
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(move |ws, event, window, cx| {
-                    if !appearance || ws.accepts_footer_click(event, FooterPage::Appearance, true, window) {
-                        ws.set_onboarding_step(&back, back_to, cx);
-                        if appearance && matches!(event, ClickEvent::Keyboard(_)) {
-                            ws.surface.focus.focus(window, cx);
-                        }
-                    }
-                }))
-        };
-        let forward = if step == "migrate" {
-            let enabled = !launching && self.migration_page_state().can_continue(migration.and_then(|m| m.choice));
-            let click = enabled
-                .then(|| -> Click { Box::new(cx.listener(move |ws, _, _, cx| ws.continue_migration(&ahead, cx))) });
-            primary("onboarding-continue", if launching { "Starting…" } else { "Continue" }, !launching, theme, click)
-        } else {
-            let click: Click = Box::new(cx.listener(move |ws, event, window, cx| {
-                if !appearance || ws.accepts_footer_click(event, FooterPage::Appearance, false, window) {
-                    ws.set_onboarding_step(&ahead, next_to, cx);
-                    if appearance && matches!(event, ClickEvent::Keyboard(_)) {
-                        ws.surface.focus.focus(window, cx);
-                    }
-                }
-            }));
-            primary_with_focus(
-                "onboarding-continue",
-                "Continue",
-                true,
-                theme,
-                Some(click),
-                handles.as_ref().map(|(_, second)| second),
-            )
-        };
+        let ready =
+            !migrate || !launching && self.migration_page_state().can_continue(migration.and_then(|m| m.choice));
+        let (back, ahead) = (block.to_owned(), block.to_owned());
+        let previous = (!launching).then(|| {
+            let click = Self::stop_click(BACK, move |ws, _, cx| ws.set_onboarding_step(&back, back_to, cx), cx);
+            (click, self.stop(BACK, at, cx))
+        });
+        let forward = ready.then(|| {
+            let go = move |ws: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                if migrate { ws.continue_migration(&ahead, cx) } else { ws.set_onboarding_step(&ahead, next_to, cx) }
+            };
+            (Self::stop_click(AHEAD, go, cx), self.stop(AHEAD, at, cx))
+        });
+        let (previous, stop) = previous.unzip();
+        let previous = back_button(BACK, theme, previous, stop.flatten().as_ref());
+        let (forward, stop) = forward.unzip();
+        let label = if launching { "Starting…" } else { "Continue" };
+        let forward = primary(AHEAD, label, !launching, theme, forward, stop.flatten().as_ref());
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(10.0))
-            .when(handles.is_some(), |d| d.tab_group())
-            .child(Control::new(crate::bounds::watching(previous, "onboarding-previous"), !launching))
-            .child(forward)
+            .child(at.aside(previous))
+            .child(at.main_action(forward))
             .into_any_element()
-    }
-
-    /// The walkthrough's block, for pages that move the step themselves.
-    fn here_onboarding_block(&self) -> String {
-        session::blocks(self.snapshot().raw())
-            .filter(|b| is_onboarding(b))
-            .filter_map(|b| b["block_id"].as_str())
-            .map(str::to_owned)
-            .next()
-            .unwrap_or_default()
     }
 
     fn start_agents_probe(&mut self, cx: &mut Context<Self>) {

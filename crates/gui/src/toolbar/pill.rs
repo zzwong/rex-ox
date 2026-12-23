@@ -104,7 +104,6 @@ impl Workspace {
         hover: f32,
         lifted: bool,
         flat_single: bool,
-        row_fade: f32,
         colors: &StripColors,
         theme: &Theme,
         focus: &FocusHandle,
@@ -159,9 +158,6 @@ impl Workspace {
             mix(colors.track, theme.text, HOVER_FILL * hover)
         };
         // Fade clipped titles instead of spending space on an ellipsis.
-        // On a flat tab the gradient repaints the track, which shows through
-        // as a stripe while the row is translucent.
-        let title_fade = !flat_single || lifted || row_fade >= 1.0;
         let label = div()
             .relative()
             .flex_1()
@@ -171,13 +167,11 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .text_color(ink)
             .child(self.status_title(&p.title, div().child(p.title.clone()), &p.status, Some(now)))
-            .when(title_fade, |d| {
-                d.child(div().absolute().top_0().bottom_0().right_0().w(px(title_fade_w)).bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(alpha(fill, 0.0), 0.0),
-                    linear_color_stop(color(fill), 1.0),
-                )))
-            });
+            .child(div().absolute().top_0().bottom_0().right_0().w(px(title_fade_w)).bg(linear_gradient(
+                90.0,
+                linear_color_stop(alpha(fill, 0.0), 0.0),
+                linear_color_stop(color(fill), 1.0),
+            )));
         let here = !self.settings.toolbar_layout.has_sidebar();
         // The ring reaches past the pill onto the track and toolbar, under the pill's light-mode shadow.
         let shadow = if front && !theme.dark { 0.08 } else { 0.0 };
@@ -235,9 +229,7 @@ impl Workspace {
             })
             .when(!p.renaming, |d| toolbar_focus_style(d.tab_index(0), theme))
             .map(|d| crate::bounds::watching(d, close_id))
-            .when(!lifted && row_fade > 0.0, |d| {
-                self.toolbar.pane_drop.watch_close(d, id.clone(), self.pane_drag_captures_pointer())
-            });
+            .when(!lifted, |d| self.toolbar.pane_drop.watch_close(d, id.clone(), self.pane_drag_captures_pointer()));
         let close_button = if menu_open {
             close_button
         } else {
@@ -290,7 +282,7 @@ impl Workspace {
                 self.tab_icon_style(),
                 stack_step(window),
                 if p.presenter.is_some() { 0.55 } else { 1.0 },
-                grown >= 1.0 && row_fade >= 1.0,
+                grown >= 1.0,
             ))
             .child({
                 let label =

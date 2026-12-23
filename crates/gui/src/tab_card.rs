@@ -59,8 +59,15 @@ pub(crate) struct Pane<'a> {
 }
 
 impl Pane<'_> {
+    fn text(&self) -> (String, Option<String>) {
+        let name = (self.mark == Some(TabMark::FileBrowser))
+            .then(|| "File Browser".to_owned())
+            .or_else(|| (self.view != View::Terminal).then(|| self.title.clone()));
+        pane_text(self.terminal, name)
+    }
+
     pub(crate) fn line(&self, ws: &Workspace, theme: &Theme) -> tooltip::Line {
-        let (text, dir) = pane_text(self.terminal, (self.view != View::Terminal).then(|| self.title.clone()));
+        let (text, dir) = self.text();
         tooltip::Line {
             icon: ws.tab_card_icon(self.mark.as_ref(), self.focus, theme),
             text: text.into(),
@@ -190,16 +197,15 @@ impl Workspace {
         pane_order(focused, ids.iter().copied())
             .into_iter()
             .map(|block| {
-                let Presentation { view, mut title, .. } =
-                    interface_presentation(&tab.interface(block), tab.labels.get(block).map(String::as_str));
+                let p = interface_presentation(&tab.interface(block), tab.labels.get(block).map(String::as_str));
                 let terminal = activity.terminals.get(block);
-                let mark = match view {
-                    View::Terminal => {
-                        title = tab.terminal_name(block, activity, self.settings.prefer_generated).unwrap_or(title);
-                        terminal.and_then(|_| activity.tab_mark(block))
-                    }
-                    view => Some(TabMark::Block(view)),
-                };
+                let mark =
+                    crate::toolbar::tab_mark_for_presentation(&p, terminal.and_then(|_| activity.tab_mark(block)));
+                let view = p.view;
+                let mut title = p.title;
+                if view == View::Terminal {
+                    title = tab.terminal_name(block, activity, self.settings.prefer_generated).unwrap_or(title);
+                }
                 Pane {
                     mark,
                     title,
@@ -247,8 +253,13 @@ impl Workspace {
 mod tests {
     use serde_json::json;
 
-    use super::{RowLine, activity_lines, pane_order, pane_text};
-    use crate::activity::Activity;
+    use rex_core::block_view::View;
+
+    use super::{Pane, RowLine, activity_lines, pane_order, pane_text};
+    use crate::{
+        activity::{Activity, TabMark},
+        toolbar::IconFocus,
+    };
 
     fn activity(process: serde_json::Value) -> Activity {
         let mut activity = Activity::default();
@@ -345,6 +356,24 @@ mod tests {
 
     fn text(activity: &Activity) -> (String, Option<String>) {
         pane_text(activity.terminals.get("b"), None)
+    }
+
+    #[test]
+    fn a_file_browser_is_named_until_a_program_is_in_front() {
+        let pane = |terminal, mark| Pane {
+            terminal,
+            title: "/srv/app".to_owned(),
+            host: None,
+            focus: IconFocus::default(),
+            in_tab: true,
+            view: View::Terminal,
+            mark,
+        };
+        let folder = || Some(TabMark::FileBrowser);
+        assert_eq!(pane(None, folder()).text(), ("File Browser".to_owned(), None));
+        assert_eq!(pane(None, None).text(), ("Terminal".to_owned(), None));
+        let shell = shell();
+        assert_eq!(pane(shell.terminals.get("b"), folder()).text(), ("zsh".to_owned(), Some("~".to_owned())));
     }
 
     #[test]

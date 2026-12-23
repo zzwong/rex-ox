@@ -37,14 +37,14 @@ fn inspect_drop(paths: Vec<PathBuf>) -> anyhow::Result<DropSelection> {
 
 pub(super) struct FileTarget {
     origin: EntityId,
-    pane: PasteTarget,
+    pub(super) pane: PasteTarget,
     navigation: u64,
     tab: Option<String>,
     retired: Cell<bool>,
 }
 
 impl FileTarget {
-    fn new(ws: &Workspace, pane: PasteTarget, cx: &Context<Workspace>) -> Self {
+    pub(super) fn new(ws: &Workspace, pane: PasteTarget, cx: &Context<Workspace>) -> Self {
         Self {
             origin: cx.entity_id(),
             pane,
@@ -63,7 +63,7 @@ impl FileTarget {
             && self.tab.as_deref() == ws.main_tab_id()
     }
 
-    fn is_current_drop(&self, ws: &Workspace) -> bool {
+    pub(super) fn is_current_drop(&self, ws: &Workspace) -> bool {
         self.is_current(ws)
             && ws
                 .snapshot()

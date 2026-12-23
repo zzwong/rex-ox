@@ -296,8 +296,7 @@ fn property_tiled_drops() {
                 trace.push((mode, spot, source, anchor));
                 revision += 1;
                 let mut before = tree.view(revision);
-                // A tiled drag starts on an unfocused pane when there are several.
-                before["windows"][0]["focused_block_id"] = json!(ids[(selected + 1) % ids.len()]);
+                before["windows"][0]["focused_block_id"] = json!(ids[(selected + index % 2) % ids.len()]);
                 let ctl = app.update(|cx| {
                     window.update(cx, |state, _, _| state.on_view(before.clone())).unwrap();
                     draw(window, cx);

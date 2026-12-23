@@ -748,7 +748,7 @@ impl Workspace {
         if !composing
             && !k.modifiers.modified()
             && matches!(k.key.as_str(), "enter" | "space")
-            && self.onboarding_footer_has_focus(window)
+            && self.onboarding_has_focus(window)
         {
             // The focused GPUI button owns this press and synthesizes its click on key-up.
             return;
@@ -1193,7 +1193,7 @@ impl Workspace {
             return;
         }
         if !self.overlay_has_keys(window, cx)
-            && (self.onboarding_footer_tab(back, window, cx) || self.presented_stage_tab_key(window, cx))
+            && (self.onboarding_tab(back, window, cx) || self.presented_stage_tab_key(window, cx))
         {
             return;
         }
@@ -1256,6 +1256,16 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !text.is_empty() && self.accepts_text_input(window, cx) && self.input_during_file_drag(false, cx) {
+            self.surface.typed_by = None;
+            // XIM can send the empty preedit update after the commit.
+            self.surface.empty_preedit = if self.surface.marked_text.take().is_some() {
+                EmptyPreedit::AfterVisibleCommit
+            } else {
+                EmptyPreedit::Idle
+            };
+            return cx.notify();
+        }
         if !self.main_stage_requires_address() {
             return self.replace_text_in_range_ordinary(_range, text, window, cx);
         }
@@ -1317,6 +1327,7 @@ impl Workspace {
         let had_preedit = self.surface.marked_text.is_some();
         self.surface.empty_preedit.mark(had_preedit, text.is_empty());
         if !text.is_empty() || self.surface.empty_preedit == EmptyPreedit::ComposingKey {
+            self.dismiss_title_card(cx);
             self.note_pane_key();
         }
         if had_preedit == text.is_empty() {
@@ -1331,6 +1342,7 @@ impl Workspace {
             return;
         }
         if !text.is_empty() {
+            self.dismiss_title_card(cx);
             self.note_pane_key();
         }
         // XIM can send the empty preedit update after the commit.

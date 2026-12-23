@@ -243,6 +243,22 @@ impl Workspace {
         !explicit && !crate::settings::Settings::file_exists()
     }
 
+    /// Whether the window has a message, an error or a question for the user, which nothing may cover.
+    pub(crate) fn needs_the_user(&self, window: &Window) -> bool {
+        let connected = matches!(self.status(), Link::Connecting | Link::Up | Link::Restored(_));
+        // A host switch's own toast only shows its progress.
+        let told = self.toast.as_ref().is_some_and(|toast| toast.host_switch_seq.is_none())
+            || self.plain_http_warning.is_some()
+            || self.question_notices.toast.is_some()
+            || self.remote_control.has_notices();
+        let asked = self.ssh_ask.is_some()
+            || self.pending_terminal_link.is_some()
+            || self.has_script_question_card()
+            || self.has_waiting_question()
+            || window.has_active_prompt();
+        !connected || told || asked || self.refresh_stalled()
+    }
+
     pub(super) fn start_opening(&mut self, opening: Opening) {
         use attach_failure::{PendingAttach, RetryTarget};
         if matches!(opening, Opening::Restart(_)) {
@@ -284,3 +300,6 @@ impl Workspace {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

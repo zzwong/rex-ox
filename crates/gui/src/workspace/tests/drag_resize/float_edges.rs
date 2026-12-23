@@ -635,7 +635,9 @@ fn a_restoring_float_blocks_an_underlying_header_button_hover_and_release() {
         assert_eq!(hit.block, "tile");
         assert!(hit.enabled);
         let hovered = Some((hit.key, hit.btn));
-        input(workspace, cx, [motion(at, None), down(at)]);
+        input(workspace, cx, [motion(at, None)]);
+        draw(workspace, cx);
+        input(workspace, cx, [down(at)]);
         let ws = workspace.read(cx).unwrap();
         assert_eq!(ws.surface.hovered_btn, hovered);
         assert!(matches!(&ws.surface.drag, Some(Drag::HeaderButton { block, .. }) if block == "tile"));

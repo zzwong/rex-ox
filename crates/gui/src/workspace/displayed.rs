@@ -266,13 +266,14 @@ impl Displayed {
         }
     }
 
+    pub(super) fn prompt_refresh(&self) -> bool {
+        let (RefreshPaint::Waiting(since) | RefreshPaint::Ready(since)) = self.paint else { return false };
+        !self.refresh.stalled() && since.elapsed() < REFRESH_NOTICE_DELAY
+    }
+
     pub(super) fn refreshing_painted_focus(&self) -> Option<&str> {
-        let (RefreshPaint::Waiting(since) | RefreshPaint::Ready(since)) = self.paint else { return None };
         let PaintedFocus::Visible(block) = &self.painted_focus else { return None };
-        if self.refresh.stalled() || since.elapsed() >= REFRESH_NOTICE_DELAY {
-            return None;
-        }
-        block.as_deref()
+        block.as_deref().filter(|_| self.prompt_refresh())
     }
 
     pub(super) fn retry_stalled_refresh(&mut self) -> bool {

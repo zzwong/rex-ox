@@ -597,12 +597,12 @@ fn remote_send_key_leaves_copy_mode_and_returns_to_live_output() {
     );
 }
 
-pub(super) async fn test_control_peer() -> (Control, mpsc::UnboundedReceiver<control::Event>, TestPeer) {
+pub(crate) async fn test_control_peer() -> (Control, mpsc::UnboundedReceiver<control::Event>, TestPeer) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     connect_test_peer(&listener).await
 }
 
-pub(crate) use super::open_target::tests::fixture_with_revision as with_terminal_forward_fixture;
+pub(crate) use super::open_target::tests::{fixture_with_revision as with_terminal_forward_fixture, show_link_prompt};
 
 pub(crate) type TestPeer = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
@@ -799,6 +799,75 @@ pub(crate) fn show_test_session(ws: &mut Workspace, session: &str) {
     let shown = ws.displayed.show_switch(landing);
     let confirmed = ws.displayed.confirm_switch(shown, epoch);
     ws.displayed.finish_switch(confirmed);
+}
+
+pub(crate) fn install_title_card_test_peer(
+    ws: &mut Workspace,
+    rt: &tokio::runtime::Runtime,
+    snapshot: Value,
+    pane_drag: bool,
+    cx: &mut Context<Workspace>,
+) -> impl FnMut() -> bool + use<> {
+    let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+    let connection = ctl.connection();
+    bootstrap_test_display(ws, "s", connection);
+    mark_test_attached(ws);
+    bootstrap_test_control(ws, ctl, connection);
+    if pane_drag {
+        ws.pane_drop_methods =
+            Some(super::tiled_drag::protocol::MethodCache::test_methods(ws.incarnation(), connection));
+    }
+    let (tx, mut ordered) = super::ordered_queue::channel();
+    ws.ordered_tx = Some(tx);
+    show_test_snapshot(ws, snapshot);
+
+    let (tx, mut msgs) = mpsc::unbounded_channel();
+    let original = std::mem::replace(&mut ws.msg_tx, tx);
+    if !pane_drag {
+        ws.fetch_pane_drop_methods();
+        let msg = rt.block_on(async {
+            let req = drag_resize::request_method(&mut peer, "help.all").await;
+            drag_resize::reply(&mut peer, req["id"].clone(), json!({"methods":[{"name":"session.view"}]})).await;
+            tokio::time::timeout(Duration::from_secs(5), msgs.recv()).await.unwrap().unwrap()
+        });
+        assert!(matches!(msg, Msg::PaneDrop(_)));
+        ws.on_msg(msg, cx);
+    }
+    ws.reset_pane_hosts(Some(connection));
+    ws.observe_pane_hosts();
+    let msg = rt.block_on(async {
+        let req = drag_resize::request_method(&mut peer, "hosts.list").await;
+        drag_resize::reply(&mut peer, req["id"].clone(), json!({"hosts":[{"id":"lab-remote","label":"Lab Beta"}]}))
+            .await;
+        tokio::time::timeout(Duration::from_secs(5), msgs.recv()).await.unwrap().unwrap()
+    });
+    ws.msg_tx = original;
+    assert!(matches!(msg, Msg::PaneHosts(_)));
+    ws.on_msg(msg, cx);
+    move || {
+        let _keep_connected = &peer;
+        while let Ok(job) = ordered.try_recv() {
+            if matches!(job, super::Ordered::PaneDrop(_)) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Delivers text as an input method does, with no key press before it.
+pub(crate) fn send_ime_text(window: AnyWindowHandle, text: &str, commit: bool, cx: &mut App) {
+    fn send<V: EntityInputHandler + Render>(window: WindowHandle<V>, text: &str, commit: bool, cx: &mut App) {
+        let sent = window.update(cx, |view, window, cx| match commit {
+            true => view.replace_text_in_range(None, text, window, cx),
+            false => view.replace_and_mark_text_in_range(None, text, None, window, cx),
+        });
+        sent.unwrap();
+    }
+    match window.downcast::<Workspace>() {
+        Some(main) => send(main, text, commit, cx),
+        None => send(window.downcast::<super::presenter_window::PresenterWindow>().unwrap(), text, commit, cx),
+    }
 }
 
 /// Admit a synthetic snapshot without launching followers or other view effects.
@@ -1776,16 +1845,16 @@ fn a_failed_toolbar_toggle_does_not_go_live_or_leak_into_the_next_save() {
                     assert!(error.danger && error.text.starts_with("Saving settings:"));
                     assert_eq!(std::fs::read(&path).unwrap(), broken);
                     let layouts = (ws.settings.toolbar_layout, ws.settings_base.toolbar_layout);
-                    let target = ws.toolbar.layout.target();
+                    let layout_changed = ws.toolbar.layout_changed;
 
                     std::fs::write(&path, "{}").unwrap();
                     ws.command_in(Command::TextSize(Some(1.0)), window, cx);
                     let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                     assert_eq!(
-                        (layouts, target, raw),
+                        (layouts, layout_changed, raw),
                         (
                             (ToolbarLayout::Above, ToolbarLayout::Above),
-                            1.0,
+                            false,
                             json!({"font_size": 15.0, "inactive_content_opacity": 70, "inactive_surface_opacity": 70})
                         )
                     );
@@ -1815,7 +1884,7 @@ fn toolbar_toggle_matches_the_window_even_if_the_committed_layout_differs() {
                         assert_eq!(Settings::read_committed().unwrap().toolbar_layout, expected);
                         assert_eq!(ws.settings.toolbar_layout, expected);
                         assert_eq!(ws.settings_base.toolbar_layout, expected);
-                        assert_eq!(ws.toolbar.layout.target(), if expected.has_sidebar() { 0.0 } else { 1.0 });
+                        assert!(ws.toolbar.layout_changed);
                     }
                 })
                 .unwrap();
@@ -1979,6 +2048,16 @@ pub(crate) fn with_test_native_input_workspace(
     name: &str,
     test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::VisualTestContext),
 ) {
+    with_test_text_workspace(module, name, |text| text, test);
+}
+
+/// `text` gets the native text system and gives the one to use.
+pub(crate) fn with_test_text_workspace(
+    module: &str,
+    name: &str,
+    text: impl FnOnce(Arc<dyn gpui_kit::PlatformTextSystem>) -> Arc<dyn gpui_kit::PlatformTextSystem>,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::VisualTestContext),
+) {
     if !test_workspace_child(module, name, |_, _| {}) {
         return;
     }
@@ -1987,7 +2066,7 @@ pub(crate) fn with_test_native_input_workspace(
     let app = gpui_kit::TestAppContext::build_with_text_system(
         gpui_kit::TestDispatcher::new(0),
         None,
-        platform.text_system(),
+        text(platform.text_system()),
     );
     let workspace = app.update(|cx| open_test_workspace(rt.handle(), cx));
     let mut window = gpui_kit::VisualTestContext::from_window(workspace.into(), &app);

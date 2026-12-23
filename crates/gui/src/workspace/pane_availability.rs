@@ -92,6 +92,7 @@ impl Workspace {
             return;
         };
         self.sync_unavailable_input();
+        self.validate_file_drag();
         if let Change::Recovered(_) = change {
             self.refresh_view();
         }

@@ -1,0 +1,126 @@
+diff --git a/vendor/gpui_renderer_wgpu/src/cosmic_text_system.rs b/vendor/gpui_renderer_wgpu/src/cosmic_text_system.rs
+index a8400f62..7d457fa0 100644
+--- a/vendor/gpui_renderer_wgpu/src/cosmic_text_system.rs
++++ b/vendor/gpui_renderer_wgpu/src/cosmic_text_system.rs
+@@ -239,7 +239,22 @@ impl CosmicTextSystem {
+     }
+ 
+     pub fn new(preferred_ui_family: &str) -> Self {
+-        let system = Self(RwLock::new(CosmicTextSystemState {
++        let system = Self::with_system_fonts(preferred_ui_family);
++        #[cfg(target_os = "linux")]
++        system.0.write().select_system_ui_fallback(fontconfig::STARTUP_BUDGET);
++        system
++    }
++
++    /// Like [`Self::new`], but waits up to `budget` for Fontconfig.
++    #[cfg(target_os = "linux")]
++    pub fn new_with_fontconfig_budget(preferred_ui_family: &str, budget: std::time::Duration) -> Self {
++        let system = Self::with_system_fonts(preferred_ui_family);
++        system.0.write().select_system_ui_fallback(budget);
++        system
++    }
++
++    fn with_system_fonts(preferred_ui_family: &str) -> Self {
++        Self(RwLock::new(CosmicTextSystemState {
+             font_system: FontSystem::new(),
+             fallback_bases: FxHashMap::default(),
+             listed_selectors: FxHashMap::default(),
+@@ -259,10 +274,7 @@ impl CosmicTextSystem {
+             preferred_ui_family: preferred_ui_family.to_owned(),
+             system_ui_fallback: None,
+             missing_glyph_sink: None,
+-        }));
+-        #[cfg(target_os = "linux")]
+-        system.0.write().select_system_ui_fallback();
+-        system
++        }))
+     }
+ 
+     pub fn new_without_system_fonts(preferred_ui_family: &str) -> Self {
+@@ -336,6 +348,17 @@ impl PlatformTextSystem for CosmicTextSystem {
+         Ok(state.layout_font_id(base, font.weight))
+     }
+ 
++    #[cfg(target_os = "linux")]
++    fn last_resort_font_id(&self, font: &Font) -> Option<FontId> {
++        let with_family = |family: SharedString| {
++            let font = Font { family, ..font.clone() };
++            self.font_id(&font).ok()
++        };
++        let families = || self.0.read().families_by_regular_text_use();
++        with_family(".SystemUIFont".into())
++            .or_else(|| families().into_iter().find_map(|family| with_family(family.into())))
++    }
++
+     fn prewarm_fonts(&self, font_ids: &[FontId]) {
+         self.0.write().prewarm_fonts(font_ids);
+     }
+@@ -418,7 +441,7 @@ impl CosmicTextSystemState {
+     }
+ 
+     #[cfg(target_os = "linux")]
+-    fn select_system_ui_fallback(&mut self) {
++    fn select_system_ui_fallback(&mut self, budget: std::time::Duration) {
+         if self.has_preferred_ui_family() {
+             return;
+         }
+@@ -431,7 +454,7 @@ impl CosmicTextSystemState {
+             "Liberation Sans",
+         ];
+         // `fc-match --all` ranks every face, so use the alias expansion to filter it.
+-        let [ranked, expanded] = fontconfig::families();
++        let [ranked, expanded] = fontconfig::families(budget);
+         // Fontconfig ignores case and blanks in family names. Keep the original
+         // spelling for fontdb, which looks up the family by its stored name.
+         let family_key = |family: &str| {
+@@ -464,6 +487,28 @@ impl CosmicTextSystemState {
+         self.system_ui_fallback = closest.map(str::to_owned);
+     }
+ 
++    /// Every installed family, with upright, regular-weight and proportional ones first.
++    #[cfg(target_os = "linux")]
++    fn families_by_regular_text_use(&self) -> Vec<String> {
++        let mut faces = self
++            .font_system
++            .db()
++            .faces()
++            .filter(|face| !self.listed_originals.contains_key(&face.id))
++            .filter_map(|face| {
++                let rank = (
++                    face.style != Style::Normal,
++                    face.weight.0.abs_diff(Weight::NORMAL.0),
++                    face.monospaced,
++                );
++                Some((rank, &face.families.first()?.0))
++            })
++            .collect_vec();
++        // Directory order varies between machines, so ties go by name.
++        faces.sort_unstable();
++        faces.into_iter().map(|(_, family)| family).unique().cloned().collect()
++    }
++
+     #[cfg(target_os = "linux")]
+     fn ui_bold_weight(&mut self, family: &str) -> Option<Weight> {
+         let mut font = gpui::font(family.to_owned());
+@@ -1682,9 +1727,9 @@ mod fontconfig {
+ 
+     // The slower query typically takes about 14 ms. Allow slower font setups
+     // without letting a stuck helper hold up the first window indefinitely.
+-    const STARTUP_BUDGET: Duration = Duration::from_millis(250);
++    pub(super) const STARTUP_BUDGET: Duration = Duration::from_millis(250);
+ 
+-    pub(super) fn families() -> [String; 2] {
++    pub(super) fn families(budget: Duration) -> [String; 2] {
+         let query = |program: &str, args: &[&str]| {
+             let mut command = gpui_util::new_std_command(program);
+             // Escape the hyphen so Fontconfig reads it as part of the family name.
+@@ -1699,7 +1744,7 @@ mod fontconfig {
+                     &["-c", "--format", r"%{[]family{%{family}\n}}"],
+                 ),
+             ],
+-            STARTUP_BUDGET,
++            budget,
+         )
+     }
+ 

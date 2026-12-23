@@ -28,10 +28,9 @@ use pane_drop::{PaneDropStrip, Part as DropPart};
 pub(crate) use pill::pill_word;
 pub use reveal::bar_slot_height;
 pub(crate) use reveal::folding_toolbar_extent;
-pub(crate) use session_chip::remote_session_labels;
 pub(crate) use tab_icon::{
     IconFocus, TabIconStyle, icon_tinted, select_tab_icons, stack_step, tab_icon, tab_icon_at_height, tab_icon_group,
-    tab_icon_group_with_chrome, tab_icons_width,
+    tab_icon_group_with_chrome, tab_icons_width, tab_mark_for_presentation,
 };
 
 use crate::{
@@ -224,10 +223,8 @@ struct Leaving {
 
 pub struct Toolbar {
     pub(crate) focus: FocusHandle,
-    /// 0 with the sidebar and its title row, 1 with the toolbar row.
-    pub layout: Spring,
-    /// Snap the sidebar width on the next render, when its target is known.
-    pub(crate) snap_sidebar_layout: bool,
+    /// Cut to the new layout on the next render, when the viewport is known.
+    pub(crate) layout_changed: bool,
     /// 0 with the toolbar folded into its strip, 1 with it fully out.
     pub reveal: Spring,
     /// How far the pointer last was from the edge of the window's content
@@ -249,6 +246,7 @@ pub struct Toolbar {
     kept_in_view: Option<(String, bool)>,
     /// Window button widths, visible strip width and space for each tab number.
     tab_view: ([f32; 2], f32, f32),
+    tabs_reframed: bool,
     chip_press: Spring,
     pane_drop: PaneDropStrip,
     pub claim: Option<Claim>,
@@ -258,11 +256,10 @@ pub struct Toolbar {
 }
 
 impl Toolbar {
-    pub fn new(above: bool, focus: FocusHandle) -> Self {
+    pub fn new(focus: FocusHandle) -> Self {
         Self {
             focus,
-            layout: Spring::new(if above { 1.0 } else { 0.0 }, Feel::Move),
-            snap_sidebar_layout: false,
+            layout_changed: false,
             // Folded away until a hover or Reveal Toolbar says otherwise.
             reveal: Spring::new(0.0, Feel::Move),
             pointer_y: None,
@@ -276,6 +273,7 @@ impl Toolbar {
             scroll: Spring::pixels(0.0, Feel::Move),
             kept_in_view: None,
             tab_view: Default::default(),
+            tabs_reframed: false,
             chip_press: Spring::new(0.0, Feel::Quick),
             pane_drop: PaneDropStrip::default(),
             claim: None,
@@ -283,6 +281,15 @@ impl Toolbar {
             header_buttons: Default::default(),
             chrome_title_strip: false,
         }
+    }
+
+    fn reset_tabs(&mut self) {
+        self.pills.clear();
+        self.tab_focus.clear();
+        self.leaving.clear();
+        self.drawn.clear();
+        self.scroll.snap(0.0);
+        self.kept_in_view = None;
     }
 }
 
@@ -347,15 +354,13 @@ struct PillInfo {
 }
 
 impl Workspace {
-    /// The toolbar row, `width` wide, its content faded in by
-    /// `fade`.
+    /// The toolbar row above or below the panes.
     #[allow(clippy::too_many_arguments)]
     pub fn above_bar(
         &mut self,
         theme: &Theme,
         now: Instant,
         animating: &mut bool,
-        fade: f32,
         width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -363,12 +368,7 @@ impl Workspace {
         let [left, right] = self.toolbar.window_buttons;
         if self.toolbar.session != self.shown_id() {
             self.toolbar.session = self.shown_id().to_owned();
-            self.toolbar.pills.clear();
-            self.toolbar.tab_focus.clear();
-            self.toolbar.leaving.clear();
-            self.toolbar.drawn.clear();
-            self.toolbar.scroll.snap(0.0);
-            self.toolbar.kept_in_view = None;
+            self.toolbar.reset_tabs();
         }
         let label = self.session_label();
         let startup_failed = matches!(self.status(), crate::workspace::Link::StartupFailed(_));
@@ -452,6 +452,11 @@ impl Workspace {
                 .is_some_and(|tab| tab.visible_at_target(old_scroll, old_view_w));
 
         let style = self.motion;
+        // The first draw at the new edge may be after the toolbar unfolds.
+        let reframed = std::mem::take(&mut self.toolbar.tabs_reframed);
+        if reframed {
+            self.toolbar.leaving.clear();
+        }
         // Follow keyboard focus even before the user activates that tab.
         let max_scroll = (content_w - view_w).max(0.0);
         let focused_at = pills
@@ -474,12 +479,20 @@ impl Workspace {
                 *had_focus = focused;
             }
         }
-        self.toolbar.scroll.set(target.clamp(0.0, max_scroll));
+        let fresh = self.toolbar.pills.is_empty();
+        let target = target.clamp(0.0, max_scroll);
+        if fresh {
+            self.toolbar.scroll.snap(target);
+        } else {
+            self.toolbar.scroll.set(target);
+        }
         // Move the tabs with the shrinking clip edge instead of chasing it a few frames later.
         let track = self.tab_reorder.track(&self.toolbar.session, Axis::X);
         let moving = self.tab_reorder.moving(&track);
         let strip_style = if keep_visible && overflow && view_w < old_view_w && !moving { Style::Off } else { style };
-        let scroll = self.toolbar.scroll.step(strip_style, now);
+        let width_style = if reframed { Style::Off } else { strip_style };
+        let position_style = if moving { strip_style } else { width_style };
+        let scroll = self.toolbar.scroll.step(width_style, now);
         *animating |= !self.toolbar.scroll.settled();
         // A still lane draws the pills where they sit; only a drag or a
         // landing builds the slots it moves them between.
@@ -502,7 +515,7 @@ impl Workspace {
                 if self.toolbar.tab_focus.remove(&id).is_some_and(|focus| focus.contains_focused(window, cx)) {
                     self.surface.focus.focus(window, cx);
                 }
-                if style != Style::Off {
+                if !reframed && style != Style::Off {
                     let mut shown = Spring::new(1.0, TOOLBAR_TAB);
                     shown.set(0.0);
                     self.toolbar.leaving.push(Leaving { title, x, w, shown });
@@ -515,7 +528,6 @@ impl Workspace {
         let colors = StripColors::new(theme);
         let mut hover_key = String::from("p:");
         let count = pills.len();
-        let fresh = self.toolbar.pills.is_empty();
         let mut elements: Vec<AnyElement> = Vec::new();
         let mut lifted_pill = None;
         let mut flat_span = None;
@@ -543,8 +555,8 @@ impl Workspace {
                 PillMotion { x: Spring::pixels(tx, TOOLBAR_TAB), w }
             });
             m.place(tx, tw, landing.as_deref() == Some(p.id.as_str()));
-            let (x, lifted) = tabs.step(i, tx, &mut m.x, strip_style, now);
-            let w = m.w.step(strip_style, now);
+            let (x, lifted) = tabs.step(i, tx, &mut m.x, position_style, now);
+            let w = m.w.step(width_style, now);
             *animating |= !m.x.settled() || !m.w.settled();
             if tabs.has_landed(i, lifted) {
                 self.tab_reorder.landed();
@@ -593,7 +605,6 @@ impl Workspace {
                     hover,
                     lifted,
                     flat_single,
-                    fade,
                     &colors,
                     theme,
                     &focus,
@@ -614,7 +625,7 @@ impl Workspace {
                     if flat_single && w > 0.0 {
                         flat_span = Some((left, left + w));
                     }
-                    if visible && fade > 0.0 && w > 0.0 {
+                    if visible && w > 0.0 {
                         // Measure beside the pill to include its border. The close
                         // button records after it, inside the pill's tighter mask.
                         elements.push(
@@ -704,6 +715,7 @@ impl Workspace {
 
         let track = div()
             .id("tab-track")
+            .debug_selector(|| "tab-track".into())
             .role(Role::TabList)
             .aria_label("Tabs")
             .relative()
@@ -756,30 +768,17 @@ impl Workspace {
             .children(lifted_pill.map(|pill| {
                 div().absolute().top(px((TOOLBAR_H - PILL_H) / 2.0)).left_0().w_full().h(px(PILL_H)).child(pill)
             }));
-        let tail = div()
-            .relative()
-            .flex_1()
-            .h_full()
-            .min_w_0()
-            .when(fade > 0.0, |d| self.toolbar.pane_drop.watch(d, DropPart::Tail));
-        // The reveal slides the strip in from the left. The margin belongs
-        // to the strip, so what it clips is the lifted chip and not itself.
-        let strip = div()
-            .flex()
-            .items_center()
-            .flex_1()
-            .min_w(px(track_w))
-            .h_full()
-            .ml(px(-8.0 * (1.0 - fade)))
-            .overflow_hidden()
-            .child(track)
-            .child(tail);
+        let tail =
+            div().relative().flex_1().h_full().min_w_0().map(|d| self.toolbar.pane_drop.watch(d, DropPart::Tail));
+        let strip =
+            div().flex().items_center().flex_1().min_w(px(track_w)).h_full().overflow_hidden().child(track).child(tail);
 
         let chip = self
             .session_chip(theme, now, animating, chip_w, label, host, renaming_session, cx)
-            .when(fade > 0.0, |d| self.toolbar.pane_drop.watch(d, DropPart::Session));
+            .map(|d| self.toolbar.pane_drop.watch(d, DropPart::Session));
         div()
             .id("workspace-toolbar")
+            .debug_selector(|| "workspace-toolbar".into())
             .role(Role::Toolbar)
             .aria_label("Workspace toolbar")
             .track_focus(&self.toolbar.focus)
@@ -822,7 +821,6 @@ impl Workspace {
             .size_full()
             .pl(px(pad_left))
             .pr(px(pad_right))
-            .opacity(fade)
             .children(left.render(true, theme, window))
             .children(nav.map(|n| n.mr(px(NAV_GAP))))
             .child(chip)
@@ -836,7 +834,7 @@ impl Workspace {
             )
             .child(self.toolbar_actions(theme, false, false, cx))
             .children(right.render(false, theme, window))
-            .when(fade > 0.0 && (self.pane_drag_captures_pointer() || self.new_tab_drop_pending()), |d| {
+            .when(self.pane_drag_captures_pointer() || self.new_tab_drop_pending(), |d| {
                 d.child(pane_drop::preview(theme.accent, cx))
             })
     }
@@ -854,6 +852,8 @@ impl Workspace {
 #[cfg(test)]
 pub const CONTROLS_W: f32 = 78.0;
 
+#[cfg(test)]
+mod edge_tests;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
