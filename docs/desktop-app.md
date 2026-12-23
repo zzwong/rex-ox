@@ -1082,6 +1082,10 @@ tab** applies to the session it leaves, as for **Move Tab to Next Session**.
 Escape goes back to your search if you opened the picker from the **Command
 Palette**. Otherwise, it closes the picker and returns you to the terminal.
 
+While Rex confirms a move of the front tab, typing shows the notice
+“Input wasn’t sent while switching sessions.” Wait for the tab to open
+before typing again.
+
 If the move is unavailable, the menu and palette show why. If a move isn't
 confirmed, check both sessions; the client doesn't retry.
 

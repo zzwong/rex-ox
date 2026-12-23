@@ -8,6 +8,8 @@ use crate::{
 use futures::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "addressed_input_tests.rs"]
+mod addressed_input;
 #[path = "drop_tests.rs"]
 mod drop;
 #[path = "held_tests.rs"]
@@ -16,8 +18,6 @@ mod held;
 mod only_tab;
 #[path = "picker_tests.rs"]
 mod picker;
-#[path = "typing_tests.rs"]
-mod typing;
 
 fn job(connection: u64) -> TransferTab {
     let attention = crate::attention::Store::at(None, "fake-transfer").capture_tab_transfer("s", "w", "d");
