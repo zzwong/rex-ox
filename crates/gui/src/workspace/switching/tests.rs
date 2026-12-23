@@ -244,6 +244,18 @@ fn switch_notice_expires_only_its_own_action() {
 }
 
 #[::core::prelude::v1::test]
+fn a_successor_waits_until_a_cancelled_attach_worker_settles() {
+    let mut switches = SwitchState::default();
+    let attempt = switches.begin_session(1).unwrap();
+    switches.destination = Some("next".into());
+    assert_eq!(switches.next_after_destroy("shown", Some("next")), None);
+    switches.cancel_session();
+    assert_eq!(switches.next_after_destroy("shown", Some("next")), None);
+    assert!(switches.settle_retired_attach(attempt, Some("next"), false));
+    assert_eq!(switches.next_after_destroy("shown", Some("next")), Some(DestroyedSuccessor::Switch("next".into())));
+}
+
+#[::core::prelude::v1::test]
 fn a_question_cannot_reannounce_a_switch_failure() {
     use crate::workspace::{Toast, tests::with_test_workspace};
 
