@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::{
-    attachments::Socket,
+    attachments::{Socket, Transaction},
+    onboarding::{FinishedWalkthrough, is_onboarding},
     raised_robot::{FIGURE_HEIGHT, layers, raised_robot},
     settings::LastTabClosing,
     sidebar::SessionTabsState,
@@ -139,13 +140,21 @@ impl Socket {
             .is_ok_and(|v| empty_revision(&session::unwrap_view(v), session) == Some(revision))
     }
 
+    async fn cleanup_inventory(&self, session: &str, block: Option<&str>, destroy: bool) -> bool {
+        // Another client may hold panes for Undo Close that the inventory doesn't show.
+        if destroy && !self.no_other_client(session).await {
+            return false;
+        }
+        self.call("session.list_blocks", json!({"session_id": session}))
+            .await
+            .is_ok_and(|list| block.map_or_else(|| no_live_blocks(&list), |id| only_block(&list, id)))
+    }
+
     async fn only_close_targets(&self, session: &str, tab: &str, pane: Option<&str>) -> bool {
         // Ending the session would also close detached programs, which aren't in the view.
         self.call("session.list_blocks", json!({"session_id": session})).await.is_ok_and(|list| {
             match (pane, list.get("blocks")) {
-                (Some(id), Some(Value::Array(blocks))) => {
-                    matches!(blocks.as_slice(), [block] if block["block_id"].as_str() == Some(id))
-                }
+                (Some(id), _) => only_block(&list, id),
                 (None, Some(Value::Null)) => true,
                 (None, Some(Value::Array(blocks))) => blocks.iter().all(|b| b["window_id"].as_str() == Some(tab)),
                 _ => false,
@@ -162,6 +171,32 @@ impl Socket {
         let list = self.call("session.list", json!({})).await.ok()?;
         let entries = list["sessions"].as_array()?;
         Some(entries.iter().filter_map(|s| s["session_id"].as_str()).any(|id| id != session))
+    }
+}
+
+impl Transaction<'_> {
+    pub(crate) async fn close_walkthrough(
+        &self,
+        FinishedWalkthrough { session, block }: FinishedWalkthrough,
+        landed: &str,
+    ) {
+        let socket = &self.socket;
+        if self.has_hold(&session)
+            || !socket.list_sessions().await.is_ok_and(|(list, _)| list.iter().any(|s| s.id == landed))
+            || !socket.cleanup_inventory(&session, Some(&block), true).await
+        {
+            return;
+        }
+        // No qualified Rex API can check and destroy atomically, so read the layout last.
+        let payload = json!({"session_id": session});
+        let Ok(view) = socket.call("session.view", payload.clone()).await.map(session::unwrap_view) else { return };
+        let pane = json!({"session_id": session, "block_id": block});
+        if view["revision"].is_u64()
+            && sole_target_tab(&view, "block.close", &pane).is_some()
+            && session::blocks(&view).next().is_some_and(is_onboarding)
+        {
+            let _ = socket.call("session.destroy", payload).await;
+        }
     }
 }
 
@@ -248,13 +283,7 @@ impl EmptyCleanup {
         if !destroy && !self.closes_window {
             return;
         }
-        // A plain destroy also kills what another client still holds for Undo Close.
-        if destroy && !socket.no_other_client(session).await {
-            return;
-        }
-        // A detached program has no tab and doesn't advance the view
-        // revision. A plain destroy would permanently kill it, too.
-        if !socket.call("session.list_blocks", payload.clone()).await.is_ok_and(|v| no_live_blocks(&v))
+        if !socket.cleanup_inventory(session, None, destroy).await
             || !socket.still_empty_at(session, self.revision).await
         {
             return;
@@ -312,6 +341,12 @@ fn inventory_ids(list: &Value) -> Option<Vec<String>> {
         return None;
     }
     Some(ids)
+}
+
+fn only_block(list: &Value, id: &str) -> bool {
+    list["blocks"].as_array().is_some_and(
+        |blocks| matches!(blocks.as_slice(), [block] if !id.is_empty() && block["block_id"].as_str() == Some(id)),
+    )
 }
 
 fn no_live_blocks(list: &Value) -> bool {

@@ -167,6 +167,10 @@ pub(crate) struct Socket {
 }
 
 impl Socket {
+    pub(crate) fn new(control: Control, connection: u64) -> Self {
+        Self { control, connection }
+    }
+
     pub(crate) async fn call(&self, method: &str, payload: Value) -> anyhow::Result<Value> {
         self.control.call_on_connection(self.connection, method, payload).await
     }
@@ -304,7 +308,7 @@ impl Attachments {
     }
 
     pub(crate) fn socket_on(&self, connection: u64) -> Socket {
-        Socket { control: self.0.control.clone(), connection }
+        Socket::new(self.0.control.clone(), connection)
     }
 
     fn transaction<'a>(&'a self, leases: MutexGuard<'a, Leases>) -> Transaction<'a> {
@@ -565,7 +569,7 @@ impl Transaction<'_> {
         }
     }
 
-    fn has_hold(&self, session: &str) -> bool {
+    pub(crate) fn has_hold(&self, session: &str) -> bool {
         self.leases.has_hold(session, Instant::now())
     }
 

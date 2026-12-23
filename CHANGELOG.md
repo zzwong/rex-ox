@@ -40,8 +40,6 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, **Settings > Themes** stops showing **Following Ghostty** as soon as it detects that the Ghostty configuration is missing, even while the last colors are still in use.
 - In `rex-gui`, AltGr text typed in a tab or pane window keeps repeating while it waits for Rex to confirm a pane move.
 - In `rex-gui`, a forwarded shortcut refused while the main window is waiting for input to settle no longer sends repeats after the wait.
-- In `rex-gui`, if a question is open when a switch to another host finishes, the keys you press no longer go to the new terminal behind it. A question about closing something on the old host then goes away by itself, and nothing is closed.
-- In `rex-gui`, when a tab, pane or session can't be closed, the message says what wasn't closed in plain words instead of naming a Rex API method. If something changed after you confirmed, it names the command to choose again.
 - In `rex-gui`, if you paste, click another pane and keep typing, a letter is no longer lost while the window refreshes to show the pane you clicked.
 - In `rex-gui`, when you drop a pane into a new tab on a slow connection, keys you type while the window still shows the old tab no longer go to the moved pane. Typing now pauses from when Rex makes the tab until the window shows the pane there, and keys typed during the pause are discarded, as they are when you switch tabs. The pause ends if Rex refuses the drop, and after 30 seconds at the latest if Rex doesn't answer, though typing can still wait for the session to refresh. If Rex stops answering partway through, a key can still reach a pane the window doesn't show. The pause doesn't apply to tab and pane windows. While one is open, typing in the main window is paused for the whole drop, without the 30-second limit.
 - In `rex-gui`, changing **Toolbar layout** puts the toolbar or sidebar and the pane area in their new places on the first frame. Visible tabs and the walkthrough page move with them. Terminal text follows **Smooth terminal resizing**, and **Toggle Sidebar** still animates.
@@ -58,6 +56,11 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, you can drag the shown session's only tab out of the sidebar to show it in its own window.
 - In `rex-gui`, **Reconnecting** and **Connected** appear at the top center of the pane area when the toolbar can't show them, including in **Quick Terminal**. The terminal stays the same size.
 - In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, reconnecting to Rex no longer keeps **Install updates automatically** from restarting the app.
+- In `rex-gui`, relaunching during **Welcome** no longer flashes another session before the walkthrough opens.
+- In `rex-gui`, the **Welcome** text stays in place while the icon loads.
+- In `rex-gui`, finishing **Welcome** during a session switch closes its session only after you land in a session that still exists and Rex confirms there is no other work or client using the walkthrough session.
+- In `rex-gui`, if a question is open when a switch to another host finishes, the keys you press no longer go to the new terminal behind it. A question about closing something on the old host then goes away by itself, and nothing is closed.
+- In `rex-gui`, when a tab, pane or session can't be closed, the message says what wasn't closed in plain words instead of naming a Rex API method. If something changed after you confirmed, it names the command to choose again.
 
 ## [1.8.0] - 2026-12-22
 

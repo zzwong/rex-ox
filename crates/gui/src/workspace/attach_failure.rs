@@ -655,6 +655,31 @@ async fn attempt_with_shell(
         }
         let (sessions, seq, instance_id) =
             session::bootstrap_inventory(&ctl, connection, named || quick.is_some()).await?;
+        let welcome = if matches!(retry, RetryTarget::Original(Opening::Welcome)) {
+            use crate::onboarding::reopen::{Reopen, locate_on_server};
+
+            let socket = crate::attachments::Socket::new(ctl.clone(), connection);
+            match locate_on_server(&socket, &sessions, "").await? {
+                Reopen::Found { session, .. } => Some(session),
+                missing => {
+                    phase = Phase::Create;
+                    let previous = progress.begin(Unconfirmed::Create)?;
+                    match missing.ensure_session(&socket).await {
+                        Err(error) if session::create::is_create_unconfirmed(&error) => return Err(error),
+                        Err(error) if control::rpc_error_code(&error).is_some() => {
+                            progress.settled(RetryTarget::Original(Opening::Pick(None)));
+                            None
+                        }
+                        result => {
+                            progress.settled(previous);
+                            Some(result?)
+                        }
+                    }
+                }
+            }
+        } else {
+            None
+        };
         let mut notice = None;
         let initial = match (&mut quick, &retry) {
             (Some(target), RetryTarget::Original(Opening::QuickTerminal)) => target.choose_target(&sessions)?,
@@ -672,6 +697,7 @@ async fn attempt_with_shell(
                 )
                 .into());
             }
+            (None, _) if let Some(id) = &welcome => InitialSession::Attach(id),
             (None, _) => retry.initial_session(&sessions)?,
         };
         let session_id = match initial {
@@ -691,7 +717,7 @@ async fn attempt_with_shell(
                     if target.pending_id() == Some(&id) && !sessions.iter().any(|row| row.id == id) {
                         return Err(retire_missing_quick(target, &progress));
                     }
-                } else if !matches!(retry, RetryTarget::CreatedSession(_)) {
+                } else if welcome.is_none() && !matches!(retry, RetryTarget::CreatedSession(_)) {
                     progress.settled(RetryTarget::ExactSession(id.clone()));
                 }
                 id
@@ -812,7 +838,25 @@ async fn attempt_with_shell(
         {
             return Err(retire_missing_quick(target, &progress));
         }
-        let view = view?;
+        let mut view = view?;
+        if welcome.is_some() {
+            let block = session::blocks(&view)
+                .find(|block| crate::onboarding::is_onboarding(block))
+                .and_then(|block| block["block_id"].as_str())
+                .ok_or_else(|| anyhow::anyhow!("Could not find the walkthrough's pane"))?;
+            let active = rex_core::view::SessionView::of(&view).active_window().and_then(|tab| tab.focused_block_id());
+            if active != Some(block) {
+                let previous = progress.begin(Unconfirmed::ExactFocus)?;
+                let selected = session::select_attached_pane(&ctl, connection, &session_id, block, &view).await;
+                if !selected.as_ref().is_err_and(control::is_outcome_unknown) {
+                    progress.settled(previous);
+                }
+                anyhow::ensure!(selected?, "Could not select the walkthrough's pane");
+                view = session::confirmed_pane_view(&ctl, connection, &session_id, block)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("Could not confirm the walkthrough's pane"))?;
+            }
+        }
         anyhow::Ok((
             Attachment { quick, connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id },
             notice,
