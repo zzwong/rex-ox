@@ -263,7 +263,7 @@ fn a_question_cannot_reannounce_a_switch_failure() {
                 let seq = ws.switches.begin_session(ws.navigation).unwrap();
                 ws.switches.destination = Some("destination".into());
                 ws.switches.attempt = None;
-                ws.finish_session_switch_failed(Some("private failure".into()));
+                ws.finish_session_switch_failed(Some("private failure".into()), false);
                 let status = Some((seq, "Session switch failed"));
                 assert_eq!(ws.switch_result_notice(true, cx), status);
                 ws.question_notices.toast = Some(Toast::message("Allow questions from Lab", false));
@@ -292,7 +292,7 @@ fn replacing_a_delayed_failure_does_not_drop_its_announcement() {
                 ws.switches.destination = Some("destination".into());
                 ws.switches.attempt = None;
                 ws.switches.notices.after = Some(now + SWITCH_SPEECH_GAP);
-                ws.finish_session_switch_failed(Some("private failure".into()));
+                ws.finish_session_switch_failed(Some("private failure".into()), false);
                 assert_eq!(ws.switch_result_notice(true, cx), None);
                 assert!(ws.switches.notices.timer.is_some());
                 ws.toast("replacement", false);

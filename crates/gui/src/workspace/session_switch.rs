@@ -143,7 +143,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn finish_session_switch_failed(&mut self, error: Option<String>) {
+    pub(super) fn finish_session_switch_failed(&mut self, error: Option<String>, attach_timed_out: bool) {
         if self.switches.navigation == self.navigation {
             self.onboarding_done = None;
         }
@@ -156,6 +156,9 @@ impl Workspace {
                 self.report_switch("Session switch failed");
             }
             self.toast(error, true);
+        }
+        if !attach_timed_out {
+            self.switches.destination = None;
         }
         self.continue_session_switch(false);
         self.check_shown();

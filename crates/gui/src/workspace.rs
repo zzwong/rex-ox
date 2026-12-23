@@ -1009,15 +1009,12 @@ impl Workspace {
                     self.switches.complete_session(reply, &self.sessions, &self.sidebar_state, &self.displayed);
                 let switching =
                     self.switches.destination.as_deref() == Some(session_id.as_str()) && self.shown_id() != session_id;
-                if !matches!(completion, SessionCompletion::Stale | SessionCompletion::ReadAgain) {
-                    self.switches.destination = None;
-                }
                 let landing = match completion {
                     SessionCompletion::Stale => return,
                     SessionCompletion::Superseded => None,
                     SessionCompletion::Refused(error) => {
                         self.connection_receipt.fail_attempt(key, attach_outcome, false);
-                        self.finish_session_switch_failed(error.map(str::to_owned));
+                        self.finish_session_switch_failed(error.map(str::to_owned), false);
                         cx.notify();
                         return;
                     }
@@ -1029,7 +1026,7 @@ impl Workspace {
                 };
                 let Some((done, installed)) = landing else {
                     self.connection_receipt.finish_attempt(key, None, &[AttachmentPhase::Superseded]);
-                    self.finish_session_switch_failed(None);
+                    self.finish_session_switch_failed(None, false);
                     return;
                 };
                 self.connection_receipt.finish_attempt(key, attach_outcome, &[AttachmentPhase::view(installed)]);
@@ -1037,6 +1034,7 @@ impl Workspace {
                 if switching && installed {
                     self.report_switch("Session switched");
                 }
+                self.switches.destination = None;
                 self.continue_session_switch(true);
                 self.check_shown();
                 self.badge_front_changed(cx);
@@ -1069,10 +1067,7 @@ impl Workspace {
                     }
                 }
                 if let Some(error) = self.switches.fail_session(seq, live, self.navigation, target, error) {
-                    if attach_outcome != Some(session::AttachOutcome::Deadline) {
-                        self.switches.destination = None;
-                    }
-                    self.finish_session_switch_failed(error);
+                    self.finish_session_switch_failed(error, attach_outcome == Some(session::AttachOutcome::Deadline));
                 }
             }
             Msg::MainTabCreated { control_id, connection, navigation, created } => {
