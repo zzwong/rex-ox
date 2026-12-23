@@ -301,8 +301,11 @@ fn assert_follows(ws: Handle, cx: &mut VisualTestContext, lab: &mut Lab) {
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
+        window.simulate_next_frame(cx);
+        window.simulate_next_frame(cx);
     });
     lab.settle(ws, cx);
+    ws.update(cx, |ws, _, _| assert!(!ws.displayed.awaiting_view_paint())).unwrap();
     lab.calls.clear();
     cx.simulate_keystrokes("j");
     lab.settle(ws, cx);
