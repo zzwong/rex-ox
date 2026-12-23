@@ -97,8 +97,7 @@ async fn sibling_gone_refusal_and_timeout_never_issue_a_follow_up_mutation() {
         (&["w", "other"][..], Some(Err(control::Unanswered { waited: Duration::ZERO }.into())), None),
     ] {
         let outcome = job(42)
-            .transfer(Ok(view("s", 4, tabs)), |connection, method, args| {
-                assert_eq!(connection, 42);
+            .transfer(Ok(view("s", 4, tabs)), |method, args| {
                 assert_eq!(method, "session.transfer_window");
                 assert_eq!(args, mutation());
                 std::future::ready(reply.expect("unexpected request"))
@@ -115,7 +114,7 @@ async fn sibling_gone_refusal_and_timeout_never_issue_a_follow_up_mutation() {
 #[tokio::test]
 async fn a_source_read_timeout_does_not_imply_a_move_was_sent() {
     let outcome = job(42)
-        .transfer(Err(control::Unanswered { waited: Duration::ZERO }.into()), |_, _, _| -> std::future::Ready<_> {
+        .transfer(Err(control::Unanswered { waited: Duration::ZERO }.into()), |_, _| -> std::future::Ready<_> {
             panic!("move after a source timeout")
         })
         .await;
@@ -156,7 +155,7 @@ fn a_lost_transfer_reply_warns_the_origin_after_the_link_goes_down() {
         let (queue, mut jobs) = ordered_queue::channel();
         ws.update(cx, |ws, _, cx| {
             setup_source(ws, &ctl, rt.handle(), queue);
-            ws.start_tab_transfer(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, false, cx).unwrap();
+            drop_on_destination(ws, cx);
         })
         .unwrap();
         let Ok(Ordered::TransferTab(transfer, None)) = jobs.try_recv() else { panic!("drop was not submitted") };
@@ -184,6 +183,12 @@ fn a_lost_transfer_reply_warns_the_origin_after_the_link_goes_down() {
         });
         ctl.close();
     });
+}
+
+fn drop_on_destination(ws: &mut Workspace, cx: &mut Context<Workspace>) {
+    let scope = ws.tab_transfer_scope().unwrap();
+    let target = Target { host: scope.host.clone(), session: "d".into(), slot: false, before: None };
+    ws.drop_tab_on_session(Some(scope), "s", "w".into(), target, cx);
 }
 
 fn setup_source(ws: &mut Workspace, ctl: &Control, rt: &Handle, queue: OrderedTx) {
@@ -426,10 +431,10 @@ fn a_keyboard_move_does_not_follow_after_the_user_navigates_elsewhere() {
 }
 
 #[::core::prelude::v1::test]
-fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
+fn a_drop_does_not_follow_after_navigation_and_an_unconfirmed_move_is_not_retried() {
     with_test_workspace(
         module_path!(),
-        "a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session",
+        "a_drop_does_not_follow_after_navigation_and_an_unconfirmed_move_is_not_retried",
         |ws, cx| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
@@ -440,8 +445,7 @@ fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
                 load_sessions(ws, &["s", "d"]);
                 let stamp = Stamp { incarnation: 1, connection: ctl.connection() };
 
-                ws.start_tab_transfer(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, false, cx)
-                    .unwrap();
+                drop_on_destination(ws, cx);
                 assert!(jobs.try_recv().is_ok());
                 ws.displayed.announce("s", 6);
                 let read = ws.displayed.begin_refresh().unwrap();
@@ -455,6 +459,7 @@ fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
                 let reply = rt.block_on(async { tokio::join!(read.run(&ctl, ctl.connection(), "s"), errors).0 });
                 ws.displayed.finish_refresh(reply);
                 assert!(ws.displayed.refresh_stalled());
+                ws.choose_switch_target();
                 ws.tab_transferred(stamp, Outcome::Moved { source_revision: 6, destination_revision: 11 }, cx);
                 assert!(!ws.displayed.refresh_stalled(), "confirmation should restart the exhausted refresh");
                 assert!(!ws.is_switching());
@@ -495,8 +500,7 @@ fn a_destination_window_takes_the_flags_even_if_it_saw_the_move_before_confirmat
                     setup_source(ws, &ctl, rt.handle(), queue);
                     ws.attention = crate::attention::Store::at(Some(path.clone()), ws.endpoint());
                     ws.attention.set_tab("s", "w", flags);
-                    ws.start_tab_transfer(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, false, cx)
-                        .unwrap();
+                    drop_on_destination(ws, cx);
                 })
                 .unwrap();
             let dest = open_test_workspace(rt.handle(), cx);
@@ -607,16 +611,13 @@ fn acknowledgment_carries_pruned_flags_and_rejects_old_shown_cached_and_switch_v
                     assert!(!ws.can_transfer_tab(&scope, "w"));
                     ws.tab_transfers.finish_new_window(stamp);
                     let navigated = Scope { navigation: scope.navigation + 1, ..scope.clone() };
+                    assert_eq!(ws.start_tab_transfer(navigated, "w".into(), "d".into(), cx), Err(NotSent::NotReady));
                     assert_eq!(
-                        ws.start_tab_transfer(navigated, "w".into(), "d".into(), None, false, cx),
-                        Err(NotSent::NotReady)
-                    );
-                    assert_eq!(
-                        ws.start_tab_transfer(scope.clone(), "w".into(), "missing".into(), None, false, cx),
+                        ws.start_tab_transfer(scope.clone(), "w".into(), "missing".into(), cx),
                         Err(NotSent::NotReady)
                     );
                     assert!(rx.try_recv().is_err());
-                    ws.start_tab_transfer(scope, "w".into(), "d".into(), None, false, cx).unwrap();
+                    ws.start_tab_transfer(scope, "w".into(), "d".into(), cx).unwrap();
                     assert!(matches!(rx.try_recv(), Ok(Ordered::TransferTab(..))));
                     assert!(ws.tab_for_new_window(Some("w")).is_err());
                     ws.on_view(view("s", 4, &["other"]));
