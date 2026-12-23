@@ -1,14 +1,15 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{prelude::*, *};
 use rex_core::control::{Disconnect, ProbeError};
 
 use crate::{
+    contrast::mix,
     icons::{IconName, sized},
-    motion::{ease_out_cubic, loop_seconds},
+    motion::{self, Style, ease_out_cubic, loop_seconds},
     settings::ToolbarBehavior,
     theme::{Theme, alpha, color},
-    workspace::{Link, Workspace, attach_failure},
+    workspace::{Link, RESTORED, Workspace, attach_failure},
 };
 
 /// Why a window has no connection to the host it shows, which decides what
@@ -27,9 +28,57 @@ const CHIP_GAP: f32 = 8.0;
 const CHIP_TINT: f32 = 0.12;
 const CHIP_INSETS: f32 = 2.0 * CHIP_PADDING + CHIP_DOT + CHIP_GAP;
 const STARTUP_LINK_W: f32 = 192.0;
+const RECONNECT_DELAY: Duration = Duration::from_millis(400);
 
-fn status_chip(dot: Hsla, label: SharedString, tone: u32, theme: &Theme) -> Div {
-    let grounds = [theme.chrome, theme.bg].map(|ground| crate::contrast::mix(ground, tone, CHIP_TINT));
+#[derive(Default)]
+pub(crate) struct LinkChip {
+    shown_loss: bool,
+    stage_since: Option<Instant>,
+    wake: Option<(Instant, Task<()>)>,
+}
+
+impl LinkChip {
+    fn wake_at(&mut self, at: Option<Instant>, now: Instant, cx: &Context<Workspace>) {
+        if self.wake.as_ref().map(|(at, _)| *at) == at {
+            return;
+        }
+        self.wake = at.map(|at| {
+            let wait = at.saturating_duration_since(now);
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            });
+            (at, task)
+        });
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChipSurface {
+    Toolbar,
+    Stage,
+}
+
+impl ChipSurface {
+    fn colors(self, theme: &Theme, tone: u32, tint: f32) -> (Hsla, Hsla) {
+        let backing = mix(theme.chrome, tone, tint);
+        match self {
+            Self::Toolbar => (alpha(tone, tint), color(theme.legible(tone, [backing, mix(theme.bg, tone, tint)]))),
+            Self::Stage => (color(backing), color(theme.legible(tone, [backing]))),
+        }
+    }
+
+    fn label(self, chip: Div, label: &'static str) -> AnyElement {
+        let id = match self {
+            Self::Toolbar => "toolbar-link-chip",
+            Self::Stage => "stage-link-chip",
+        };
+        chip.id(id).debug_selector(|| id.into()).role(accesskit::Role::Status).aria_label(label).into_any_element()
+    }
+}
+
+fn status_chip(dot: Hsla, label: SharedString, tone: u32, theme: &Theme, surface: ChipSurface) -> Div {
+    let (fill, ink) = surface.colors(theme, tone, CHIP_TINT);
     div()
         .flex()
         .items_center()
@@ -39,14 +88,14 @@ fn status_chip(dot: Hsla, label: SharedString, tone: u32, theme: &Theme) -> Div 
         .min_w_0()
         .max_w(px(CHIP_MAX_WIDTH))
         .rounded_full()
-        .bg(alpha(tone, CHIP_TINT))
-        .text_color(color(theme.legible(tone, grounds)))
+        .bg(fill)
+        .text_color(ink)
         .child(div().size(px(CHIP_DOT)).rounded_full().bg(dot))
         .child(div().truncate().child(label))
 }
 
 fn failure_chip(failure: &attach_failure::Presentation, theme: &Theme) -> AnyElement {
-    status_chip(color(theme.danger), failure.chip.into(), theme.danger, theme)
+    status_chip(color(theme.danger), failure.chip.into(), theme.danger, theme, ChipSurface::Toolbar)
         .id("startup-failure-chip")
         .tooltip(crate::settings_window::kit::text_tooltip(failure.tooltip().into(), theme))
         .into_any_element()
@@ -97,7 +146,7 @@ impl Workspace {
         let tooltip = sentence_case(final_reason(why));
         let label = SharedString::from(first_line(&tooltip).to_owned());
         Some(
-            status_chip(color(theme.danger), label.clone(), theme.danger, theme)
+            status_chip(color(theme.danger), label.clone(), theme.danger, theme, ChipSurface::Toolbar)
                 .text_size(px(CHIP_TEXT_SIZE))
                 .id("final-disconnect-chip")
                 .debug_selector(|| "final-disconnect-chip".into())
@@ -123,45 +172,133 @@ impl Workspace {
     }
 
     pub fn link_indicator(&mut self, theme: &Theme, now: Instant, animating: &mut bool) -> Option<AnyElement> {
-        let (dot, label, tone): (Hsla, String, u32) = match self.status() {
+        self.link_indicator_on(ChipSurface::Toolbar, theme, now, animating)
+    }
+
+    pub(super) fn stage_link_indicator(
+        &mut self,
+        eligible: bool,
+        theme: &Theme,
+        now: Instant,
+        animating: &mut bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let fade = motion::link_chip_fade(self.motion);
+        let mut opacity = 1.0;
+        let mut clock = now;
+        let mut wake = None;
+        let visible = eligible
+            && match self.status() {
+                Link::Connecting => true,
+                Link::Lost(_) => {
+                    clock = cx.background_executor().now();
+                    let due = self.link_pulse + RECONNECT_DELAY;
+                    wake = (clock < due).then_some(due);
+                    wake.is_none()
+                }
+                Link::Restored(at) if self.link_chip.shown_loss => {
+                    let end = *at + RESTORED;
+                    if now < end - fade {
+                        wake = Some(end - fade);
+                    } else if now < end {
+                        opacity = 1.0 - ease_out_cubic((now - (end - fade)).as_secs_f32() / fade.as_secs_f32());
+                        *animating = true;
+                    }
+                    now < end
+                }
+                _ => false,
+            };
+        self.link_chip.wake_at(wake, clock, cx);
+        if !visible {
+            self.link_chip.stage_since = None;
+            if eligible {
+                self.expire_restored(now);
+            }
+            return None;
+        }
+        let since = *self.link_chip.stage_since.get_or_insert(now);
+        let age = now.saturating_duration_since(since);
+        if age < fade {
+            opacity *= ease_out_cubic(age.as_secs_f32() / fade.as_secs_f32());
+            *animating = true;
+        }
+        (opacity > 0.0)
+            .then(|| self.link_indicator_on(ChipSurface::Stage, theme, now, animating))
+            .flatten()
+            .map(|chip| div().min_w_0().opacity(opacity).child(chip).into_any_element())
+    }
+
+    fn link_indicator_on(
+        &mut self,
+        surface: ChipSurface,
+        theme: &Theme,
+        now: Instant,
+        animating: &mut bool,
+    ) -> Option<AnyElement> {
+        let stage = surface == ChipSurface::Stage;
+        let (tone, label, pulse_start) = match self.status() {
             Link::Up => return None,
             Link::Restored(at) => {
                 let t = now.duration_since(*at);
                 if self.expire_restored(now) {
                     return None;
                 }
-                *animating = true;
-                let fade = 1.0 - ease_out_cubic((t.as_secs_f32() - 1.2).max(0.0) / 0.6);
-                let pop = ease_out_cubic((t.as_secs_f32() / 0.25).min(1.0));
+                let (fill, ink, icon_size) = if stage {
+                    let (fill, ink) = surface.colors(theme, theme.ok, 0.14);
+                    (fill, ink, 16.0)
+                } else {
+                    *animating = true;
+                    let fade = 1.0 - ease_out_cubic((t.as_secs_f32() - 1.2).max(0.0) / 0.6);
+                    let pop = ease_out_cubic((t.as_secs_f32() / 0.25).min(1.0));
+                    (alpha(theme.ok, 0.14 * fade), alpha(theme.ok, fade), 16.0 + 2.0 * (1.0 - pop))
+                };
                 return Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(10.0))
-                        .h(px(24.0))
-                        .rounded_full()
-                        .bg(alpha(theme.ok, 0.14 * fade))
-                        .text_color(alpha(theme.ok, fade))
-                        .child(sized(IconName::Check, 16.0 + 2.0 * (1.0 - pop)))
-                        .child("Connected")
-                        .into_any_element(),
+                    surface.label(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(10.0))
+                            .h(px(24.0))
+                            .rounded_full()
+                            .bg(fill)
+                            .text_color(ink)
+                            .child(sized(IconName::Check, icon_size))
+                            .child("Connected"),
+                        "Connected",
+                    ),
                 );
             }
-            Link::Connecting => {
-                *animating = true;
-                (alpha(theme.muted, 0.6 + 0.4 * breathe(now)), "Connecting".into(), theme.muted)
-            }
+            Link::Connecting => (theme.muted, "Connecting", 0.6),
             Link::Lost(_) => {
-                *animating = true;
-                (alpha(theme.accent, 0.35 + 0.65 * breathe(now)), "Reconnecting".into(), theme.accent)
+                self.link_chip.shown_loss = true;
+                (theme.accent, "Reconnecting", 0.35)
             }
             Link::Failed(_) => return self.final_disconnect_chip(theme),
             Link::StartupFailed(_) => return self.startup_failure().map(|failure| failure_chip(&failure, theme)),
-            Link::Paused { .. } => (color(theme.muted), "Paused".into(), theme.muted),
-            Link::Disconnected { .. } => (color(theme.muted), "Disconnected".into(), theme.muted),
+            Link::Paused { .. } => {
+                return Some(
+                    status_chip(color(theme.muted), "Paused".into(), theme.muted, theme, surface).into_any_element(),
+                );
+            }
+            Link::Disconnected { .. } => {
+                return Some(
+                    status_chip(color(theme.muted), "Disconnected".into(), theme.muted, theme, surface)
+                        .into_any_element(),
+                );
+            }
         };
-        Some(status_chip(dot, label.into(), tone, theme).into_any_element())
+        let dot = if stage && self.motion == Style::Off {
+            color(tone)
+        } else {
+            if stage {
+                self.ambient = true;
+            } else {
+                *animating = true;
+            }
+            alpha(tone, pulse_start + (1.0 - pulse_start) * breathe(now))
+        };
+        Some(surface.label(status_chip(dot, label.into(), tone, theme, surface), label))
     }
 
     pub(super) fn startup_failure_stage(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -380,10 +517,26 @@ mod tests {
                 let theme = theme.clone();
                 let seen = ToneProbe::new().swatches(ground, move |_, _| {
                     [theme.accent, theme.danger]
-                        .map(|tone| status_chip(color(tone), "Reconnecting".into(), tone, &theme).into_any_element())
+                        .map(|tone| {
+                            status_chip(color(tone), "Reconnecting".into(), tone, &theme, ChipSurface::Toolbar)
+                                .into_any_element()
+                        })
                         .into()
                 });
                 assert_eq!(seen, 2 * "Reconnecting".len());
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn stage_chip_is_solid_and_legible_in_both_modes() {
+        for theme in [false, true].map(faint_tones) {
+            for (tone, tint) in [(theme.accent, CHIP_TINT), (theme.muted, CHIP_TINT), (theme.ok, 0.14)] {
+                let (fill, ink) = ChipSurface::Stage.colors(&theme, tone, tint);
+                let rgb = |paint: Hsla| u32::from(paint.to_rgb()) >> 8;
+                assert_eq!(fill.a, 1.0, "terminal text must not show through the chip");
+                assert_eq!(ink.a, 1.0);
+                assert!(crate::contrast::ratio(rgb(ink), rgb(fill)) >= 4.5);
             }
         }
     }

@@ -2,6 +2,8 @@ use super::*;
 use attach_failure::{PendingAttach, RetryTarget, StartupFailure, Unconfirmed};
 use session::HostTarget;
 
+mod stage_chip;
+
 fn exact_targets() -> [HostTarget; 3] {
     [
         HostTarget::ExactSession { id: "other".into(), label: "Work".into() },

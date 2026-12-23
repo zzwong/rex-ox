@@ -60,6 +60,7 @@ use connection_receipt::{
 pub(crate) use connection_receipt::{ReceiptStamp, revoke_other_receipt};
 mod control_state;
 pub use control_state::Link;
+pub(crate) use control_state::RESTORED;
 use control_state::{Back, ControlState};
 mod directional_hold;
 mod displayed;
@@ -296,7 +297,8 @@ pub struct Workspace {
     pub toast: Option<Toast>,
     plain_http_warning: Option<Toast>,
     pane_sizing: session::PaneSizing,
-    pub link_pulse: Instant,
+    pub(crate) link_pulse: Instant,
+    pub(crate) link_chip: crate::chrome::LinkChip,
     pub(crate) sidebar_swipe: crate::stage::SidebarSwipe,
     pub row_springs: HashMap<String, (Instant, Spring)>,
     pub tab_highlight: Option<Spring>,
@@ -1386,7 +1388,8 @@ impl Workspace {
                 self.retire_resume_if_moved();
                 self.tab_reorder.disconnect();
                 self.tab_transfers.connection_lost();
-                self.link_pulse = Instant::now();
+                self.link_pulse = cx.background_executor().now();
+                self.link_chip = Default::default();
             }
             control::Event::Back { resumed, connection } => self.on_back(connection, resumed, cx),
             control::Event::Gone(why) => {

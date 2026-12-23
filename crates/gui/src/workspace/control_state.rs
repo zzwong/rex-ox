@@ -13,7 +13,7 @@ use rex_core::control::{Control, Disconnect};
 use super::attach_failure::{self, StartupFailure};
 
 /// How long the banner shows its check after a reconnect.
-const RESTORED: Duration = Duration::from_millis(1800);
+pub(crate) const RESTORED: Duration = Duration::from_millis(1800);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Link {

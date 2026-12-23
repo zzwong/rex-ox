@@ -1,7 +1,7 @@
 //! Every moving thing in the app goes through a spring from here, so motion
 //! has one character and one switch.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{App, Bounds, Pixels, SpringConfig, SpringState, point, px, size};
 
@@ -148,6 +148,15 @@ pub mod opening {
 /// fold shut), where overshoot would be clipped. Kept under 1.5 so Natural
 /// never drags.
 const NATURAL_STRETCH: f32 = 1.3;
+
+pub(crate) fn link_chip_fade(style: Style) -> Duration {
+    let fast = Duration::from_millis(130);
+    match style {
+        Style::Snappy => fast,
+        Style::Natural => fast.mul_f32(NATURAL_STRETCH),
+        Style::Off => Duration::ZERO,
+    }
+}
 
 fn config(style: Style, feel: Feel) -> SpringConfig {
     // A timed span never gets here: `Spring::step` returns before it steps a
