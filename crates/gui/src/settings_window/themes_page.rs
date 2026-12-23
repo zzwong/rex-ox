@@ -1,4 +1,4 @@
-//! Settings > Themes: the theme strips and the geometry onboarding reuses.
+//! Settings > Themes: the theme strips and the order onboarding shows them in.
 
 use gpui_kit::{prelude::*, *};
 
@@ -9,9 +9,9 @@ use super::{
 };
 use crate::theme::{Theme, color};
 
-pub(crate) const STRIP_TILE_GAP: f32 = 8.0;
-pub(crate) const STRIP_GROUP_GAP: f32 = 10.0;
-pub(crate) const STRIP_HAIRLINE_W: f32 = 1.0;
+const STRIP_TILE_GAP: f32 = 8.0;
+const STRIP_GROUP_GAP: f32 = 10.0;
+const STRIP_HAIRLINE_W: f32 = 1.0;
 pub(super) const STRIP_PADDING: f32 = 14.0;
 const STRIP_TILE_STEP: f32 = kit::THEME_TILE_W + STRIP_TILE_GAP;
 
@@ -38,16 +38,12 @@ pub(crate) fn strip_groups(list: &[Theme], is_custom: impl Fn(&str) -> bool) -> 
         })
 }
 
-/// A tile's distance from the left edge, including group dividers and gaps.
-pub(crate) fn strip_offset_by(list: &[Theme], selected: &str, is_custom: impl Fn(&str) -> bool) -> f32 {
-    catalog_tile_offset(list, selected, is_custom).unwrap_or(0.0)
-}
-
 pub(super) fn settings_strip_offset(list: &[Theme], name: Option<&str>, is_custom: impl Fn(&str) -> bool) -> f32 {
     name.and_then(|name| catalog_tile_offset(list, name, is_custom))
         .map_or(0.0, |offset| kit::THEME_TILE_W + STRIP_GROUP_GAP + offset)
 }
 
+/// A tile's distance from the left edge, including group dividers and gaps.
 fn catalog_tile_offset(list: &[Theme], name: &str, is_custom: impl Fn(&str) -> bool) -> Option<f32> {
     strip_groups(list, is_custom)
         .find_map(|group| group.tiles.iter().position(|t| t.name == name).map(|i| group.x + i as f32 * STRIP_TILE_STEP))

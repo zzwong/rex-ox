@@ -73,6 +73,7 @@ pub struct Surface {
     /// Panes where they were last drawn.
     pub painted: Vec<(String, Bounds<Pixels>)>,
     pub painted_grids: HashMap<String, crate::stage::GridView>,
+    pub(crate) painted_header_buttons: Vec<crate::header::BtnHit>,
     pub(crate) progress: HashMap<String, Spring>,
     /// Where the focused pane's cursor was last drawn, and the smear from
     /// its previous place while it fades.
@@ -101,6 +102,7 @@ pub struct Surface {
 
     // Pointer and gestures
     pub drag: Option<Drag>,
+    pub file_drag: Option<Box<crate::workspace::file_drag::FileDrag>>,
     /// Where the pointer last was over the stage, so pressing ctrl can light
     /// the link under a pointer that hasn't moved.
     pub pointer: Option<Point<Pixels>>,
@@ -110,11 +112,15 @@ pub struct Surface {
     /// The header button under the pointer, by the bar's key, and since when.
     pub hovered_btn: Option<(String, crate::header::HeaderBtn)>,
     pub btn_hover_at: Instant,
+    pub(crate) title_hover: crate::header::TitleHover,
     pub header_button_hovers: HashMap<(String, crate::header::HeaderBtn), Spring>,
     /// How far each tiled pane's header bar has come in, 0 to 1.
     pub header_shown: HashMap<String, Spring>,
     /// The tiled pane whose top edge the pointer is near.
     pub header_hover: Option<String>,
+    /// The tiled pane whose drag pill shows, and how far it has faded in.
+    pub(crate) drag_pill: Option<(String, Spring)>,
+    pub(crate) painted_drag_pills: HashMap<String, Bounds<Pixels>>,
     /// A bar brought up by Reveal Pane Header, and when.
     pub header_reveal: Option<(String, Instant)>,
     /// Where each drawn pane's exit or error note goes this frame, replaced
@@ -180,6 +186,7 @@ impl Surface {
             dim: HashMap::new(),
             ring: Default::default(),
             drag: None,
+            file_drag: None,
             left_drag_release: None,
             tiled_focus_gate: None,
             tiled_drop_presentation: tiled_drag::Presentation::default(),
@@ -188,9 +195,13 @@ impl Surface {
             hovered_divider: None,
             hovered_btn: None,
             btn_hover_at: Instant::now(),
+            title_hover: Default::default(),
             header_button_hovers: HashMap::new(),
             header_shown: HashMap::new(),
             header_hover: None,
+            drag_pill: None,
+            painted_drag_pills: HashMap::new(),
+            painted_header_buttons: Vec::new(),
             header_reveal: None,
             note_bounds: HashMap::new(),
             menu: None,

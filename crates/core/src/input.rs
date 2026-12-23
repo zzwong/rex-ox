@@ -1699,7 +1699,7 @@ impl Lane {
 }
 
 fn finish_mouse_press(press: Arc<MousePress>, delivered: bool, order: &mut InputOrder) {
-    let _ = press.ack.set(delivered);
+    press.settle(delivered);
     order.finished += 1;
 }
 

@@ -39,6 +39,7 @@ impl Workspace {
         };
         let Some(frame) = frame else {
             if fenced && !self.displayed.awaiting_view_paint() {
+                self.reconcile_ordinary_pane_focus(self.view_floor());
                 self.wake_directional_holds();
             }
             return;
@@ -46,12 +47,13 @@ impl Workspace {
         // GPUI can draw synchronously before dispatching a key. The
         // first frame callback can still precede presentation of that draw.
         cx.on_next_frame(window, move |_, window, cx| {
-            cx.on_next_frame(window, move |ws, window, _| {
+            cx.on_next_frame(window, move |ws, window, cx| {
                 ws.with_surface_in(key, window, |ws, _| match key {
                     SurfaceKey::Main => {
                         ws.displayed.finish_focus_frame(frame);
                         ws.retire_painted_undo_return();
                         ws.wake_directional_holds();
+                        ws.settle_file_drag(cx);
                     }
                     SurfaceKey::Presenter(_) => {
                         ws.surface.presenter_painted_focus.finish(frame);
@@ -135,7 +137,11 @@ impl Workspace {
             self.clear_key_repeat();
         }
         let rev = arriving.revision();
-        self.reconcile_ordinary_pane_focus(rev);
+        // Keep the click receipt until the new pane can take ordinary keys.
+        let clicked = local && self.local_pane_focus.as_ref().is_some_and(|focus| focus.block.is_some());
+        if !clicked || !self.displayed.awaiting_view_paint() {
+            self.reconcile_ordinary_pane_focus(rev);
+        }
         crate::attention::reassign_pending_tabs(&mut self.outcomes, arriving);
         let cleanup = self.ends.cleanup_revision(
             &self.implicit_end,
@@ -228,6 +234,7 @@ impl Workspace {
         });
         self.surface.float_shelf.accept_tab(tab);
         self.validate_tiled_drag();
+        self.validate_file_drag();
         self.reconcile_geometry_previews();
         if matches!(&self.surface.drag, Some(Drag::MinimizedFloat(press)) if !self.valid_shelf_press(press)) {
             self.cancel_shelf_press();

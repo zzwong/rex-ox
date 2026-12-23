@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use std::{borrow::Cow, fs, process::Command, sync::Arc};
+use std::{borrow::Cow, fs, process::Command, sync::Arc, time::Duration};
 
 use gpui::{Font, FontRun, FontStyle, FontWeight, PlatformTextSystem, RenderGlyphParams, TextSystem, font, point, px};
 use gpui_wgpu::CosmicTextSystem;
@@ -13,6 +13,18 @@ const STATIC_BOLD: (&str, &[u8]) = ("bold.ttf", include_bytes!("fixtures/static-
 const STATIC_REGULAR: (&str, &[u8]) = ("regular.ttf", include_bytes!("fixtures/static-weight-regular-test.ttf"));
 const STATIC_SEMIBOLD: (&str, &[u8]) = ("semibold.ttf", include_bytes!("fixtures/static-weight-semibold-test.ttf"));
 const PREFERRED_BOLD: &[u8] = include_bytes!("fixtures/preferred-ui-bold-test.ttf");
+
+const REGULAR_ONLY: (&str, &[u8]) = ("regular-only-test.ttf", include_bytes!("fixtures/regular-only-test.ttf"));
+
+/// These tests check which font is chosen, so a busy machine must not cut the Fontconfig lookup short.
+fn load_system_fonts(preferred_ui_family: &str) -> CosmicTextSystem {
+    CosmicTextSystem::new_with_fontconfig_budget(preferred_ui_family, Duration::from_secs(60))
+}
+
+/// Loads the fonts as if Fontconfig had not answered in time.
+fn load_system_fonts_without_fontconfig() -> CosmicTextSystem {
+    CosmicTextSystem::new_with_fontconfig_budget("IBM Plex Sans", Duration::ZERO)
+}
 
 fn run_isolated(
     test: &str,
@@ -97,7 +109,7 @@ fn ui_fallback_skips_a_family_with_thin_and_bold_but_no_regular() -> anyhow::Res
 #[test]
 fn ui_fallback_prefers_bold_over_semibold() -> anyhow::Result<()> {
     if let Ok(expected_family) = std::env::var(CHILD) {
-        let system = Arc::new(CosmicTextSystem::new("IBM Plex Sans"));
+        let system = Arc::new(load_system_fonts("IBM Plex Sans"));
         let bold = Font::default().bold();
         let ui = TextSystem::new(system.clone()).resolve_font(&bold);
         assert_eq!(system.font_weight_and_style(ui)?, (FontWeight::BOLD, FontStyle::Normal));
@@ -118,7 +130,7 @@ fn ui_fallback_prefers_bold_over_semibold() -> anyhow::Result<()> {
 #[test]
 fn ui_fallback_keeps_semibold_if_no_family_has_bold() -> anyhow::Result<()> {
     if std::env::var_os(CHILD).is_some() {
-        let system = Arc::new(CosmicTextSystem::new("IBM Plex Sans"));
+        let system = Arc::new(load_system_fonts("IBM Plex Sans"));
         let ui = TextSystem::new(system.clone()).resolve_font(&Font::default().bold());
         assert_eq!(system.font_weight_and_style(ui)?, (FontWeight::SEMIBOLD, FontStyle::Normal));
         Ok(())
@@ -135,7 +147,7 @@ fn ui_fallback_keeps_semibold_if_no_family_has_bold() -> anyhow::Result<()> {
 #[test]
 fn ui_fallback_keeps_semibold_sans_over_non_sans_bold() -> anyhow::Result<()> {
     if let Ok(expected_family) = std::env::var(CHILD) {
-        let system = Arc::new(CosmicTextSystem::new("IBM Plex Sans"));
+        let system = Arc::new(load_system_fonts("IBM Plex Sans"));
         let text_system = TextSystem::new(system.clone());
         let regular = text_system.resolve_font(&Font::default());
         assert_matching_advance(&system, regular, &font(expected_family.clone()))?;
@@ -158,7 +170,7 @@ fn ui_fallback_keeps_semibold_sans_over_non_sans_bold() -> anyhow::Result<()> {
 #[test]
 fn registering_the_preferred_ui_family_replaces_the_cached_fallback() -> anyhow::Result<()> {
     if let Ok(expected_family) = std::env::var(CHILD) {
-        let system = Arc::new(CosmicTextSystem::new("IBM Plex Sans"));
+        let system = Arc::new(load_system_fonts("IBM Plex Sans"));
         let text_system = TextSystem::new(system.clone());
         let bold = Font::default().bold();
         let initial = text_system.resolve_font(&bold);
@@ -183,8 +195,64 @@ fn registering_the_preferred_ui_family_replaces_the_cached_fallback() -> anyhow:
     }
 }
 
+#[test]
+fn text_draws_when_no_gpui_fallback_family_is_installed() -> anyhow::Result<()> {
+    if let Ok(expected_family) = std::env::var(CHILD) {
+        for system in [load_system_fonts("IBM Plex Sans"), load_system_fonts_without_fontconfig()] {
+            let system = Arc::new(system);
+            let text_system = TextSystem::new(system.clone());
+            let missing = text_system.resolve_font(&font("Not Installed"));
+            assert_matching_advance(&system, missing, &font(expected_family.clone()))?;
+            // gpui-component reads a different ID as proof that a family is installed.
+            assert_eq!(text_system.resolve_font(&font("Also Not Installed")), missing);
+            assert_eq!(text_system.resolve_font(&Font::default()), missing);
+        }
+        Ok(())
+    } else {
+        // Static Weight Test has no bold face, so the UI font lookup rejects it.
+        for (family, file) in [(VARIABLE, VARIABLE_FONT), (STATIC, STATIC_REGULAR)] {
+            run_isolated(
+                "text_draws_when_no_gpui_fallback_family_is_installed",
+                family,
+                &[("sans-serif", &[family])],
+                &[file],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn an_installed_gpui_fallback_family_comes_before_other_fonts() -> anyhow::Result<()> {
+    if let Ok(expected_family) = std::env::var(CHILD) {
+        for system in [load_system_fonts("IBM Plex Sans"), load_system_fonts_without_fontconfig()] {
+            let system = Arc::new(system);
+            let missing = TextSystem::new(system.clone()).resolve_font(&font("Not Installed"));
+            assert_matching_advance(&system, missing, &font(expected_family.clone()))?;
+        }
+        Ok(())
+    } else {
+        run_isolated(
+            "an_installed_gpui_fallback_family_comes_before_other_fonts",
+            "Lilex",
+            &[("sans-serif", &[STATIC])],
+            &[STATIC_REGULAR, STATIC_BOLD, REGULAR_ONLY],
+        )
+    }
+}
+
+#[test]
+fn no_installed_font_leaves_no_last_resort() -> anyhow::Result<()> {
+    if std::env::var_os(CHILD).is_some() {
+        assert!(load_system_fonts("IBM Plex Sans").last_resort_font_id(&Font::default()).is_none());
+        Ok(())
+    } else {
+        run_isolated("no_installed_font_leaves_no_last_resort", "none", &[], &[])
+    }
+}
+
 fn assert_regular_family(expected_family: &str) -> anyhow::Result<()> {
-    let system = Arc::new(CosmicTextSystem::new("IBM Plex Sans"));
+    let system = Arc::new(load_system_fonts("IBM Plex Sans"));
     let ui = TextSystem::new(system.clone()).resolve_font(&Font::default());
     assert_eq!(system.font_weight_and_style(ui)?, (FontWeight::NORMAL, FontStyle::Normal));
     assert_matching_advance(&system, ui, &font(expected_family.to_owned()))
@@ -204,14 +272,14 @@ fn missing_plex_preserves_ui_weight() -> anyhow::Result<()> {
             "missing_plex_preserves_ui_weight",
             VARIABLE,
             &[("sans-serif", &["Lilex", VARIABLE])],
-            &[VARIABLE_FONT, ("regular-only-test.ttf", include_bytes!("fixtures/regular-only-test.ttf"))],
+            &[VARIABLE_FONT, REGULAR_ONLY],
         );
     }
 
-    let system = Arc::new(CosmicTextSystem::new("IBM Plex Sans"));
+    let system = Arc::new(load_system_fonts("IBM Plex Sans"));
     assert_eq!(system.all_font_names(), ["Lilex", "Weight Test"]);
     assert!(system.font_id(&font("IBM Plex Sans")).is_err());
-    let installed_preference = CosmicTextSystem::new("Lilex");
+    let installed_preference = load_system_fonts("Lilex");
     let preferred_id = installed_preference.font_id(&Font::default().bold())?;
     assert_eq!(installed_preference.font_weight_and_style(preferred_id)?, (FontWeight::NORMAL, FontStyle::Normal));
     let text_system = TextSystem::new(system.clone());

@@ -527,6 +527,11 @@ impl Term {
         })
     }
 
+    /// Changes when the mirror is replaced or resized.
+    pub(crate) fn grid_identity(&self) -> (u64, u64) {
+        (self.view_id, self.pane.resize_serial())
+    }
+
     pub(crate) fn link_view_revision(&self) -> LinkViewRevision {
         LinkViewRevision {
             instance: self.view_id,

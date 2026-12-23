@@ -1,4 +1,5 @@
 mod property;
+mod title;
 
 use std::time::{Duration, Instant};
 
