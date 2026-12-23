@@ -1452,11 +1452,6 @@ pub(crate) fn palette_key_hint(cmd: &Command, keys: &crate::keybind::Keymap) -> 
     keys.hint(cmd)
 }
 
-/// Commands that close shells, which ask first.
-pub fn asks_first(cmd: &Command) -> bool {
-    matches!(cmd, Command::CloseSession | Command::RestartServer)
-}
-
 // Linux titles that differ from the golden lists, keyed by action ID.
 #[cfg(test)]
 pub(crate) const LINUX_TITLE_OVERRIDES: &[(&str, &str, &str)] = &[

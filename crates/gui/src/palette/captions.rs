@@ -3,7 +3,7 @@ use rex_core::prompt::Answer;
 
 use super::{Action, Asking, CommandAvailability, HostSave, Mode, Palette, StatusEdit, rows::status_title};
 use crate::{
-    commands::{asks_first, opens_list, without_ellipsis},
+    commands::{opens_list, without_ellipsis},
     dirs::{self, Purpose, Step},
     rename::Target,
     switcher::SelectionKey,
@@ -21,7 +21,6 @@ impl Palette {
     pub(super) fn dialog_title(&self) -> Option<SharedString> {
         match self.mode {
             Mode::Prompt(_)
-            | Mode::Confirm(_)
             | Mode::CheckingRestart
             | Mode::RestartServer(_)
             | Mode::Transfer(
@@ -113,11 +112,7 @@ impl Palette {
 
     /// The key hints along the foot of the card, left to right; the last is
     /// what Enter does.
-    pub(super) fn footer_hints(
-        &self,
-        availability: CommandAvailability,
-        close_session_asks: bool,
-    ) -> Vec<(SharedString, &'static str)> {
+    pub(super) fn footer_hints(&self, availability: CommandAvailability) -> Vec<(SharedString, &'static str)> {
         let chosen = self.chosen();
         let mut hints = footer_hints_for(
             &self.mode,
@@ -125,7 +120,6 @@ impl Palette {
             self.depth() > 0,
             self.prompt.as_ref(),
             chosen.as_ref().is_some_and(|action| availability.why(action).is_some()),
-            close_session_asks,
         );
         if let Some(pin) = self.chosen_item().and_then(|i| i.place.as_deref()).and_then(|p| p.pin.as_ref()) {
             hints.insert(0, (pin.hint().into(), "Ctrl ↩"));
@@ -146,7 +140,6 @@ pub(super) fn footer_hints_for(
     in_step: bool,
     prompt: Option<&Asking>,
     unavailable: bool,
-    close_session_asks: bool,
 ) -> Vec<(SharedString, &'static str)> {
     let mut hints: Vec<(SharedString, &'static str)> = Vec::new();
     if in_step {
@@ -178,8 +171,8 @@ pub(super) fn footer_hints_for(
         return hints;
     }
     let enter: &str = match chosen {
-        Some(Action::Run(Command::CloseSession)) if !close_session_asks => "Close",
-        Some(Action::Run(cmd)) if opens_list(cmd) || asks_first(cmd) => "Open",
+        Some(Action::Run(Command::CloseSession)) => "Close",
+        Some(Action::Run(cmd)) if opens_list(cmd) || *cmd == Command::RestartServer => "Open",
         Some(Action::OpenStep(_)) => "Open",
         Some(Action::Run(Command::Setting(_, Some(_)))) => "Set",
         Some(Action::Run(Command::Setting(_, None))) => "Toggle",
@@ -209,7 +202,6 @@ pub(super) fn footer_hints_for(
         Some(Action::RefreshForwardHints(_)) => "Refresh",
         Some(Action::StopForward(_)) => "Stop",
         Some(Action::ClearShortcut(..)) => "Remove",
-        Some(Action::Confirmed(_)) => "Close",
         Some(Action::RestartServer(_)) => "Restart",
         Some(Action::Transfer(choice)) => match mode {
             Mode::Transfer(page) => page.enter_label(*choice),
@@ -291,7 +283,6 @@ pub(super) fn step_chip(mode: &Mode, prompt: Option<&Asking>) -> Option<SharedSt
             .into(),
         ),
         Mode::Keybinding { title, .. } => Some(without_ellipsis(title).to_owned().into()),
-        Mode::Confirm(cmd) => Some(confirm_title(cmd).into()),
         Mode::CheckingRestart | Mode::RestartServer(_) => Some("Restart Server".into()),
         // A question is named by its title, as other steps are. An action
         // that gives none still gets a chip rather than the magnifier.
@@ -299,15 +290,6 @@ pub(super) fn step_chip(mode: &Mode, prompt: Option<&Asking>) -> Option<SharedSt
             Some(prompt.map(|a| a.prompt.title.as_str()).filter(|t| !t.is_empty()).unwrap_or("Answer").into())
         }
         Mode::Commands | Mode::Anything => None,
-    }
-}
-
-/// The name a confirmation step shows: the action it asks about.
-pub(super) fn confirm_title(cmd: &Command) -> &'static str {
-    match cmd {
-        Command::CloseSession => "Close Session",
-        // Only `asks_first` opens a confirmation step.
-        _ => "Confirm",
     }
 }
 

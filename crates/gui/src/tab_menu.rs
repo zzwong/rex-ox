@@ -12,7 +12,7 @@ use crate::{
     palette::Mode,
     popover::{self, Reveal},
     rename::Target,
-    theme::{Theme, alpha, color},
+    theme::{Theme, color},
     workspace::{Command, Workspace},
 };
 
@@ -71,8 +71,6 @@ pub struct TabMenu {
     /// Where it opened, in the window's frame.
     pub at: Point<Pixels>,
     pub reveal: Reveal,
-    /// Close Session was chosen once and asks to be chosen again.
-    confirming: bool,
     selected: Option<Item>,
     hovered: Option<Item>,
     prior_focus: Option<FocusHandle>,
@@ -148,19 +146,16 @@ fn session_items(movable: bool, at: Option<usize>, count: usize) -> Items {
 /// What choosing a session menu's item does, to the session the menu is for.
 #[derive(Debug, PartialEq, Eq)]
 enum SessionStep {
-    /// Close Session asks to be chosen again first.
-    Ask,
     NewTab(String),
     Rename(String),
     Move(String, bool),
     Close(String),
 }
 
-fn session_step(session: &str, item: Item, confirming: bool, ask: bool, movable: bool) -> Option<SessionStep> {
+fn session_step(session: &str, item: Item, movable: bool) -> Option<SessionStep> {
     let session = session.to_owned();
     Some(match item {
         Item::CloseSession if !movable => return None,
-        Item::CloseSession if !confirming && ask => SessionStep::Ask,
         Item::CloseSession => SessionStep::Close(session),
         Item::NewTab => SessionStep::NewTab(session),
         Item::RenameSession if !movable => return None,
@@ -247,9 +242,7 @@ enum Labels {
         float_reason: Option<&'static str>,
         presentation: TabPresentation,
     },
-    Session {
-        ask: bool,
-    },
+    Session,
 }
 
 /// What a row reads, what it is called and what it draws at the left:
@@ -288,15 +281,13 @@ fn tab_row(place: Place, item: Item, muted: bool) -> RowText {
     RowText { label, icon, hint: None, reason: None }
 }
 
-/// A session row's label and icon. Close Session's label says what closing
-/// takes with it once it asks.
-fn session_row(item: Item, confirm: bool) -> RowText {
+/// A session row's label and icon.
+fn session_row(item: Item) -> RowText {
     let (label, icon) = match item {
         Item::NewTab => ("New Tab in Session".to_owned(), IconName::Plus),
         Item::RenameSession => ("Rename Session…".to_owned(), IconName::Pencil),
         Item::MoveSessionUp => ("Move Session Up".to_owned(), IconName::SquareArrowUp),
         Item::MoveSessionDown => ("Move Session Down".to_owned(), IconName::SquareArrowDown),
-        Item::CloseSession if confirm => ("Discard Held Panes & Close?".to_owned(), IconName::X),
         Item::CloseSession => ("Close Session".to_owned(), IconName::X),
         _ => (String::new(), IconName::X),
     };
@@ -553,7 +544,6 @@ impl Workspace {
             from_activity,
             at,
             reveal: Reveal::opening(),
-            confirming: false,
             selected: None,
             hovered: None,
             prior_focus,
@@ -572,7 +562,6 @@ impl Workspace {
             menu.session.take();
             menu.prior_focus.take();
             menu.selected = None;
-            menu.confirming = false;
         }
     }
 
@@ -627,7 +616,7 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            // Each confirmation takes a new press, not another tick of auto-repeat.
+            // Auto-repeat from an earlier press must not choose a row.
             "enter" if !held => {
                 if let Some(item) = self.tab_menu.as_ref().and_then(|m| m.selected) {
                     self.run_tab_item(item, window, cx);
@@ -748,16 +737,7 @@ impl Workspace {
             }
             return;
         }
-        let ask = self.needs_session_close_confirmation(session);
-        let Some(m) = self.tab_menu.as_mut() else { return };
-        let confirmed = m.confirming && ask;
-        let Some(step) = session_step(session, item, confirmed, ask, true) else { return };
-        if step == SessionStep::Ask {
-            m.confirming = true;
-            m.width = None;
-            cx.notify();
-            return;
-        }
+        let Some(step) = session_step(session, item, true) else { return };
         self.close_tab_menu_restoring_focus(cx);
         match step {
             SessionStep::NewTab(s) => self.new_tab_in(s, cx),
@@ -768,8 +748,7 @@ impl Workspace {
             }
             SessionStep::Rename(s) => self.start_rename(Target::Session(s), window, cx),
             SessionStep::Move(s, forward) => self.move_session(&s, forward),
-            SessionStep::Close(s) => self.close_session(&s, confirmed),
-            SessionStep::Ask => {}
+            SessionStep::Close(s) => self.close_session(&s, cx),
         }
     }
 
@@ -845,7 +824,6 @@ impl Workspace {
         assert_eq!(menu.selected, selected);
         assert_eq!(menu.prior_focus.is_some(), saved_focus);
         assert_eq!(self.tab_menu_rows().is_some(), actionable);
-        assert!(!menu.confirming);
     }
 
     fn tab_menu_rows(&self) -> Option<MenuRows> {
@@ -902,8 +880,7 @@ impl Workspace {
             }
             (true, index, self.sessions.entries.len())
         };
-        let ask = movable && self.needs_session_close_confirmation(session);
-        Some(MenuRows { items: session_items(movable, index, count), labels: Labels::Session { ask } })
+        Some(MenuRows { items: session_items(movable, index, count), labels: Labels::Session })
     }
 
     pub fn tab_menu_overlay(
@@ -925,26 +902,18 @@ impl Workspace {
             // Keep the menu on screen so Enter meant for it cannot reach the shell.
             let m = self.tab_menu.as_mut()?;
             m.selected = None;
-            m.confirming = false;
             return Some(unavailable_card(theme, window, m, open, viewport));
         };
         let m = self.tab_menu.as_mut()?;
         m.selected = m.selected.filter(|&item| enabled(&items, item));
-        let confirmation = match labels {
-            Labels::Tab { float_reason, presentation, .. } => {
-                if m.float_reason != float_reason || m.presentation != presentation {
-                    m.float_reason = float_reason;
-                    m.presentation = presentation;
-                    m.width = None;
-                }
-                None
-            }
-            Labels::Session { ask } => {
-                m.confirming &= ask;
-                m.confirming.then_some(Item::CloseSession)
-            }
-        };
-        let (place, confirming, keys) = (m.place, m.confirming, &self.keys);
+        if let Labels::Tab { float_reason, presentation, .. } = labels
+            && (m.float_reason != float_reason || m.presentation != presentation)
+        {
+            m.float_reason = float_reason;
+            m.presentation = presentation;
+            m.width = None;
+        }
+        let (place, keys) = (m.place, &self.keys);
         let row = |item: Item| match labels {
             Labels::Tab { other, muted, unavailable, float_reason, presentation } => {
                 let mut text = tab_row(place, item, muted);
@@ -960,21 +929,9 @@ impl Workspace {
                 }
                 text
             }
-            Labels::Session { .. } => session_row(item, confirming),
+            Labels::Session => session_row(item),
         };
-        Some(menu_card(
-            theme,
-            window,
-            m.at,
-            open,
-            viewport,
-            items,
-            confirmation,
-            m.selected.or(m.hovered),
-            row,
-            &mut m.width,
-            cx,
-        ))
+        Some(menu_card(theme, window, m.at, open, viewport, items, m.selected.or(m.hovered), row, &mut m.width, cx))
     }
 }
 
@@ -1033,8 +990,7 @@ fn unavailable_card(
     card_at(theme, menu.at, open, viewport, size(px(width), px(ROW_H + 2.0 * PAD)), [row.into_any_element()])
 }
 
-/// The card of a menu at `at`: its rows in order, separators as `None`,
-/// and the item that has asked to be chosen again, in the danger color.
+/// The card of a menu at `at`: its rows in order, with separators as `None`.
 #[allow(clippy::too_many_arguments)]
 fn menu_card(
     theme: &Theme,
@@ -1043,7 +999,6 @@ fn menu_card(
     open: f32,
     viewport: Size<Pixels>,
     list: Items,
-    asking: Option<Item>,
     highlighted: Option<Item>,
     text: impl Fn(Item) -> RowText,
     width: &mut Option<f32>,
@@ -1067,22 +1022,17 @@ fn menu_card(
     let on_accent = theme.on_accent();
     let rows = list.into_iter().enumerate().map(|(n, entry)| {
         let Some((item, enabled)) = entry else { return popover::separator(theme).into_any_element() };
-        let danger = asking == Some(item);
-        let hover_bg = if danger { color(theme.danger) } else { color(theme.accent) };
-        let hover_ink = if danger { Theme::on_color(theme.danger) } else { on_accent };
         // Inherited hover styles and group hover can change on different
         // frames. Resolve the entire row before laying out its children.
         let active = enabled && highlighted == Some(item);
         let ink = if !enabled {
             color(theme.faint)
         } else if active {
-            hover_ink
-        } else if danger {
-            color(theme.legible(theme.danger, [crate::themes::mix(theme.raised, theme.danger, 0.14)]))
+            on_accent
         } else {
             color(theme.text)
         };
-        let key_ink = if active || !enabled || danger || theme.high_contrast { ink } else { color(theme.muted) };
+        let key_ink = if active || !enabled || theme.high_contrast { ink } else { color(theme.muted) };
         let RowText { label, icon, hint, reason } = text(item);
         let row =
             div()
@@ -1099,8 +1049,7 @@ fn menu_card(
                 .gap(px(ROW_GAP))
                 .rounded(px(6.0))
                 .text_color(ink)
-                .when(danger && !active, |d| d.bg(alpha(theme.danger, 0.14)))
-                .when(active, |d| d.bg(hover_bg))
+                .when(active, |d| d.bg(color(theme.accent)))
                 .child(
                     div()
                         .min_w_0()

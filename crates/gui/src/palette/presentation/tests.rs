@@ -140,39 +140,6 @@ fn palette_nodes(cx: &mut VisualTestContext) -> Vec<serde_json::Value> {
 }
 
 #[::core::prelude::v1::test]
-fn close_session_cancel_exports_both_back_shortcuts() {
-    use crate::workspace::tests::{install_test_terminal_peer, show_test_snapshot, with_test_native_input_workspace};
-    with_test_native_input_workspace(
-        module_path!(),
-        "close_session_cancel_exports_both_back_shortcuts",
-        |workspace, cx| {
-            let _peer = workspace
-                .update(cx, |ws, window, cx| {
-                    let peer = install_test_terminal_peer(ws);
-                    show_test_snapshot(
-                        ws,
-                        json!({
-                            "session_id": "fixture", "active_window_id": null,
-                            "windows": []
-                        }),
-                    );
-                    ws.open_palette(Mode::Commands, window, cx);
-                    ws.push_page(Mode::Confirm(Command::CloseSession), window, cx);
-                    let palette = ws.palette.as_mut().unwrap();
-                    palette.selected =
-                        palette.shown.iter().position(|(i, _)| palette.items[*i].title == "Cancel").unwrap();
-                    peer
-                })
-                .unwrap();
-            let nodes = palette_nodes(cx);
-            for value in ["Back Esc", "Back ↩"] {
-                assert_eq!(nodes.iter().filter(|node| node["value"] == value).count(), 1, "{value}");
-            }
-        },
-    );
-}
-
-#[::core::prelude::v1::test]
 fn change_keybinding_exposes_the_selected_chord() {
     crate::workspace::tests::with_test_native_input_workspace(
         module_path!(),

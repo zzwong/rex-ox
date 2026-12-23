@@ -107,11 +107,21 @@ fn another_panes_exit_is_not_credited_to_the_launched_pane() {
 
 #[::core::prelude::v1::test]
 fn close_session_only_asks_when_the_session_may_be_empty() {
-    for tabs in [Some(0), None] {
-        assert_eq!(close_question("work", tabs).as_deref(), Some("Close “work” and discard any held panes?"));
+    for (tabs, asks) in [(Some(0), true), (None, true), (Some(1), false), (Some(3), false)] {
+        assert_eq!(needs_session_confirmation(tabs), asks, "{tabs:?}");
     }
-    assert_eq!(close_question("work", Some(1)), None);
-    assert_eq!(close_question("work", Some(3)), None);
+}
+
+#[::core::prelude::v1::test]
+fn the_confirmation_counts_what_a_session_takes_with_it() {
+    let close = UndoableClose::session(json!({"session_id": "work"}), 4, false);
+    let view = view(2, vec![tab("tab-a", &["pane-a"])]);
+    for (blocks, count) in
+        [(json!([{"block_id":"a"}]), "1 item,"), (json!([{"block_id":"a"},{"block_id":"b"}]), "2 items,")]
+    {
+        let (_, detail) = close.prompt_summary(&view, Some(&json!({"blocks": blocks}))).unwrap();
+        assert!(detail.starts_with(&format!("This will close {count}")), "{detail}");
+    }
 }
 
 #[::core::prelude::v1::test]

@@ -17,7 +17,7 @@ use rex_core::{
 use serde_json::{Value, json};
 
 use crate::{
-    commands::{UNDO_CLOSE_DISCONNECTED, asks_first, opens_list},
+    commands::{UNDO_CLOSE_DISCONNECTED, opens_list},
     dirs::{self, Purpose, RecentPaths, Step},
     fuzzy::Match,
     icons::IconName,
@@ -26,7 +26,7 @@ use crate::{
     settings::{ActivityKind, ActivityRule, Settings, SoundChoice, ToolbarLayout},
     switcher::{Entry as PickerEntry, PickerLabels, PickerSpeech, PickerSurface, SelectionKey},
     tab_menu::TabMoveUnavailable,
-    workspace::{Command, ShownCommandTarget, Workspace},
+    workspace::{Command, Workspace},
 };
 
 mod browse_effects;
@@ -36,7 +36,7 @@ mod model;
 mod presentation;
 mod rows;
 
-use captions::{confirm_title, shortcut_id};
+use captions::shortcut_id;
 pub use layout::card_width;
 pub use model::{Asking, Browse, Mode};
 use model::{Field, Finished, HostSave, Line, Role, SessionStep, StepModel, key_role, ticked};
@@ -71,11 +71,6 @@ const BOTTOM_GAP: f32 = 16.0;
 /// How far a list slides in from as it opens over another, or comes back.
 const SLIDE: f32 = 16.0;
 const ADD_HOST_PLACEHOLDER: &str = "ssh://me@host, https://host, /sock";
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct CloseConfirmation {
-    scope: ShownCommandTarget,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -114,8 +109,6 @@ pub enum Action {
     /// Name the target this; empty brings back a pane or tab's own title.
     Rename(Target, String),
     RestoreSessionName(String, RestoreBinding),
-    /// Run a command that asked first.
-    Confirmed(Box<CloseConfirmation>),
     RestartServer(crate::server_restart::Target),
     /// A row of an upload or download's step.
     Transfer(crate::workspace::file_transfer::Choice),
@@ -653,15 +646,6 @@ impl Workspace {
         }
     }
 
-    fn confirm_question(&mut self, cmd: &Command) -> Option<(String, Action)> {
-        if *cmd != Command::CloseSession {
-            return None;
-        }
-        let scope = self.shown_command_target()?;
-        let question = crate::closing::close_question(&self.session_label(), self.session_tab_count(self.shown_id()))?;
-        Some((question, Action::Confirmed(Box::new(CloseConfirmation { scope }))))
-    }
-
     pub fn open_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         self.with_palette_focus_change(window, cx, |ws, window, cx| ws.replace_palette(mode, None, window, cx));
     }
@@ -931,8 +915,7 @@ impl Workspace {
                 let viewport = crate::chrome::frame_viewport(window);
                 p.fit_view(viewport, self.palette_availability());
                 let keys = (p.mode == Mode::Sessions).then(|| self.keys.hint(&Command::NewSession)).flatten();
-                let asks = self.needs_session_close_confirmation(self.shown_id());
-                Some(p.snapshot(keys, asks, self.script_question_submitting(), cx))
+                Some(p.snapshot(keys, self.script_question_submitting(), cx))
             } else {
                 None
             };
@@ -1066,9 +1049,7 @@ impl Workspace {
             // its rows follow agents that started since the window did.
             Command::Setting(name, None) if *name == crate::setting_actions::SSH_AGENT => return None,
             Command::Setting(name, None) => return setting_step(name),
-            Command::CloseSession if !self.needs_session_close_confirmation(self.shown_id()) => return None,
             Command::RestartServer => Mode::RestartServer(self.server_restart_target().ok()?.clone()),
-            c if asks_first(c) => Mode::Confirm(c.clone()),
             _ => return None,
         })
     }
@@ -1103,7 +1084,6 @@ impl Workspace {
                         | Action::Go(..)
                         | Action::GoObserved { .. }
                         | Action::AddHost(_)
-                        | Action::Confirmed(_)
                         | Action::Rename(Target::Session(_) | Target::Tab(_), _)
                         | Action::RestoreSessionName(..)
                 ))
@@ -1294,7 +1274,6 @@ impl Workspace {
             Action::Forward(host, port) => self.start_forward(host, port, cx),
             Action::ForwardHint(..) | Action::RefreshForwardHints(_) => unreachable!(),
             Action::StopForward(block) => self.stop_forward(&block, cx),
-            Action::Confirmed(close) => self.run_confirmed(*close),
             Action::RestartServer(target) => self.restart_server(target, window, cx),
             Action::Transfer(choice) => {
                 if let Some(page) = transfer {
@@ -1479,16 +1458,6 @@ impl Workspace {
         if self.set_target_name(&target, &label, scope) {
             self.renamed = Some((target.row_key(), Instant::now()));
         }
-    }
-
-    /// Runs a command that closes shells, once the palette has asked.
-    fn run_confirmed(&mut self, confirmation: CloseConfirmation) {
-        let CloseConfirmation { scope } = confirmation;
-        if !scope.is_current(self) {
-            self.toast("The session or connection changed. Open the confirmation again.", false);
-            return;
-        }
-        self.close_session(&scope.session, true);
     }
 
     /// In the theme picker, the selected theme shows at once.

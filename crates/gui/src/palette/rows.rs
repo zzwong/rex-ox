@@ -398,11 +398,6 @@ impl Workspace {
             }
             Mode::Sessions => (Vec::new(), all, SESSION_PLACEHOLDER.into()),
             Mode::AddHost => (Vec::new(), all, ADD_HOST_PLACEHOLDER.into()),
-            Mode::Confirm(cmd) => {
-                let (question, action) = self.confirm_question(cmd)?;
-                let items = vec![Item::new(confirm_title(cmd), action), Item::new("Cancel", Action::Back)];
-                (items, all, question.into())
-            }
             Mode::CheckingRestart => (
                 vec![Item::new("Cancel", Action::Back)],
                 all,

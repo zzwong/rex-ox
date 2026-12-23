@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures::channel::oneshot;
 use gpui_kit::{prelude::*, *};
 use rex_core::{control, session, session::close::UndoHold};
 use serde_json::{Value, json};
@@ -17,6 +18,7 @@ use crate::{
     attachments::Socket,
     raised_robot::{FIGURE_HEIGHT, layers, raised_robot},
     settings::LastTabClosing,
+    sidebar::SessionTabsState,
     theme::{Theme, alpha, color},
     workspace::{CloseTicket, Command, Msg, SurfaceTarget, Workspace, close_history::CloseBatch},
 };
@@ -264,11 +266,6 @@ pub(crate) fn needs_session_confirmation(tabs: Option<usize>) -> bool {
     // A session with no tabs, or whose tabs haven't been read yet, can hold
     // panes that closing discards for good.
     matches!(tabs, None | Some(0))
-}
-
-/// What the palette asks before closing the session.
-pub fn close_question(label: &str, tabs: Option<usize>) -> Option<String> {
-    needs_session_confirmation(tabs).then(|| format!("Close “{label}” and discard any held panes?"))
 }
 
 fn prompt_label(text: &str) -> String {
@@ -640,7 +637,10 @@ impl UndoableClose {
         let revision = view["revision"].as_u64()?;
         let detail = match self.method {
             "session.destroy" => match inventory.and_then(inventory_ids) {
-                Some(ids) => format!("This will close {} items, including any panes and their programs.", ids.len()),
+                Some(ids) => {
+                    let items = if ids.len() == 1 { "item" } else { "items" };
+                    format!("This will close {} {items}, including any panes and their programs.", ids.len())
+                }
                 None => "Rex could not determine how many items will close.".to_owned(),
             },
             "session.close_window" => {
@@ -963,11 +963,17 @@ impl UndoableClose {
     }
 }
 
+/// A press this soon after the question opens was meant for what was there before.
+const QUICK_ANSWER: Duration = Duration::from_millis(300);
+
 struct ClosePrompt {
     title: SharedString,
     detail: SharedString,
     focus: FocusHandle,
     theme: Theme,
+    /// How long presses do nothing once the question shows. Escape and Tab always work.
+    wait: Duration,
+    ready: Option<Instant>,
 }
 
 impl EventEmitter<PromptResponse> for ClosePrompt {}
@@ -979,8 +985,14 @@ impl Focusable for ClosePrompt {
 }
 
 impl Render for ClosePrompt {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::settings_window::kit::{self, ButtonStyle};
+        let ready = *self.ready.get_or_insert_with(|| {
+            // A click can still reach the page before this one and take the focus back.
+            window.focus(&self.focus, cx);
+            cx.background_executor().now() + self.wait
+        });
+        let early = move |cx: &App| cx.background_executor().now() < ready;
         let button = |id: &'static str, label, style, answer| {
             kit::dialog_button(
                 id,
@@ -999,12 +1011,20 @@ impl Render for ClosePrompt {
                 .aria_label(self.title.clone())
                 .aria_description(self.detail.clone())
                 .track_focus(&self.focus)
-                .capture_key_down(cx.listener(|prompt, ev: &KeyDownEvent, window, cx| {
+                .capture_any_mouse_down(move |_, _, cx| {
+                    if early(cx) {
+                        cx.stop_propagation();
+                    }
+                })
+                .capture_key_down(cx.listener(move |prompt, ev: &KeyDownEvent, window, cx| {
                     if ev.keystroke.key == "escape" {
                         cx.emit(PromptResponse(0));
                         cx.stop_propagation();
                     } else {
                         crate::a11y::dialog_tab(ev, &prompt.focus, window, cx);
+                        if early(cx) {
+                            cx.stop_propagation();
+                        }
                     }
                 }))
                 .w_full()
@@ -1130,20 +1150,7 @@ impl Workspace {
                     } else {
                         closes[0].target_label(ws, view.as_ref().unwrap())
                     };
-                    let prompt = cx.new(|cx| ClosePrompt {
-                        title: title.clone().into(),
-                        detail: detail.clone().into(),
-                        focus: cx.focus_handle(),
-                        theme: ws.theme.clone(),
-                    });
-                    cx.set_prompt_builder(move |_, _, _, _, handle, window, cx| {
-                        handle.with_view(prompt.clone(), window, cx)
-                    });
-                    window.activate_window();
-                    let answer =
-                        window.prompt(PromptLevel::Warning, &title, Some(&detail), &["Keep Running", "Close"], cx);
-                    cx.reset_prompt_builder();
-                    Some(Some(answer))
+                    Some(Some(ws.show_close_prompt(title, detail, Duration::ZERO, window, cx)))
                 })
                 .ok()
                 .flatten()
@@ -1160,40 +1167,100 @@ impl Workspace {
                 Some(answer) => answer.await == Ok(1),
                 None => true,
             };
-            let _ = this.update(cx, |ws, cx| {
-                ws.close_policy_pending = false;
-                let (_, connection) = closes[0].prompt_address();
-                if accepted && ws.current_control(connection) {
-                    let gate = Arc::new(AtomicBool::new(false));
-                    let first =
-                        closes.remove(0).confirmed_at(revision, inventory.as_ref()).in_group(gate.clone(), true);
-                    let ending = (first.method == "session.destroy").then(|| first.prompt_address().0.to_owned());
-                    let ticket = first.presenter;
-                    if ws.enqueue_close(first) {
-                        if let Some(session) = ending {
-                            ws.ending.insert(session);
-                        }
-                        for close in closes {
-                            ws.enqueue_close(close.in_group(gate.clone(), false));
-                        }
-                    } else {
-                        if let Some(ticket) = ticket {
-                            ws.presented_close_settled(ticket, cx);
-                        }
-                        for close in closes {
-                            close.cancelled(ws, cx);
-                        }
-                        ws.toast("Could not queue the close.", true);
-                    }
-                } else {
-                    for close in closes {
-                        close.cancelled(ws, cx);
-                    }
-                }
-                cx.notify();
-            });
+            let first = closes.remove(0).confirmed_at(revision, inventory.as_ref());
+            closes.insert(0, first);
+            let _ = this.update(cx, |ws, cx| ws.settle_close_prompt(closes, accepted, cx));
         })
         .detach();
+    }
+
+    /// Asks whatever **Closing work** says: the window can't tell what still runs in a session with no tabs.
+    fn ask_to_close_empty(&mut self, session: &str, connection: u64, cx: &mut Context<Self>) {
+        if self.close_policy_pending {
+            return;
+        }
+        self.close_policy_pending = true;
+        let mut close = UndoableClose::session(json!({"session_id": session}), connection, true);
+        close.confirmed_revision = self.seen_empty_at(session);
+        let title = close.target_label(self, &Value::Null);
+        let detail = match close.confirmed_revision {
+            Some(_) => "It has no tabs, but anything still running in it will stop.",
+            None => "Anything still running in it will stop.",
+        };
+        // The palette and the menu give the focus back first, and the prompt returns it there.
+        let (this, owner) = (cx.weak_entity(), self.surface.window_handle);
+        cx.defer(move |cx| {
+            let answer = owner.update(cx, |_, window, cx| {
+                this.update(cx, |ws, cx| {
+                    let clear = ws.current_control(connection) && !ws.quick_dialog_open(window);
+                    clear.then(|| ws.show_close_prompt(title, detail.to_owned(), QUICK_ANSWER, window, cx))
+                })
+            });
+            let answer = answer.ok().and_then(Result::ok).flatten();
+            cx.spawn(async move |cx| {
+                let accepted = match answer {
+                    Some(answer) => answer.await == Ok(1),
+                    None => false,
+                };
+                let _ = this.update(cx, |ws, cx| ws.settle_close_prompt(vec![close], accepted, cx));
+            })
+            .detach();
+        });
+    }
+
+    fn show_close_prompt(
+        &self,
+        title: String,
+        detail: String,
+        wait: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<usize> {
+        let prompt = cx.new(|cx| ClosePrompt {
+            title: title.clone().into(),
+            detail: detail.clone().into(),
+            focus: cx.focus_handle(),
+            theme: self.theme.clone(),
+            wait,
+            ready: None,
+        });
+        cx.set_prompt_builder(move |_, _, _, _, handle, window, cx| handle.with_view(prompt.clone(), window, cx));
+        window.activate_window();
+        let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &["Keep Running", "Close"], cx);
+        cx.reset_prompt_builder();
+        answer
+    }
+
+    fn settle_close_prompt(&mut self, mut closes: Vec<UndoableClose>, accepted: bool, cx: &mut Context<Self>) {
+        self.close_policy_pending = false;
+        let (_, connection) = closes[0].prompt_address();
+        if accepted && self.current_control(connection) {
+            let gate = Arc::new(AtomicBool::new(false));
+            let first = closes.remove(0).in_group(gate.clone(), true);
+            let ending = (first.method == "session.destroy").then(|| first.prompt_address().0.to_owned());
+            let ticket = first.presenter;
+            if self.enqueue_close(first) {
+                if let Some(session) = ending {
+                    self.ending.insert(session);
+                }
+                for close in closes {
+                    self.enqueue_close(close.in_group(gate.clone(), false));
+                }
+            } else {
+                if let Some(ticket) = ticket {
+                    self.presented_close_settled(ticket, cx);
+                }
+                for close in closes {
+                    close.cancelled(self, cx);
+                }
+                self.toast("Could not queue the close.", true);
+            }
+        } else {
+            for close in closes {
+                close.cancelled(self, cx);
+            }
+        }
+        cx.notify();
     }
 }
 
@@ -1243,9 +1310,20 @@ impl Workspace {
         }
     }
 
+    /// The revision at which this window last saw `session` with no tabs.
+    fn seen_empty_at(&self, session: &str) -> Option<u64> {
+        if session == self.shown_id() {
+            return empty_revision(self.snapshot().raw(), session);
+        }
+        match self.sidebar_state.tabs_of(session)? {
+            SessionTabsState::Loaded { revision, tabs, .. } if tabs.is_empty() => Some(*revision),
+            _ => None,
+        }
+    }
+
     /// Closes `session` and everything in it. The shown session hands the
     /// window over as it does when anything else closes it.
-    pub fn close_session(&mut self, session: &str, confirmed: bool) {
+    pub(crate) fn close_session(&mut self, session: &str, cx: &mut Context<Self>) {
         if self.is_quick_terminal() {
             return;
         }
@@ -1253,12 +1331,15 @@ impl Workspace {
         if self.ending.contains(session) {
             return;
         }
-        let asks = !confirmed && self.settings.close_policy.checks_work();
-        if !asks {
+        if self.needs_session_close_confirmation(session) {
+            self.ask_to_close_empty(session, connection, cx);
+            return;
+        }
+        if !self.settings.close_policy.checks_work() {
             self.ending.insert(session.to_owned());
         }
         let payload = json!({"session_id": session});
-        if !self.queue_close(UndoableClose::session(payload, connection, confirmed)) {
+        if !self.queue_close(UndoableClose::session(payload, connection, false)) {
             self.ending.remove(session);
         }
     }

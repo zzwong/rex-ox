@@ -55,8 +55,8 @@ impl super::Palette {
         self.mode != Mode::Sessions && self.shown.iter().any(|(i, _)| self.items[*i].glyph != Glyph::None)
     }
 
-    fn footer(&self, asks: bool, submitting: bool, query: &str) -> Option<Footer> {
-        let mut hints = if submitting { Vec::new() } else { self.footer_hints(self.availability, asks) };
+    fn footer(&self, submitting: bool, query: &str) -> Option<Footer> {
+        let mut hints = if submitting { Vec::new() } else { self.footer_hints(self.availability) };
         let dimmed = empty_footer(&self.mode, &mut hints, self.lines.is_empty());
         if self.mode == Mode::AddHost {
             if self.host_save.action(query).is_some() {
@@ -68,13 +68,7 @@ impl super::Palette {
         Some(Footer { hints, dimmed })
     }
 
-    pub(super) fn snapshot(
-        &mut self,
-        keys: Option<String>,
-        asks: bool,
-        submitting: bool,
-        cx: &App,
-    ) -> super::ClosedPalette {
+    pub(super) fn snapshot(&mut self, keys: Option<String>, submitting: bool, cx: &App) -> super::ClosedPalette {
         let rows = self.visible();
         let selected = (self.selected < self.shown.len())
             .then(|| self.line_of(self.selected))
@@ -83,7 +77,7 @@ impl super::Palette {
         self.reveal.close();
         let query = self.query(cx);
         let mut snapshot = super::ClosedPalette {
-            footer: self.footer(asks, submitting, &query),
+            footer: self.footer(submitting, &query),
             query,
             placeholder: self.placeholder.clone(),
             section: self.section(),
@@ -254,7 +248,6 @@ impl Workspace {
         self.refresh_anything_items(cx);
         let mut look = crate::anything::Look::of(self, now);
         let availability = self.palette_availability();
-        let close_session_asks = self.needs_session_close_confirmation(self.shown_id());
         let reply_notice = self.script_question_reply_notice();
         let submitting = self.script_question_submitting();
         let context_ids: Vec<_> = self
@@ -488,7 +481,7 @@ impl Workspace {
         }
         let thumb_opacity = p.thumb.step(now, style == crate::motion::Style::Off, animating, cx);
         let card_w = card_width(viewport);
-        let foot = p.footer(close_session_asks, submitting, &query);
+        let foot = p.footer(submitting, &query);
         let browsing = p.browse.is_some();
         let startup_command = matches!(p.mode, Mode::Setting(crate::setting_actions::STARTUP_COMMAND_ACTION));
         let has_text = !query.is_empty();

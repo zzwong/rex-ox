@@ -551,12 +551,9 @@ impl Workspace {
             }
             Command::EditShortcuts => self.open_settings(Some(crate::settings_window::Section::Shortcuts), window, cx),
             Command::ToggleFullScreen => window.toggle_fullscreen(),
-            Command::CloseSession if !self.needs_session_close_confirmation(self.shown_id()) => {
-                let shown = self.shown_id().to_owned();
-                self.close_session(&shown, false);
-            }
             Command::CloseSession => {
-                self.open_palette(Mode::Confirm(cmd), window, cx);
+                let shown = self.shown_id().to_owned();
+                self.close_session(&shown, cx);
             }
             Command::Find => self.open_find(window, cx),
             Command::InCopyMode(crate::copymode::Act::Search { back }, _) => self.open_copy_find(back, window, cx),

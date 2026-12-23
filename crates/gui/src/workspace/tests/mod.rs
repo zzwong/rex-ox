@@ -1,4 +1,5 @@
 mod close_click;
+mod close_empty_session;
 pub(super) mod drag_resize;
 mod link_status;
 mod lost_close;

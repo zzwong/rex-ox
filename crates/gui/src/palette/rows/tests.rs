@@ -147,7 +147,7 @@ fn a_status_sound_step_lists_the_settings_choices_and_ticks_the_saved_sound() {
     let mode = Mode::StatusSound(kind);
     assert_eq!(step_chip(&mode, None), Some("Sound".into()));
     assert_eq!(
-        footer_labels(&footer_hints_for(&Mode::StatusOptions(kind), Some(&option.action), true, None, false, true)),
+        footer_labels(&footer_hints_for(&Mode::StatusOptions(kind), Some(&option.action), true, None, false)),
         [("Back".to_owned(), "Esc"), ("Open".to_owned(), "↩")],
     );
     let rows = status_sound_rows(kind, rule.sound);
@@ -158,7 +158,7 @@ fn a_status_sound_step_lists_the_settings_choices_and_ticks_the_saved_sound() {
     assert!(rows[0].current);
     let chosen = &rows[2].action;
     assert_eq!(
-        footer_labels(&footer_hints_for(&mode, Some(chosen), true, None, false, true)),
+        footer_labels(&footer_hints_for(&mode, Some(chosen), true, None, false)),
         [("Back".to_owned(), "Esc"), ("Choose".to_owned(), "↩")],
     );
     let Action::EditStatus(target, edit @ StatusEdit::Sound(_)) = *chosen else {
@@ -316,7 +316,7 @@ fn a_question_footer_names_enter_after_its_confirm_label() {
     let footer = |asking: &crate::palette::Asking, query: &str| -> Vec<(String, &'static str)> {
         let (items, shown) = asking.rows(query);
         let chosen = items[shown[0].0].action.clone();
-        footer_labels(&footer_hints_for(&Mode::Prompt("1".into()), Some(&chosen), false, Some(asking), false, true))
+        footer_labels(&footer_hints_for(&Mode::Prompt("1".into()), Some(&chosen), false, Some(asking), false))
     };
     let project = json!({"kind": "pick", "title": "Choose a project", "confirm": "Open now",
                          "items": [{"id": "/work/rex", "title": "rex"}, {"id": "/work/other", "title": "other"}]});
