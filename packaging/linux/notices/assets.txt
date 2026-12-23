@@ -1,7 +1,7 @@
 App chrome embeds the selected outlines in crates/gui/src/icons.rs and the
 fallback set from gpui-kit-assets. The Lucide ISC and Feather MIT terms and
 copyrights appear below with gpui-kit-assets (LICENSE-LUCIDE). Lucide 1.43.0
-supplies 143 byte-identical SVGs and six retained variants: close.svg,
+supplies 142 byte-identical SVGs and six retained variants: close.svg,
 dash.svg, inspector.svg, sort-ascending.svg, sort-descending.svg and
 star-fill.svg. The crate also embeds five retained GPUI drawings
 (resize-corner.svg, window-close.svg, window-maximize.svg, window-minimize.svg
@@ -12,8 +12,10 @@ for the GitHub mark.
 The eight hicolor launcher PNGs are sizes of the same robot dinosaur artwork;
 rex-gui embeds the 128 px PNG for X11 window icons and the 256 px PNG for
 About Rex Ox and onboarding. The empty session's figure (assets/empty/robot.svg)
-is an outline traced from the same artwork. No source or licence is recorded
-for the artwork.
+is an outline traced from the same artwork. For the first launch rex-gui also
+embeds two files derived from the 512 px PNG: opening/robot.png is that picture
+cut along the robot's edge, and opening/robot-outline.json is the edge as a list
+of points. No source or licence is recorded for the artwork.
 The Rex name and the program marks are not licensed as trademarks by this file.
 The Aider placeholder, six Settings glyphs drawn from scratch, and two Settings
 tile masks are repository artwork. The other 16 Settings glyphs have a Fluent
