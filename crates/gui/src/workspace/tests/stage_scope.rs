@@ -56,6 +56,10 @@ fn rex_active_tab_reads_are_not_stage_queries() {
             "workspace/directional_hold.rs" => {
                 &["(!self.require_active || view.active_window_id() == Some(self.tab.as_str()))"]
             }
+            // Startup checks Rex's focus before it admits the walkthrough's first view.
+            "workspace/attach_failure.rs" => {
+                &["SessionView::of(&view).active_window().and_then(|tab| tab.focused_block_id())"]
+            }
             // Reconnect checks whether Rex already focused the exact target before sending another choice.
             "workspace/session_switch.rs" => &[
                 "ExactPlace::Tab(tab) => view.active_window().and_then(rex_core::view::Window::id)",

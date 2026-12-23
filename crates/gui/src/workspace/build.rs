@@ -47,7 +47,7 @@ impl Workspace {
     ) -> Self {
         let role =
             if matches!(opening, Some(Opening::QuickTerminal)) { WorkspaceRole::Quick } else { WorkspaceRole::Normal };
-        let first_run = role == WorkspaceRole::Normal && opening.is_some_and(Self::walkthrough_on_open);
+        let first_run = matches!(opening, Some(Opening::Welcome));
         let (terminals, (inbox, data_rx)) = TerminalStreams::new();
         let (msg_tx, msg_rx) = mpsc::unbounded_channel();
         let focus = cx.focus_handle();

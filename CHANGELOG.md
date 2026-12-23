@@ -56,6 +56,9 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, you can drag the shown session's only tab out of the sidebar to show it in its own window.
 - In `rex-gui`, **Reconnecting** and **Connected** appear at the top center of the pane area when the toolbar can't show them, including in **Quick Terminal**. The terminal stays the same size.
 - In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, reconnecting to Rex no longer keeps **Install updates automatically** from restarting the app.
+- In `rex-gui`, relaunching during **Welcome** no longer flashes another session before the walkthrough opens.
+- In `rex-gui`, the **Welcome** text stays in place while the icon loads.
+- In `rex-gui`, finishing **Welcome** during a session switch closes its session only after you land in a session that still exists and Rex confirms there is no other work or client using the walkthrough session.
 
 ## [1.8.0] - 2026-12-22
 

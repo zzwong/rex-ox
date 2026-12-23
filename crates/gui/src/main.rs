@@ -359,7 +359,8 @@ fn main() -> Result<ExitCode> {
                 })
                 .collect::<Vec<_>>()
         } else {
-            let last = settings::Settings::file_exists().then(last_session::load).flatten();
+            let has_settings = settings::Settings::file_exists();
+            let last = has_settings.then(last_session::load).flatten();
             vec![match launch {
                 Some(shell) => last_session::Launch {
                     server: local_server.clone(),
@@ -371,6 +372,7 @@ fn main() -> Result<ExitCode> {
                     last.as_ref(),
                     &default_local,
                     &initial_settings,
+                    has_settings,
                 ),
             }]
         };

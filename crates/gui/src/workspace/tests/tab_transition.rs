@@ -9,6 +9,9 @@ use gpui_kit::EntityInputHandler;
 use tokio::runtime::{Builder, Runtime};
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "walkthrough_switch.rs"]
+mod walkthrough_switch;
+
 fn view(session: &str, active: &str, tabs: &[&str], revision: u64) -> Value {
     let windows: Vec<_> = tabs
         .iter()
@@ -331,7 +334,7 @@ fn only_the_switch_that_finishes_the_walkthrough_closes_its_session() {
                     ws.on_view(walkthrough);
                     ws.onboarding_return = Some("destination".into());
                     ws.finish_onboarding(window, cx);
-                    assert_eq!(ws.onboarding_done.as_deref(), Some("source"), "{case}");
+                    assert_eq!(ws.onboarding_done.as_ref().map(|done| done.session.as_str()), Some("source"), "{case}");
                     let (control_id, connection) = (ws.incarnation(), ctl.connection());
                     let reply = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
                         let (msg, mut handoff) =
@@ -352,7 +355,7 @@ fn only_the_switch_that_finishes_the_walkthrough_closes_its_session() {
                         _ => {}
                     }
                     if matches!(case, "failed" | "cancelled") {
-                        assert_eq!(ws.onboarding_done, None, "{case}");
+                        assert!(ws.onboarding_done.is_none(), "{case}");
                     }
                     if !matches!(case, "landed" | "tab picked") {
                         // A tab move follows its tab this way.
@@ -362,7 +365,7 @@ fn only_the_switch_that_finishes_the_walkthrough_closes_its_session() {
                         assert!(reply(ws, cx).is_none());
                     }
                     let Some(SwitchHandoff::Shown(done)) = reply(ws, cx) else { panic!("{case}: did not land") };
-                    closed.extend(done.map(|session| (case, session)));
+                    closed.extend(done.map(|done| (case, done.session)));
                 }
                 assert_eq!(closed, [("landed", "source".into()), ("tab picked", "source".into())]);
             })

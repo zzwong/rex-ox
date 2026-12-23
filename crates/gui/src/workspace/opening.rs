@@ -7,6 +7,8 @@ use super::*;
 pub enum Opening {
     /// Only the Quick Terminal identity on the chosen host.
     QuickTerminal,
+    /// The unfinished walkthrough, before any ordinary session is shown.
+    Welcome,
     /// An explicit session query, or with no query, the first session or a new main.
     Pick(Option<String>),
     /// The session with this ID, else the first one, else a new one named
@@ -83,7 +85,7 @@ impl Opening {
             Self::QuickTerminal => anyhow::bail!("Quick Terminal requires its host record"),
             Self::Transferred { id, tab, name } => return Ok(InitialSession::Transfer { id, tab, name }),
             Self::Pick(Some(query)) => return Ok(InitialSession::Resolve(query)),
-            Self::Pick(None) => sessions.first(),
+            Self::Pick(None) | Self::Welcome => sessions.first(),
             Self::Restore(id) => crate::last_session::pick(sessions, id),
         };
         Ok(existing.map_or(InitialSession::Create(Some("main")), |s| InitialSession::Attach(&s.id)))
@@ -124,6 +126,10 @@ pub fn open_workspace(
     cx: &mut App,
 ) -> anyhow::Result<()> {
     window_state::install(cx);
+    if opening == Opening::Welcome {
+        // Decode alongside window creation and attachment, never on their critical path.
+        cx.fetch_asset::<ImgResourceLoader>(&Resource::Embedded(crate::icons::APP_LOGO.into()));
+    }
     let restart = match &opening {
         Opening::Restart(target) => Some(target.geometry),
         _ => None,
@@ -233,16 +239,6 @@ thread_local! {
 }
 
 impl Workspace {
-    pub(super) fn walkthrough_on_open(opening: &Opening) -> bool {
-        // The walkthrough must not take over a window opened on an explicit session or command.
-        let explicit = match opening {
-            Opening::Pick(Some(_)) | Opening::Exact(_) | Opening::Restart(_) | Opening::QuickTerminal => true,
-            Opening::NewSession(shell) => shell.launched,
-            _ => false,
-        };
-        !explicit && !crate::settings::Settings::file_exists()
-    }
-
     /// Whether the window has a message, an error or a question for the user, which nothing may cover.
     pub(crate) fn needs_the_user(&self, window: &Window) -> bool {
         let connected = matches!(self.status(), Link::Connecting | Link::Up | Link::Restored(_));

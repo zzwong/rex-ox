@@ -8,7 +8,7 @@ use rex_core::{
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use crate::attachments::Socket;
+use crate::{attachments::Socket, onboarding::FinishedWalkthrough};
 
 use super::{
     CreatedThing, ExactOpening, ExactPlace, Msg, Workspace,
@@ -24,7 +24,7 @@ use super::{
 };
 
 pub enum SwitchHandoff {
-    Shown(Option<String>),
+    Shown(Option<FinishedWalkthrough>),
     ReadAgain,
 }
 
@@ -123,9 +123,9 @@ impl Workspace {
                     let using_current_switch = self.switches.navigation == self.navigation;
                     let onboarding_done = self.onboarding_done.take();
                     self.reset_navigation();
-                    // A tab position is relative to the destination the user already picked.
+                    // A tab position refines the exit even when its destination is still queued.
+                    self.onboarding_done = onboarding_done;
                     if using_current_switch {
-                        self.onboarding_done = onboarding_done;
                         self.switches.navigation = self.navigation;
                     }
                 }
@@ -144,9 +144,6 @@ impl Workspace {
     }
 
     pub(super) fn finish_session_switch_failed(&mut self, error: Option<String>) {
-        if self.switches.navigation == self.navigation {
-            self.onboarding_done = None;
-        }
         self.settle_held_move(false);
         if self.selected_session_destination().is_some() {
             self.retire_session_composition();
@@ -159,6 +156,9 @@ impl Workspace {
         }
         self.switches.destination = None;
         self.continue_session_switch(false);
+        if !self.is_switching() {
+            self.onboarding_done = None;
+        }
         self.check_shown();
     }
 
@@ -366,7 +366,7 @@ impl Workspace {
                         Ok(SwitchHandoff::Shown(done)) => {
                             attach.shown(&id).await;
                             if let Some(done) = done {
-                                let _ = attach.socket.call("session.destroy", json!({"session_id": done})).await;
+                                attach.close_walkthrough(done, &id).await;
                             }
                             return Ok(true);
                         }
@@ -454,12 +454,12 @@ impl Workspace {
         session_id: String,
         view: Value,
         cx: &mut Context<Self>,
-    ) -> Option<(Option<String>, bool)> {
+    ) -> Option<(Option<FinishedWalkthrough>, bool)> {
         let different_session = self.shown_id() != session_id;
         let landing = self.displayed.begin_switch(session_id, self.accepted_epoch())?;
         self.connection_receipt.supersede(AttemptKind::Recovery);
         self.record_held = false;
-        let onboarding_done = self.onboarding_done.take_if(|done| done != landing.destination());
+        let onboarding_done = self.onboarding_done.take_if(|done| done.session != landing.destination());
         let shown = self.displayed.shown_id();
         if self.sessions.lost(shown, false) || self.switches.is_handover_from(shown) {
             self.ending.remove(shown);
@@ -516,6 +516,6 @@ impl Workspace {
         self.refresh_cached_pane_hosts();
         self.take_outcomes();
         self.remember_shown();
-        Some((onboarding_done, installed))
+        Some((onboarding_done.filter(|_| installed), installed))
     }
 }

@@ -36,13 +36,38 @@ fn the_first_launch_plays_the_opening_before_the_desktop_answers() {
             left.iter().for_each(|name| std::fs::write(state.join(name), "{}").unwrap());
         };
         start(&["last-session.json"]);
-        assert!(!plays(Opening::Restore("lab".into()), template, cx), "an earlier version was in use");
+        assert!(!plays(Opening::Welcome, template, cx), "an earlier version was in use");
         start(&[]);
         assert!(!plays(Opening::Pick(Some("lab".into())), template, cx), "an asked-for session has no walkthrough");
-        assert!(!plays(Opening::Pick(None), template, cx), "that was the first launch");
+        assert!(!plays(Opening::Welcome, template, cx), "that was the first launch");
         start(&[]);
-        assert!(plays(Opening::Pick(None), template, cx));
-        assert!(!plays(Opening::Pick(None), template, cx), "a second window is no first launch");
+        assert!(plays(Opening::Welcome, template, cx));
+        assert!(!plays(Opening::Welcome, template, cx), "a second window is no first launch");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn welcome_requests_its_icon_before_the_first_paint() {
+    let name = "welcome_requests_its_icon_before_the_first_paint";
+    with_test_workspace(module_path!(), name, |template, cx| {
+        let dir = crate::test_socket::socket_dir(&["server.sock"]);
+        let missing = dir.path().join("server.sock").to_str().unwrap().to_owned();
+        let rt = template.read(cx).unwrap().rt.clone();
+        let icon = Resource::Embedded(crate::icons::APP_LOGO.into());
+        for opening in [Opening::Pick(None), Opening::Welcome] {
+            let welcome = opening == Opening::Welcome;
+            open_workspace(
+                rt.clone(),
+                missing.clone(),
+                missing.clone(),
+                opening,
+                false,
+                crate::activation::Publication::BestEffort,
+                cx,
+            )
+            .unwrap();
+            assert_eq!(cx.has_asset::<ImgResourceLoader>(&icon), welcome);
+        }
     });
 }
 
@@ -77,7 +102,7 @@ fn nothing_for_the_user_waits_behind_the_opening() {
             ("a failed start", |ws, _, _| ws.on_initial_failure(StartupFailure::unconfirmed(Unconfirmed::Create))),
         ];
         for (what, tell) in tell {
-            let window = launch(&Opening::Pick(None), template, cx);
+            let window = launch(&Opening::Welcome, template, cx);
             let draw = |cx: &mut App| {
                 cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
                 window.read(cx).unwrap().opening.is_some()
