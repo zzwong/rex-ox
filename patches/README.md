@@ -102,6 +102,12 @@ Its unit tests cover both tree items and buttons with all three property values.
    opens windows asynchronously and keeps the activation checks passing.
 8. `gpui-0.3.0-activation.patch` lets a window check support and submit a
    caller-provided token. Debug output redacts the startup token.
+9. `gpui-0.3.0-last-resort-font.patch` asks the platform for any font that
+   can draw text when a family and all of GPUI's fallback families are
+   missing, instead of panicking. It adds a modification notice to
+   `src/text_system.rs`. A font set that resolved before resolves the same
+   way. Apply with renderer entry 15. Remove both when GPUI starts with only
+   an unlisted family installed.
 
 ## Linux platform
 
@@ -267,6 +273,14 @@ which has no 0.3.0 revision. The patch series is:
     `cargo test --locked -p rex-gui --test ui_font_fallback`. Remove with the
     matching Linux patch when GPUI supports display-independent discovery and
     resolves fallback fonts without serial helper launches.
+15. `gpui_renderer_wgpu-0.3.0-last-resort-font.patch`: answer GPUI core entry 9
+    on Linux with the UI fallback, or else with an installed family that can
+    draw text. Upright, regular-weight and proportional faces come first, and
+    ties go by family name. Let a caller choose the Fontconfig startup budget;
+    the default stays at 250 ms. Apply after renderer entries 1–14. Run
+    `cargo test --locked -p rex-gui --test ui_font_fallback`, which sets a
+    longer budget so a busy machine does not change the chosen font. Remove
+    with GPUI core entry 9.
 
 The `gpui-base` fork stops caret timers in inactive windows and reports
 disabled and read-only states on the editor's accessibility node. The frame
