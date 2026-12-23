@@ -181,7 +181,7 @@ impl Workspace {
         if !composing
             && !k.modifiers.modified()
             && matches!(k.key.as_str(), "enter" | "space")
-            && self.onboarding_footer_has_focus(window)
+            && self.onboarding_has_focus(window)
         {
             // The focused GPUI button owns this press and synthesizes its click on key-up.
             return;
@@ -239,6 +239,7 @@ impl Workspace {
             return;
         }
         if !text.is_empty() {
+            self.dismiss_title_card(cx);
             self.note_pane_key();
         }
         // XIM can send the empty preedit update after the commit.
@@ -301,6 +302,7 @@ impl Workspace {
         let had_preedit = self.surface.marked_text.is_some();
         self.surface.empty_preedit.mark(had_preedit, text.is_empty());
         if !text.is_empty() || self.surface.empty_preedit == EmptyPreedit::ComposingKey {
+            self.dismiss_title_card(cx);
             self.note_pane_key();
         }
         if had_preedit == text.is_empty() {

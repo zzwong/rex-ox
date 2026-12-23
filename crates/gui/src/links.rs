@@ -681,6 +681,18 @@ impl LinkRowHasher {
     }
 }
 
+/// The text a viewport row shows, with a space for each blank cell.
+pub(crate) fn row_text(t: &Terminal, y: u16) -> Option<String> {
+    let mut text = String::new();
+    for x in 0..t.cols().ok()? {
+        let at = Point::Viewport(PointCoordinate { x, y: u32::from(y) });
+        if let Some(glyph) = glyph(&t.grid_ref(at).ok()?, 0) {
+            text.push_str(if glyph.text.is_empty() { " " } else { &glyph.text });
+        }
+    }
+    Some(text)
+}
+
 /// The glyph starting at a cell; `None` for the spacer cells a wide
 /// character leaves behind it or at the end of a wrapped row.
 fn glyph(g: &GridRef<'_>, cell: usize) -> Option<Glyph> {

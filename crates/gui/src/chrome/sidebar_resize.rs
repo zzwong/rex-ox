@@ -7,7 +7,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(crate) struct SidebarResize {
-    pub(super) layout: ToolbarLayout,
+    layout: ToolbarLayout,
     pub(super) width: f32,
     start_x: Pixels,
     start_width: f32,

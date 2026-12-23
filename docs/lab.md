@@ -29,6 +29,7 @@ NAME picks a lab, and several can run side by side.
 | [`focus_report_probe.py`](lab-terminal-focus.md) | headless check of terminal focus reports from pane switches and addressed input |
 | [`osc52_probe.py`](lab-osc52.md) | headless check of who receives an OSC 52 clipboard query on a shared pane, plus a TUI check |
 | `ownership_close.py` | headless reproduction of the last-tab close interleavings with two control clients |
+| `tab_transfer_probe.py` | headless check of tab placement, invalid anchors and moving the only tab between sessions |
 | `float_tab_probe.py` | headless check of what a second client sees while a tab's panes move into a float |
 | `float_tab_gui.py` | Float Tab from the menu, palette and a shortcut, with an independent reader and reply faults |
 | `focus_direction_probe.py` | headless record of where `session.focus_direction` lands across floating panes, wraps and zoom |
@@ -850,6 +851,55 @@ instead of a summary. A routing failure in any of the three addressed-target
 cases blocks window actions that depend on addressed keys at that revision.
 See [the observed results](rex-api-compatibility.md#addressed-keys-and-floating-panes).
 The probe removes the lab directory only after verifying nothing is running.
+
+## Check tab transfer placement
+
+Use a verified server binary, a short private `TMPDIR` outside `/tmp` and
+an unused name starting with `ttp-`. The probe needs no display or client
+build. It starts a fresh server for each of five cases, named for the
+sessions the caller is attached to: both (`NAME-a`), source only
+(`NAME-s`), destination only (`NAME-d`), neither (`NAME-u`), and the
+source temporarily, for one move (`NAME-t`). An independent reader stays
+attached to both sessions.
+
+```sh
+tools/lab/tab_transfer_probe.py ttp-r31 --rex "$REX_FIXTURES/1.0.1/rex" \
+    --revision 31 > "$TMPDIR/ttp-r31.jsonl"
+```
+
+Repeat with preview.25 at r22 and r24, 1.0.1 at r22, 1.0.2-snapshot.3468
+at r55 and 1.1.0-snapshot.3555 at r57. Both welcomes must select the
+requested revision. Compare the `sha256` in the first JSON line with the
+executable hashes above.
+
+The source starts with `s1, s2` and the destination with `d1, d2, d3`.
+The probe sends `session.transfer_window` with `focus: false` and an
+anchor, the tab named in `before_window_id`. It first tries `s2` as the
+anchor for `s1`, then moves `s1` before `d2`. It closes `d3` and tries that
+stale ID as the anchor for `s2`. With the source attached, both invalid
+anchors must return `not_found`. Without the source attached, all four
+transfers must return `conflict`. Each refusal must leave both views and
+block inventories unchanged. After an expected first-move refusal, the
+reader closes `s1` to test the sole-tab move without retrying the first
+move.
+
+For each accepted move the probe requires the exact order, unchanged block
+IDs, and `d1` still active. The moved PTY process must write a fresh marker
+and acknowledge the next sample in its sequence. The final move puts `s2`
+before `d1`. The source must then stay listed and be empty, and its view
+revision must match the transfer reply. A missing `windows`, `null` or an
+empty list counts as empty, and the probe records which one Rex sent.
+
+In the temporary-attachment case, the caller starts attached to neither
+session. It attaches to the source, moves `s1` before `d2`, and detaches
+from the source. The reader then checks that the caller is again attached
+to neither session, and that the moved tab and its PTY are still in place.
+
+JSON lines record the order, each Rex error code and message, PTY samples
+and teardown. A contract mismatch exits nonzero, even if Rex accepted the
+transfer. The probe never retries an unanswered mutation. It removes each
+lab after a clean teardown. See the
+[observed results](rex-api-compatibility.md#tab-transfer-placement).
 
 ## Check shared terminal ownership
 

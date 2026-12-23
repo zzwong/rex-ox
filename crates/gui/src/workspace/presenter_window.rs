@@ -399,6 +399,7 @@ impl Workspace {
             // as evidence that a misfit has settled. Keep the size hold itself.
             for surface in self.parked_surfaces.values_mut() {
                 surface.cursor_blink_timer = None;
+                surface.title_hover = Default::default();
                 if let Some(hold) = &mut surface.drop_size_hold {
                     hold.misfit = None;
                 }
