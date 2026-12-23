@@ -6252,7 +6252,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "unicode-segmentation",
- "unicode-width",
  "url",
  "usvg",
  "wayland-client",

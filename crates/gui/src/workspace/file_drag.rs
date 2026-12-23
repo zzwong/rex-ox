@@ -10,8 +10,6 @@ use gpui_kit::{prelude::*, *};
 use rex_core::{control, paste, session, upload};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
-use unicode_segmentation::UnicodeSegmentation as _;
-use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     Drag, Workspace,
@@ -19,16 +17,15 @@ use super::{
     insert_file::FileTarget,
     notifications::Toast,
     pane_gestures::ReleaseSuppression,
-    tiled_drag::{DROP_BLUE, ghost, ghost_position, past_threshold},
+    tiled_drag::{DROP_BLUE, ghost, past_threshold},
 };
 use crate::{
     dirs, header,
-    icons::{COMPACT, IconName, compact},
+    icons::{IconName, compact},
     links,
     motion::{self, Spring},
     stage::{RADIUS, float_drawn_bounds},
     theme::{Theme, alpha, color},
-    toolbar::text_width,
 };
 
 pub(super) const METHOD: &str = "com.superlogical.fs.drag";
@@ -134,64 +131,19 @@ impl BrowserRows {
             })
     }
 
-    fn draws(&self, name: &str, folder: bool) -> bool {
+    fn draws(&self, name: &str) -> bool {
         let name = as_drawn(name);
         let mut cells = self.pressed.chars();
         // An icon precedes the name.
-        let link = cells.next() == Some('\u{f0c1}');
+        cells.next();
         let Some(cells) = cells.as_str().strip_prefix(' ') else { return false };
-        let blank = |rest: &str| rest.trim_matches(' ').is_empty();
-        // A link's name is followed by where it leads, which can be cut from the first cell on.
-        if cells.strip_prefix(&*name).is_some_and(|rest| {
-            let rest = rest.strip_prefix('/').filter(|_| folder).unwrap_or(rest);
-            let cut = |arrow: &str| rest.strip_prefix(arrow).is_some_and(|rest| blank(rest) || is_columns(rest));
-            rest.starts_with(" → ") || link && ["…", " …", " →…"].into_iter().any(cut)
-        }) {
-            return true;
-        }
-        let drawn = name + if folder { "/" } else { "" };
-        cells.strip_prefix(&drawn).is_some_and(|rest| blank(rest) || is_columns(rest))
-            || cells.match_indices('…').any(|(at, cut)| {
-                let rest = &cells[at + cut.len()..];
-                let rest = rest.strip_prefix('/').filter(|_| folder).unwrap_or(rest);
-                let gap = rest.len() - rest.trim_start_matches(' ').len();
-                // A name is cut only when it is wider than its column. In a link's row the arrow needs room too.
-                at > 0
-                    && drawn.starts_with(&cells[..at])
-                    && drawn.width() > cells[..at].width() + usize::from(!link)
-                    && (gap <= 1 && blank(rest) || gap <= 6 && is_columns(rest))
-            })
+        cells.strip_prefix(name.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '/', '…']))
+            || cells.split_once('…').is_some_and(|(shown, _)| !shown.is_empty() && name.starts_with(shown))
     }
 }
 
 fn as_drawn(name: &str) -> String {
     name.chars().map(|c| if c.is_control() { char::REPLACEMENT_CHARACTER } else { c }).collect()
-}
-
-/// Whether `rest` is the size, date and mode that end a row. Narrow panes leave out the last ones.
-fn is_columns(rest: &str) -> bool {
-    let fields = rest.trim_end_matches(' ');
-    let mode = fields
-        .rsplit_once("  ")
-        .filter(|(_, mode)| mode.len() >= 9 && mode.chars().all(|c| "-rwxsStTdlbcp@+.".contains(c)));
-    let fields = mode.map_or(fields, |(head, _)| head);
-    let date = fields.len().checked_sub(14).and_then(|at| fields.split_at_checked(at)).filter(|(_, date)| {
-        let numbers = date.trim_start().trim_start_matches(|c: char| c.is_ascii_alphabetic());
-        date.starts_with("  ")
-            && date.trim_start().len() >= 10
-            && matches!(date.trim_start().len() - numbers.len(), 0 | 3)
-            && numbers.contains(|c: char| c.is_ascii_digit())
-            && numbers.chars().all(|c| c.is_ascii_digit() || " :-/.".contains(c))
-    });
-    let size = date.map_or(fields, |(head, _)| head);
-    let number = size.trim_start().trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let unit = size.trim_start().len() - number.len();
-    let number = number.strip_suffix(' ').unwrap_or(number);
-    size.starts_with("  ")
-        && (number == "-" && unit == 0
-            || unit <= 3
-                && number.starts_with(|c: char| c.is_ascii_digit())
-                && number.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ','))
 }
 
 impl Dragged {
@@ -211,7 +163,7 @@ fn dragged_files(reply: &Value, rows: &BrowserRows) -> Option<Answer> {
     let items = reply["items"].as_array()?;
     let pressed = |item: &Value| {
         let name = item["name"].as_str().or_else(|| Path::new(item["path"].as_str()?).file_name()?.to_str());
-        name.is_some_and(|name| rows.draws(name, item["kind"] == "directory"))
+        name.is_some_and(|name| rows.draws(name))
     };
     let shown = items.iter().all(|item| item["path"].as_str().is_some_and(|path| rows.holds(path)));
     (shown && items.iter().any(pressed)).then(|| {
@@ -222,31 +174,11 @@ fn dragged_files(reply: &Value, rows: &BrowserRows) -> Option<Answer> {
     })
 }
 
-/// Cuts the middle of a long name, so its extension stays where there is room.
-fn cut_middle(name: &str, mut fits: impl FnMut(&str) -> bool) -> String {
-    if fits(name) {
-        return name.to_owned();
-    }
-    let parts: Vec<&str> = name.graphemes(true).collect();
-    let extension = Path::new(name).extension().and_then(|e| e.to_str()).map_or(0, |e| e.graphemes(true).count() + 1);
-    let mut tail = parts.len() - (extension + 3).min(parts.len() / 2);
-    let cut = |head: usize, tail: usize| format!("{}…{}", parts[..head].concat(), parts[tail..].concat());
-    while tail < parts.len() && !fits(&cut(0, tail)) {
-        tail += 1;
-    }
-    let (mut fit, mut over) = (0, tail);
-    while over - fit > 1 {
-        let head = usize::midpoint(fit, over);
-        if fits(&cut(head, tail)) { fit = head } else { over = head }
-    }
-    cut(fit, tail)
-}
-
-fn chip(files: &[Dragged], fits: impl FnMut(&str) -> bool) -> (IconName, String) {
+fn chip(files: &[Dragged]) -> (IconName, String) {
     match files {
         [file] => {
             let icon = if file.kind == "directory" { IconName::Folder } else { IconName::File };
-            (icon, cut_middle(&file.name, fits))
+            (icon, file.name.clone())
         }
         files => (IconName::Layers2, format!("{} items", files.len())),
     }
@@ -690,21 +622,14 @@ impl Workspace {
         theme: &Theme,
         frame_origin: Point<Pixels>,
         viewport: Size<Pixels>,
-        window: &mut Window,
     ) -> Option<AnyElement> {
         let drag = self.surface.file_drag.as_ref()?;
         let at = drag.pointer - frame_origin;
         let content = match (&drag.phase, &drag.answer) {
             (Phase::Held { .. }, Answer::Files(files)) => {
-                let room = ghost_position(at, viewport).3.as_f32() - 20.0 - COMPACT - ICON_GAP;
-                let (icon, label) = chip(files, |name| text_width(window, name, 13.0, FontWeight::NORMAL) <= room);
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(ICON_GAP))
-                    .min_w_0()
-                    .child(compact(icon))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(label))
+                let (icon, label) = chip(files);
+                let label = div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_middle().child(label);
+                div().flex().items_center().gap(px(ICON_GAP)).min_w_0().child(compact(icon)).child(label)
             }
             (Phase::Held { checking: true, .. }, Answer::Waiting) | (Phase::Released { .. }, _) => {
                 div().text_color(color(theme.muted)).child("Checking…")

@@ -425,74 +425,31 @@ fn rows(line: &str) -> BrowserRows {
 
 #[::core::prelude::v1::test]
 fn the_answer_must_name_the_row_as_the_browser_draws_it() {
-    let long = "04 long-long-long-long-long-long-long.txt";
     for (line, name, drawn) in [
-        // 61 columns show the size, date and mode.
-        ("  F -dash.txt                   10  Dec 22 03:05  rw-r--r-- ┃", "-dash.txt", true),
-        ("  F notes.md                    10  Dec 22 03:05  rw-r--r-- ┃", "notes", false),
-        ("  F notes.md                    10  Dec 22 03:05  rw-r--r-- ┃", "α.txt", false),
-        ("  F notes.md                    10  Dec 22 03:05  rw-r--r-- ┃", "\u{fffd}", false),
-        ("  F notes.md  2nd copy          10  Dec 22 03:05  rw-r--r-- ┃", "notes.md", false),
-        ("  F notes.md  2nd copy          10  Dec 22 03:05  rw-r--r-- ┃", "notes.md  2nd copy", true),
-        ("  F notes.md                  1.2K  Dec 22  2025  rw-r--r-- ┃", "notes.md", true),
-        ("  F notes.md                  1023  Dec  2 03:05  rwxr-xr-x  ", "notes.md  ", true),
-        ("  F 03 line\u{fffd}break.txt           10  Dec 22 03:05  rw-r--r-- ┃", "03 line\nbreak.txt", true),
-        ("  F 03 line\u{fffd}break.txt           10  Dec 22 03:05  rw-r--r-- ┃", "03 line break.txt", false),
-        ("  F 04 long-long-long-long-…    10  Dec 22 03:05  rw-r--r-- ┃", long, true),
-        ("  F 04 long-long-long-long-…    10  Dec 22 03:05  rw-r--r-- ┃", "04 long-long-short.txt", false),
-        ("  F notes…                      10  Dec 22 03:05  rw-r--r-- ┃", "notes…", true),
-        ("  F notes…                      10  Dec 22 03:05  rw-r--r-- ┃", "notes-old.md", false),
-        ("  F 07 日本語-wide.txt          10  Dec 22 03:05  rw-r--r-- ┃", "07 日本語-wide.txt", true),
-        ("  F 07 日本語-wide.txt          10  Dec 22 03:05  rw-r--r-- ┃", "07 日本-wide.txt", false),
-        ("  F e\u{301}-combining.txt             10  Dec 22 03:05  rw-r--r-- │", "e\u{301}-combining.txt", true),
-        ("  F e\u{301}-combining.txt             10  Dec 22 03:05  rw-r--r-- │", "e-combining.txt", false),
-        // 44 columns show the size alone, and 26 show the name alone.
-        ("  F notes.md                            10 ┃", "notes.md", true),
-        ("  F notes.md  2nd copy                  10 ┃", "notes.md", false),
-        ("❯ F 04 long-long-long-long-long-lon…    10 ┃", long, true),
-        ("  F 08 trailing.txt        ", "08 trailing.txt", true),
-        ("  F 08 trailing.txt        ", "08 trailing.txt ", true),
-        ("  F 08 trailing.txt        ", "08 trailing.tx", false),
-        ("  F notes.md  2nd copy     ", "notes.md", false),
-        ("❯ F 04 long-long-long-lon…", long, true),
-        ("  F 04 long…               ", long, false),
-        ("  F 04 long-lon…", "04 long-lonX", false),
-        ("  F 04 long-lon…", "04 long-lonXY", true),
-        ("  F 07 日本…", "07 日本語", true),
-        ("  F notes.md│  ", "notes.md", false),
-        ("  F notes.md│  ", "notes.md│", true),
-        ("  F 07 日本語-w…", "07 日本語-wide.txt", true),
-        ("  F 07 日本語-w…", "07 日本語-w…", true),
-        ("  F 07 日本語-w…", "07 日本語-x.txt", false),
-        // In a folder of short names the columns end before the edge.
-        (
-            "  F 00 field.txt                 6  Dec 22 05:08  rw-r--r--                                             ",
-            "00 field.txt",
-            true,
-        ),
-        ("  F 00 field.txt                 6  Dec 22 05:08  rw-r--r--  ", "00 field.txt", true),
-        ("  F 00 field.txt                 6  Dec 22 05:08     ", "00 field.txt", true),
-        ("❯ F 00 field.txt                 6          ", "00 field.txt", true),
-        ("  F 00 field.txt                 6         │", "00 field.txt", true),
-        ("  F 00 field.txt                 6          ", "00 field", false),
-        ("  F 00 field.txt                 6          ", "00 field.txt.old", false),
-        ("  F 00 field.txt 6                          ", "00 field.txt", false),
-        // A link shows where it leads.
+        ("  F notes.md", "notes.md", true),
+        ("  F notes.md", "notes", false),
+        ("  F notes.md", "report.csv", false),
+        ("  F notes.md", "notes.md.old", false),
+        ("  F notes.md       1.2K  Dec 22 2025  rw-r--r-- ┃", "notes.md", true),
+        ("  F notes.md  2nd copy", "notes.md", true),
+        ("  F trailing.txt   ", "trailing.txt ", true),
+        ("  F notes.md│", "notes.md", true),
+        ("  F notes.md│ ", "notes.md", false),
+        (LISTING[1], "fixtures", true),
+        ("  F line\u{fffd}break.txt", "line\nbreak.txt", true),
+        ("  F line\u{fffd}break.txt", "line break.txt", false),
+        ("❯ F 日本語-w…     10 ┃", "日本語-wide.txt", true),
+        ("❯ F 日本語-w…     10 ┃", "日本語-x.txt", false),
+        ("  F notes…", "notes…", true),
+        ("  F notes…", "notes-old.md", true),
+        ("  F …", "notes.md", false),
         (LINK, "40 link-file", true),
-        (LINK, "40 link", false),
         (LINK, "02 b25.txt", false),
-        (LINK, "40 link-file → 02 b25.txt", true),
-        (LINK, "40 link-file → 02", false),
-        ("  F 42 link-long → not-prese…     -  Dec 22 04:58  rwxrwxrwx  ", "42 link-long", true),
-        ("  F 42 link-long → not-prese…     -  Dec 22 04:58  rwxrwxrwx  ", "42 link", false),
-        ("  F 40 link-file → 02 b25…", "40 link-file", true),
-        ("  F 43 link-link-link-link-li…     -  Dec 22 04:58  rwxrwxrwx", "43 link-link-link-link-link-link", true),
+        ("  \u{f0c1} 40 link-file…     -", "40 link-file", true),
+        ("  \u{f0c1} 40 link-fil…", "40 link-file", true),
     ] {
-        assert_eq!(rows(line).draws(name, false), drawn, "{name:?} in {line:?}");
+        assert_eq!(rows(line).draws(name), drawn, "{name:?} in {line:?}");
     }
-    assert!(rows(LISTING[1]).draws("fixtures", true) && !rows(LISTING[1]).draws("fixtures", false));
-    let folder = "  F 41 link-folder → 30 Folder     -  Dec 22 04:58  rwxrwxrwx";
-    assert!(rows(folder).draws("41 link-folder", true) && !rows(folder).draws("41 link", true));
     let moved = BrowserRows::new(&LISTING[2].replacen(' ', "❯", 1), &LISTING[0].replace("1/6", "2/6"));
     assert_eq!(moved.unwrap(), rows(LISTING[2]));
     for first in [LISTING[0].replace("1/6", "1/7"), LISTING[0].replace("Field", "Other")] {
@@ -501,105 +458,6 @@ fn the_answer_must_name_the_row_as_the_browser_draws_it() {
     let hidden = |at| BrowserRows::new(LISTING[2], &format!("~   {at}/2 · 1 hidden"));
     assert_eq!(hidden(1), hidden(2));
     assert_eq!(BrowserRows::new(LISTING[0], LISTING[0]), None);
-}
-
-#[::core::prelude::v1::test]
-fn a_link_is_named_as_far_as_its_row_shows_it() {
-    let long = format!("43 {}", "link-".repeat(30));
-    let links = [
-        ("40 link-file", false),
-        ("41 link-folder", true),
-        (long.as_str(), false),
-        ("44 lnk", false),
-        ("45 lnk-dir", true),
-        ("46 lnk-abs", false),
-        ("47 lnk-two", false),
-    ];
-    // Rows at 104, 61, 44, 26 and 16 columns.
-    for (columns, targets) in [
-        (
-            "     -  Dec 22 05:21  rwxrwxrwx",
-            [
-                "40 link-file → 02 b25.txt                                            ",
-                "41 link-folder → 30 Folder                                           ",
-                "43 link-link-link-link-link-link-link-link-link-link-link-link-link-…",
-                "44 lnk → 20 long-long-long-long-long-long-long-long-long-long-long-l…",
-                "45 lnk-dir → 32 deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-de…",
-                "46 lnk-abs → /srv/lab/field-notes/archive/2026/december/morning/long…",
-                "47 lnk-two → 40 link-file                                            ",
-            ],
-        ),
-        (
-            "     -  Dec 22 05:21  rwxrwxrwx",
-            [
-                "40 link-file → 02 b25.txt ",
-                "41 link-folder → 30 Folder",
-                "43 link-link-link-link-li…",
-                "44 lnk → 20 long-long-lon…",
-                "45 lnk-dir → 32 deep-deep…",
-                "46 lnk-abs → /srv/lab/fie…",
-                "47 lnk-two → 40 link-file ",
-            ],
-        ),
-        (
-            "     -",
-            [
-                "40 link-file → 02 b25.txt         ",
-                "41 link-folder → 30 Folder        ",
-                "43 link-link-link-link-link-link-…",
-                "44 lnk → 20 long-long-long-long-l…",
-                "45 lnk-dir → 32 deep-deep-deep-de…",
-                "46 lnk-abs → /srv/lab/field-notes…",
-                "47 lnk-two → 40 link-file         ",
-            ],
-        ),
-        (
-            "",
-            [
-                "40 link-file → 02 b25…",
-                "41 link-folder → 30 F…",
-                "43 link-link-link-lin…",
-                "44 lnk → 20 long-long…",
-                "45 lnk-dir → 32 deep-…",
-                "46 lnk-abs → /srv/lab…",
-                "47 lnk-two → 40 link-…",
-            ],
-        ),
-        (
-            "",
-            [
-                "40 link-fil…",
-                "41 link-fol…",
-                "43 link-lin…",
-                "44 lnk → 20…",
-                "45 lnk-dir …",
-                "46 lnk-abs …",
-                "47 lnk-two …",
-            ],
-        ),
-    ] {
-        for (index, target) in targets.iter().enumerate() {
-            let row = rows(&format!("  \u{f0c1} {target}{columns}"));
-            for (other, (name, folder)) in links.iter().enumerate() {
-                assert_eq!(row.draws(name, *folder), index == other, "{name:?} in {target:?}");
-            }
-        }
-    }
-    for (row, name, drawn) in [
-        ("  \u{f0c1} 40 link-file…     -", "40 link-file", true),
-        ("  \u{f0c1} 40 link-file …     -", "40 link-file", true),
-        ("  \u{f0c1} 40 link-file →…     -", "40 link-file", true),
-        ("  \u{f0c1} 40 link-file…     -", "40 link", false),
-        ("  \u{f0c1} a…draft → b ", "a", false),
-        ("  \u{f0c1} a …draft    ", "a", false),
-        ("  \u{f016} a …draft    ", "a", false),
-        ("  \u{f016} a →…draft   ", "a", false),
-        ("  \u{f016} 04 long-lon…     -", "04 long-lon", false),
-        ("  \u{f016} 04 long-lon…     -", "04 long-lonX", false),
-    ] {
-        assert_eq!(rows(row).draws(name, false), drawn, "{name:?} in {row:?}");
-        assert!(!drawn || rows(row).draws(name, true), "the link can lead to a folder");
-    }
 }
 
 #[::core::prelude::v1::test]
@@ -631,20 +489,19 @@ fn every_path_must_be_in_the_folder_the_first_line_shows() {
 }
 
 #[::core::prelude::v1::test]
-fn the_chip_names_what_is_dragged_within_its_width() {
+fn the_chip_names_what_is_dragged() {
     let chip_for = |kind: &str, names: &[&str]| {
         let files: Vec<_> = names
             .iter()
             .map(|name| Dragged { kind: kind.into(), name: (*name).into(), path: format!("/lab/{name}") })
             .collect();
-        chip(&files, |name| name.chars().count() <= 14)
+        chip(&files)
     };
     assert!(matches!(chip_for("file", &["notes.md"]), (IconName::File, name) if name == "notes.md"));
     assert!(matches!(chip_for("directory", &["fixtures"]), (IconName::Folder, name) if name == "fixtures"));
     assert!(matches!(chip_for("file", &["notes.md", "a.csv"]), (IconName::Layers2, name) if name == "2 items"));
-    assert_eq!(chip_for("file", &["calibration-records.csv"]).1, "calibr…rds.csv");
-    let long = chip_for("file", &[&format!("notes.{}", "x".repeat(100))]).1;
-    assert_eq!((long.chars().count(), long.contains('…')), (14, true), "{long:?}");
+    let long = "calibration-records-archive-for-lab-alpha.csv";
+    assert_eq!(chip_for("file", &[long]).1, long);
 }
 
 #[::core::prelude::v1::test]

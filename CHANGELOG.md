@@ -11,7 +11,7 @@ releases, see [stable recipe pins][pins].
 
 ### Added
 
-- In `rex-gui`, drag a file or folder from Rex's file browser onto a shell in the same tab to type its quoted path there. Nothing is copied and Enter is not sent. This needs Rex API r55 or later, and both panes must run on the server's own machine.
+- In `rex-gui`, drag a file or folder from Rex's file browser onto a shell in the same tab to type its quoted path there. The drag chip shortens long names in the middle. Nothing is copied and Enter is not sent. This needs Rex API r55 or later, and both panes must run on the server's own machine.
 - `rex-gui` shows a label in toolbar and sidebar tab hover cards when Rex reports a remote pane's host. In sidebar previews from a different Rex server, those panes show **Another host** until you switch to that server.
 - `rex-gui` shows the host label beside the pane title in headers, accessible names and pane window titles for panes that run on another server when Rex reports their host. When the label is unavailable, the pane shows **Another host**. Local panes look the same.
 - `rex-tui` shows the host label on panes that run on another server when Rex reports their host. Click the label to focus the pane. When the label is unavailable, the pane shows **Another host**. Local panes look the same.

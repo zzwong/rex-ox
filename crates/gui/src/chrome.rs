@@ -571,7 +571,7 @@ impl Render for Workspace {
             .children(tooltip)
             .when(navigation, |root| root.child(tab_drag::input(cx)))
             .children(self.tiled_drag_ghost(&interface, frame_origin, viewport))
-            .children(self.file_drag_ghost(&interface, frame_origin, viewport, window))
+            .children(self.file_drag_ghost(&interface, frame_origin, viewport))
             .when(self.pane_drag_captures_pointer(), |root| root.child(crate::workspace::tiled_drag::hover_input(cx)))
             .child(crate::workspace::pane_gestures::cancelled_release_input(self.surface.key, cx));
         self.tab_reorder.end_frame(now);
