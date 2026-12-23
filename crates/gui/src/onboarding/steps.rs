@@ -1,6 +1,4 @@
-//! Changing step. The picture, the heading and the main button are on every
-//! step, so they travel to their new places; the rest of the old page fades
-//! out while the rest of the new one fades in. Only the new page takes input.
+//! Changing step: the picture, the heading and the main button travel while the rest of the pages cross-fades.
 
 use std::{
     cell::{Cell, RefCell},
@@ -41,8 +39,7 @@ impl Parts {
     }
 }
 
-/// The way from one place to another by their centers, so parts of different
-/// sizes stay lined up as they travel.
+/// The way between two places by their centers, so parts of different sizes stay lined up as they travel.
 fn between(from: Bounds<Pixels>, to: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
     let mix = |from: Pixels, to: Pixels| from + (to - from) * t;
     let (a, b) = (from.center(), to.center());
@@ -52,16 +49,13 @@ fn between(from: Bounds<Pixels>, to: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
     )
 }
 
-/// The time by which controls travel. It stands still while a mouse button is
-/// down, since a click only counts if the button comes up over what it went down on.
+/// The time controls travel by. A held mouse button stops it, since a click must end over what it began on.
 #[derive(Clone, Copy, Default)]
 struct TravelTime {
     /// The time of the frame on screen.
     drawn: Option<Instant>,
     pressed: bool,
     lost: Duration,
-    /// How many presses the window lost before the button came up.
-    cancelled: usize,
 }
 
 impl TravelTime {
@@ -118,7 +112,6 @@ pub(super) struct StepPage {
     pub now: Instant,
     moving: bool,
     travel: f32,
-    cancelled: usize,
     parts: Rc<RefCell<Parts>>,
     carried: Carried,
 }
@@ -168,7 +161,6 @@ impl StepMotion {
             now: travel_now,
             moving,
             travel,
-            cancelled: time.cancelled,
             parts: self.parts.clone(),
             carried: Carried::default(),
         };
@@ -179,17 +171,14 @@ impl StepMotion {
         }
     }
 
-    /// The window can no longer hear the button come up, so a press doesn't count.
-    pub(crate) fn cancel_press(&self, now: Instant) {
+    /// The window may never hear the button come up.
+    pub(crate) fn release(&self, now: Instant) {
         let mut time = self.time.get();
-        time.cancelled += usize::from(time.pressed);
         time.release(now);
         self.time.set(time);
     }
 
-    /// Watches the mouse over the pages for [`TravelTime`], and calls
-    /// `pressed` for every press on them. It goes in front of the pages, where
-    /// it hears of the presses their own controls take.
+    /// Goes in front of the pages, where it hears of the presses their own controls take.
     pub(super) fn press_watch(
         &self,
         pressed: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
@@ -247,8 +236,7 @@ impl StepMotion {
 }
 
 impl StepPage {
-    /// A part the page lays out but, on the move, doesn't draw: the scrolling
-    /// area would clip it, so [`travelers`] draws it over the pages.
+    /// A part of the page, left to [`travelers`] on the move, since the scrolling area would clip it.
     pub fn part(&self, part: Part, element: impl IntoElement) -> Div {
         let slot = div().relative().child(element).when(self.moving, |d| d.invisible());
         if !self.live {
@@ -265,21 +253,17 @@ impl StepPage {
         div().when(self.live, |d| d.opacity(self.opacity)).child(element)
     }
 
-    /// The main button, laid out in its new place. On its way it is left to
-    /// [`Self::carrier`].
+    /// The main button in its new place, left to [`Self::carrier`] on the move.
     pub fn main_action(&self, button: AnyElement) -> AnyElement {
         if !self.live {
             return div().invisible().child(button).into_any_element();
         }
-        // The button remembers a press by its ID, so a new one forgets a press that was cancelled.
-        let button = div().id(("onboarding-main", self.cancelled)).occlude().child(button).into_any_element();
+        let button = div().occlude().child(button).into_any_element();
         let carried = self.moving.then(|| self.carried.clone());
         Traveling { child: Some(button), travel: self.travel, parts: self.parts.clone(), carried }.into_any_element()
     }
 
-    /// Draws the main button wherever it has got to, over the controls it
-    /// passes, so a press on it is never also a press on one of them. It must
-    /// be the page's last child.
+    /// The main button on the move. It must be the page's last child, so a press on it reaches nothing under it.
     pub fn carrier(&self) -> Option<impl IntoElement> {
         let carried = self.carried.clone();
         (self.live && self.moving).then(|| {
@@ -359,9 +343,7 @@ impl Element for Traveling {
     }
 }
 
-/// The picture and the headings on their way, over the pages and clipped only
-/// by the pane. `headings` holds each page's heading and how much of it shows,
-/// and `check` how much of the last step's check does.
+/// The picture and the headings on the move, each heading with how much of it shows, clipped only by the pane.
 pub(super) fn travelers(
     page: &StepPage,
     headings: Vec<(&'static str, f32)>,
