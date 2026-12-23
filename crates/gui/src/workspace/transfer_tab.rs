@@ -531,8 +531,11 @@ impl Workspace {
         for (session, revision) in revisions {
             self.displayed.announce(session, *revision);
             self.sidebar_state.note_tab_transfer(session, *revision);
-            if session != self.shown_id() || self.view_floor() < *revision {
+            if session != self.shown_id() {
                 self.refresh_tab_session(session, *revision);
+            } else if self.view_floor() < *revision {
+                self.displayed.retry_stalled_refresh();
+                self.refresh_announced_view();
             }
         }
     }
