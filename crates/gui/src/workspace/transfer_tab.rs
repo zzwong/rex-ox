@@ -1,5 +1,4 @@
-//! A tab drop onto another session on the shown connection, or a keyboard
-//! move to the session before or after the shown one.
+//! Tab moves between sessions on the shown connection.
 
 use std::sync::Arc;
 
@@ -8,8 +7,9 @@ use crate::{attention::TabTransfer, chrome::tab_drag::Scope, tab_menu::TabMoveUn
 
 const NOT_CONFIRMED: &str = "Tab move not confirmed; check both sessions";
 pub(crate) const NOT_CONNECTED: &str = "Couldn't move the tab: not connected";
+pub(crate) const TAB_MOVE_STALE: &str = "Tab move is no longer available";
 
-/// Why a move of the active tab to a neighboring session sent nothing.
+/// Why a move to another session sent nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NotSent {
     Unavailable(TabMoveUnavailable),
@@ -17,6 +17,16 @@ pub(crate) enum NotSent {
     NotReady,
     /// The ordered queue is closed.
     Disconnected,
+}
+
+impl NotSent {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Unavailable(why) => why.message(),
+            Self::NotReady => "Waiting for the session to update",
+            Self::Disconnected => NOT_CONNECTED,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +45,23 @@ impl Stamp {
 pub(super) struct Transfers {
     pending: Option<Pending>,
     direct_reorders: Arc<()>,
+    pub(super) input: MoveInput,
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub(super) enum MoveInput {
+    #[default]
+    Normal,
+    Waiting {
+        already_uncertain: bool,
+    },
+    Unconfirmed,
+}
+
+impl MoveInput {
+    pub(super) fn waiting(&self) -> bool {
+        matches!(self, Self::Waiting { .. })
+    }
 }
 
 enum Pending {
@@ -57,6 +84,9 @@ impl Transfers {
             self.pending = None;
         }
         self.direct_reorders = Arc::default();
+        if self.input.waiting() {
+            self.input = MoveInput::Unconfirmed;
+        }
     }
 
     pub(super) fn track_direct_reorder(&self) -> Arc<()> {
@@ -157,7 +187,7 @@ impl Workspace {
         })
     }
 
-    pub(super) fn current_tab_scope(&self, scope: &Scope) -> bool {
+    pub(crate) fn current_tab_scope(&self, scope: &Scope) -> bool {
         self.tab_transfer_scope().as_ref() == Some(scope)
     }
 
@@ -186,7 +216,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // A closed queue already shows its notice, and a drop has no caller waiting for a reply.
-        let _ = self.start_tab_transfer(scope, tab, destination, false, cx);
+        let _ = self.start_tab_transfer(scope, tab, destination, true, cx);
     }
 
     /// The active tab and the session it would move to: the next or previous
@@ -223,12 +253,40 @@ impl Workspace {
         self.start_tab_transfer(scope, tab, destination, true, cx)
     }
 
+    pub(crate) fn is_other_tab_session(&self, id: &str) -> bool {
+        !id.is_empty() && id != self.shown_id() && !self.ending.contains(id)
+    }
+
+    pub(crate) fn tab_session_picker_target(&self, tab: Option<&str>) -> Result<(Scope, &str), NotSent> {
+        let tab = self.tab_for_new_window(tab).map_err(NotSent::Unavailable)?;
+        let scope = self.tab_transfer_scope().ok_or(NotSent::NotReady)?;
+        if self.older_than_tab_transfer(self.shown_id(), self.snapshot().raw()) {
+            return Err(NotSent::NotReady);
+        }
+        if !self.sessions.entries.iter().any(|entry| self.is_other_tab_session(&entry.id)) {
+            return Err(NotSent::Unavailable(TabMoveUnavailable::NoOtherSession));
+        }
+        Ok((scope, tab))
+    }
+
+    pub(crate) fn move_tab_to_chosen_session(
+        &mut self,
+        scope: Scope,
+        tab: String,
+        destination: String,
+        cx: &mut Context<Self>,
+    ) {
+        let follow = self.main_tab_id() == Some(tab.as_str());
+        if let Err(NotSent::NotReady) = self.start_tab_transfer(scope, tab, destination, follow, cx) {
+            self.toast(TAB_MOVE_STALE, false);
+            cx.notify();
+        }
+    }
+
     fn can_start_tab_transfer(&self, scope: &Scope, tab: &str, destination: &str) -> bool {
         self.can_transfer_tab(scope, tab)
-            && !destination.is_empty()
-            && destination != scope.session
+            && self.is_other_tab_session(destination)
             && self.sessions.position(destination).is_some()
-            && !self.ending.contains(destination)
     }
 
     fn start_tab_transfer(
@@ -258,6 +316,10 @@ impl Workspace {
             cx.notify();
             return Err(NotSent::Disconnected);
         }
+        if moves_stage {
+            self.tab_transfers.input =
+                MoveInput::Waiting { already_uncertain: self.tab_transfers.input == MoveInput::Unconfirmed };
+        }
         let stamp = Stamp { incarnation: scope.incarnation, connection: scope.connection };
         self.tab_transfers.pending =
             Some(Pending::ToSession { stamp, source: scope.session, destination, attention, follow });
@@ -275,8 +337,16 @@ impl Workspace {
         else {
             return;
         };
+        let current = stamp.current(self);
+        if let MoveInput::Waiting { already_uncertain } = self.tab_transfers.input {
+            self.tab_transfers.input = if !current || already_uncertain || matches!(outcome, Outcome::NotConfirmed) {
+                MoveInput::Unconfirmed
+            } else {
+                MoveInput::Normal
+            };
+        }
         match outcome {
-            Outcome::Moved { source_revision, destination_revision } if stamp.current(self) => {
+            Outcome::Moved { source_revision, destination_revision } if current => {
                 // Don't pull the window away from a session, host or place the user has since chosen.
                 let follow = follow.filter(|(_, scope)| self.current_tab_scope(scope)).map(|(tab, _)| tab);
                 let revisions = [(source, source_revision), (destination, destination_revision)];
@@ -306,7 +376,7 @@ impl Workspace {
             Outcome::NotConfirmed => {
                 self.toast(NOT_CONFIRMED, true);
                 // Reconnect already refreshes the sessions; never use the old RPC generation.
-                if stamp.current(self) {
+                if current {
                     for session in [source, destination] {
                         self.refresh_tab_session(&session, u64::MAX);
                     }

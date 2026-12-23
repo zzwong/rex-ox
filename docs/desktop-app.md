@@ -1079,6 +1079,30 @@ there is no other session. They have no default keys: assign them in
 `client.tab.move_to_next_session` in Rex. If a move isn't confirmed, check
 both sessions; the client doesn't retry.
 
+### Move Tab to Session…
+
+On API r22 and newer, **Move Tab to Session…** moves a tab, including its
+running programs, to the end of another session on the same host. Use it
+from a tab's menu to move that tab, or from the **Command Palette** or a
+shortcut to move the tab in front.
+
+The picker lists the other sessions in sidebar order and skips those that
+are closing. Type to filter the list, then choose a session. If the tab is
+in front when you choose, the window follows it. Otherwise, the window
+stays where it is. Escape goes back to your search if you opened the picker
+from the **Command Palette**. Otherwise, it closes the picker and returns
+you to the terminal.
+
+While Rex confirms a move of the front tab, typing shows the notice
+“Input wasn’t sent while switching sessions.” Wait for the tab to open
+before typing again.
+
+If the move is unavailable, the menu and palette show why. If a move isn't
+confirmed, check both sessions; the client doesn't retry.
+
+There is no default key. Assign one in **Settings > Shortcuts**, or bind
+`client.tab.move_to_session` in Rex.
+
 ### Show Tab in Its Own Window
 
 Choose **Show Tab in Its Own Window** in a tab's menu or in the palette.
@@ -1830,9 +1854,10 @@ leaves the visible window frame, the tab stays in its original slot, even
 if you return over a different tab or a session label before releasing.
 The window shadow counts as outside. Press Escape to cancel a drag.
 In the Left or Right sidebar, drag a tab from the shown session onto another
-session's label to move it to the end of that session without switching
-sessions or opening a window. You can drop onto a collapsed session. This
-requires Rex API r22 or later and at least two tabs in the source session.
+session's label to move it to the end of that session. You can drop onto a
+collapsed session. Once Rex confirms the move, the window shows the moved
+tab unless you navigated elsewhere or the connection changed. This requires
+Rex API r22 or later and at least two tabs in the source session.
 On another host you can expand a session, see a tab's activity, mute and
 unread marks, and choose it. **New Tab** on another host opens that host
 with the new tab selected. Confirming **Close Tab** switches to its host and

@@ -6,7 +6,7 @@ fn order(list: Items) -> Vec<Item> {
 
 #[::core::prelude::v1::test]
 fn tab_menu_arrows_skip_separators_and_disabled_rows() {
-    let list = items(0, 1, false, false, false, false);
+    let list = items(0, 1, false, false, false, false, false);
     assert_eq!(step(&list, None, true), Some(Item::Rename));
     assert_eq!(step(&list, None, false), Some(Item::Close));
     assert_eq!(step(&list, Some(Item::Rename), true), Some(Item::Mute));
@@ -296,13 +296,14 @@ fn held_return_does_not_confirm_closing_tabs_or_a_session() {
 
 /// A tab other than the one in front carries the Mac's rows in its
 /// order: the name, then muting and marking, then moving, then closing.
-const ANOTHER_TAB: [Item; 10] = [
+const ANOTHER_TAB: [Item; 11] = [
     Item::Rename,
     Item::Mute,
     Item::Unread,
     Item::MoveLeft,
     Item::MoveRight,
     Item::MoveToNewWindow,
+    Item::MoveToSession,
     Item::Float,
     Item::MoveIntoCurrent,
     Item::CloseOthers,
@@ -315,13 +316,14 @@ const SESSION: [Item; 5] =
 
 /// The tab in front has nothing to move into itself, so it has no such
 /// row, as on the Mac.
-const CURRENT_TAB: [Item; 9] = [
+const CURRENT_TAB: [Item; 10] = [
     Item::Rename,
     Item::Mute,
     Item::Unread,
     Item::MoveLeft,
     Item::MoveRight,
     Item::MoveToNewWindow,
+    Item::MoveToSession,
     Item::Float,
     Item::CloseOthers,
     Item::Close,
@@ -335,12 +337,12 @@ fn a_tabs_menu_is_in_the_macs_order() {
         (0, 3, true, ANOTHER_TAB.as_slice()),
     ] {
         assert_eq!(
-            order(items(index, count, false, into_current, count > 1, count > 1)),
+            order(items(index, count, false, into_current, count > 1, count > 1, count > 1)),
             expected,
             "{index} of {count}"
         );
     }
-    let separators = items(1, 3, false, true, true, true).into_iter().filter(Option::is_none).count();
+    let separators = items(1, 3, false, true, true, true, true).into_iter().filter(Option::is_none).count();
     assert_eq!(separators, 3, "one between each group");
 }
 
@@ -408,7 +410,7 @@ fn only_the_shown_sessions_menu_carries_keys() {
 #[::core::prelude::v1::test]
 fn moves_are_offered_only_where_the_tab_can_go() {
     let enabled =
-        |i, n| -> Vec<(Item, bool)> { items(i, n, false, true, n > 1, n > 1).into_iter().flatten().collect() };
+        |i, n| -> Vec<(Item, bool)> { items(i, n, false, true, n > 1, n > 1, n > 1).into_iter().flatten().collect() };
     assert_eq!(
         enabled(0, 1),
         [
@@ -418,6 +420,7 @@ fn moves_are_offered_only_where_the_tab_can_go() {
             (Item::MoveLeft, false),
             (Item::MoveRight, false),
             (Item::MoveToNewWindow, false),
+            (Item::MoveToSession, false),
             (Item::Float, false),
             (Item::MoveIntoCurrent, true),
             (Item::CloseOthers, false),
@@ -428,8 +431,9 @@ fn moves_are_offered_only_where_the_tab_can_go() {
     assert!(middle.contains(&(Item::MoveLeft, true)) && middle.contains(&(Item::MoveRight, true)));
     assert!(middle.contains(&(Item::MoveToNewWindow, true)));
     assert!(enabled(2, 3).contains(&(Item::MoveRight, false)));
-    assert!(items(0, 3, false, true, false, true).contains(&Some((Item::MoveToNewWindow, false))));
-    assert!(items(0, 3, false, true, true, false).contains(&Some((Item::Float, false))));
+    assert!(items(0, 3, false, true, false, true, true).contains(&Some((Item::MoveToNewWindow, false))));
+    assert!(items(0, 3, false, true, true, false, true).contains(&Some((Item::MoveToSession, false))));
+    assert!(items(0, 3, false, true, true, true, false).contains(&Some((Item::Float, false))));
 }
 
 /// The third row reads Mark as Read on a tab with a done or unread mark,
@@ -437,7 +441,7 @@ fn moves_are_offered_only_where_the_tab_can_go() {
 #[::core::prelude::v1::test]
 fn the_mark_row_reads_mark_as_read_on_a_marked_tab() {
     let item = |marked| {
-        items(0, 1, marked, false, false, false)
+        items(0, 1, marked, false, false, false, false)
             .into_iter()
             .flatten()
             .find(|(i, _)| matches!(i, Item::Unread | Item::Read))

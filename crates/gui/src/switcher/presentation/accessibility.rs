@@ -13,25 +13,36 @@ use super::Entry;
 
 const PICKER_SPEECH_PAUSE: Duration = Duration::from_millis(200);
 
+/// Number duplicates by ID so sidebar reordering doesn't change what a choice is called.
+pub(crate) fn duplicate_session_suffixes<'a>(
+    sessions: impl Iterator<Item = (usize, &'a str, &'a str, &'a str)>,
+) -> impl Iterator<Item = (usize, String)> {
+    let mut by_name: HashMap<(&str, &str), Vec<(&str, usize)>> = HashMap::new();
+    for (index, host, label, id) in sessions {
+        by_name.entry((host, label)).or_default().push((id, index));
+    }
+    by_name.into_values().filter(|group| group.len() > 1).flat_map(|mut group| {
+        group.sort_unstable();
+        let count = group.len();
+        group.into_iter().enumerate().map(move |(i, (_, index))| (index, format!(", session {} of {count}", i + 1)))
+    })
+}
+
 /// Resolve names once from the current list, before clipping or reordering visible rows.
 pub(crate) struct PickerLabels(Vec<Option<String>>);
 
 impl PickerLabels {
     pub(crate) fn new(entries: &[Entry]) -> Self {
         let mut names: Vec<_> = entries.iter().map(option_name).collect();
-        let mut duplicates: HashMap<(&str, &str), Vec<(&str, usize)>> = HashMap::new();
-        for (index, entry) in entries.iter().enumerate() {
-            if let Entry::Session { host_canonical, id, label, offline: false, .. } = entry {
-                duplicates.entry((host_canonical, label)).or_default().push((id, index));
+        let sessions = entries.iter().enumerate().filter_map(|(index, entry)| match entry {
+            Entry::Session { host_canonical, id, label, offline: false, .. } => {
+                Some((index, host_canonical.as_str(), label.as_str(), id.as_str()))
             }
-        }
-        for group in duplicates.values_mut().filter(|group| group.len() > 1) {
-            group.sort_unstable();
-            let count = group.len();
-            for (ordinal, &(_, index)) in group.iter().enumerate() {
-                if let Some(name) = &mut names[index] {
-                    name.push_str(&format!(", session {} of {count}", ordinal + 1));
-                }
+            _ => None,
+        });
+        for (index, suffix) in duplicate_session_suffixes(sessions) {
+            if let Some(name) = &mut names[index] {
+                name.push_str(&suffix);
             }
         }
         Self(names)

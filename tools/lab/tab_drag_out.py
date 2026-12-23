@@ -44,6 +44,7 @@ PRODUCT_LAYOUTS = ("above", "below", "left", "right", "only", "unprimed")
 PEER_SESSION = "Rex Lab Peer"
 TRANSFER_FOLLOWUPS = frozenset({"session.view", "data.connect", "block.method/set_theme",
                               "block.method/program_status", "block.method/process", "block.method/title"})
+TRANSFER_SWITCH = frozenset({"session.focus_window", "session.attach", "session.detach"})
 OTHER_TITLE = "Other Lab Window"
 GTK_WINDOW = """
 import gi
@@ -136,8 +137,11 @@ def product_requests(requests, mutation=None):
     peer = [name for name in requests["B"] if name not in LOCAL_WINDOW_FOLLOWUPS]
     if mutation is None:
         return not source and not peer
-    followups = TRANSFER_FOLLOWUPS if mutation == "session.transfer_window" else ()
-    return (source.count(mutation) == 1 and all(name == mutation or name in followups for name in source)
+    followups = TRANSFER_FOLLOWUPS if mutation == "session.transfer_window" else frozenset()
+    switching = TRANSFER_SWITCH if followups else frozenset()
+    return (source.count(mutation) == 1 and all(name == mutation or name in followups | switching for name in source)
+            and (not switching or source.count("session.focus_window") == 1
+                 and source.index(mutation) < source.index("session.focus_window"))
             and all(name in followups for name in peer))
 
 
@@ -320,6 +324,14 @@ class DragCheck(Smoke):
         return ({s["session_id"] for s in self.sessions()}, clients,
                 [tab["window_id"] for tab in view["windows"]], view.get("active_window_id"))
 
+    def show_cached_tab(self, session, tab):
+        self.surface = self.buffer(self.source)
+        row = f"cached:{len(session)}:{session}:{tab}"
+        self.bounds.wait_for(row)
+        self.move(self.center(row))
+        self.keys("click:1")
+        self.bounds.wait_for("w:" + tab)
+
     def center(self, suffix):
         x, y = self.bounds.find(suffix=suffix)[1].center
         # The bounds file already applies the window's scale.
@@ -474,6 +486,8 @@ class DragCheck(Smoke):
             need(reorder_read_before_reply(audit), "the view notification did not cause a read before the delayed reorder reply")
             self.hold_reorder_reply(False)
         time.sleep(0.6)
+        if case == "transfer":
+            self.bounds.wait_for("w:" + tabs[1])
         after = self.snapshot()
         requests = self.requests(pos)
         reordered = [tabs[1], tabs[0], tabs[2]]
@@ -482,10 +496,18 @@ class DragCheck(Smoke):
         expected_after = {"reorder": reordered, "transfer": transferred}.get(case, expected_before)
         same_sessions, same_clients = before[0] == after[0], before[1] == after[1]
         same_selection = before[3] == after[3] == tabs[0]
-        state_ok = (same_sessions and same_clients and same_selection and len(after[1]) == 2
+        clients_ok = same_clients
+        if peer_tabs is not None:
+            source = self.inspect()["session_id"]
+            expected_clients = {client: [self.peer_session] if source in sessions else sessions
+                                for client, sessions in before[1].items()}
+            clients_ok = self.wait_for("the transfer to switch attachments", lambda: self.snapshot()[1] == expected_clients)
+        state_ok = (same_sessions and clients_ok and same_selection and len(after[1]) == 2
                     and before[2] == expected_before and after[2] == expected_after)
         if peer_tabs is not None:
-            state_ok &= self.peer_tabs() == [*peer_tabs, tabs[1]]
+            target = self.json(["session", "inspect", PEER_SESSION])
+            state_ok &= (target["active_window_id"] == tabs[1]
+                         and [tab["window_id"] for tab in target["windows"]] == [*peer_tabs, tabs[1]])
         request_names = [name for names in requests.values() for name in names]
         moves = request_names.count("session.move_window")
         transfers = request_names.count("session.transfer_window")
@@ -536,6 +558,8 @@ class DragCheck(Smoke):
             # and those that only recognize it. Restore outside the measured gesture.
             self.close_tab_window(wid)
             time.sleep(0.6)
+        if case == "transfer":
+            self.show_cached_tab(self.inspect()["session_id"], tabs[0])
         return case_result
 
     def peer_tabs(self):
@@ -585,7 +609,7 @@ class DragCheck(Smoke):
                 expected = {"return": "returned-release", "escape": "escape-outside", "lost": "lost-grab",
                             "reorder": "inside-release", "transfer": "inside-release"}.get(case, "outside-release")
                 # Asynchronous view and size follow-ups can vary with paint timing.
-                ignore = (TRANSFER_FOLLOWUPS if case == "transfer" else
+                ignore = (TRANSFER_FOLLOWUPS | TRANSFER_SWITCH if case == "transfer" else
                           LOCAL_WINDOW_FOLLOWUPS if expected == "outside-release" else ())
                 equal = compare_requests(baseline[case]["requests"], result["requests"], ignore=ignore)
                 unchanged &= equal
@@ -816,6 +840,9 @@ class ProductDrag(DragCheck):
             need(self.tab_window() is None, "a cancelled drag opened a tab window")
             if maximized is not None:
                 self.observe_maximized_source(maximized, "after_cancel")
+        if case == "transfer":
+            self.bounds.wait_for("w:" + tab)
+            self.wait_for("the moved tab to be active", lambda: self.view(self.peer_session)["active_window_id"] == tab)
         if not expected:
             self.assert_unchanged(before, resources, "drag and restore")
         requests = self.requests(pos, details=bool(unprimed))
@@ -831,6 +858,8 @@ class ProductDrag(DragCheck):
                         "x11-root" if self.backend == "x11" else "compositor") if opens else None,
              clients=len(resources[1]), attachments=len(resources[2][self.sid]), streams=len(resources[3]),
              requests=requests, **info)
+        if case == "transfer":
+            self.show_cached_tab(self.sid, before["active_window_id"])
 
     def check_existing(self, case, tab, other, wid):
         lane = "sidebar" if self.layout in ("left", "right") else "toolbar"

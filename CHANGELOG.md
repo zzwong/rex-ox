@@ -15,6 +15,8 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, drag a file or folder from Rex's file browser onto a shell in the same tab to type its quoted path there. Nothing is copied and Enter is not sent. This needs Rex API r55 or later, and both panes must run on the server's own machine.
 - The first time you open `rex-gui`, a short opening plays before the walkthrough: the Rex Ox robot lights up in the dark, and his outline opens onto the first page. It takes 1.2 seconds, or up to 2 seconds longer while the page loads, and plays once. Any click or key ends it, and so does a message, an error or a question. It doesn't play if you have used `rex-gui` before, while a screen reader is connected, with **Animation style** set to **Off**, with animations turned off on the desktop, or if the desktop takes more than about 300 ms to say whether it allows them.
 - Every step of the walkthrough in `rex-gui` works from the keyboard. Tab goes through its controls, and the arrow keys pick a color scheme, a toolbar layout, a theme or an agent. Before, Tab reached only the buttons under the first two steps.
+- In `rex-gui`, **Move Tab to Session…** in the tab menu and **Command Palette** moves a tab and its running programs to a session you choose on the same host.
+- In `rex-gui`, after you drop a tab on another session in the sidebar, the window shows the moved tab once Rex confirms the move.
 
 ### Changed
 
@@ -34,6 +36,7 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, clicking the dimmed area around a `rex open` question such as **Open this link?** no longer reaches the pane behind it.
 - In `rex-gui`, a click in the walkthrough selects its pane. Before, the keys you typed next could still go to a terminal beside it.
 - In `rex-gui`, picking a **Toolbar layout** in **Settings > Interface** with the arrow keys scrolls to the choice if it is out of view.
+- In `rex-gui`, typing while Rex confirms a move of the front tab shows a notice instead of sending keys to the tab left behind.
 
 ## [1.8.0] - 2026-12-22
 

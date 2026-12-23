@@ -403,15 +403,20 @@ impl Workspace {
         None
     }
 
+    pub(super) fn reject_pending_tab_move_input(&mut self, cx: &mut Context<Self>) -> bool {
+        self.tab_transfers.input.waiting() && self.reject_pending_session_input(cx)
+    }
+
     /// While a live session choice is pending, the old pane is still on
     /// screen. Sending there or buffering for the new session would guess
     /// where the user meant to type. Reconnect has its own input lifetime.
     pub(super) fn reject_pending_session_input(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.displayed.awaiting_view_paint() {
+        let moving = self.tab_transfers.input.waiting();
+        if !moving && self.displayed.awaiting_view_paint() {
             self.reject_refreshing_input(cx);
             return true;
         }
-        if !self.session_input_paused() {
+        if !moving && !self.session_input_paused() {
             return false;
         }
         self.clear_key_repeat();
