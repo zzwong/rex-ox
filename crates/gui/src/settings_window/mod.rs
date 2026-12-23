@@ -929,9 +929,8 @@ impl SettingsWindow {
                 if let Some(option) = page_option {
                     self.page_list.reveal(option, self.searching());
                     cx.notify();
-                } else if !self.searching() {
-                    self.detail_tab_reveal = next.map(detail_focus::TabReveal::new);
-                    cx.notify();
+                } else {
+                    self.reveal_focused(window, cx);
                 }
             }
             window.prevent_default();

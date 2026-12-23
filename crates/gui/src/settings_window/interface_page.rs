@@ -277,6 +277,8 @@ impl SettingsWindow {
                             _ => return,
                         };
                         sw.pick_toolbar_layout(pick, cx);
+                        // The tile picked can be out of view, and it takes the ring.
+                        sw.reveal_focused(window, cx);
                         window.prevent_default();
                         cx.stop_propagation();
                     },

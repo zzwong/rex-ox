@@ -33,6 +33,7 @@ releases, see [stable recipe pins][pins].
 - `rex-gui` now starts when none of the fonts it knows by name, such as DejaVu Sans, Noto Sans or Ubuntu, is installed. Before, it crashed before a window opened, even with other fonts such as Liberation Sans installed. It now uses another installed font that can draw text. If there is none, it exits with a message that asks you to install one.
 - In `rex-gui`, clicking the dimmed area around a `rex open` question such as **Open this link?** no longer reaches the pane behind it.
 - In `rex-gui`, a click in the walkthrough selects its pane. Before, the keys you typed next could still go to a terminal beside it.
+- In `rex-gui`, picking a **Toolbar layout** in **Settings > Interface** with the arrow keys scrolls to the choice if it is out of view.
 
 ## [1.8.0] - 2026-12-22
 

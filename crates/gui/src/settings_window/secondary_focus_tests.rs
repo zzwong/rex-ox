@@ -797,3 +797,47 @@ fn removing_trusted_links_keeps_focus_near_the_removed_row() {
         },
     );
 }
+
+#[::core::prelude::v1::test]
+fn an_arrow_pick_keeps_the_toolbar_layout_in_view() {
+    use super::interface_page::TOOLBAR_LAYOUT_TILES;
+
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "an_arrow_pick_keeps_the_toolbar_layout_in_view",
+        |_, app| {
+            let page = Page::Section(Section::Interface);
+            let settings = app.update(|cx| open_at(page, Settings::default(), cx));
+            app.update(|cx| {
+                let resize = |_: &mut SettingsWindow, window: &mut Window, _: &mut Context<SettingsWindow>| {
+                    window.activate_window();
+                    window.resize(gpui_kit::size(px(720.0), px(605.0)));
+                };
+                settings.update(cx, resize).unwrap();
+            });
+            app.update(|cx| draw(&settings, cx));
+            tab_to(&settings, app, |sw, cx| sw.control_focus("if-tb-layout", cx), "Toolbar layout");
+            let mut rows = std::collections::BTreeSet::new();
+            for _ in 0..=TOOLBAR_LAYOUT_TILES.len() {
+                app.update(|cx| press_key(&settings, "right", cx));
+                app.update(|cx| draw(&settings, cx));
+                app.update(|cx| draw(&settings, cx));
+                let measure = app.update(|cx| {
+                    let measure = |sw: &mut SettingsWindow, _: &mut Window, cx: &mut Context<SettingsWindow>| {
+                        assert!(sw.detail_tab_reveal.is_none(), "it scrolls once");
+                        let measure = detail_focus::TabReveal::new(sw.control_focus("if-tb-layout", cx));
+                        sw.detail_tab_reveal = Some(measure.clone());
+                        cx.notify();
+                        (measure, sw.detail_scroll(ScrollId::Page(page)))
+                    };
+                    settings.update(cx, measure).unwrap()
+                });
+                app.update(|cx| draw(&settings, cx));
+                let (ring, view) = (measure.0.measured_bounds().unwrap(), measure.1.bounds());
+                assert_eq!(ring.intersect(&view), ring, "the ring is out of view");
+                rows.insert(ring.left().as_f32() as i32);
+            }
+            assert!(rows.len() > 1, "the picks moved the ring");
+        },
+    );
+}
