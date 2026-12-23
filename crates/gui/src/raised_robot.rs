@@ -1,10 +1,4 @@
-//! The robot an empty session shows, raised out of the window and lit from
-//! the top left.
-//!
-//! GPUI can't blur a path, so the soft layers are images, blurred once per
-//! display scale. They are black or white in every theme, which only sets their
-//! strength. The body is a tinted mask. Both keep the figure clear over a
-//! translucent window.
+//! The raised robot an empty session shows. GPUI can't blur a path, so its soft layers are images.
 
 use std::sync::Arc;
 
@@ -109,8 +103,7 @@ fn brightness(ink: u32) -> f32 {
     0.30 * channel(16) + 0.59 * channel(8) + 0.11 * channel(0)
 }
 
-/// What the renderer draws for a mask's coverage. It treats every mask as
-/// text and thickens it, by more for a dark tint.
+/// What the renderer draws for a mask's coverage: it thickens a mask like text, more for a dark tint.
 fn drawn(coverage: f32, brightness: f32) -> f32 {
     let [x, y, z, w] = get_gamma_correction_ratios(RENDERER_GAMMA);
     let contrast = (4.0 * (0.75 - brightness)).clamp(0.0, 1.0);
@@ -174,8 +167,7 @@ fn nearest(pixels: u32, points: u32, shift: f32, scale: f32) -> Vec<(u32, u32, f
         .collect()
 }
 
-/// The soft layers in black or white, one pixel to each of the display's.
-/// Blurs hold no detail, so they are made at one pixel to a point and enlarged.
+/// The soft layers at the display's resolution, enlarged from blurs made at one pixel to a point.
 fn soft_images(scale: f32) -> Option<Soft<RgbaImage>> {
     let mut shapes = Vec::new();
     for shape in Shape::ALL {
@@ -248,8 +240,7 @@ struct Relief {
 }
 
 impl Relief {
-    /// Black barely shows on a dark window and white barely shows on a light
-    /// one, so each gets stronger where it has less room.
+    /// Black barely shows on a dark window and white on a light one, so each gets stronger there.
     fn on(window: u32, text: u32) -> Self {
         let y = luminance(window);
         let lightness = if y > 0.008856 { 1.16 * y.cbrt() - 0.16 } else { 9.033 * y };
@@ -265,8 +256,7 @@ impl Relief {
     }
 }
 
-/// The text color with the window's hue added. Text alone would lift a
-/// colored window toward gray.
+/// The text color with the window's hue added, because text alone would turn a colored window gray.
 fn glowing(window: u32, text: u32) -> u32 {
     let channel = |shift: u32| {
         let of = |c: u32| ((c >> shift) & 0xff) as f32;
