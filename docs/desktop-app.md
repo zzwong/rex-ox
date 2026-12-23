@@ -8,12 +8,21 @@ for the other Linux client.
 The first time you open Rex Ox, a short opening plays over the whole window
 and ends in the walkthrough's first page. It takes 1.2 seconds, or up to 2
 seconds longer if the page isn't ready. Any click or key ends it. A key
-also reaches the page, except Enter. The opening plays once and is recorded
-as `rex-gui/opening-played` in the state directory when it starts, apart
-from whether you finish the walkthrough. **Open Onboarding Session** doesn't
-play it. With animations turned off on the desktop, the page shows instead.
-The window stays dark until the desktop says which it is, and goes to the
-page if it hasn't said after 2 seconds.
+also reaches the page, except Enter on its own. A message, an error or a
+question, such as SSH asking for a passphrase, ends it at once.
+
+The opening plays once and is recorded as `rex-gui/opening-played` in the
+state directory when the robot appears, apart from whether you finish the
+walkthrough. It doesn't play if the state directory shows that you have used
+Rex Ox before, or while a screen reader is connected. **Open Onboarding
+Session** doesn't play it.
+
+With **Animation style** set to **Off** or `REX_GUI_MOTION=off`, nothing
+covers the window, even for a moment. Otherwise the window can stay dark for
+up to 0.3 seconds while the desktop says whether it allows animations. If it
+doesn't, or hasn't answered by then, the page shows. When the desktop was
+too slow to answer, the opening can still play the next time you open Rex
+Ox.
 
 The walkthrough has five steps: a first page, appearance, coding agents,
 your terminal configuration, and a last page with three shortcuts. The

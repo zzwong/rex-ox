@@ -11,9 +11,10 @@ use self::art::{Art, GLOW, Light, glow};
 use super::is_onboarding;
 use crate::{
     icons::APP_LOGO,
-    motion::{MotionUnknown, Style, ease_out_cubic, opening as beats},
+    motion::{self, MotionUnknown, Style, ease_out_cubic, opening as beats},
+    settings::AnimationStyle,
     theme::color,
-    workspace::{Link, Workspace},
+    workspace::Workspace,
 };
 
 mod art;
@@ -21,18 +22,50 @@ mod art;
 /// Its presence says the opening has started once. It isn't a setting: a
 /// settings file would make the next launch skip a walkthrough not yet finished.
 const PLAYED: &str = "opening-played";
+/// Left by a launch whose desktop was too slow to allow the opening, so that
+/// the next launch may still play it.
+const DUE: &str = "opening-due";
+/// What only an earlier run leaves in the state directory. Someone with any of
+/// it has used the app before, even without a settings file.
+const EARLIER_RUN: [&str; 6] = [
+    "last-session.json",
+    "workspace-window.json",
+    "quick-terminal.json",
+    "favorite-tabs.json",
+    "onboarding-migrations",
+    "dismissed-updates",
+];
 const DARK: u32 = 0x0c0906;
 const AMBER: [u32; 3] = [0xffd08a, 0xff9f40, 0xce5c1c];
 
-/// Whether this is the first time the opening may play. It counts as played
-/// from here on, so a crash during it doesn't bring it back.
+/// Whether the opening has yet to play for someone new to the app.
+fn is_due(state_dir: &Path) -> bool {
+    let has = |name: &str| state_dir.join(name).exists();
+    !has(PLAYED) && (has(DUE) || !EARLIER_RUN.into_iter().any(has))
+}
+
+/// Records that the opening has played, or says that it already had.
 fn claim(state_dir: &Path) -> io::Result<bool> {
     fs::create_dir_all(state_dir)?;
     match fs::OpenOptions::new().write(true).create_new(true).open(state_dir.join(PLAYED)) {
-        Ok(_) => Ok(true),
+        Ok(_) => {
+            let _ = fs::remove_file(state_dir.join(DUE));
+            Ok(true)
+        }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+fn put_off(state_dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(state_dir)?;
+    fs::write(state_dir.join(DUE), "")
+}
+
+/// Does `work` in the state directory, or says why the opening can't be recorded there.
+fn record<T>(work: impl FnOnce(&Path) -> io::Result<T>) -> Option<T> {
+    let dir = crate::last_session::state_dir()?;
+    work(&dir).inspect_err(|error| eprintln!("rex-gui: Could not record the opening: {error}")).ok()
 }
 
 /// The opening's clock. It holds before the robot moves until the page he
@@ -47,11 +80,10 @@ struct Clock {
 }
 
 impl Clock {
-    /// Stays at the start, in the dark, while the desktop has yet to say
-    /// whether it wants motion. Over if it takes too long.
-    fn wait(&mut self, now: Instant) -> Option<f32> {
+    /// Whether the desktop still has time to say if it wants motion.
+    fn waits(&mut self, now: Instant) -> bool {
         let asked = *self.asked.get_or_insert(now);
-        (now.saturating_duration_since(asked).as_secs_f32() < beats::LONGEST_WAIT).then_some(self.at)
+        now.saturating_duration_since(asked).as_secs_f32() < beats::DESKTOP_WAIT
     }
 
     /// Advances to `now` and says where the opening is, or none once it is over.
@@ -115,17 +147,14 @@ impl Opening {
     /// has yet to play. `fresh` is false for a window put back from an earlier run.
     pub(crate) fn first_launch(
         fresh: bool,
-        style: Style,
+        setting: AnimationStyle,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Option<Self> {
-        let claimed = crate::last_session::state_dir().is_some_and(|dir| {
-            claim(&dir).unwrap_or_else(|error| {
-                eprintln!("rex-gui: Could not record the opening, so it is skipped: {error}");
-                false
-            })
-        });
-        if !claimed || !fresh || (style == Style::Off && !cx.has_global::<MotionUnknown>()) {
+        let moves = !motion::opted_out(setting)
+            && (motion::configured(setting, cx) != Style::Off || cx.has_global::<MotionUnknown>());
+        let due = crate::last_session::state_dir().is_some_and(|dir| is_due(&dir));
+        if !fresh || !moves || !due || window.is_a11y_active() {
             return None;
         }
         let art = Art::load().inspect_err(|error| eprintln!("rex-gui: Could not load the opening: {error:#}")).ok()?;
@@ -136,12 +165,31 @@ impl Opening {
                 return;
             }
             let ended = this.update(cx, |ws, cx| ws.end_opening(window, cx)).unwrap_or(false);
-            if ended && ev.keystroke.key == "enter" {
+            if ended && ev.keystroke.key == "enter" && !ev.keystroke.modifiers.modified() {
                 cx.stop_propagation();
                 window.prevent_default();
             }
         });
         Some(Self { art, clock: Clock::default(), robot: None, glow: None, _keys: keys })
+    }
+
+    /// Moves on to `now`, or none once it is over. It counts as played from
+    /// its first moment, so a crash during it doesn't bring it back.
+    fn play(&mut self, ready: bool, now: Instant) -> Option<f32> {
+        if self.clock.last.is_none() && record(claim) != Some(true) {
+            return None;
+        }
+        self.clock.step(ready, now)
+    }
+
+    /// Whether to stay in the dark for the desktop's answer. Without one in
+    /// time the page shows, and the opening is left for the next launch.
+    fn waits(&mut self, now: Instant) -> bool {
+        let waits = self.clock.waits(now);
+        if !waits {
+            record(put_off);
+        }
+        waits
     }
 
     /// The pictures for `look`, made again only when the light has changed.
@@ -268,9 +316,6 @@ impl Workspace {
     /// Whether what the opening opens onto has come and stopped moving.
     /// `page` says the walkthrough's page is in this frame.
     pub(crate) fn opening_may_finish(&self, page: bool, still: bool, window: &mut Window, cx: &mut App) -> bool {
-        if matches!(self.status(), Link::StartupFailed(_)) {
-            return true;
-        }
         let coming = self.first_run
             || self.is_switching()
             || (!page && session::blocks(self.snapshot().raw()).any(is_onboarding));
@@ -283,39 +328,40 @@ impl Workspace {
     pub(crate) fn opening_overlay(
         &mut self,
         page: bool,
+        still: bool,
         radii: Corners<Pixels>,
         animating: &mut bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.opening.as_ref()?;
-        let ready = self.opening_may_finish(page, !*animating, window, cx);
+        let ready = self.opening_may_finish(page, still, window, cx);
+        // It is only a picture, so it must not be in the way of anything the user has to hear of or answer.
+        let unwanted = window.is_a11y_active() || self.needs_the_user(window);
         let opening = self.opening.as_mut()?;
         let now = cx.background_executor().now();
-        let at = if self.motion != Style::Off {
-            opening.clock.step(ready, now)
-        } else if cx.has_global::<MotionUnknown>() {
-            opening.clock.wait(now)
-        } else {
+        // The dark before the robot has no look yet.
+        let look = if unwanted {
             None
+        } else if self.motion != Style::Off {
+            opening.play(ready, now).map(|at| Some(Look::at(at)))
+        } else {
+            (cx.has_global::<MotionUnknown>() && opening.waits(now)).then_some(None)
         };
-        let Some(look) = at.map(Look::at) else {
+        let Some(look) = look else {
             opening.drop_pictures(window);
             self.opening = None;
             return None;
         };
         *animating = true;
-        let [glow, robot] = opening.pictures(look, window);
+        let [glow, robot] = look.map_or([None, None], |look| opening.pictures(look, window));
         let outline = opening.art.outline.clone();
-        let robot = robot.map(|picture| {
-            let eye = opening.art.robot_in(Bounds::default(), look.robot_scale);
-            (picture, eye)
-        });
+        let robot = robot.zip(look.map(|look| opening.art.robot_in(Bounds::default(), look.robot_scale)));
         let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
             let image = |picture, at: Bounds<Pixels>, window: &mut Window| {
                 let _ = window.paint_image(at, at, Corners::default(), picture, 0, false);
             };
-            let Some(grown) = look.hole else {
+            let Some((look, grown)) = look.and_then(|look| Some((look, look.hole?))) else {
                 window.paint_quad(fill(bounds, color(DARK)).corner_radii(radii));
                 if let Some(glow) = glow {
                     let reach = size(px(GLOW.width * 2.0), px(GLOW.height * 2.0));
@@ -324,7 +370,7 @@ impl Workspace {
                 if let Some((picture, at)) = robot {
                     image(picture, at + bounds.center(), window);
                 }
-                if look.amber > 0.0 {
+                if let Some(look) = look.filter(|look| look.amber > 0.0) {
                     paint_amber(&[outline.at(bounds, look.robot_scale)], look.amber, window);
                 }
                 return;

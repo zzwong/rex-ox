@@ -209,7 +209,8 @@ impl Workspace {
 
         window.set_rem_size(px(14.0));
         crate::settings_window::kit::set_icon_style(settings.icon_style, cx);
-        let motion = motion::configured(settings.animation_style, cx);
+        let animation = settings.animation_style;
+        let motion = motion::configured(animation, cx);
         crate::scrollbars::follow_motion(settings.animation_style, cx);
         subscriptions.push(cx.observe_global::<SystemMotion>(|ws, cx| {
             if ws.refresh_motion(cx) {
@@ -427,7 +428,9 @@ impl Workspace {
             onboarding_migration: HashMap::new(),
             onboarding_themes: Default::default(),
             onboarding_motion: Default::default(),
-            opening: first_run.then(|| crate::onboarding::Opening::first_launch(fresh, motion, window, cx)).flatten(),
+            opening: first_run
+                .then(|| crate::onboarding::Opening::first_launch(fresh, animation, window, cx))
+                .flatten(),
             onboarding_stops: None,
             onboarding_return: None,
             onboarding_done: None,

@@ -162,10 +162,34 @@ fn a_window_put_back_is_not_a_first_launch() {
     assert!(!Workspace::opens_fresh(&Destination::Restore("s1".into())));
 }
 
+#[::core::prelude::v1::test]
+fn only_a_newcomer_is_due_the_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    assert!(is_due(&state));
+    fs::create_dir(&state).unwrap();
+    // The first launch itself leaves these before its window opens.
+    for own in ["attention.json", "attention.lock", "workspace-window.lock"] {
+        fs::write(state.join(own), "").unwrap();
+    }
+    assert!(is_due(&state));
+    for earlier in EARLIER_RUN {
+        fs::create_dir(state.join(earlier)).unwrap();
+        assert!(!is_due(&state), "{earlier} is from an earlier run");
+        put_off(&state).unwrap();
+        assert!(is_due(&state), "the launch that left {earlier} never got to play it");
+        fs::remove_file(state.join(DUE)).unwrap();
+        fs::remove_dir(state.join(earlier)).unwrap();
+    }
+    put_off(&state).unwrap();
+    assert!(claim(&state).unwrap());
+    assert!(!state.join(DUE).exists() && !is_due(&state));
+}
+
 fn first_launch(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> bool {
     let started = workspace
         .update(cx, |ws, window, cx| {
-            ws.opening = Opening::first_launch(true, ws.motion, window, cx);
+            ws.opening = Opening::first_launch(true, ws.settings.animation_style, window, cx);
             cx.notify();
             ws.opening.is_some()
         })
@@ -224,13 +248,28 @@ fn it_covers_the_window_then_leaves_the_page_at_rest() {
     });
 }
 
+fn left(name: &str) -> bool {
+    state_dir().unwrap().join(name).exists()
+}
+
 #[::core::prelude::v1::test]
-fn with_motion_off_it_is_skipped_for_good() {
-    with_walkthrough(module_path!(), "with_motion_off_it_is_skipped_for_good", Style::Off, |workspace, cx| {
-        assert!(!first_launch(workspace, cx));
-        workspace.update(cx, |ws, _, _| ws.motion = Style::Snappy).unwrap();
-        assert!(!first_launch(workspace, cx), "a later launch must not play it");
-        fs::remove_file(state_dir().unwrap().join(PLAYED)).unwrap();
+fn with_motion_off_the_page_is_there_from_the_first_frame() {
+    let name = "with_motion_off_the_page_is_there_from_the_first_frame";
+    with_walkthrough(module_path!(), name, Style::Snappy, |workspace, cx| {
+        for unknown in [false, true] {
+            if unknown {
+                cx.update(|_, cx| cx.set_global(MotionUnknown));
+            }
+            workspace.update(cx, |ws, _, _| ws.settings.animation_style = AnimationStyle::Off).unwrap();
+            assert!(!first_launch(workspace, cx), "the app's own setting needs no answer from the desktop");
+            assert!(!covered(cx));
+        }
+        cx.update(|_, cx| cx.remove_global::<MotionUnknown>());
+        cx.update(|_, cx| cx.set_global(motion::SystemMotion(Style::Off)));
+        workspace.update(cx, |ws, _, _| ws.settings.animation_style = AnimationStyle::Snappy).unwrap();
+        assert!(!first_launch(workspace, cx), "the desktop has said no");
+        assert!(!left(PLAYED));
+        cx.update(|_, cx| cx.set_global(motion::SystemMotion(Style::Natural)));
         assert!(first_launch(workspace, cx));
         workspace.update(cx, |ws, _, _| ws.motion = Style::Off).unwrap();
         draw(cx);
@@ -239,37 +278,90 @@ fn with_motion_off_it_is_skipped_for_good() {
 }
 
 #[::core::prelude::v1::test]
-fn it_waits_in_the_dark_for_the_desktop_to_allow_motion() {
-    let name = "it_waits_in_the_dark_for_the_desktop_to_allow_motion";
+fn motion_off_in_the_environment_needs_no_answer_from_the_desktop() {
+    let name = "motion_off_in_the_environment_needs_no_answer_from_the_desktop";
+    let off = |child: &mut std::process::Command, _: &Path| {
+        child.env("REX_GUI_MOTION", "off");
+    };
+    if !crate::workspace::tests::test_workspace_child(module_path!(), name, off) {
+        return;
+    }
+    with_walkthrough(module_path!(), name, Style::Off, |workspace, cx| {
+        cx.update(|_, cx| cx.set_global(MotionUnknown));
+        assert!(!first_launch(workspace, cx) && !covered(cx));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn it_waits_in_plain_dark_for_the_desktop_and_not_for_long() {
+    let name = "it_waits_in_plain_dark_for_the_desktop_and_not_for_long";
     with_walkthrough(module_path!(), name, Style::Off, |workspace, cx| {
         let launch = |cx: &mut VisualTestContext| {
-            let _ = fs::remove_file(state_dir().unwrap().join(PLAYED));
             cx.update(|_, cx| cx.set_global(MotionUnknown));
             workspace.update(cx, |ws, _, _| ws.motion = Style::Off).unwrap();
             assert!(first_launch(workspace, cx), "an unknown answer is not a no");
-            for _ in 0..30 {
-                cx.update(|window, cx| window.simulate_next_frame(cx));
-                cx.background_executor.advance_clock(FRAME);
-                draw(cx);
-            }
-            assert!(covered(cx));
-            let at = workspace.update(cx, |ws, _, _| ws.opening.as_ref().unwrap().clock.at).unwrap();
-            assert_eq!(at, 0.0, "it moved before the desktop answered");
+        };
+        let robot = |cx: &mut VisualTestContext| {
+            workspace.update(cx, |ws, _, _| ws.opening.as_ref().is_some_and(|opening| opening.robot.is_some())).unwrap()
         };
         launch(cx);
-        cx.update(|_, cx| cx.remove_global::<MotionUnknown>());
-        workspace.update(cx, |ws, _, _| ws.motion = Style::Snappy).unwrap();
-        let frames = play(workspace, cx);
-        assert!((73..=78).contains(&frames), "the whole opening took {frames} frames");
-
-        launch(cx);
+        assert!(covered(cx) && !robot(cx), "the robot may not be allowed to show");
         cx.update(|_, cx| cx.remove_global::<MotionUnknown>());
         draw(cx);
-        assert!(!playing(workspace, cx), "the desktop said no");
+        assert!(!playing(workspace, cx) && !left(PLAYED) && !left(DUE), "the desktop said no");
 
         launch(cx);
         let frames = play(workspace, cx);
-        assert!((93..=97).contains(&frames), "2 s without an answer took {frames} more frames");
+        assert!((18..=20).contains(&frames), "300 ms in 16 ms steps took {frames} frames");
+        assert!(!left(PLAYED), "a slow desktop used it up");
+
+        fs::write(state_dir().unwrap().join("last-session.json"), "{}").unwrap();
+        launch(cx);
+        for _ in 0..10 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.background_executor.advance_clock(FRAME);
+            draw(cx);
+        }
+        assert!(covered(cx) && !robot(cx) && !left(PLAYED));
+        cx.update(|_, cx| cx.remove_global::<MotionUnknown>());
+        workspace.update(cx, |ws, _, _| ws.motion = Style::Snappy).unwrap();
+        draw(cx);
+        assert!(robot(cx) && left(PLAYED) && !left(DUE));
+        let frames = play(workspace, cx);
+        assert!((73..=78).contains(&frames), "the whole opening took {frames} frames");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn feedback_over_the_page_does_not_hold_it() {
+    let name = "feedback_over_the_page_does_not_hold_it";
+    with_walkthrough(module_path!(), name, Style::Snappy, |workspace, cx| {
+        assert!(first_launch(workspace, cx));
+        workspace
+            .update(cx, |ws, _, _| {
+                ws.chip = Some(crate::workspace::Chip {
+                    at: Default::default(),
+                    // Its fade is on the real clock, so a start still to come keeps it for the whole test.
+                    start: Instant::now() + Duration::from_secs(60),
+                    icon: crate::icons::IconName::Check,
+                    text: "Copied".into(),
+                });
+            })
+            .unwrap();
+        let frames = play(workspace, cx);
+        assert!((73..=78).contains(&frames), "the opening took {frames} frames");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_question_ends_it_in_the_same_frame() {
+    with_walkthrough(module_path!(), "a_question_ends_it_in_the_same_frame", Style::Snappy, |workspace, cx| {
+        assert!(first_launch(workspace, cx));
+        draw(cx);
+        assert!(playing(workspace, cx) && covered(cx));
+        workspace.update(cx, |ws, window, cx| ws.show_test_ssh_ask(window, cx)).unwrap();
+        draw(cx);
+        assert!(!playing(workspace, cx) && !covered(cx));
     });
 }
 
@@ -334,7 +426,25 @@ fn a_key_ends_it_and_reaches_the_page_unless_it_is_enter() {
 
         fs::remove_file(state_dir().unwrap().join(PLAYED)).unwrap();
         assert!(first_launch(workspace, cx));
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        // Hears of each key after the opening, and whether that let it through.
+        let watch = |cx: &mut VisualTestContext| {
+            let seen = seen.clone();
+            cx.update(|_, cx| {
+                cx.intercept_keystrokes(move |_, window, _| seen.borrow_mut().push(!window.default_prevented()))
+            })
+        };
+        let watching = watch(cx);
+        press(cx, "shift-enter");
+        assert!(!playing(workspace, cx));
+        assert_eq!(seen.take(), [true], "only Enter on its own stops here");
+        drop(watching);
+
+        fs::remove_file(state_dir().unwrap().join(PLAYED)).unwrap();
+        assert!(first_launch(workspace, cx));
+        let _watch = watch(cx);
         press(cx, "enter");
+        assert_eq!(seen.take(), [false]);
         assert!(!playing(workspace, cx));
         assert_eq!(step(workspace, cx), "", "Enter pressed Continue behind the opening");
         press(cx, "enter");
@@ -346,8 +456,11 @@ fn a_key_ends_it_and_reaches_the_page_unless_it_is_enter() {
 fn a_screen_reader_meets_the_page_and_not_the_opening() {
     let name = "a_screen_reader_meets_the_page_and_not_the_opening";
     with_walkthrough(module_path!(), name, Style::Snappy, |workspace, cx| {
+        assert!(first_launch(workspace, cx));
         cx.simulate_accessibility_activation();
         draw(cx);
+        // Only a frame drawn for a screen reader has anything it can press, so nothing it presses is lost.
+        assert!(!playing(workspace, cx) && !covered(cx));
         let nodes = |cx: &mut VisualTestContext| {
             let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
             let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
@@ -356,7 +469,7 @@ fn a_screen_reader_meets_the_page_and_not_the_opening() {
         };
         let page = nodes(cx);
         assert!(page.iter().any(|node| node.contains("Continue")));
-        assert!(first_launch(workspace, cx));
-        assert_eq!(nodes(cx), page);
+        fs::remove_file(state_dir().unwrap().join(PLAYED)).unwrap();
+        assert!(!first_launch(workspace, cx), "it is already in use");
     });
 }

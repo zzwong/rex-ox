@@ -41,6 +41,11 @@ pub(crate) fn configured(setting: crate::settings::AnimationStyle, cx: &App) -> 
     chosen(Style::system(cx), std::env::var("REX_GUI_MOTION").ok().as_deref(), setting)
 }
 
+/// Whether the user has turned motion off in the app, whatever the desktop says.
+pub(crate) fn opted_out(setting: crate::settings::AnimationStyle) -> bool {
+    chosen(Style::Natural, std::env::var("REX_GUI_MOTION").ok().as_deref(), setting) == Style::Off
+}
+
 /// The motion to use: the system's "no animations" always wins, then the
 /// REX_GUI_MOTION override, then the user's choice.
 pub fn chosen(system: Style, env: Option<&str>, setting: crate::settings::AnimationStyle) -> Style {
@@ -135,6 +140,8 @@ pub mod opening {
     /// The outline opening onto the page, and the end of the scene.
     pub const GROW: Beat = Beat { from: 0.90, to: 1.20 };
     pub const AMBER_OUT: Beat = Beat { from: 0.975, to: 1.17 };
+    /// How long the window stays dark for the desktop to say whether it wants motion.
+    pub const DESKTOP_WAIT: f32 = 0.3;
     /// How long the lit robot waits for a page that isn't ready.
     pub const LONGEST_WAIT: f32 = 2.0;
 }

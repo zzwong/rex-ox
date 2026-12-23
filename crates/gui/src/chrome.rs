@@ -469,6 +469,8 @@ impl Render for Workspace {
         let root = root.when(navigation, |root| {
             root.children(self.folding_toolbar(&interface, now, &mut animating, reveal, viewport, window, cx))
         });
+        // What comes later is feedback over the page, which has motion of its own.
+        let page_still = !animating;
         let root = root.children(overlays).children(self.onboarding_overlay(drawing_stage, &interface, window, cx));
         let root = root.children(self.chip_overlay(&interface, window, now, &mut animating));
         let root = root.children(self.switcher_overlay(&interface, now, &mut animating, hang, viewport, cx));
@@ -575,7 +577,14 @@ impl Render for Workspace {
             .children(self.file_drag_ghost(&interface, frame_origin, viewport))
             .when(self.pane_drag_captures_pointer(), |root| root.child(crate::workspace::tiled_drag::hover_input(cx)))
             .child(crate::workspace::pane_gestures::cancelled_release_input(self.surface.key, cx))
-            .children(self.opening_overlay(self.onboarding_motion.at_rest(), radii, &mut animating, window, cx));
+            .children(self.opening_overlay(
+                self.onboarding_motion.at_rest(),
+                page_still,
+                radii,
+                &mut animating,
+                window,
+                cx,
+            ));
         self.tab_reorder.end_frame(now);
         if animating {
             self.animate_stage_window(window);
