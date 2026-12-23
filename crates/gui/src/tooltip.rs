@@ -339,7 +339,7 @@ impl Element for Gated {
 
 enum CardText {
     Control(Box<ShapedLine>, Option<crate::keycaps::Keycaps>),
-    PaneTitle(Vec<ShapedLine>),
+    PaneTitle(Vec<WrappedLine>),
 }
 
 /// A tooltip's text, shaped and ready to place.
@@ -407,7 +407,7 @@ impl Card {
                 let mut y = b.top() + WRAPPED_INSET;
                 for line in lines {
                     let _ = line.paint(point(x, y), WRAPPED_LINE, TextAlign::Left, None, window, cx);
-                    y += WRAPPED_LINE;
+                    y += line.size(WRAPPED_LINE).height;
                 }
             }),
         }

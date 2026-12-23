@@ -534,32 +534,6 @@ fn shows_title_icon(max: f32, label: Option<&TitleLine>) -> bool {
     max >= TITLE_MIN && label.is_none_or(|l| l.beside_icon)
 }
 
-/// Where `paint_title` draws, for hovering.
-fn title_area(
-    bar: Bounds<Pixels>,
-    label: Option<&TitleLine>,
-    icon: TitleIcon,
-    max: f32,
-    window: &Window,
-) -> Option<Bounds<Pixels>> {
-    let area = if let TitleIcon::Handle { bounds, .. } = icon {
-        bounds
-    } else {
-        let icon = shows_title_icon(max, label).then(|| {
-            let glyph = matches!(icon, TitleIcon::Glyph(_));
-            let size = if glyph { size(px(ICON), px(ICON)) } else { tile_paint::dimensions(TITLE_TILE_HEIGHT) };
-            tile_paint::centered(title_icon(bar), size, window)
-        });
-        let text = label.map(|l| {
-            let height = l.line.ascent + l.line.descent;
-            Bounds::new(point(l.at.x, l.at.y + (bar.size.height - height) / 2.0), size(l.line.width, height))
-        });
-        icon.into_iter().chain(text).reduce(|a, b| a.union(&b))?
-    };
-    let area = area.intersect(&window.content_mask().bounds);
-    (!area.is_empty()).then_some(area)
-}
-
 /// The icon and title at a bar's left, in no more than `max` width.
 fn paint_title(
     bar: Bounds<Pixels>,
@@ -1017,40 +991,16 @@ impl Workspace {
             && (self.settings.pane_headers != HeaderMode::Hidden || self.painted_tiled_bar(block, pane).is_some())
     }
 
-    fn title_pointer(
-        &self,
-        block: &str,
-        pointer: Option<Point<Pixels>>,
-        window: &Window,
-        active_drag: bool,
-    ) -> Option<Point<Pixels>> {
-        let p = pointer?;
-        let viewport = Bounds { origin: Point::default(), size: window.viewport_size() };
-        (viewport.contains(&p)
-            && self.header_live(block)
-            && !self.tiled_drag_obscured()
-            && self.surface.drag.is_none()
-            && !active_drag
-            && !window.has_active_prompt()
-            && !self.surface.float_shelf.occludes_point(p)
-            && !self.over_folding_toolbar(p, window))
-        .then_some(p)
-    }
-
-    fn pill_pointer(
-        &self,
-        block: &str,
-        pointer: Option<Point<Pixels>>,
-        window: &Window,
-        active_drag: bool,
-    ) -> Option<Point<Pixels>> {
-        self.title_pointer(block, pointer, window, active_drag).filter(|_| self.can_arm_tiled_drag(block))
-    }
-
     /// The tiled pane whose last painted icon or title is under a stage press.
     pub(crate) fn tiled_drag_handle_at(&self, p: Point<Pixels>, window: &mut Window, cx: &App) -> Option<String> {
         self.tiled_title_at(p, window, |block, window| {
-            self.pill_pointer(block, Some(p), window, cx.has_active_drag()).is_some()
+            self.header_live(block)
+                && self.can_arm_tiled_drag(block)
+                && self.surface.drag.is_none()
+                && !cx.has_active_drag()
+                && !window.has_active_prompt()
+                && !self.surface.float_shelf.occludes_point(p)
+                && !self.over_folding_toolbar(p, window)
         })
     }
 
@@ -1171,9 +1121,10 @@ impl Workspace {
         let mut ink = title_ink(contrast_bg);
         let mut line = title_line(layout.title, label, ink, title_max, reserve_icon, window);
         let mut pill = None;
+        let title_pill = drag_pill_rect(&layout, line.as_ref());
         if draggable
             && self.header_live(block)
-            && let Some(bounds) = drag_pill_rect(&layout, line.as_ref())
+            && let Some(bounds) = title_pill
         {
             let hit = pill_hit_area(hb, r, bounds).intersect(&window.content_mask().bounds);
             self.surface.painted_drag_pills.insert(block.to_owned(), hit);
@@ -1199,9 +1150,13 @@ impl Workspace {
         };
         let HeaderLayout { title, toggle, buttons } = layout;
         window.with_content_mask(Some(ContentMask { bounds: r }), |window| {
-            if self.header_live(block) {
-                let area = title_area(title, line.as_ref(), icon, title_max, window);
-                self.surface.title_hover.painted.extend(area.map(|area| (block.to_owned(), area)));
+            if self.header_live(block)
+                && let Some(area) = title_pill
+            {
+                let area = area.intersect(&window.content_mask().bounds);
+                if !area.is_empty() {
+                    self.surface.title_hover.painted.insert(block.to_owned(), area);
+                }
             }
             if let Some(t) = toggle {
                 crate::bounds::painted("toggle-sidebar", t, window);
@@ -1310,8 +1265,12 @@ impl Workspace {
         let artwork = window.with_content_mask(Some(ContentMask { bounds: f_b }), |window| {
             let label = HeaderTitle { base: &presentation.title, host: self.pane_host_label(&block) };
             let line = title_line(layout.title, label, ink, title_max, false, window);
-            let area = title_area(layout.title, line.as_ref(), icon, title_max, window);
-            self.surface.title_hover.painted.extend(area.map(|area| (block.clone(), area)));
+            if let Some(area) = drag_pill_rect(&layout, line.as_ref()) {
+                let area = area.intersect(&window.content_mask().bounds);
+                if !area.is_empty() {
+                    self.surface.title_hover.painted.insert(block.clone(), area);
+                }
+            }
             let artwork = paint_title(layout.title, line, icon, ink[0], title_max, window, cx);
             for (btn, b) in layout.buttons {
                 if crate::bounds::enabled() && !animating {

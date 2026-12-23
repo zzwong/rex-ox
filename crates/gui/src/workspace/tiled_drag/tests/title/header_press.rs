@@ -53,7 +53,7 @@ fn a_press_on_a_nondraggable_title_focuses_the_pane_without_running_a_button() {
                     assert!(!ws.can_drag_tiled("source"));
                     assert!(!ws.surface.painted_drag_pills.contains_key("source"));
                     let tile = ws.painted_bounds("source").unwrap();
-                    let end = ws.test_main_resting_title_end("source", tile, window);
+                    let end = ws.test_resting_title_end("source", tile, window);
                     let press = (TITLE as i32..tile.size.width.as_f32() as i32)
                         .map(|x| tile.origin + at(x as f32, header::HEADER / 2.))
                         .take_while(|p| p.x < end)
