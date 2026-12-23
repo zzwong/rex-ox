@@ -1,6 +1,4 @@
-//! The walkthrough by keyboard. Tab goes through what the step shown can do, in
-//! the order it is drawn. A group of choices is one stop, on the choice
-//! picked, and the arrow keys pick the one beside it.
+//! The walkthrough by keyboard: Tab goes from stop to stop, and the arrow keys pick within a group, which is one stop.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -100,6 +98,10 @@ impl Choices {
             };
             cx.stop_propagation();
             pick(next, ws, window, cx);
+            // The ring moves to another tile of the same stop, which may be out of view.
+            if let Some(stops) = &mut ws.onboarding_stops {
+                stops.ringed = None;
+            }
         }))
     }
 }
@@ -233,8 +235,7 @@ impl Workspace {
         true
     }
 
-    /// What the control at stop `id` does. A key that went down on another
-    /// step doesn't count when it comes up on this one.
+    /// A click for stop `id`. A key that went down on another step doesn't count when it comes up on this one.
     pub(super) fn stop_click(
         id: &'static str,
         act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,

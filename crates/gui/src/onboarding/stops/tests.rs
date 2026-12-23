@@ -217,6 +217,24 @@ fn the_ring_shows_for_the_keyboard_and_scrolls_into_view() {
     });
 }
 
+#[::core::prelude::v1::test]
+fn an_arrow_key_brings_a_choice_on_the_next_row_into_view() {
+    let name = "an_arrow_key_brings_a_choice_on_the_next_row_into_view";
+    with_walkthrough(module_path!(), name, Style::Off, |workspace, cx| {
+        cx.simulate_window_resize(workspace.into(), size(px(500.0), px(440.0)));
+        workspace.update(cx, |ws, _, _| ws.settings.toolbar_layout = ToolbarLayout::Above).unwrap();
+        show(workspace, cx, "appearance");
+        press(cx, "tab");
+        press(cx, "tab");
+        rest(cx);
+        assert_whole_ring(workspace, cx);
+        press(cx, "left");
+        assert_eq!(workspace.update(cx, |ws, _, _| ws.settings.toolbar_layout).unwrap(), ToolbarLayout::Below);
+        rest(cx);
+        assert_whole_ring(workspace, cx);
+    });
+}
+
 type Rings = Vec<(Bounds<ScaledPixels>, Bounds<ScaledPixels>)>;
 
 /// The rings drawn, and what shows of each.
