@@ -414,7 +414,7 @@ pub struct Workspace {
     /// The session the walkthrough was opened from, to return to.
     pub(crate) onboarding_return: Option<String>,
     /// Only the switch that finished the walkthrough may close its session.
-    pub(crate) onboarding_done: Option<String>,
+    pub(crate) onboarding_done: Option<crate::onboarding::FinishedWalkthrough>,
     /// Whether the opening is waiting for the walkthrough's first attachment.
     pub(crate) first_run: bool,
     /// The window reopens a remote host from the last run, and opens This

@@ -569,7 +569,7 @@ impl Transaction<'_> {
         }
     }
 
-    fn has_hold(&self, session: &str) -> bool {
+    pub(crate) fn has_hold(&self, session: &str) -> bool {
         self.leases.has_hold(session, Instant::now())
     }
 

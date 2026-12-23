@@ -712,6 +712,11 @@ fn agent_state(id: &str, status: Option<&Result<SkillStatus, String>>) -> Option
     }
 }
 
+pub(crate) struct FinishedWalkthrough {
+    pub session: String,
+    pub block: String,
+}
+
 impl Workspace {
     /// Leaves the walkthrough for good: the session it came from, else any
     /// other one, else a new one.
@@ -738,21 +743,22 @@ impl Workspace {
             cx.notify();
             return;
         }
-        // The walkthrough is the only pane here, so this session goes, whatever it is called.
-        let onboarding = (!walkthrough.is_empty()).then(|| self.shown_id().to_owned());
+        let here = (!walkthrough.is_empty()).then(|| self.shown_id().to_owned());
         let target = self
             .onboarding_return
             .take()
-            .filter(|id| self.sessions.position(id).is_some() && Some(id) != onboarding.as_ref())
-            .or_else(|| self.sessions.entries.iter().map(|s| s.id.clone()).find(|id| Some(id) != onboarding.as_ref()));
-        // The session goes once the switch away has landed, so it's never
-        // the shown session when it closes.
+            .filter(|id| self.sessions.position(id).is_some() && Some(id) != here.as_ref())
+            .or_else(|| self.sessions.entries.iter().map(|s| s.id.clone()).find(|id| Some(id) != here.as_ref()));
         match target {
             Some(id) => self.switch_to(id),
+            None if self.is_switching() => return cx.notify(),
             None => self.new_session_after_onboarding(),
         }
         // Set last, because choosing a destination retires an earlier one.
-        self.onboarding_done = onboarding.filter(|_| self.is_switching());
+        self.onboarding_done = match (self.is_switching(), here, walkthrough.as_slice()) {
+            (true, Some(session), [block]) => Some(FinishedWalkthrough { session, block: block.clone() }),
+            _ => None,
+        };
         cx.notify();
     }
 

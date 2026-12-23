@@ -309,7 +309,8 @@ fn finishing_closes_the_session_showing_the_walkthrough_whatever_it_is_called() 
                 crate::workspace::tests::show_test_snapshot(ws, view_of(&[("walk", FLAVOR)]));
                 ws.onboarding_return = Some("main".into());
                 ws.finish_onboarding(window, cx);
-                assert_eq!(ws.onboarding_done.as_deref(), Some("renamed"));
+                let done = ws.onboarding_done.as_ref().unwrap();
+                assert_eq!((done.session.as_str(), done.block.as_str()), ("renamed", "walk"));
             })
             .unwrap();
     });
