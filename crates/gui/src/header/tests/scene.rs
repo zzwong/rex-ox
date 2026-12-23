@@ -57,6 +57,7 @@ struct HeaderScene(Entity<Workspace>);
 impl Render for HeaderScene {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let clip = stage_clip();
+        let stage = crate::stage::stage(self.0.clone(), false, false);
         div().relative().size_full().child(
             div()
                 .absolute()
@@ -66,15 +67,7 @@ impl Render for HeaderScene {
                 .h(clip.size.height)
                 .overflow_hidden()
                 // Crop through the Lua icon without letting the clip change pane layout.
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(-18.0))
-                        .top(px(0.0))
-                        .w(px(440.0))
-                        .h_full()
-                        .child(crate::stage::stage(self.0.clone(), false)),
-                ),
+                .child(div().absolute().left(px(-18.0)).top(px(0.0)).w(px(440.0)).h_full().child(stage)),
         )
     }
 }

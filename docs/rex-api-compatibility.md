@@ -366,7 +366,7 @@ under the revision that adds it.
 | r46 | According to the server's notes, requests accept `forwarded_for` and `data.connect` accepts `channel_nonce`. An invalid `channel_nonce` fails with `bad_request` from r46; an invalid `forwarded_for` failed only at r47. Neither client sends either. |
 | r47 | Blocks and flavors carry `ui`, the kinds of user interface a block presents, in order of preference. Terminal blocks list `["terminal"]`. Both clients follow it from r47; see [Block interfaces from r47](#block-interfaces-from-r47). |
 | r48 | A block that runs on another host carries `host`, the ID of its record in `hosts.list`. The two-server probe saw it in attach and bootstrap views, `session.view`, `session.list_blocks`, `session.describe_block` and `block_created`. The same remote pane omitted it at r47; local panes on stable 1.0.1 r30/r31 and on the newer fixtures omitted it too. `rex-gui` shows the host label in pane headers, accessible names, pane window titles and tab hover cards. `rex-tui` shows it on the pane's frame or top row. Neither client adds a label without the field. See [Blocks on another host from r48](#blocks-on-another-host-from-r48). |
-| r49 | Blocks and flavors can carry `drag` and `drop`, what can be dragged out of a block and what it accepts. On snapshot.3468 terminal blocks list `drop: ["file", "directory"]`, and the file browser flavor lists `drag: true` as well. `com.superlogical.terminal.drop` and `com.superlogical.fs.drag` stop answering `revision_too_low`. Neither client reads the members or calls the methods. See [Terminal drops from r49](#terminal-drops-from-r49). |
+| r49 | Blocks and flavors can carry `drag` and `drop`, what can be dragged out of a block and what it accepts. On snapshot.3468 terminal blocks list `drop: ["file", "directory"]`, and the file browser flavor lists `drag: true` as well. `com.superlogical.terminal.drop` and `com.superlogical.fs.drag` stop answering `revision_too_low`. From r55, `rex-gui` reads both members and calls `com.superlogical.fs.drag` to type a dragged path into a shell. `rex-tui` reads neither member, and neither client calls the drop methods. See [Terminal drops from r49](#terminal-drops-from-r49). |
 | r50 | Nothing in those calls and events. According to the server's notes, a Tailscale `error` can be set while `state` is `starting`, as a notice rather than a failure, and a peer below r50 receives the same pair. `rex-gui` reports no Tailscale failure while `state` is `starting`, whatever `error` holds, at any revision. A unit test covers this; Tailscale was not enabled in the lab. |
 | r51 | Adds content transfers for drops whose items the target cannot open by path. A target can return `send` refs for byte streams carrying tar. Snapshot.3468 also returns working refs when pinned to r49 or r50; snapshot.3416 refuses a pathless drop at those pins. Neither client calls the drop methods. See [Terminal drops from r49](#terminal-drops-from-r49). |
 | r52 | `com.superlogical.fs.drop` stops answering `revision_too_low`. Neither client calls it. Nothing else in those calls and events. |
@@ -515,6 +515,24 @@ The snapshot.2742 comparison included clipboard and notification events,
 configuration reload, and an onboarding block. It did not cover every kind
 of program status event or Tailscale sign-in and approval.
 
+## Tab transfer placement
+
+The [headless probe](lab.md#check-tab-transfer-placement) passed all five
+cases on preview.25 (r22, r24), 1.0.1 (r22, r31), 1.0.2-snapshot.3468
+(r55) and 1.1.0-snapshot.3555 (r57).
+
+| Caller attachment | Valid `before_window_id` | Source or stale anchor |
+| --- | --- | --- |
+| Source only or both | Inserts immediately before the anchor | `not_found`; both sessions unchanged |
+| Destination only or neither | `conflict`; both sessions unchanged | `conflict`; both sessions unchanged |
+| Attach to source, move, then detach | Move remains in place after detach | Not tested |
+
+Rex reports `stream is not attached to session <source session ID>` when
+the source attachment is missing. Successful moves kept the block IDs and
+PTY processes. With `focus: false`, the destination's active tab did not
+change. After its only tab moved, the source stayed listed, its view omitted
+`windows`, and the view revision matched the transfer reply.
+
 ## Terminal drops from r49
 
 `rex-gui` 1.8.0 keeps the **Insert File…** upload path for file-only
@@ -560,7 +578,12 @@ com.superlogical.fs.drag
   declines the drop before transfer and supplies a user-facing reason.
 - Call a drop only for a block that advertises the item kinds. Call
   `com.superlogical.fs.drag` only for a block that advertises `drag: true`.
-  The study read the file browser schemas but did not drive its methods.
+- At r55 and r57 over a Unix socket, `com.superlogical.fs.drag` answered
+  for the row at the cell when it was asked, with one item that carried
+  `path`. Headings, blank rows and the footer returned no `items`. The
+  call changed no selection, focus or file. At r57 a symbolic link gave its
+  own name and path with its target's `kind`, and a link that leads nowhere
+  was refused.
 
 ### Content transfer and the revision gate
 
@@ -1532,8 +1555,9 @@ address editable. **Save** does not require a successful Test.
 
 ## Tiled pane drops
 
-Drag a tiled pane by the four-arrow handle in its header. In the same tab,
-the blue preview shows a half-tile split at an edge or a swap at the center.
+In the main workspace, drag an eligible tiled pane by its header icon or
+title. The blue preview shows a half-tile split at an edge or a swap at the
+center of a tile in the same tab.
 A short click focuses the pane. Escape, losing window focus, or switching
 sessions cancels the drag. Dropping on an edge makes an equal split without
 rebalancing the others; a same-tab swap keeps the existing split ratios and

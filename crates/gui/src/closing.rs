@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     attachments::Socket,
+    raised_robot::{FIGURE_HEIGHT, layers, raised_robot},
     settings::LastTabClosing,
     theme::{Theme, alpha, color},
     workspace::{CloseTicket, Command, Msg, SurfaceTarget, Workspace, close_history::CloseBatch},
@@ -1368,67 +1369,101 @@ impl Workspace {
     /// The stage of a session with no tabs: it says so, and offers a tab or
     /// the session's end.
     pub fn empty_stage(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        const HEADING: f32 = 28.0;
+        const BUTTON: f32 = 30.0;
+        const GAP: f32 = 14.0;
+        const BUTTONS_GAP: f32 = 18.0;
+        // The figure sits above the middle, where the eye takes it as centered.
+        const LIFT: f32 = 30.0;
+        const ROOM: f32 = 12.0 + FIGURE_HEIGHT + GAP + HEADING + BUTTONS_GAP + BUTTON + LIFT;
+
         let on_accent = theme.on_accent();
         let hover_bg = alpha(theme.text, if theme.dark { 0.12 } else { 0.10 });
-        let button = |id: &'static str| {
+        let button = |id: &'static str, label: &'static str| {
             crate::bounds::watching(
                 div()
                     .id(id)
-                    .h(px(30.0))
+                    .debug_selector(|| id.into())
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .flex_none()
+                    .h(px(BUTTON))
                     .px(px(14.0))
                     .rounded(px(7.0))
                     .text_size(px(12.5))
                     .flex()
                     .items_center()
-                    .cursor_pointer(),
+                    .gap(px(9.0))
+                    .cursor_pointer()
+                    .child(label),
                 id,
             )
         };
-        div()
-            .id("empty-session")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(14.0))
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(color(theme.muted))
-                    .child(format!("“{}” has no tabs", self.session_label())),
-            )
-            .children(self.allows_quick_command(&Command::NewTab).then(|| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        button("empty-session-new-tab")
-                            .bg(color(theme.accent))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(on_accent)
-                            .hover(|s| s.opacity(0.9))
-                            .on_click(cx.listener(|ws, _, _, cx| ws.command(Command::NewTab, cx)))
-                            .child("New Tab"),
-                    )
-                    .child(
-                        button("empty-session-close")
-                            .bg(alpha(theme.text, if theme.dark { 0.08 } else { 0.06 }))
-                            .border_1()
-                            .border_color(alpha(theme.faint, 0.25))
-                            .text_color(color(theme.text))
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(cx.listener(|ws, _, window, cx| {
-                                ws.command_in(Command::CloseSession, window, cx);
-                                cx.notify();
-                            }))
-                            .child("Close Session"),
-                    )
-            }))
-            .into_any_element()
+        let title = SharedString::from(format!("Nothing open in {}", self.session_label()));
+        let heading = div()
+            .id("empty-session-title")
+            .debug_selector(|| "empty-session-title".into())
+            .role(Role::Heading)
+            .aria_label(title.clone())
+            .flex_none()
+            .max_w_full()
+            .px(px(24.0))
+            .truncate()
+            .line_height(px(HEADING))
+            .text_size(px(19.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color(theme.text))
+            .child(title);
+        let buttons = self.allows_quick_command(&Command::NewTab).then(|| {
+            div()
+                .flex_none()
+                .mt(px(BUTTONS_GAP))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    button("empty-session-new-tab", "New Tab")
+                        .bg(color(theme.accent))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(on_accent)
+                        .hover(|s| s.opacity(0.9))
+                        .on_click(cx.listener(|ws, _, _, cx| ws.command(Command::NewTab, cx)))
+                        .children(self.keys.hint(&Command::NewTab).map(|hint| {
+                            crate::keycaps::keycaps(&hint, on_accent).debug_selector(|| "empty-session-shortcut".into())
+                        })),
+                )
+                .child(
+                    button("empty-session-close", "Close Session")
+                        .bg(alpha(theme.text, if theme.dark { 0.08 } else { 0.06 }))
+                        .border_1()
+                        .border_color(alpha(theme.faint, 0.25))
+                        .text_color(color(theme.text))
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(|ws, _, window, cx| {
+                            ws.command_in(Command::CloseSession, window, cx);
+                            cx.notify();
+                        })),
+                )
+        });
+        let figure = layers(theme.chrome, theme.text, theme.faint, self.high_contrast);
+        let column = move |area: Size<Pixels>, window: &mut Window, cx: &mut App| {
+            let roomy = area.height >= px(ROOM);
+            div()
+                .id("empty-session")
+                .size_full()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .when(roomy, |d| {
+                    let figure = raised_robot(figure, window, cx);
+                    d.pb(px(LIFT)).child(figure.debug_selector(|| "empty-session-figure".into()).mb(px(GAP)))
+                })
+                .child(heading)
+                .children(buttons)
+        };
+        container_query(column).flex_1().min_w_0().into_any_element()
     }
 }
 

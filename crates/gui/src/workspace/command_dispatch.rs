@@ -705,7 +705,7 @@ impl Workspace {
             Command::FloatTab(tab) => return self.float_tab(tab.as_deref(), cx),
             Command::ShowPaneWindow => return,
             Command::Onboarding => {
-                self.start_onboarding();
+                self.restart_onboarding();
                 return;
             }
             Command::SelectSession(id, window_id) => {

@@ -8,7 +8,10 @@ use tokio_tungstenite::tungstenite::Message;
 use super::*;
 use crate::{
     attachments::Attachments,
-    workspace::tests::{TestPeer, install_test_terminal_peer, with_test_workspace},
+    workspace::{
+        Command,
+        tests::{TestPeer, install_test_terminal_peer, with_test_workspace},
+    },
 };
 
 fn entry(id: &str, label: &str) -> SessionEntry {
@@ -119,7 +122,7 @@ async fn answer(peer: &mut TestPeer, rpc: &Value, payload: Value) {
 fn reopen_requests(name: &'static str, lists: Vec<Value>, views: Value, created: Value) {
     with_test_workspace(module_path!(), name, move |handle, app| {
         handle
-            .update(app, |ws, _, _| {
+            .update(app, |ws, window, cx| {
                 let (rt, mut peer) = install_test_terminal_peer(ws);
                 let ctl = ws.installed_control().cloned().unwrap();
                 crate::workspace::tests::show_test_session(ws, "main");
@@ -130,7 +133,11 @@ fn reopen_requests(name: &'static str, lists: Vec<Value>, views: Value, created:
                     .iter()
                     .map(|s| entry(s["session_id"].as_str().unwrap(), s["label"].as_str().unwrap()))
                     .collect();
-                ws.start_onboarding();
+                if name == "opening_it_again_starts_over" {
+                    ws.command_in(Command::Onboarding, window, cx);
+                } else {
+                    ws.start_onboarding();
+                }
                 let (mut seen, mut listed) = (Vec::new(), 0);
                 rt.block_on(async {
                     loop {
@@ -179,6 +186,12 @@ fn assert_requests(name: &str, seen: &[Value]) {
             let focus = &seen.iter().find(|rpc| rpc["method"] == "session.focus_block").unwrap()["payload"];
             assert_eq!((&focus["session_id"], &focus["block_id"]), (&json!("renamed"), &json!("walk")));
             assert_eq!(last["payload"]["session_id"], "renamed");
+        }
+        "opening_it_again_starts_over" => {
+            const SET_STEP: &str = "com.superlogical.onboarding.set_step";
+            assert_eq!(methods(seen), ["session.list", SET_STEP, "session.focus_block", "session.attach"], "{seen:#?}");
+            let step = &seen.iter().find(|rpc| rpc["method"] == SET_STEP).unwrap()["payload"];
+            assert_eq!(*step, json!({"session_id": "left", "block_id": "walk", "args": {"step": ""}}));
         }
         "a_session_a_peer_creates_during_the_list_is_used_not_duplicated" => {
             // The first list predates the peer's create; the second sees it.
@@ -235,6 +248,18 @@ fn a_walkthrough_in_any_session_is_shown_where_it_is() {
             "left": view_of(&[("agent", SHELL)]),
             "renamed": view_of(&[("walk", FLAVOR)]),
         }),
+        json!({}),
+    );
+}
+
+#[::core::prelude::v1::test]
+fn opening_it_again_starts_over() {
+    reopen_requests(
+        "opening_it_again_starts_over",
+        vec![
+            json!({"sessions": [{"session_id": "main", "label": "Main"}, {"session_id": "left", "label": SESSION_LABEL}]}),
+        ],
+        json!({"main": view_of(&[("m1", SHELL)]), "left": view_of(&[("walk", FLAVOR)])}),
         json!({}),
     );
 }

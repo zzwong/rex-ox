@@ -105,6 +105,11 @@ impl GridView {
         self.link_view.is_some_and(|view| view.is_current(term, self.fraction > 0.0, row))
     }
 
+    #[cfg(test)]
+    pub(crate) fn cell_center(self, x: u16, y: u16) -> Point<Pixels> {
+        self.origin + point(self.cell_w * (f32::from(x) + 0.5), self.line_h * (f32::from(y) + 0.5))
+    }
+
     pub(super) fn report_hit(self, at: Point<Pixels>) -> Option<MouseHit> {
         // Program reports refer to the aligned grid, not translated history.
         (!self.projected).then(|| MouseHit {
@@ -114,6 +119,16 @@ impl GridView {
             ),
             painted_cell_px: self.painted_cell_px,
         })
+    }
+
+    /// The cell a report names, if the first line and that row still show what was painted.
+    pub(super) fn listed_cell(self, term: &Term, at: Point<Pixels>) -> Option<(u16, u16)> {
+        let (x, y) = self.report_hit(at)?.cells;
+        (self.fraction == 0.0
+            && self.clip.contains(&at)
+            && self.link_cell_is_current(term, 0)
+            && self.link_cell_is_current(term, y as i32))
+        .then_some((x as u16, y as u16))
     }
 
     pub(super) fn cell(self, p: Point<Pixels>, translated: bool) -> PanePoint {
@@ -589,6 +604,7 @@ impl Workspace {
         &mut self,
         bounds: Bounds<Pixels>,
         stage_bounds_moving: bool,
+        toolbar_layout_changed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> StageHits {
@@ -699,6 +715,14 @@ impl Workspace {
             self.surface.stage_zoom = zoom.map(str::to_owned);
         }
         let tab_changed = window_id != self.surface.stage_window;
+        let stage_reframed = (toolbar_layout_changed || (stage_bounds_moving && area_moved))
+            && !zoom_changed
+            && placement.panes.iter().map(|(block, _)| block).eq(self
+                .surface
+                .placement
+                .panes
+                .iter()
+                .map(|(block, _)| block));
         if tab_changed {
             // A new tab slides in from the side it sits on in the sidebar.
             let old_index = self
@@ -891,6 +915,14 @@ impl Workspace {
                 continue;
             }
             match self.surface.pane_motion.get_mut(block) {
+                // A moving sidebar changes the stage's scale, but the gaps between panes stay fixed.
+                Some(s)
+                    if stage_reframed
+                        && s.settled()
+                        && placement.same_pane_geometry(&self.surface.placement, block) =>
+                {
+                    s.snap(*rect);
+                }
                 Some(s) => relaid |= s.set_as(*rect, feel),
                 None => {
                     relaid = true;

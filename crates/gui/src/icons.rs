@@ -71,12 +71,10 @@ icon_assets!(
         Move,
         Package,
         Palette,
-        PanelBottom,
         PanelLeft,
         PanelLeftClose,
         PanelRight,
         PanelRightClose,
-        PanelTop,
         Pencil,
         Play,
         Plug,
@@ -187,7 +185,11 @@ impl AssetSource for AppIcons {
         if let Some(svg) = crate::glyphs::load(path).or_else(mask) {
             return Ok(Some(Cow::Borrowed(svg)));
         }
-        if let Some(svg) = scaled_reflection(path).or_else(|| crate::chrome::pie_svg(path)) {
+        if let Some(svg) = scaled_reflection(path)
+            .or_else(|| crate::chrome::pie_svg(path))
+            .or_else(|| crate::settings_window::drawings::svg(path))
+            .or_else(|| crate::raised_robot::load(path))
+        {
             return Ok(Some(Cow::Owned(svg)));
         }
         match RexIcons.load(path)? {

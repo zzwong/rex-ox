@@ -15,7 +15,7 @@ use rex_core::{
 use serde_json::{Value, json};
 
 use super::{FLAVOR, SESSION_LABEL, WALKTHROUGH_TITLE, first_name, is_onboarding, tab_title};
-use crate::workspace::Workspace;
+use crate::workspace::{Msg, Workspace};
 
 /// Where Open Onboarding Session goes.
 #[derive(Debug, PartialEq)]
@@ -78,6 +78,15 @@ impl Workspace {
     /// session named for it, else in a new session. The session it was
     /// opened from is where finishing returns to.
     pub fn start_onboarding(&mut self) {
+        self.show_onboarding(false);
+    }
+
+    /// Open Onboarding Session, which starts over from the first page.
+    pub fn restart_onboarding(&mut self) {
+        self.show_onboarding(true);
+    }
+
+    fn show_onboarding(&mut self, from_the_start: bool) {
         self.onboarding_themes.reset();
         if self.installed_control().is_none() || self.is_switching() {
             return;
@@ -92,6 +101,7 @@ impl Workspace {
         let user = std::env::var("USER").unwrap_or_default();
         let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
         let window_label = tab_title(first_name(&passwd, &user).as_deref());
+        let steps = self.msg_tx.clone();
         self.spawn_session_switch(None, move |socket| async move {
             // The server's list, not this window's, which can trail a session closed elsewhere.
             let (sessions, _) = socket.list_sessions().await?;
@@ -116,6 +126,13 @@ impl Workspace {
             }
             match found {
                 Reopen::Found { session, block } => {
+                    if from_the_start {
+                        let first = json!({"session_id": session, "block_id": block, "args": {"step": ""}});
+                        // If this fails, the walkthrough still opens on the step it had.
+                        if socket.call("com.superlogical.onboarding.set_step", first).await.is_ok() {
+                            let _ = steps.send(Msg::OnboardingStep { block: block.clone(), step: String::new() });
+                        }
+                    }
                     // Its tab need not be the session's active one. If the
                     // focus fails, the session still opens on its own tab.
                     let focus = FocusRequest::Block(block);

@@ -518,7 +518,7 @@ impl Workspace {
                 || self.focus_navigation.in_flight()
                 || self.main_tab_move_pending()
                 || self.float_tab_in_progress()
-                || self.shown_pane_drop_pending())
+                || self.pane_drop_in_progress())
     }
 
     pub(super) fn reconcile_ordinary_pane_focus(&mut self, revision: u64) {

@@ -415,6 +415,7 @@ impl Render for OpenPrompt {
         div().size_full().child(div().size_full().bg(opaque_grey(0.5, 0.6)).absolute().top_0().left_0()).child(
             div()
                 .size_full()
+                .occlude()
                 .absolute()
                 .top_0()
                 .left_0()

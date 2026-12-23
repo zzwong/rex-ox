@@ -486,12 +486,12 @@ fn pick_tab_tile<'a>(
     let mut order = focused.into_iter().chain(blocks.iter().copied().filter(|b| Some(*b) != focused));
     let lead = order.next();
     let lead_mark = lead.and_then(&mut mark_for);
-    let (block, mark) = if matches!(lead_mark, Some(TabMark::Known(_) | TabMark::Block(_))) {
+    let (block, mark) = if matches!(lead_mark, Some(TabMark::Known(_) | TabMark::Block(_) | TabMark::FileBrowser)) {
         (lead, lead_mark)
     } else {
         order
             .find_map(|block| match mark_for(block) {
-                mark @ Some(TabMark::Known(_) | TabMark::Block(_)) => Some((Some(block), mark)),
+                mark @ Some(TabMark::Known(_) | TabMark::Block(_) | TabMark::FileBrowser) => Some((Some(block), mark)),
                 _ => None,
             })
             .unwrap_or((lead, lead_mark))
