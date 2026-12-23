@@ -923,22 +923,26 @@ class ProductDrag(DragCheck):
                               [row["window_id"] for row in self.view(destination)["windows"]] == order)
                 self.wait_for("the temporary attachment to go away", lambda: self.resources()[2][source] == attached)
                 self.bounds.wait_gone(f"cached:{len(source)}:{source}:{tab}")
-                self.bounds.wait_for("w:" + active[self.sid])
-                need(all(self.view(sid)["active_window_id"] == wid for sid, wid in active.items()),
-                     "the drop changed an active tab")
+                self.bounds.wait_for("w:" + tab)
+                self.wait_for("the hidden move to select the moved tab", lambda:
+                              self.view(destination)["active_window_id"] == tab)
+                need(all(self.view(sid)["active_window_id"] == wid for sid, wid in active.items() if sid != destination),
+                     "the drop changed another session's active tab")
                 landed = View.read(self.observer, destination)
                 need(landed.panes[tab] == origin.panes[tab], "the drop changed the moved tab's panes")
                 need(terminal_state(destination, pane) == (pid, output), "the drop changed the pane's process or output")
                 after = fixture.sample(time.monotonic() + 8, self.lab.check_interrupt)
-                need(after.grid == sample.grid and after.counts == sample.counts == (0, 0, 0),
-                     "the hidden drop changed the PTY grid or sent terminal input")
+                need(after.counts == sample.counts == (0, 0, 0), "the hidden drop sent terminal input")
                 requests = self.requests(positions)
                 source_requests = requests["A"]
-                mutations = [name for name in source_requests if name not in TRANSFER_FOLLOWUPS]
-                need(mutations == ["session.attach", "session.transfer_window", "session.detach"],
+                mutations = [name for name in source_requests if name not in TRANSFER_FOLLOWUPS | LOCAL_WINDOW_FOLLOWUPS]
+                need(mutations[:4] == ["session.attach", "session.transfer_window", "session.detach", "session.focus_window"]
+                     and all(name in TRANSFER_SWITCH - {"session.focus_window"} for name in mutations[4:]),
                      f"unexpected hidden drop requests: {requests}")
                 emit(phase="product", backend=self.backend, revision=self.args.revision, layout=layout,
                      case="hidden-to-hidden" if anchor is None else "hidden-to-shown", status="pass", requests=requests)
+                if destination != self.sid:
+                    self.show_cached_tab(self.sid, active[self.sid])
         finally:
             self.observer.call("session.destroy", session_id=transit)
 
