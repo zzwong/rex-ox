@@ -2460,17 +2460,18 @@ a tie differently from Rex.
 
 ## Verification
 
-For current behavior checks, use 1.1.0-snapshot.3750 at the default r67
-and pinned r57 through r66, and 1.1.0-preview.3 at the default r65. Use
-1.1.0-preview.1 and 1.1.0-snapshot.3518 at the default r57 and pinned r55 and r56, 1.1.0-snapshot.3555 at the
-default r57, 1.0.2-snapshot.3468 at the default r55 and pinned r47 through
-r54, 1.0.2-snapshot.3416 at the default r50, 1.0.2-snapshot.3317 at the default r47 and pinned r41
-through r46, 1.0.2-preview.3 at the default r41,
-1.0.2-snapshot.3126 at the default r40, 1.0.2-snapshot.3099 at the default
-r39 and pinned r32 and r33, stable 1.0.1 at the default r31 and pinned r28,
-r29 and r30, preview.25 at r24, snapshot.2683 at r25 and r20, and
-snapshot.2742 at r27 and pinned r26 (see [the lab kit](lab.md)). The table
-lists tested server builds, including builds below the r20 client floor.
+For current behavior checks, use 1.1.0-snapshot.3750 at the default r67 and
+pinned r57 through r66, and 1.1.0-preview.3 at the default r65. Use
+1.1.0-preview.1 and 1.1.0-snapshot.3518 at the default r57 and pinned r55
+and r56, 1.1.0-snapshot.3555 at the default r57, 1.0.2-snapshot.3468 at the
+default r55 and pinned r47 through r54, 1.0.2-snapshot.3416 at the default
+r50, 1.0.2-snapshot.3317 at the default r47 and pinned r41 through r46,
+1.0.2-preview.3 at the default r41, 1.0.2-snapshot.3126 at the default r40,
+1.0.2-snapshot.3099 at the default r39 and pinned r32 and r33, stable 1.0.1
+at the default r31 and pinned r28, r29 and r30, preview.25 at r24,
+snapshot.2683 at r25 and r20, and snapshot.2742 at r27 and pinned r26 (see
+[the lab kit](lab.md)). The table lists tested server builds, including
+builds below the r20 client floor.
 
 | Server | Build | Advertised | Selected |
 | --- | --- | --- | --- |
@@ -2766,9 +2767,10 @@ The same file holds more opt-in probes, run the same way by name:
   snapshot.3416 at r47 and r50, snapshot.3468 at r47 through r55,
   1.1.0-preview.1 at r55 through r57 and 1.1.0-snapshot.3518 at r57. The
   probe also accepts snapshot.3555 at r57, 1.1.0-preview.3 at r65 and
-  1.1.0-snapshot.3750 at r57 through r67. For the stable refusal controls, cap at r29 or r27. For servers without these
-  methods, use snapshot.2742 at r27 or snapshot.2683 capped at r20. Never
-  run it on a server with a pairing window or paired devices.
+  1.1.0-snapshot.3750 at r57 through r67. For the stable refusal controls,
+  cap at r29 or r27. For servers without these methods, use snapshot.2742 at
+  r27 or snapshot.2683 capped at r20. Never run it on a server with a
+  pairing window or paired devices.
 
 The relay path must be unused before each run. Finish with `lab down`, then
 remove the lab's directory. The probe never uses the default socket.
