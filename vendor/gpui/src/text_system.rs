@@ -311,6 +311,11 @@ impl TextSystem {
         Ok(())
     }
 
+    /// Returns the private missing-glyph font's ID if it has been loaded.
+    pub fn missing_glyph_font(&self) -> Option<FontId> {
+        self.platform_text_system.missing_glyph_font()
+    }
+
     /// Takes the receiver for missing-glyph reports.
     ///
     /// Only one receiver is available for each text system. Returns `None` when

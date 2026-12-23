@@ -108,6 +108,10 @@ Its unit tests cover both tree items and buttons with all three property values.
    `src/text_system.rs`. A font set that resolved before resolves the same
    way. Apply with renderer entry 15. Remove both when GPUI starts with only
    an unlisted family installed.
+10. `gpui-0.3.0-missing-glyph-font.patch` lets an application supply one
+    private face and a character filter before first layout. It exposes the
+    private font ID so terminal paint can fit its icons without changing the
+    grid. Apply with renderer entry 16.
 
 ## Linux platform
 
@@ -281,6 +285,13 @@ which has no 0.3.0 revision. The patch series is:
     `cargo test --locked -p rex-gui --test ui_font_fallback`, which sets a
     longer budget so a busy machine does not change the chosen font. Remove
     with GPUI core entry 9.
+16. `gpui_renderer_wgpu-0.3.0-missing-glyph-font.patch` parses the private
+    face only on an eligible missing character and keeps it out of the
+    ordinary font database. It fills unresolved glyphs after installed,
+    listed and emoji fallback and keeps the original vertical metrics.
+    Apply after renderer entry 15 and GPUI core entry 10. Run
+    `cargo test --locked -p rex-gui --bin rex-gui terminal_icons::tests`.
+    Remove both patches when GPUI offers an equivalent private fallback.
 
 The `gpui-base` fork stops caret timers in inactive windows and reports
 disabled and read-only states on the editor's accessibility node. The frame

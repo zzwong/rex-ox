@@ -101,6 +101,11 @@ impl RowRuns<'_> {
         self.paper.within(self.cols.clone())
     }
 
+    pub fn same_paper(&self, a: u16, b: u16) -> bool {
+        let paper_at = |col| self.cols.contains(&col).then(|| self.paper.at(col));
+        paper_at(a) == paper_at(b)
+    }
+
     pub fn ink_at(&self, col: u16) -> Option<Rgb> {
         self.ink.filter(|_| self.cols.contains(&col)).map(|ink| ink.at(col))
     }

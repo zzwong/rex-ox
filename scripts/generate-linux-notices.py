@@ -96,10 +96,12 @@ def embedded_assets(directory):
     # Theme files carry Ghostty's theme names, which have no extension.
     if directory.name == "themes":
         return [path for path in directory.iterdir() if path.is_file() and path.name != "SOURCES.md"]
+    if directory.name == "fonts":
+        return list(directory.glob("*.ttf"))
     return list(embedded_svgs(directory))
 
 
-ASSET_KINDS = ("marks", "glyphs", "themes")
+ASSET_KINDS = ("marks", "glyphs", "themes", "fonts")
 
 
 def reviewed_file_sets(packages, kit, icons):
@@ -108,6 +110,7 @@ def reviewed_file_sets(packages, kit, icons):
         kind: (assets / kind, embedded_assets(assets / kind) + [assets / kind / "SOURCES.md"])
         for kind in ASSET_KINDS
     }
+    sets["fonts"][1].append(assets / "fonts/NOTICES.txt")
     masks = assets / "settings"
     launcher = ROOT / "packaging/linux/icons/hicolor"
     sets.update({
@@ -147,12 +150,15 @@ def asset_notices(selected, defaults):
     for kind in ASSET_KINDS:
         directory = ROOT / "crates/gui/assets" / kind
         source = read(directory / "SOURCES.md")
-        row = r"^\| `([^`]+)` \|" if kind == "themes" else r"^\| `([^`]+\.svg)` \|"
+        pattern = {"themes": r"[^`]+", "fonts": r"[^`]+\.ttf"}.get(kind, r"[^`]+\.svg")
+        row = rf"^\| `({pattern})` \|"
         listed = set(re.findall(row, source, re.M))
         present = {path.relative_to(directory).as_posix() for path in embedded_assets(directory)}
         if listed != present:
             raise ValueError(f"{kind}/SOURCES.md does not cover the embedded files")
         print(f"\n{source}")
+        if kind == "fonts":
+            print(f"\n{read(directory / 'NOTICES.txt')}")
         if kind == "marks":
             mit = re.search(r"```\n(MIT License\n.*?)\n```", source, re.S).group(1)
             print("\nPrimer Octicons (copilot.svg), full MIT notice:\n")
