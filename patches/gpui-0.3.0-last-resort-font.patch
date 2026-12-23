@@ -1,0 +1,38 @@
+diff --git a/vendor/gpui/src/platform.rs b/vendor/gpui/src/platform.rs
+index 94bc29ef..b4327ff2 100644
+--- a/vendor/gpui/src/platform.rs
++++ b/vendor/gpui/src/platform.rs
+@@ -1708,6 +1708,10 @@ pub trait PlatformTextSystem: Send + Sync {
+     fn all_font_names(&self) -> Vec<String>;
+     /// Get the font ID for a font descriptor.
+     fn font_id(&self, descriptor: &Font) -> Result<FontId>;
++    /// Get any installed font that can draw text, for when no fallback family is installed.
++    fn last_resort_font_id(&self, _descriptor: &Font) -> Option<FontId> {
++        None
++    }
+     /// Prewarm any system font caches needed to shape text.
+     fn prewarm_fonts(&self, _font_ids: &[FontId]) {}
+     /// Get metrics for a font.
+diff --git a/vendor/gpui/src/text_system.rs b/vendor/gpui/src/text_system.rs
+index b42d7622..1bbbe7d0 100644
+--- a/vendor/gpui/src/text_system.rs
++++ b/vendor/gpui/src/text_system.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ mod font_fallbacks;
+ mod font_features;
+ mod line;
+@@ -613,7 +615,11 @@ impl TextSystem {
+             if let Some(font_id) = lookup_font(font) {
+                 Some(font_id)
+             } else {
+-                let font_id = self.fallback_font_stack.iter().find_map(lookup_font);
++                let font_id = self
++                    .fallback_font_stack
++                    .iter()
++                    .find_map(lookup_font)
++                    .or_else(|| self.platform_text_system.last_resort_font_id(font));
+                 if let Some(font_id) = font_id {
+                     font_ids.with_upgraded(|font_ids| {
+                         font_ids.insert(font.clone(), CachedFont::Fallback(font_id));

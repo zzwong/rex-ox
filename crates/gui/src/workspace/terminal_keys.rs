@@ -216,7 +216,11 @@ impl Workspace {
             && self.chosen_pane() == Some(block)
             && self.pending_pane_focus().is_none()
             && !self.focus_order.pending(self.accepted_epoch())
-            && !self.is_switching()
+            && self.can_address_terminal_key(block)
+    }
+
+    fn can_address_terminal_key(&self, block: &str) -> bool {
+        !self.is_switching()
             && !self.has_chosen_host_switch()
             && !self.session_input_paused()
             && !self.switch_input_waiting()
@@ -281,6 +285,25 @@ impl Workspace {
         });
     }
 
+    // Confirmation can precede both the last queued key and the first paint of the chosen pane.
+    fn clicked_key_focus(&self, pending: Option<&FocusReply>) -> Option<FocusReply> {
+        let choice = self.local_pane_focus.as_ref()?;
+        let block = choice.block.as_deref()?;
+        if self.ordered_tx.is_none() || self.has_presenter_windows() || !self.can_address_terminal_key(block) {
+            return None;
+        }
+        let revision = *choice.revision.borrow();
+        match revision {
+            None => pending.cloned(),
+            Some(super::FocusView::Confirmed(at)) if !self.announced_after(self.shown_id(), at) => {
+                let matches =
+                    at > self.view_floor() || choice.confirmed_at(self.snapshot(), self.stage_focused_block());
+                matches.then(|| pending.unwrap_or(&choice.revision).clone())
+            }
+            _ => None,
+        }
+    }
+
     fn send_ordinary_key(
         &mut self,
         key: RexKey,
@@ -294,7 +317,22 @@ impl Workspace {
         {
             return;
         }
-        if self.displayed.awaiting_view_paint() {
+        let refreshing = self.displayed.awaiting_view_paint();
+        let handing_off = if refreshing {
+            self.displayed.prompt_refresh()
+        } else {
+            self.focus_order.pane_input_pending(self.accepted_epoch())
+        };
+        if handing_off
+            && key.action == "press"
+            && prefix.is_empty()
+            && let Some(focus) = self.clicked_key_focus(reply.as_ref())
+        {
+            self.send_key_after_focus_on(self.accepted_epoch(), key, prefix, physical, Some(focus));
+            self.note_pane_key();
+            return;
+        }
+        if refreshing {
             let target = self.main_surface_target(cx);
             self.send_main_surface_key(target, key, prefix, physical, cx);
             return;

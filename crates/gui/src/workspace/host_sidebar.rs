@@ -1008,9 +1008,9 @@ fn build_observed_inputs(snapshot: &HostSnapshot, limit: u8, prefer_generated: b
 fn cached_icons(tab: &CachedTab, activity: &crate::activity::Activity, limit: u8) -> Vec<Option<TabMark>> {
     let focused = tab.focused_block_id.as_ref();
     let blocks = focused.into_iter().chain(tab.blocks.iter().filter(|b| Some(*b) != focused));
-    let programs = blocks.map(|b| match tab.interface(b).view() {
-        rex_core::block_view::View::Terminal => activity.tab_mark(b),
-        view => Some(TabMark::Block(view)),
+    let programs = blocks.map(|b| {
+        let p = crate::block_view::interface_presentation(&tab.interface(b), None);
+        crate::toolbar::tab_mark_for_presentation(&p, activity.tab_mark(b))
     });
     crate::toolbar::select_tab_icons(programs, limit)
 }
