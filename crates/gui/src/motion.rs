@@ -83,12 +83,12 @@ pub const PANE_SPLIT: Feel = Feel::Span(0.15);
 pub const PANE_CLOSE: Feel = Feel::Span(0.20);
 pub const PANE_ZOOM: Feel = Feel::Span(0.25);
 pub const PANE_RESTORE: Feel = Feel::Span(0.35);
-/// The outline of the pane a dragged file would drop into.
-pub const DRAG_PILL: Feel = Feel::Span(0.05);
 /// The active pane highlight fading out on one pane while it fades in on the next.
 pub const HIGHLIGHT_FADE: Feel = Feel::Span(0.35);
 /// A session's tab rows folding away or opening out, and its chevron.
 pub const SESSION_FOLD: Feel = Feel::Span(0.13);
+/// The pill around a pane's title fading in, and the outline of the pane a dragged file would drop into.
+pub const DRAG_PILL: Feel = Feel::Span(0.05);
 /// A toolbar tab growing from nothing or shrinking back to it.
 pub const TOOLBAR_TAB: Feel = Feel::Span(0.27);
 

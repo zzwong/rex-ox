@@ -39,6 +39,7 @@ impl Workspace {
         };
         let Some(frame) = frame else {
             if fenced && !self.displayed.awaiting_view_paint() {
+                self.reconcile_ordinary_pane_focus(self.view_floor());
                 self.wake_directional_holds();
             }
             return;
@@ -136,7 +137,11 @@ impl Workspace {
             self.clear_key_repeat();
         }
         let rev = arriving.revision();
-        self.reconcile_ordinary_pane_focus(rev);
+        // Keep the click receipt until the new pane can take ordinary keys.
+        let clicked = local && self.local_pane_focus.as_ref().is_some_and(|focus| focus.block.is_some());
+        if !clicked || !self.displayed.awaiting_view_paint() {
+            self.reconcile_ordinary_pane_focus(rev);
+        }
         crate::attention::reassign_pending_tabs(&mut self.outcomes, arriving);
         let cleanup = self.ends.cleanup_revision(
             &self.implicit_end,

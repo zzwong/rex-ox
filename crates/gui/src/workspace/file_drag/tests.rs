@@ -87,7 +87,7 @@ fn with_lab(name: &str, revision: u64, test: impl FnOnce(&mut Lab<'_>)) {
                         let mut block = shell.clone();
                         block["block_id"] = json!(id);
                         block["flavor"] = json!(flavor);
-                        block["drag"] = json!(flavor == BROWSER);
+                        block["drag"] = json!(flavor == FILE_BROWSER);
                         block
                     };
                     let split = |before: Value, after: Value| {
@@ -96,8 +96,8 @@ fn with_lab(name: &str, revision: u64, test: impl FnOnce(&mut Lab<'_>)) {
                     let mut view = json!({"session_id": "fixture", "revision": 1,
                         "active_window_id": "w1", "windows": [{"window_id": "w1", "focused_block_id": "files", "layers": [{
                             "layer_id": "base", "kind": "tiled",
-                            "blocks": [block("files", BROWSER), block("shell", session::SHELL_FLAVOR),
-                                block("other", BROWSER), block("second", session::SHELL_FLAVOR)],
+                            "blocks": [block("files", FILE_BROWSER), block("shell", session::SHELL_FLAVOR),
+                                block("other", FILE_BROWSER), block("second", session::SHELL_FLAVOR)],
                             "layout": split(json!({"block_id": "files"}),
                                 split(json!({"split": {"direction": "vertical", "ratio": 0.5,
                                     "before": {"block_id": "shell"}, "after": {"block_id": "second"}}}),

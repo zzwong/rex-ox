@@ -20,6 +20,7 @@ use super::{
     tiled_drag::{DROP_BLUE, ghost, past_threshold},
 };
 use crate::{
+    block_view::FILE_BROWSER,
     dirs, header,
     icons::{IconName, compact},
     links,
@@ -29,7 +30,6 @@ use crate::{
 };
 
 pub(super) const METHOD: &str = "com.superlogical.fs.drag";
-const BROWSER: &str = "com.superlogical.fs.browser";
 pub(super) const MIN_REVISION: u64 = 55;
 /// Quick replies would otherwise flash the chip.
 const FILE_CHECK_DELAY: Duration = Duration::from_millis(150);
@@ -260,7 +260,7 @@ impl Workspace {
     fn file_pane_ready(&self, block: &str, browser: bool) -> bool {
         let Some(raw) = self.snapshot().block(block).map(|b| b.raw()) else { return false };
         let role = if browser {
-            raw["flavor"] == BROWSER && raw["drag"] == true && self.chosen_pane() == Some(block)
+            raw["flavor"] == FILE_BROWSER && raw["drag"] == true && self.chosen_pane() == Some(block)
         } else {
             raw["flavor"] == session::SHELL_FLAVOR && raw["drop"].as_array().is_some_and(|kinds| !kinds.is_empty())
         };

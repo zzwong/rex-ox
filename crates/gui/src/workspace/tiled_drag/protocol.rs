@@ -209,6 +209,7 @@ pub enum Update {
         pending: u64,
         block: String,
         window: Option<String>,
+        noted: oneshot::Sender<()>,
     },
     CrossFinished {
         control_id: u64,
@@ -363,14 +364,17 @@ impl PaneDrop {
         if let Some(cross) = cross {
             let (view, error) = cross
                 .finish(&self, ctl, first, |holder, window| {
+                    let (noted, paused) = oneshot::channel();
                     if let Some(pending) = self.pending {
                         let _ = replies.send(Msg::PaneDrop(Update::Holder {
                             control_id,
                             pending,
                             block: holder.to_owned(),
                             window: window.map(str::to_owned),
+                            noted,
                         }));
                     }
+                    paused
                 })
                 .await;
             let create_notice = error.as_ref().and_then(|error| {
@@ -618,8 +622,9 @@ impl Workspace {
                     }
                 }
             }
-            Update::Holder { control_id, pending, block, window } => {
+            Update::Holder { control_id, pending, block, window, noted } => {
                 self.note_pane_drop_holder(control_id, pending, block, window);
+                let _ = noted.send(());
             }
             Update::CrossFinished { control_id, job, view, error } => {
                 self.finish_cross_tab_drop(control_id, &job, view, error);
@@ -646,6 +651,9 @@ impl Workspace {
 
 #[cfg(test)]
 mod cross_tests;
+
+#[cfg(test)]
+mod pause_tests;
 
 #[cfg(test)]
 mod tests {

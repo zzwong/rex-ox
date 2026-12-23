@@ -68,6 +68,7 @@ mod popover;
 mod program_gallery;
 mod qr;
 mod quick_terminal;
+mod raised_robot;
 mod remote;
 mod rename;
 mod resize_preview;
@@ -271,6 +272,9 @@ fn main() -> Result<ExitCode> {
     // SAFETY: Neither the Tokio runtime nor any other threads have started.
     let (platform, pane_clipboard) =
         unsafe { gpui_linux::current_platform_with_pane_clipboard(false, activation_token) };
+    if platform.text_system().last_resort_font_id(&gpui_kit::Font::default()).is_none() {
+        bail!("no usable font is installed; install one, such as DejaVu Sans, and start rex-gui again");
+    }
     let platform: Rc<dyn gpui_kit::Platform> = if quiet {
         Rc::new(updates::restart::quiet::RestorePlatform(platform, Cell::new(targets.as_ref().map_or(0, Vec::len))))
     } else {
