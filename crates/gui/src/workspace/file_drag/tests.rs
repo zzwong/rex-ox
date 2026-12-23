@@ -612,7 +612,7 @@ fn the_chip_and_outline_follow_the_drag() {
 }
 
 /// The reports clicks, a small move across a cell edge and a drag write, with the lookups left out.
-fn reports(lab: &mut Lab<'_>) -> (Vec<String>, usize) {
+fn reports(lab: &mut Lab<'_>, count: usize) -> (Vec<String>, usize) {
     let (center, shell) = (lab.row(NOTES), lab.center("shell"));
     let edge = (lab.ws(|ws, _| ws.surface.painted_grids["files"].cell_center(7, NOTES)) + center) / 2.;
     let (at, near) = (edge - point(px(1.), px(0.)), edge + point(px(1.), px(0.)));
@@ -623,7 +623,8 @@ fn reports(lab: &mut Lab<'_>) -> (Vec<String>, usize) {
     lab.input([press(1), motion(near, LEFT), up(near), press(1), up(at), press(2), up(at)]);
     lab.input([press(1), motion(shell, LEFT), up(shell)]);
     let (mut writes, mut lookups) = (Vec::new(), 0);
-    while let Some(request) = lab.next() {
+    // A busy machine can go quiet before the last report arrives.
+    while let Some(request) = if writes.len() < count { Some(lab.request()) } else { lab.next() } {
         if request["method"] == METHOD {
             lookups += 1;
             lab.reply(&request, json!({}));
@@ -642,12 +643,12 @@ fn clicks_and_small_moves_send_the_same_reports_as_an_older_server() {
     let (press, release) = ("\x1b[<0;7;3M", "\x1b[<0;7;3m");
     let clicks = [press, "\x1b[<32;8;3M", "\x1b[<0;8;3m", press, release, press, release];
     with_lab("clicks_and_small_moves_send_the_same_reports_as_an_older_server", API_REVISION, |lab| {
-        let (writes, lookups) = reports(lab);
+        let (writes, lookups) = reports(lab, 9);
         assert_eq!(writes[..7], clicks);
         assert_eq!((&writes[7..], lookups > 0), (&[press.to_owned(), release.to_owned()][..], true));
         for (key, value) in [("drag", json!(false)), ("flavor", json!("com.example.program"))] {
             lab.set(0, key, value);
-            let (writes, lookups) = reports(lab);
+            let (writes, lookups) = reports(lab, 10);
             assert_eq!((&writes[..7], lookups), (&clicks.map(str::to_owned)[..], 0));
             assert!(writes[8].starts_with("\x1b[<32;") && writes[9].ends_with('m'), "{writes:?}");
             lab.set(0, "drag", json!(true));
@@ -658,7 +659,7 @@ fn clicks_and_small_moves_send_the_same_reports_as_an_older_server() {
 #[::core::prelude::v1::test]
 fn an_older_server_gets_the_whole_drag() {
     with_lab("an_older_server_gets_the_whole_drag", MIN_REVISION - 1, |lab| {
-        let (writes, lookups) = reports(lab);
+        let (writes, lookups) = reports(lab, 10);
         assert_eq!((writes.len(), lookups), (10, 0));
         assert!(writes[8].starts_with("\x1b[<32;"), "{writes:?}");
     });
