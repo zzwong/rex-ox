@@ -1,12 +1,15 @@
+use serde_json::json;
+
 use super::*;
 use crate::{
     integrations::parse_status_json,
     motion::Style,
     onboarding::{
         MigrationChoice,
-        steps::tests::{draw, rest, step, with_walkthrough},
+        steps::tests::{draw, drawn, load_themes, rest, step, with_walkthrough},
     },
     settings::{ColorScheme, ToolbarLayout},
+    workspace::tests::{bootstrap_test_control, show_test_snapshot, test_control_peer},
 };
 
 fn press(cx: &mut VisualTestContext, key: &'static str) {
@@ -111,18 +114,7 @@ fn the_pane_gets_the_keys_when_the_control_that_had_them_goes() {
 fn arrow_keys_pick_how_the_app_looks() {
     with_walkthrough(module_path!(), "arrow_keys_pick_how_the_app_looks", Style::Off, |workspace, cx| {
         show(workspace, cx, "appearance");
-        // The themes load on another thread.
-        for _ in 0..200 {
-            cx.run_until_parked();
-            draw(cx);
-            let has = |ws: &mut Workspace, _: &mut Window, _: &mut Context<Workspace>| {
-                ws.current_stops().is_some_and(|stops| stops.order.iter().any(|(id, _)| *id == "onboarding-themes"))
-            };
-            if workspace.update(cx, has).unwrap() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        load_themes(workspace, cx);
         let picked = |cx: &mut VisualTestContext| {
             workspace
                 .update(cx, |ws, _, _| (ws.settings.color_scheme, ws.settings.toolbar_layout, ws.saved_theme_name()))
@@ -169,23 +161,123 @@ fn the_ring_shows_for_the_keyboard_and_scrolls_into_view() {
         show(workspace, cx, "appearance");
         workspace.update(cx, |ws, _, _| ws.settings.toolbar_layout = ToolbarLayout::Above).unwrap();
         draw(cx);
-        let rings = |cx: &mut VisualTestContext| {
-            let ink = workspace.update(cx, |ws, _, _| color(Theme::ink_on(ws.interface_theme().bg))).unwrap();
-            cx.update(|window, _| {
-                let quads = window.painted_quads();
-                let ring = quads.iter().filter(|q| q.border_color == ink && q.border_widths.top.0 > 0.0);
-                ring.map(|q| (q.bounds, q.content_mask.bounds)).collect::<Vec<_>>()
-            })
-        };
-        assert!(rings(cx).is_empty());
+        assert!(rings(workspace, cx).is_empty());
         press(cx, "tab");
         press(cx, "tab");
         rest(cx);
-        let rings = rings(cx);
-        // A border is drawn a side at a time, each side in a mask of its own.
-        let (ring, first) = rings.first().copied().expect("a ring");
-        assert!(rings.iter().all(|(bounds, _)| *bounds == ring), "{rings:?}");
-        let view = rings.iter().fold(first, |view, (_, mask)| view.union(mask));
-        assert_eq!(view, ring, "the page hides part of the ring");
+        assert_whole_ring(workspace, cx);
+    });
+}
+
+type Rings = Vec<(Bounds<ScaledPixels>, Bounds<ScaledPixels>)>;
+
+/// The rings drawn, and what shows of each.
+fn rings(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Rings {
+    let ink = workspace.update(cx, |ws, _, _| color(Theme::ink_on(ws.interface_theme().bg))).unwrap();
+    cx.update(|window, _| {
+        let quads = window.painted_quads();
+        let ring = quads.iter().filter(|q| q.border_color == ink && q.border_widths.top.0 > 0.0);
+        ring.map(|q| (q.bounds, q.content_mask.bounds)).collect()
+    })
+}
+
+fn assert_whole_ring(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) {
+    let rings = rings(workspace, cx);
+    // A border is drawn a side at a time, each side in a mask of its own.
+    let (ring, first) = rings.first().copied().expect("a ring");
+    assert!(rings.iter().all(|(bounds, _)| *bounds == ring), "{rings:?}");
+    let view = rings.iter().fold(first, |view, (_, mask)| view.union(mask));
+    assert_eq!(view, ring, "part of the ring is hidden");
+}
+
+#[::core::prelude::v1::test]
+fn the_ring_brings_the_picked_theme_back_into_view() {
+    let name = "the_ring_brings_the_picked_theme_back_into_view";
+    with_walkthrough(module_path!(), name, Style::Snappy, |workspace, cx| {
+        load_themes(workspace, cx);
+        let row = |cx: &mut VisualTestContext| {
+            workspace
+                .update(cx, |ws, _, _| {
+                    let dark = ws.settings.effective_dark(ws.system_dark);
+                    ws.onboarding_themes.row_scroll(dark).unwrap()
+                })
+                .unwrap()
+        };
+        let tab_to_theme = |cx: &mut VisualTestContext| {
+            workspace.update(cx, |ws, window, cx| ws.surface.focus.focus(window, cx)).unwrap();
+            for _ in 0..3 {
+                press(cx, "tab");
+            }
+            assert_eq!(on(workspace, cx), Some("onboarding-themes"));
+            rest(cx);
+            assert_whole_ring(workspace, cx);
+        };
+        let row = row(cx);
+        let placed = row.offset().x;
+        for away in [px(0.0), -row.max_offset().x] {
+            row.set_offset(point(away, px(0.0)));
+            draw(cx);
+            tab_to_theme(cx);
+        }
+        let nudged = row.offset().x + if placed < px(-10.0) { px(10.0) } else { px(-10.0) };
+        row.set_offset(point(nudged, px(0.0)));
+        draw(cx);
+        tab_to_theme(cx);
+        assert_eq!(row.offset().x, nudged, "a tile in view stays where the user left it");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_press_anywhere_in_the_walkthrough_takes_the_keys_from_the_pane_beside_it() {
+    let name = "a_press_anywhere_in_the_walkthrough_takes_the_keys_from_the_pane_beside_it";
+    with_walkthrough(module_path!(), name, Style::Off, |workspace, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        let split = |cx: &mut VisualTestContext| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    let mut snapshot = ws.snapshot().raw().clone();
+                    snapshot["windows"][0]["focused_block_id"] = json!("b2");
+                    let layer = &mut snapshot["windows"][0]["layers"][0];
+                    let shell = json!({"block_id": "b2", "flavor": session::SHELL_FLAVOR, "ui": ["terminal"]});
+                    layer["blocks"].as_array_mut().unwrap().truncate(1);
+                    layer["blocks"].as_array_mut().unwrap().push(shell);
+                    layer["layout"] = json!({"split": {
+                        "direction": "horizontal", "ratio": 0.6,
+                        "before": {"block_id": "b1"}, "after": {"block_id": "b2"},
+                    }});
+                    show_test_snapshot(ws, snapshot);
+                    ws.focus_pane("b2", cx);
+                    assert_eq!(ws.chosen_pane(), Some("b2"));
+                    cx.notify();
+                })
+                .unwrap();
+        };
+        workspace
+            .update(cx, |ws, _, _| {
+                ws.rt = rt.handle().clone();
+                let connection = ctl.connection();
+                bootstrap_test_control(ws, ctl, connection);
+            })
+            .unwrap();
+        show(workspace, cx, "agents");
+        for (what, part) in [("the picture", 0), ("the heading", 1), ("Continue", 2)] {
+            split(cx);
+            draw(cx);
+            draw(cx);
+            let at = drawn(workspace, cx)[part].center();
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            assert_eq!(
+                workspace.update(cx, |ws, _, _| ws.chosen_pane().map(str::to_owned)).unwrap(),
+                Some("b1".into()),
+                "{what}"
+            );
+            cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        }
+        draw(cx);
+        assert_eq!(step(workspace, cx), "migrate");
+        press(cx, "shift-tab");
+        press(cx, "enter");
+        assert_eq!(step(workspace, cx), "agents", "the walkthrough gets the keys that follow the click");
     });
 }

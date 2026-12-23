@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use gpui_kit::{ScrollHandle, point, px};
 
-use super::{CARD_PADDING, CHOICE_GAP};
+use super::{CARD_PADDING, CHOICE_GAP, stops::RING};
 use crate::{
     motion::{Spring, Style, THEME_ROW},
     settings_window::kit::THEME_TILE_W,
@@ -21,11 +21,19 @@ pub(super) fn centered(index: usize, count: usize, width: f32) -> f32 {
     -left.min(content - width).max(0.0)
 }
 
+/// Whether tile `index`, with a ring around it, is wholly in a row `width` wide scrolled to `offset`.
+fn in_view(index: usize, offset: f32, width: f32) -> bool {
+    let left = CARD_PADDING + index as f32 * TILE_STEP + offset;
+    left - RING >= 0.0 && left + THEME_TILE_W + RING <= width
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Want {
     Rest,
     Place,
     Travel,
+    /// Travel only if the picked tile is out of view.
+    Show,
 }
 
 pub(super) struct RowMotion {
@@ -36,6 +44,13 @@ pub(super) struct RowMotion {
 impl RowMotion {
     pub fn new() -> Self {
         Self { want: Want::Place, x: Spring::pixels(0.0, THEME_ROW) }
+    }
+
+    /// Settles [`Want::Show`] for the tile picked.
+    pub fn look_for(&mut self, picked: usize, scroll: &ScrollHandle, width: f32) {
+        if self.want == Want::Show {
+            self.want = if in_view(picked, scroll.offset().x.as_f32(), width) { Want::Rest } else { Want::Travel };
+        }
     }
 
     /// Moves the row toward `goal` and says whether it has further to go.

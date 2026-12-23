@@ -11,7 +11,7 @@ use serde_json::json;
 use super::{
     CARD_PADDING, CHOICE_GAP, SECTION_PADDING, section_label,
     steps::StepPage,
-    stops::{Choices, RING},
+    stops::{Choices, RING, Stop},
     theme_row::{RowMotion, Want, centered},
 };
 use crate::{
@@ -75,6 +75,11 @@ impl ThemeStrip {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn row_scroll(&mut self, dark: bool) -> Option<ScrollHandle> {
+        self.catalog().map(|catalog| catalog.slot(dark).scroll.clone())
+    }
+
     fn catalog(&mut self) -> Option<&mut Catalog> {
         match &mut self.0 {
             CatalogState::Ready(catalog) => Some(catalog),
@@ -134,6 +139,14 @@ impl ThemeSlot {
         }
     }
 
+    /// Brings the picked tile into view for the ring that has come to it.
+    fn show_picked(&self) {
+        let mut row = self.row.borrow_mut();
+        if row.want == Want::Rest {
+            row.want = Want::Show;
+        }
+    }
+
     fn picked(&self) -> Option<usize> {
         self.themes.iter().position(|t| self.is_selected(&t.name))
     }
@@ -147,8 +160,13 @@ impl ThemeSlot {
         let (row, scroll, count) = (self.row.clone(), self.scroll.clone(), self.themes.len());
         let picked = self.picked();
         move |bounds, window, _| {
-            let goal = picked.map(|i| centered(i, count, bounds.size.width.as_f32()));
-            if row.borrow_mut().step(&scroll, goal, style, now) {
+            let width = bounds.size.width.as_f32();
+            let goal = picked.map(|i| centered(i, count, width));
+            let mut row = row.borrow_mut();
+            if let Some(picked) = picked {
+                row.look_for(picked, &scroll, width);
+            }
+            if row.step(&scroll, goal, style, now) {
                 window.request_animation_frame();
             }
         }
@@ -194,6 +212,9 @@ impl Workspace {
         let strip = if let Some(catalog) = self.onboarding_themes.catalog() {
             catalog.select(dark, &selected);
             let (catalog, slot) = (&*catalog, catalog.slot(dark));
+            if stop.as_ref().is_some_and(Stop::arrived) {
+                slot.show_picked();
+            }
             let choices =
                 Choices::new(stop, slot.picked(), slot.themes.len(), move |i, ws: &mut Workspace, window, cx| {
                     let catalog = ws.onboarding_themes.catalog();

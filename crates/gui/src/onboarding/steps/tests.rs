@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use serde_json::json;
 
@@ -8,8 +8,7 @@ use crate::{
     workspace::{
         Workspace, bind_keys,
         tests::{
-            focused_pane_view, mark_test_attached, show_test_session, show_test_snapshot,
-            with_test_native_input_workspace,
+            focused_pane_view, mark_test_attached, show_test_session, show_test_snapshot, with_test_text_workspace,
         },
     },
 };
@@ -87,7 +86,17 @@ pub(in crate::onboarding) fn with_walkthrough(
     style: Style,
     test: impl FnOnce(WindowHandle<Workspace>, &mut VisualTestContext),
 ) {
-    with_test_native_input_workspace(module, name, |workspace, cx| {
+    with_walkthrough_text(module, name, style, |text| text, test);
+}
+
+pub(in crate::onboarding) fn with_walkthrough_text(
+    module: &str,
+    name: &str,
+    style: Style,
+    text: impl FnOnce(Arc<dyn PlatformTextSystem>) -> Arc<dyn PlatformTextSystem>,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut VisualTestContext),
+) {
+    with_test_text_workspace(module, name, text, |workspace, cx| {
         cx.update(|_, cx| bind_keys(cx));
         cx.simulate_window_resize(workspace.into(), size(px(1000.0), px(800.0)));
         workspace
@@ -315,5 +324,95 @@ fn a_screen_reader_meets_only_the_new_page() {
         });
         let count = |label: &str| labels.iter().filter(|l| *l == label).count();
         assert_eq!((count("Continue"), count("Back"), count("Skip for now")), (1, 1, 0), "{labels:?}");
+    });
+}
+
+/// Shows the appearance step with its theme row, which loads on another thread,
+/// and the agents looked up already for the step after it.
+pub(in crate::onboarding) fn load_themes(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) {
+    workspace
+        .update(cx, |ws, _, _| {
+            ws.onboarding_agents = Some(crate::integrations::parse_status_json(r#"{"harnesses":[]}"#));
+            ws.onboarding_agy = Some(false);
+        })
+        .unwrap();
+    go(workspace, cx, "appearance");
+    for _ in 0..200 {
+        cx.run_until_parked();
+        draw(cx);
+        if workspace.update(cx, |ws, _, _| ws.onboarding_themes.row_scroll(true).is_some()).unwrap() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    rest(cx);
+}
+
+#[::core::prelude::v1::test]
+fn a_press_on_a_moving_button_reaches_nothing_under_it() {
+    let name = "a_press_on_a_moving_button_reaches_nothing_under_it";
+    with_walkthrough(module_path!(), name, Style::Snappy, |workspace, cx| {
+        load_themes(workspace, cx);
+        let state = |cx: &mut VisualTestContext| {
+            let settings = |ws: &mut Workspace, _: &mut Window, _: &mut Context<Workspace>| ws.settings.clone();
+            (step(workspace, cx), workspace.update(cx, settings).unwrap())
+        };
+        let settings = state(cx).1;
+        let frames = |cx: &mut VisualTestContext, count: usize| {
+            for _ in 0..count {
+                cx.background_executor.advance_clock(FRAME);
+                draw(cx);
+            }
+        };
+        for (from, to, next) in [("", "appearance", "agents"), ("appearance", "", "appearance")] {
+            for wait in 3..12 {
+                workspace.update(cx, |ws, _, _| ws.motion = Style::Off).unwrap();
+                go(workspace, cx, from);
+                workspace.update(cx, |ws, _, _| ws.motion = Style::Snappy).unwrap();
+                go(workspace, cx, to);
+                frames(cx, wait);
+                let button = drawn(workspace, cx)[2].center();
+                cx.simulate_mouse_move(button, None, Default::default());
+                cx.simulate_mouse_down(button, MouseButton::Left, Default::default());
+                frames(cx, 5);
+                cx.simulate_mouse_up(button, MouseButton::Left, Default::default());
+                let pressed = state(cx);
+                assert_eq!(pressed, (next.to_owned(), settings.clone()), "frame {wait} on the way to {to:?}");
+            }
+        }
+        go(workspace, cx, "");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_release_the_window_never_hears_of_lets_the_button_go_on() {
+    let name = "a_release_the_window_never_hears_of_lets_the_button_go_on";
+    with_walkthrough(module_path!(), name, Style::Snappy, |workspace, cx| {
+        for how in ["losing the keyboard", "being hidden"] {
+            cx.update(|window, _| window.activate_window());
+            cx.simulate_visibility_change(WindowVisibility::Visible);
+            cx.run_until_parked();
+            go(workspace, cx, "");
+            rest(cx);
+            go(workspace, cx, "appearance");
+            let frames = |cx: &mut VisualTestContext, count: usize| {
+                for _ in 0..count {
+                    cx.background_executor.advance_clock(FRAME);
+                    draw(cx);
+                }
+            };
+            frames(cx, 2);
+            let pressed = drawn(workspace, cx)[2];
+            cx.simulate_mouse_down(pressed.center(), MouseButton::Left, Default::default());
+            frames(cx, 4);
+            assert_eq!(drawn(workspace, cx)[2], pressed, "the press holds it");
+            match how {
+                "being hidden" => cx.simulate_visibility_change(WindowVisibility::Hidden),
+                _ => cx.deactivate_window(),
+            }
+            frames(cx, 2);
+            assert!(distance(drawn(workspace, cx)[2], pressed) > 0.0, "{how} left it where it was");
+            cx.simulate_mouse_up(point(px(2.0), px(2.0)), MouseButton::Left, Default::default());
+        }
     });
 }

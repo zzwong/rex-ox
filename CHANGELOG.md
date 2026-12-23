@@ -32,6 +32,7 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, clicking a pane header can only activate a button that was drawn there. Double-clicking a tiled pane title while **Find** is open closes **Find** and opens the rename field.
 - `rex-gui` now starts when none of the fonts it knows by name, such as DejaVu Sans, Noto Sans or Ubuntu, is installed. Before, it crashed before a window opened, even with other fonts such as Liberation Sans installed. It now uses another installed font that can draw text. If there is none, it exits with a message that asks you to install one.
 - In `rex-gui`, clicking the dimmed area around a `rex open` question such as **Open this link?** no longer reaches the pane behind it.
+- In `rex-gui`, a click in the walkthrough selects its pane. Before, the keys you typed next could still go to a terminal beside it.
 
 ## [1.8.0] - 2026-12-22
 

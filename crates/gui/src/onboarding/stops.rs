@@ -41,6 +41,11 @@ pub(super) struct Stop {
 }
 
 impl Stop {
+    /// Whether the ring has only just come here.
+    pub fn arrived(&self) -> bool {
+        self.reveal.is_some()
+    }
+
     /// Makes a control in a card this stop. The ring lies outside the control, so nothing moves for it.
     pub fn on(self, control: Stateful<Div>, theme: &Theme) -> Stateful<Div> {
         let ink = color(Theme::ink_on(theme.bg));

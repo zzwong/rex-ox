@@ -39,6 +39,10 @@ the theme row change at once.
 Every step also works from the keyboard. Tab and Shift+Tab go through its
 controls, and Enter or Space presses the one with the ring. A group of
 choices is one stop: the arrow keys pick the choice beside the current one.
+If the picked theme is scrolled out of view when the ring comes to it, the
+row scrolls to it. A click anywhere in the walkthrough selects its pane, so
+the keys you type next don't go to a terminal beside it.
+
 **Open Onboarding Session** starts at the first page. A walkthrough you left
 unfinished keeps its step when Rex Ox comes back to it by itself.
 

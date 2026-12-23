@@ -1,7 +1,7 @@
 //! The first-run walkthrough. It is an ordinary Rex session, labeled as the
-//! Rex app labels it, whose only pane is an onboarding block; the pages below
-//! are drawn over that pane, and the block keeps the step so it survives a
-//! window closing and opening again.
+//! Rex app labels it, that starts with an onboarding block as its only pane;
+//! terminals can open beside it. The pages below are drawn over that pane, and
+//! the block keeps the step so it survives a window closing and opening again.
 
 use std::{
     fs,
@@ -890,6 +890,7 @@ impl Workspace {
         headings.push((title, frame.page.opacity));
         // The pages under this one are only pictures of where the user was.
         pages.push(page.occlude());
+        let choose_pane = cx.listener(move |ws, _: &MouseDownEvent, _, cx| ws.focus_pane(&block, cx));
         Some((
             rect,
             div()
@@ -899,9 +900,9 @@ impl Workspace {
                 .occlude()
                 .overflow_hidden()
                 .bg(color(theme.bg))
-                .child(self.onboarding_motion.press_watch())
                 .children(pages)
                 .children(travelers(&frame.page, headings, checked, theme))
+                .child(self.onboarding_motion.press_watch(choose_pane))
                 .into_any_element(),
         ))
     }
@@ -953,7 +954,8 @@ impl Workspace {
             .items_center()
             .justify_center()
             .child(content)
-            .child(div().flex_none().mt(px(18.0)).child(page.footer));
+            .child(div().flex_none().mt(px(18.0)).child(page.footer))
+            .children(at.carrier());
         (page.title, drawn)
     }
 

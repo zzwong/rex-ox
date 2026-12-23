@@ -597,7 +597,7 @@ fn remote_send_key_leaves_copy_mode_and_returns_to_live_output() {
     );
 }
 
-pub(super) async fn test_control_peer() -> (Control, mpsc::UnboundedReceiver<control::Event>, TestPeer) {
+pub(crate) async fn test_control_peer() -> (Control, mpsc::UnboundedReceiver<control::Event>, TestPeer) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     connect_test_peer(&listener).await
 }
@@ -2048,6 +2048,16 @@ pub(crate) fn with_test_native_input_workspace(
     name: &str,
     test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::VisualTestContext),
 ) {
+    with_test_text_workspace(module, name, |text| text, test);
+}
+
+/// `text` gets the native text system and gives the one to use.
+pub(crate) fn with_test_text_workspace(
+    module: &str,
+    name: &str,
+    text: impl FnOnce(Arc<dyn gpui_kit::PlatformTextSystem>) -> Arc<dyn gpui_kit::PlatformTextSystem>,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::VisualTestContext),
+) {
     if !test_workspace_child(module, name, |_, _| {}) {
         return;
     }
@@ -2056,7 +2066,7 @@ pub(crate) fn with_test_native_input_workspace(
     let app = gpui_kit::TestAppContext::build_with_text_system(
         gpui_kit::TestDispatcher::new(0),
         None,
-        platform.text_system(),
+        text(platform.text_system()),
     );
     let workspace = app.update(|cx| open_test_workspace(rt.handle(), cx));
     let mut window = gpui_kit::VisualTestContext::from_window(workspace.into(), &app);

@@ -70,6 +70,7 @@ impl TravelTime {
         }
     }
 
+    /// The button has come up, or the window can no longer hear whether it does.
     fn release(&mut self, now: Instant) {
         if let Some(drawn) = self.drawn.filter(|_| std::mem::take(&mut self.pressed)) {
             self.lost = now.saturating_duration_since(drawn);
@@ -117,7 +118,11 @@ pub(super) struct StepPage {
     moving: bool,
     travel: f32,
     parts: Rc<RefCell<Parts>>,
+    carried: Carried,
 }
+
+/// The main button on its way, and how far it is from where it was laid out.
+type Carried = Rc<RefCell<Option<(AnyElement, Point<Pixels>)>>>;
 
 impl StepMotion {
     /// Takes the next step it hears of as the one already shown.
@@ -162,6 +167,7 @@ impl StepMotion {
             moving,
             travel,
             parts: self.parts.clone(),
+            carried: Carried::default(),
         };
         StepFrame {
             entered,
@@ -170,19 +176,34 @@ impl StepMotion {
         }
     }
 
-    /// Watches the mouse over the pages for [`TravelTime`].
-    pub(super) fn press_watch(&self) -> impl IntoElement {
+    pub(crate) fn release(&self, now: Instant) {
+        let mut time = self.time.get();
+        time.release(now);
+        self.time.set(time);
+    }
+
+    /// Watches the mouse over the pages for [`TravelTime`], and calls
+    /// `pressed` for every press on them. It goes in front of the pages, where
+    /// it hears of the presses their own controls take.
+    pub(super) fn press_watch(
+        &self,
+        pressed: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
         let time = self.time.clone();
-        let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+        let over = |bounds, window: &mut Window, _: &mut App| window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let paint = move |_: Bounds<Pixels>, over: Hitbox, window: &mut Window, _: &mut App| {
             let change = move |change: &dyn Fn(&mut TravelTime)| {
                 let mut now = time.get();
                 change(&mut now);
                 time.set(now);
             };
             let (press, release, lift) = (change.clone(), change.clone(), change);
-            window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, _| {
-                if phase.capture() && ev.button == MouseButton::Left && bounds.contains(&ev.position) {
-                    press(&|time| time.pressed = true);
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                if phase.capture() && over.is_hovered(window) {
+                    if ev.button == MouseButton::Left {
+                        press(&|time| time.pressed = true);
+                    }
+                    pressed(ev, window, cx);
                 }
             });
             window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
@@ -197,7 +218,7 @@ impl StepMotion {
                 }
             });
         };
-        canvas(|_, _, _| (), paint).absolute().inset_0()
+        canvas(over, paint).absolute().inset_0()
     }
 
     fn leave(&mut self, before: String, step: &str) {
@@ -239,20 +260,44 @@ impl StepPage {
         div().when(self.live, |d| d.opacity(self.opacity)).child(element)
     }
 
-    /// The main button. It is laid out in its new place and drawn, and
-    /// clicked, wherever it has got to.
+    /// The main button, laid out in its new place. On its way it is left to
+    /// [`Self::carrier`].
     pub fn main_action(&self, button: AnyElement) -> AnyElement {
         if !self.live {
             return div().invisible().child(button).into_any_element();
         }
-        Traveling { child: button, travel: self.travel, parts: self.parts.clone() }.into_any_element()
+        let button = div().occlude().child(button).into_any_element();
+        let carried = self.moving.then(|| self.carried.clone());
+        Traveling { child: Some(button), travel: self.travel, parts: self.parts.clone(), carried }.into_any_element()
+    }
+
+    /// Draws the main button wherever it has got to, over the controls it
+    /// passes, so a press on it is never also a press on one of them. It must
+    /// be the page's last child.
+    pub fn carrier(&self) -> Option<impl IntoElement> {
+        let carried = self.carried.clone();
+        (self.live && self.moving).then(|| {
+            let prepaint = move |_, window: &mut Window, cx: &mut App| {
+                let (mut button, by) = carried.take()?;
+                window.with_element_offset(by, |window| button.prepaint(window, cx));
+                Some(button)
+            };
+            canvas(prepaint, |_, button, window, cx| {
+                if let Some(mut button) = button {
+                    button.paint(window, cx);
+                }
+            })
+            .absolute()
+            .size_0()
+        })
     }
 }
 
 struct Traveling {
-    child: AnyElement,
+    child: Option<AnyElement>,
     travel: f32,
     parts: Rc<RefCell<Parts>>,
+    carried: Option<Carried>,
 }
 
 impl Element for Traveling {
@@ -274,7 +319,7 @@ impl Element for Traveling {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (self.child.request_layout(window, cx), ())
+        (self.child.as_mut().expect("laid out before it is drawn").request_layout(window, cx), ())
     }
 
     fn prepaint(
@@ -287,7 +332,11 @@ impl Element for Traveling {
         cx: &mut App,
     ) {
         let at = self.parts.borrow_mut().place(Part::Main, bounds, self.travel);
-        window.with_element_offset(at.center() - bounds.center(), |window| self.child.prepaint(window, cx));
+        if let Some(carried) = &self.carried {
+            *carried.borrow_mut() = self.child.take().map(|child| (child, at.center() - bounds.center()));
+        } else if let Some(child) = &mut self.child {
+            child.prepaint(window, cx);
+        }
     }
 
     fn paint(
@@ -300,7 +349,7 @@ impl Element for Traveling {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.child.paint(window, cx);
+        self.child.iter_mut().for_each(|child| child.paint(window, cx));
     }
 }
 
