@@ -46,6 +46,10 @@ impl Pages {
         pages.update(|_, _, _| {});
         let shown = pages.theme.clone();
         pages.update(|sw, _, _| {
+            // The checks the page started answer in real time and would change its text midway.
+            sw.server_state.op_seq += 1;
+            sw.agents.op_seq += 1;
+            sw.ssh_agent_check = Default::default();
             // A preview shows its theme's own colors, which the app does not adjust.
             (sw.themes_light, sw.themes_dark) = (vec![shown.clone()], vec![shown.clone()]);
             sw.theme = shown;
