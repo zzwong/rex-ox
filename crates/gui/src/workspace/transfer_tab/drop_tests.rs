@@ -16,6 +16,36 @@ use gpui_kit::{
 use ordered_queue::OrderedRx;
 use tokio::runtime::Runtime;
 
+#[::core::prelude::v1::test]
+fn name_drop_refuses_keys_until_the_front_tab_move_is_answered() {
+    use addressed_input::{Land, front_tab_input};
+
+    front_tab_input(
+        "name_drop_refuses_keys_until_the_front_tab_move_is_answered",
+        |ws, cx| {
+            let scope = ws.tab_transfer_scope().unwrap();
+            let source = scope.session.clone();
+            let target = Target { host: scope.host.clone(), session: "d".into(), before: None, slot: false };
+            ws.drop_tab_on_session(Some(scope), &source, "w1".into(), target, cx);
+        },
+        Land::Unconfirmed,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn slot_drop_refuses_keys_until_the_front_tab_move_is_answered() {
+    use addressed_input::{Land, front_tab_input};
+
+    front_tab_input(
+        "slot_drop_refuses_keys_until_the_front_tab_move_is_answered",
+        |ws, cx| {
+            let scope = ws.tab_transfer_scope().unwrap();
+            ws.transfer_tab_to_session(scope, "w1".into(), "d".into(), Some("before".into()), cx);
+        },
+        Land::Unconfirmed,
+    );
+}
+
 fn fixture(name: &str, run: impl FnOnce(WindowHandle<Workspace>, &mut VisualTestContext, &mut OrderedRx)) {
     fixture_with_peer(name, |handle, cx, mut jobs, _, _, _| run(handle, cx, &mut jobs));
 }

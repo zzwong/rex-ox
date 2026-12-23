@@ -25,7 +25,7 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
-- In `rex-gui`, keys typed while the front tab moves to another session wait until the tab is shown there. If the move is not confirmed, the keys are discarded and the move notice explains why.
+- In `rex-gui`, typing while Rex confirms a move of the front tab shows a notice instead of sending keys to the tab left behind.
 - On Wayland, **Toggle Visibility** now reports immediately when it cannot submit a window activation request. It still waits for focus after a successful request.
 - Both clients stop reconnecting and say why if they receive the server's device-policy close. In `rex-gui`, use **Switch Host** or click the current host's sidebar row to connect again once the listener is available. The sidebar row also reconnects the current host after you explicitly disconnect it. In `rex-tui`, rerun the same command.
 - In `rex-gui`, every final disconnect reason shows its chip above the panes in **Hidden**, **Show on hover**, the sidebar layouts, and **Quick Terminal**.

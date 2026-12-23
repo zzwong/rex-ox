@@ -959,6 +959,9 @@ impl Workspace {
                         false
                     }
                 };
+                if attached && installed && attach_outcome == Some(session::AttachOutcome::Replied) {
+                    self.tab_transfers.input = Default::default();
+                }
                 self.connection_receipt.finish_attempt(
                     key,
                     attach_outcome,
