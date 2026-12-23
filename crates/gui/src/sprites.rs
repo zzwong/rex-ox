@@ -1,8 +1,6 @@
-//! Box-drawing (U+2500–U+257F) and block-element (U+2580–U+259F) characters, drawn
-//! as shapes in whole device pixels, as Ghostty draws them, rather than from the font:
-//! a font's glyphs rarely fill a cell exactly, so their lines leave seams, gaps or
-//! overlaps between neighbouring cells; these meet their neighbours' edges whatever
-//! the font.
+//! Box-drawing, block-element and Powerline separator characters drawn as shapes.
+//! A font's glyphs rarely fill the cell exactly. Sprites meet their neighbours at
+//! the cell edges regardless of the font or line height.
 
 use gpui_kit::*;
 
@@ -48,6 +46,16 @@ pub enum Sprite {
     },
     /// A block element, U+2580–U+259F.
     Block(char),
+    Separator(Separator),
+}
+
+/// Powerline separators, U+E0B0–U+E0BF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Separator {
+    Chevron { left: bool, thin: bool },
+    Round { left: bool, thin: bool },
+    Corner { right: bool, upper: bool },
+    Slash { rising: bool },
 }
 
 /// U+2500–U+257F as Ghostty draws them: the line from each edge to the centre as
@@ -68,15 +76,25 @@ ddd. l.ld d.dl d.dd .dld .ldl .ddd ld.d dl.l dd.d ldld dldl dddd .... .... .... 
 pub enum Shape {
     /// A filled rectangle: left, top, right, bottom. `alpha` scales the color.
     Rect { edges: [f32; 4], alpha: f32 },
-    /// A stroked cubic Bézier, for arcs and diagonals.
-    Curve { from: [f32; 2], control_a: [f32; 2], control_b: [f32; 2], to: [f32; 2], width: f32 },
+    /// An open stroke, or a closed fill when `width` is `None`.
+    Path { from: [f32; 2], first: Segment, second: Option<Segment>, width: Option<f32> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Segment {
+    Line([f32; 2]),
+    Cubic { control_a: [f32; 2], control_b: [f32; 2], to: [f32; 2] },
 }
 
 impl Shape {
     /// A straight line as a cubic with its controls on the line.
     fn line(from: [f32; 2], to: [f32; 2], width: f32) -> Self {
         let at = |t: f32| [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
-        Self::Curve { from, control_a: at(1.0 / 3.0), control_b: at(2.0 / 3.0), to, width }
+        Self::stroke(from, Segment::Cubic { control_a: at(1.0 / 3.0), control_b: at(2.0 / 3.0), to }, width)
+    }
+
+    fn stroke(from: [f32; 2], first: Segment, width: f32) -> Self {
+        Self::Path { from, first, second: None, width: Some(width) }
     }
 }
 
@@ -86,8 +104,11 @@ fn rect([x0, y0, x1, y1]: [f32; 4], alpha: f32) -> Option<Shape> {
 }
 
 impl Sprite {
-    /// The sprite for `ch`, if it is a box-drawing or block-element character.
+    /// The sprite for `ch`, if it is drawn without the font.
     pub fn lookup(ch: char) -> Option<Self> {
+        if let Some(separator) = Separator::lookup(ch) {
+            return Some(Self::Separator(separator));
+        }
         if ('\u{2580}'..='\u{259f}').contains(&ch) {
             return Some(Self::Block(ch));
         }
@@ -136,12 +157,27 @@ impl Sprite {
             Self::Arc { dx, dy } => cell.arc(f32::from(dx), f32::from(dy)),
             Self::Diagonal { rising, falling } => cell.diagonal(rising, falling),
             Self::Block(glyph) => cell.block(glyph),
+            Self::Separator(separator) => vec![cell.separator(separator)],
         }
     }
 
     /// Paints the sprite in the cell at `origin`, `cell` points large.
     pub fn paint(self, origin: Point<Pixels>, cell: Size<Pixels>, color: Hsla, window: &mut Window) {
         let scale = window.scale_factor();
+        if matches!(self, Self::Separator(_)) {
+            let bounds = separator_bounds(origin, cell, scale);
+            if !bounds.is_empty() {
+                // The mask keeps the outline's antialiased stroke inside the snapped cell.
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    self.paint_shapes(bounds.origin, bounds.size, scale, color, window);
+                });
+            }
+        } else {
+            self.paint_shapes(origin, cell, scale, color, window);
+        }
+    }
+
+    fn paint_shapes(self, origin: Point<Pixels>, cell: Size<Pixels>, scale: f32, color: Hsla, window: &mut Window) {
         let at = |p: [f32; 2]| origin + point(px(p[0] / scale), px(p[1] / scale));
         for shape in self.shapes(cell.width.as_f32() * scale, cell.height.as_f32() * scale, scale) {
             match shape {
@@ -150,11 +186,20 @@ impl Sprite {
                         Bounds { origin: at([x0, y0]), size: size(px((x1 - x0) / scale), px((y1 - y0) / scale)) };
                     window.paint_quad(fill(bounds, Hsla { a: color.a * alpha, ..color }));
                 }
-                Shape::Curve { from, control_a, control_b, to, width } => {
-                    let mut path = PathBuilder::stroke(px(width / scale));
+                Shape::Path { from, first, second, width } => {
+                    let mut path = width.map_or_else(PathBuilder::fill, |w| PathBuilder::stroke(px(w / scale)));
                     path.move_to(at(from));
-                    // `cubic_bezier_to` takes the destination before its controls.
-                    path.cubic_bezier_to(at(to), at(control_a), at(control_b));
+                    for segment in [Some(first), second].into_iter().flatten() {
+                        match segment {
+                            Segment::Line(to) => path.line_to(at(to)),
+                            Segment::Cubic { control_a, control_b, to } => {
+                                path.cubic_bezier_to(at(to), at(control_a), at(control_b));
+                            }
+                        }
+                    }
+                    if width.is_none() {
+                        path.close();
+                    }
                     if let Ok(path) = path.build() {
                         window.paint_path(path, color);
                     }
@@ -162,6 +207,31 @@ impl Sprite {
             }
         }
     }
+}
+
+impl Separator {
+    fn lookup(ch: char) -> Option<Self> {
+        Some(match ch {
+            '\u{e0b0}'..='\u{e0b3}' => Self::Chevron { left: ch >= '\u{e0b2}', thin: ch as u32 & 1 != 0 },
+            '\u{e0b4}'..='\u{e0b7}' => Self::Round { left: ch >= '\u{e0b6}', thin: ch as u32 & 1 != 0 },
+            '\u{e0b8}' => Self::Corner { right: false, upper: false },
+            '\u{e0ba}' => Self::Corner { right: true, upper: false },
+            '\u{e0bc}' => Self::Corner { right: false, upper: true },
+            '\u{e0be}' => Self::Corner { right: true, upper: true },
+            '\u{e0b9}' | '\u{e0bf}' => Self::Slash { rising: false },
+            '\u{e0bb}' | '\u{e0bd}' => Self::Slash { rising: true },
+            _ => return None,
+        })
+    }
+}
+
+fn separator_bounds(origin: Point<Pixels>, cell: Size<Pixels>, scale: f32) -> Bounds<Pixels> {
+    // Snap both absolute edges like GPUI's background quads, not the width or height alone.
+    let snap = |v: Pixels| {
+        let device = v.as_f32() * scale;
+        px((device.abs() - 0.5).ceil().copysign(device) / scale)
+    };
+    Bounds::from_corners(origin.map(snap), Bounds::new(origin, cell).bottom_right().map(snap))
 }
 
 /// One cell's sprite, laid out in device pixels: lines are whole pixels thick and start
@@ -341,13 +411,15 @@ impl Cell {
         let r = (w.min(h) / 2.0).min(if dx > 0.0 { w - cx } else { cx }).min(if dy > 0.0 { h - cy } else { cy });
         // How far the inner control points sit from the corner, as a share of `r`.
         let s = 0.25;
-        let mut out = vec![Shape::Curve {
-            from: [cx, cy + dy * r],
-            control_a: [cx, cy + dy * s * r],
-            control_b: [cx + dx * s * r, cy],
-            to: [cx + dx * r, cy],
-            width: light,
-        }];
+        let mut out = vec![Shape::stroke(
+            [cx, cy + dy * r],
+            Segment::Cubic {
+                control_a: [cx, cy + dy * s * r],
+                control_b: [cx + dx * s * r, cy],
+                to: [cx + dx * r, cy],
+            },
+            light,
+        )];
         // Within a fifth of `r` of its ends the curve is less than 1% of `r` off straight.
         let (x, y) = ((cx + dx * 0.8 * r).round(), (cy + dy * 0.8 * r).round());
         out.extend(rect([left, if dy > 0.0 { y } else { 0.0 }, left + light, if dy > 0.0 { h } else { y }], 1.0));
@@ -368,6 +440,46 @@ impl Cell {
             out.push(Shape::line([-sx, -sy], [w + sx, h + sy], light));
         }
         out
+    }
+
+    fn separator(&self, separator: Separator) -> Shape {
+        use Segment::{Cubic, Line};
+        let (w, h) = (self.w, self.h);
+        let light = self.light.min(w / 2.0).min(h / 2.0);
+        let line = |from, to, end, width| Shape::Path { from, first: Line(to), second: Some(Line(end)), width };
+        match separator {
+            Separator::Chevron { left, thin } => {
+                let (base, tip) = if left { (w, 0.0) } else { (0.0, w) };
+                line([base, 0.0], [tip, h / 2.0], [base, h], thin.then_some(light))
+            }
+            Separator::Round { left, thin } => {
+                // Two quarter ellipses meet with the same tangent at the tip.
+                let k = 0.552_284_8;
+                let inset = if thin { light / 2.0 } else { 0.0 };
+                let (base, tip) = if left { (w, inset) } else { (0.0, w - inset) };
+                let mid = h / 2.0;
+                let x = base + k * (tip - base);
+                let dy = k * (mid - inset);
+                Shape::Path {
+                    from: [base, inset],
+                    first: Cubic { control_a: [x, inset], control_b: [tip, mid - dy], to: [tip, mid] },
+                    second: Some(Cubic {
+                        control_a: [tip, mid + dy],
+                        control_b: [x, h - inset],
+                        to: [base, h - inset],
+                    }),
+                    width: thin.then_some(light),
+                }
+            }
+            Separator::Corner { right, upper } => {
+                let (base, tip) = if right { (w, 0.0) } else { (0.0, w) };
+                line([base, 0.0], [tip, if upper { 0.0 } else { h }], [base, h], None)
+            }
+            Separator::Slash { rising } => {
+                let (start, end) = if rising { (w, 0.0) } else { (0.0, w) };
+                Shape::stroke([start, 0.0], Line([end, h]), light)
+            }
+        }
     }
 
     /// Block elements: fills with edges at eighths and halves of the cell, rounded to whole
@@ -421,7 +533,8 @@ impl Cell {
 #[cfg(test)]
 mod tests {
     // `use super::*` would bring GPUI's `test` attribute macro along with it.
-    use super::{BOX_LINES, Shape, Sprite, Weight};
+    use super::{BOX_LINES, Segment, Shape, Sprite, Weight, separator_bounds};
+    use gpui_kit::{point, px, size};
 
     /// A cell's shapes at two device pixels per point, the scale most screens run at.
     fn shapes(ch: char) -> Vec<Shape> {
@@ -433,7 +546,7 @@ mod tests {
             .into_iter()
             .filter_map(|s| match s {
                 Shape::Rect { edges, .. } => Some(edges),
-                Shape::Curve { .. } => None,
+                Shape::Path { .. } => None,
             })
             .collect()
     }
@@ -577,7 +690,9 @@ mod tests {
     #[test]
     fn diagonals_run_corner_to_corner_and_overshoot() {
         let one = |ch| match shapes(ch)[..] {
-            [Shape::Curve { from, to, width, .. }] => (from, to, width),
+            [Shape::Path { from, first: Segment::Cubic { to, .. }, second: None, width: Some(width) }] => {
+                (from, to, width)
+            }
             ref other => panic!("one curve, got {other:?}"),
         };
         let (from, to, width) = one('╱');
@@ -592,7 +707,12 @@ mod tests {
         let corner = shapes('╭');
         assert_eq!(corner.len(), 3);
         match corner[0] {
-            Shape::Curve { from, control_a, control_b, to, width } => {
+            Shape::Path {
+                from,
+                first: Segment::Cubic { control_a, control_b, to },
+                second: None,
+                width: Some(width),
+            } => {
                 assert_eq!((from, to, width), ([4.0, 12.0], [8.0, 8.0], 2.0));
                 assert_eq!((control_a, control_b), ([4.0, 9.0], [5.0, 8.0]));
             }
@@ -603,7 +723,113 @@ mod tests {
         // The other three corners mirror it.
         for ch in ['╮', '╯', '╰'] {
             assert_eq!(shapes(ch).len(), 3);
-            assert!(matches!(shapes(ch)[0], Shape::Curve { .. }));
+            assert!(matches!(shapes(ch)[0], Shape::Path { .. }));
+        }
+    }
+
+    fn separator(ch: char, w: f32, h: f32, scale: f32) -> (Vec<[f32; 2]>, Option<f32>) {
+        let sprite = Sprite::lookup(ch).unwrap_or_else(|| panic!("no sprite for U+{:04X}", ch as u32));
+        let [Shape::Path { from, first, second, width }] = sprite.shapes(w, h, scale)[..] else {
+            panic!("expected one path for {ch:?}");
+        };
+        let mut points = vec![from];
+        for segment in [Some(first), second].into_iter().flatten() {
+            match segment {
+                Segment::Line(to) => points.push(to),
+                Segment::Cubic { control_a, control_b, to } => points.extend([control_a, control_b, to]),
+            }
+        }
+        (points, width)
+    }
+
+    const SOLID_EDGES: [(char, bool); 8] = [
+        ('\u{e0b0}', false),
+        ('\u{e0b2}', true),
+        ('\u{e0b4}', false),
+        ('\u{e0b6}', true),
+        ('\u{e0b8}', false),
+        ('\u{e0ba}', true),
+        ('\u{e0bc}', false),
+        ('\u{e0be}', true),
+    ];
+
+    #[test]
+    fn solid_separators_close_over_the_full_joining_edge() {
+        for (ch, right) in SOLID_EDGES {
+            let (points, stroke) = separator(ch, 9.0, 31.0, 1.0);
+            let (edge, opposite) = if right { (9.0, 0.0) } else { (0.0, 9.0) };
+            assert_eq!(stroke, None);
+            assert_eq!(points[0], [edge, 0.0]);
+            assert_eq!(points.last(), Some(&[edge, 31.0]));
+            let tip_y = match ch {
+                '\u{e0b8}' | '\u{e0ba}' => 31.0,
+                '\u{e0bc}' | '\u{e0be}' => 0.0,
+                _ => 15.5,
+            };
+            assert!(points.contains(&[opposite, tip_y]), "{ch:?}: {points:?}");
+        }
+    }
+
+    #[test]
+    fn powerline_pairs_are_horizontal_mirrors() {
+        for (a, b) in [
+            ('\u{e0b0}', '\u{e0b2}'),
+            ('\u{e0b1}', '\u{e0b3}'),
+            ('\u{e0b4}', '\u{e0b6}'),
+            ('\u{e0b5}', '\u{e0b7}'),
+            ('\u{e0b8}', '\u{e0ba}'),
+            ('\u{e0bc}', '\u{e0be}'),
+            ('\u{e0b9}', '\u{e0bb}'),
+            ('\u{e0bf}', '\u{e0bd}'),
+        ] {
+            let (a, a_stroke) = separator(a, 11.0, 23.0, 1.75);
+            let (b, b_stroke) = separator(b, 11.0, 23.0, 1.75);
+            assert_eq!(a_stroke, b_stroke);
+            assert_eq!(a.len(), b.len());
+            for ([ax, ay], [bx, by]) in a.into_iter().zip(b) {
+                assert!((ax + bx - 11.0).abs() < 1e-5);
+                assert_eq!(ay, by);
+            }
+        }
+    }
+
+    #[test]
+    fn thin_separators_have_in_cell_paths_and_use_light_weight() {
+        for ch in ['\u{e0b1}', '\u{e0b3}', '\u{e0b5}', '\u{e0b7}', '\u{e0b9}', '\u{e0bb}', '\u{e0bd}', '\u{e0bf}'] {
+            for scale in [1.0, 1.25, 1.75, 2.0] {
+                let (points, stroke) = separator(ch, 7.0, 22.0, scale);
+                assert_eq!(stroke, Some(scale.round()));
+                assert!(points.iter().all(|[x, y]| (0.0..=7.0).contains(x) && (0.0..=22.0).contains(y)));
+                let inset = if matches!(ch, '\u{e0b5}' | '\u{e0b7}') { scale.round() / 2.0 } else { 0.0 };
+                assert_eq!(points[0][1], inset);
+                assert_eq!(points.last().unwrap()[1], 22.0 - inset);
+            }
+        }
+    }
+
+    #[test]
+    fn powerline_joins_share_snapped_background_edges_at_fractional_scales() {
+        let cell = size(px(9.0), px(23.0));
+        for scale in [1.25, 1.5, 1.75] {
+            let device = |p: gpui_kit::Pixels| p.as_f32() * scale;
+            for col in 0..8 {
+                let origin = point(px(14.0 + 9.0 * col as f32), px(19.0));
+                let bounds = separator_bounds(origin, cell, scale);
+                let paper_left = separator_bounds(origin - point(cell.width, px(0.0)), cell, scale);
+                let paper_right = separator_bounds(origin + point(cell.width, px(0.0)), cell, scale);
+                assert!((device(paper_left.right()) - device(bounds.left())).abs() < 1e-5);
+                assert!((device(paper_right.left()) - device(bounds.right())).abs() < 1e-5);
+                for (ch, right) in SOLID_EDGES {
+                    let (points, _) = separator(ch, device(bounds.size.width), device(bounds.size.height), scale);
+                    let joining_x = if right { paper_right.left() } else { paper_left.right() };
+                    let x = device(bounds.left()) + points[0][0];
+                    assert!((x - device(joining_x)).abs() < 1e-5);
+                    assert_eq!(points[0][1], 0.0);
+                    assert_eq!(points.last().unwrap()[1], device(bounds.size.height));
+                    assert!((device(bounds.left()) - device(bounds.left()).round()).abs() < 1e-5);
+                    assert!((device(bounds.right()) - device(bounds.right()).round()).abs() < 1e-5);
+                }
+            }
         }
     }
 }
