@@ -276,7 +276,8 @@ impl EmptyCleanup {
         if let Some(answer) = answer
             && let Err(e) = answer.await
         {
-            let _ = self.replies.send(Msg::Status(format!("session.destroy: {e:#}")));
+            let _ =
+                self.replies.send(Msg::Status(failure_notice("session.destroy", &e, control::is_outcome_unknown(&e))));
             let _ = self.replies.send(Msg::SessionKept { connection, session: session.to_owned() });
         }
     }
@@ -520,18 +521,40 @@ pub(crate) struct CloseRun {
 struct CloseFailure {
     error: anyhow::Error,
     outcome_unknown: bool,
+    refused: bool,
 }
 
 impl From<anyhow::Error> for CloseFailure {
     fn from(error: anyhow::Error) -> Self {
         // A failed preflight cannot have sent the close, even if the preflight itself went unanswered.
-        Self { error, outcome_unknown: false }
+        Self { error, outcome_unknown: false, refused: false }
     }
 }
 
 impl CloseFailure {
     fn from_close(error: anyhow::Error) -> Self {
-        Self { outcome_unknown: control::is_outcome_unknown(&error), error }
+        Self { outcome_unknown: control::is_outcome_unknown(&error), error, refused: false }
+    }
+
+    /// This app decided not to send the close, and `message` is the whole notice.
+    fn refused(message: impl Into<String>) -> Self {
+        Self { error: anyhow::Error::msg(message.into()), outcome_unknown: false, refused: true }
+    }
+}
+
+fn failure_notice(method: &str, error: &anyhow::Error, outcome_unknown: bool) -> String {
+    let target = match method {
+        "session.destroy" => "session",
+        "session.close_window" => "tab",
+        _ => "pane",
+    };
+    if outcome_unknown {
+        format!("Rex couldn’t confirm the close. Check whether the {target} is still open.")
+    } else if control::is_not_submitted(error) || control::is_reply_lost(error) {
+        // These errors name the API method, which can be a check made before the close.
+        format!("Couldn’t close the {target}: The Rex connection changed")
+    } else {
+        format!("Couldn’t close the {target}: {error:#}")
     }
 }
 
@@ -593,6 +616,17 @@ impl UndoableClose {
         match self.keep.as_ref()? {
             CloseKeeper::Standalone { keep, .. } => Some(keep.kind()),
             CloseKeeper::Batch(batch) => Some(batch.kind()),
+        }
+    }
+
+    fn retry_command(&self) -> &'static str {
+        match (self.close_others_kind(), self.method) {
+            (Some(BulkKind::Tabs), _) => "Choose Close Other Tabs again.",
+            (Some(BulkKind::Panes), _) => "Choose Close Other Panes again.",
+            (_, "session.destroy") => "Choose Close Session again.",
+            (_, "session.close_window") => "Choose Close Tab again.",
+            (_, "block.close") => "Choose Close Pane again.",
+            _ => "Try again.",
         }
     }
 
@@ -765,7 +799,6 @@ impl UndoableClose {
         attachments: &crate::attachments::Attachments,
     ) -> CloseRun {
         let (method, connection, presenter) = (self.method, self.connection, self.presenter);
-        let presenter_notice = presenter.is_some() || self.presenter_tab.is_some();
         let session = self.payload["session_id"].as_str().unwrap().to_owned();
         match self.request(attachments, &session, replies).await {
             Ok(submitted) => {
@@ -778,15 +811,11 @@ impl UndoableClose {
                 }
                 CloseRun { outcome_unknown: false, completed: submitted }
             }
-            Err(CloseFailure { error, outcome_unknown }) => {
+            Err(CloseFailure { error, outcome_unknown, refused }) => {
                 if let Some(ticket) = presenter.filter(|_| !outcome_unknown) {
                     let _ = replies.send(Msg::PresentedCloseSettled(ticket));
                 }
-                let notice = if presenter_notice {
-                    "Rex couldn’t confirm the close. Check whether the tab or pane is still open.".to_owned()
-                } else {
-                    format!("{method}: {error:#}")
-                };
+                let notice = if refused { error.to_string() } else { failure_notice(method, &error, outcome_unknown) };
                 let _ = replies.send(Msg::Status(notice));
                 if method == "session.destroy" {
                     let _ = replies.send(Msg::SessionKept { connection, session });
@@ -813,7 +842,7 @@ impl UndoableClose {
         let view = attach.attach_without_ownership(session).await?;
         if self.confirmed_revision.is_some_and(|revision| view["revision"].as_u64() != Some(revision)) {
             attach.release_idle(session).await;
-            return Err(anyhow::anyhow!("The session changed. Choose Close again to review it.").into());
+            return Err(CloseFailure::refused(format!("The session changed. {}", self.retry_command())));
         }
         if !self.layer_target_present(&view) {
             attach.release_idle(session).await;
@@ -826,7 +855,7 @@ impl UndoableClose {
             let targets = (view.session_id() == Some(session)).then(|| keep.targets(view)).flatten();
             let Some(targets) = targets else {
                 attach.release_idle(session).await;
-                return Err(anyhow::anyhow!("The tab or pane to keep is no longer in place.").into());
+                return Err(CloseFailure::refused("The tab or pane to keep is no longer in place."));
             };
             if !self.payload[field].as_str().is_some_and(|id| targets.contains(&id)) {
                 attach.release_idle(session).await;
@@ -846,26 +875,24 @@ impl UndoableClose {
                 let current = attach.socket.call("session.list_blocks", json!({"session_id": session})).await.ok();
                 if expected.is_none() || current.as_ref().and_then(inventory_ids).as_ref() != expected.as_ref() {
                     attach.release_idle(session).await;
-                    return Err(anyhow::anyhow!(
-                        "The session's panes changed or could not be checked. Choose Close again."
-                    )
-                    .into());
+                    return Err(CloseFailure::refused(
+                        "The session’s panes changed or couldn’t be checked. Choose Close Session again.",
+                    ));
                 }
             }
             if let Some(tab) = &self.presenter_tab {
                 let view = rex_core::view::SessionView::of(&view);
                 if view.session_id() != Some(session) || view.window(tab).is_none() {
                     attach.release_idle(session).await;
-                    return Err(anyhow::anyhow!("The tab window's tab is no longer in the session.").into());
+                    return Err(CloseFailure::refused("The tab window's tab is no longer in the session."));
                 }
             }
             // An earlier close on this queue may have emptied the session.
             if !self.empty_confirmed && session::windows(&view).next().is_none() {
                 attach.release_idle(session).await;
-                return Err(anyhow::anyhow!(
-                    "The session has no tabs. Choose Close Session again to confirm discarding any held panes."
-                )
-                .into());
+                return Err(CloseFailure::refused(
+                    "The session has no tabs. Choose Close Session again to confirm discarding any held panes.",
+                ));
             }
             return attach
                 .close(self.method, session, self.payload)
@@ -919,7 +946,10 @@ impl UndoableClose {
             .await;
             if current.as_ref() != Some(expected) {
                 attach.release_idle(session).await;
-                return Err(anyhow::anyhow!("Work changed or could not be checked. Choose Close again.").into());
+                return Err(CloseFailure::refused(format!(
+                    "Work changed or couldn’t be checked. {}",
+                    self.retry_command()
+                )));
             }
         }
         let connection = self.connection;

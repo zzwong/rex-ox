@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{CloseOthers, ImplicitEnd, UndoableClose};
+use super::{CloseOthers, ImplicitEnd, UndoableClose, failure_notice};
 use crate::{
     attachments::Attachments,
     settings::LastTabClosing,
@@ -523,7 +523,8 @@ async fn keep_session_does_not_retry_an_unanswered_close() {
         timeout(wait, worker).await.unwrap().unwrap().outcome_unknown,
         "a missing close reply has an unknown outcome"
     );
-    assert!(matches!(results.try_recv(), Ok(Msg::Status(_))));
+    assert!(matches!(results.try_recv(), Ok(Msg::Status(notice))
+        if notice == "Rex couldn’t confirm the close. Check whether the tab is still open."));
     assert!(results.try_recv().is_err());
 
     // A read on the same socket follows the timed-out mutation without replaying it.
@@ -871,21 +872,81 @@ async fn confirmed_session_close_refuses_a_new_detached_pane() {
     .await
     .unwrap();
     timeout(Duration::from_secs(2), worker).await.unwrap().unwrap();
-    assert!(matches!(results.try_recv(), Ok(Msg::Status(error)) if error.contains("panes changed")));
+    assert!(matches!(results.try_recv(), Ok(Msg::Status(error))
+        if error == "The session’s panes changed or couldn’t be checked. Choose Close Session again."));
     assert!(timeout(Duration::from_millis(100), peer.next()).await.is_err(), "no destroy can be sent");
     ctl.close();
 }
 
 #[tokio::test]
-async fn confirmed_close_refuses_a_changed_view() {
+async fn confirmed_close_names_the_command_when_the_view_changes() {
+    for (method, label) in
+        [("session.close_window", "Close Tab"), ("block.close", "Close Pane"), ("session.destroy", "Close Session")]
+    {
+        changed_view_close_notice(method, label).await;
+    }
+}
+
+#[tokio::test]
+async fn a_close_the_server_refuses_names_what_stayed_open() {
+    for (method, target) in [("session.close_window", "tab"), ("block.close", "pane"), ("session.destroy", "session")] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+        let connection = ctl.connection();
+        let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
+        let (replies, mut results) = mpsc::unbounded_channel();
+        let payload = json!({"session_id":SESSION,"window_id":TAB,"block_id":PANE});
+        let mut close = UndoableClose::new(method, payload, connection, ImplicitEnd::new(LastTabClosing::KeepSession));
+        // A tab window gets the same notice as the main window.
+        close.presenter_tab = Some(TAB.into());
+        let worker = tokio::spawn(async move { close.run_close(&replies, &attachments).await });
+        let wait = Duration::from_secs(2);
+        let attach = next_request(&mut peer, wait).await;
+        let view = json!({"session_id":SESSION, "revision":3, "windows":[tab(TAB, PANE)]});
+        respond(&mut peer, &attach, json!({"view":view})).await;
+        let call = next_request(&mut peer, wait).await;
+        assert_eq!(call["method"], method);
+        let error = json!({"type":"response", "id":call["id"], "error":{"code":"conflict", "message":"close refused"}});
+        peer.send(Message::text(error.to_string())).await.unwrap();
+        assert!(!timeout(wait, worker).await.unwrap().unwrap().outcome_unknown);
+        let Ok(Msg::Status(notice)) = results.try_recv() else { panic!("expected a close notice") };
+        assert!(notice.starts_with(&format!("Couldn’t close the {target}: ")), "{notice}");
+        assert!(notice.contains("close refused") && !notice.contains(method), "{notice}");
+        ctl.close();
+    }
+}
+
+#[tokio::test]
+async fn a_changed_connection_is_reported_without_an_api_method() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+    let connection = ctl.connection();
+    let expected = "Couldn’t close the tab: The Rex connection changed";
+    let (request, payload) = CloseTarget::Tab.request();
+    let unsent = ctl.call_on_connection(connection + 1, request, payload.clone()).await.unwrap_err();
+    assert_eq!(failure_notice(request, &unsent, false), expected);
+
+    let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
+    let (replies, mut results) = mpsc::unbounded_channel();
+    let close = UndoableClose::new(request, payload, connection, ImplicitEnd::new(LastTabClosing::KeepSession));
+    let worker = tokio::spawn(async move { close.run_close(&replies, &attachments).await });
+    let wait = Duration::from_secs(2);
+    assert_eq!(next_request(&mut peer, wait).await["method"], "session.attach");
+    drop(peer);
+    assert!(!timeout(wait, worker).await.unwrap().unwrap().outcome_unknown, "the close was never sent");
+    assert!(matches!(results.try_recv(), Ok(Msg::Status(notice)) if notice == expected));
+    ctl.close();
+}
+
+async fn changed_view_close_notice(method: &'static str, label: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
     let connection = ctl.connection();
     let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
     let (replies, mut results) = mpsc::unbounded_channel();
     let close = UndoableClose::new(
-        "session.close_window",
-        json!({"session_id":SESSION,"window_id":TAB}),
+        method,
+        json!({"session_id":SESSION,"window_id":TAB,"block_id":PANE}),
         connection,
         ImplicitEnd::new(LastTabClosing::KeepSession),
     )
@@ -901,7 +962,8 @@ async fn confirmed_close_refuses_a_changed_view() {
     .await
     .unwrap();
     timeout(Duration::from_secs(2), worker).await.unwrap().unwrap();
-    assert!(matches!(results.try_recv(), Ok(Msg::Status(error)) if error.contains("session changed")));
+    let Ok(Msg::Status(error)) = results.try_recv() else { panic!("expected a close notice") };
+    assert_eq!(error, format!("The session changed. Choose {label} again."));
     assert!(timeout(Duration::from_millis(100), peer.next()).await.is_err(), "no close can be sent");
     ctl.close();
 }
@@ -988,7 +1050,8 @@ async fn a_job_started_while_an_idle_close_waited_prevents_submission() {
             .unwrap();
     }
     timeout(Duration::from_secs(2), worker).await.unwrap().unwrap();
-    assert!(matches!(results.try_recv(), Ok(Msg::Status(error)) if error.contains("Work changed")));
+    let Ok(Msg::Status(error)) = results.try_recv() else { panic!("expected a close notice") };
+    assert_eq!(error, "Work changed or couldn’t be checked. Choose Close Tab again.");
     assert!(timeout(Duration::from_millis(100), peer.next()).await.is_err(), "no close can be sent");
     ctl.close();
 }
