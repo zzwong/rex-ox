@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 mod font_fallbacks;
 mod font_features;
 mod line;
@@ -613,7 +615,11 @@ impl TextSystem {
             if let Some(font_id) = lookup_font(font) {
                 Some(font_id)
             } else {
-                let font_id = self.fallback_font_stack.iter().find_map(lookup_font);
+                let font_id = self
+                    .fallback_font_stack
+                    .iter()
+                    .find_map(lookup_font)
+                    .or_else(|| self.platform_text_system.last_resort_font_id(font));
                 if let Some(font_id) = font_id {
                     font_ids.with_upgraded(|font_ids| {
                         font_ids.insert(font.clone(), CachedFont::Fallback(font_id));
