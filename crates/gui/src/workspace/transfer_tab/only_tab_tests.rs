@@ -716,7 +716,7 @@ fn move_tab_to_new_window_still_refuses_the_only_tab() {
             assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), TabMoveUnavailable::OnlyTab.message());
             let scope = ws.tab_transfer_scope().unwrap();
             let drop = ws.check_tab_drop(Some(&scope), "s", "w", &scope.host, "d", false);
-            assert_eq!(drop, Ok(()));
+            assert_eq!(drop, Ok(&scope));
         })
         .unwrap();
         lab.settle(ws, cx);
