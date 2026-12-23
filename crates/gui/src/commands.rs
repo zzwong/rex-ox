@@ -23,6 +23,7 @@ pub(crate) const VISIBILITY_ACTION: &str = "client.visibility.toggle";
 pub(crate) const QUICK_TERMINAL_ACTION: &str = "client.quick_terminal.toggle";
 pub(crate) const INSTALL_AND_RELAUNCH: &str = "client.update.install";
 pub(crate) const RELAUNCH_WHEN_IDLE: &str = "client.update.accept_when_idle";
+pub(crate) const MOVE_TAB_TO_SESSION: &str = "Move Tab to Session…";
 pub(crate) const SHOW_TAB_WINDOW: &str = "Show Tab in Its Own Window";
 pub(crate) const RESTORE_TAB_WINDOW: &str = "Restore to This Window";
 pub(crate) const SHOW_TAB_WINDOW_ACTION: &str = "client.tab.show_in_own_window";
@@ -402,6 +403,11 @@ fn registry() -> Vec<Entry> {
             .repeats()
             .with_search_metadata("Tab", "move tab next session forward down transfer send")
             .shortcut("client.tab.move_to_next_session"),
+        row(MOVE_TAB_TO_SESSION, Command::MoveTabToChosenSession)
+            .session()
+            .named("client.tab.move_to_session")
+            .with_search_metadata("Tab", "move tab choose destination session transfer send")
+            .shortcut("client.tab.move_to_session"),
         row("Float Tab", Command::FloatTab(None))
             .session()
             .named("client.tab.float")
@@ -1362,7 +1368,7 @@ fn command_icon(entry: &Entry) -> IconName {
             NewSession | NewTab | NewWindow => IconName::SquarePlus,
             GoToDirectory => IconName::FolderOpen,
             OpenAnything => IconName::Search,
-            MoveTabToNewWindow | MoveTabToSession(_) => IconName::Move,
+            MoveTabToNewWindow | MoveTabToSession(_) | MoveTabToChosenSession => IconName::Move,
             SplitUp | SplitDown => IconName::Rows2,
             SplitLeft | SplitRight => IconName::Columns2,
             Copy => IconName::Copy,
@@ -1439,6 +1445,7 @@ pub fn opens_list(cmd: &Command) -> bool {
             | Command::OpenAnything
             | Command::ChooseTheme
             | Command::MovePaneToTab
+            | Command::MoveTabToChosenSession
             | Command::RenameTab
             | Command::RenamePane
             | Command::RenameSession

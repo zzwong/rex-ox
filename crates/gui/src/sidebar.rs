@@ -321,6 +321,10 @@ impl SidebarState {
         self.tab_transfer_floors.newer_than(session, revision)
     }
 
+    pub(crate) fn refresh_in_flight(&self, session: &str) -> bool {
+        self.refresh_in_flight.contains(session)
+    }
+
     pub(crate) fn reset_tab_transfer_floors(&mut self) {
         self.tab_transfer_floors = Default::default();
     }

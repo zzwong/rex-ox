@@ -500,6 +500,7 @@ impl Workspace {
         self.terminals.clear_size_candidates();
         self.tab_reorder.cancel();
         self.displayed.finish_switch(confirmed);
+        self.tab_transfers.input = Default::default();
         // Lifts the closed blocks too, so a same-ID restore can follow them again.
         let (inbox, data_rx) = self.terminals.renew_for_switch();
         Self::pump_data(inbox, data_rx, cx);

@@ -1079,6 +1079,30 @@ there is no other session. They have no default keys: assign them in
 `client.tab.move_to_next_session` in Rex. If a move isn't confirmed, check
 both sessions; the client doesn't retry.
 
+### Move Tab to Session…
+
+On API r22 and newer, **Move Tab to Session…** moves a tab, including its
+running programs, to the end of another session on the same host. Use it
+from a tab's menu to move that tab, or from the **Command Palette** or a
+shortcut to move the tab in front.
+
+The picker lists the other sessions in sidebar order and skips those that
+are closing. Type to filter the list, then choose a session. If the tab is
+in front when you choose, the window follows it. Otherwise, the window
+stays where it is. Escape goes back to your search if you opened the picker
+from the **Command Palette**. Otherwise, it closes the picker and returns
+you to the terminal.
+
+While Rex confirms a move of the front tab, typing shows the notice
+“Input wasn’t sent while switching sessions.” Wait for the tab to open
+before typing again.
+
+If the move is unavailable, the menu and palette show why. If a move isn't
+confirmed, check both sessions; the client doesn't retry.
+
+There is no default key. Assign one in **Settings > Shortcuts**, or bind
+`client.tab.move_to_session` in Rex.
+
 ### Show Tab in Its Own Window
 
 Choose **Show Tab in Its Own Window** in a tab's menu or in the palette.
@@ -1829,10 +1853,40 @@ Drag a tab within the toolbar or sidebar to reorder it. If the pointer
 leaves the visible window frame, the tab stays in its original slot, even
 if you return over a different tab or a session label before releasing.
 The window shadow counts as outside. Press Escape to cancel a drag.
-In the Left or Right sidebar, drag a tab from the shown session onto another
-session's label to move it to the end of that session without switching
-sessions or opening a window. You can drop onto a collapsed session. This
-requires Rex API r22 or later and at least two tabs in the source session.
+With **Toolbar layout** set to **Left** or **Right**, drag a tab from any
+expanded session on the current host. Drop it on another session's name to
+add it at the end, or between that session's tabs to choose its place.
+Once Rex confirms the move, the window shows the moved tab unless you
+navigated elsewhere or the connection changed. If you drag a tab from a
+session the window isn't showing, you can keep typing until Rex confirms
+the move. Dropping that tab outside the window does nothing.
+If another client was sizing the moved pane, Rex can release that control
+or give it to this window.
+Over another session's tabs, a line shows where the tab will land:
+above a row while the pointer is in its upper half, below it in the lower
+half. The lower half of the last row, and the **No tabs** row of an empty
+session, mean the end. A row at the edge of the list takes a drop only where
+its line is in view. You can drop onto a collapsed session's label, but
+dragging over it doesn't open it. Dragging doesn't scroll the list either.
+After a move, a drop between tabs waits for the destination list to update.
+A drag from a session the window isn't showing also needs both sessions to
+be up to date, even for a drop on a name. A refused drop shows a notice and
+reads a stale sidebar list again if its last read failed.
+
+Moving a tab this way requires Rex API r22 or later and at least two tabs in
+the source session. While the pointer is above or below the tab's own list,
+within the width of the sidebar's rows, the tab rests in its slot. A label
+is highlighted, or a line appears, only if the tab can move there. The + and
+chevron buttons beside a label, a row's close button, the sidebar resize
+strip, and the **Loading tabs…** and **Tabs unavailable** rows don't take a
+drop. If `rex-gui` can tell that a drop on another session's label or tabs
+isn't allowed, a notice says why and the move isn't requested. For example,
+tabs can't move to another host or into a closing session. Rex can still
+refuse a requested move, such as when the tab below the line has closed or
+moved.
+A notice says the move failed, the tab stays where it was, and `rex-gui`
+doesn't try again.
+
 On another host you can expand a session, see a tab's activity, mute and
 unread marks, and choose it. **New Tab** on another host opens that host
 with the new tab selected. Confirming **Close Tab** switches to its host and

@@ -642,6 +642,17 @@ fn move_tab_to_an_adjacent_session_acts_on_the_shown_sessions_active_tab() {
 }
 
 #[::core::prelude::v1::test]
+fn move_tab_to_session_opens_a_picker_only_in_the_shown_session() {
+    let action = "client.tab.move_to_session";
+    assert_eq!(foreign(action, "s1", "b9"), run(Command::MoveTabToChosenSession, None));
+    assert_eq!(foreign(action, "s2", "b9"), refusal(Code::Refused, "This window doesn't show session \"s2\"."));
+    assert_eq!(
+        shown_and_check(json!({"action": action, "args": {"to_session_id": "s2"}})),
+        refusal(Code::Refused, "client.tab.move_to_session takes no arguments.")
+    );
+}
+
+#[::core::prelude::v1::test]
 fn float_tab_only_acts_on_the_shown_sessions_active_tab() {
     let action = "client.tab.float";
     assert_eq!(ClientActions::new().entry(action).unwrap().scope, Scope::Session);

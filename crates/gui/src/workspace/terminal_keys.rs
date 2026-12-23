@@ -134,6 +134,9 @@ impl Workspace {
         captured: Option<Option<SurfaceTarget>>,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_pending_tab_move_input(cx) {
+            return;
+        }
         let press = self.repeat_press(&key, physical).map(|(id, _)| id);
         // Rex may run a binding on its own focus, so it can't wait behind held keys.
         self.end_directional_hold(super::SurfaceKey::Main);
@@ -180,6 +183,9 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_pending_tab_move_input(cx) {
+            return;
+        }
         let mut held = std::mem::take(&mut self.surface.held_terminal_keys);
         let taken = self.hold_directional_key(super::SurfaceKey::Main, &mut held, &key, prefix, physical, cx);
         self.surface.held_terminal_keys.extend(held);
@@ -475,6 +481,13 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_pending_tab_move_input(cx)
+            || (self.tab_transfers.input == super::transfer_tab::MoveInput::Unconfirmed
+                && self.session_input_paused()
+                && self.reject_pending_session_input(cx))
+        {
+            return;
+        }
         if target.is_none()
             && self.is_quick_terminal()
             && self.shown_id().is_empty()
