@@ -33,7 +33,7 @@ pub use paint::Trail;
 pub(crate) use paint::{PaneFade, Paper, program_header_bg, ready_terminal_frame, set_span};
 pub(crate) use pinch::PinchZoom;
 pub(crate) use pointer::LinkHoverCell;
-pub use pointer::{HeldReports, ScrollRoute, ScrollRows, SelectionClick, terminal_entries};
+pub use pointer::{HeldReports, ScrollRoute, ScrollRows, SelectionClick, menu::terminal_entries};
 pub(crate) use sidebar_swipe::SidebarSwipe;
 
 pub const RADIUS: f32 = 10.0;
