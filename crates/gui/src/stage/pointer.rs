@@ -72,70 +72,6 @@ impl HeldReports {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LinkHoverCell {
-    revision: LinkViewRevision,
-    cell: (u16, u16),
-    trailing: bool,
-    policy: crate::settings::CustomSchemes,
-}
-
-pub struct SelectionClick {
-    view: GridView,
-    original: (u16, u16),
-    rebased: (u16, u16),
-    row: TrackedGridRef,
-    url: String,
-}
-
-impl SelectionClick {
-    fn capture(t: &Term, mut view: GridView, at: PanePoint) -> Option<Self> {
-        let (x, y) = (u16::try_from(at.x).ok()?, u16::try_from(at.y).ok()?);
-        if !view.link_cell_is_current(t, at.y) {
-            return None;
-        }
-        let term = t.pane.terminal()?;
-        let edge = view.fraction > 0.0;
-        let (_, url) = links::under_in_view(term, x, y, CustomSchemes::AskFirst, edge)?;
-        if view.stamp.is_none() {
-            view.stamp = Some(t.view_stamp()?);
-        }
-        let row = term.track_grid_ref(links::point_in_view(term, x, y, edge)?).ok()?;
-        let rebased = (x, y - u16::from(y == term.rows().ok()?));
-        Some(Self { view, original: (x, y), rebased, row, url })
-    }
-
-    fn release(self, t: &Term, grid: GridView, at: Point<Pixels>) -> Option<(PanePoint, Option<Projection>)> {
-        let fractional = self.view.fraction > 0.0;
-        let p = if fractional { self.view.fractional_cell(at)? } else { self.view.cell(at, false) };
-        if (i32::from(self.original.0), i32::from(self.original.1)) != (p.x, p.y)
-            || (grid.origin, grid.clip, grid.cell_w, grid.line_h)
-                != (self.view.origin, self.view.clip, self.view.cell_w, self.view.line_h)
-        {
-            return None;
-        }
-        let stamp = t.view_stamp()?;
-        let pressed = self.view.stamp?;
-        if !pressed.same_screen_geometry(stamp)
-            || (!fractional && (!self.view.link_view?.same_local_viewport(t) || !grid.link_cell_is_current(t, p.y)))
-        {
-            return None;
-        }
-        let term = t.pane.terminal()?;
-        let pos = self.row.point(PointSpace::Viewport).ok()??;
-        let (x, y) = self.rebased;
-        if pos.x != x || pos.y != u32::from(y) || self.row.snapshot(term).ok()?.is_none() {
-            return None;
-        }
-        let projection = fractional.then_some(Projection { stamp, advanced: y != self.original.1 });
-        let (_, url) = match projection {
-            Some(view) => view.under(term, self.original.0, self.original.1, CustomSchemes::AskFirst),
-            None => links::under(term, x, y, CustomSchemes::AskFirst),
-        }?;
-        (url == self.url).then_some((p, projection))
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ScrollRoute {
     History,
     Report,
@@ -327,10 +263,12 @@ impl Workspace {
             move |ev: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     let _ = key.update(&this, cx, |ws, cx| {
+                        ws.dismiss_title_card(cx);
                         if main {
                             ws.sidebar_swipe.reset();
                         }
-                        if (ev.button != MouseButton::Left && ws.pane_drag_captures_pointer())
+                        if ws.press_during_file_drag(ev.button, cx)
+                            || (ev.button != MouseButton::Left && ws.pane_drag_captures_pointer())
                             || ws.press_held_report(ev)
                         {
                             cx.stop_propagation();
@@ -354,11 +292,13 @@ impl Workspace {
                     } else {
                         ws.lent_shelf_hover(None, cx);
                         ws.surface.hover_focus.left();
-                        let drag_changed = ws.leave_cancelled_pane_drag() | ws.tiled_pointer_left();
+                        let drag_changed =
+                            ws.leave_cancelled_pane_drag() | ws.tiled_pointer_left() | ws.cancel_file_drag();
                         ws.hover_link(None, false, cx);
                         if main {
                             ws.toolbar_pointer(None, window, cx);
                         }
+                        ws.dismiss_title_card(cx);
                         if ws.header_pointer(None, cx) || drag_changed {
                             ws.redraw_entered_stage(cx);
                         }
@@ -382,6 +322,8 @@ impl Workspace {
                     let _ = key.update(&this, cx, |ws, cx| ws.mouse_move(ev, stage_hovered, window, cx));
                 } else {
                     let _ = key.update(&this, cx, |ws, cx| {
+                        ws.surface.title_hover.armed = ev.pressed_button.is_none();
+                        ws.follow_title(&stage, window, cx);
                         if main
                             && ws.sidebar_swipe.pending()
                             && (!ws.sidebar_swipe_allowed(ev.modifiers, window, cx)
@@ -391,6 +333,7 @@ impl Workspace {
                         }
                         if ws.move_cancelled_pane_drag(ev.pressed_button, cx)
                             || ws.move_tiled_drag(ev.position, ev.pressed_button, window, cx)
+                            || ws.move_file_drag(ev, cx)
                         {
                             cx.stop_propagation();
                             ws.redraw_entered_stage(cx);
@@ -421,8 +364,11 @@ impl Workspace {
                 if phase == DispatchPhase::Capture {
                     let _ = key.update(&this, cx, |ws, cx| {
                         let stage_hovered = stage.is_hovered(window);
+                        // A key held back from the browser still ends hover, but not this drag.
+                        let over_stage = stage.is_hovered_at(ev.position, window);
                         if ws.release_cancelled_pane_drag(ev.button)
                             || ws.release_tiled_drag(ev, stage_hovered, window, cx)
+                            || ws.release_file_drag(ev, over_stage, window, cx)
                         {
                             if main && ev.button == MouseButton::Left {
                                 let insets = crate::chrome::client_frame_insets(window.window_decorations());
@@ -481,6 +427,9 @@ impl Workspace {
             let finger = ev.source == ScrollSource::Pointer && gpui_linux::current_scroll_is_finger();
             if phase == DispatchPhase::Capture {
                 let _ = key.update(&this, cx, |ws, cx| {
+                    ws.scroll_during_file_drag(cx);
+                    ws.surface.title_hover.armed &= ev.delta.pixel_delta(px(1.0)) == Point::default();
+                    ws.follow_title(&stage, window, cx);
                     if ws.pane_drag_captures_pointer() {
                         if main {
                             ws.sidebar_swipe.reset();
@@ -528,144 +477,6 @@ impl Workspace {
                 });
             }
         });
-    }
-
-    fn capture_sidebar_swipe(
-        &mut self,
-        ev: &ScrollEvent,
-        finger: bool,
-        stage: &Hitbox,
-        window: &Window,
-        cx: &App,
-    ) -> bool {
-        if !finger || ev.touch_phase == TouchPhase::Started {
-            self.sidebar_swipe.reset();
-            return false;
-        }
-        let claimed = self.sidebar_swipe.claimed()
-            && self.sidebar_swipe_allowed(ev.modifiers, window, cx)
-            && !self.pane_under(ev.position).is_some_and(|block| {
-                matches!(self.scroll_route_for(block), Some(ScrollRoute::Report | ScrollRoute::Arrows))
-            });
-        // Once committed, the sidebar can move under the pointer. Finish
-        // the same stream in capture even if chrome would take its end.
-        if matches!(ev.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
-            || (self.sidebar_swipe.claimed() && !claimed)
-            || (self.sidebar_swipe.pending()
-                && (!self.sidebar_swipe_allowed(ev.modifiers, window, cx)
-                    || !self.sidebar_swipe.continues_on(self.sidebar_swipe_target(ev.position, stage, window))))
-        {
-            self.sidebar_swipe.reset();
-        }
-        claimed
-    }
-
-    fn sidebar_swipe_sample(&mut self, ev: &ScrollEvent, stage: &Hitbox, window: &Window, cx: &App) -> Outcome {
-        if (ev.touch_phase != TouchPhase::Started && !self.sidebar_swipe.pending())
-            || !self.sidebar_swipe_allowed(ev.modifiers, window, cx)
-        {
-            return Outcome::Pass;
-        }
-        let mut swipe = std::mem::take(&mut self.sidebar_swipe);
-        let target = self.sidebar_swipe_target(ev.position, stage, window);
-        let outcome = swipe.sample(ev.touch_phase, ev.delta, target);
-        self.sidebar_swipe = swipe;
-        outcome
-    }
-
-    fn sidebar_swipe_allowed(&self, modifiers: Modifiers, window: &Window, cx: &App) -> bool {
-        !self.is_quick_terminal()
-            && self.settings.toolbar_layout.has_sidebar()
-            && self.settings.trackpad_gestures
-            && self.sidebar_swipe.enabled(self.settings.sidebar_swipe, modifiers)
-            && window.is_window_active()
-            && !self.sidebar_swipe_obscured(window, cx)
-    }
-
-    pub(crate) fn sidebar_swipe_obscured(&self, window: &Window, cx: &App) -> bool {
-        self.surface.drag.is_some()
-            || self.sidebar_resize.is_some()
-            || self.sidebar_top_press.is_some()
-            || self.tab_reorder.carrying()
-            || cx.has_active_drag()
-            || window.has_active_prompt()
-            || self.drag_obscured_by_overlay()
-            || self.surface.find.is_some()
-            || self.surface.copy.is_some()
-            || self.rename.is_some()
-            || self.surface.marked_text.is_some()
-    }
-
-    fn sidebar_swipe_target(&self, at: Point<Pixels>, stage: &Hitbox, window: &Window) -> Option<SwipeTarget<'_>> {
-        let (block, tab) = self.gesture_pane(at, stage, window)?;
-        if tab.id()? != self.surface.stage_window.as_deref()?
-            || self.header_at(at).is_some()
-            || self.button_at(at).is_some()
-            || self.resume_card_for(block)
-        {
-            return None;
-        }
-        let grid = self.surface.painted_grids.get(block)?;
-        let term = self.terminals.get(block)?;
-        let cell = grid.hit_cell(term, at)?;
-        if !grid.clip.contains(&at)
-            || !grid.link_cell_is_current(term, cell.y)
-            || self.block_presentation(block).view != rex_core::block_view::View::Terminal
-            || term.pane.terminal()?.selection().ok()?.is_some()
-        {
-            return None;
-        }
-        let route = self.scroll_route_for(block)?;
-        matches!(route, ScrollRoute::History | ScrollRoute::Precise).then_some(SwipeTarget {
-            block,
-            route,
-            layout: self.settings.toolbar_layout,
-            open: self.sidebar_open,
-        })
-    }
-
-    fn pinch_pane(&mut self, ev: &PinchEvent, stage: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
-        let mut gesture = std::mem::take(&mut self.surface.pinch_zoom);
-        let pane = if self.settings.trackpad_gestures && self.surface.drag.is_none() && !cx.has_active_drag() {
-            self.pinch_target(ev.position, stage, window)
-        } else {
-            None
-        };
-        let block = gesture.update(ev, pane);
-        self.surface.pinch_zoom = gesture;
-        if let Some(block) = block {
-            self.command_on(&block, Command::Zoom, window, cx);
-            cx.stop_propagation();
-        }
-    }
-
-    fn pinch_target(&self, at: Point<Pixels>, stage: &Hitbox, window: &Window) -> Option<(&str, bool)> {
-        let (block, _) = self.gesture_pane(at, stage, window)?;
-        Some((block, self.header_allow(block).zoomed))
-    }
-
-    fn gesture_pane(
-        &self,
-        at: Point<Pixels>,
-        stage: &Hitbox,
-        window: &Window,
-    ) -> Option<(&str, rex_core::view::Window<'_>)> {
-        if !stage.is_hovered_at(at, window)
-            || self.over_folding_toolbar(at, window)
-            || self.sidebar_toggle_at(at, window).is_some()
-            || self.surface.float_shelf.occludes_point(at)
-        {
-            return None;
-        }
-        let block = self.pane_under(at)?;
-        // A floating card's gaps cover the panes behind it too.
-        if float_resize::topmost_at(&self.surface.placement, &self.surface.painted, at, &self.surface.float_shelf)
-            .is_some_and(|(f, _)| !f.blocks.iter().any(|b| b == block))
-        {
-            return None;
-        }
-        let tab = self.stage_tab()?;
-        tab.blocks().any(|b| b.id() == Some(block)).then_some((block, tab))
     }
 
     pub(crate) fn drop_pane_at(&self, point: Point<Pixels>, window: &Window) -> Option<String> {
@@ -740,14 +551,15 @@ impl Workspace {
         }
         if main
             && ev.button == MouseButton::Left
-            && !self.over_folding_toolbar(ev.position, window)
-            && let Some(block) = self.tiled_drag_handle_at(ev.position, window, |block| self.can_drag_tiled(block))
-            && self.arm_tiled_drag(block, ev.position)
+            && let Some(block) = self.tiled_drag_handle_at(ev.position, window, cx)
         {
-            self.hover_link(None, false, cx);
-            cx.stop_propagation();
-            cx.notify();
-            return;
+            self.press_elsewhere(ev, window, cx);
+            if self.arm_tiled_drag(block, ev.position) {
+                self.hover_link(None, false, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
         }
         self.surface.focus.focus(window, cx);
         self.surface.hover_focus.cancel();
@@ -763,7 +575,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if let Some(hit) = self.button_at(ev.position) {
+        if let Some(hit) = self.painted_button_at(ev.position) {
             if ev.button == MouseButton::Left && hit.enabled && self.pointer_pane_current(&hit.block) {
                 self.surface.drag = Some(Drag::HeaderButton { key: hit.key.clone(), block: hit.block, btn: hit.btn });
                 self.surface.hovered_btn = Some((hit.key, hit.btn));
@@ -875,9 +687,10 @@ impl Workspace {
             if main && ev.button == MouseButton::Left {
                 if self.double_click(&format!("header:{block}")) {
                     self.command_on(&block, Command::RenamePane, window, cx);
-                } else if self.settings.toolbar_layout.has_sidebar() {
-                    // With the sidebar layout the pane headers are the top
-                    // edge of the window, so their empty space drags it.
+                } else if self.settings.toolbar_layout.has_sidebar()
+                    && (self.over_folding_toolbar(ev.position, window)
+                        || self.tiled_drag_title_at(ev.position, window).is_none())
+                {
                     self.surface.header_press = Some(ev.position);
                 }
             }
@@ -924,6 +737,11 @@ impl Workspace {
                 let can_capture = self.surface.drag.is_none()
                     || (button != mouse::Button::Left && matches!(self.surface.drag, Some(Drag::Select(_))));
                 if can_capture {
+                    let file = self
+                        .drags_files(ev, &block)
+                        .then(|| grid.listed_cell(self.terminals.get(&block)?, ev.position))
+                        .flatten()
+                        .and_then(|cell| self.file_press(ev.position, &block, cell, cx));
                     let bytes = self.encode_mouse_report(
                         &block,
                         mouse::Action::Press,
@@ -937,6 +755,9 @@ impl Workspace {
                             Some(Drag::Select(selection)) => Some(selection),
                             _ => None,
                         };
+                        if let Some((file, delivered)) = file.and_then(|file| Some((file, press.delivered()?))) {
+                            self.arm_file_drag(file, delivered, cx);
+                        }
                         self.surface.drag =
                             Some(Drag::Report { block, held: HeldReports::new(grid, button, press), selection });
                     }
@@ -1002,7 +823,7 @@ impl Workspace {
         self.note_hit(&block, r).is_some_and(|b| b.contains(&p)).then_some(block)
     }
 
-    fn clear_pointer_selections(&mut self, block: &str) {
+    pub(crate) fn clear_pointer_selections(&mut self, block: &str) {
         let selecting = self.surface.drag.as_ref().and_then(Drag::selection);
         let other = |b: &str| b != block && !selecting.is_some_and(|s| s.block == b);
         if !self.main_stage_requires_address() {
@@ -1074,7 +895,7 @@ impl Workspace {
         t.encode_mouse_hit(action, Some(button), mods, any_pressed, hit)
     }
 
-    fn release_mouse_report(&mut self, ev: &MouseUpEvent) -> bool {
+    pub(crate) fn release_mouse_report(&mut self, ev: &MouseUpEvent) -> bool {
         let Some(Drag::Report { block, held, selection }) = &mut self.surface.drag else { return false };
         let Some(button) = mouse_button(ev.button) else { return false };
         let Some(press) = held.slot(button).take() else { return false };
@@ -1086,118 +907,6 @@ impl Workspace {
         let hit = self.captured_report_hit(&block, grid, ev.position);
         let bytes = self.encode_mouse_report(&block, mouse::Action::Release, button, mods, any_pressed, hit);
         self.release_terminal_mouse(&block, press, bytes);
-        true
-    }
-
-    fn start_divider_drag(&mut self, divider: Divider, grab: Point<Pixels>, cx: &App) {
-        let target = divider.target();
-        // The accepted view may have moved the parent since the hitbox was painted.
-        let Some(current) = self.current_divider(&divider, &target) else { return };
-        let Some(mut capture) = self.geometry_capture(target, grab, cx) else { return };
-        capture.drop_start_ratio = self.holds_drop_size().then_some(current.ratio);
-        let inset = header::tiled_inset(self.settings.pane_headers);
-        let minimum = self.surface.metrics.as_ref().map_or(60.0, |m| {
-            let (width, height) = m.min_pane_size(inset);
-            if divider.is_vertical_line() { width } else { height }
-        });
-        self.surface.drag = Some(Drag::Divider { divider, gap: self.gap(), minimum, capture });
-    }
-
-    fn sample_geometry_drag(&mut self, at: Point<Pixels>, released: bool, cx: &mut Context<Self>) {
-        let Some(capture) = self.surface.drag.as_ref().and_then(Drag::geometry_capture).cloned() else { return };
-        if !self.geometry_capture_is_current(&capture) {
-            self.cancel_geometry_capture();
-            self.redraw_entered_stage(cx);
-            return;
-        }
-        if released {
-            self.surface.header_press = None;
-        }
-        let sampled = self.has_geometry_sample(&capture);
-        let geometry = match &self.surface.drag {
-            Some(Drag::Float { start, action, header, .. }) => {
-                let sampled = header.as_ref().map_or(sampled, |header| !released && header.preview.is_some());
-                float_geometry(*start, capture.area, capture.grab, at, *action, sampled)
-            }
-            Some(Drag::Divider { divider, gap, minimum, .. }) => {
-                if sampled {
-                    let at_grab =
-                        if divider.is_vertical_line() { at.x == capture.grab.x } else { at.y == capture.grab.y };
-                    if let Some(ratio) = capture.drop_start_ratio.filter(|_| at_grab) {
-                        // A round trip must not turn pixel rounding at the grab into sizing intent.
-                        Some(crate::drag_resize::Geometry::Ratio(f64::from(ratio)))
-                    } else {
-                        divider_geometry(divider, capture.grab, at, *gap, *minimum, true)
-                    }
-                } else {
-                    // A view can change the ratio without changing the captured parent.
-                    let Some(current) = self.current_divider(divider, &divider.target()) else {
-                        self.cancel_geometry_capture();
-                        self.redraw_entered_stage(cx);
-                        return;
-                    };
-                    divider_geometry(&current, capture.grab, at, *gap, *minimum, false)
-                }
-            }
-            _ => unreachable!("only geometry drags have this capture"),
-        };
-        if let Some(Drag::Float { header: Some(header), .. }) = &mut self.surface.drag {
-            if !released {
-                if let Some(crate::drag_resize::Geometry::BoundsFractions(bounds)) = geometry
-                    && header.preview.replace(bounds) != Some(bounds)
-                {
-                    self.redraw_entered_stage(cx);
-                }
-                return;
-            }
-            if geometry.is_none() {
-                self.cancel_geometry_capture();
-                self.redraw_entered_stage(cx);
-                return;
-            }
-        }
-        if released {
-            self.surface.drag = None;
-        }
-        if self.update_geometry_preview(&capture, geometry, released) || released {
-            self.redraw_entered_stage(cx);
-        }
-    }
-
-    fn release_geometry_drag(&mut self, ev: &MouseUpEvent, window: &Window, cx: &mut Context<Self>) -> bool {
-        if ev.button != MouseButton::Left || self.surface.drag.as_ref().and_then(Drag::geometry_capture).is_none() {
-            return false;
-        }
-        if self.geometry_bounds_changed(window) {
-            return true;
-        }
-        if let Some(Drag::Float { header: Some(header), capture, .. }) = &self.surface.drag {
-            let release = float_header_release(capture.gesture(), ev.position, crate::chrome::visible_frame(window));
-            if release.is_none()
-                || !self.geometry_capture_is_current(capture)
-                || self.current_header_float(capture, &header.block).is_none()
-            {
-                self.cancel_geometry_capture();
-                self.redraw_entered_stage(cx);
-                return true;
-            }
-            let main = self.stage_input_in(window);
-            if release == Some(FloatHeaderRelease::Outside) && main {
-                let (capture, header) = (capture.clone(), header.clone());
-                // Discard the local move. The starting wire bounds were never overwritten.
-                self.cancel_geometry_capture();
-                self.show_dragged_pane_window(&capture, &header, ev.position, window, cx);
-                self.redraw_entered_stage(cx);
-            } else {
-                if main {
-                    let block = header.block.clone();
-                    self.focus_pane(&block, cx);
-                }
-                self.sample_geometry_drag(ev.position, true, cx);
-            }
-        } else {
-            self.sample_geometry_drag(ev.position, true, cx);
-        }
         true
     }
 
@@ -1292,7 +1001,7 @@ impl Workspace {
                 }
             }
             Some(Drag::Select(_)) => self.move_selection(ev.position, cx),
-            Some(Drag::Tiled(_)) => unreachable!("tiled drags use capture"),
+            Some(Drag::Tiled(_) | Drag::File) => unreachable!("tiled and file drags use capture"),
             Some(Drag::MinimizedFloat(_)) => unreachable!("shelf presses are handled before pane movement"),
             Some(Drag::Report { .. }) => unreachable!("reports are handled before local gestures"),
             None => {
@@ -1397,7 +1106,7 @@ impl Workspace {
                 if stage_hovered
                     && !self.surface.float_shelf.occludes_point(ev.position)
                     && let Some(hit) = self
-                        .button_at(ev.position)
+                        .painted_button_at(ev.position)
                         .filter(|h| h.key == key && h.block == block && h.btn == btn && h.enabled)
                 {
                     self.run_header_button(&hit, window, cx);
@@ -1424,7 +1133,8 @@ impl Workspace {
                     }
                 }
             }
-            Some(Drag::Divider { .. } | Drag::Float { .. } | Drag::Report { .. } | Drag::Tiled(_)) | None => {}
+            Some(Drag::Divider { .. } | Drag::Float { .. } | Drag::Report { .. } | Drag::Tiled(_) | Drag::File)
+            | None => {}
         }
         if matches!(self.surface.drag, Some(Drag::Report { .. })) {
             if was_dragging {
@@ -1453,149 +1163,6 @@ impl Workspace {
             self.command(Command::FocusBlock(block.to_owned()), cx);
         } else {
             self.choose_switch_target();
-        }
-    }
-
-    /// A keyboard opening has no pointer position. Start at the first live
-    /// row and anchor the menu inside the pane it acts on.
-    pub(crate) fn open_terminal_menu(
-        &mut self,
-        block: &str,
-        at: Option<Point<Pixels>>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.pointer_pane_current(block) {
-            return false;
-        }
-        let origin = match at {
-            Some(position) => position,
-            None => {
-                let Some(bounds) = self.painted_bounds(block).filter(|_| !self.projected(block)) else { return false };
-                bounds.center()
-            }
-        };
-        if self.surface.key.allows_stage_input() {
-            self.probe_transfer_support(cx);
-        }
-        let entries = self.terminal_menu(block);
-        if entries.is_empty() {
-            return false;
-        }
-        self.open_context_menu(entries, Some(block.to_owned()), origin, cx);
-        if at.is_none()
-            && let Some(menu) = self.surface.menu.as_mut()
-        {
-            menu.step(1);
-        }
-        true
-    }
-
-    pub fn terminal_menu(&self, block: &str) -> Vec<Entry> {
-        let selected = self.terminals.get(block).is_some_and(|t| t.frame.selection.iter().any(Option::is_some));
-        if !self.surface.key.allows_stage_input() {
-            return if self.is_layer_stage() {
-                pane_window_entries(selected, self.tiled_anchor(block).is_some(), &self.keys)
-            } else {
-                Vec::new()
-            };
-        }
-        let terminal = self.block_presentation(block).view == rex_core::block_view::View::Terminal;
-        let transfer = self.transfer_unavailable(Some(block));
-        super::terminal_entries(
-            selected,
-            self.surface.placement.float_of(block).is_some(),
-            self.header_allow(block),
-            &self.keys,
-        )
-        .into_iter()
-        .filter(|entry| !matches!(entry, Entry::Item(item) if item.action.as_ref().is_some_and(|cmd| !self.allows_quick_command(cmd))))
-        .map(|entry| match entry {
-            Entry::Item(ref item) if item.action == Some(Command::ShowPaneWindow) => {
-                match self.pane_window_scope(Some(block)) {
-                    Ok(_) => entry,
-                    Err(why) => entry.enabled(false).reason(why),
-                }
-            }
-            Entry::Item(ref item) if item.action == Some(Command::ShowProgramResume) => {
-                entry.enabled(self.resume_menu_ready(block))
-            }
-            Entry::Item(ref item) if crate::contextmenu::is_transfer(item.action.as_ref()) => match transfer {
-                Some(why) => entry.enabled(false).hint(Some(why.brief().to_owned())),
-                None => entry,
-            },
-            Entry::Item(ref item)
-                if !terminal
-                    && matches!(
-                        item.action.as_ref(),
-                        Some(Command::Copy)
-                            | Some(Command::Paste)
-                            | Some(Command::SelectAll)
-                            | Some(Command::ClearTerminal)
-                            | Some(Command::ResetTerminal)
-                    ) =>
-            {
-                entry.enabled(false)
-            }
-            _ => entry,
-        })
-        .collect()
-    }
-
-    fn link_hover_cell(&self, at: Point<Pixels>, just_painted: bool) -> Option<(&str, &Term, LinkHoverCell)> {
-        let block = self.pane_under(at)?;
-        let grid = *self.surface.painted_grids.get(block)?;
-        let term = self.terminals.get(block)?;
-        let trailing = grid.fraction > 0.0;
-        let cell = if just_painted && trailing { grid.fractional_cell(at) } else { grid.hit_cell(term, at) }?;
-        let cell = (u16::try_from(cell.x).ok()?, u16::try_from(cell.y).ok()?);
-        Some((
-            block,
-            term,
-            LinkHoverCell { revision: term.link_view_revision(), cell, trailing, policy: self.settings.custom_schemes },
-        ))
-    }
-
-    /// Lights the link under the pointer when link handling allows it, so a
-    /// plain hover or drag in Ctrl+Click / Off mode still selects text.
-    pub fn hover_link(&mut self, at: Option<Point<Pixels>>, ctrl: bool, cx: &mut Context<Self>) {
-        let pointer_moved = std::mem::replace(&mut self.surface.link_pointer, at) != at;
-        let ctrl_changed = std::mem::replace(&mut self.surface.link_ctrl, ctrl) != ctrl;
-        if self.update_link_hover(at, ctrl, false)
-            || ((ctrl_changed || (ctrl && pointer_moved))
-                && self.surface.hovered_link.as_ref().is_some_and(|h| h.site.is_some()))
-        {
-            self.redraw_entered_stage(cx);
-        }
-    }
-
-    pub(super) fn update_link_hover(&mut self, at: Option<Point<Pixels>>, ctrl: bool, just_painted: bool) -> bool {
-        let active = links::hover_active(self.settings.link_handling, ctrl)
-            && (!self.surface.key.allows_stage_input() || self.pending_terminal_link.is_none());
-        let hit = at
-            .filter(|&p| active && self.surface.drag.is_none() && !self.surface.float_shelf.occludes_point(p))
-            .and_then(|p| self.link_hover_cell(p, just_painted));
-        let key = hit.as_ref().map(|&(_, _, cell)| cell);
-        if key == self.surface.link_hover_key {
-            return false;
-        }
-        let found = hit.and_then(|(block, term, cell)| {
-            let (x, y) = cell.cell;
-            let (rows, url, site) = links::hover_in_view(term.pane.terminal()?, x, y, cell.policy, cell.trailing)?;
-            Some((block.to_owned(), rows, url, site))
-        });
-        self.surface.link_hover_key = key;
-        match (&mut self.surface.hovered_link, found) {
-            (Some(h), Some((block, rows, url, site)))
-                if h.block == block && h.rows == rows && h.url == url && h.site == site =>
-            {
-                false
-            }
-            (None, None) => false,
-            (hovered, found) => {
-                *hovered =
-                    found.map(|(block, rows, url, site)| Hover { block, rows, url, since: Instant::now(), site });
-                true
-            }
         }
     }
 
@@ -1738,82 +1305,6 @@ impl Workspace {
     }
 }
 
-fn copy_block_id_entry(keys: &crate::keybind::Keymap) -> Entry {
-    Entry::item("Copy Block ID", Command::CopyPaneId).icon(IconName::Copy).hint(keys.hint(&Command::CopyPaneId))
-}
-
-/// The rows of a terminal pane's menu. Copy needs a selection; Float and
-/// Zoom follow the same rules as the pane's header buttons, except that a
-/// floating pane can always dock.
-pub fn terminal_entries(
-    selected: bool,
-    floating: bool,
-    allow: header::Allow,
-    keys: &crate::keybind::Keymap,
-) -> Vec<Entry> {
-    let zoom = if allow.zoomed { "Unzoom Pane" } else { "Zoom Pane" };
-    // The Mac's rows and groups, with this client's own rows in the group
-    // each belongs to: Select All with Copy and Paste, and Rename and Clear
-    // with the rows that act on the pane rather than its layout. File
-    // transfers are a separate Linux workflow, after those groups.
-    vec![
-        Entry::item("Copy", Command::Copy).icon(IconName::Copy).hint(keys.hint(&Command::Copy)).enabled(selected),
-        Entry::item("Paste", Command::Paste).icon(IconName::ClipboardPaste).hint(keys.hint(&Command::Paste)),
-        Entry::item("Select All", Command::SelectAll).icon(IconName::LassoSelect).hint(keys.hint(&Command::SelectAll)),
-        Entry::Separator,
-        Entry::item("Split Right", Command::SplitRight).icon(IconName::Columns2).hint(keys.hint(&Command::SplitRight)),
-        Entry::item("Split Left", Command::SplitLeft).icon(IconName::Columns2),
-        Entry::item("Split Down", Command::SplitDown).icon(IconName::Rows2).hint(keys.hint(&Command::SplitDown)),
-        Entry::item("Split Up", Command::SplitUp).icon(IconName::Rows2),
-        Entry::item(if floating { "Dock Pane" } else { "Float Pane" }, Command::FloatPane)
-            .icon(IconName::Layers2)
-            .enabled(floating || allow.enabled(header::HeaderBtn::Float)),
-        Entry::item(crate::commands::SHOW_PANE_WINDOW, Command::ShowPaneWindow)
-            .icon(IconName::ExternalLink)
-            .hint(keys.hint(&Command::ShowPaneWindow)),
-        Entry::item(zoom, Command::Zoom)
-            .icon(if allow.zoomed { IconName::Minimize2 } else { IconName::Maximize2 })
-            .hint(keys.hint(&Command::Zoom))
-            .enabled(!floating && allow.enabled(header::HeaderBtn::Zoom)),
-        Entry::Separator,
-        Entry::item("Rename Pane…", Command::RenamePane).icon(IconName::Pencil),
-        copy_block_id_entry(keys),
-        Entry::item(crate::workspace::resume_card::LABEL, Command::ShowProgramResume).icon(IconName::Info),
-        Entry::item("Clear Terminal", Command::ClearTerminal).icon(IconName::Eraser),
-        Entry::item("Close Pane", Command::ClosePane).icon(IconName::X).hint(keys.hint(&Command::ClosePane)).danger(),
-        Entry::item("Reset Terminal", Command::ResetTerminal).icon(IconName::RotateCcw),
-        Entry::Separator,
-        Entry::item("Upload to Pane Folder…", Command::UploadToPane).icon(IconName::ArrowUp),
-        Entry::item("Download from Pane…", Command::DownloadFromPane).icon(IconName::ArrowDown),
-    ]
-}
-
-fn pane_window_entries(selected: bool, can_dock: bool, keys: &crate::keybind::Keymap) -> Vec<Entry> {
-    let row = |title, cmd: Command, icon| {
-        let hint = keys.hint(&cmd);
-        Entry::item(title, cmd).hint(hint).icon(icon)
-    };
-    vec![
-        row("Copy", Command::Copy, IconName::Copy).enabled(selected),
-        row("Paste", Command::Paste, IconName::ClipboardPaste),
-        row("Find…", Command::Find, IconName::Search),
-        Entry::submenu(
-            "Terminal",
-            vec![
-                row("Select All", Command::SelectAll, IconName::LassoSelect),
-                row("Rename Pane…", Command::RenamePane, IconName::Pencil),
-                copy_block_id_entry(keys),
-                row("Clear Terminal", Command::ClearTerminal, IconName::Eraser),
-                row("Reset Terminal", Command::ResetTerminal, IconName::RotateCcw),
-            ],
-        ),
-        Entry::Separator,
-        row("Dock Pane", Command::FloatPane, IconName::Layers2).enabled(can_dock),
-        row("Minimize Floating Window", Command::MinimizePane, IconName::Minus),
-        row("Close Pane", Command::ClosePane, IconName::X).danger(),
-    ]
-}
-
 fn mouse_mods(m: &Modifiers) -> ghostty_vt::key::Mods {
     let mut mods = ghostty_vt::key::Mods::empty();
     if m.shift {
@@ -1882,3 +1373,13 @@ fn mouse_button(b: MouseButton) -> Option<mouse::Button> {
 
 #[cfg(test)]
 mod tests;
+
+mod geometry_drag;
+mod gesture;
+mod link_hover;
+pub(super) mod menu;
+
+pub use super::terminal_entries;
+pub(crate) use link_hover::LinkHoverCell;
+
+pub use link_hover::SelectionClick;

@@ -400,6 +400,15 @@ impl Workspace {
 }
 
 #[cfg(test)]
+impl Workspace {
+    pub(crate) fn show_test_ssh_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (reply, _) = oneshot::channel();
+        let prompt = "Enter passphrase for key '/lab/key':".to_owned();
+        self.ask_ssh(AskRequest { prompt, reply, destination: Destination::Active }, window, cx);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::tidy;
 

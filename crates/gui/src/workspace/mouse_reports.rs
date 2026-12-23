@@ -27,6 +27,10 @@ pub(crate) struct ReportPress {
 }
 
 impl ReportPress {
+    pub(crate) fn delivered(&self) -> Option<impl Future<Output = bool> + Send + use<>> {
+        self.hold.as_ref().map(|hold| hold.delivered())
+    }
+
     pub(crate) fn check_recovery_mode(&mut self, mode: Option<MouseMode>) {
         self.recovery_mode = self.recovery_mode.filter(|&press_mode| Some(press_mode) == mode);
     }

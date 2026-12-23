@@ -1249,6 +1249,7 @@ impl Workspace {
 
         div()
             .id("sidebar")
+            .debug_selector(|| "sidebar".into())
             .when(theme.high_contrast, |d| d.bg(color(theme.chrome)).text_color(color(theme.text)))
             .relative()
             .w(px(width))

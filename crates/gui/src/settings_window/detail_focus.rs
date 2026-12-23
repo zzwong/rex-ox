@@ -277,6 +277,14 @@ impl SettingsWindow {
         }
     }
 
+    /// Scrolls the page to the control with the keyboard once it has been drawn.
+    pub(super) fn reveal_focused(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.searching() {
+            self.detail_tab_reveal = window.focused(cx).map(TabReveal::new);
+            cx.notify();
+        }
+    }
+
     pub(super) fn reveal_detail_tab(&self, scroll: ScrollHandle, cx: &Context<Self>) -> Option<AnyElement> {
         Some(Self::render_tab_reveal(self.detail_tab_reveal.clone()?, scroll, RevealScope::Detail, cx))
     }

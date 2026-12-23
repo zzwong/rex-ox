@@ -104,6 +104,11 @@ impl Render for Workspace {
         if self.tiled_drag_obscured() {
             self.cancel_tiled_drag();
         }
+        if self.surface.file_drag.is_some() {
+            self.validate_file_drag();
+            // Rex Ox takes no paste for a view it hasn't painted yet.
+            cx.defer_in(window, |ws, _, cx| ws.settle_file_drag(cx));
+        }
         let now = Instant::now();
         self.close_guard.begin_frame(now);
         self.sync_hover_tip(window, cx);
@@ -124,18 +129,19 @@ impl Render for Workspace {
         }
         self.tab_reorder.begin_frame(navigation && self.session_names_take_drops(window, cx));
         let layout = self.settings.toolbar_layout;
-        let above = !layout.has_sidebar();
-        let content_width = if navigation { self.sidebar_content_width(viewport.width.as_f32()) } else { 0.0 };
-        let target = if navigation && self.sidebar_open && !above { content_width } else { 0.0 };
-        if target == 0.0 || !window.is_visible() || self.sidebar_resize.is_some_and(|drag| drag.layout != layout) {
+        let horizontal = !layout.has_sidebar();
+        let sidebar_out = navigation && self.sidebar_open && !horizontal;
+        if !sidebar_out || !window.is_visible() {
             self.sidebar_resize = None;
         }
-        let snap_sidebar_layout = std::mem::take(&mut self.toolbar.snap_sidebar_layout);
+        let content_width = if navigation { self.sidebar_content_width(viewport.width.as_f32()) } else { 0.0 };
+        let target = if sidebar_out { content_width } else { 0.0 };
+        let layout_changed = std::mem::take(&mut self.toolbar.layout_changed);
         if !navigation {
             self.sidebar.snap(0.0);
         } else if self.sidebar_resize.is_some() {
             self.sidebar.snap(content_width);
-        } else if snap_sidebar_layout || (narrow_changed && self.surface.stage_window.is_none()) {
+        } else if layout_changed || (narrow_changed && self.surface.stage_window.is_none()) {
             self.sidebar.snap(target);
         } else if target != self.sidebar.target()
             && (target > 0.0) == (self.sidebar.target() > 0.0)
@@ -149,7 +155,7 @@ impl Render for Workspace {
             self.sidebar.set_feel(if hiding { crate::motion::SIDEBAR_HIDE } else { crate::motion::SIDEBAR_SHOW });
             self.sidebar.set(target);
         }
-        if (!navigation || !self.sidebar_open || above)
+        if (!navigation || !self.sidebar_open || horizontal)
             && (self.sidebar_filter_focused(window, cx)
                 || self.sidebar_filter_button.is_focused(window)
                 || self.activity_focus.is_focused(window))
@@ -159,25 +165,23 @@ impl Render for Workspace {
         let sidebar_w =
             self.sidebar.step(self.motion, now).min(sidebar_resize::available_width(viewport.width.as_f32()));
         let sidebar_sliding = !self.sidebar.settled();
-        let layout_t = if navigation { self.toolbar.layout.step(self.motion, now).clamp(0.0, 1.0) } else { 0.0 };
-        let toolbar_layout_moving = navigation && !self.toolbar.layout.settled();
-        animating |= sidebar_sliding || toolbar_layout_moving;
-        // The toolbar's reveal overlays the panes; only its reserved slot can resize them.
-        let stage_bounds_moving = (sidebar_sliding && window.is_visible())
-            || self.sidebar_resize.is_some()
-            || (above && toolbar_layout_moving);
+        animating |= sidebar_sliding;
+        let stage_bounds_moving = (sidebar_sliding && window.is_visible()) || self.sidebar_resize.is_some();
         // The toolbar takes a whole row, or folds into a strip that the
         // toolbar slides back out of over the panes. In the sidebar layouts
         // the same reveal folds the sidebar's own top row.
-        let bar_slot =
-            if navigation { crate::toolbar::bar_slot_height(self.settings.toolbar_behavior, layout_t) } else { 0.0 };
+        let bar_slot = crate::toolbar::bar_slot_height(self.settings.toolbar_behavior, navigation && horizontal);
         let folds = navigation && self.settings.toolbar_behavior != ToolbarBehavior::AlwaysShow;
         let reveal = if !navigation {
             self.toolbar.reveal.snap(0.0);
             0.0
         } else if folds {
-            let target = self.toolbar_reveal_target(now, window, cx);
-            self.toolbar.reveal.set(target);
+            let target = self.toolbar_reveal_target(window, cx);
+            if layout_changed {
+                self.toolbar.reveal.snap(target);
+            } else {
+                self.toolbar.reveal.set(target);
+            }
             let v = self.toolbar.reveal.step(self.motion, now).clamp(0.0, 1.0);
             // Either way it is moving, a spring left without frames would stop
             // halfway and leave the toolbar hanging over the panes.
@@ -212,7 +216,7 @@ impl Render for Workspace {
         let bar = if !navigation || layout.has_sidebar() {
             div().into_any_element()
         } else {
-            self.titlebar(&interface, now, &mut animating, layout_t, bar_slot, viewport, window, cx).into_any_element()
+            self.titlebar(&interface, now, &mut animating, bar_slot, viewport, window, cx).into_any_element()
         };
         let sidebar = if sidebar_w > 0.0 && window.is_visible() {
             self.sidebar(&interface, sidebar_w, now, &mut animating, reveal, window, cx).into_any_element()
@@ -239,7 +243,7 @@ impl Render for Workspace {
         // Compact chrome also keeps navigation controls out of pane headers.
         self.toolbar.chrome_title_strip = !navigation || title_strip;
         let final_on_stage = self.final_disconnect_on_stage();
-        let folding_above = final_on_stage && folds && above && !below;
+        let folding_above = final_on_stage && folds && horizontal && !below;
         let stage_bounds_moving = stage_bounds_moving || (folding_above && !self.toolbar.reveal.settled());
         let stage_disconnect = final_on_stage.then(|| {
             let chip = self.final_disconnect_chip(&interface).expect("final disconnect has a chip");
@@ -306,12 +310,13 @@ impl Render for Workspace {
                 }
                 None => {
                     drawing_stage = true;
-                    stage::stage(cx.entity(), stage_bounds_moving).into_any_element()
+                    stage::stage(cx.entity(), stage_bounds_moving, layout_changed).into_any_element()
                 }
             },
         };
         if !drawing_stage {
             self.surface.cursor_blink_timer = None;
+            self.surface.title_hover = Default::default();
         }
         let stage = match stage_disconnect {
             Some(row) => div()
@@ -353,8 +358,8 @@ impl Render for Workspace {
             && self.tab_menu.as_ref().is_none_or(|m| m.reveal.closing)
             && self.stage_focused_block().is_some_and(|block| self.is_terminal_block(block));
         let copy_tab = self.surface.copy.is_some() && self.surface.focus.is_focused(window);
-        // Onboarding footers need the raw event so Compose can claim Tab before they move focus.
-        let raw_tab = terminal_tab || copy_tab || self.onboarding_footer_tab_target(window, cx);
+        // The walkthrough needs the raw event so Compose can claim Tab before it moves focus.
+        let raw_tab = terminal_tab || copy_tab || self.onboarding_takes_tab(window, cx);
         let root = div()
             .id("rex")
             .key_context(if raw_tab { "Rex RawTab" } else { "Rex" })
@@ -381,7 +386,13 @@ impl Render for Workspace {
                 if ev.keystroke.key == "escape" {
                     crate::terminal_bench::tab_drag::while_held(window, "escape");
                 }
-                if ev.keystroke.key == "escape" && ws.escape_pane_drag() {
+                let escape = ev.keystroke.key == "escape";
+                if ws.input_during_file_drag(escape, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if escape && ws.escape_pane_drag() {
                     window.prevent_default();
                     cx.stop_propagation();
                     cx.notify();
@@ -401,6 +412,7 @@ impl Render for Workspace {
             .capture_key_up(cx.listener(|ws, _: &KeyUpEvent, _, _| ws.release_terminal_key()))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_modifiers_changed(cx.listener(|ws, ev: &ModifiersChangedEvent, _, cx| {
+                ws.dismiss_title_card(cx);
                 if !ws.sidebar_swipe.enabled(ws.settings.sidebar_swipe, ev.modifiers) {
                     ws.sidebar_swipe.reset();
                 }
@@ -457,7 +469,9 @@ impl Render for Workspace {
         let root = root.when(navigation, |root| {
             root.children(self.folding_toolbar(&interface, now, &mut animating, reveal, viewport, window, cx))
         });
-        let root = root.children(overlays).children(self.onboarding_overlay(&interface, frame_origin, cx));
+        // What comes later is feedback over the page, which has motion of its own.
+        let page_still = !animating;
+        let root = root.children(overlays).children(self.onboarding_overlay(drawing_stage, &interface, window, cx));
         let root = root.children(self.chip_overlay(&interface, window, now, &mut animating));
         let root = root.children(self.switcher_overlay(&interface, now, &mut animating, hang, viewport, cx));
         self.sync_switcher_shortcuts(window, cx);
@@ -560,8 +574,10 @@ impl Render for Workspace {
             .children(tooltip)
             .when(navigation, |root| root.child(tab_drag::input(cx)))
             .children(self.tiled_drag_ghost(&interface, frame_origin, viewport))
+            .children(self.file_drag_ghost(&interface, frame_origin, viewport))
             .when(self.pane_drag_captures_pointer(), |root| root.child(crate::workspace::tiled_drag::hover_input(cx)))
-            .child(crate::workspace::pane_gestures::cancelled_release_input(self.surface.key, cx));
+            .child(crate::workspace::pane_gestures::cancelled_release_input(self.surface.key, cx))
+            .children(self.opening_overlay(page_still, radii, &mut animating, window, cx));
         self.tab_reorder.end_frame(now);
         if animating {
             self.animate_stage_window(window);
@@ -854,7 +870,11 @@ impl Workspace {
         self.record_click(key, true)
     }
 
-    fn record_click(&mut self, key: &str, can_double: bool) -> bool {
+    pub(crate) fn take_double_click(&mut self, key: &str) -> bool {
+        self.surface.last_click.take().is_some_and(|(k, at)| k == key && at.elapsed() < DOUBLE_CLICK)
+    }
+
+    pub(crate) fn record_click(&mut self, key: &str, can_double: bool) -> bool {
         let now = Instant::now();
         let double = can_double
             && matches!(&self.surface.last_click, Some((k, at)) if k == key && now.duration_since(*at) < DOUBLE_CLICK);

@@ -5,6 +5,46 @@ or run `rex-gui` from a terminal. Run **Open Onboarding Session** from the
 **Command Palette** to walk through setup. See the [README](../README.md)
 for the other Linux client.
 
+The first time you open Rex Ox, a short opening plays over the whole window
+and ends in the walkthrough's first page. It takes 1.2 seconds, or up to 2
+seconds longer if the page isn't ready. Any click or key ends it. A key
+also reaches the page, except Enter on its own. A message, an error or a
+question, such as SSH asking for a passphrase, ends it at once.
+
+The opening plays only the first time you open Rex Ox. That launch is
+recorded as `rex-gui/opening-played` in the state directory, even if the
+opening didn't play or you haven't finished the walkthrough. The opening
+doesn't play if the state directory shows that you have used Rex Ox before,
+or while a screen reader is connected. **Open Onboarding Session** doesn't
+play it.
+
+With **Animation style** set to **Off** or `REX_GUI_MOTION=off`, nothing
+covers the window, even for a moment. Otherwise the window can stay dark for
+about 300 ms while the desktop says whether it allows animations. If it
+doesn't, or hasn't answered by then, the page shows without the opening.
+
+The walkthrough has five steps: a first page, appearance, coding agents,
+your terminal configuration, and a last page with three shortcuts. The
+round **Back** button beside **Continue** returns to the step before. The
+appearance step changes the app as you pick. Its **Theme** row holds every
+theme for the light or dark appearance in use, your own first, and scrolls
+the theme you pick to its middle. If one of your themes has the same name as
+another, yours also says **Custom**. When you change step, the picture, the
+heading and the main button move to their new places while the rest fades.
+You can click or type on the new step straight away. With **Animation
+style** set to **Off**, or animations turned off on the desktop, steps and
+the theme row change at once.
+
+Every step also works from the keyboard. Tab and Shift+Tab go through its
+controls, and Enter or Space presses the one with the ring. A group of
+choices is one stop: the arrow keys pick the choice beside the current one.
+If the picked theme is scrolled out of view when the ring comes to it, the
+row scrolls to it. A click anywhere in the walkthrough selects its pane, so
+the keys you type next don't go to a terminal beside it.
+
+**Open Onboarding Session** starts at the first page. A walkthrough you left
+unfinished keeps its step when Rex Ox comes back to it by itself.
+
 ## Launching and session restore
 
 ```sh
@@ -757,6 +797,12 @@ toolbar above or below the panes, or in a sidebar on the left or right of
 the window. Below the panes, the toolbar moves the window and holds its
 buttons, and what it opens opens upward. On the right, the title row's
 sidebar toggle sits over the sidebar, beside the window's buttons.
+Changing **Toolbar layout** puts the toolbar or sidebar and the pane area
+in their new places on the first frame. Visible tabs and the walkthrough
+page move with them. Terminal text follows **Smooth terminal resizing**, as
+when you resize the window. With it off, a smaller pane can clip the old
+grid until Rex resizes it. **Toggle Sidebar** still animates.
+
 **Settings > Interface > Window** lets you set **Sidebar text size** to
 System, 14 pt or 15 pt. Use the reset arrow to return to System. Titles,
 rename fields and **Activity** rows follow the size without changing the
@@ -1094,8 +1140,14 @@ the main window closes. It doesn't reopen when you relaunch the app.
 
 ### Empty sessions and appearance
 
-An empty session offers **New Tab** and **Close Session**. The palette also
-switches between light and dark, or back to following the desktop.
+An empty session shows "Nothing open in" and its name, with **New Tab** and
+**Close Session** below. **New Tab** shows its shortcut if it has one. The
+Rex Ox robot above the name takes the window's color and hides when the
+window is too short for it. With **High Contrast** on, the robot is a flat
+shape with no shadows.
+
+The palette also switches between light and dark, or back to following the
+desktop.
 
 ### Pointer, selection and Find
 
@@ -1134,13 +1186,29 @@ without a prompt. To skip the prompt, turn off
 Use **Move Pane to Tab…** or **Move Pane to New Tab** to move a pane
 between tabs.
 
-To move a tiled pane, hover over its header while another pane has focus
-(or in a single-pane tab), then drag the four-arrow handle. Drop near an
-edge of another tile to make an equal split there without rebalancing the
-others, or drop in the center of a tile in the same tab to swap the two
-panes without changing split ratios or focus. The blue preview shows a half
-tile for a split and the whole tile for a swap. Clicking the handle without
-dragging focuses the pane.
+In the main workspace, hover over the icon or title of a tiled pane that
+can be moved. The icon changes to four arrows, and one pill appears around
+the icon and title. Drag the pill. Drop near an edge of another tile to make
+an equal split there without rebalancing the others, or drop in the center
+of a tile in the same tab to swap the two panes without changing split
+ratios or focus. The blue preview shows a half tile for a split and the
+whole tile for a swap.
+
+Clicking the pill without dragging focuses the pane, and double-clicking it
+renames the pane. In a narrow pane the title shortens to leave room for the
+header buttons, and the pill holds only the icon when no title fits. With
+**Toolbar layout** set to **Left** or **Right**, dragging the empty part of a
+header moves the window.
+
+Rest the pointer on a pane's icon or title to read the full title. This
+works for tiled, zoomed and floating panes, even if the pane can't be moved
+or its tab is in its own window. The card wraps long titles. It shows the
+folder, and the host label for a pane on another host, unless the title
+already ends with them. Text that doesn't fit in the card ends with an
+ellipsis, and a very short window leaves out the folder, then the host
+label. Scrolling, clicking or pressing a key closes the card until you move
+the pointer again. It also closes when something covers the title or the
+window loses focus.
 
 Within the same session, you can also drag a pane to another tab:
 
@@ -1170,6 +1238,18 @@ confirm a drop, `rex-gui` reports it and refreshes the view without
 retrying; check the refreshed layout before trying a cross-tab drop again,
 because a multi-step route can leave a partial change.
 
+When you drop a pane into a new tab, `rex-gui` pauses input in the main window
+once Rex has made the tab, until the window shows the pane there. It discards
+keys typed during the pause, as it does when you switch tabs. If Rex refuses
+the drop, typing resumes in the tab you started from. If Rex doesn't answer,
+this pause ends after a new read of the session, or after 30 seconds at the
+latest. Typing can still wait after that, for example while the window
+refreshes the session. If Rex stops answering partway through a drop, check
+which pane has focus before you type: a key can reach a pane the window
+doesn't show. The pause doesn't apply to tab and pane windows. While one is
+open, typing in the main window is paused for the whole of a drop into
+another tab, and the 30-second limit doesn't apply.
+
 A pane that changes size can reflow before the server applies the new size:
 while a gap or the sidebar edge is dragged, a pane is split or zoomed, the
 window is resized or the text size changes. The reflow is the one the
@@ -1183,6 +1263,36 @@ also blocks the focused pane's preview. Up to three previews rebuild per
 frame, with the focused pane first. A click, a program's mouse report or the
 wheel over a reflowed pane ends the reflow first. Turn it off under
 **Settings > Terminal > Resizing** (**Smooth terminal resizing**).
+
+### Dragging a path from the file browser
+
+In Rex's file browser, drag a file or folder onto a shell in the same tab.
+Its path is typed at the shell's cursor, quoted if needed, with a space
+after it. Nothing is copied and Enter is not sent. If the shell is running
+another program, such as an editor, that program receives the text. The
+file browser keeps the focus. From the keyboard, use **Insert Path…**.
+
+A label beside the pointer names what you are dragging. A thin blue outline
+marks a shell that can take the path. Releasing anywhere else does nothing.
+Press Escape or right-click to cancel.
+
+If you let go before Rex says what is on the row, **Checking…** stays at the
+release point for up to half a second. Typing, clicking, scrolling or
+switching tabs in that time cancels the drop. If Rex doesn't answer in
+time, nothing is typed and a notice says so.
+
+The path is typed only if the row and the folder on screen match Rex's
+answer. If either changes during the drag, the drag ends. If the list or
+the folder changes at the very moment Rex answers, another item's path can
+be typed. Check the path before you press Enter.
+
+This needs Rex API r55 or later. The file browser and the shell must both
+run on the server's own machine: a pane shown from another host can't take
+part. A symbolic link types its own path, not its target's. A link that
+leads nowhere can't be typed, and neither can a name that contains a control
+character, such as a line break. A notice says so when you let go over a
+shell. A click, double-click, scroll or Shift+drag in the file browser works
+as before.
 
 ### Blocks without a view
 
@@ -2719,6 +2829,11 @@ Noto Color Emoji before Symbola by default. Add a monochrome family in
 **Fallback fonts** if you prefer its emoji outlines. A character with a
 text variation selector stays monochrome. A digit stays text unless it
 is part of an emoji keycap.
+
+Rex's file browser marks files and folders with symbols that only Nerd
+Fonts contain. If its rows start with an empty box, install a Nerd Font or
+the symbols-only Nerd Font. To choose which one draws them, name it in
+**Fallback fonts**.
 
 If a display scale makes a color drawing too expensive, the terminal can
 use a lower-resolution tile at the same size and position. It tries

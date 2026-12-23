@@ -120,7 +120,13 @@ pub struct Entry {
 
 /// What a row says when another theme in the list reads the same and this one
 /// is the user's.
-const CUSTOM_HINT: &str = "Custom";
+pub(crate) const CUSTOM_HINT: &str = "Custom";
+
+/// The labels more than one theme shows.
+pub(crate) fn shared_labels<'a>(labels: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    labels.into_iter().filter(|label| !seen.insert(*label)).cloned().collect()
+}
 
 /// Shared by the picker and actions that select from it without opening it.
 pub fn catalog() -> Vec<Entry> {
@@ -161,12 +167,9 @@ fn catalog_of(files: &[Source]) -> Vec<Entry> {
         .collect();
     // The strips put the user's themes under Custom and Ghostty's under
     // Built-in, so a list that mixes the two says which row is the user's.
-    let mut shared: BTreeMap<String, usize> = BTreeMap::new();
-    for (entry, _) in &found {
-        *shared.entry(entry.label.clone()).or_default() += 1;
-    }
+    let shared = shared_labels(found.iter().map(|(entry, _)| &entry.label));
     for (entry, origin) in &mut found {
-        if *origin == Origin::User && shared[&entry.label] > 1 {
+        if *origin == Origin::User && shared.contains(&entry.label) {
             entry.hint = Some(CUSTOM_HINT);
         }
     }
