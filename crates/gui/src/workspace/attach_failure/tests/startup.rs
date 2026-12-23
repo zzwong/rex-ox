@@ -1,5 +1,113 @@
 use super::*;
 
+#[tokio::test]
+async fn fresh_launch_attaches_and_focuses_welcome_first() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let launch = crate::last_session::launch(None, None, None, &endpoint, &Default::default(), false);
+    let serve = async {
+        let mut peer = accept_test_peer(&listener, false).await;
+        bootstrap_reply(
+            &mut peer,
+            json!([
+                {"session_id": "work", "label": "Lab Alpha"},
+                {"session_id": "welcome", "label": "Onboarding"}
+            ]),
+        )
+        .await;
+        let mut view = json!({"session_id": "welcome", "revision": 1, "active_window_id": "other", "windows": [{
+            "window_id": "other", "focused_block_id": "shell", "layers": [{"blocks": [{"block_id": "shell"}]}]
+        }, {
+            "window_id": "tab", "focused_block_id": "walk", "layers": [{"kind": "tiled", "blocks": [
+                {"block_id": "walk", "flavor": crate::onboarding::FLAVOR}
+            ]}]
+        }]});
+        let read = request(&mut peer, "session.view").await;
+        assert_eq!(read["payload"]["session_id"], "welcome");
+        respond(&mut peer, read, view.clone()).await;
+        let attach = request(&mut peer, "session.attach").await;
+        assert_eq!(attach["payload"]["session_id"], "welcome");
+        respond(&mut peer, attach, json!({"view": view})).await;
+        let focus = request(&mut peer, "session.focus_block").await;
+        assert_eq!(focus["payload"], json!({"session_id":"welcome", "block_id":"walk"}));
+        respond(&mut peer, focus, json!({})).await;
+        let read = request(&mut peer, "session.view").await;
+        view["active_window_id"] = json!("tab");
+        respond(&mut peer, read, view).await;
+        peer
+    };
+    let mut outcome = None;
+    let (result, _peer) = tokio::join!(
+        attempt(&launch.server, None, Progress::new(RetryTarget::Original(launch.opening)), None, &mut outcome),
+        serve
+    );
+    let opened = result.unwrap().0;
+    assert_eq!(opened.session_id, "welcome");
+    assert_eq!(opened.view["active_window_id"], "tab");
+}
+
+#[tokio::test]
+async fn refused_welcome_opens_an_ordinary_session() {
+    for add_tab in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let serve = async {
+            let mut peer = accept_test_peer(&listener, false).await;
+            let rows = if add_tab {
+                json!([{"session_id":"work", "label":"Lab Alpha"}, {"session_id":"welcome", "label":"Onboarding"}])
+            } else {
+                json!([])
+            };
+            bootstrap_reply(&mut peer, rows.clone()).await;
+            if add_tab {
+                let read = request(&mut peer, "session.view").await;
+                assert_eq!(read["payload"]["session_id"], "welcome");
+                respond(&mut peer, read, json!({"session_id":"welcome", "revision":1, "windows":[]})).await;
+                let read = request(&mut peer, "session.view").await;
+                assert_eq!(read["payload"]["session_id"], "work");
+                respond(&mut peer, read, json!({"session_id":"work", "revision":1, "windows":[]})).await;
+            } else {
+                let list = request(&mut peer, "session.list").await;
+                respond(&mut peer, list, json!({"sessions":rows})).await;
+            }
+            let change = request(&mut peer, if add_tab { "session.new_window" } else { "session.create" }).await;
+            refuse(&mut peer, change, "unsupported").await;
+            if !add_tab {
+                let create = request(&mut peer, "session.create").await;
+                assert_eq!(create["payload"]["label"], "main");
+                respond(&mut peer, create, json!({"session_id":"work"})).await;
+            }
+            let attach = request(&mut peer, "session.attach").await;
+            assert_eq!(attach["payload"]["session_id"], "work");
+            respond(&mut peer, attach, json!({"view":{"session_id":"work"}})).await;
+        };
+        let mut outcome = None;
+        let start =
+            attempt(&endpoint, None, Progress::new(RetryTarget::Original(Opening::Welcome)), None, &mut outcome);
+        let (result, ()) = tokio::join!(start, serve);
+        assert_eq!(result.unwrap().0.session_id, "work");
+    }
+}
+
+#[tokio::test]
+async fn unanswered_welcome_creation_stays_in_recovery() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let mut outcome = None;
+    let start = attempt(&endpoint, None, Progress::new(RetryTarget::Original(Opening::Welcome)), None, &mut outcome);
+    let serve = async {
+        let mut peer = accept_test_peer(&listener, false).await;
+        bootstrap_reply(&mut peer, json!([])).await;
+        let list = request(&mut peer, "session.list").await;
+        respond(&mut peer, list, json!({"sessions":[]})).await;
+        request(&mut peer, "session.create").await;
+        assert_no_session_request(&mut peer).await;
+    };
+    let (result, ()) = tokio::join!(control::test_support::with_short_reply_deadlines(start), serve);
+    let Err(failure) = result else { panic!("startup must stay in recovery") };
+    assert_eq!(failure.retry, RetryTarget::Unconfirmed(Unconfirmed::Create));
+}
+
 #[::core::prelude::v1::test]
 fn refused_addresses_offer_repair_without_echoing_the_address() {
     use rex_core::server::{AddressRefusal, check_address};

@@ -415,7 +415,7 @@ pub struct Workspace {
     pub(crate) onboarding_return: Option<String>,
     /// Only the switch that finished the walkthrough may close its session.
     pub(crate) onboarding_done: Option<String>,
-    /// Whether the settings file was missing when this window opened.
+    /// Whether the opening is waiting for the walkthrough's first attachment.
     pub(crate) first_run: bool,
     /// The window reopens a remote host from the last run, and opens This
     /// Computer if it can't connect.
@@ -781,12 +781,7 @@ impl Workspace {
                 None,
             ));
         }
-        if self.first_run {
-            self.first_run = false;
-            if !self.settings.onboarded && !self.has_chosen_host_switch() {
-                self.start_onboarding();
-            }
-        }
+        self.first_run = false;
         installed
     }
 

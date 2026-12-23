@@ -94,18 +94,20 @@ pub fn remember(server: &str, session_id: &str, hosts: &[RemoteHost]) {
 /// or `REX_SOCKET` named, `target` the session argument, and `local` This
 /// Computer's socket.
 ///
-/// Anything named wins. With nothing named, the last session opens if
-/// Settings allow and its server is still This Computer or a configured
-/// host. A named server that is the remembered one opens the remembered
-/// session too, since no session was named.
+/// An unnamed launch without a settings file opens Welcome. Otherwise, the
+/// last session opens if Settings allow it and its server is still configured.
 pub fn launch(
     explicit_server: Option<&str>,
     target: Option<String>,
     last: Option<&LastSession>,
     local: &str,
     settings: &Settings,
+    has_settings: bool,
 ) -> Launch {
     let server = explicit_server.unwrap_or(local).to_owned();
+    if target.is_none() && !has_settings {
+        return Launch { server, opening: Opening::Welcome };
+    }
     let reopen = settings.reopen_last_session && target.is_none();
     let last = last.filter(|l| reopen && recordable(&l.server, local, &settings.remote_hosts));
     match (last, explicit_server) {
@@ -168,6 +170,42 @@ mod tests {
         SessionEntry { id: id.into(), label: label.into() }
     }
 
+    fn launch(
+        server: Option<&str>,
+        target: Option<String>,
+        last: Option<&LastSession>,
+        local: &str,
+        settings: &Settings,
+    ) -> Launch {
+        super::launch(server, target, last, local, settings, true)
+    }
+
+    #[test]
+    fn only_a_missing_settings_file_opens_welcome() {
+        if !crate::workspace::tests::test_workspace_child(
+            module_path!(),
+            "only_a_missing_settings_file_opens_welcome",
+            |_, _| {},
+        ) {
+            return;
+        }
+        let path = Settings::settings_path().unwrap();
+        let open = || {
+            let has_settings = Settings::file_exists();
+            let last = has_settings.then(load).flatten();
+            super::launch(None, None, last.as_ref(), LOCAL, &Settings::load(), has_settings).opening
+        };
+        assert_eq!(open(), Opening::Welcome);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "{}").unwrap();
+        assert_eq!(open(), Opening::Pick(None), "legacy profile");
+        store_at(&super::path().unwrap(), &last(LOCAL, "stored")).unwrap();
+        Settings { onboarded: false, ..Settings::default() }.save_to_path(&path).unwrap();
+        assert_eq!(open(), restore("stored"), "unfinished profile");
+        Settings { onboarded: true, ..Settings::default() }.save_to_path(&path).unwrap();
+        assert_eq!(open(), restore("stored"), "finished profile");
+    }
+
     fn opens(l: Launch) -> (String, Opening) {
         (l.server, l.opening)
     }
@@ -226,6 +264,16 @@ mod tests {
         assert_eq!(
             opens(launch(Some(LOCAL), named.clone(), Some(&rec), LOCAL, &cfg(&[], true))),
             (LOCAL.into(), Opening::Pick(named))
+        );
+    }
+
+    #[test]
+    fn a_named_session_wins_over_unfinished_welcome() {
+        let settings = cfg(&[], true);
+        let wanted = Some("work".into());
+        assert_eq!(
+            opens(super::launch(None, wanted.clone(), None, LOCAL, &settings, false)),
+            (LOCAL.into(), Opening::Pick(wanted))
         );
     }
 

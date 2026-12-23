@@ -9,7 +9,7 @@ use std::{
 
 mod appearance;
 mod opening;
-mod reopen;
+pub(crate) mod reopen;
 mod steps;
 mod stops;
 mod theme_row;
@@ -376,7 +376,7 @@ fn app_hero(theme: &Theme, side: f32, check: f32) -> AnyElement {
         .relative()
         .size(px(side))
         .flex_none()
-        .child(img(APP_LOGO).size(px(side)))
+        .child(img(APP_LOGO).absolute().inset_0().size_full())
         .when(check > 0.0, |d| {
             d.child(
                 div()

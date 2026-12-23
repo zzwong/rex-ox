@@ -133,11 +133,7 @@ fn reopen_requests(name: &'static str, lists: Vec<Value>, views: Value, created:
                     .iter()
                     .map(|s| entry(s["session_id"].as_str().unwrap(), s["label"].as_str().unwrap()))
                     .collect();
-                if name == "opening_it_again_starts_over" {
-                    ws.command_in(Command::Onboarding, window, cx);
-                } else {
-                    ws.start_onboarding();
-                }
+                ws.command_in(Command::Onboarding, window, cx);
                 let (mut seen, mut listed) = (Vec::new(), 0);
                 rt.block_on(async {
                     loop {
@@ -182,7 +178,11 @@ fn assert_requests(name: &str, seen: &[Value]) {
             assert_eq!(last["payload"]["session_id"], "left");
         }
         "a_walkthrough_in_any_session_is_shown_where_it_is" => {
-            assert_eq!(methods(seen), ["session.list", "session.focus_block", "session.attach"], "{seen:#?}");
+            assert_eq!(
+                methods(seen),
+                ["session.list", "com.superlogical.onboarding.set_step", "session.focus_block", "session.attach"],
+                "{seen:#?}"
+            );
             let focus = &seen.iter().find(|rpc| rpc["method"] == "session.focus_block").unwrap()["payload"];
             assert_eq!((&focus["session_id"], &focus["block_id"]), (&json!("renamed"), &json!("walk")));
             assert_eq!(last["payload"]["session_id"], "renamed");
@@ -197,7 +197,13 @@ fn assert_requests(name: &str, seen: &[Value]) {
             // The first list predates the peer's create; the second sees it.
             assert_eq!(
                 methods(seen),
-                ["session.list", "session.list", "session.focus_block", "session.attach"],
+                [
+                    "session.list",
+                    "session.list",
+                    "com.superlogical.onboarding.set_step",
+                    "session.focus_block",
+                    "session.attach"
+                ],
                 "{seen:#?}"
             );
             let focus = &seen.iter().find(|rpc| rpc["method"] == "session.focus_block").unwrap()["payload"];
