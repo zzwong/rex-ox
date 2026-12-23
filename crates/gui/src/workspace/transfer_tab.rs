@@ -196,7 +196,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // A closed queue already shows its notice, and a drop has no caller waiting for a reply.
-        let _ = self.start_tab_transfer(scope, tab, destination, false, cx);
+        let _ = self.start_tab_transfer(scope, tab, destination, true, cx);
     }
 
     /// The active tab and the session it would move to: the next or previous

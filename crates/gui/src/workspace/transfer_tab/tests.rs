@@ -359,38 +359,33 @@ fn a_keyboard_move_does_not_follow_after_the_user_navigates_elsewhere() {
 }
 
 #[::core::prelude::v1::test]
-fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
-    with_test_workspace(
-        module_path!(),
-        "a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session",
-        |ws, cx| {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            let (ctl, _events, _peer) = rt.block_on(test_control_peer());
-            ws.update(cx, |ws, _, cx| {
-                let (queue, mut jobs) = ordered_queue::channel();
-                show_active(ws, &ctl, rt.handle(), queue);
-                ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), "s".into()));
-                load_sessions(ws, &["s", "d"]);
-                let stamp = Stamp { incarnation: 1, connection: ctl.connection() };
+fn only_a_confirmed_tab_transfer_follows_the_tab() {
+    with_test_workspace(module_path!(), "only_a_confirmed_tab_transfer_follows_the_tab", |ws, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _events, _peer) = rt.block_on(test_control_peer());
+        ws.update(cx, |ws, _, cx| {
+            let (queue, mut jobs) = ordered_queue::channel();
+            show_active(ws, &ctl, rt.handle(), queue);
+            ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), "s".into()));
+            load_sessions(ws, &["s", "d"]);
+            let stamp = Stamp { incarnation: 1, connection: ctl.connection() };
 
-                ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), cx);
-                assert!(jobs.try_recv().is_ok());
-                ws.tab_transferred(stamp, Outcome::Moved { source_revision: 5, destination_revision: 11 }, cx);
-                assert!(!ws.is_switching());
-                assert_eq!(ws.shown_id(), "s");
+            ws.move_active_tab_to_adjacent_session(true, cx);
+            assert!(jobs.try_recv().is_ok());
+            ws.tab_transferred(stamp, Outcome::NotConfirmed, cx);
+            assert_eq!(ws.toast.as_ref().map(|t| t.text.as_ref()), Some(NOT_CONFIRMED));
+            assert!(!ws.is_switching());
+            assert!(jobs.try_recv().is_err(), "an unconfirmed move was retried");
 
-                ws.on_view(active_view("s", 6, &["w", "other"]));
-                ws.move_active_tab_to_adjacent_session(true, cx);
-                assert!(jobs.try_recv().is_ok());
-                ws.tab_transferred(stamp, Outcome::NotConfirmed, cx);
-                assert_eq!(ws.toast.as_ref().map(|t| t.text.as_ref()), Some(NOT_CONFIRMED));
-                assert!(!ws.is_switching());
-                assert!(jobs.try_recv().is_err(), "an unconfirmed move was retried");
-            })
-            .unwrap();
-            ctl.close();
-        },
-    );
+            ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "other".into(), "d".into(), cx);
+            assert!(jobs.try_recv().is_ok());
+            assert!(!ws.is_switching(), "a drop followed before confirmation");
+            ws.tab_transferred(stamp, Outcome::Moved { source_revision: 5, destination_revision: 11 }, cx);
+            assert!(ws.is_switching(), "a confirmed drop should show the moved tab");
+        })
+        .unwrap();
+        ctl.close();
+    });
 }
 
 #[::core::prelude::v1::test]

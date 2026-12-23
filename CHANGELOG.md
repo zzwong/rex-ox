@@ -12,6 +12,7 @@ releases, see [stable recipe pins][pins].
 ### Added
 
 - In `rex-gui`, **Move Tab to Session…** in the tab menu and **Command Palette** moves a tab and its running programs to a session you choose on the same host.
+- In `rex-gui`, after you drop a tab on another session in the sidebar, the window shows the moved tab once Rex confirms the move.
 - `rex-gui` shows a label in toolbar and sidebar tab hover cards when Rex reports a remote pane's host. In sidebar previews from a different Rex server, those panes show **Another host** until you switch to that server.
 - `rex-gui` shows the host label beside the pane title in headers, accessible names and pane window titles for panes that run on another server when Rex reports their host. When the label is unavailable, the pane shows **Another host**. Local panes look the same.
 - `rex-tui` shows the host label on panes that run on another server when Rex reports their host. Click the label to focus the pane. When the label is unavailable, the pane shows **Another host**. Local panes look the same.
