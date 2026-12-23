@@ -10,10 +10,10 @@ use tokio::runtime::Runtime;
 
 #[path = "directional_hold_recovery.rs"]
 mod recovery;
-#[path = "directional_hold_repeat.rs"]
-mod repeat;
 #[path = "directional_regressions.rs"]
 mod regressions;
+#[path = "directional_hold_repeat.rs"]
+mod repeat;
 
 type Peer = crate::workspace::tests::TestPeer;
 
