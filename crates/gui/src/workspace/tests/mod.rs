@@ -1,5 +1,6 @@
 mod close_click;
 mod close_empty_session;
+mod close_host_switch;
 mod connection_epoch;
 pub(super) mod drag_resize;
 mod link_status;
@@ -120,6 +121,11 @@ impl TestOrderedQueue {
 
     pub(crate) fn is_empty(&mut self) -> bool {
         self.0.try_recv().is_err()
+    }
+
+    fn holds_close(&mut self) -> bool {
+        std::iter::from_fn(|| self.0.try_recv().ok())
+            .any(|queued| matches!(queued, super::ordered_queue::Ordered::Close(..)))
     }
 }
 

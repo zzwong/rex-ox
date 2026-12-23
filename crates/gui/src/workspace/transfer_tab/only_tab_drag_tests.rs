@@ -163,7 +163,8 @@ fn close_without_confirmation(name: &str, (lost, new_tab): (bool, bool)) {
         assert_eq!(lab.sent("session.destroy"), 1);
         ws.update(cx, |ws, _, _| {
             assert_eq!(ws.shown_id(), "d", "follow does not wait for cleanup");
-            assert!(ws.toast.as_ref().unwrap().text.starts_with("session.destroy:"));
+            let notice = if lost { "Rex couldn’t confirm the close." } else { "Couldn’t close the session: " };
+            assert!(ws.toast.as_ref().unwrap().text.starts_with(notice));
             if new_tab {
                 ws.sidebar_state.cache_view("s", &view("s", 8, &["new"]));
             }

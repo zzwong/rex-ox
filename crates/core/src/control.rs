@@ -38,11 +38,11 @@ mod handshake;
 mod one_shot;
 mod request;
 mod supervisor;
-pub(crate) use error::is_not_submitted;
 pub use error::{
     CertificateProblem, ProbeError, RequestTooLarge, RpcKind, Unanswered, classify_probe_error, creation_refusal,
-    creation_refusal_message, handshake_failure_detail, is_method_missing, is_method_unavailable, is_outcome_unknown,
-    is_unanswered, rpc_error, rpc_error_code, rpc_error_details, rpc_error_kind, rpc_error_status,
+    creation_refusal_message, handshake_failure_detail, is_method_missing, is_method_unavailable, is_not_submitted,
+    is_outcome_unknown, is_reply_lost, is_unanswered, rpc_error, rpc_error_code, rpc_error_details, rpc_error_kind,
+    rpc_error_status,
 };
 use error::{NotSubmitted, RpcFailure};
 use handshake::{Role, handshake_at};

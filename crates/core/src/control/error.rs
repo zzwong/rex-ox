@@ -232,9 +232,14 @@ impl fmt::Display for ReplyLost {
 
 impl std::error::Error for ReplyLost {}
 
+/// Whether the connection went away before a queued request was answered.
+pub fn is_reply_lost(err: &anyhow::Error) -> bool {
+    err.chain().any(|c| c.is::<ReplyLost>())
+}
+
 /// A queued request timed out or lost its connection before a reply arrived.
 pub fn is_outcome_unknown(err: &anyhow::Error) -> bool {
-    is_unanswered(err) || err.chain().any(|c| c.is::<ReplyLost>())
+    is_unanswered(err) || is_reply_lost(err)
 }
 
 #[derive(Debug)]
@@ -248,7 +253,7 @@ impl fmt::Display for NotSubmitted {
 
 impl std::error::Error for NotSubmitted {}
 
-pub(crate) fn is_not_submitted(err: &anyhow::Error) -> bool {
+pub fn is_not_submitted(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| cause.is::<NotSubmitted>() || cause.is::<RequestTooLarge>())
 }
 
