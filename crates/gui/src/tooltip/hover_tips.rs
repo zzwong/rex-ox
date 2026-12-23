@@ -1,14 +1,11 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::{HashMap, HashSet},
     rc::Rc,
     time::Instant,
 };
 
-use gpui_kit::{
-    AnyElement, App, Bounds, DispatchPhase, Global, IntoElement, MouseExitEvent, MouseMoveEvent, Pixels, Point, Styled,
-    Window, canvas, px,
-};
+use gpui_kit::{App, Bounds, Global, Pixels, Point, Window};
 
 use super::{Body, Hover, MeasuredAnchor, Side, sidebar_card_contains, window_key};
 
@@ -61,15 +58,11 @@ impl HoverCallbacks {
     }
 
     fn begin_frame(&self, id: u64) {
-        self.prune_unlaid_out(id);
-        self.0.borrow_mut().laid_out.remove(&id);
-    }
-
-    fn prune_unlaid_out(&self, id: u64) {
         let CallbackState { hovered, laid_out, .. } = &mut *self.0.borrow_mut();
         let keys = laid_out.get(&id);
         // A control that went without a hover-out leaves nothing behind.
         hovered.retain(|held| held.window != id || keys.is_some_and(|keys| keys.contains(&held.key)));
+        laid_out.remove(&id);
     }
 
     pub(super) fn mark_laid_out(&self, key: &str, id: u64) {
@@ -106,18 +99,18 @@ impl HoverCallbacks {
 
 pub(crate) const SIDEBAR_CLOSE_PREFIX: &str = "sidebar-close:";
 
+/// The sidebar close button the pointer last moved over.
+struct CloseRest {
+    key: String,
+    at: Point<Pixels>,
+    replaced: bool,
+}
+
 pub(crate) struct HoverTips {
     callbacks: HoverCallbacks,
     shown: Option<Shown>,
     dismissed: Option<String>,
-    sidebar_tabs: HashSet<(String, String, String)>,
-    sidebar_pointer: Rc<SidebarPointer>,
-}
-
-#[derive(Default)]
-struct SidebarPointer {
-    in_window: Cell<bool>,
-    held: Cell<Option<Point<Pixels>>>,
+    close_rest: Option<CloseRest>,
 }
 
 pub(crate) struct Shown {
@@ -145,7 +138,7 @@ impl HoverTips {
     }
 
     fn new(callbacks: HoverCallbacks) -> Self {
-        Self { callbacks, shown: None, dismissed: None, sidebar_tabs: HashSet::new(), sidebar_pointer: Rc::default() }
+        Self { callbacks, shown: None, dismissed: None, close_rest: None }
     }
 
     pub(crate) fn begin_frame(&self, window: &Window) {
@@ -169,63 +162,13 @@ impl HoverTips {
         self.reconcile(window_key(window), window.mouse_position(), sidebar_tabs)
     }
 
-    pub(crate) fn track_sidebar_tabs(&mut self, tabs: HashSet<(String, String, String)>, at: Option<Point<Pixels>>) {
-        let previous = std::mem::replace(&mut self.sidebar_tabs, tabs);
-        let Some(at) = at else { return };
-        if previous.is_subset(&self.sidebar_tabs) {
-            return;
+    /// Notes a pointer move over a sidebar close button. True if a held tooltip can start now.
+    pub(crate) fn sidebar_close_moved(&mut self, key: &str, at: Point<Pixels>) -> bool {
+        if self.close_rest.as_ref().is_some_and(|rest| rest.at == at) {
+            return false;
         }
-        self.sidebar_pointer.held.set(Some(at));
-        if self.shown.as_ref().is_some_and(|shown| shown.hover.key.starts_with(SIDEBAR_CLOSE_PREFIX)) {
-            self.shown = None;
-        } else if let Some(sidebar) = self.shown.as_mut().and_then(|shown| shown.sidebar.as_mut()) {
-            sidebar.button_tip = None;
-        }
-    }
-
-    pub(crate) fn clear_sidebar_tabs(&mut self) {
-        self.sidebar_tabs.clear();
-    }
-
-    pub(crate) fn sidebar_pointer_position(&self, window: &Window) -> Option<Point<Pixels>> {
-        (self.sidebar_pointer.in_window.get() || window.is_window_hovered()).then(|| window.mouse_position())
-    }
-
-    pub(crate) fn clear_sidebar_close_hold(&self) {
-        self.sidebar_pointer.held.set(None);
-    }
-
-    pub(crate) fn sidebar_pointer_input(&self) -> AnyElement {
-        let pointer = self.sidebar_pointer.clone();
-        let callbacks = self.callbacks.clone();
-        canvas(
-            |_, _, _| (),
-            move |_, _, window, _| {
-                // A held tooltip has no overlay to prune its anchor this frame.
-                if pointer.held.get().is_some() {
-                    callbacks.prune_unlaid_out(window_key(window));
-                }
-                let motion = pointer.clone();
-                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, _| {
-                    if phase == DispatchPhase::Capture {
-                        motion.in_window.set(true);
-                        if motion.held.get().is_some_and(|held| held != ev.position) {
-                            motion.held.set(None);
-                            window.refresh();
-                        }
-                    }
-                });
-                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, _| {
-                    if phase == DispatchPhase::Capture {
-                        pointer.in_window.set(false);
-                        pointer.held.set(None);
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size(px(0.0))
-        .into_any_element()
+        let rest = CloseRest { key: key.to_owned(), at, replaced: false };
+        self.close_rest.replace(rest).is_some_and(|rest| rest.replaced)
     }
 
     // A new rest needs a frame when the delay expires, even without pointer motion.
@@ -250,9 +193,11 @@ impl HoverTips {
                 }
             }
         }
-        if self.sidebar_pointer.held.get() == Some(p)
-            && hover.as_ref().is_some_and(|tip| tip.key.starts_with(SIDEBAR_CLOSE_PREFIX))
+        if let Some(rest) = self.close_rest.as_mut().filter(|rest| rest.at == p)
+            && hover.as_ref().is_some_and(|tip| tip.key.starts_with(SIDEBAR_CLOSE_PREFIX) && tip.key != rest.key)
         {
+            // A row that slid under a still pointer waits for the pointer to move.
+            rest.replaced = true;
             hover = None;
         }
         // Keep the card on the way across the close button without taking away the button's tooltip.

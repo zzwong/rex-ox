@@ -22,11 +22,7 @@ impl Workspace {
             self.hover_tips.forget("find-up");
             self.hover_tips.forget("find-down");
         }
-        let dragging = self.surface.drag.is_some() || self.tab_reorder.carrying();
-        if dragging || cx.has_active_drag() {
-            self.hover_tips.clear_sidebar_close_hold();
-        }
-        if dragging || self.host_filter_menu {
+        if self.surface.drag.is_some() || self.tab_reorder.carrying() || self.host_filter_menu {
             self.hover_tips.reset();
             return;
         }
@@ -266,11 +262,6 @@ impl CloseGuard {
     /// Stamps the frame that `note` calls belong to.
     pub(crate) fn begin_frame(&mut self, now: Instant) {
         self.frame = Some(now);
-    }
-
-    #[cfg(test)]
-    pub(super) fn frame_started_at(&self) -> Option<Instant> {
-        self.frame
     }
 
     /// Records how far `key`'s button is out in this frame.

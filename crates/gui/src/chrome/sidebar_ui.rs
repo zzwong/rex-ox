@@ -426,7 +426,7 @@ impl Workspace {
         let drop_target = (self.pane_drag_captures_pointer() && host.is_current && session == self.shown_id())
             .then(|| tab.to_owned());
         let tip_key = format!("{}{key}", crate::tooltip::SIDEBAR_CLOSE_PREFIX);
-        let guard_key = key.clone();
+        let (moved_key, guard_key) = (tip_key.clone(), key.clone());
         let probed = SharedString::from(key);
         let button = slot
             .flex()
@@ -453,6 +453,11 @@ impl Workspace {
                     }
                 })
             })
+            .on_mouse_move(cx.listener(move |ws, ev: &MouseMoveEvent, window, _| {
+                if ws.hover_tips.sidebar_close_moved(&moved_key, ev.position) {
+                    window.refresh();
+                }
+            }))
             .on_click(cx.listener(move |ws, ev: &ClickEvent, window, cx| {
                 if matches!(ev, ClickEvent::Mouse(_)) && !ws.close_guard.take_press(&guard_key) {
                     return;
@@ -855,11 +860,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn a_replacement_sidebar_close_tooltip_waits_for_pointer_motion() {
-        use std::time::Instant;
-
-        use gpui_kit::MouseExitEvent;
-
-        use crate::{chrome::CLOSE_READY, workspace::tests::install_test_switch};
+        use crate::workspace::tests::install_test_switch;
 
         let view = |revision: u64, tabs: &[&str]| {
             json!({
@@ -929,23 +930,11 @@ mod tests {
                     close_tip(cx).is_some_and(|tip| tip.ends_with(":close:fixture:three")),
                     "motion alone must draw the frame that starts the replacement's delay"
                 );
-                let stamp = Instant::now() - CLOSE_READY;
-                workspace.update(cx, |ws, _, _| ws.close_guard.begin_frame(stamp)).unwrap();
-                let shifted = at + dx * 2.0;
-                cx.simulate_mouse_move(shifted, None, Modifiers::default());
-                assert_eq!(
-                    workspace.update(cx, |ws, _, _| ws.close_guard.frame_started_at()).unwrap(),
-                    Some(stamp),
+                let key = close_tip(cx).unwrap();
+                assert!(
+                    !workspace.update(cx, |ws, _, _| ws.hover_tips.sidebar_close_moved(&key, at + dx * 2.0)).unwrap(),
                     "ordinary motion over the button must not redraw"
                 );
-
-                workspace.update(cx, |ws, _, _| ws.on_view(view(3, &["one", "four"]))).unwrap();
-                draw(cx);
-                assert_eq!(close_tip(cx), None);
-                cx.simulate_event(MouseExitEvent { position: shifted, ..Default::default() });
-                cx.simulate_mouse_move(shifted, None, Modifiers::default());
-                draw(cx);
-                assert!(close_tip(cx).unwrap().ends_with(":close:fixture:four"));
                 let other_row = cx.debug_bounds("sidebar-title:w:one").unwrap().center();
                 cx.simulate_mouse_move(other_row, None, Modifiers::default());
                 draw(cx);

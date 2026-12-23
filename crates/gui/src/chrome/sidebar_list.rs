@@ -416,26 +416,6 @@ impl Workspace {
         let view_h = self.sidebar_scroll.bounds().size.height.as_f32();
         let offset_y = LIST_TOP + self.sidebar_scroll.offset().y.as_f32();
         let sidebar_shown = in_sidebar && self.sidebar_open && width > 1.0;
-        if sidebar_shown && !activity_full {
-            // Compare the tree, not the rows built for this scroll position.
-            let tabs = groups
-                .iter_mut()
-                .flat_map(|group| {
-                    let host = &group.host.canonical;
-                    std::mem::take(&mut group.tree.navigable)
-                        .into_iter()
-                        .map(move |(session, tab)| (host.clone(), session, tab))
-                })
-                .collect();
-            let at = if self.surface.drag.is_none() && !self.tab_reorder.carrying() && !cx.has_active_drag() {
-                self.hover_tips.sidebar_pointer_position(window).filter(|p| self.sidebar_scroll.bounds().contains(p))
-            } else {
-                None
-            };
-            self.hover_tips.track_sidebar_tabs(tabs, at);
-        } else {
-            self.hover_tips.clear_sidebar_tabs();
-        }
         let changed = sidebar_shown && !activity_full && self.sidebar_active_tab_changed();
         let keep_all = a11y || filter_focused || self.rename.is_some() || pane_drag || view_h == 0.0;
         let screen = frame_viewport(window).height.as_f32() * scale + row_step;
