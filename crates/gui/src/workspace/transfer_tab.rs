@@ -413,15 +413,16 @@ impl Workspace {
         else {
             return;
         };
+        let current = stamp.current(self);
         if let MoveInput::Waiting { already_uncertain } = self.tab_transfers.input {
-            self.tab_transfers.input = if already_uncertain || matches!(outcome, Outcome::NotConfirmed) {
+            self.tab_transfers.input = if !current || already_uncertain || matches!(outcome, Outcome::NotConfirmed) {
                 MoveInput::Unconfirmed
             } else {
                 MoveInput::Normal
             };
         }
         match outcome {
-            Outcome::Moved { source_revision, destination_revision } if stamp.current(self) => {
+            Outcome::Moved { source_revision, destination_revision } if current => {
                 // Don't pull the window away from a session, host or place the user has since chosen.
                 let follow = follow.filter(|(_, scope)| self.current_tab_scope(scope)).map(|(tab, _)| tab);
                 let revisions = [(source, source_revision), (destination, destination_revision)];
@@ -451,7 +452,7 @@ impl Workspace {
             Outcome::NotConfirmed => {
                 self.toast(NOT_CONFIRMED, true);
                 // Reconnect already refreshes the sessions; never use the old RPC generation.
-                if stamp.current(self) {
+                if current {
                     for session in [source, destination] {
                         self.refresh_tab_session(&session, u64::MAX);
                     }
