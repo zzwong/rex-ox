@@ -55,8 +55,8 @@ impl super::Palette {
         self.mode != Mode::Sessions && self.shown.iter().any(|(i, _)| self.items[*i].glyph != Glyph::None)
     }
 
-    fn footer(&self, asks: bool, submitting: bool, query: &str) -> Option<Footer> {
-        let mut hints = if submitting { Vec::new() } else { self.footer_hints(self.availability, asks) };
+    fn footer(&self, submitting: bool, query: &str) -> Option<Footer> {
+        let mut hints = if submitting { Vec::new() } else { self.footer_hints(self.availability) };
         let dimmed = empty_footer(&self.mode, &mut hints, self.lines.is_empty());
         if self.mode == Mode::AddHost {
             if self.host_save.action(query).is_some() {
@@ -68,13 +68,7 @@ impl super::Palette {
         Some(Footer { hints, dimmed })
     }
 
-    pub(super) fn snapshot(
-        &mut self,
-        keys: Option<String>,
-        asks: bool,
-        submitting: bool,
-        cx: &App,
-    ) -> super::ClosedPalette {
+    pub(super) fn snapshot(&mut self, keys: Option<String>, submitting: bool, cx: &App) -> super::ClosedPalette {
         let rows = self.visible();
         let selected = (self.selected < self.shown.len())
             .then(|| self.line_of(self.selected))
@@ -83,7 +77,7 @@ impl super::Palette {
         self.reveal.close();
         let query = self.query(cx);
         let mut snapshot = super::ClosedPalette {
-            footer: self.footer(asks, submitting, &query),
+            footer: self.footer(submitting, &query),
             query,
             placeholder: self.placeholder.clone(),
             section: self.section(),
@@ -255,7 +249,6 @@ impl Workspace {
         self.refresh_anything_items(cx);
         let mut look = crate::anything::Look::of(self, now);
         let availability = self.palette_availability();
-        let close_session_asks = self.needs_session_close_confirmation(self.shown_id());
         let reply_notice = self.script_question_reply_notice();
         let submitting = self.script_question_submitting();
         let context_ids: Vec<_> = self
@@ -489,7 +482,7 @@ impl Workspace {
         }
         let thumb_opacity = p.thumb.step(now, style == crate::motion::Style::Off, animating, cx);
         let card_w = card_width(viewport);
-        let foot = p.footer(close_session_asks, submitting, &query);
+        let foot = p.footer(submitting, &query);
         let browsing = p.browse.is_some();
         let startup_command = matches!(p.mode, Mode::Setting(crate::setting_actions::STARTUP_COMMAND_ACTION));
         let has_text = !query.is_empty();
@@ -774,13 +767,16 @@ fn field_lead(chip: Option<SharedString>, theme: &Theme) -> AnyElement {
 }
 
 fn host_message(text: crate::keycaps::Message, error: bool, theme: &Theme) -> Div {
-    let ink = color(if error { theme.danger } else { theme.muted });
+    let ink = match error {
+        true => crate::keycaps::legible_ink(theme, theme.danger, theme.raised),
+        false => color(theme.muted).into(),
+    };
     div()
         .px(px(12.0))
         .py(px(7.0))
         .text_center()
         .text_size(px(12.0))
-        .text_color(ink)
+        .text_color(ink.text)
         .child(text.draw("palette-shortcut-message", ink))
 }
 
@@ -1012,8 +1008,8 @@ fn glyph(g: Glyph, lit: bool, theme: &Theme) -> impl IntoElement {
     let (name, tone) = match g {
         Glyph::None => (None, theme.muted),
         Glyph::Icon(name) => (Some(name), theme.muted),
-        Glyph::Folder => (Some(IconName::Folder), theme.accent),
-        Glyph::Here => (Some(IconName::FolderOpen), theme.accent),
+        Glyph::Folder => (Some(IconName::Folder), theme.legible(theme.accent, [theme.raised])),
+        Glyph::Here => (Some(IconName::FolderOpen), theme.legible(theme.accent, [theme.raised])),
         Glyph::File => (Some(IconName::File), theme.muted),
     };
     let ink = if lit { theme.on_accent() } else { color(tone) };
@@ -1023,7 +1019,7 @@ fn glyph(g: Glyph, lit: bool, theme: &Theme) -> impl IntoElement {
 /// The title with the matched letters lit.
 fn highlighted(title: &str, m: &Match, theme: &Theme, lit: bool) -> impl IntoElement {
     let base = if lit { theme.on_accent() } else { color(theme.text) };
-    let hit_color = if lit { theme.on_accent() } else { color(theme.accent) };
+    let hit_color = if lit { theme.on_accent() } else { color(theme.legible(theme.accent, [theme.raised])) };
     let mut ranges: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
     let weight = if m.positions.is_empty() {
         FontWeight::MEDIUM

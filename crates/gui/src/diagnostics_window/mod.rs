@@ -1051,7 +1051,10 @@ impl DiagnosticsWindow {
         for call in &self.selection.log.calls {
             let (outcome_color, outcome_bg) = match call.outcome {
                 Outcome::Reply => (theme.ok, alpha(theme.ok, 0.14)),
-                Outcome::Error => (theme.danger, alpha(theme.danger, 0.14)),
+                Outcome::Error => (
+                    theme.legible(theme.danger, [crate::themes::mix(theme.chrome, theme.danger, 0.14)]),
+                    alpha(theme.danger, 0.14),
+                ),
                 Outcome::Unanswered => (theme.ansi[11], alpha(theme.ansi[11], 0.16)),
             };
             let mut entry =

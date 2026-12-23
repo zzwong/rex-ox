@@ -34,8 +34,6 @@ pub enum Mode {
     MoveTabToSession(super::TabSessionSource),
     /// A new name for a pane, a tab or the session.
     Rename(Target),
-    /// A yes or no before a command that closes shells.
-    Confirm(Command),
     CheckingRestart,
     RestartServer(crate::server_restart::Target),
     /// A step of an upload or download: what to send, or its confirmation.

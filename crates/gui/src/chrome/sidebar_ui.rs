@@ -433,7 +433,12 @@ impl Workspace {
             .justify_center()
             .rounded_full()
             .text_color(color(theme.muted))
-            .hover(|d| d.bg(alpha(theme.danger, crate::header::CLOSE_HOVER_WASH)).text_color(color(theme.danger)))
+            .hover(|d| {
+                let picked = [theme.chrome, theme.raised].map(|row| crate::themes::mix(row, theme.accent, 0.16));
+                let rows = [theme.chrome, theme.raised, picked[0], picked[1]];
+                d.bg(alpha(theme.danger, crate::header::CLOSE_HOVER_WASH))
+                    .text_color(crate::header::close_hover_ink(theme, rows))
+            })
             .child(compact(IconName::X))
             .map(|d| self.tab_reorder.cover_drops(d))
             .when_some(drop_target, |d, tab| self.watch_pane_drop_close(d, tab))

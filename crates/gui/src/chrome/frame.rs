@@ -197,9 +197,12 @@ fn window_button(
 ) -> Stateful<Div> {
     let button = |id: &'static str, area: WindowControlArea, glyph: IconName, danger: bool| {
         let (wash, ink) = if danger {
-            (alpha(theme.danger, crate::header::CLOSE_HOVER_WASH), theme.danger)
+            (
+                alpha(theme.danger, crate::header::CLOSE_HOVER_WASH),
+                crate::header::close_hover_ink(theme, [theme.chrome, theme.bg]),
+            )
         } else {
-            (color(theme.raised), theme.text)
+            (color(theme.raised), color(theme.text))
         };
         div()
             .id(id)
@@ -224,7 +227,7 @@ fn window_button(
             .occlude()
             .window_control_area(area)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .hover(move |s| s.bg(wash).text_color(color(ink)))
+            .hover(move |s| s.bg(wash).text_color(ink))
             .child(compact(glyph))
             .map(|d| match prefix {
                 Some(prefix) if crate::bounds::enabled() => crate::bounds::watching(d, format!("{prefix}:{id}")),

@@ -798,3 +798,44 @@ fn the_default_key_runs_the_diagnostics_window() {
     assert_eq!(entry.scope, crate::commands::Scope::App);
     assert!(entry.row);
 }
+
+#[::core::prelude::v1::test]
+fn a_failed_call_and_the_focused_receipt_heading_read() {
+    use crate::{
+        marks::test_tones::{ToneProbe, faint_tones},
+        workspace::tests::test_workspace_child,
+    };
+    if !test_workspace_child(module_path!(), "a_failed_call_and_the_focused_receipt_heading_read", |_, _| {}) {
+        return;
+    }
+    for theme in [false, true].map(faint_tones) {
+        let mut probe = ToneProbe::new();
+        let shown = theme.clone();
+        let window =
+            probe.open([860.0, 1400.0], |window, cx| DiagnosticsWindow::new(None, Page::Api, shown, window, cx));
+        let rest = probe.check(window, theme.chrome);
+        window
+            .update(&mut probe.app, |diag, _, cx| {
+                let now = std::time::SystemTime::now();
+                diag.selection.log.error("session.list", now, Default::default(), "Lab failure");
+                cx.notify();
+            })
+            .unwrap();
+        let failed = probe.check(window, theme.chrome);
+        assert!(failed > rest, "the outcome's label");
+        window
+            .update(&mut probe.app, |diag, window, cx| {
+                diag.navigate(Page::Server, window, cx);
+                diag.receipt.focus.focus(window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        probe
+            .app
+            .update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("shift").unwrap(), cx);
+            })
+            .unwrap();
+        assert_eq!(probe.check(window, theme.chrome), 1 + "Localconnectionreceipt".len());
+    }
+}

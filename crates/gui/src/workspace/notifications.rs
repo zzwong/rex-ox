@@ -328,7 +328,7 @@ impl Workspace {
     pub(crate) fn show_attention_save_failure(&mut self) {
         self.toast = Some(Toast {
             wrap: true,
-            ..Toast::message("Couldn't save tab changes. Check Rex's data folder and try again.", true)
+            ..Toast::message("Couldn't save tab changes. Check Rex Ox's data folder and try again.", true)
         });
     }
 

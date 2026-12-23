@@ -3,11 +3,31 @@
 
 use gpui_kit::{prelude::*, *};
 
-use crate::header::ui_run;
+use crate::{
+    header::ui_run,
+    theme::{Theme, color},
+    themes::mix,
+};
 
 pub(crate) const HEIGHT: f32 = 17.0;
 const GAP: f32 = 2.0;
 const STEP_GAP: f32 = 9.0;
+/// How much of its own ink fills a cap.
+const WASH: f32 = 0.10;
+const EDGE: f32 = 0.16;
+
+/// A shortcut's colors. The keys' fill and border take the tone, not the text's adjusted color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CapInk {
+    pub text: Hsla,
+    pub tone: Hsla,
+}
+
+impl From<Hsla> for CapInk {
+    fn from(ink: Hsla) -> Self {
+        Self { text: ink, tone: ink }
+    }
+}
 
 fn text_size(key: &str) -> f32 {
     // At the normal label size a comma can rasterize as a single dot.
@@ -58,7 +78,7 @@ pub(crate) fn width(hint: &str, mut measure: impl FnMut(&str, f32) -> f32) -> f3
 
 pub(crate) struct Keycaps {
     caps: Vec<Cap>,
-    ink: Hsla,
+    ink: CapInk,
     pub width: Pixels,
 }
 
@@ -70,15 +90,15 @@ struct Cap {
 
 impl Keycaps {
     pub(crate) fn new(hint: &str, ink: Hsla, window: &mut Window) -> Self {
-        Self::shape([hint], ink, window)
+        Self::shape([hint], ink.into(), window)
     }
 
-    fn shape<'a>(steps: impl IntoIterator<Item = &'a str>, ink: Hsla, window: &mut Window) -> Self {
+    fn shape<'a>(steps: impl IntoIterator<Item = &'a str>, ink: CapInk, window: &mut Window) -> Self {
         let mut x = 0.0;
         let mut caps = Vec::new();
         for (gap, key) in parts(steps) {
             let label = (!enter(key)).then(|| {
-                let run = ui_run(key, ink, FontWeight::NORMAL);
+                let run = ui_run(key, ink.text, FontWeight::NORMAL);
                 window.text_system().shape_line(key.to_owned().into(), px(text_size(key)), &[run], None)
             });
             let width = label.as_ref().map_or(HEIGHT, |l| cap_width(l.width.as_f32()));
@@ -97,9 +117,9 @@ impl Keycaps {
             window.paint_quad(quad(
                 bounds,
                 px(4.0),
-                self.ink.opacity(0.10),
+                self.ink.tone.opacity(WASH),
                 px(1.0),
-                self.ink.opacity(0.16),
+                self.ink.tone.opacity(EDGE),
                 BorderStyle::Solid,
             ));
             if let Some(line) = label {
@@ -116,7 +136,7 @@ impl Keycaps {
                 arrow.line_to(p(3.5, 9.5));
                 arrow.line_to(p(7.0, 13.0));
                 if let Ok(path) = arrow.build() {
-                    window.paint_path(path, self.ink);
+                    window.paint_path(path, self.ink.text);
                 }
             }
         }
@@ -126,21 +146,23 @@ impl Keycaps {
 #[derive(gpui_kit::IntoElement)]
 struct Shortcut {
     steps: Vec<String>,
+    ink: CapInk,
 }
 
 impl RenderOnce for Shortcut {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let caps = Keycaps::shape(self.steps.iter().map(String::as_str), window.text_style().color, window);
+        let caps = Keycaps::shape(self.steps.iter().map(String::as_str), self.ink, window);
         let width = caps.width;
         canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 // GPUI applies hover colors at paint time, after we measure the row.
                 let ink = window.text_style().color;
-                if ink == caps.ink {
+                if ink == caps.ink.text {
                     caps.paint(bounds.origin, window, cx);
                 } else {
-                    Keycaps::shape(self.steps.iter().map(String::as_str), ink, window).paint(bounds.origin, window, cx);
+                    let steps = self.steps.iter().map(String::as_str);
+                    Keycaps::shape(steps, ink.into(), window).paint(bounds.origin, window, cx);
                 }
             },
         )
@@ -150,12 +172,18 @@ impl RenderOnce for Shortcut {
     }
 }
 
-pub(crate) fn keycaps(hint: &str, ink: Hsla) -> Div {
-    sequence(vec![hint.to_owned()], ink)
+/// `tone` for a shortcut on `ground`. Its text also reads beside the keys.
+pub(crate) fn legible_ink(theme: &Theme, tone: u32, ground: u32) -> CapInk {
+    let text = color(theme.legible(tone, [ground, mix(ground, tone, WASH)]));
+    CapInk { text, tone: color(tone) }
 }
 
-fn sequence(steps: Vec<String>, ink: Hsla) -> Div {
-    div().flex().flex_shrink_0().text_color(ink).child(Shortcut { steps })
+pub(crate) fn keycaps(hint: &str, ink: impl Into<CapInk>) -> Div {
+    sequence(vec![hint.to_owned()], ink.into())
+}
+
+fn sequence(steps: Vec<String>, ink: CapInk) -> Div {
+    div().flex().flex_shrink_0().text_color(ink.text).child(Shortcut { steps, ink })
 }
 
 #[derive(Clone, Copy)]
@@ -176,7 +204,8 @@ impl Hint<'_> {
         }
     }
 
-    pub(crate) fn draw(self, ink: Hsla) -> Div {
+    pub(crate) fn draw(self, ink: impl Into<CapInk>) -> Div {
+        let ink = ink.into();
         match self {
             Self::Chord(chord) => keycaps(chord, ink),
             Self::Sequence(steps) => sequence(steps.to_vec(), ink),
@@ -186,8 +215,10 @@ impl Hint<'_> {
     }
 }
 
-fn separated<'a>(chords: impl IntoIterator<Item = &'a str>, separator: &'static str, ink: Hsla) -> Div {
-    let mut row = div().flex().items_center().gap(px(3.0)).text_size(px(11.0)).text_color(ink.opacity(0.8));
+fn separated<'a>(chords: impl IntoIterator<Item = &'a str>, separator: &'static str, ink: CapInk) -> Div {
+    // Adjusted text has no contrast to spare.
+    let quiet = if ink.text == ink.tone { ink.text.opacity(0.8) } else { ink.text };
+    let mut row = div().flex().items_center().gap(px(3.0)).text_size(px(11.0)).text_color(quiet);
     for (index, chord) in chords.into_iter().enumerate() {
         if index != 0 {
             row = row.child(separator);
@@ -284,7 +315,7 @@ impl Message {
         Self { text: reason.into(), chord_len }
     }
 
-    pub(crate) fn draw(self, id: &'static str, ink: Hsla) -> AnyElement {
+    pub(crate) fn draw(self, id: &'static str, ink: impl Into<CapInk>) -> AnyElement {
         let Some(end) = self.chord_len else { return self.text.into_any_element() };
         let (key, rest) = self.text.split_at(end);
         div()

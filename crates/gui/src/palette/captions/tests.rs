@@ -23,14 +23,9 @@ fn an_empty_command_list_keeps_its_footer_but_a_step_does_not() {
     assert!(hints.is_empty(), "a step keeps its own footer: {hints:?}");
 }
 
-/// Confirmations and `rex.ui` questions are second steps too, so each
-/// names itself in the chip rather than leaving the magnifier there.
+/// `rex.ui` questions are second steps too, so each names itself in the chip.
 #[::core::prelude::v1::test]
-fn confirmation_and_question_steps_put_their_name_in_the_chip() {
-    assert_eq!(step_chip(&Mode::Confirm(Command::CloseSession), None), Some("Close Session".into()));
-    assert!(!crate::commands::asks_first(&Command::CloseOtherTabs));
-    assert!(!crate::commands::asks_first(&Command::CloseOtherPanes));
-
+fn question_steps_put_their_name_in_the_chip() {
     // A question is named by its title, as the Mac names its steps. An
     // action that gives none still gets a chip rather than the magnifier.
     let named = asking(json!({"kind": "input", "title": "New branch"}));
@@ -53,8 +48,7 @@ fn add_host_save_is_not_dimmed_over_its_empty_field() {
 
 #[::core::prelude::v1::test]
 fn the_footer_offers_change_keybinding_only_on_bindable_rows() {
-    let hints =
-        |action: Action| footer_labels(&footer_hints_for(&Mode::Commands, Some(&action), false, None, false, true));
+    let hints = |action: Action| footer_labels(&footer_hints_for(&Mode::Commands, Some(&action), false, None, false));
     // A row with a shortcut entry, bound or not, can open the step.
     assert_eq!(
         hints(Action::Run(Command::SplitLeft)),
@@ -76,7 +70,7 @@ fn the_footer_offers_change_keybinding_only_on_bindable_rows() {
     );
     // The step's own removal rows have nothing more to change.
     assert_eq!(hints(Action::ClearShortcut("pane.split_left".into(), "Alt+F".into())), [("Remove".to_owned(), "↩")]);
-    assert_eq!(footer_labels(&footer_hints_for(&Mode::Commands, None, false, None, false, true)), []);
+    assert_eq!(footer_labels(&footer_hints_for(&Mode::Commands, None, false, None, false)), []);
 }
 
 #[::core::prelude::v1::test]
@@ -92,7 +86,7 @@ fn move_tab_picker_footer_uses_back_only_over_another_step() {
         tab: "w1".into(),
     };
     let mode = Mode::MoveTabToSession(source);
-    let hint = |in_step| footer_labels(&footer_hints_for(&mode, None, in_step, None, false, false));
+    let hint = |in_step| footer_labels(&footer_hints_for(&mode, None, in_step, None, false));
     assert_eq!(hint(true), [("Back".to_owned(), "Esc")]);
     assert_eq!(hint(false), [("Cancel".to_owned(), "Esc")]);
 }
@@ -133,7 +127,6 @@ fn unavailable_commands_do_not_offer_run_or_change_keybinding() {
                 in_step,
                 None,
                 availability.why(&action).is_some(),
-                true,
             ))
         };
         assert_eq!(hints(unavailable, false), []);

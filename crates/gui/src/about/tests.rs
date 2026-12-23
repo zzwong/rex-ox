@@ -92,3 +92,31 @@ pub(super) fn beside_a_workspace(app: &mut TestAppContext) -> Runtime {
 
 pub(super) const RESTART_LINE: &str =
     "Version 1.3.1 is installed. Restart Rex Ox to use it. Your sessions keep running.";
+
+#[::core::prelude::v1::test]
+fn status_icons_and_the_changelog_link_read() {
+    use crate::{
+        marks::test_tones::{ToneProbe, faint_tones},
+        workspace::tests::test_workspace_child,
+    };
+    if !test_workspace_child(module_path!(), "status_icons_and_the_changelog_link_read", |_, _| {}) {
+        return;
+    }
+    for theme in [false, true].map(faint_tones) {
+        let ground = theme.raised;
+        let shown = theme.clone();
+        let seen = ToneProbe::new().swatches(ground, move |_, _| {
+            [Tone::Accent, Tone::Bad]
+                .map(|tone| status_icon(IconName::Download, tone, &shown).into_any_element())
+                .into()
+        });
+        assert_eq!(seen, 2);
+        let mut probe = ToneProbe::new();
+        let shown = theme.clone();
+        let window = probe.open([WIDTH, 900.0], |window, cx| {
+            let report = crate::diagnostics::local("fixture.invalid", false, false);
+            AboutWindow::new(report, shown, window, cx)
+        });
+        assert!(probe.check(window, theme.chrome) >= CHANGELOG_LABEL.chars().filter(|c| *c != ' ').count());
+    }
+}

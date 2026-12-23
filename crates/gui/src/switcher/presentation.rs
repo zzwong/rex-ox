@@ -3,6 +3,8 @@ use std::time::Instant;
 use gpui_kit::{component::input::Input, prelude::*, *};
 
 mod accessibility;
+#[cfg(test)]
+mod legible_tests;
 
 use accessibility::picker_option;
 pub(crate) use accessibility::{PickerLabels, PickerSpeech, duplicate_session_suffixes};
@@ -408,12 +410,13 @@ impl PickerRow<'_> {
         let Self { theme, lit, surface, number_hint, new_keys, mark, context } = self;
         let on_accent = theme.on_accent();
         let hint_on_accent = |opacity| if theme.high_contrast { on_accent } else { on_accent.opacity(opacity) };
-        let accent_c = color(theme.accent);
+        let hovered = crate::themes::mix(theme.raised, theme.text, 0.1);
+        let accent_c = color(theme.legible(theme.accent, [theme.raised, hovered]));
         match entry {
             Entry::Separator => popover::separator(theme).into_any_element(),
             Entry::HostHeader { host_canonical, host_name, host_icon, online, reconnect, status, .. } => {
                 let ink = if lit { on_accent } else { color(theme.muted) };
-                let hint = if lit { on_accent } else { color(theme.accent) };
+                let hint = if lit { on_accent } else { accent_c };
                 let button = div()
                     .w(px(24.0))
                     .h(px(22.0))
@@ -543,13 +546,13 @@ impl PickerRow<'_> {
             }
             Entry::RetryHost { host_name, reason, show_host, .. } => {
                 let ink = if lit { on_accent } else { color(theme.muted) };
-                let hint = if lit { hint_on_accent(0.9) } else { color(theme.accent) };
+                let hint = if lit { hint_on_accent(0.9) } else { accent_c };
                 let text = if *show_host { format!("{host_name}: {reason}") } else { (*reason).to_owned() };
                 interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.child(compact(IconName::CircleAlert).text_color(if lit {
                         on_accent
                     } else {
-                        color(theme.danger)
+                        color(theme.legible(theme.danger, [theme.raised]))
                     }))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(12.0)).child(text))
                     .child(
@@ -564,7 +567,7 @@ impl PickerRow<'_> {
             }
             Entry::ResumeHost { .. } => {
                 let ink = if lit { on_accent } else { color(theme.muted) };
-                let hint = if lit { hint_on_accent(0.9) } else { color(theme.accent) };
+                let hint = if lit { hint_on_accent(0.9) } else { accent_c };
                 interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.child(compact(IconName::Play).text_color(if lit { on_accent } else { color(theme.muted) }))
                         .child(div().flex_1().min_w_0().truncate().text_size(px(12.0)).child("Paused"))

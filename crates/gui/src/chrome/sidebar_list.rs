@@ -215,10 +215,14 @@ impl Workspace {
         let filter_button = icon_button("show-tab-filter", theme)
             .role(Role::Button)
             .aria_label(filter_label.clone())
-            .when(host_filter_active, |d| d.bg(alpha(theme.accent, 0.16)).text_color(color(theme.accent)))
+            .when(host_filter_active, |d| {
+                let ink = theme.legible(theme.accent, [crate::themes::mix(theme.chrome, theme.accent, 0.16)]);
+                d.bg(alpha(theme.accent, 0.16)).text_color(color(ink))
+            })
             .track_focus(&self.sidebar_filter_button)
             .focus_visible(|s| {
-                let s = s.bg(color(theme.raised)).text_color(color(theme.accent));
+                let ink = theme.legible(theme.accent, [theme.raised]);
+                let s = s.bg(color(theme.raised)).text_color(color(ink));
                 if theme.high_contrast { s.shadow(vec![crate::toolbar::focus_inset(theme)]) } else { s }
             })
             .on_key_down(cx.listener(Self::sidebar_filter_button_key))
@@ -258,7 +262,7 @@ impl Workspace {
                     .border_1()
                     .border_color(theme.interface_edge(alpha(theme.faint, 0.22)))
                     .child(compact(IconName::Search).text_color(if filter_focused {
-                        color(theme.accent)
+                        color(theme.legible(theme.accent, [crate::popover::field_ground(theme.chrome, theme)]))
                     } else {
                         color(theme.faint)
                     }))
@@ -1556,7 +1560,8 @@ fn sidebar_tab_label(title: &str, positions: &[usize], base_color: Hsla, theme: 
     if positions.is_empty() {
         return div().flex_1().min_w_0().truncate().text_color(base_color).child(title.to_owned());
     }
-    let hit_color = color(theme.accent);
+    let picked = [theme.chrome, theme.raised].map(|row| crate::themes::mix(row, theme.accent, 0.16));
+    let hit_color = color(theme.legible(theme.accent, [theme.chrome, theme.raised, picked[0], picked[1]]));
     let mut runs = Vec::new();
     let mut run = String::new();
     let mut on = false;

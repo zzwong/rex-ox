@@ -115,6 +115,12 @@ pub fn control_bg(theme: &Theme) -> Hsla {
     if theme.dark { alpha(0xffffff, 0.08) } else { alpha(0x000000, 0.06) }
 }
 
+/// [`control_bg`] as it is seen over `ground`.
+pub(crate) fn control_ground(theme: &Theme, ground: u32) -> u32 {
+    let fill = control_bg(theme);
+    mix(ground, u32::from(fill.to_rgb()) >> 8, fill.a)
+}
+
 pub fn control_hover(theme: &Theme) -> Hsla {
     if theme.dark { alpha(0xffffff, 0.13) } else { alpha(0x000000, 0.11) }
 }
@@ -484,6 +490,23 @@ pub fn dialog_button(
     button_inner(id, None, label, style, enabled, true, theme, on_click)
 }
 
+/// The label of a button tinted with `tone`, at rest and hovered, on any surface a button sits on.
+fn tinted_ink(tone: u32, theme: &Theme) -> Hsla {
+    let [rest, hovered] = [0.16, 0.24].map(|tint| surfaces(theme).map(|ground| mix(ground, tone, tint)));
+    color(theme.legible(tone, [rest[0], rest[1], rest[2], rest[3], hovered[0], hovered[1], hovered[2], hovered[3]]))
+}
+
+/// What a control or a message in Settings can sit on. The last is a row as a search lands on it.
+fn surfaces(theme: &Theme) -> [u32; 4] {
+    let landed = mix(theme.raised, theme.accent, super::search_marks::MAX_ROW_TINT);
+    [theme.chrome, theme.bg, theme.raised, landed]
+}
+
+/// An error message anywhere in Settings.
+pub(crate) fn error_ink(theme: &Theme) -> Hsla {
+    color(theme.legible(theme.danger, surfaces(theme)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn button_inner(
     id: impl Into<ElementId>,
@@ -504,12 +527,18 @@ fn button_inner(
             ButtonStyle::Primary => {
                 (color(theme.accent), theme.on_accent(), alpha(theme.accent, 0.8), alpha(theme.accent, 0.88))
             }
-            ButtonStyle::Danger => {
-                (alpha(theme.danger, 0.16), color(theme.danger), alpha(theme.danger, 0.35), alpha(theme.danger, 0.24))
-            }
-            ButtonStyle::Accent => {
-                (alpha(theme.accent, 0.16), color(theme.accent), alpha(theme.accent, 0.35), alpha(theme.accent, 0.24))
-            }
+            ButtonStyle::Danger => (
+                alpha(theme.danger, 0.16),
+                tinted_ink(theme.danger, theme),
+                alpha(theme.danger, 0.35),
+                alpha(theme.danger, 0.24),
+            ),
+            ButtonStyle::Accent => (
+                alpha(theme.accent, 0.16),
+                tinted_ink(theme.accent, theme),
+                alpha(theme.accent, 0.35),
+                alpha(theme.accent, 0.24),
+            ),
         }
     };
     let button = div()
@@ -674,7 +703,7 @@ pub fn action_menu<A>(
             (false, _, _) => (None, color(theme.faint)),
             (true, true, true) => (Some(color(theme.danger)), Theme::on_color(theme.danger)),
             (true, true, false) => (Some(color(theme.accent)), theme.on_accent()),
-            (true, false, true) => (None, color(theme.danger)),
+            (true, false, true) => (None, color(theme.legible(theme.danger, [theme.raised]))),
             (true, false, false) => (None, color(theme.text)),
         };
         let row = menu_row(SharedString::from(format!("{id_prefix}-item-{idx}")))

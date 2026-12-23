@@ -222,7 +222,6 @@ impl Workspace {
         let tint =
             tiled.then(|| program_header_bg(frame, mode, self.settings.pane_padding_program_background)).flatten();
         let header = tint.unwrap_or(Paper::Surface(theme.bg));
-        let target = self.surface.placement.bounds_of(block).unwrap_or(r);
         let top_inset = self.pane_inset(block, r);
         // Content stays put at its own size while the card moves, and the
         // card's edge (and any float header) clips it.
@@ -406,7 +405,10 @@ impl Workspace {
                 let note = self
                     .term_error(block)
                     .map(|why| if interactive { why } else { "No output. Restore the tab to check it." }.to_owned());
-                paint_waiting(note, target, r, now, theme, m, window, cx);
+                let paper = header.faded(theme.chrome, fade.surface);
+                let backdrop =
+                    header::HeaderBackdrop::translucent(paper, chrome, opacity).veiled(theme.chrome, fade.veil);
+                paint_waiting(note, r, now, backdrop, theme, m, window, cx);
                 *moving |= interactive;
             }
         });
@@ -1144,7 +1146,7 @@ impl Workspace {
                 point(r.right() - px(INSET) - side.width, r.bottom() - px(INSET) - side.height),
                 side,
                 theme.accent,
-                theme.chrome,
+                theme,
                 m,
                 window,
                 cx,
@@ -1845,9 +1847,9 @@ fn paint_centered(text: &str, runs: &[TextRun], bounds: Bounds<Pixels>, window: 
 #[allow(clippy::too_many_arguments)]
 fn paint_waiting(
     note: Option<String>,
-    target: Bounds<Pixels>,
     r: Bounds<Pixels>,
     now: Instant,
+    backdrop: header::HeaderBackdrop,
     theme: &crate::theme::Theme,
     m: &Metrics,
     window: &mut Window,
@@ -1859,7 +1861,7 @@ fn paint_waiting(
             let run = TextRun {
                 len: why.len(),
                 font: m.font.clone(),
-                color: color(theme.danger),
+                color: color(backdrop.legible(theme, theme.danger)),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -1882,7 +1884,6 @@ fn paint_waiting(
             }
         }
     }
-    let _ = target;
 }
 
 /// A pill's size for `text`, so it can be placed before it is drawn.
@@ -1900,30 +1901,43 @@ fn pill_size(text: &str, m: &Metrics, window: &Window) -> Size<Pixels> {
     size(line.width + px(16.0), small * 1.7)
 }
 
-/// A small label with a border, drawn from its top left corner.
+/// How much of the pane shows through a pill.
+const PILL_SHEER: f32 = 0.08;
+
+/// A small label with a border in `tone`, drawn from its top left corner.
 #[allow(clippy::too_many_arguments)]
 fn pill(
     text: &str,
     origin: Point<Pixels>,
     side: Size<Pixels>,
-    fg: u32,
-    bg: u32,
+    tone: u32,
+    theme: &crate::theme::Theme,
     m: &Metrics,
     window: &mut Window,
     cx: &mut App,
 ) {
     let small = m.size * 0.86;
+    // A program can put any color behind the pill.
+    let grounds = [0x000000, 0xffffff].map(|behind| crate::themes::mix(theme.chrome, behind, PILL_SHEER));
+    let ink = theme.legible(tone, grounds);
     let run = TextRun {
         len: text.len(),
         font: m.font.clone(),
-        color: color(fg),
+        color: color(ink),
         background_color: None,
         underline: None,
         strikethrough: None,
     };
     let line = window.text_system().shape_line(text.to_owned().into(), small, &[run], None);
     let b = Bounds { origin, size: side };
-    window.paint_quad(quad(b, side.height / 2.0, alpha(bg, 0.92), px(1.0), alpha(fg, 0.35), BorderStyle::Solid));
+    window.paint_quad(quad(
+        b,
+        side.height / 2.0,
+        alpha(theme.chrome, 1.0 - PILL_SHEER),
+        px(1.0),
+        alpha(tone, 0.35),
+        BorderStyle::Solid,
+    ));
     let _ = line.paint(point(b.origin.x + px(8.0), b.origin.y), side.height, TextAlign::Left, None, window, cx);
 }
 
@@ -1956,7 +1970,7 @@ fn paint_copy_cursor(
     let text = copy.badge();
     let side = pill_size(&text, m, window);
     let at = badge_origin(r, side, top_inset, find_height, cursor);
-    pill(&text, at, side, theme.accent, theme.chrome, m, window, cx);
+    pill(&text, at, side, theme.accent, theme, m, window, cx);
 }
 
 #[cfg(test)]

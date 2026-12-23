@@ -445,7 +445,7 @@ impl SettingsWindow {
             Err(error) => {
                 return vec![
                     kit::footnote(&format!("Couldn't read the trusted links: {error}"), theme)
-                        .text_color(color(theme.danger))
+                        .text_color(kit::error_ink(theme))
                         .into_any_element(),
                 ];
             }

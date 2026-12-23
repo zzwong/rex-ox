@@ -27,6 +27,8 @@ use crate::{
 const QUIET: Duration = Duration::from_millis(150);
 const MAX_BURST: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(30);
+// Theme switchers can delete their colors before they write the next ones.
+const REMOVED: Duration = Duration::from_secs(2);
 
 // Setting actions also ask for the slot names without a GPUI context. They
 // share the same immutable pair as the windows, including on a name-only edit.
@@ -34,7 +36,7 @@ static CURRENT: OnceLock<watch::Receiver<Arc<Palettes>>> = OnceLock::new();
 
 impl Default for Palettes {
     fn default() -> Self {
-        let slot = |theme: Theme| Slot { label: theme.name.clone(), theme, direct_colors: false };
+        let slot = |theme: Theme| Slot { label: theme.name.clone(), theme, direct_colors: false, from_config: false };
         Self { light: slot(Theme::paper()), dark: slot(Theme::kiln()) }
     }
 }
@@ -48,7 +50,10 @@ impl Palettes {
         self.same_colors(other)
             && [false, true].into_iter().all(|dark| {
                 let (a, b) = (self.slot(dark), other.slot(dark));
-                a.theme.name == b.theme.name && a.label == b.label && a.direct_colors == b.direct_colors
+                a.theme.name == b.theme.name
+                    && a.label == b.label
+                    && a.direct_colors == b.direct_colors
+                    && a.from_config == b.from_config
             })
     }
 
@@ -299,6 +304,7 @@ fn observe(
     let mut retry = None;
     let mut had_palette = false;
     let mut invalid = false;
+    let mut removed: Option<Instant> = None;
     loop {
         let result = resolve();
         let wanted = WatchSet::new(result.dependencies);
@@ -329,19 +335,25 @@ fn observe(
             return;
         }
         if pending.current() && !confirm {
-            match result.palettes {
+            if !matches!(result.palettes, Ok(None)) {
+                removed = None;
+            }
+            let palettes = match result.palettes {
+                Ok(None) if had_palette => {
+                    let due = *removed.get_or_insert_with(|| Instant::now() + REMOVED);
+                    Ok((Instant::now() >= due).then(Palettes::default))
+                }
+                palettes => palettes,
+            };
+            match palettes {
                 Ok(Some(pair)) => {
-                    had_palette = true;
+                    had_palette = removed.take().is_none();
                     let recovered = std::mem::replace(&mut invalid, false);
                     send.send_if_modified(|old| {
                         let changed = recovered || !old.same_presentation(&pair);
                         *old = Arc::new(pair);
                         changed
                     });
-                }
-                Ok(None) if had_palette && !invalid => {
-                    invalid = true;
-                    notice("Desktop theme source is missing. Keeping the current colors.");
                 }
                 Err(err) if !invalid => {
                     invalid = true;
@@ -365,7 +377,7 @@ fn observe(
             rebuild = false;
             continue;
         }
-        let Some(again) = wake.next(retry) else { return };
+        let Some(again) = wake.next(retry.into_iter().chain(removed).min()) else { return };
         rebuild = again;
     }
 }

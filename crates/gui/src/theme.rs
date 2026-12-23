@@ -1,7 +1,7 @@
 //! The app's colors. Terminals get the same colors through `set_theme`, so
 //! a program that asks for the background gets the one it's drawn on.
 
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 
 use ghostty_vt::style::{Palette, RgbColor};
 use gpui_kit::{Hsla, rgb};
@@ -12,6 +12,9 @@ use crate::themes::contrast_ratio;
 /// Ink and white for text painted on an accent or badge fill.
 const INK: u32 = 0x211c16;
 const WHITE: u32 = 0xffffff;
+
+/// WCAG AA asks 4.5:1 of body text. The rest covers rounding where translucent fills meet.
+const LEGIBLE: f32 = 4.6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtendedPalette {
@@ -280,6 +283,44 @@ impl Theme {
         if self.untinted { color(if self.dark { 0x000000 } else { WHITE }) } else { Self::on_color(self.accent) }
     }
 
+    /// `tone`, moved toward the theme's text (or black or white, where that is too faint) until it reads on `grounds`.
+    pub fn legible<const N: usize>(&self, tone: u32, grounds: [u32; N]) -> u32 {
+        self.legible_through(tone, (0, 0.0), grounds)
+    }
+
+    /// [`Self::legible`] for ink seen with another color mixed in, such as a veil. `grounds` are as seen.
+    pub(crate) fn legible_through<const N: usize>(&self, tone: u32, over: (u32, f32), grounds: [u32; N]) -> u32 {
+        /// More than the surfaces of two themes; animated or browsed themes start over.
+        const KEPT: usize = 256;
+        type Inks = BTreeMap<(u32, u32, u32, u32, Vec<u32>), u32>;
+        thread_local! {
+            static INKS: RefCell<Inks> = const { RefCell::new(BTreeMap::new()) };
+        }
+        let key = (tone, self.text, over.0, over.1.to_bits(), grounds.to_vec());
+        INKS.with_borrow_mut(|inks| {
+            if inks.len() >= KEPT && !inks.contains_key(&key) {
+                inks.clear();
+            }
+            *inks.entry(key).or_insert_with(|| self.legible_step(tone, over, grounds))
+        })
+    }
+
+    fn legible_step<const N: usize>(&self, tone: u32, (over, amount): (u32, f32), grounds: [u32; N]) -> u32 {
+        const STEPS: u32 = 64;
+        let weakest = |ink| {
+            let seen = crate::contrast::mix(ink, over, amount);
+            grounds.iter().map(|&bg| contrast_ratio(seen, bg)).fold(f32::INFINITY, f32::min)
+        };
+        let edge = if weakest(0x000000) >= weakest(WHITE) { 0x000000 } else { WHITE };
+        [self.text, edge]
+            .into_iter()
+            .flat_map(|target| {
+                (0..=STEPS).map(move |step| crate::contrast::mix(tone, target, step as f32 / STEPS as f32))
+            })
+            .find(|&ink| weakest(ink) >= LEGIBLE)
+            .unwrap_or(edge)
+    }
+
     /// Effective colors at indices 16–255, independent of the terminal gates.
     pub fn extended_colors(&self) -> [u32; 240] {
         let mut colors = self.extended.base(&self.ansi, self.bg, self.fg);
@@ -498,6 +539,51 @@ mod tests {
             assert_eq!(ink.a, 1.0);
             assert!(contrast_ratio(hex(ink), high.accent) >= 4.5);
         }
+    }
+
+    #[test]
+    fn accent_and_danger_text_is_legible_in_every_built_in_theme() {
+        use crate::themes::mix;
+
+        let neutral = [false, true].map(|dark| Theme::kiln().for_interface(false, dark));
+        for theme in crate::themes::built_in().into_iter().chain(neutral) {
+            let shade = if theme.dark { 0xffffff } else { 0x000000 };
+            for ground in [theme.chrome, theme.bg, theme.raised] {
+                for tone in [theme.accent, theme.danger] {
+                    let tints = [0.10, 0.12, 0.14, 0.16, 0.20, 0.24].map(|t| mix(ground, tone, t));
+                    let shades = [0.05, 0.08, 0.13].map(|t| mix(ground, shade, t));
+                    for bg in [ground].into_iter().chain(tints).chain(shades) {
+                        let ink = theme.legible(tone, [bg]);
+                        let ratio = contrast_ratio(ink, bg);
+                        assert!(ratio >= 4.5, "{}: #{ink:06x} on #{bg:06x} is {ratio:.2}", theme.name);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legible_changes_a_tone_only_as_far_as_it_must() {
+        for dark in [false, true] {
+            let high = Theme::kiln().for_interface_with_contrast(true, dark, true);
+            for ground in [high.chrome, high.bg, high.raised] {
+                assert_eq!(high.legible(high.accent, [ground]), high.accent);
+                assert_eq!(high.legible(high.danger, [ground]), high.danger);
+            }
+        }
+        let kiln = Theme::kiln();
+        assert_eq!(kiln.legible(kiln.accent, [kiln.raised]), kiln.accent);
+
+        let paper = Theme::paper();
+        let ink = paper.legible(paper.accent, [paper.chrome]);
+        let ratio = contrast_ratio(ink, paper.chrome);
+        assert!((4.5..4.75).contains(&ratio), "{ratio}");
+        assert_eq!(paper.legible(paper.accent, [paper.raised, paper.chrome]), ink);
+
+        let mut faded = Theme::paper();
+        faded.text = 0xc8c0b0;
+        let ink = faded.legible(faded.accent, [faded.chrome]);
+        assert!(contrast_ratio(ink, faded.chrome) >= 4.5, "faint text is no help");
     }
 
     #[test]

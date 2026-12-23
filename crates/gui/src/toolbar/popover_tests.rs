@@ -150,3 +150,37 @@ fn popovers_open_under_the_controls_that_opened_them() {
         assert_eq!(chip_left(layout, true), PAD_X - 4.0 + NAV_W + NAV_GAP);
     }
 }
+
+#[::core::prelude::v1::test]
+fn a_hovered_tabs_close_button_reads_on_its_wash() {
+    use crate::{
+        marks::test_tones::{ToneProbe, faint_tones},
+        workspace::tests::{install_test_switch, test_workspace_child, test_workspace_root},
+    };
+    if !test_workspace_child(module_path!(), "a_hovered_tabs_close_button_reads_on_its_wash", |_, _| {}) {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    for dark in [false, true] {
+        let theme = faint_tones(dark);
+        let mut probe = ToneProbe::new();
+        let window = probe.open([900.0, 300.0], |window, cx| test_workspace_root(rt.handle(), window, cx));
+        window
+            .update(&mut probe.app, |ws, _, cx| {
+                ws.settings.toolbar_layout = ToolbarLayout::Above;
+                ws.settings.toolbar_behavior = ToolbarBehavior::AlwaysShow;
+                ws.settings.tint_with_theme = true;
+                ws.theme = theme.clone();
+                let windows = ["a", "b"].map(|id| json!({"window_id": id, "label": format!("Tab {id}")}));
+                let view = json!({
+                    "session_id": "fixture", "revision": 1, "active_window_id": "a", "windows": windows,
+                });
+                assert!(install_test_switch(ws, "fixture", view, cx));
+            })
+            .unwrap();
+        probe.check(window, theme.chrome);
+        let rest = probe.check(window, theme.chrome);
+        let strip = gpui_kit::Bounds::new(point(px(120.0), px(16.0)), size(px(660.0), px(8.0)));
+        assert!(probe.sweep(window, strip, px(7.0), theme.chrome) > rest, "the × under the pointer");
+    }
+}

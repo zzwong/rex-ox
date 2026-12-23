@@ -34,12 +34,12 @@ impl Mark {
         }
     }
 
-    /// Only a failure takes the danger color, and only in its icon, so the
+    /// Only a failure takes the danger tone, and only in its icon, so the
     /// capsule stays neutral in every theme.
     pub(crate) fn ink(self, theme: &Theme) -> u32 {
         match self {
             Self::Exited => theme.muted,
-            Self::Failed | Self::Alert => theme.danger,
+            Self::Failed | Self::Alert => theme.legible(theme.danger, [theme.raised]),
         }
     }
 }
@@ -129,7 +129,7 @@ mod tests {
             assert_eq!(note.mark, Mark::Failed);
             assert_eq!(note.mark.icon(), IconName::CircleX);
             for theme in [Theme::kiln(), Theme::paper()] {
-                assert_eq!(note.mark.ink(&theme), theme.danger);
+                assert_eq!(note.mark.ink(&theme), theme.legible(theme.danger, [theme.raised]));
             }
         }
     }
@@ -187,5 +187,25 @@ mod tests {
             assert_eq!(note_top(0.0, bottom), bottom + INSET, "a bar ending at {bottom}");
         }
         assert_eq!(note_top(HEADER, 17.5), HEADER + INSET);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_failure_icon_reads_on_the_note() {
+        use crate::marks::test_tones::{ToneProbe, faint_tones};
+        for theme in [false, true].map(faint_tones) {
+            let seen = ToneProbe::new().swatches(theme.bg, move |_, _| {
+                let theme = theme.clone();
+                let note = exit_note(1, None);
+                let painted = canvas(
+                    |_, _, _| {},
+                    move |b, (), window, cx| {
+                        let b = Bounds { origin: b.origin, size: size(b.size.width, px(HEIGHT)) };
+                        paint_note(&note, b, &theme, window, cx);
+                    },
+                );
+                vec![painted.w(px(120.0)).h(px(HEIGHT)).into_any_element()]
+            });
+            assert_eq!(seen, 1);
+        }
     }
 }

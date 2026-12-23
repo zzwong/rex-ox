@@ -18,7 +18,7 @@ use crate::{
     folder_io::FolderIo,
     glyphs::Glyph,
     settings::{expand_home_path, parse_new_session_default_folder},
-    theme::{Theme, color},
+    theme::Theme,
 };
 
 pub(super) const DEFAULT_FOLDER_BUTTON: &str = "term-default-folder";
@@ -249,7 +249,7 @@ impl SettingsWindow {
             .gap(px(6.0))
             .child(field)
             .child(listing)
-            .children(error.map(|err| div().text_size(px(11.5)).text_color(color(theme.danger)).child(err)));
+            .children(error.map(|err| div().text_size(px(11.5)).text_color(kit::error_ink(theme)).child(err)));
         let footer = div()
             .flex()
             .items_center()

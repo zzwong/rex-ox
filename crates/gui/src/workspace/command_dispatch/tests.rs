@@ -346,7 +346,7 @@ fn quick_commands_reject_navigation_from_shortcuts_menus_and_queued_picks() {
                     ws.call("session.move_window", json!({"window_id":"main"}));
                     ws.call_ordered("session.new_window", json!({"session_id":"fixture"}));
                     ws.close_ordered("session.close_window", json!({"session_id":"fixture", "window_id":"main"}));
-                    ws.close_session("fixture", true);
+                    ws.close_session("fixture", cx);
                     ws.call_beside_focus(super::ShellPlace::Tab, cx);
                     ws.new_tab_in("another".into(), cx);
                     ws.switch_to_tab("fixture".into(), Some("peer".into()));

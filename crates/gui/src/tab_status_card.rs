@@ -223,18 +223,23 @@ impl StatusPaint<'_> {
                 .child(format!("{p}%"))
                 .child(progress_pie(f32::from(p) / 100.0, color(theme.ok))),
             (state, progress) => {
-                let ink = match state {
+                let tone = match state {
                     State::Blocked => theme.ansi[4],
                     State::Error => theme.danger,
                     State::Done => theme.ok,
                     _ => theme.muted,
+                };
+                let ink = if state == State::Error {
+                    theme.legible(tone, [crate::themes::mix(theme.raised, tone, 0.14)])
+                } else {
+                    tone
                 };
                 trail
                     .text_color(color(ink))
                     .child(
                         div()
                             .when(matches!(state, State::Blocked | State::Error), |d| {
-                                d.px(px(5.0)).rounded(px(5.0)).bg(alpha(ink, 0.14))
+                                d.px(px(5.0)).rounded(px(5.0)).bg(alpha(tone, 0.14))
                             })
                             .child(state.heading()),
                     )
@@ -248,7 +253,9 @@ impl StatusPaint<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeaderTitle, split_host};
+    use gpui_kit::IntoElement;
+
+    use super::{HeaderTitle, Instant, State, Status, StatusPaint, split_host};
 
     #[test]
     fn tab_card_single_reporting_pane_labels_its_root() {
@@ -263,6 +270,19 @@ mod tests {
             let (heading, row) = split_host(host, 3);
             assert_eq!(HeaderTitle { base: "Shell", host: heading }.full(), expected);
             assert_eq!(row, None, "reporting roots and plain process lines share this slot");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn an_error_reads_on_its_tint() {
+        use crate::marks::test_tones::{ToneProbe, faint_tones};
+        for theme in [false, true].map(faint_tones) {
+            let ground = theme.raised;
+            let seen = ToneProbe::new().swatches(ground, move |_, _| {
+                let paint = StatusPaint { theme: &theme, now: Instant::now(), moving: false };
+                vec![paint.status(Status { state: State::Error, progress: None }).into_any_element()]
+            });
+            assert_eq!(seen, State::Error.heading().len());
         }
     }
 }

@@ -8,6 +8,7 @@ use gpui_kit::{prelude::*, *};
 use crate::{
     motion::{Feel, Spring, Style},
     theme::{Theme, alpha, color},
+    themes::mix,
 };
 
 /// How a popover is shown: opening or open, or on its way out.
@@ -119,6 +120,10 @@ pub fn shadow(theme: &Theme, open: f32) -> Vec<BoxShadow> {
 
 pub const FIELD_RADIUS: Pixels = px(8.0);
 
+fn field_tint(theme: &Theme) -> (u32, f32) {
+    if theme.dark { (0xffffff, 0.07) } else { (0x000000, 0.06) }
+}
+
 /// The inset rounded box a search or filter field sits in.
 pub fn field_box(theme: &Theme) -> Div {
     div()
@@ -128,8 +133,14 @@ pub fn field_box(theme: &Theme) -> Div {
         .gap(px(6.0))
         .px(px(8.0))
         .rounded(FIELD_RADIUS)
-        .bg(if theme.dark { alpha(0xffffff, 0.07) } else { alpha(0x000000, 0.06) })
+        .bg(alpha(field_tint(theme).0, field_tint(theme).1))
         .text_color(color(theme.muted))
+}
+
+/// What [`field_box`] paints over `ground`.
+pub fn field_ground(ground: u32, theme: &Theme) -> u32 {
+    let (tint, amount) = field_tint(theme);
+    mix(ground, tint, amount)
 }
 
 /// The selection: a solid accent pill. It sits on its row at once and never

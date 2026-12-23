@@ -489,3 +489,47 @@ fn steps_move_forward_and_back() {
     assert_eq!(tab_title(Some("Sam")), "Welcome, Sam");
     assert_eq!(tab_title(None), "Welcome");
 }
+
+#[::core::prelude::v1::test]
+fn links_errors_and_back_read_in_every_step() {
+    use crate::{
+        marks::test_tones::{ToneProbe, faint_tones},
+        workspace::tests::{test_workspace_child, test_workspace_root},
+    };
+    if !test_workspace_child(module_path!(), "links_errors_and_back_read_in_every_step", |_, _| {}) {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    for dark in [false, true] {
+        let theme = faint_tones(dark);
+        for ground in [theme.bg, theme.raised] {
+            for (ink, toned) in [(theme.accent, "Install".len()), (theme.muted, 0)] {
+                let theme = theme.clone();
+                let seen = ToneProbe::new().swatches(ground, move |_, _| {
+                    vec![link("lab-link", "Install", ink, &theme, Box::new(|_, _, _| {}), None)]
+                });
+                assert_eq!(seen, toned);
+            }
+        }
+        let back = theme.clone();
+        let seen = ToneProbe::new()
+            .swatches(theme.bg, move |_, _| vec![back_button("lab-back", &back, Some(Box::new(|_, _, _| {})), None)]);
+        assert_eq!(seen, 1);
+
+        let mut probe = ToneProbe::new();
+        let window = probe.open([900.0, 700.0], |window, cx| test_workspace_root(rt.handle(), window, cx));
+        window
+            .update(&mut probe.app, |ws, _, cx| {
+                ws.settings.tint_with_theme = true;
+                ws.theme = theme.clone();
+                super::steps::tests::show_walkthrough(ws, "agents");
+                ws.onboarding_agents = Some(Err("Lab status failed".into()));
+                cx.notify();
+            })
+            .unwrap();
+        probe.check(window, theme.bg);
+        assert!(probe.check(window, theme.bg) > "Labstatusfailed".len());
+        let footer = Bounds::new(point(px(100.0), px(560.0)), size(px(700.0), px(130.0)));
+        probe.sweep(window, footer, px(20.0), theme.bg);
+    }
+}

@@ -157,7 +157,7 @@ fn local_shortcut_ids_send_and_export_mac_values() {
             assert_eq!(
                 crate::keybind::lua_export(&[entry]),
                 format!(
-                    "-- Rex shortcuts recorded in rex-gui\nrex.bind(\"alt+p\", \"{name}\", {{ value = \"{mac}\" }})\n"
+                    "-- Rex shortcuts recorded in Rex Ox\nrex.bind(\"alt+p\", \"{name}\", {{ value = \"{mac}\" }})\n"
                 )
             );
         }

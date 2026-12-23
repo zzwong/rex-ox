@@ -1,4 +1,5 @@
 mod close_click;
+mod close_empty_session;
 pub(super) mod drag_resize;
 mod link_status;
 mod lost_close;
@@ -2701,6 +2702,18 @@ fn onboarding_is_unchanged_by_the_ui_list() {
                     assert_eq!(ws.block_presentation("b1").view, rex_core::block_view::View::Onboarding);
                     assert!(crate::onboarding::is_onboarding(ws.snapshot().block("b1").unwrap().raw()));
                 }
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_failed_tab_state_save_points_at_the_apps_own_folder() {
+    with_activity_workspace("a_failed_tab_state_save_points_at_the_apps_own_folder", |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                ws.show_attention_save_failure();
+                assert!(ws.toast.as_ref().unwrap().text.contains("Rex Ox's data folder"));
             })
             .unwrap();
     });

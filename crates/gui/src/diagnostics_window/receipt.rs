@@ -10,7 +10,7 @@ use crate::{
 
 pub(super) struct Disclosure {
     expanded: bool,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     subject_focus: FocusHandle,
     pub(super) subject_menu: bool,
     observer: Option<ObserverId>,
@@ -285,7 +285,9 @@ impl DiagnosticsWindow {
     pub(super) fn render_receipt(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let expanded = self.receipt.expanded;
         let hover = kit::control_hover(theme);
+        let hovered = crate::themes::mix(theme.raised, if theme.dark { 0xffffff } else { 0x000000 }, 0.13);
         let accent = color(theme.accent);
+        let focused_ink = color(theme.legible(theme.accent, [hovered]));
         let disclosure = div()
             .id("receipt-disclosure")
             .role(Role::Button)
@@ -294,7 +296,7 @@ impl DiagnosticsWindow {
             .track_focus(&self.receipt.focus)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .focus_visible(move |s| s.bg(hover).text_color(accent))
+            .focus_visible(move |s| s.bg(hover).text_color(focused_ink))
             .on_click(cx.listener(|diag, _, _, cx| {
                 diag.receipt.expanded = !diag.receipt.expanded;
                 diag.receipt.subject_menu = false;

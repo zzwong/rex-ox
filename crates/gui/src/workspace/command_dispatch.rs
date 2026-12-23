@@ -515,7 +515,10 @@ impl Workspace {
             Command::OpenSettingStep(name) => self.open_setting_step(name, window, cx),
             Command::OpenAddHostStep => self.open_palette(Mode::AddHost, window, cx),
             Command::Setting(name, value) => {
-                if let Err(err) = self.change_setting(name, value, true, window, cx) {
+                // The window already shows a theme picked for the mode in use.
+                let shown =
+                    name == crate::setting_actions::theme_action(self.settings.effective_dark(self.system_dark));
+                if let Err(err) = self.change_setting(name, value, !shown, window, cx) {
                     self.toast(err, true);
                     cx.notify();
                 }
@@ -553,12 +556,9 @@ impl Workspace {
             }
             Command::EditShortcuts => self.open_settings(Some(crate::settings_window::Section::Shortcuts), window, cx),
             Command::ToggleFullScreen => window.toggle_fullscreen(),
-            Command::CloseSession if !self.needs_session_close_confirmation(self.shown_id()) => {
-                let shown = self.shown_id().to_owned();
-                self.close_session(&shown, false);
-            }
             Command::CloseSession => {
-                self.open_palette(Mode::Confirm(cmd), window, cx);
+                let shown = self.shown_id().to_owned();
+                self.close_session(&shown, cx);
             }
             Command::Find => self.open_find(window, cx),
             Command::InCopyMode(crate::copymode::Act::Search { back }, _) => self.open_copy_find(back, window, cx),

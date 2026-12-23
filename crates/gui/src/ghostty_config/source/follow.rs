@@ -13,6 +13,8 @@ pub(crate) struct Slot {
     pub label: String,
     pub theme: Theme,
     pub direct_colors: bool,
+    /// False when only the app's default colors are behind the slot.
+    pub from_config: bool,
 }
 
 impl Slot {
@@ -30,8 +32,7 @@ pub(crate) struct Palettes {
 
 #[derive(Debug)]
 pub(crate) struct Resolution {
-    /// `None` means neither root could be read. An invalid source never
-    /// returns one good slot or a palette built from a partial read.
+    /// `None`: no config, theme or color. An invalid source is an error, never one good slot or a partial palette.
     pub palettes: Result<Option<Palettes>, String>,
     /// Lexical candidates, link hops and resolved targets. For a missing
     /// path a watcher can use its nearest existing ancestor.
@@ -75,14 +76,18 @@ fn resolve_palettes(
         }
         _ => {}
     });
-    if matches!(config, Ok(false)) {
+    let sets_colors = themes::sets_ghostty_colors(&overrides);
+    // Options such as `palette-generate` change colors that something else has to supply.
+    let colorless = selected.trim_matches('"').is_empty() && sets_colors == Some(false);
+    if matches!(config, Ok(found) if !found || colorless) {
         return Ok(None);
     }
     let mut load = |name: &str| load_slot(scan, name, theme_dirs, cwd, &overrides);
     let fallback = |dark| {
         let base = Theme::for_appearance(dark);
         let name = base.name.clone();
-        build_slot(Some(&name), &name, "", &overrides, Some(base))
+        let slot = build_slot(Some(&name), &name, "", &overrides, Some(base))?;
+        Ok::<_, String>(Slot { from_config: sets_colors == Some(true), ..slot })
     };
     let palettes = (|| {
         let selection = selected.trim_matches('"');
@@ -158,5 +163,5 @@ fn build_slot(
 ) -> Result<Slot, String> {
     let theme = themes::parse_ghostty_followed(name.unwrap_or(CONFIG_THEME_NAME), text, overrides, builtin)
         .ok_or_else(|| format!("{label} has no colors or has an invalid color assignment."))?;
-    Ok(Slot { label: label.to_owned(), theme, direct_colors: name.is_none() })
+    Ok(Slot { label: label.to_owned(), theme, direct_colors: name.is_none(), from_config: true })
 }

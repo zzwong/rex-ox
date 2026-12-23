@@ -215,9 +215,9 @@ fn a_confirmed_manual_close_during_the_checks_keeps_the_destination() {
     lab("a_confirmed_manual_close_during_the_checks_keeps_the_destination", |ws, cx, lab| {
         sidebar(ws, cx, lab, "s", ToolbarLayout::Left);
         lab.loses_destroy_reply = true;
-        lab.at = Some((At::Answered("session.list_blocks"), |ws, lab, _| {
+        lab.at = Some((At::Answered("session.list_blocks"), |ws, lab, cx| {
             ws.on_view(lab.view("s"));
-            ws.close_session("s", true);
+            ws.accept_empty_close("s", cx);
             assert!(ws.ending.contains("s"));
         }));
         drop_only(ws, cx, "s", false);

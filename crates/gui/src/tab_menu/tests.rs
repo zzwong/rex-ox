@@ -138,7 +138,7 @@ fn tab_menu_return_without_a_selection_does_nothing() {
         ws.tab_menu_key(&Keystroke::parse("enter").unwrap(), false, window, cx);
         let m = ws.tab_menu.as_ref().unwrap();
         assert_eq!(m.selected, None);
-        assert!(!m.reveal.closing && !m.confirming);
+        assert!(!m.reveal.closing);
         assert!(ws.palette.is_none());
     });
 }
@@ -208,66 +208,8 @@ fn close_others_row_keeps_its_name_and_asks_nothing() {
 }
 
 #[::core::prelude::v1::test]
-fn close_session_confirmation_first_pointer_frame_keeps_the_danger_foreground() {
-    use crate::{
-        marks::test_scene::SceneProbe,
-        workspace::tests::{test_workspace_child, test_workspace_root},
-    };
-    let name = "close_session_confirmation_first_pointer_frame_keeps_the_danger_foreground";
-    if !test_workspace_child(module_path!(), name, |_, _| {}) {
-        return;
-    }
-    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-    let probe = SceneProbe::default();
-    let platform = gpui_linux::linux_platform(WindowingModes::HEADLESS);
-    let mut app = probe.app_with_text_system(platform.text_system());
-    let handle = app
-        .open_window(size(px(900.), px(600.)), |window, cx| {
-            gpui_kit::init(cx);
-            cx.new(|cx| test_workspace_root(rt.handle(), window, cx))
-        })
-        .unwrap();
-    let danger = handle
-        .update(&mut app, |ws, window, cx| {
-            fixture_tabs(ws, cx);
-            ws.on_view(serde_json::json!({
-                "session_id": "session", "active_window_id": null, "windows": []
-            }));
-            ws.open_session_menu("session", point(px(50.), px(55.)), window, cx);
-            for key in ["up", "enter"] {
-                ws.tab_menu_key(&Keystroke::parse(key).unwrap(), false, window, cx);
-            }
-            assert!(ws.tab_menu.as_ref().unwrap().confirming);
-            ws.interface_theme().danger
-        })
-        .unwrap();
-    app.update_window(handle.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
-        let row = window
-            .painted_quads()
-            .into_iter()
-            .find(|q| {
-                q.background.as_solid() == Some(color(danger))
-                    && q.bounds.size.height == px(ROW_H).scale(window.scale_factor())
-            })
-            .unwrap()
-            .bounds;
-        let position = row.center().map(|p| px(p.0 / window.scale_factor()));
-        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
-        window.draw(cx).clear(cx);
-        let scene = probe.capture(window);
-        let ink = Theme::on_color(danger);
-        assert!(scene.quads.iter().any(|q| q.bounds == row && q.background.as_solid() == Some(color(danger))));
-        let glyphs: Vec<_> = scene.glyphs.iter().filter(|g| row.contains(&g.bounds.center())).collect();
-        assert!(glyphs.len() >= 18, "expected the icon, confirmation and shortcut");
-        assert!(glyphs.iter().all(|g| g.color == ink), "the first hover frame must use the selected foreground");
-    })
-    .unwrap();
-}
-
-#[::core::prelude::v1::test]
-fn held_return_does_not_confirm_closing_tabs_or_a_session() {
-    menu_fixture("held_return_does_not_confirm_closing_tabs_or_a_session", |ws, window, cx| {
+fn held_return_does_not_run_a_row() {
+    menu_fixture("held_return_does_not_run_a_row", |ws, window, cx| {
         let up = Keystroke::parse("up").unwrap();
         let enter = Keystroke::parse("enter").unwrap();
         ws.tab_menu_key(&up, false, window, cx);
@@ -283,14 +225,10 @@ fn held_return_does_not_confirm_closing_tabs_or_a_session() {
         ws.open_session_menu("session", point(px(50.), px(55.)), window, cx);
         ws.tab_menu_key(&up, false, window, cx);
         assert_eq!(ws.tab_menu.as_ref().unwrap().selected, Some(Item::CloseSession));
+        ws.tab_menu_key(&enter, true, window, cx);
+        assert!(ws.tab_menu_has_keys());
         ws.tab_menu_key(&enter, false, window, cx);
-        assert!(ws.tab_menu.as_ref().unwrap().confirming);
-        for _ in 0..3 {
-            ws.tab_menu_key(&enter, true, window, cx);
-            assert!(ws.tab_menu_has_keys());
-        }
-        ws.tab_menu_key(&enter, false, window, cx);
-        assert!(!ws.tab_menu_has_keys(), "a separate press confirms the action");
+        assert!(!ws.tab_menu_has_keys(), "Close Session leaves the menu on the first press");
     });
 }
 
@@ -366,13 +304,13 @@ fn every_row_says_what_it_does_with_an_icon() {
     assert_eq!(icon(Place::Sidebar, Item::Mute, false), IconName::VolumeOff);
     assert_eq!(icon(Place::Sidebar, Item::Mute, true), IconName::Bell, "its row unmutes, so it rings");
     assert_eq!(icon(Place::Toolbar, Item::Close, false), IconName::X);
-    let session = |item| session_row(item, false).icon;
+    let session = |item| session_row(item).icon;
     assert_eq!(session(Item::NewTab), IconName::Plus);
     assert_eq!(session(Item::RenameSession), IconName::Pencil);
     assert_eq!(session(Item::MoveSessionUp), IconName::SquareArrowUp);
     assert_eq!(session(Item::MoveSessionDown), IconName::SquareArrowDown);
     assert_eq!(session(Item::CloseSession), IconName::X);
-    let label = |item| session_row(item, false).label;
+    let label = |item| session_row(item).label;
     assert_eq!(label(Item::NewTab), "New Tab in Session");
     assert_eq!(label(Item::MoveSessionUp), "Move Session Up");
     assert_eq!(label(Item::MoveSessionDown), "Move Session Down");
@@ -393,7 +331,7 @@ fn every_menu_row_icon_is_bundled() {
         }
     }
     for item in SESSION {
-        bundled(session_row(item, false).icon);
+        bundled(session_row(item).icon);
     }
 }
 
@@ -538,7 +476,7 @@ fn a_session_rows_menu_is_in_the_macs_order() {
 
 #[::core::prelude::v1::test]
 fn a_session_rows_menu_acts_on_that_session() {
-    let step = |item| session_step("other", item, false, true, true);
+    let step = |item| session_step("other", item, true);
     assert_eq!(step(Item::NewTab), Some(SessionStep::NewTab("other".into())));
     assert_eq!(step(Item::RenameSession), Some(SessionStep::Rename("other".into())));
     assert_eq!(step(Item::MoveSessionUp), Some(SessionStep::Move("other".into(), false)));
@@ -547,9 +485,9 @@ fn a_session_rows_menu_acts_on_that_session() {
     // A listed host's rows are read-only here, so nothing acts on them
     // but a new tab.
     for item in [Item::RenameSession, Item::MoveSessionUp, Item::MoveSessionDown, Item::CloseSession] {
-        assert_eq!(session_step("other", item, false, true, false), None, "{item:?}");
+        assert_eq!(session_step("other", item, false), None, "{item:?}");
     }
-    assert_eq!(session_step("other", Item::NewTab, false, true, false), Some(SessionStep::NewTab("other".into())));
+    assert_eq!(session_step("other", Item::NewTab, false), Some(SessionStep::NewTab("other".into())));
 }
 
 #[::core::prelude::v1::test]
@@ -585,18 +523,6 @@ fn a_session_on_another_host_offers_only_a_new_tab() {
 }
 
 #[::core::prelude::v1::test]
-fn closing_a_session_from_its_menu_asks_only_when_needed() {
-    let step = |confirming, tabs| {
-        let ask = crate::closing::needs_session_confirmation(tabs);
-        session_step("other", Item::CloseSession, confirming, ask, true)
-    };
-    assert_eq!(step(false, Some(3)), Some(SessionStep::Close("other".into())));
-    assert_eq!(step(false, Some(0)), Some(SessionStep::Ask));
-    assert_eq!(step(true, Some(0)), Some(SessionStep::Close("other".into())));
-    assert_eq!(step(false, None), Some(SessionStep::Ask), "an unknown session may already be empty");
-    assert_eq!(session_row(Item::CloseSession, true).label, "Discard Held Panes & Close?");
-}
-
 #[::core::prelude::v1::test]
 fn a_menu_is_as_wide_as_its_widest_row_and_keeps_its_shortcut() {
     // A stand-in shaper, 0.6 of the size per character, so widths can be checked by hand.

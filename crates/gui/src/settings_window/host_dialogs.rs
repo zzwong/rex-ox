@@ -57,7 +57,7 @@ impl SettingsWindow {
         );
         let edit_conflict = self.host_edit_conflict();
         let status = match (&self.host_error, &self.host_test) {
-            (Some(error), _) => Some((error.clone(), color(theme.danger))),
+            (Some(error), _) => Some((error.clone(), kit::error_ink(theme))),
             (None, HostTest::Idle) => None,
             (None, HostTest::Running { connected_at, .. }) => {
                 connected_at.as_ref().map(|addr| (format!("Connected at {addr}"), color(theme.muted)))
@@ -67,9 +67,9 @@ impl SettingsWindow {
             (None, HostTest::Failed(text)) if matches!(&self.key_review, KeyReview::Failed(error) if error == text) => {
                 None
             }
-            (None, HostTest::Failed(text)) => Some((text.clone(), color(theme.danger))),
+            (None, HostTest::Failed(text)) => Some((text.clone(), kit::error_ink(theme))),
             (None, HostTest::UntrustedKey(text)) if matches!(self.key_review, KeyReview::Idle) => {
-                Some((text.clone(), color(theme.danger)))
+                Some((text.clone(), kit::error_ink(theme)))
             }
             (None, HostTest::UntrustedKey(_)) => None,
         };
@@ -165,7 +165,7 @@ impl SettingsWindow {
             .children(review)
             .children(edit_conflict.map(|text| {
                 crate::bounds::watching(
-                    div().text_size(px(11.5)).text_color(color(theme.danger)).child(text.to_owned()),
+                    div().text_size(px(11.5)).text_color(kit::error_ink(theme)).child(text.to_owned()),
                     "host-edit-conflict",
                 )
             }));
@@ -377,7 +377,7 @@ impl SettingsWindow {
             KeyReview::CheckingTrust => {
                 col = col.child(small("Checking the host key again…".to_owned(), color(theme.muted)));
             }
-            KeyReview::Failed(e) => col = col.child(small(e.clone(), color(theme.danger))),
+            KeyReview::Failed(e) => col = col.child(small(e.clone(), kit::error_ink(theme))),
             KeyReview::Ready(_, keys) => {
                 for k in &keys.keys {
                     col = col.child(

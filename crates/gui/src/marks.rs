@@ -8,6 +8,8 @@ pub(crate) mod artwork;
 pub(crate) mod optical;
 #[cfg(test)]
 pub(crate) mod test_scene;
+#[cfg(test)]
+pub(crate) mod test_tones;
 pub(crate) mod tile_paint;
 pub(crate) mod tiles;
 

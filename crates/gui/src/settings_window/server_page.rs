@@ -31,6 +31,7 @@ use crate::{
     glyphs::{self, Glyph, Grid},
     server_start::{self, Failure, Launcher, Plan},
     theme::{Theme, alpha, color},
+    themes::mix,
     workspace::write_explicit_clipboard,
 };
 
@@ -386,11 +387,12 @@ fn tailscale_error_footnote(status: &TailscaleStatus) -> Option<TailscaleErrorFo
     })
 }
 
-fn ts_state_pill(state: TailscaleState, theme: &Theme) -> Div {
+pub(super) fn ts_state_pill(state: TailscaleState, theme: &Theme) -> Div {
     let (bg, border, fg) = match state {
         TailscaleState::Running => (alpha(theme.ok, 0.14), alpha(theme.ok, 0.35), color(theme.ok)),
         TailscaleState::Starting | TailscaleState::NeedsLogin | TailscaleState::NeedsMachineApproval => {
-            (alpha(theme.accent, 0.14), alpha(theme.accent, 0.35), color(theme.accent))
+            let ink = theme.legible(theme.accent, [mix(theme.raised, theme.accent, 0.14)]);
+            (alpha(theme.accent, 0.14), alpha(theme.accent, 0.35), color(ink))
         }
         TailscaleState::Disabled => (kit::control_bg(theme), kit::hairline(theme), color(theme.muted)),
     };
@@ -1392,7 +1394,7 @@ impl SettingsWindow {
                     .py(px(8.0))
                     .bg(alpha(theme.danger, 0.1))
                     .text_size(px(11.5))
-                    .text_color(color(theme.danger))
+                    .text_color(color(theme.legible(theme.danger, [mix(theme.raised, theme.danger, 0.1)])))
                     .child(err.clone())
                     .into_any_element(),
             );
@@ -1402,7 +1404,7 @@ impl SettingsWindow {
         if self.show_server_details {
             let api_revision = live.and_then(|i| i.negotiated_revision).map_or_else(
                 || "Unknown".to_owned(),
-                |rev| format!("r{rev} (rex-gui speaks {})", crate::diagnostics::offered_api_range()),
+                |rev| format!("r{rev} (Rex Ox speaks {})", crate::diagnostics::offered_api_range()),
             );
             let mut details = div()
                 .px(px(14.0))
@@ -1437,7 +1439,7 @@ impl SettingsWindow {
                 .self_start()
                 .cursor_pointer()
                 .text_size(px(11.5))
-                .text_color(color(theme.accent))
+                .text_color(color(theme.legible(theme.accent, [theme.bg])))
                 .hover(|s| s.underline())
                 .focus_visible(|s| s.underline())
                 .on_click(cx.listener(|sw, _, _, cx| {
@@ -1819,7 +1821,7 @@ impl SettingsWindow {
         col = col.child(kit::section_heading("Tailscale", true, theme)).child(kit::card(theme, ts_rows)).children(
             ts.and_then(tailscale_error_footnote).map(|note| {
                 let footnote = kit::footnote(&note.text, theme);
-                if note.danger { footnote.text_color(color(theme.danger)) } else { footnote }
+                if note.danger { footnote.text_color(kit::error_ink(theme)) } else { footnote }
             }),
         );
 
@@ -1925,7 +1927,7 @@ impl SettingsWindow {
         }
 
         if let Some(err) = &self.server_modal_error {
-            body = body.child(div().text_size(px(11.5)).text_color(color(theme.danger)).child(err.clone()));
+            body = body.child(div().text_size(px(11.5)).text_color(kit::error_ink(theme)).child(err.clone()));
         }
 
         let footer = div()
@@ -2122,7 +2124,7 @@ impl SettingsWindow {
 
         for (footnote, is_error) in eligible_pairing_footnotes(pairing, policy) {
             let footnote = kit::footnote(&footnote, theme);
-            let footnote = if is_error { footnote.text_color(color(theme.danger)) } else { footnote };
+            let footnote = if is_error { footnote.text_color(kit::error_ink(theme)) } else { footnote };
             col = col.child(footnote);
         }
         if let Some((message, seq)) = self.server_state.pairing_notice {

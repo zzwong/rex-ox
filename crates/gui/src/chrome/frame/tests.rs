@@ -22,3 +22,19 @@ fn frame_insets_and_radii_match_decorations_and_tiling() {
     );
     assert_eq!(frame_corner_radii(left_half), Corners::all(px(0.0)));
 }
+
+#[::core::prelude::v1::test]
+fn the_hovered_close_button_reads_on_its_wash() {
+    use super::{BTN, WindowButton, window_button};
+    use crate::marks::test_tones::{ToneProbe, faint_tones};
+    use gpui_kit::IntoElement;
+    for theme in [false, true].map(faint_tones) {
+        for ground in [theme.chrome, theme.bg] {
+            let theme = theme.clone();
+            let seen = ToneProbe::new().swatches(ground, move |_, _| {
+                vec![window_button(WindowButton::Close, &theme, false, None, px(BTN), None).into_any_element()]
+            });
+            assert_eq!(seen, 1, "the × is toned only under the pointer");
+        }
+    }
+}

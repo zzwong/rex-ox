@@ -968,11 +968,11 @@ and a second click within the double-click interval does the same, so a
 double-click aimed at the end of a title starts the rename. Enter on a
 focused × and a screen reader's click act at once.
 A right-click on a session's row in the sidebar, or in the session picker,
-opens its menu: **New Tab**, **Rename Session** and **Close Session**, for
-any session of the host, shown or not. **Undo Close** reopens the last pane,
-tab or session closed from this window, with its terminal contents. Use
-Ctrl+Alt+Shift+T, or Super+Shift+T (the Mac chord) if your desktop passes it
-through. Repeat to reopen an earlier close.
+opens its menu: **New Tab in Session**, **Rename Session** and **Close
+Session**, for any session of the host, shown or not. **Undo Close** reopens
+the last pane, tab or session closed from this window, with its terminal
+contents. Use Ctrl+Alt+Shift+T, or Super+Shift+T (the Mac chord) if your
+desktop passes it through. Repeat to reopen an earlier close.
 
 **Close Other Tabs** and **Close Other Panes** close without asking under
 **Standard undo** and **Longer undo**. **Ask if busy** and **Always ask**
@@ -1001,15 +1001,23 @@ unless it can queue them behind an explicit pane choice.
 minute, or up to ten minutes with **Longer undo** on API r33 and newer. The
 undo history belongs to this client's connection and is lost if the client
 disconnects or restarts, or the server ends. A program that exits by itself
-adds no undo entry. An empty session's held panes are not restored, and
-closing it keeps its question.
+adds no undo entry. An empty session's held panes are not restored.
+
+**Close Session** always asks before it closes a session with no tabs,
+whatever you chose for **Closing work**. Such a session can still have panes
+that run outside any tab, and the window can't show them. The question is
+the one **Always ask** shows, with **Keep Running** and **Close**, and it
+opens at once. Enter, Space and clicks do nothing for the first 0.3 seconds,
+so a second quick press can't answer a question you haven't read. Escape
+always cancels. If the session changes after the window last showed it with
+no tabs, nothing closes and a message says the session changed.
 
 In **Settings > Interface > Closing tabs**, **Closing work** chooses how
 `rex-gui` protects your work when you close a pane, tab or session.
 
 - **Standard undo** closes at once, with an undo hold of about a minute.
-  Questions this setting does not control, such as **Close Session** on an
-  empty session and **Restart Server**, still ask.
+  Questions this setting does not control, such as **Close Session** on a
+  session with no tabs and **Restart Server**, still ask.
 - **Longer undo** requests a hold of up to ten minutes for closes that skip
   a prompt on API r33 and newer. Earlier revisions hold them for about a
   minute.
@@ -2481,6 +2489,8 @@ are the same files Ghostty 1.4.0 installs. **Settings > Themes** shows them
 under **Built-in**. A theme file of the same name in any of the folders above
 replaces a bundled theme, so an installed Ghostty's own copy, whose colors
 may differ in older releases, keeps its colors. Each name is listed once.
+If you change or remove the chosen theme's file outside the app, every
+window follows no later than the next time you open **Settings > Themes**.
 
 ### Follow the local Ghostty palette
 
@@ -2518,16 +2528,32 @@ its eligible attached blocks; programs can still use explicit colors.
 An explicitly selected light or dark theme wins for that slot. To follow
 Ghostty again, open **Settings > Themes** and select **Following Ghostty**
 at the start of the **Light Mode** or **Dark Mode** strip. The other slot
-keeps its choice. Auto color scheme uses the window's system appearance to
-choose a slot; fixed Light or Dark uses that slot and still follows its
-palette. Picker and editor previews stay on top of source updates until
-accepted or cancelled. **Tint with theme** mixes window chrome from the
-active palette; turning it off gives neutral chrome without changing terminal
-colors. The extended palette switch below also applies to followed themes.
+keeps its choice. The tile appears when the Ghostty configuration supplies
+colors for that slot, including while **Settings** is open, and goes when
+you remove them. Options that set no color by themselves, such as
+`palette-generate` or an empty `background =`, do not count as colors.
 
-If the source disappears or is invalid, `rex-gui` keeps the last complete
-valid pair and watches for recovery. On a fresh start without a valid source
-it uses Paper and Kiln. A missing named theme, missing selected path, broken
+Without Ghostty's colors, a slot with no explicit choice uses the theme under
+**Default**, and that tile is selected. Select the tile to save that theme as
+your choice. The slot then keeps it when Ghostty supplies colors. If a chosen
+theme's file is missing, the slot also uses the theme under **Default** until
+the file is back. A choice the strip does not list has its own tile under
+**Current**, for example a dark theme you chose in Light Mode or a theme saved
+as a path. The tile goes when you choose another theme for that mode.
+
+Auto color scheme uses the window's system appearance to choose a slot; fixed
+Light or Dark uses that slot and still follows its palette. Picker and editor
+previews stay on top of source updates until accepted or cancelled. **Tint
+with theme** mixes window chrome from the active palette; turning it off
+gives neutral chrome without changing terminal colors. The extended palette
+switch below also applies to followed themes.
+
+If you remove the Ghostty configuration, or its theme and colors, the slots
+that follow it change to Paper and Kiln after about two seconds. The wait
+lets a theme switcher delete its colors before it writes the next ones. If
+the source is invalid, `rex-gui` keeps the last complete valid pair and
+watches for recovery. On a fresh start without a valid source it uses Paper
+and Kiln. A missing named theme, missing selected path, broken
 include, malformed recognized color or incomplete pair invalidates the
 source, even when the config also sets direct colors. Reads are
 bounded, and follow does not execute config commands, import fonts or write
@@ -2570,8 +2596,8 @@ request appearance changes.
 To stop following in Rex Ox alone, choose an explicit theme for each mode.
 To undo the shared setup, disable the template and restore your previous
 `theme` lines. Noctalia removes its selection and generated file without
-restoring the previous theme. If no palette remains, restart Rex Ox to
-return unpinned modes to Paper and Kiln.
+restoring the previous theme. If no palette remains, unpinned modes change
+to Paper and Kiln after about two seconds.
 
 These steps target the [Noctalia 5.8.0 template](https://github.com/noctalia-dev/noctalia/tree/v5.8.0/assets/templates/ghostty).
 Other versions are unverified. Rex Ox has no native Noctalia dependency.

@@ -510,6 +510,8 @@ fn link(
     stop: Option<&Stop>,
 ) -> AnyElement {
     let hover = alpha(theme.accent, 0.12);
+    let grounds = [theme.bg, theme.raised, mix(theme.bg, theme.accent, 0.12), mix(theme.raised, theme.accent, 0.12)];
+    let ink = theme.legible(ink, grounds);
     let link = div()
         .id(id)
         .role(Role::Button)
@@ -544,7 +546,7 @@ fn back_button(id: &'static str, theme: &Theme, on_click: Option<Click>, stop: O
         .justify_center()
         .rounded_full()
         .bg(alpha(theme.accent, 0.16))
-        .text_color(color(theme.accent))
+        .text_color(color(theme.legible(theme.accent, [mix(theme.bg, theme.accent, 0.24)])))
         .child(sized(IconName::ArrowLeft, 16.0));
     let button = match on_click {
         Some(on_click) => button
@@ -1076,7 +1078,7 @@ impl Workspace {
             }
         };
         let (detail, detail_ink) = match status {
-            Some(Err(e)) => (e.clone(), theme.danger),
+            Some(Err(e)) => (e.clone(), theme.legible(theme.danger, [theme.raised])),
             _ => ("Lets agents open panes, run commands and read output.".to_owned(), theme.muted),
         };
         let header = section([

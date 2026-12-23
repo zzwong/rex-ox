@@ -63,6 +63,20 @@ impl ThemeStrip {
         true
     }
 
+    /// Takes the previews of a newer scan and keeps each row where it is.
+    pub(crate) fn reread(
+        &mut self,
+        light: &[Theme],
+        dark: &[Theme],
+        labels: &BTreeMap<String, String>,
+        custom: &HashSet<String>,
+    ) {
+        let Some(catalog) = self.catalog() else { return };
+        let new = Catalog::new(light.to_vec(), dark.to_vec(), labels.clone(), custom);
+        (catalog.light.themes, catalog.dark.themes) = (new.light.themes, new.dark.themes);
+        (catalog.labels, catalog.twins) = (new.labels, new.twins);
+    }
+
     /// Puts the picked themes in the middle of their rows on the next draw, without motion.
     pub(super) fn place_picked(&mut self) {
         if let Some(catalog) = self.catalog() {
@@ -122,11 +136,8 @@ impl ThemeSlot {
 }
 
 fn palette_slot(data: &Settings, system_dark: bool) -> (bool, &'static str) {
-    if data.effective_dark(system_dark) {
-        (true, "client.setting.themes.dark.palette")
-    } else {
-        (false, "client.setting.themes.light.palette")
-    }
+    let dark = data.effective_dark(system_dark);
+    (dark, crate::setting_actions::theme_action(dark))
 }
 
 impl Workspace {
@@ -289,6 +300,33 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn a_scan_for_settings_refreshes_the_previews() {
+        let name = "a_scan_for_settings_refreshes_the_previews";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            let nord = |themes: &[Theme]| themes.iter().find(|theme| theme.name == "Nord").cloned();
+            let fresh = crate::themes::load("Nord").unwrap();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    show_walkthrough(ws, "appearance");
+                    let stale = Theme { bg: fresh.bg ^ 0xff, ..fresh.clone() };
+                    let catalog = Catalog::new(Vec::new(), vec![stale], BTreeMap::new(), &HashSet::new());
+                    catalog.dark.scroll.set_offset(point(px(-40.0), px(0.0)));
+                    ws.onboarding_themes.0 = CatalogState::Ready(Box::new(catalog));
+                    ws.open_settings(Some(crate::settings_window::Section::Themes), window, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            workspace
+                .update(cx, |ws, _, _| {
+                    let catalog = ws.onboarding_themes.catalog().unwrap();
+                    assert_eq!(nord(&catalog.dark.themes), Some(fresh));
+                    assert_eq!(catalog.dark.scroll.offset().x, px(-40.0));
+                })
+                .unwrap();
+        });
+    }
+
+    #[::core::prelude::v1::test]
     fn strip_uses_the_effective_scheme() {
         let mut data = Settings::default();
         for (scheme, system_dark, wants_dark) in [
@@ -362,10 +400,7 @@ mod tests {
                 frames
             };
             let tile = |i| scroll.bounds_for_item(i).unwrap().center() + scroll.offset();
-            let saved = |cx: &mut VisualTestContext| {
-                // The toast for a pick keeps the real clock.
-                workspace.update(cx, |ws, _, cx| (ws.dismiss_toast(cx), ws.saved_theme_name()).1).unwrap()
-            };
+            let saved = |cx: &mut VisualTestContext| workspace.update(cx, |ws, _, _| ws.saved_theme_name()).unwrap();
             draw(cx);
             draw(cx);
             let middle = |i| px(centered(i, names.len(), scroll.bounds().size.width.as_f32()));
@@ -657,6 +692,52 @@ mod tests {
             assert_eq!(strip.bounds().top(), top, "the vertical track must not take a press on the tile");
             drag_up(cx, thumb);
             assert!(strip.bounds().top() > top, "dragging the vertical thumb must scroll the page");
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_theme_pick_is_named_only_for_the_mode_not_in_use() {
+        let name = "a_theme_pick_is_named_only_for_the_mode_not_in_use";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            let strip = workspace
+                .update(cx, |ws, _, cx| {
+                    show_walkthrough(ws, "appearance");
+                    ws.motion = crate::motion::Style::Off;
+                    ws.settings = Settings::update_committed(|saved| saved.color_scheme = ColorScheme::Dark).unwrap();
+                    let themes = ["Kiln", "Nord"].map(|name| crate::themes::load(name).unwrap()).into();
+                    let catalog = Catalog::new(Vec::new(), themes, BTreeMap::new(), &HashSet::new());
+                    let strip = catalog.dark.scroll.clone();
+                    ws.onboarding_themes.0 = CatalogState::Ready(Box::new(catalog));
+                    ws.toast = None;
+                    cx.notify();
+                    strip
+                })
+                .unwrap();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let nord = strip.bounds_for_item(1).unwrap().center();
+            cx.simulate_mouse_down(nord, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(nord, MouseButton::Left, Default::default());
+            workspace
+                .update(cx, |ws, window, cx| {
+                    assert_eq!(ws.settings.explicit_theme(true), Some("Nord"));
+                    assert!(ws.toast.is_none(), "the window already shows the pick");
+                    let action = crate::setting_actions::theme_action;
+                    let mut pick = |ws: &mut Workspace, dark, name: &str| {
+                        ws.command_in(Command::Setting(action(dark), Some(json!(name))), window, cx);
+                        ws.toast.take().map(|toast| (toast.text.to_string(), toast.danger))
+                    };
+                    assert_eq!(pick(ws, true, "Kiln"), None);
+                    assert_eq!(pick(ws, false, "Paper"), Some(("Light Theme: Paper".to_owned(), false)));
+                    let (_, danger) = pick(ws, true, "No Such Theme").expect("a failure always shows");
+                    assert!(danger);
+                    assert_eq!(ws.settings.explicit_theme(true), Some("Kiln"));
+                    ws.settings = Settings::update_committed(|saved| saved.color_scheme = ColorScheme::Light).unwrap();
+                    assert_eq!(pick(ws, true, "Nord"), Some(("Dark Theme: Nord".to_owned(), false)));
+                    ws.change_setting(action(false), Some(json!("Paper")), true, window, cx).unwrap();
+                    let remote = ws.toast.take().expect("a remote action says what it changed");
+                    assert_eq!(remote.text.as_ref(), "Light Theme: Paper");
+                })
+                .unwrap();
         });
     }
 

@@ -718,12 +718,10 @@ impl Workspace {
                                 .text_color(color(theme.text))
                                 .child(text),
                         )
-                        .children(
-                            pending
-                                .error
-                                .clone()
-                                .map(|error| div().text_size(px(12.0)).text_color(color(theme.danger)).child(error)),
-                        )
+                        .children(pending.error.clone().map(|error| {
+                            let ink = theme.legible(theme.danger, [theme.raised]);
+                            div().text_size(px(12.0)).text_color(color(ink)).child(error)
+                        }))
                         .child(
                             div()
                                 .flex()
@@ -1053,5 +1051,44 @@ mod tests {
             assert_eq!(s.custom_schemes, policy);
         }
         assert!(decl.apply(&mut Settings::default(), Some(&serde_json::json!("open"))).is_err());
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_failed_answer_reads_on_the_card() {
+        use crate::{
+            marks::test_tones::{ToneProbe, faint_tones},
+            workspace::tests::{test_workspace_child, test_workspace_root},
+        };
+        if !test_workspace_child(module_path!(), "a_failed_answer_reads_on_the_card", |_, _| {}) {
+            return;
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        for theme in [false, true].map(faint_tones) {
+            let mut probe = ToneProbe::new();
+            let window = probe.open([600.0, 400.0], |window, cx| test_workspace_root(rt.handle(), window, cx));
+            let workspace = window.update(&mut probe.app, |_, _, cx| cx.entity()).unwrap();
+            let ground = theme.chrome;
+            let seen = probe.swatches(ground, move |_, cx| {
+                let card = workspace.update(cx, |ws, cx| {
+                    ws.pending_terminal_link = Some(PendingTerminalLink {
+                        request: request(),
+                        checked_projection: None,
+                        rows: Rows::default(),
+                        pointer: Point::default(),
+                        selected: 0,
+                        navigated: false,
+                        shown: Instant::now(),
+                        press: None,
+                        error: Some("Lab save failed".into()),
+                        focus: cx.focus_handle(),
+                        prior_focus: None,
+                        _keys: cx.intercept_keystrokes(|_, _, _| {}),
+                    });
+                    ws.link_consent_overlay(&theme, size(px(600.0), px(400.0)), cx).unwrap()
+                });
+                vec![div().relative().w(px(600.0)).h(px(400.0)).child(card).into_any_element()]
+            });
+            assert!(seen >= "Labsavefailed".len(), "{seen}");
+        }
     }
 }

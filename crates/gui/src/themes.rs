@@ -33,6 +33,15 @@ pub fn is_builtin(name: &str) -> bool {
     OWN.contains(&name)
 }
 
+/// Every theme the app carries.
+#[cfg(test)]
+pub(crate) fn built_in() -> Vec<Theme> {
+    [Theme::kiln(), Theme::paper()]
+        .into_iter()
+        .chain(bundled::THEMES.iter().map(|(name, text)| parse(name, text)))
+        .collect()
+}
+
 /// Whether the app carries a theme file of this name. A file of the same
 /// name in any theme folder replaces it.
 pub fn is_bundled(name: &str) -> bool {
@@ -976,6 +985,13 @@ pub fn parse_ghostty_import(name: &str, text: &str) -> Option<Theme> {
 pub fn parse_ghostty_import_for(name: &str, text: &str, appearance: Option<bool>) -> Option<Theme> {
     let colors = ghostty_colors(text);
     colors.has_colors().then(|| colors.into_theme_for(name, appearance))
+}
+
+/// Whether these Ghostty options leave any color set. `None` if one of them is malformed.
+pub(crate) fn sets_ghostty_colors(options: &str) -> Option<bool> {
+    let mut colors = TerminalColors::default();
+    apply_config_colors(&mut colors, options)?;
+    Some(colors.has_colors())
 }
 
 /// Follow rejects malformed color assignments instead of accepting a partial

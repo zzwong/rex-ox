@@ -294,6 +294,16 @@ impl HeaderBackdrop {
         Self { grounds, veil: None }
     }
 
+    pub fn veiled(self, rgb: u32, amount: f32) -> Self {
+        Self { veil: (amount > 0.0).then_some((rgb, amount)), ..self }
+    }
+
+    /// `tone`, adjusted as far as it must be to read through the veil.
+    pub fn legible(self, theme: &Theme, tone: u32) -> u32 {
+        let veil @ (over, amount) = self.veil.unwrap_or_default();
+        theme.legible_through(tone, veil, self.grounds.map(|bg| crate::contrast::mix(bg, over, amount)))
+    }
+
     fn with_wash(self, rgb: u32, alpha: f32) -> Self {
         Self { grounds: self.grounds.map(|bg| crate::contrast::mix(bg, rgb, alpha)), ..self }
     }
@@ -336,6 +346,12 @@ fn header_ink(ink: Hsla, ground: Option<HeaderBackdrop>, minimum: f32) -> Hsla {
 /// The wash a hovered **Close** button paints at full hover, in
 /// `theme.danger`. The pane header and both tab close buttons share it.
 pub(crate) const CLOSE_HOVER_WASH: f32 = HOVER_WASH * DANGER_BOOST;
+
+/// The × of a hovered **Close** button, under its wash on any of `grounds`.
+pub(crate) fn close_hover_ink<const N: usize>(theme: &Theme, grounds: [u32; N]) -> Hsla {
+    color(theme.legible(theme.danger, grounds.map(|ground| crate::themes::mix(ground, theme.danger, CLOSE_HOVER_WASH))))
+}
+
 const HOVER_WASH: f32 = 0.12;
 const DANGER_BOOST: f32 = 1.4;
 

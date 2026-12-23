@@ -341,7 +341,7 @@ fn close_other_commands_ask_through_the_policy_prompt_when_asked() {
     });
 }
 
-fn close_other_prompt_closes_all(policy: ClosePolicy, name: &'static str) {
+fn accept_close_others(policy: ClosePolicy, name: &'static str, changed: bool) {
     super::with_test_native_input_workspace(module_path!(), name, move |workspace, cx| {
         let (rt, _listener, mut peer, mut msg_rx, _replies) = workspace
             .update(cx, |ws, window, cx| {
@@ -379,6 +379,19 @@ fn close_other_prompt_closes_all(policy: ClosePolicy, name: &'static str) {
         cx.run_until_parked();
         let targets = ["fixture-tab-1", "fixture-tab-2", "fixture-tab-3", "fixture-tab-4"];
         rt.block_on(async {
+            if changed {
+                let mut view = bulk_view(false);
+                view["revision"] = json!(view["revision"].as_u64().unwrap() + 1);
+                let wait = Duration::from_millis(100);
+                while let Ok(request) = timeout(wait, drag_resize::next_request(&mut peer)).await {
+                    assert_ne!(
+                        request["method"], "session.close_window",
+                        "{policy:?} closed a tab nobody was asked about"
+                    );
+                    drag_resize::reply(&mut peer, request["id"].clone(), json!({"view": view})).await;
+                }
+                return;
+            }
             for (index, target) in targets.into_iter().enumerate() {
                 let attach = drag_resize::next_request(&mut peer).await;
                 assert_eq!(attach["method"], "session.attach");
@@ -398,13 +411,15 @@ fn close_other_prompt_closes_all(policy: ClosePolicy, name: &'static str) {
 
 #[::core::prelude::v1::test]
 fn accepting_the_busy_close_policy_prompt_closes_every_other_tab() {
-    close_other_prompt_closes_all(ClosePolicy::Busy, "accepting_the_busy_close_policy_prompt_closes_every_other_tab");
+    accept_close_others(ClosePolicy::Busy, "accepting_the_busy_close_policy_prompt_closes_every_other_tab", false);
 }
 
 #[::core::prelude::v1::test]
 fn accepting_the_always_close_policy_prompt_closes_every_other_tab() {
-    close_other_prompt_closes_all(
-        ClosePolicy::Always,
-        "accepting_the_always_close_policy_prompt_closes_every_other_tab",
-    );
+    accept_close_others(ClosePolicy::Always, "accepting_the_always_close_policy_prompt_closes_every_other_tab", false);
+}
+
+#[::core::prelude::v1::test]
+fn a_close_policy_prompt_closes_nothing_if_the_session_changed_since() {
+    accept_close_others(ClosePolicy::Always, "a_close_policy_prompt_closes_nothing_if_the_session_changed_since", true);
 }

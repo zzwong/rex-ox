@@ -1159,19 +1159,7 @@ impl AboutWindow {
             .flex()
             .items_center()
             .gap(px(12.0))
-            .child(
-                div()
-                    .size(px(30.0))
-                    .flex_shrink_0()
-                    .rounded(px(8.0))
-                    .bg(kit::control_bg(theme))
-                    .border_1()
-                    .border_color(kit::hairline(theme))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(sized(status.icon, 16.0).text_color(status.tone.color(theme))),
-            )
+            .child(status_icon(status.icon, status.tone, theme))
             .child(text)
             .children(action.map(|action| {
                 div().flex_shrink_0().flex().flex_col().items_end().gap(px(4.0)).child(action).children(blocked)
@@ -1425,7 +1413,7 @@ impl AboutWindow {
             .role(Role::Link)
             .aria_label(CHANGELOG_LABEL)
             .text_size(px(12.0))
-            .text_color(color(theme.accent))
+            .text_color(color(theme.legible(theme.accent, [theme.chrome])))
             .cursor_pointer()
             .hover(|d| d.underline())
             .on_click(|_, _, cx| {
@@ -1464,13 +1452,29 @@ enum Tone {
 
 impl Tone {
     fn color(self, theme: &Theme) -> Hsla {
+        let ink = |tone| theme.legible(tone, [kit::control_ground(theme, theme.raised)]);
         color(match self {
             Self::Quiet => theme.muted,
-            Self::Accent => theme.accent,
+            Self::Accent => ink(theme.accent),
             Self::Good => theme.ok,
-            Self::Bad => theme.danger,
+            Self::Bad => ink(theme.danger),
         })
     }
+}
+
+/// The icon at the start of the update card's main row.
+fn status_icon(icon: IconName, tone: Tone, theme: &Theme) -> Div {
+    div()
+        .size(px(30.0))
+        .flex_shrink_0()
+        .rounded(px(8.0))
+        .bg(kit::control_bg(theme))
+        .border_1()
+        .border_color(kit::hairline(theme))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(sized(icon, 16.0).text_color(tone.color(theme)))
 }
 
 /// The update card's main row.

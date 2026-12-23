@@ -105,6 +105,19 @@ fn follow_resolves_direct_colours_from_an_include() {
 }
 
 #[test]
+fn only_a_config_that_colors_a_slot_marks_it_as_followed() {
+    let f = Fixture::new();
+    f.theme(3, "Fixture Night", 0x123456);
+    let followed = |config: &str| {
+        f.config(config);
+        let pair = f.resolve().palettes.unwrap().unwrap();
+        [pair.light.from_config, pair.dark.from_config]
+    };
+    assert_eq!(followed("theme = Fixture Night\n"), [true, true]);
+    assert_eq!(followed("background = #123456\n"), [true, true]);
+}
+
+#[test]
 fn direct_config_label_does_not_identify_a_catalog_theme() {
     let f = Fixture::new();
     f.theme(3, "Ghostty config", 0x123456);
@@ -136,7 +149,7 @@ fn root_selection_keeps_the_first_readable_file_even_if_empty() {
         f.config(text);
         let result = f.resolve();
         assert_eq!(result.dependencies, f.deps([]));
-        assert!(result.palettes.is_err(), "a readable theme-less root must mask the second root");
+        assert!(result.palettes.unwrap().is_none(), "a readable theme-less root must mask the second root");
         assert_eq!(f.legacy(), (Theme::paper(), Theme::kiln()));
     }
 
@@ -665,10 +678,14 @@ fn listable_but_unsearchable_catalog_keeps_legacy_fallback() {
     let cannot_open = fs::read(&high).is_err();
     let result = f.resolve();
     let legacy = f.legacy();
+    f.config("theme = Mine\nbackground =\n");
+    let cleared = f.resolve().palettes.unwrap().unwrap();
     fs::set_permissions(&f.dirs[3], fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(cleared.light.from_config, !cannot_open, "an empty color is not a color");
     let expected = if cannot_open { (Theme::paper().bg, Theme::kiln().bg) } else { (0x654321, 0x654321) };
     assert_eq!(result.dependencies, f.deps([high]));
     let pair = backgrounds(result, expected.0, expected.1);
+    assert_eq!([pair.light.from_config, pair.dark.from_config], [!cannot_open; 2]);
     assert_eq!((pair.light.theme, pair.dark.theme), legacy);
 }
 
@@ -880,7 +897,7 @@ fn a_tilde_include_follows_omarchy_generated_colours() {
     fs::remove_dir_all(conf.parent().unwrap()).unwrap();
     let result = f.resolve();
     assert_eq!(result.dependencies, f.deps([conf]));
-    assert!(result.palettes.is_err(), "a font-only root is not a palette");
+    assert!(result.palettes.unwrap().is_none(), "a font-only root is not a palette");
 }
 
 #[test]
@@ -933,12 +950,31 @@ fn invalid_colors_are_not_repaired_by_valid_neighbors_or_later_overrides() {
     let result = f.resolve();
     assert_eq!(result.dependencies, f.deps([bad]));
     assert!(result.palettes.is_err());
-    for data in [b"font-size = 12\npalette-generate = true\n".as_slice(), b"background = #123456\n\xff"] {
+    for data in
+        [b"background = #123456\n\xff".as_slice(), b"palette-generate = maybe\n", b"background =\nforeground = #nope\n"]
+    {
         f.config(data);
         f.write(&f.roots[1], "background = #111111\n");
         let result = f.resolve();
         assert_eq!(result.dependencies, f.deps([]));
         assert!(result.palettes.is_err());
+    }
+}
+
+#[test]
+fn a_valid_config_that_leaves_no_color_set_supplies_nothing() {
+    let f = Fixture::new();
+    for config in [
+        "font-size = 12\npalette-generate = true\n",
+        "background =\n",
+        "background = #123456\nbackground =\n",
+        "palette = 1=#123456\npalette =\n",
+        "theme =\ncursor-color = cell-foreground\n",
+    ] {
+        f.config(config);
+        let result = f.resolve();
+        assert_eq!(result.dependencies, f.deps([]));
+        assert!(matches!(result.palettes, Ok(None)), "{config}");
     }
 }
 
