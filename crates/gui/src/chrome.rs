@@ -332,10 +332,14 @@ impl Render for Workspace {
             None => stage,
         };
         let title_inset = if title_strip { TITLE_H } else { 0.0 };
-        let toolbar_has_link = navigation && horizontal && reveal > 0.0;
+        let toolbar_has_link = navigation && horizontal && self.toolbar_shows_transient_link();
         let overlay_has_panes = drawing_stage && self.stage_tab().is_some_and(|tab| tab.blocks().next().is_some());
-        let stage_link =
-            self.stage_link_indicator(overlay_has_panes && !toolbar_has_link, &interface, now, &mut animating, cx);
+        let stage_link = self.stage_link_indicator(
+            window.is_visible() && overlay_has_panes && !toolbar_has_link,
+            &interface,
+            &mut animating,
+            cx,
+        );
         let stage_link = stage_link.map(|chip| {
             let top =
                 if navigation { stage::pane_area_insets(layout, self.settings.pane_style).top } else { self.gap() };
@@ -345,7 +349,7 @@ impl Render for Workspace {
                 .left(px(edges[0] + 6.0))
                 .right(px(edges[1] + 6.0))
                 .flex()
-                .justify_end()
+                .justify_center()
                 .child(chip)
         });
         let pane_strip = (navigation && layout.has_sidebar())

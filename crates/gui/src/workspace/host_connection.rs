@@ -740,11 +740,6 @@ impl Workspace {
         self.reconnect_here(None, window, cx);
     }
 
-    /// Ends the banner's reconnected check once it has been shown for its full time.
-    pub(crate) fn expire_restored(&mut self, now: Instant) -> bool {
-        self.control_state.expire_restored(now)
-    }
-
     #[cfg(test)]
     pub(crate) fn observe_test_host_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_event(rex_core::control::Event::Lost("fixture".into()), window, cx);

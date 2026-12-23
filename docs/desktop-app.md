@@ -528,7 +528,7 @@ its host row in the sidebar, or choose **Reconnect** in the session picker.
 If the close never reaches the app, for example while your computer sleeps
 or changes networks, it can keep retrying a listener that refuses connections.
 When the toolbar can't show **Reconnecting**, the chip appears at the top
-right below the pane header after a brief delay without resizing the terminal.
+center below the pane header after a brief delay without resizing the terminal.
 
 ## Local connection receipt
 

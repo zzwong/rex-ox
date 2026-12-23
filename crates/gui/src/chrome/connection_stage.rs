@@ -32,20 +32,24 @@ const RECONNECT_DELAY: Duration = Duration::from_millis(400);
 
 #[derive(Default)]
 pub(crate) struct LinkChip {
-    shown_loss: bool,
-    stage_since: Option<Instant>,
+    stage_entry: Option<Instant>,
+    loss_surface: Option<ChipSurface>,
     wake: Option<(Instant, Task<()>)>,
 }
 
 impl LinkChip {
+    pub(crate) fn lost(at: Instant) -> Self {
+        Self { stage_entry: Some(at + RECONNECT_DELAY), ..Self::default() }
+    }
+
     fn wake_at(&mut self, at: Option<Instant>, now: Instant, cx: &Context<Workspace>) {
         if self.wake.as_ref().map(|(at, _)| *at) == at {
             return;
         }
         self.wake = at.map(|at| {
-            let wait = at.saturating_duration_since(now);
+            let timer = cx.background_executor().timer(at.saturating_duration_since(now));
             let task = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(wait).await;
+                timer.await;
                 let _ = this.update(cx, |_, cx| cx.notify());
             });
             (at, task)
@@ -175,53 +179,62 @@ impl Workspace {
         self.link_indicator_on(ChipSurface::Toolbar, theme, now, animating)
     }
 
+    pub(crate) fn toolbar_shows_transient_link(&self) -> bool {
+        self.toolbar.reveal.value() >= 0.5
+    }
+
+    fn link_chip_status(&self, now: Instant) -> &Link {
+        match self.status() {
+            Link::Restored(at) if self.link_chip.loss_surface.is_none() || now > *at + RESTORED => &Link::Up,
+            status => status,
+        }
+    }
+
     pub(super) fn stage_link_indicator(
         &mut self,
         eligible: bool,
         theme: &Theme,
-        now: Instant,
         animating: &mut bool,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
+        let now = cx.background_executor().now();
         let fade = motion::link_chip_fade(self.motion);
-        let mut opacity = 1.0;
-        let mut clock = now;
         let mut wake = None;
-        let visible = eligible
-            && match self.status() {
-                Link::Connecting => true,
-                Link::Lost(_) => {
-                    clock = cx.background_executor().now();
-                    let due = self.link_pulse + RECONNECT_DELAY;
-                    wake = (clock < due).then_some(due);
-                    wake.is_none()
-                }
-                Link::Restored(at) if self.link_chip.shown_loss => {
-                    let end = *at + RESTORED;
-                    if now < end - fade {
-                        wake = Some(end - fade);
-                    } else if now < end {
-                        opacity = 1.0 - ease_out_cubic((now - (end - fade)).as_secs_f32() / fade.as_secs_f32());
-                        *animating = true;
+        let opacity = if !eligible {
+            0.0
+        } else {
+            match self.link_chip_status(now) {
+                Link::Connecting => 1.0,
+                Link::Lost(_) => match self.link_chip.stage_entry {
+                    // A loss already shown by the toolbar doesn't need a delayed entrance.
+                    _ if self.link_chip.loss_surface == Some(ChipSurface::Toolbar) => 1.0,
+                    Some(start) if now < start => {
+                        wake = Some(start);
+                        0.0
                     }
-                    now < end
+                    Some(start) if now < start + fade => {
+                        *animating = true;
+                        ease_out_cubic((now - start).as_secs_f32() / fade.as_secs_f32())
+                    }
+                    _ => 1.0,
+                },
+                Link::Restored(at) => {
+                    let end = *at + RESTORED;
+                    let start = end - fade;
+                    if now >= end {
+                        0.0
+                    } else if now >= start {
+                        *animating = true;
+                        1.0 - ease_out_cubic((now - start).as_secs_f32() / fade.as_secs_f32())
+                    } else {
+                        wake = (!fade.is_zero()).then_some(start);
+                        1.0
+                    }
                 }
-                _ => false,
-            };
-        self.link_chip.wake_at(wake, clock, cx);
-        if !visible {
-            self.link_chip.stage_since = None;
-            if eligible {
-                self.expire_restored(now);
+                _ => 0.0,
             }
-            return None;
-        }
-        let since = *self.link_chip.stage_since.get_or_insert(now);
-        let age = now.saturating_duration_since(since);
-        if age < fade {
-            opacity *= ease_out_cubic(age.as_secs_f32() / fade.as_secs_f32());
-            *animating = true;
-        }
+        };
+        self.link_chip.wake_at(wake, now, cx);
         (opacity > 0.0)
             .then(|| self.link_indicator_on(ChipSurface::Stage, theme, now, animating))
             .flatten()
@@ -236,13 +249,10 @@ impl Workspace {
         animating: &mut bool,
     ) -> Option<AnyElement> {
         let stage = surface == ChipSurface::Stage;
-        let (tone, label, pulse_start) = match self.status() {
+        let (tone, label, pulse_start) = match self.link_chip_status(now) {
             Link::Up => return None,
             Link::Restored(at) => {
-                let t = now.duration_since(*at);
-                if self.expire_restored(now) {
-                    return None;
-                }
+                let t = now.saturating_duration_since(*at);
                 let (fill, ink, icon_size) = if stage {
                     let (fill, ink) = surface.colors(theme, theme.ok, 0.14);
                     (fill, ink, 16.0)
@@ -271,7 +281,7 @@ impl Workspace {
             }
             Link::Connecting => (theme.muted, "Connecting", 0.6),
             Link::Lost(_) => {
-                self.link_chip.shown_loss = true;
+                self.link_chip.loss_surface.get_or_insert(surface);
                 (theme.accent, "Reconnecting", 0.35)
             }
             Link::Failed(_) => return self.final_disconnect_chip(theme),
