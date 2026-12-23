@@ -1060,7 +1060,7 @@ no other session. Moving a session's only tab leaves the session empty, and
 - **Keep session** leaves the empty session open.
 
 You can also drag a session's only tab to another session in the sidebar.
-The window follows only if the move closes the session it was showing.
+The window shows the moved tab once Rex confirms the move.
 
 The actions have no default keys: assign them in
 **Settings > Shortcuts**, or bind `client.tab.move_to_previous_session` and

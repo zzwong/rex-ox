@@ -645,8 +645,8 @@ fn hidden_drag(name: &str, destination: &str, slot_drop: bool, cases: &[(&str, O
                 assert_eq!(ws.toast.take().as_ref().map(|t| t.text.as_ref()), notice);
                 assert_eq!(ws.attention.tab(if notice.is_some() { "birch" } else { destination }, "b1"), flags);
                 assert_eq!((ws.shown_id(), ws.main_tab_id()), ("s", Some("w")));
-                assert_eq!(ws.is_switching(), reply == "moved" && destination != "s");
-                if reply == "moved" && destination == "s" {
+                assert_eq!(ws.is_switching(), notice.is_none() && destination != "s");
+                if notice.is_none() && destination == "s" {
                     let chosen = ws.local_pane_focus.as_ref().and_then(|f| f.tab_choice.as_ref());
                     assert_eq!(chosen.map(|(_, _, tab)| tab.as_str()), Some("b1"));
                 }
