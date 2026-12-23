@@ -75,6 +75,11 @@ enum Release {
     Drop(Target),
 }
 
+pub(super) fn past_threshold(press: Point<Pixels>, at: Point<Pixels>) -> bool {
+    let delta = at - press;
+    delta.x.as_f32().powi(2) + delta.y.as_f32().powi(2) > 4.0_f32.powi(2)
+}
+
 impl Capture {
     fn moved(&mut self, at: Point<Pixels>) {
         self.started |= self.past_threshold(at);
@@ -82,8 +87,7 @@ impl Capture {
     }
 
     fn past_threshold(&self, at: Point<Pixels>) -> bool {
-        let delta = at - self.press;
-        delta.x.as_f32().powi(2) + delta.y.as_f32().powi(2) > 4.0_f32.powi(2)
+        past_threshold(self.press, at)
     }
 
     fn plan_release(
@@ -309,7 +313,8 @@ impl Workspace {
     }
 
     pub(crate) fn cancel_tiled_drag(&mut self) -> bool {
-        let Some(Drag::Tiled(capture)) = &self.surface.drag else { return false };
+        let file = self.cancel_file_drag();
+        let Some(Drag::Tiled(capture)) = &self.surface.drag else { return file };
         capture.hover.stop();
         self.suppress_left_drag_release(capture.other_button_released);
         self.surface.drag = None;
@@ -458,7 +463,6 @@ impl Workspace {
             && let Some((Target::Tile { zone, .. }, preview)) = self.tiled_target(capture, at, window)
         {
             let swap = zone == Zone::Middle && capture.hover.shown == capture.window;
-            const DROP_BLUE: u32 = 0x589cff;
             window.with_content_mask(Some(ContentMask { bounds: capture.area }), |window| {
                 window.paint_quad(quad(
                     preview,
@@ -479,31 +483,36 @@ impl Workspace {
         viewport: Size<Pixels>,
     ) -> Option<AnyElement> {
         let Some(Drag::Tiled(capture)) = &self.surface.drag else { return None };
-        let (top, inset, from_right, width) = ghost_position(capture.active_pointer()? - frame_origin, viewport);
-        Some(
-            div()
-                .absolute()
-                .map(|d| if from_right { d.right(inset) } else { d.left(inset) })
-                .top(top)
-                .max_w(width)
-                .h(GHOST_HEIGHT)
-                .flex()
-                .items_center()
-                .px(px(9.0))
-                .rounded_full()
-                .bg(color(theme.raised))
-                .border_1()
-                .border_color(alpha(theme.faint, 0.5))
-                .text_color(color(theme.text))
-                .child(div().truncate().child(capture.title.clone()))
-                .into_any_element(),
-        )
+        let title = div().truncate().child(capture.title.clone());
+        Some(ghost(theme, capture.active_pointer()? - frame_origin, viewport, title))
     }
 }
 
+pub(super) const DROP_BLUE: u32 = 0x589cff;
 const GHOST_HEIGHT: Pixels = px(26.0);
 
-fn ghost_position(at: Point<Pixels>, viewport: Size<Pixels>) -> (Pixels, Pixels, bool, Pixels) {
+/// The pill beside the pointer that names what is being dragged.
+pub(super) fn ghost(theme: &Theme, at: Point<Pixels>, viewport: Size<Pixels>, content: impl IntoElement) -> AnyElement {
+    let (top, inset, from_right, width) = ghost_position(at, viewport);
+    div()
+        .absolute()
+        .map(|d| if from_right { d.right(inset) } else { d.left(inset) })
+        .top(top)
+        .max_w(width)
+        .h(GHOST_HEIGHT)
+        .flex()
+        .items_center()
+        .px(px(9.0))
+        .rounded_full()
+        .bg(color(theme.raised))
+        .border_1()
+        .border_color(alpha(theme.faint, 0.5))
+        .text_color(color(theme.text))
+        .child(content)
+        .into_any_element()
+}
+
+pub(super) fn ghost_position(at: Point<Pixels>, viewport: Size<Pixels>) -> (Pixels, Pixels, bool, Pixels) {
     let gap_y = px(14.0);
     let limit = (viewport.height - GHOST_HEIGHT).max(px(0.0));
     let top = if at.y + gap_y <= limit { at.y + gap_y } else { at.y - gap_y - GHOST_HEIGHT };

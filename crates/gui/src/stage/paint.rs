@@ -584,7 +584,7 @@ impl Workspace {
             hovered_divider.as_ref().is_none_or(|d| self.surface.placement.float_of(&d.before).is_none());
         let divider_hover_blocked = self.divider_hover_blocked_for_drop(mouse, tiled_divider);
         let dragging = match &self.surface.drag {
-            Some(Drag::Tiled(_)) => Some(CursorStyle::ClosedHand),
+            Some(Drag::Tiled(_) | Drag::File) => Some(CursorStyle::ClosedHand),
             Some(Drag::Divider { divider, .. }) => {
                 Some(if divider.is_vertical_line() { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown })
             }
@@ -714,6 +714,8 @@ impl Workspace {
             paint_tile(self, block, *r, window, cx);
         }
         self.paint_tiled_drop(hits.stage.is_hovered(window), window);
+        let file_drop = (hits.stage.id.should_handle_scroll(window), theme.dark);
+        moving |= self.paint_file_drop(false, file_drop, style, now, window);
 
         // The shared float header already indicates pane focus through its ink.
         let header_fade = PaneFade::new(&self.settings, theme.dark, 0.0, window_dim);
@@ -808,6 +810,7 @@ impl Workspace {
             }
         }
 
+        moving |= self.paint_file_drop(true, file_drop, style, now, window);
         self.schedule_cursor_blink(blink_due, window, cx);
         moving |= self.paint_trail(focused.as_deref(), now, window);
 

@@ -1256,6 +1256,16 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !text.is_empty() && self.accepts_text_input(window, cx) && self.input_during_file_drag(false, cx) {
+            self.surface.typed_by = None;
+            // XIM can send the empty preedit update after the commit.
+            self.surface.empty_preedit = if self.surface.marked_text.take().is_some() {
+                EmptyPreedit::AfterVisibleCommit
+            } else {
+                EmptyPreedit::Idle
+            };
+            return cx.notify();
+        }
         if !self.main_stage_requires_address() {
             return self.replace_text_in_range_ordinary(_range, text, window, cx);
         }

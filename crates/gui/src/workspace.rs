@@ -72,6 +72,7 @@ mod directory;
 pub(crate) use directory::PathBrowserConnection;
 mod drag_geometry;
 pub(crate) use drag_geometry::GeometryCapture;
+pub(crate) mod file_drag;
 pub(crate) mod file_transfer;
 mod float_tab;
 mod home_hosts;

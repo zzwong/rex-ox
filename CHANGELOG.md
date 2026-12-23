@@ -12,6 +12,7 @@ releases, see [stable recipe pins][pins].
 ### Added
 
 - Hover over a pane's icon or title in `rex-gui` to see the full title, its folder, and the host label for a pane on another host. The card leaves out a folder or host label that the title already ends with.
+- In `rex-gui`, drag a file or folder from Rex's file browser onto a shell in the same tab to type its quoted path there. Nothing is copied and Enter is not sent. This needs Rex API r55 or later, and both panes must run on the server's own machine.
 
 ### Changed
 

@@ -331,7 +331,8 @@ impl Workspace {
                         if main {
                             ws.sidebar_swipe.reset();
                         }
-                        if (ev.button != MouseButton::Left && ws.pane_drag_captures_pointer())
+                        if ws.press_during_file_drag(ev.button, cx)
+                            || (ev.button != MouseButton::Left && ws.pane_drag_captures_pointer())
                             || ws.press_held_report(ev)
                         {
                             cx.stop_propagation();
@@ -355,7 +356,8 @@ impl Workspace {
                     } else {
                         ws.lent_shelf_hover(None, cx);
                         ws.surface.hover_focus.left();
-                        let drag_changed = ws.leave_cancelled_pane_drag() | ws.tiled_pointer_left();
+                        let drag_changed =
+                            ws.leave_cancelled_pane_drag() | ws.tiled_pointer_left() | ws.cancel_file_drag();
                         ws.hover_link(None, false, cx);
                         if main {
                             ws.toolbar_pointer(None, window, cx);
@@ -395,6 +397,7 @@ impl Workspace {
                         }
                         if ws.move_cancelled_pane_drag(ev.pressed_button, cx)
                             || ws.move_tiled_drag(ev.position, ev.pressed_button, window, cx)
+                            || ws.move_file_drag(ev, cx)
                         {
                             cx.stop_propagation();
                             ws.redraw_entered_stage(cx);
@@ -425,8 +428,11 @@ impl Workspace {
                 if phase == DispatchPhase::Capture {
                     let _ = key.update(&this, cx, |ws, cx| {
                         let stage_hovered = stage.is_hovered(window);
+                        // A key held back from the browser still ends hover, but not this drag.
+                        let over_stage = stage.is_hovered_at(ev.position, window);
                         if ws.release_cancelled_pane_drag(ev.button)
                             || ws.release_tiled_drag(ev, stage_hovered, window, cx)
+                            || ws.release_file_drag(ev, over_stage, window, cx)
                         {
                             if main && ev.button == MouseButton::Left {
                                 let insets = crate::chrome::client_frame_insets(window.window_decorations());
@@ -485,6 +491,7 @@ impl Workspace {
             let finger = ev.source == ScrollSource::Pointer && gpui_linux::current_scroll_is_finger();
             if phase == DispatchPhase::Capture {
                 let _ = key.update(&this, cx, |ws, cx| {
+                    ws.scroll_during_file_drag(cx);
                     ws.surface.title_hover.armed &= ev.delta.pixel_delta(px(1.0)) == Point::default();
                     ws.follow_title(&stage, window, cx);
                     if ws.pane_drag_captures_pointer() {
@@ -932,6 +939,11 @@ impl Workspace {
                 let can_capture = self.surface.drag.is_none()
                     || (button != mouse::Button::Left && matches!(self.surface.drag, Some(Drag::Select(_))));
                 if can_capture {
+                    let file = self
+                        .drags_files(ev, &block)
+                        .then(|| grid.listed_cell(self.terminals.get(&block)?, ev.position))
+                        .flatten()
+                        .and_then(|cell| self.file_press(ev.position, &block, cell, cx));
                     let bytes = self.encode_mouse_report(
                         &block,
                         mouse::Action::Press,
@@ -945,6 +957,9 @@ impl Workspace {
                             Some(Drag::Select(selection)) => Some(selection),
                             _ => None,
                         };
+                        if let Some((file, delivered)) = file.and_then(|file| Some((file, press.delivered()?))) {
+                            self.arm_file_drag(file, delivered, cx);
+                        }
                         self.surface.drag =
                             Some(Drag::Report { block, held: HeldReports::new(grid, button, press), selection });
                     }
@@ -1082,7 +1097,7 @@ impl Workspace {
         t.encode_mouse_hit(action, Some(button), mods, any_pressed, hit)
     }
 
-    fn release_mouse_report(&mut self, ev: &MouseUpEvent) -> bool {
+    pub(crate) fn release_mouse_report(&mut self, ev: &MouseUpEvent) -> bool {
         let Some(Drag::Report { block, held, selection }) = &mut self.surface.drag else { return false };
         let Some(button) = mouse_button(ev.button) else { return false };
         let Some(press) = held.slot(button).take() else { return false };
@@ -1300,7 +1315,7 @@ impl Workspace {
                 }
             }
             Some(Drag::Select(_)) => self.move_selection(ev.position, cx),
-            Some(Drag::Tiled(_)) => unreachable!("tiled drags use capture"),
+            Some(Drag::Tiled(_) | Drag::File) => unreachable!("tiled and file drags use capture"),
             Some(Drag::MinimizedFloat(_)) => unreachable!("shelf presses are handled before pane movement"),
             Some(Drag::Report { .. }) => unreachable!("reports are handled before local gestures"),
             None => {
@@ -1432,7 +1447,8 @@ impl Workspace {
                     }
                 }
             }
-            Some(Drag::Divider { .. } | Drag::Float { .. } | Drag::Report { .. } | Drag::Tiled(_)) | None => {}
+            Some(Drag::Divider { .. } | Drag::Float { .. } | Drag::Report { .. } | Drag::Tiled(_) | Drag::File)
+            | None => {}
         }
         if matches!(self.surface.drag, Some(Drag::Report { .. })) {
             if was_dragging {

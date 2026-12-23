@@ -47,12 +47,13 @@ impl Workspace {
         // GPUI can draw synchronously before dispatching a key. The
         // first frame callback can still precede presentation of that draw.
         cx.on_next_frame(window, move |_, window, cx| {
-            cx.on_next_frame(window, move |ws, window, _| {
+            cx.on_next_frame(window, move |ws, window, cx| {
                 ws.with_surface_in(key, window, |ws, _| match key {
                     SurfaceKey::Main => {
                         ws.displayed.finish_focus_frame(frame);
                         ws.retire_painted_undo_return();
                         ws.wake_directional_holds();
+                        ws.settle_file_drag(cx);
                     }
                     SurfaceKey::Presenter(_) => {
                         ws.surface.presenter_painted_focus.finish(frame);
@@ -233,6 +234,7 @@ impl Workspace {
         });
         self.surface.float_shelf.accept_tab(tab);
         self.validate_tiled_drag();
+        self.validate_file_drag();
         self.reconcile_geometry_previews();
         if matches!(&self.surface.drag, Some(Drag::MinimizedFloat(press)) if !self.valid_shelf_press(press)) {
             self.cancel_shelf_press();

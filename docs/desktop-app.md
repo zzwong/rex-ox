@@ -1200,6 +1200,36 @@ frame, with the focused pane first. A click, a program's mouse report or the
 wheel over a reflowed pane ends the reflow first. Turn it off under
 **Settings > Terminal > Resizing** (**Smooth terminal resizing**).
 
+### Dragging a path from the file browser
+
+In Rex's file browser, drag a file or folder onto a shell in the same tab.
+Its path is typed at the shell's cursor, quoted if needed, with a space
+after it. Nothing is copied and Enter is not sent. If the shell is running
+another program, such as an editor, that program receives the text. The
+file browser keeps the focus. From the keyboard, use **Insert Path…**.
+
+A label beside the pointer names what you are dragging. A thin blue outline
+marks a shell that can take the path. Releasing anywhere else does nothing.
+Press Escape or right-click to cancel.
+
+If you let go before Rex says what is on the row, **Checking…** stays at the
+release point for up to half a second. Typing, clicking, scrolling or
+switching tabs in that time cancels the drop. If Rex doesn't answer in
+time, nothing is typed and a notice says so.
+
+The path is typed only if the row and the folder on screen match Rex's
+answer. If either changes during the drag, the drag ends. If the list or
+the folder changes at the very moment Rex answers, another item's path can
+be typed. Check the path before you press Enter.
+
+This needs Rex API r55 or later. The file browser and the shell must both
+run on the server's own machine: a pane shown from another host can't take
+part. A symbolic link types its own path, not its target's. A link that
+leads nowhere can't be typed, and neither can a name that contains a control
+character, such as a line break. A notice says so when you let go over a
+shell. A click, double-click, scroll or Shift+drag in the file browser works
+as before.
+
 ### Blocks without a view
 
 Blocks without a view in this client show their title or kind, a neutral

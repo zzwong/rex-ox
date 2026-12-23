@@ -104,6 +104,11 @@ impl Render for Workspace {
         if self.tiled_drag_obscured() {
             self.cancel_tiled_drag();
         }
+        if self.surface.file_drag.is_some() {
+            self.validate_file_drag();
+            // Rex Ox takes no paste for a view it hasn't painted yet.
+            cx.defer_in(window, |ws, _, cx| ws.settle_file_drag(cx));
+        }
         let now = Instant::now();
         self.close_guard.begin_frame(now);
         self.sync_hover_tip(window, cx);
@@ -381,7 +386,13 @@ impl Render for Workspace {
                 if ev.keystroke.key == "escape" {
                     crate::terminal_bench::tab_drag::while_held(window, "escape");
                 }
-                if ev.keystroke.key == "escape" && ws.escape_pane_drag() {
+                let escape = ev.keystroke.key == "escape";
+                if ws.input_during_file_drag(escape, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if escape && ws.escape_pane_drag() {
                     window.prevent_default();
                     cx.stop_propagation();
                     cx.notify();
@@ -561,6 +572,7 @@ impl Render for Workspace {
             .children(tooltip)
             .when(navigation, |root| root.child(tab_drag::input(cx)))
             .children(self.tiled_drag_ghost(&interface, frame_origin, viewport))
+            .children(self.file_drag_ghost(&interface, frame_origin, viewport))
             .when(self.pane_drag_captures_pointer(), |root| root.child(crate::workspace::tiled_drag::hover_input(cx)))
             .child(crate::workspace::pane_gestures::cancelled_release_input(self.surface.key, cx));
         self.tab_reorder.end_frame(now);
