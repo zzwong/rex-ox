@@ -89,12 +89,10 @@ fn welcome_tab_routes_to_the_footer_and_enter_advances() {
                 ws.surface.focus.focus(window, cx);
             })
             .unwrap();
-        // The stage prepaints the pane before the next frame can mount the overlay.
-        for _ in 0..2 {
-            app.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
-        }
-        let (advance, skip, pane) = workspace
-            .update(app, |ws, _, _| {
+        let (advance, skip, pane) = app
+            .update_window(workspace.into(), |root, window, cx| {
+                window.draw(cx).clear(cx);
+                let ws = root.downcast::<crate::workspace::Workspace>().unwrap().read(cx);
                 let focus = ws.current_footer_focus().expect("the tiled Welcome pane and its footer rendered");
                 (focus.first.clone(), focus.second.clone(), ws.surface.focus.clone())
             })

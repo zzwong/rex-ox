@@ -2227,6 +2227,205 @@ fn ordered_focus_paste_enter(
     });
 }
 
+fn start_split(ws: &mut Workspace, peer: &Peer) {
+    peer.install(ws);
+    start_ordered(ws, &peer.ctl);
+    ws.theme_delivery.suspend();
+    let mut view = ws.snapshot().raw().clone();
+    view["session_id"] = json!(SESSION);
+    view["revision"] = json!(1);
+    let layer = &mut view["windows"][0]["layers"][0];
+    layer["kind"] = json!("tiled");
+    layer["layout"] = json!({"split": {"direction": "horizontal", "ratio": 0.5,
+        "before": {"block_id": A}, "after": {"block_id": B}}});
+    ws.on_view(view);
+}
+
+#[::core::prelude::v1::test]
+fn a_second_click_owns_typing_during_the_first_clicks_refresh() {
+    let name = "a_second_click_owns_typing_during_the_first_clicks_refresh";
+    with_test_clipboard_workspace(module_path!(), name, |workspace, app| {
+        let mut peer = Peer::new();
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    start_split(ws, &peer);
+                    ws.focus_pane(B, cx);
+                    ws.displayed.announce(SESSION, 2);
+                    ws.refresh_announced_view();
+                    ws.send_key(RexKey::typed('x'), cx);
+                    ws.focus_pane(A, cx);
+                    ws.send_key(RexKey::typed('y'), cx);
+                })
+                .unwrap();
+        });
+        let first = peer.request("session.focus_block");
+        assert_eq!(first["payload"]["block_id"], B);
+        let _read = peer.request("session.view");
+        peer.reply(&first, json!({"payload": {"revision": 2}}));
+        let x = peer.request("client.key");
+        assert_eq!(x["payload"]["block_id"], B);
+        assert_eq!(x["payload"]["key"]["text"], "x");
+        peer.reply(&x, json!({"payload": {}}));
+        let second = peer.request("session.focus_block");
+        assert_eq!(second["payload"]["block_id"], A);
+        peer.reply(&second, json!({"payload": {"revision": 3}}));
+        let y = peer.request("client.key");
+        assert_eq!(y["payload"]["block_id"], A);
+        assert_eq!(y["payload"]["key"]["text"], "y");
+        peer.reply(&y, json!({"payload": {}}));
+        peer.expect_quiet();
+    });
+}
+
+fn a_clicked_pane_stops_taking_keys(name: &str, interrupt: fn(&mut Workspace)) {
+    with_test_clipboard_workspace(module_path!(), name, |workspace, app| {
+        let mut peer = Peer::new();
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    start_split(ws, &peer);
+                    ws.focus_pane(B, cx);
+                    ws.displayed.announce(SESSION, 2);
+                    ws.refresh_announced_view();
+                    ws.send_key(RexKey::typed('a'), cx);
+                })
+                .unwrap();
+        });
+        let focus = peer.request("session.focus_block");
+        let _read = peer.request("session.view");
+        peer.reply(&focus, json!({"payload": {"revision": 2}}));
+        for letter in ["a", "b"] {
+            if letter == "b" {
+                app.update(|cx| workspace.update(cx, |ws, _, cx| ws.send_key(RexKey::typed('b'), cx)).unwrap());
+            }
+            let key = peer.request("client.key");
+            assert_eq!(key["payload"]["block_id"], B);
+            assert_eq!(key["payload"]["key"]["text"], letter);
+            peer.reply(&key, json!({"payload": {}}));
+        }
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    interrupt(ws);
+                    ws.send_key(RexKey::typed('x'), cx);
+                    let notice = ws.toast.as_ref().map(|toast| toast.text.as_ref());
+                    assert_eq!(notice, Some("Input wasn’t sent while refreshing the session."));
+                })
+                .unwrap();
+        });
+        peer.expect_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_newer_change_stops_typing_in_a_clicked_pane() {
+    a_clicked_pane_stops_taking_keys("a_newer_change_stops_typing_in_a_clicked_pane", |ws| {
+        ws.displayed.announce(SESSION, 3);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_slow_refresh_stops_typing_in_a_clicked_pane() {
+    a_clicked_pane_stops_taking_keys("a_slow_refresh_stops_typing_in_a_clicked_pane", |_| {
+        std::thread::sleep(crate::workspace::displayed::REFRESH_NOTICE_DELAY);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn typing_through_a_click_after_a_slow_paste_keeps_every_letter() {
+    let name = "typing_through_a_click_after_a_slow_paste_keeps_every_letter";
+    with_test_clipboard_workspace(module_path!(), name, |workspace, app| {
+        let mut peer = Peer::new();
+        let type_key = |cx: &mut App, key: &'static str| {
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                assert!(window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx));
+            })
+            .unwrap();
+        };
+        app.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("paste".into()));
+            fake_reader(cx, [Selection::Legacy]);
+            workspace
+                .update(cx, |ws, window, cx| {
+                    start_split(ws, &peer);
+                    ws.surface.focus.focus(window, cx);
+                })
+                .unwrap();
+            type_key(cx, "ctrl-shift-v");
+        });
+        drive(app, &peer);
+        let paste = peer.request("block.method");
+        assert_eq!(paste["payload"]["block_id"], A);
+        assert_eq!(paste["payload"]["args"]["data"], "paste");
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    ws.focus_pane(B, cx);
+                    // Keep the worker between the focus reply and the first queued key.
+                    ws.call_ordered("fixture.hold", json!({}));
+                })
+                .unwrap();
+            type_key(cx, "k");
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let mut keystroke = Keystroke::parse("l").unwrap();
+                    keystroke.key_char = Some("l".into());
+                    let down = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+                    ws.on_key_down(&down, window, cx);
+                    assert!(ws.surface.typed_by.is_some());
+                })
+                .unwrap();
+        });
+        peer.expect_quiet();
+        peer.reply(&paste, json!({"payload": {}}));
+        let focus = peer.request("session.focus_block");
+        assert_eq!(focus["payload"]["block_id"], B);
+        peer.reply(&focus, json!({"payload": {"revision": 2}}));
+        let held = peer.request("fixture.hold");
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    assert!(ws.focus_order.pane_input_pending(ws.accepted_epoch()));
+                    ws.replace_text_in_range(None, "l", window, cx);
+                    ws.displayed.announce(SESSION, 2);
+                    ws.refresh_announced_view();
+                })
+                .unwrap();
+        });
+        let read = peer.request("session.view");
+        app.update(|cx| type_key(cx, "m"));
+        peer.reply(&held, json!({"payload": {}}));
+        for letter in ["k", "l", "m"] {
+            let key = peer.request("client.key");
+            assert_eq!(key["payload"]["key"]["text"], letter);
+            assert_eq!(key["payload"]["block_id"], B);
+            peer.reply(&key, json!({"payload": {}}));
+        }
+        let view = app.update(|cx| {
+            type_key(cx, "n");
+            workspace
+                .update(cx, |ws, window, cx| {
+                    show_focus(ws, B, 2, cx);
+                    assert!(ws.displayed.awaiting_view_paint());
+                    ws.replace_text_in_range(None, "o", window, cx);
+                    ws.snapshot().raw().clone()
+                })
+                .unwrap()
+        });
+        peer.reply(&read, json!({"payload": view}));
+        app.update(|cx| type_key(cx, "p"));
+        for letter in ["n", "o", "p"] {
+            let key = peer.request("client.key");
+            assert_eq!(key["payload"]["key"]["text"], letter);
+            assert_eq!(key["payload"]["block_id"].as_str(), (letter != "p").then_some(B));
+            peer.reply(&key, json!({"payload": {}}));
+        }
+        peer.expect_quiet();
+    });
+}
+
 #[::core::prelude::v1::test]
 fn paste_then_next_pane_then_x_orders_navigation_after_the_paste() {
     with_test_clipboard_workspace(

@@ -363,7 +363,7 @@ pub struct Workspace {
     navigation: u64,
     /// The desktop's appearance, which the app follows unless told otherwise.
     pub system_dark: bool,
-    high_contrast: bool,
+    pub(crate) high_contrast: bool,
     pub toolbar: crate::toolbar::Toolbar,
     pub(crate) tab_reorder: crate::chrome::tab_drag::TabReorder,
     pub switcher: Option<crate::switcher::Switcher>,

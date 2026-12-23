@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use super::connection_receipt::AttemptKind;
 use super::displayed::{Displayed, REFRESH_NOTICE_DELAY};
-use super::{Command, ExactOpening, ExactSwitch, RestoreFallback, Workspace};
+use super::{Command, ExactOpening, ExactSwitch, RestoreFallback, SurfaceKey, Workspace};
 
 pub(super) struct SwitchReply<'a> {
     pub(super) seq: u64,
@@ -171,9 +171,15 @@ impl Workspace {
     }
 
     pub(super) fn session_input_paused(&self) -> bool {
+        self.session_input_paused_on(self.surface.key)
+    }
+
+    pub(super) fn session_input_paused_on(&self, surface: SurfaceKey) -> bool {
         self.switches.cycling_host()
             || self.pending_session_destination().is_some()
             || self.pending_tab_choice().is_some()
+            // A tab or pane window names its pane, so moving Rex's focus can't misdirect its input.
+            || (surface == SurfaceKey::Main && self.pane_drop_pauses_input())
     }
 
     fn pending_tab_choice(&self) -> Option<(SessionChoice, &str)> {
@@ -409,7 +415,7 @@ impl Workspace {
             return false;
         }
         self.clear_key_repeat();
-        let message = if self.pending_tab_choice().is_some() {
+        let message = if self.pending_tab_choice().is_some() || self.pane_drop_pauses_input() {
             "Input wasn’t sent while switching tabs."
         } else {
             "Input wasn’t sent while switching sessions."

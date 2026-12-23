@@ -159,3 +159,77 @@ fn queued_closes_preserve_the_original_target_and_connection() {
     assert!(session.empty_confirmed);
     assert_eq!(session.payload, json!({"session_id": "work"}));
 }
+
+#[::core::prelude::v1::test]
+fn an_empty_session_fits_its_name_figure_and_shortcut_to_the_window() {
+    use crate::{
+        settings::ToolbarLayout,
+        workspace::tests::{install_test_switch, with_test_native_input_workspace},
+    };
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "an_empty_session_fits_its_name_figure_and_shortcut_to_the_window",
+        |workspace, view| {
+            view.simulate_accessibility_activation();
+            let long = "Lab Alpha with a session name far too long for one line ".repeat(4);
+            let show = |view: &mut VisualTestContext, label: &str, viewport: Size<Pixels>, layout| {
+                view.simulate_resize(viewport);
+                workspace
+                    .update(view, |ws, _, cx| {
+                        let empty = json!({"session_id": "empty", "label": label, "windows": []});
+                        assert!(install_test_switch(ws, "empty", empty, cx));
+                        ws.settings.toolbar_layout = layout;
+                        ws.motion = crate::motion::Style::Off;
+                        assert!(ws.shows_empty_session());
+                        cx.notify();
+                    })
+                    .unwrap();
+                let tree: Value = view.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.draw(cx).clear(cx);
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap()
+                });
+                let [figure, title, new_tab, close] =
+                    ["empty-session-figure", "empty-session-title", "empty-session-new-tab", "empty-session-close"]
+                        .map(|id| view.debug_bounds(id));
+                let (title, new_tab, close) = (title.unwrap(), new_tab.unwrap(), close.unwrap());
+                for part in figure.iter().chain([&title, &new_tab, &close]) {
+                    let inside = part.left() >= px(0.0) && part.right() <= viewport.width;
+                    assert!(inside && part.top() >= px(0.0) && part.bottom() <= viewport.height, "{part:?}");
+                }
+                assert!(title.bottom() < new_tab.top() && title.size.height == px(28.0), "{title:?}");
+                assert!(figure.is_none_or(|figure| figure.bottom() < title.top()));
+                let names: Vec<_> = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter_map(|node| {
+                        Some((node["aria"]["role"].as_str()?.to_owned(), node["aria"]["label"].as_str()?.to_owned()))
+                    })
+                    .collect();
+                for (role, name) in [
+                    ("Heading", format!("Nothing open in {label}")),
+                    ("Button", "New Tab".into()),
+                    ("Button", "Close Session".into()),
+                ] {
+                    assert!(names.contains(&(role.to_owned(), name.clone())), "{role} {name} is not in {names:?}");
+                }
+                (figure.is_some(), view.debug_bounds("empty-session-shortcut").is_some())
+            };
+            for layout in [ToolbarLayout::Above, ToolbarLayout::Below, ToolbarLayout::Left, ToolbarLayout::Right] {
+                assert_eq!(show(view, "Lab Alpha", size(px(720.0), px(524.0)), layout), (true, true), "{layout:?}");
+            }
+            assert_eq!(show(view, &long, size(px(480.0), px(524.0)), ToolbarLayout::Above), (true, true));
+            assert_eq!(show(view, &long, size(px(480.0), px(300.0)), ToolbarLayout::Above), (false, true));
+            workspace
+                .update(view, |ws, _, _| {
+                    let mut entries = ws.settings.shortcuts.clone();
+                    entries.iter_mut().find(|entry| entry.id == "tab.new").unwrap().custom_keys = Some(Vec::new());
+                    ws.keys = crate::keybind::Keymap::new(&entries);
+                })
+                .unwrap();
+            assert_eq!(show(view, "Lab Alpha", size(px(720.0), px(524.0)), ToolbarLayout::Above), (true, false));
+        },
+    );
+}

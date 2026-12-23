@@ -1,13 +1,10 @@
 //! How far the toolbar row is out, from the layout setting, the pointer, the linger and **Reveal Toolbar**.
 
-use std::time::Instant;
-
 use gpui_kit::{prelude::*, *};
 
 use super::{TOOLBAR_H, TOOLBAR_LINGER, TOOLBAR_REVEAL, TOOLBAR_STRIP};
 use crate::{
     chrome,
-    motion::{SIDEBAR_HIDE, SIDEBAR_SHOW, Style},
     rename::Target,
     settings::{ToolbarBehavior, ToolbarLayout},
     workspace::Workspace,
@@ -49,19 +46,20 @@ fn over_folding_toolbar(pointer_y: Option<f32>, reveal: f32) -> bool {
     reveal > 0.5 && pointer_y.is_some_and(|y| y < folding_toolbar_extent(reveal))
 }
 
-/// The height the bar over or under the panes takes from the layout: the
-/// whole toolbar row, or the strip it folds to when it can hide. `layout_t`
-/// runs from the sidebar layouts' title row at 0 to the toolbar row at 1.
-pub fn bar_slot_height(behavior: ToolbarBehavior, layout_t: f32) -> f32 {
-    let full = if behavior == ToolbarBehavior::AlwaysShow { TOOLBAR_H } else { TOOLBAR_STRIP };
-    // At 0 the sidebar layouts own the row, so the window's row is not there.
-    full * layout_t
+/// The row that the toolbar reserves, separate from its hover reveal.
+pub fn bar_slot_height(behavior: ToolbarBehavior, horizontal: bool) -> f32 {
+    match (horizontal, behavior) {
+        (false, _) => 0.0,
+        (true, ToolbarBehavior::AlwaysShow) => TOOLBAR_H,
+        (true, _) => TOOLBAR_STRIP,
+    }
 }
 
 impl Workspace {
     /// Moves the chrome from the `from` layout to the one in the settings,
     /// closing what was open from the old toolbar.
     pub fn follow_toolbar_layout(&mut self, from: ToolbarLayout, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_resize = None;
         self.settle_open(window, cx);
         self.close_switcher(window, cx);
         self.close_activity(window, cx);
@@ -70,28 +68,32 @@ impl Workspace {
         if to.has_sidebar() && self.toolbar.focus.contains_focused(window, cx) {
             self.surface.focus.focus(window, cx);
         }
-        if from.has_sidebar() && !to.has_sidebar() {
-            self.prune_unused_ssh_tunnels(cx);
+        if from.has_sidebar() != to.has_sidebar() {
+            // A surface coming back must not replay changes made while it was absent.
+            if to.has_sidebar() {
+                self.session_rows.clear();
+                self.leaving.clear();
+                self.tab_highlight = None;
+            } else {
+                self.toolbar.reset_tabs();
+                self.prune_unused_ssh_tunnels(cx);
+            }
         }
-        let t = if to.has_sidebar() { 0.0 } else { 1.0 };
-        // The toolbar and the title row share one row, which grows from one
-        // into the other where it stays on the same edge. Gliding while it
-        // jumps to the other edge would show the old row there first.
-        self.toolbar.snap_sidebar_layout = self.motion == Style::Snappy;
-        if self.motion == Style::Natural && from.is_below() == to.is_below() {
-            // The row and the sidebar's width move as one, on the sidebar's
-            // span for the direction it is taking.
-            self.toolbar.layout.set_feel(if to.has_sidebar() { SIDEBAR_SHOW } else { SIDEBAR_HIDE });
-            self.toolbar.layout.set(t);
-        } else {
-            self.toolbar.layout.snap(t);
+        if !from.has_sidebar() && !to.has_sidebar() && from != to {
+            self.toolbar.tabs_reframed = true;
         }
+        if from.is_below() != to.is_below() {
+            let height = chrome::frame_viewport(window).height.as_f32();
+            self.toolbar.pointer_y = self.toolbar.pointer_y.map(|y| height - y);
+        }
+        self.toolbar.layout_changed = true;
         cx.notify();
     }
 
     /// The reveal the toolbar wants now, from where the pointer is and what
     /// is open around it, and the bookkeeping the hover linger needs.
-    pub fn toolbar_reveal_target(&mut self, now: Instant, window: &Window, cx: &App) -> f32 {
+    pub fn toolbar_reveal_target(&mut self, window: &Window, cx: &mut Context<Self>) -> f32 {
+        let now = cx.background_executor().now();
         let pointer_y = self.toolbar.pointer_y;
         let reveal = self.toolbar.reveal.value();
         // Leaving the toolbar and its strip starts the wait; coming back ends it.
@@ -100,6 +102,14 @@ impl Workspace {
             self.toolbar.left_at = None;
         } else if self.toolbar.left_at.is_none() && pointer_y.is_some() {
             self.toolbar.left_at = Some(now);
+            // An edge change can start the linger without any pointer event.
+            if self.settings.toolbar_behavior == ToolbarBehavior::ShowOnHover {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(TOOLBAR_LINGER).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
         }
         let left_long_enough =
             self.toolbar.left_at.is_none_or(|at| now.saturating_duration_since(at) >= TOOLBAR_LINGER);
@@ -136,16 +146,8 @@ impl Workspace {
     pub fn toolbar_pointer(&mut self, at: Option<(f32, f32)>, window: &Window, cx: &mut Context<Self>) {
         let below = self.settings.toolbar_layout.is_below();
         self.toolbar.pointer_y = at.map(|(y, h)| if below { h - y } else { y });
-        let was_out = self.toolbar.left_at.is_some();
         let before = self.toolbar.reveal.target();
-        let target = self.toolbar_reveal_target(Instant::now(), window, cx);
-        if !was_out && self.toolbar.left_at.is_some() && target > 0.0 {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(TOOLBAR_LINGER).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
+        let target = self.toolbar_reveal_target(window, cx);
         if target != before {
             cx.notify();
         }
@@ -158,7 +160,7 @@ impl Workspace {
         }
         self.after_palette_closed(window, cx, |ws, window, cx| {
             let Some(id) = ws.main_tab_id().map(str::to_owned) else { return };
-            ws.toolbar.revealed_until = Some(Instant::now() + TOOLBAR_REVEAL);
+            ws.toolbar.revealed_until = Some(cx.background_executor().now() + TOOLBAR_REVEAL);
             cx.on_next_frame(window, move |ws, window, cx| {
                 if ws.main_tab_id() == Some(id.as_str())
                     && ws.stage_input_in(window)
@@ -183,7 +185,7 @@ impl Workspace {
         if self.settings.toolbar_behavior != ToolbarBehavior::Hidden {
             return;
         }
-        self.toolbar.revealed_until = Some(Instant::now() + TOOLBAR_REVEAL);
+        self.toolbar.revealed_until = Some(cx.background_executor().now() + TOOLBAR_REVEAL);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TOOLBAR_REVEAL).await;
             let _ = this.update(cx, |_, cx| cx.notify());
