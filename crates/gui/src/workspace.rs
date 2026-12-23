@@ -60,6 +60,7 @@ use connection_receipt::{
 pub(crate) use connection_receipt::{ReceiptStamp, revoke_other_receipt};
 mod control_state;
 pub use control_state::Link;
+pub(crate) use control_state::RESTORED;
 use control_state::{Back, ControlState};
 mod directional_hold;
 mod displayed;
@@ -296,7 +297,8 @@ pub struct Workspace {
     pub toast: Option<Toast>,
     plain_http_warning: Option<Toast>,
     pane_sizing: session::PaneSizing,
-    pub link_pulse: Instant,
+    pub(crate) link_chip: crate::chrome::LinkChip,
+    restored_expiry: Option<gpui_kit::Task<()>>,
     pub(crate) sidebar_swipe: crate::stage::SidebarSwipe,
     pub row_springs: HashMap<String, (Instant, Spring)>,
     pub tab_highlight: Option<Spring>,
@@ -1380,13 +1382,16 @@ impl Workspace {
                 self.clear_shelf_tabs();
                 self.theme_delivery.suspend();
                 self.suspend_open_forwards();
+                if !matches!(self.status(), Link::Lost(_)) {
+                    self.link_chip = crate::chrome::LinkChip::lost(cx.background_executor().now());
+                }
                 self.control_state.lost(why);
                 self.reset_pane_hosts(None);
                 self.presenters_transition(presenter_window::Transition::Lost, cx);
                 self.retire_resume_if_moved();
                 self.tab_reorder.disconnect();
                 self.tab_transfers.connection_lost();
-                self.link_pulse = Instant::now();
+                self.restored_expiry = None;
             }
             control::Event::Back { resumed, connection } => self.on_back(connection, resumed, cx),
             control::Event::Gone(why) => {
@@ -1622,6 +1627,22 @@ impl Workspace {
         }
     }
 
+    fn mark_link_restored(&mut self, cx: &mut Context<Self>) {
+        let executor = cx.background_executor();
+        self.control_state.restored_at(executor.now());
+        // Expiry is strict, including on clocks that land exactly on the deadline.
+        let timer = executor.timer(RESTORED + Duration::from_nanos(1));
+        self.restored_expiry = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let now = cx.background_executor().now();
+            let _ = this.update(cx, |ws, cx| {
+                if ws.control_state.expire_restored(now) {
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     /// Events sent while disconnected are lost, so the view is read again.
     /// Requests made while it was down were dropped, so sizes and colors are
     /// asked for again. A new client also has to attach again and take back
@@ -1664,7 +1685,7 @@ impl Workspace {
         self.queue_open_forward_cleanup();
         self.tab_reorder.disconnect();
         self.tab_transfers.connection_lost();
-        self.control_state.restored_at(Instant::now());
+        self.mark_link_restored(cx);
         self.remote_control.await_view();
         let endpoint = self.endpoint().to_owned();
         cx.defer(move |cx| {

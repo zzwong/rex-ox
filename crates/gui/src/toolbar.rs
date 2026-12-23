@@ -388,7 +388,15 @@ impl Workspace {
         // Keep the host's width during an inline rename so bringing the subtitle
         // back doesn't take space away from the tab strip.
         let host_w = host.as_ref().map_or(0.0, |name| text_width(window, name, HOST_LABEL_SIZE, FontWeight::NORMAL));
-        let link = if self.final_disconnect_on_stage() { None } else { self.link_indicator(theme, now, animating) };
+        use crate::workspace::Link;
+        let transient = matches!(self.status(), Link::Connecting | Link::Lost(_) | Link::Restored(_));
+        let link = if self.final_disconnect_on_stage()
+            || (transient && !(self.toolbar_shows_transient_link() && window.is_visible()))
+        {
+            None
+        } else {
+            self.link_indicator(theme, cx.background_executor().now(), animating)
+        };
         let nav = self.nav_buttons(theme, cx, false);
         let question_w = (width * 0.28).clamp(84.0, 210.0);
         let question = if self.palette.is_none() && !self.popover_has_keys() {

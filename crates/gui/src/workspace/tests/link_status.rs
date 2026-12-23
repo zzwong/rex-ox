@@ -2,6 +2,8 @@ use super::*;
 use attach_failure::{PendingAttach, RetryTarget, StartupFailure, Unconfirmed};
 use session::HostTarget;
 
+mod stage_chip;
+
 fn exact_targets() -> [HostTarget; 3] {
     [
         HostTarget::ExactSession { id: "other".into(), label: "Work".into() },
@@ -261,15 +263,16 @@ fn the_banner_follows_lost_restored_and_gone_on_one_root() {
                 seen.push(trace(ws));
                 ws.on_event(control::Event::Lost("dropped".into()), window, cx);
                 seen.push(trace(ws));
+                assert!(ws.link_indicator(&ws.interface_theme(), cx.background_executor().now(), &mut false).is_some());
             })
             .unwrap();
             drop(peer.take());
             peer = Some(rt.block_on(reconnect_test_peer(&listener, &ctl, true)));
             ws.update(app, |ws, window, cx| {
-                let before = Instant::now();
+                let before = cx.background_executor().now();
                 ws.on_event(control::Event::Back { connection, resumed: true }, window, cx);
                 let at = restored_at(ws);
-                assert!(before <= at && at <= Instant::now());
+                assert!(before <= at && at <= cx.background_executor().now());
                 seen.push(trace(ws));
                 let theme = ws.interface_theme();
                 let mut animating = false;
@@ -286,9 +289,7 @@ fn the_banner_follows_lost_restored_and_gone_on_one_root() {
                 let mut animating = false;
                 assert!(ws.link_indicator(&theme, at + restored + Duration::from_millis(1), &mut animating).is_none());
                 assert!(!animating);
-                seen.push(trace(ws));
-                assert!(ws.link_indicator(&theme, at, &mut animating).is_none(), "expiry is not undone");
-                seen.push(trace(ws));
+                assert_eq!(restored_at(ws), at, "drawing no longer expires the link");
             })
             .unwrap();
         }
@@ -309,8 +310,6 @@ fn the_banner_follows_lost_restored_and_gone_on_one_root() {
             "lost dropped again",
             "lost dropped",
             "restored",
-            "up",
-            "up",
             "failed closed",
             "failed closed",
         ];

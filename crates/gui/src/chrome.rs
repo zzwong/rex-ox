@@ -19,6 +19,7 @@ mod title_strip;
 pub use badges::{activity_badge, pie_svg, progress_pie};
 pub(crate) use badges::{tab_shortcut_badge, tab_title_width};
 use connection_stage::HostAway;
+pub(crate) use connection_stage::LinkChip;
 #[cfg(test)]
 pub use find_bar::FIND_BAR_H;
 pub(crate) use find_bar::{FIND_INSET, find_bar_layout};
@@ -331,6 +332,26 @@ impl Render for Workspace {
             None => stage,
         };
         let title_inset = if title_strip { TITLE_H } else { 0.0 };
+        let toolbar_has_link = navigation && horizontal && self.toolbar_shows_transient_link();
+        let overlay_has_panes = drawing_stage && self.stage_tab().is_some_and(|tab| tab.blocks().next().is_some());
+        let stage_link = self.stage_link_indicator(
+            window.is_visible() && overlay_has_panes && !toolbar_has_link,
+            &interface,
+            &mut animating,
+            cx,
+        );
+        let stage_link = stage_link.map(|chip| {
+            let top =
+                if navigation { stage::pane_area_insets(layout, self.settings.pane_style).top } else { self.gap() };
+            div()
+                .absolute()
+                .top(px(title_inset + top + crate::header::HEADER + 6.0))
+                .left(px(edges[0] + 6.0))
+                .right(px(edges[1] + 6.0))
+                .flex()
+                .justify_center()
+                .child(chip)
+        });
         let pane_strip = (navigation && layout.has_sidebar())
             .then(|| title_inset + stage::pane_area_insets(layout, self.settings.pane_style).top);
         let top_resize = frame::top_resize_inner(pane_strip);
@@ -342,6 +363,7 @@ impl Render for Workspace {
             .h_full()
             .pt(px(title_inset))
             .child(stage)
+            .children(stage_link)
             .on_file_drop_lifecycle(cx.listener(Self::file_drop_lifecycle))
             .when(presented.is_none(), |d| {
                 d.children(pane_strip.and_then(|height| self.pane_drag_strip(strip_start, height, cx)))

@@ -13,7 +13,7 @@ use rex_core::control::{Control, Disconnect};
 use super::attach_failure::{self, StartupFailure};
 
 /// How long the banner shows its check after a reconnect.
-const RESTORED: Duration = Duration::from_millis(1800);
+pub(crate) const RESTORED: Duration = Duration::from_millis(1800);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Link {
@@ -162,8 +162,6 @@ impl ControlState {
         self.link = Link::Restored(at);
     }
 
-    /// Ends the reconnected check once it has been shown for its full time. Drawing calls this,
-    /// so a window that isn't drawn keeps the check until it is.
     pub(super) fn expire_restored(&mut self, now: Instant) -> bool {
         let expired = matches!(self.link, Link::Restored(at) if now.duration_since(at) > RESTORED);
         if expired {

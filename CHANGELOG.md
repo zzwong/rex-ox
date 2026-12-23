@@ -48,6 +48,8 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, with **Closing last tab** set to **Close session**, an empty session now stays open after its last program exits if another client is attached to it. Closing it could end a program that client could still bring back with **Undo Close**.
 - In `rex-gui`, if you finish the walkthrough and the switch to your next session fails or you choose another place first, a later switch no longer closes the walkthrough's session, along with anything running there.
 - In `rex-gui`, you can drag the shown session's only tab out of the sidebar to show it in its own window.
+- In `rex-gui`, **Reconnecting** and **Connected** appear at the top center of the pane area when the toolbar can't show them, including in **Quick Terminal**. The terminal stays the same size.
+- In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, reconnecting to Rex no longer keeps **Install updates automatically** from restarting the app.
 
 ## [1.8.0] - 2026-12-22
 
