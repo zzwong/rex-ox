@@ -13,7 +13,7 @@ pub(crate) struct Slot {
     pub label: String,
     pub theme: Theme,
     pub direct_colors: bool,
-    /// False when only the app's default colors are behind the slot.
+    /// Whether a present Ghostty config supplies colors for the slot.
     pub from_config: bool,
 }
 
@@ -34,6 +34,7 @@ pub(crate) struct Palettes {
 pub(crate) struct Resolution {
     /// `None`: no config, theme or color. An invalid source is an error, never one good slot or a partial palette.
     pub palettes: Result<Option<Palettes>, String>,
+    pub config_missing: bool,
     /// Lexical candidates, link hops and resolved targets. For a missing
     /// path a watcher can use its nearest existing ancestor.
     pub dependencies: BTreeSet<PathBuf>,
@@ -45,12 +46,12 @@ pub(crate) struct Resolution {
 /// leading `~/` in include and theme paths.
 pub(crate) fn resolve(roots: &[PathBuf], theme_dirs: &[PathBuf], cwd: &Path, home: Option<&Path>) -> Resolution {
     let mut scan = Scan::new(home);
-    let palettes = if cwd.is_absolute() {
+    let (palettes, config_missing) = if cwd.is_absolute() {
         resolve_palettes(&mut scan, roots, theme_dirs, cwd)
     } else {
-        Err("The Ghostty source needs an absolute working directory.".to_owned())
+        (Err("The Ghostty source needs an absolute working directory.".to_owned()), false)
     };
-    Resolution { palettes, dependencies: scan.dependencies.paths }
+    Resolution { palettes, config_missing, dependencies: scan.dependencies.paths }
 }
 
 fn resolve_palettes(
@@ -58,7 +59,7 @@ fn resolve_palettes(
     roots: &[PathBuf],
     theme_dirs: &[PathBuf],
     cwd: &Path,
-) -> Result<Option<Palettes>, String> {
+) -> (Result<Option<Palettes>, String>, bool) {
     let roots: Vec<_> = roots.iter().map(|root| cwd.join(root)).collect();
     let mut selected = String::new();
     let mut overrides = String::new();
@@ -80,7 +81,7 @@ fn resolve_palettes(
     // Options such as `palette-generate` change colors that something else has to supply.
     let colorless = selected.trim_matches('"').is_empty() && sets_colors == Some(false);
     if matches!(config, Ok(found) if !found || colorless) {
-        return Ok(None);
+        return (Ok(None), matches!(config, Ok(false)));
     }
     let mut load = |name: &str| load_slot(scan, name, theme_dirs, cwd, &overrides);
     let fallback = |dark| {
@@ -119,7 +120,7 @@ fn resolve_palettes(
             dark: dark?.map_or_else(|| fallback(true), Ok)?,
         })
     })();
-    config.and(palettes.map(Some))
+    (config.and(palettes.map(Some)), false)
 }
 
 fn both(slot: Slot) -> Palettes {

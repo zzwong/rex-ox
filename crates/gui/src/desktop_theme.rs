@@ -291,6 +291,21 @@ impl WatchSet {
     }
 }
 
+pub(crate) fn removal_palette(
+    now: Instant,
+    due: Instant,
+    previous: &Palettes,
+    config_missing: bool,
+) -> Option<Palettes> {
+    if now >= due {
+        return Some(Palettes::default());
+    }
+    // The grace period keeps colors during a swap, but a missing config can't offer a Follow tile.
+    let unavailable = |slot: &Slot| Slot { from_config: false, ..slot.clone() };
+    (config_missing && (previous.light.from_config || previous.dark.from_config))
+        .then(|| Palettes { light: unavailable(&previous.light), dark: unavailable(&previous.dark) })
+}
+
 fn observe(
     mut resolve: impl FnMut() -> Resolution,
     wake: &Arc<Wake>,
@@ -338,16 +353,17 @@ fn observe(
             if !matches!(result.palettes, Ok(None)) {
                 removed = None;
             }
+            let now = Instant::now();
             let palettes = match result.palettes {
                 Ok(None) if had_palette => {
-                    let due = *removed.get_or_insert_with(|| Instant::now() + REMOVED);
-                    Ok((Instant::now() >= due).then(Palettes::default))
+                    let due = *removed.get_or_insert(now + REMOVED);
+                    Ok(removal_palette(now, due, &send.borrow(), result.config_missing))
                 }
                 palettes => palettes,
             };
             match palettes {
                 Ok(Some(pair)) => {
-                    had_palette = removed.take().is_none();
+                    had_palette = removed.take_if(|due| now >= *due).is_none();
                     let recovered = std::mem::replace(&mut invalid, false);
                     send.send_if_modified(|old| {
                         let changed = recovered || !old.same_presentation(&pair);
