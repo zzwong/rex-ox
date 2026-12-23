@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::*;
+use super::{terminal_keys::QuickKey, *};
 use crate::{
     attention::TabTransfer,
     chrome::tab_drag::{Scope, Target},
@@ -56,6 +56,14 @@ impl Stamp {
 pub(super) struct Transfers {
     pending: Option<Pending>,
     direct_reorders: Arc<()>,
+    typing: Option<MoveTyping>,
+}
+
+struct MoveTyping {
+    stamp: Stamp,
+    source: String,
+    arrival: Option<(u64, String, String)>,
+    keys: Vec<QuickKey>,
 }
 
 enum Pending {
@@ -160,6 +168,59 @@ fn failure(error: anyhow::Error) -> Outcome {
 }
 
 impl Workspace {
+    pub(super) fn tab_move_keys(&mut self) -> Option<&mut Vec<QuickKey>> {
+        let hold = self.tab_transfers.typing.as_ref()?;
+        let here = hold.stamp.current(self)
+            && match &hold.arrival {
+                None => hold.source == self.shown_id(),
+                Some((navigation, session, _)) => {
+                    *navigation == self.navigation && (self.is_switching() || session == self.shown_id())
+                }
+            };
+        here.then(|| &mut self.tab_transfers.typing.as_mut().unwrap().keys)
+    }
+
+    pub(super) fn discard_tab_move_keys(&mut self) {
+        if self.tab_transfers.typing.take().is_some_and(|hold| !hold.keys.is_empty()) {
+            self.toast_wrapped(super::switching::SWITCH_KEYS_NOT_SENT, true);
+        }
+    }
+
+    pub(super) fn discard_follow_keys(&mut self) {
+        if self.tab_transfers.typing.as_ref().is_some_and(|hold| hold.arrival.is_some()) {
+            self.discard_tab_move_keys();
+        }
+    }
+
+    pub(super) fn finish_tab_move_keys(&mut self, cx: &mut Context<Self>) {
+        if self.is_switching() || self.displayed.awaiting_view_paint() {
+            return;
+        }
+        let Some((navigation, session, tab)) =
+            self.tab_transfers.typing.as_ref().and_then(|hold| hold.arrival.as_ref())
+        else {
+            return;
+        };
+        if *navigation != self.navigation || session != self.shown_id() || self.main_tab_id() != Some(tab) {
+            self.discard_follow_keys();
+            return;
+        }
+        let hold = self.tab_transfers.typing.take().unwrap();
+        if !hold.keys.is_empty()
+            && (!hold.stamp.current(self)
+                || !self.displayed.focus_is_painted(self.chosen_pane())
+                || !self.replay_quick_keys(hold.keys, None, cx))
+        {
+            self.toast_wrapped(super::switching::SWITCH_KEYS_NOT_SENT, true);
+        }
+    }
+
+    pub(super) fn fence_tab_move_landing(&mut self) {
+        if self.tab_transfers.typing.as_ref().is_some_and(|hold| hold.arrival.is_some()) {
+            self.displayed.fence_first_focus_paint();
+        }
+    }
+
     pub(crate) fn tab_transfer_scope(&self) -> Option<Scope> {
         if self.is_switching()
             || self.switches.host.is_some()
@@ -351,6 +412,14 @@ impl Workspace {
             return Err(NotSent::Disconnected);
         }
         let stamp = Stamp { incarnation: scope.incarnation, connection: scope.connection };
+        self.discard_follow_keys();
+        if moves_stage {
+            if let Some(input) = &self.input {
+                input.invalidate_unaddressed_keys();
+            }
+            self.tab_transfers.typing =
+                Some(MoveTyping { stamp, source: scope.session.clone(), arrival: None, keys: Vec::new() });
+        }
         self.tab_transfers.pending =
             Some(Pending::ToSession { stamp, source: scope.session, destination, attention, follow });
         cx.notify();
@@ -374,8 +443,14 @@ impl Workspace {
                 let revisions = [(source, source_revision), (destination, destination_revision)];
                 self.apply_tab_transfer(&attention, &revisions);
                 if let Some(tab) = follow {
-                    self.switch_to_tab(revisions[1].0.clone(), Some(tab));
+                    self.switch_to_tab(revisions[1].0.clone(), Some(tab.clone()));
+                    if self.is_switching()
+                        && let Some(hold) = &mut self.tab_transfers.typing
+                    {
+                        hold.arrival = Some((self.navigation, revisions[1].0.clone(), tab));
+                    }
                 }
+                self.discard_unfollowed_move_keys();
                 let origin = self.surface.window_handle;
                 let server = self.endpoint().to_owned();
                 // A peer may already have installed the new view; it won't get
@@ -394,8 +469,9 @@ impl Workspace {
                     crate::badge::refresh_badge(cx);
                 });
             }
-            Outcome::Moved { .. } => {}
+            Outcome::Moved { .. } => self.discard_tab_move_keys(),
             Outcome::NotConfirmed => {
+                self.discard_tab_move_keys();
                 self.toast(NOT_CONFIRMED, true);
                 // Reconnect already refreshes the sessions; never use the old RPC generation.
                 if stamp.current(self) {
@@ -404,7 +480,16 @@ impl Workspace {
                     }
                 }
             }
-            Outcome::Refused(error) => self.toast(error, true),
+            Outcome::Refused(error) => {
+                self.discard_tab_move_keys();
+                self.toast(error, true);
+            }
+        }
+    }
+
+    fn discard_unfollowed_move_keys(&mut self) {
+        if self.tab_transfers.typing.as_ref().is_some_and(|hold| hold.arrival.is_none()) {
+            self.discard_tab_move_keys();
         }
     }
 

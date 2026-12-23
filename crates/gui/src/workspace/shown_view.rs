@@ -38,6 +38,9 @@ impl Workspace {
             }
         };
         let Some(frame) = frame else {
+            if key == SurfaceKey::Main {
+                self.finish_tab_move_keys(cx);
+            }
             if fenced && !self.displayed.awaiting_view_paint() {
                 self.wake_directional_holds();
             }
@@ -46,10 +49,11 @@ impl Workspace {
         // GPUI can draw synchronously before dispatching a key. The
         // first frame callback can still precede presentation of that draw.
         cx.on_next_frame(window, move |_, window, cx| {
-            cx.on_next_frame(window, move |ws, window, _| {
+            cx.on_next_frame(window, move |ws, window, cx| {
                 ws.with_surface_in(key, window, |ws, _| match key {
                     SurfaceKey::Main => {
                         ws.displayed.finish_focus_frame(frame);
+                        ws.finish_tab_move_keys(cx);
                         ws.retire_painted_undo_return();
                         ws.wake_directional_holds();
                     }
