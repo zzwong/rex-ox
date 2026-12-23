@@ -688,16 +688,6 @@ impl Workspace {
                 self.close_activity(window, cx);
             }
             self.close_tab_menu_restoring_focus(cx);
-            if matches!(
-                item,
-                Item::MoveToNewWindow
-                    | Item::MoveToSession
-                    | Item::ShowInOwnWindow
-                    | Item::RestoreToThisWindow
-                    | Item::Float
-            ) {
-                return;
-            }
             if item == Item::Close {
                 let payload = serde_json::json!({"session_id": session, "window_id": id});
                 self.close_ordered("session.close_window", payload);

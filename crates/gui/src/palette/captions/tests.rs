@@ -102,7 +102,7 @@ fn unavailable_commands_do_not_offer_run_or_change_keybinding() {
     let unavailable = CommandAvailability {
         connected: false,
         tab_move: Some(TabMoveUnavailable::RequiresRevision),
-        tab_to_session: [Some(TabMoveUnavailable::OnlyTab), Some(TabMoveUnavailable::RequiresRevision)],
+        tab_to_session: Some(TabMoveUnavailable::RequiresRevision),
         tab_to_chosen_session: Some(TabMoveUnavailable::NoOtherSession.message()),
         tab_float: Some("This is the session's only tab."),
         pane_window: Some("Float the pane first"),
@@ -115,7 +115,7 @@ fn unavailable_commands_do_not_offer_run_or_change_keybinding() {
     for (command, reason) in [
         (Command::UndoClose, UNDO_CLOSE_DISCONNECTED),
         (Command::MoveTabToNewWindow, TabMoveUnavailable::RequiresRevision.message()),
-        (Command::MoveTabToSession(false), TabMoveUnavailable::OnlyTab.message()),
+        (Command::MoveTabToSession(false), TabMoveUnavailable::RequiresRevision.message()),
         (Command::MoveTabToSession(true), TabMoveUnavailable::RequiresRevision.message()),
         (Command::MoveTabToChosenSession, TabMoveUnavailable::NoOtherSession.message()),
         (Command::FloatTab(None), "This is the session's only tab."),
