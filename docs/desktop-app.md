@@ -757,6 +757,12 @@ toolbar above or below the panes, or in a sidebar on the left or right of
 the window. Below the panes, the toolbar moves the window and holds its
 buttons, and what it opens opens upward. On the right, the title row's
 sidebar toggle sits over the sidebar, beside the window's buttons.
+Changing **Toolbar layout** puts the toolbar or sidebar and the pane area
+in their new places on the first frame. Visible tabs and the walkthrough
+page move with them. Terminal text follows **Smooth terminal resizing**, as
+when you resize the window. With it off, a smaller pane can clip the old
+grid until Rex resizes it. **Toggle Sidebar** still animates.
+
 **Settings > Interface > Window** lets you set **Sidebar text size** to
 System, 14 pt or 15 pt. Use the reset arrow to return to System. Titles,
 rename fields and **Activity** rows follow the size without changing the
