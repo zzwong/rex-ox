@@ -44,6 +44,11 @@ fn wait_for(app: &mut TestApp, window: &mut TestAppWindow<SettingsWindow>, done:
     panic!("timed out: {:?}", window.read(|sw, _| sw.server_state.start.clone()));
 }
 
+/// An offer from the check that opening Settings starts can still show while a newer check runs.
+fn start_ready(sw: &SettingsWindow) -> bool {
+    sw.server_state.busy.is_none() && matches!(sw.server_state.start, StartOffer::Ready { .. })
+}
+
 /// This Computer's socket lives in the test's own folder, and a fake `rex`
 /// that reports 1.0.1 comes first on `PATH`. The real socket is never used.
 fn with_fake_rex(child: &mut std::process::Command, home: &std::path::Path) {
@@ -78,14 +83,14 @@ fn a_start_that_finishes_during_a_status_check_makes_its_offer_stale() {
                 // A start in another window finishes while this check runs.
                 drop(server_start::Flight::begin(server_start::Flight::finished()).unwrap());
             });
-            wait_for(app, &mut window, |sw| matches!(sw.server_state.start, StartOffer::Ready { .. }));
+            wait_for(app, &mut window, start_ready);
             window.update(|sw, window, cx| {
                 sw.open_server_confirm(ServerAction::Start, window, cx);
                 assert_eq!(sw.modal, None);
                 assert_eq!(sw.server_state.start, StartOffer::Unavailable(Unavailable::Stale));
                 sw.refresh_server_status(cx);
             });
-            wait_for(app, &mut window, |sw| matches!(sw.server_state.start, StartOffer::Ready { .. }));
+            wait_for(app, &mut window, start_ready);
             window.update(|sw, window, cx| {
                 sw.open_server_confirm(ServerAction::Start, window, cx);
                 assert_eq!(sw.modal, Some(Modal::ConfirmServer(ServerAction::Start)), "a check after it is current");
@@ -110,7 +115,7 @@ fn one_confirmed_start_runs_one_launcher_and_an_unanswered_start_offers_only_ref
             let mut other = open(app, &socket);
             for window in [&mut window, &mut other] {
                 window.update(|sw, _, cx| sw.refresh_server_status(cx));
-                wait_for(app, window, |sw| matches!(sw.server_state.start, StartOffer::Ready { .. }));
+                wait_for(app, window, start_ready);
             }
 
             window.update(|sw, window, cx| {
@@ -158,7 +163,7 @@ fn one_confirmed_start_runs_one_launcher_and_an_unanswered_start_offers_only_ref
                 assert_eq!(sw.modal, None);
                 sw.refresh_server_status(cx);
             });
-            wait_for(app, &mut window, |sw| matches!(sw.server_state.start, StartOffer::Ready { .. }));
+            wait_for(app, &mut window, start_ready);
             assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "Refresh never starts");
 
             // Something appearing at the path after the check refuses at the click.
@@ -226,7 +231,7 @@ fn an_ssh_host_without_a_socket_offers_start_only_after_no_server() {
                 sw.offer_server_start(server_start::Flight::finished(), cx);
                 assert_eq!(sw.server_state.start, StartOffer::Unavailable(Unavailable::CheckingHost));
             });
-            wait_for(app, &mut window, |sw| matches!(sw.server_state.start, StartOffer::Ready { .. }));
+            wait_for(app, &mut window, start_ready);
             window.update(|sw, window, cx| {
                 let StartOffer::Ready { plan: Plan::Ssh(checked), .. } = &sw.server_state.start else {
                     panic!("{:?}", sw.server_state.start)
