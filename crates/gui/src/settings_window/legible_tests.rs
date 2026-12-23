@@ -42,11 +42,14 @@ impl Pages {
             sw
         });
         let mut pages = Self { probe, window, theme };
-        pages.check();
         // The Themes page takes its colors from the settings when its first scan is in.
         pages.update(|_, _, _| {});
         let shown = pages.theme.clone();
-        pages.update(|sw, _, _| sw.theme = shown);
+        pages.update(|sw, _, _| {
+            // A preview shows its theme's own colors, which the app does not adjust.
+            (sw.themes_light, sw.themes_dark) = (vec![shown.clone()], vec![shown.clone()]);
+            sw.theme = shown;
+        });
         pages
     }
 
