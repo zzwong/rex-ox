@@ -9,24 +9,52 @@ use crate::{
 };
 
 #[::core::prelude::v1::test]
-fn snappy_toolbar_layout_change_snaps_the_row_and_sidebar() {
-    crate::workspace::tests::with_test_workspace(
-        module_path!(),
-        "snappy_toolbar_layout_change_snaps_the_row_and_sidebar",
-        |workspace, cx| {
-            workspace
-                .update(cx, |ws, window, cx| {
-                    ws.motion = Style::Snappy;
-                    ws.toolbar.layout.snap(1.0);
-                    ws.settings.toolbar_layout = ToolbarLayout::Left;
-                    ws.follow_toolbar_layout(ToolbarLayout::Above, window, cx);
-                    assert_eq!(ws.toolbar.layout.value(), 0.0);
-                    assert!(ws.toolbar.layout.settled());
-                    assert!(ws.toolbar.snap_sidebar_layout);
-                })
-                .unwrap();
-        },
-    );
+fn the_returning_toolbar_shows_new_tabs_and_the_active_tab_at_once() {
+    use crate::workspace::tests::{mark_test_attached, show_test_snapshot, with_test_native_input_workspace};
+    let name = "the_returning_toolbar_shows_new_tabs_and_the_active_tab_at_once";
+    with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+        use serde_json::json;
+        let view = |count, active| {
+            let windows: Vec<_> = (0..count)
+                .map(|i| json!({"window_id": format!("w{i}"), "name": format!("Lab {i}"), "layers": []}))
+                .collect();
+            json!({"active_window_id": active, "windows": windows})
+        };
+        let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_window_resize(workspace.into(), size(px(920.0), px(620.0)));
+        workspace
+            .update(cx, |ws, _, _| {
+                mark_test_attached(ws);
+                ws.settings.toolbar_layout = ToolbarLayout::Above;
+                ws.motion = Style::Natural;
+                show_test_snapshot(ws, view(1, "w0"));
+            })
+            .unwrap();
+        draw(cx);
+        workspace
+            .update(cx, |ws, window, cx| {
+                assert!(ws.toolbar.pills.contains_key("w0"));
+                ws.settings.toolbar_layout = ToolbarLayout::Left;
+                ws.follow_toolbar_layout(ToolbarLayout::Above, window, cx);
+            })
+            .unwrap();
+        draw(cx);
+        workspace
+            .update(cx, |ws, window, cx| {
+                show_test_snapshot(ws, view(12, "w11"));
+                ws.settings.toolbar_layout = ToolbarLayout::Above;
+                ws.follow_toolbar_layout(ToolbarLayout::Left, window, cx);
+            })
+            .unwrap();
+        draw(cx);
+        workspace
+            .update(cx, |ws, _, _| {
+                let tab = &ws.toolbar.pills["w11"];
+                assert!(tab.w.settled() && tab.w.value() > 0.0);
+                assert!(ws.toolbar.scroll.settled() && ws.toolbar.scroll.value() > 0.0);
+            })
+            .unwrap();
+    });
 }
 
 #[::core::prelude::v1::test]
@@ -84,13 +112,11 @@ fn reveal_follows_the_behavior() {
 
 #[::core::prelude::v1::test]
 fn the_bar_takes_the_strip_height_when_it_can_hide() {
-    assert_eq!(bar_slot_height(ToolbarBehavior::AlwaysShow, 1.0), TOOLBAR_H);
-    // The sidebar layouts own the row at 0, so the window's row is gone.
-    assert_eq!(bar_slot_height(ToolbarBehavior::AlwaysShow, 0.0), 0.0);
+    assert_eq!(bar_slot_height(ToolbarBehavior::AlwaysShow, true), TOOLBAR_H);
+    assert_eq!(bar_slot_height(ToolbarBehavior::AlwaysShow, false), 0.0);
     for behavior in [ToolbarBehavior::ShowOnHover, ToolbarBehavior::Hidden] {
-        assert_eq!(bar_slot_height(behavior, 1.0), TOOLBAR_STRIP);
-        assert_eq!(bar_slot_height(behavior, 0.0), 0.0);
-        assert_eq!(bar_slot_height(behavior, 0.5), TOOLBAR_STRIP / 2.0);
+        assert_eq!(bar_slot_height(behavior, true), TOOLBAR_STRIP);
+        assert_eq!(bar_slot_height(behavior, false), 0.0);
     }
 }
 

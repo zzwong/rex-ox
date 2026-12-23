@@ -87,6 +87,8 @@ fn rex_active_tab_reads_are_not_stage_queries() {
                 "let preferred = view.active_window().and_then(Window::focused_block_id)",
                 "view.active_window_id().unwrap_or(&job.active)",
                 "view.active_window_id() != window.id()",
+                // Typing stays paused until Rex's own focus is the dropped pane.
+                "!view.active_window().is_some_and(|w| w.id() != Some(&self.origin) && w.focused_block_id() == Some(&self.source))",
             ],
             // These query GPUI's native window activation, not Rex's session view.
             "askpass.rs" => &["cx.active_window().and_then(|w| w.downcast::<Workspace>())"],

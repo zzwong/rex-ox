@@ -9,6 +9,18 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Changed
+
+- In `rex-gui`, a session with no tabs says "Nothing open in" and its name under a raised figure of the Rex Ox robot, and **New Tab** shows its shortcut.
+- In the main `rex-gui` workspace, you can drag an eligible tiled pane by its title or its icon, including the focused pane. Hovering over either shows one pill around both. With **Toolbar layout** set to **Left** or **Right**, dragging the pill moves the pane and dragging empty header space moves the window.
+
+### Fixed
+
+- In `rex-gui`, if you paste, click another pane and keep typing, a letter is no longer lost while the window refreshes to show the pane you clicked.
+- In `rex-gui`, when you drop a pane into a new tab on a slow connection, keys you type while the window still shows the old tab no longer go to the moved pane. Typing now pauses from when Rex makes the tab until the window shows the pane there, and keys typed during the pause are discarded, as they are when you switch tabs. The pause ends if Rex refuses the drop, and after 30 seconds at the latest if Rex doesn't answer, though typing can still wait for the session to refresh. If Rex stops answering partway through, a key can still reach a pane the window doesn't show. The pause doesn't apply to tab and pane windows. While one is open, typing in the main window is paused for the whole drop, without the 30-second limit.
+- In `rex-gui`, changing **Toolbar layout** puts the toolbar or sidebar and the pane area in their new places on the first frame. Visible tabs and the walkthrough page move with them. Terminal text follows **Smooth terminal resizing**, and **Toggle Sidebar** still animates.
+- In `rex-gui`, clicking a pane header can only activate a button that was drawn there. Double-clicking a tiled pane title while **Find** is open closes **Find** and opens the rename field.
+
 ## [1.8.0] - 2026-12-22
 
 ### Added

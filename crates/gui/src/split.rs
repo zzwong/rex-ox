@@ -101,6 +101,34 @@ impl Placement {
         self.floats.iter().find(|f| f.blocks.iter().any(|b| b == block))
     }
 
+    /// Compares the inputs to placement, without the effects of the stage's new bounds.
+    pub fn same_pane_geometry(&self, previous: &Self, block: &str) -> bool {
+        let current_float = self.float_of(block);
+        let previous_float = previous.float_of(block);
+        fn float_geometry(float: &Float) -> (&str, [f64; 4]) {
+            (float.layer.as_str(), float.wire_bounds)
+        }
+        if current_float.map(float_geometry) != previous_float.map(float_geometry) {
+            return false;
+        }
+        fn splits<'a>(
+            placement: &'a Placement,
+            block: &str,
+            float: Option<&'a Float>,
+        ) -> impl Iterator<Item = (&'a str, &'static str, &'a str, &'a str, f32)> + use<'a> {
+            let pane = placement.bounds_of(block);
+            placement
+                .dividers
+                .iter()
+                .filter(move |d| {
+                    float.map_or_else(|| !placement.floats.iter().any(|f| f.layer == d.layer), |f| f.layer == d.layer)
+                        && pane.is_some_and(|r| d.parent_bounds().contains(&r.center()))
+                })
+                .map(|d| (d.layer.as_str(), d.direction, d.before.as_str(), d.after.as_str(), d.ratio))
+        }
+        splits(self, block, current_float).eq(splits(previous, block, previous_float))
+    }
+
     pub fn target_visible(&self, target: &Target) -> bool {
         match target {
             Target::Layer(layer) => self.floats.iter().any(|f| f.layer == *layer && !f.blocks.is_empty()),

@@ -738,16 +738,19 @@ impl Workspace {
             self.redraw_entered_stage(cx);
             return;
         }
-        if main
-            && ev.button == MouseButton::Left
-            && !self.over_folding_toolbar(ev.position, window)
-            && let Some(block) = self.tiled_drag_handle_at(ev.position, window, |block| self.can_drag_tiled(block))
-            && self.arm_tiled_drag(block, ev.position)
+        let pill = (main && ev.button == MouseButton::Left && !self.over_folding_toolbar(ev.position, window))
+            .then(|| self.tiled_drag_handle_at(ev.position, window, |block| self.can_drag_tiled(block)))
+            .flatten();
+        if let Some(block) = &pill
+            && self.can_arm_tiled_drag(block)
         {
-            self.hover_link(None, false, cx);
-            cx.stop_propagation();
-            cx.notify();
-            return;
+            self.press_elsewhere(ev, window, cx);
+            if self.arm_tiled_drag(block.clone(), ev.position) {
+                self.hover_link(None, false, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
         }
         self.surface.focus.focus(window, cx);
         self.surface.hover_focus.cancel();
@@ -763,7 +766,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if let Some(hit) = self.button_at(ev.position) {
+        if let Some(hit) = self.painted_button_at(ev.position) {
             if ev.button == MouseButton::Left && hit.enabled && self.pointer_pane_current(&hit.block) {
                 self.surface.drag = Some(Drag::HeaderButton { key: hit.key.clone(), block: hit.block, btn: hit.btn });
                 self.surface.hovered_btn = Some((hit.key, hit.btn));
@@ -875,9 +878,8 @@ impl Workspace {
             if main && ev.button == MouseButton::Left {
                 if self.double_click(&format!("header:{block}")) {
                     self.command_on(&block, Command::RenamePane, window, cx);
-                } else if self.settings.toolbar_layout.has_sidebar() {
-                    // With the sidebar layout the pane headers are the top
-                    // edge of the window, so their empty space drags it.
+                } else if self.settings.toolbar_layout.has_sidebar() && pill.is_none() {
+                    // An overlay can block a pane drag without turning its title into a window grip.
                     self.surface.header_press = Some(ev.position);
                 }
             }
@@ -1002,7 +1004,7 @@ impl Workspace {
         self.note_hit(&block, r).is_some_and(|b| b.contains(&p)).then_some(block)
     }
 
-    fn clear_pointer_selections(&mut self, block: &str) {
+    pub(crate) fn clear_pointer_selections(&mut self, block: &str) {
         let selecting = self.surface.drag.as_ref().and_then(Drag::selection);
         let other = |b: &str| b != block && !selecting.is_some_and(|s| s.block == b);
         if !self.main_stage_requires_address() {
@@ -1397,7 +1399,7 @@ impl Workspace {
                 if stage_hovered
                     && !self.surface.float_shelf.occludes_point(ev.position)
                     && let Some(hit) = self
-                        .button_at(ev.position)
+                        .painted_button_at(ev.position)
                         .filter(|h| h.key == key && h.block == block && h.btn == btn && h.enabled)
                 {
                     self.run_header_button(&hit, window, cx);
