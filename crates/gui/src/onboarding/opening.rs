@@ -1,6 +1,4 @@
-//! The first launch's opening. The robot stands in the dark, his eye comes on
-//! and lights him, and then his outline opens onto the walkthrough's first
-//! page. It plays once for each user, over the whole window.
+//! The first launch's opening: a robot lit by his own eye in the dark, whose outline opens onto the first page.
 
 use std::{f32::consts::FRAC_PI_2, fs, io, path::Path, sync::Arc, time::Instant};
 
@@ -19,25 +17,22 @@ use crate::{
 
 mod art;
 
-/// Its presence says the first launch has been, whether or not the opening
-/// played on it. It isn't a setting: a settings file would make the next launch
-/// skip a walkthrough not yet finished.
+/// Not a setting, since a settings file would make the next launch skip an unfinished walkthrough.
 const PLAYED: &str = "opening-played";
-/// What only an earlier run leaves in the state directory. Someone with any of
-/// it has used the app before, even without a settings file.
-const EARLIER_RUN: [&str; 6] = [
+/// What only an earlier run leaves in the state directory, for someone without a settings file.
+const EARLIER_RUN: [&str; 7] = [
     "last-session.json",
     "workspace-window.json",
     "quick-terminal.json",
     "favorite-tabs.json",
     "onboarding-migrations",
     "dismissed-updates",
+    "desktop-shortcut-enabled",
 ];
 const DARK: u32 = 0x0c0906;
 const AMBER: [u32; 3] = [0xffd08a, 0xff9f40, 0xce5c1c];
 
-/// Whether this is the first launch of someone new to the app, which it is
-/// only once.
+/// Whether this is the first launch of someone new to the app, which it is only once.
 fn claim(state_dir: &Path) -> io::Result<bool> {
     if EARLIER_RUN.into_iter().any(|name| state_dir.join(name).exists()) {
         return Ok(false);
@@ -50,8 +45,7 @@ fn claim(state_dir: &Path) -> io::Result<bool> {
     }
 }
 
-/// The opening's clock. It holds before the robot moves until the page he
-/// opens onto is ready.
+/// The opening's clock. It holds before the robot moves until the page he opens onto is ready.
 #[derive(Default)]
 struct Clock {
     at: f32,
@@ -62,10 +56,10 @@ struct Clock {
 }
 
 impl Clock {
-    /// Whether the desktop still has time to say if it wants motion.
-    fn waits(&mut self, now: Instant) -> bool {
+    /// Whether the robot has started, or the desktop still has time to say if it wants motion.
+    fn in_time(&mut self, now: Instant) -> bool {
         let asked = *self.asked.get_or_insert(now);
-        now.saturating_duration_since(asked).as_secs_f32() < beats::DESKTOP_WAIT
+        self.last.is_some() || now.saturating_duration_since(asked).as_secs_f32() < beats::DESKTOP_WAIT
     }
 
     /// Advances to `now` and says where the opening is, or none once it is over.
@@ -125,8 +119,7 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
-    /// The opening, if this window is the first launch's and opens the
-    /// `walkthrough` by itself. The first launch is the only chance it gets.
+    /// The opening, if this is the first launch and it opens the `walkthrough`. It gets no other chance.
     pub(crate) fn first_launch(
         walkthrough: bool,
         setting: AnimationStyle,
@@ -239,8 +232,7 @@ fn corner_gaps(bounds: Bounds<Pixels>, radii: Corners<Pixels>) -> Vec<Vec<Point<
     .collect()
 }
 
-/// `edge`, with the window's rounded corners cut out of it once it reaches past
-/// them, so that nothing is painted beyond the window's curve.
+/// `edge` without the window's rounded corners, so that nothing is painted beyond the window's curve.
 fn without_corners(
     edge: Vec<Point<Pixels>>,
     bounds: Bounds<Pixels>,
@@ -252,8 +244,7 @@ fn without_corners(
     edges
 }
 
-/// Fills `edges` with the amber's three colors, an edge inside another being a hole. A gradient takes two, so
-/// the last one is laid over the first two.
+/// Fills `edges` in two layers, since a gradient takes two colors and the amber has three.
 fn paint_amber(edges: &[Vec<Point<Pixels>>], strength: f32, window: &mut Window) {
     let [light, middle, deep] = AMBER.map(|c| color(c).opacity(strength));
     let layers = [
@@ -278,12 +269,11 @@ impl Workspace {
         true
     }
 
-    /// Whether what the opening opens onto has come and stopped moving.
-    /// `page` says the walkthrough's page is in this frame.
-    pub(crate) fn opening_may_finish(&self, page: bool, still: bool, window: &mut Window, cx: &mut App) -> bool {
+    /// Whether the page it opens onto was in the last frame drawn, with nothing still moving.
+    pub(crate) fn opening_may_finish(&self, still: bool, window: &mut Window, cx: &mut App) -> bool {
         let coming = self.first_run
             || self.is_switching()
-            || (!page && session::blocks(self.snapshot().raw()).any(is_onboarding));
+            || (!self.onboarding_motion.at_rest() && session::blocks(self.snapshot().raw()).any(is_onboarding));
         let logo = Resource::Embedded(APP_LOGO.into());
         // Asked for first, so the picture is on its way before the page is.
         window.get_asset::<ImgResourceLoader>(&logo, cx).is_some() && !coming && still
@@ -292,7 +282,6 @@ impl Workspace {
     /// The opening's frame over everything else in the window.
     pub(crate) fn opening_overlay(
         &mut self,
-        page: bool,
         still: bool,
         radii: Corners<Pixels>,
         animating: &mut bool,
@@ -300,18 +289,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.opening.as_ref()?;
-        let ready = self.opening_may_finish(page, still, window, cx);
+        let ready = self.opening_may_finish(still, window, cx);
         // It is only a picture, so it must not be in the way of anything the user has to hear of or answer.
         let unwanted = window.is_a11y_active() || self.needs_the_user(window);
         let opening = self.opening.as_mut()?;
         let now = cx.background_executor().now();
         // The dark before the robot has no look yet.
-        let look = if unwanted {
+        let look = if unwanted || !opening.clock.in_time(now) {
             None
         } else if self.motion != Style::Off {
             opening.clock.step(ready, now).map(|at| Some(Look::at(at)))
         } else {
-            (cx.has_global::<MotionUnknown>() && opening.clock.waits(now)).then_some(None)
+            cx.has_global::<MotionUnknown>().then_some(None)
         };
         let Some(look) = look else {
             opening.drop_pictures(window);

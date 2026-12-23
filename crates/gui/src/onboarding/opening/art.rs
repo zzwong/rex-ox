@@ -1,5 +1,4 @@
-//! The opening's pictures: the robot cut out of the app icon, the outline of
-//! that cut, and the light on him.
+//! The opening's pictures: the robot cut out of the app icon, his outline, and the light on him.
 
 use std::sync::Arc;
 
@@ -14,13 +13,10 @@ const OUTLINE: &str = include_str!("../../../assets/opening/robot-outline.json")
 
 /// The side of the icon's square in the opening, in every window.
 pub(super) const SIDE: f32 = 330.0;
-/// The middle of that square from the middle of the window. The robot stands
-/// off the middle of his icon, so this is what centers him.
+/// The square's middle from the window's. The robot stands off the middle of his icon, so this centers him.
 const PLACE: Point<f32> = Point { x: 9.0, y: 20.0 };
 
-/// How far past the window the hole grows. He ends 13 times his size in a
-/// 1000 by 800 window, so the last of the edge is gone a few frames before the
-/// end instead of creeping out of a corner.
+/// How far past the window the hole grows, so its edge doesn't creep out of a corner in the last frames.
 const PAST_THE_WINDOW: f32 = 1.756;
 
 /// The glow's reach from the middle of the window.
@@ -58,9 +54,7 @@ impl Outline {
         self.edge.iter().map(|p| eye + point(px(p.x * scale), px(p.y * scale))).collect()
     }
 
-    /// The scale the hole ends at, with every part of the edge outside
-    /// `window`. A corner inside the outline isn't enough: the edge has hollows
-    /// between his horns and under his chin.
+    /// The scale at which all of the edge is outside `window`: it has hollows, so covering the corners isn't enough.
     pub fn covering(&self, window: Bounds<Pixels>) -> f32 {
         let eye = self.eye_in(window);
         let reach = |at: f32, low: Pixels, high: Pixels| match at {
@@ -140,8 +134,7 @@ impl Art {
     }
 }
 
-/// The light behind the robot, for the box [`GLOW`] reaches. It is smooth, so
-/// a small picture drawn large looks the same as a large one.
+/// The light behind the robot, small because it is smooth enough to be drawn at [`GLOW`]'s size.
 pub(super) fn glow(strength: f32) -> Arc<RenderImage> {
     const SCALE: f32 = 10.0;
     let (width, height) = ((GLOW.width * 2.0 / SCALE) as u32, (GLOW.height * 2.0 / SCALE) as u32);

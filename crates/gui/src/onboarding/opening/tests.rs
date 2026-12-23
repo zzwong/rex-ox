@@ -301,6 +301,12 @@ fn it_waits_in_plain_dark_for_the_desktop_and_not_for_long() {
 
         forget();
         launch(cx);
+        cx.background_executor.advance_clock(Duration::from_millis(320));
+        answer(cx, Style::Snappy);
+        assert!(!playing(workspace, cx), "the answer came too late, with no frame in between");
+
+        forget();
+        launch(cx);
         run_frames(cx, 10);
         assert!(covered(cx) && !robot(cx));
         answer(cx, Style::Snappy);
@@ -346,12 +352,24 @@ fn it_waits_for_the_page_and_no_longer_than_two_seconds() {
 fn it_opens_onto_a_page_that_is_drawn_and_still() {
     let name = "it_opens_onto_a_page_that_is_drawn_and_still";
     with_walkthrough(module_path!(), name, Style::Snappy, |workspace, cx| {
-        let mut may = |page, still| {
-            workspace.update(cx, |ws, window, cx| ws.opening_may_finish(page, still, window, cx)).unwrap()
-        };
-        assert!(may(true, true));
-        assert!(!may(true, false), "the page is still moving");
-        assert!(!may(false, true), "the session has a page that isn't drawn yet");
+        assert!(first_launch(workspace, cx));
+        // The robot is about to move when the page does.
+        run_frames(cx, 38);
+        workspace.update(cx, |ws, _, _| ws.onboarding_steps.insert("b1".into(), "appearance".into())).unwrap();
+        let mut held = 0;
+        loop {
+            run_frames(cx, 1);
+            let (at_rest, at) = workspace
+                .update(cx, |ws, _, _| (ws.onboarding_motion.at_rest(), ws.opening.as_ref().unwrap().clock.at))
+                .unwrap();
+            assert!(at <= beats::DIP.from, "it went on while the page was moving");
+            if at_rest {
+                break;
+            }
+            held += 1;
+        }
+        assert!((14..=20).contains(&held), "held for {held} frames");
+        play(workspace, cx);
     });
 }
 
