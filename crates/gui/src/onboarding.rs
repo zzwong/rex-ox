@@ -63,9 +63,6 @@ const WALKTHROUGH_TITLE: &str = "Get started with Rex Ox";
 /// The walkthrough's steps, in the order they go. Empty is the first.
 pub const STEPS: [&str; 5] = ["", "appearance", "agents", "migrate", "finish"];
 /// What the migration page hands a coding agent.
-// The settings file's path is split across two literals because the guard on
-// LIVE_SETTINGS_FIELDS reads every "settings." in the app's source as a field
-// access, and would take it for one.
 pub const MIGRATE_PROMPT: &str = "Help me move my terminal setup to Rex Ox. Look for my existing terminal and \
 multiplexer configuration, such as ~/.config/ghostty/config, ~/.config/kitty/kitty.conf, ~/.config/wezterm, \
 ~/.config/alacritty and ~/.tmux.conf. Summarize the font, theme and key bindings I use, then bring over what Rex Ox \

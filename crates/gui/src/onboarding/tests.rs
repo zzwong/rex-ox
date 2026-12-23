@@ -1,3 +1,8 @@
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex},
+};
+
 use super::*;
 
 #[::core::prelude::v1::test]
@@ -311,10 +316,77 @@ fn appearance_footer_routes_keyboard_and_rejects_a_stale_release() {
     });
 }
 
+/// A text system that keeps every line it is asked to lay out.
+struct Shaped {
+    text: Arc<dyn PlatformTextSystem>,
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl PlatformTextSystem for Shaped {
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> anyhow::Result<()> {
+        self.text.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        self.text.all_font_names()
+    }
+
+    fn font_id(&self, font: &Font) -> anyhow::Result<FontId> {
+        self.text.font_id(font)
+    }
+
+    fn font_metrics(&self, font: FontId) -> FontMetrics {
+        self.text.font_metrics(font)
+    }
+
+    fn typographic_bounds(&self, font: FontId, glyph: GlyphId) -> anyhow::Result<Bounds<f32>> {
+        self.text.typographic_bounds(font, glyph)
+    }
+
+    fn advance(&self, font: FontId, glyph: GlyphId) -> anyhow::Result<Size<f32>> {
+        self.text.advance(font, glyph)
+    }
+
+    fn glyph_for_char(&self, font: FontId, ch: char) -> Option<GlyphId> {
+        self.text.glyph_for_char(font, ch)
+    }
+
+    fn glyph_raster_bounds(&self, glyph: &RenderGlyphParams) -> anyhow::Result<Bounds<DevicePixels>> {
+        self.text.glyph_raster_bounds(glyph)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        glyph: &RenderGlyphParams,
+        bounds: Bounds<DevicePixels>,
+    ) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
+        self.text.rasterize_glyph(glyph, bounds)
+    }
+
+    fn layout_line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
+        self.lines.lock().unwrap().push(text.to_owned());
+        self.text.layout_line(text, size, runs)
+    }
+
+    fn recommended_rendering_mode(&self, font: FontId, size: Pixels) -> TextRenderingMode {
+        self.text.recommended_rendering_mode(font, size)
+    }
+}
+
 #[::core::prelude::v1::test]
 fn the_last_page_names_shortcuts_as_settings_does() {
-    let titles = FINISH_SHORTCUTS.map(|command| crate::commands::shortcut_title(&command));
-    assert_eq!(titles, ["Command Palette", "Change Session", "Split Pane Right"].map(Some));
+    let name = "the_last_page_names_shortcuts_as_settings_does";
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let keep = |text| -> Arc<dyn PlatformTextSystem> { Arc::new(Shaped { text, lines: lines.clone() }) };
+    steps::tests::with_walkthrough_text(module_path!(), name, crate::motion::Style::Off, keep, |workspace, cx| {
+        lines.lock().unwrap().clear();
+        workspace.update(cx, |ws, _, _| ws.onboarding_steps.insert("b1".into(), "finish".into())).unwrap();
+        steps::tests::draw(cx);
+        let shown = lines.lock().unwrap();
+        for title in ["Command Palette", "Change Session", "Split Pane Right"] {
+            assert!(shown.iter().any(|line| line == title), "no {title:?} among {shown:?}");
+        }
+    });
 }
 
 #[::core::prelude::v1::test]

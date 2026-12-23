@@ -131,18 +131,24 @@ pub(crate) fn layout(layout: ToolbarLayout, theme: &Theme) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icons::AppIcons;
 
     #[::core::prelude::v1::test]
     fn every_drawing_loads_as_an_svg() {
+        let load = |path: &str| {
+            let drawing = AppIcons.load(path).unwrap().unwrap_or_else(|| panic!("the app has no {path}"));
+            let drawing = String::from_utf8(drawing.into_owned()).unwrap();
+            assert!(drawing.starts_with("<svg") && drawing.ends_with("</svg>"), "{path}");
+            drawing
+        };
         for scheme in ColorScheme::ALL.iter().copied() {
             let path = format!("{SCHEME_PREFIX}{}.svg", scheme.key());
-            let drawing = String::from_utf8(svg(&path).unwrap()).unwrap();
-            assert!(drawing.starts_with("<svg") && drawing.ends_with("</svg>"));
+            let drawing = load(&path);
             let has = |theme: Theme| drawing.contains(&format!("#{:06x}", theme.bg));
             assert_eq!(has(Theme::paper()), scheme != ColorScheme::Dark, "{path}");
             assert_eq!(has(Theme::kiln()), scheme != ColorScheme::Light, "{path}");
         }
-        assert!(svg(WALLPAPER).is_some());
+        load(WALLPAPER);
         assert!(svg("settings/scheme-other.svg").is_none());
     }
 }
