@@ -538,7 +538,9 @@ fn a_row_under_a_notice_takes_no_drop() {
         release(cx, to);
         ws.update(cx, |ws, _, _| {
             ws.toast("This notification covers the row", true);
-            ws.toast.as_mut().unwrap().start -= Duration::from_millis(300);
+            // Shown at once, and still there however slowly the drag runs.
+            ws.motion = crate::motion::Style::Off;
+            ws.toast.as_mut().unwrap().start += Duration::from_secs(3600);
         })
         .unwrap();
         takes_no_drop(ws, cx, jobs, to, "a notice");
