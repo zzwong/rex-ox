@@ -489,13 +489,32 @@ impl Transaction<'_> {
         session: &str,
         outcome: &mut Option<AttachOutcome>,
     ) -> anyhow::Result<Value> {
+        self.attach_with_hold(session, outcome, HOLD_FOR).await
+    }
+
+    pub(crate) async fn view_for_tab_transfer(&mut self, session: &str) -> anyhow::Result<Value> {
+        if session == self.leases.shown
+            || self.has_hold(session)
+            || self.leases.forward_blocks(session).next().is_some()
+        {
+            return self.socket.read_shown_view(session).await;
+        }
+        self.attach_with_hold(session, &mut None, Duration::ZERO).await
+    }
+
+    async fn attach_with_hold(
+        &mut self,
+        session: &str,
+        outcome: &mut Option<AttachOutcome>,
+        uncertain_hold: Duration,
+    ) -> anyhow::Result<Value> {
         let view = self.socket.attach(session).await;
         *outcome = Some(AttachOutcome::from_result(&view));
         if session != self.leases.shown {
-            if view.is_ok() {
+            if view.is_ok() || (uncertain_hold.is_zero() && view.as_ref().is_err_and(control::is_outcome_unknown)) {
                 self.leases.deadlines.entry(session.to_owned()).or_insert_with(Instant::now);
-            } else if view.as_ref().is_err_and(|e| control::rpc_error_code(e).is_none()) {
-                self.keep_until(session, Instant::now() + HOLD_FOR);
+            } else if !uncertain_hold.is_zero() && view.as_ref().is_err_and(|e| control::rpc_error_code(e).is_none()) {
+                self.keep_until(session, Instant::now() + uncertain_hold);
             }
         }
         view
@@ -568,7 +587,13 @@ impl Transaction<'_> {
         if self.leases.release(session, Instant::now()) {
             // Consume the entry before sending. An unanswered detach may
             // already have taken effect and must not be sent again.
-            let _ = self.socket.call("session.detach", json!({"session_id": session})).await;
+            let result = self.socket.call("session.detach", json!({"session_id": session})).await;
+            if !self.gate.current(self.socket.connection)
+                && AttachOutcome::from_result(&result) == AttachOutcome::LocalFailure
+            {
+                // Resume can release an attachment whose detach never reached the old socket.
+                self.leases.deadlines.insert(session.to_owned(), Instant::now());
+            }
         }
     }
 }

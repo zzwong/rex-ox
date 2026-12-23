@@ -3,7 +3,7 @@ use std::{rc::Rc, time::Instant};
 use gpui_kit::{Bounds, Decorations, Edges, MouseButton, Pixels, Point, Tiling, point, px, size};
 use serde_json::json;
 
-use super::{Area, Axis, Confirmed, Drop, Move, Replied, Scope, TabReorder, Track};
+use super::{Area, Axis, Confirmed, Drop, Move, Replied, Scope, TabReorder, Target, Track};
 use crate::{
     chrome::frame::{WINDOW_SHADOW, client_frame_insets, inset_frame},
     motion::{Feel, Spring, Style},
@@ -45,8 +45,8 @@ impl Lane {
         if self.state.scope_changed(live) {
             self.state.cancel();
         }
-        self.state.release(pointer, self.visible, live.map_or("", |scope| scope.session.as_str()), |labels, scope| {
-            if eligible { labels.target_rect(scope, pointer) } else { None }
+        self.state.release(pointer, self.visible, live.map_or("", |scope| scope.session.as_str()), |labels, source| {
+            if eligible { labels.target_rect("host", source, pointer) } else { None }
         })
     }
 
@@ -191,7 +191,12 @@ fn a_held_tab_only_transfers_on_release_and_never_also_reorders() {
     assert!(!lane.state.any_pending());
     assert_eq!(
         lane.release(target, Some(&scope()), true),
-        Some(Drop::Transfer { scope: scope(), tab: "a".into(), destination: "folded".into() })
+        Some(Drop::Transfer {
+            scope: Some(scope()),
+            source: "s".into(),
+            tab: "a".into(),
+            target: Target { host: "host".into(), session: "folded".into(), before: None, slot: false }
+        })
     );
     assert_eq!(lane.release(target, Some(&scope()), true), None);
 }

@@ -227,6 +227,13 @@ fn older_gui_images_block_even_after_pruning_but_a_tui_does_not() {
         assert!(Command::new("/bin/cp").arg("/bin/sleep").arg(&path).status().unwrap().success());
         let mut child = Command::new(&path).arg("5").spawn().unwrap();
         let pid = child.id().to_string();
+        let image = path.canonicalize().unwrap();
+        // Spawn can return while /proc still names this test's own executable.
+        wait(Duration::from_secs(2), || match fs::read_link(format!("/proc/{pid}/exe")) {
+            Ok(exe) if exe == image => Ok(()),
+            _ => Err(io::ErrorKind::WouldBlock.into()),
+        })
+        .unwrap();
         for root in [data, other.path()] {
             symlink(format!("/proc/{pid}"), root.join(&pid)).unwrap();
         }

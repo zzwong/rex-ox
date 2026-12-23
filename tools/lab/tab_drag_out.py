@@ -345,12 +345,15 @@ class DragCheck(Smoke):
     def move(self, target):
         self.keys(f"move:{target[0]},{target[1]}")
 
-    def drag_motion(self, start, target):
-        if self.recording:
-            for step in range(1, 10):
-                self.move(tuple(a + (b - a) * step // 10 for a, b in zip(start, target)))
-                time.sleep(0.04)
+    def drag_motion(self, start, target, *, slow=False):
+        distance = max(abs(b - a) for a, b in zip(start, target))
+        steps = (distance + 3) // 4 if slow else 10 if self.recording else 1
+        for step in range(1, steps):
+            self.move(tuple(a + (b - a) * step // steps for a, b in zip(start, target)))
+            time.sleep(0.04)
         self.move(target)
+        if slow:
+            time.sleep(0.04)
 
     # These gestures depend on backend internals to inject uninterrupted input and hide the source.
     def release(self):
@@ -416,7 +419,7 @@ class DragCheck(Smoke):
                 self.move((r.x + r.w - 50, target[1]))
             if case == "return" and self.args.window_state != "floating":
                 self.move((x, frame.y + 2))
-            self.drag_motion(start, target)
+            self.drag_motion(start, target, slow=case == "transfer")
             if case == "return":
                 self.drag_motion(target, neighbor)
             elif case == "escape":
@@ -724,7 +727,8 @@ class ProductDrag(DragCheck):
                 raise Failed("the GNOME pointer did not reach the control")
         time.sleep(0.15)
 
-    def product_case(self, layout, case, tab, neighbor=None, *, existing=None, capture=None, unprimed=None):
+    def product_case(self, layout, case, tab, neighbor=None, *, existing=None, capture=None, unprimed=None,
+                     slot=None):
         lane = "sidebar" if layout in ("left", "right") else "toolbar"
         self.display.activate(self.source)
         self.surface = self.buffer(self.source)
@@ -832,9 +836,11 @@ class ProductDrag(DragCheck):
             self.wait_for("the inside drop to change the tab order", lambda:
                           [item["window_id"] for item in self.view(self.sid)["windows"]] == order)
             if case == "transfer":
-                self.wait_for("transfer to the session label", lambda: [item["window_id"] for item in
-                              self.view(self.peer_session)["windows"]] ==
-                              [item["window_id"] for item in destination["windows"]] + [tab])
+                landed = [item["window_id"] for item in destination["windows"]]
+                landed.insert(len(landed) if slot is None else slot, tab)
+                self.wait_for("transfer to the session label or slot", lambda: [item["window_id"] for item in
+                              self.view(self.peer_session)["windows"]] == landed)
+                info["slot"] = slot
         else:
             time.sleep(0.45)
             need(self.tab_window() is None, "a cancelled drag opened a tab window")
@@ -860,6 +866,85 @@ class ProductDrag(DragCheck):
              requests=requests, **info)
         if case == "transfer":
             self.show_cached_tab(self.sid, before["active_window_id"])
+
+    def slot_drops(self, layout, tab, before):
+        """Drop at the top, middle and end of the peer's rows, putting the tab back each time."""
+        if len(self.peer_tabs()) < 2:
+            self.cli(["window", "new", "-s", PEER_SESSION])
+            self.wait_for("a second peer tab", lambda: len(self.peer_tabs()) == 2)
+            time.sleep(0.6)
+        peers = self.peer_tabs()
+        for slot, row, part in ((0, 0, 0.25), (1, 1, 0.25), (len(peers), -1, 0.75)):
+            self.surface = self.buffer(self.source)
+            rect = self.bounds.wait_for(f"cached:{len(self.peer_session)}:{self.peer_session}:{peers[row]}")
+            target = self.surface.x + rect.center[0], self.surface.y + rect.y + int(rect.h * part)
+            self.product_case(layout, "transfer", tab, target, slot=slot)
+            sample = self.fixtures[tab].sample(time.monotonic() + 8, self.lab.check_interrupt)
+            need(sample.counts == (0, 0, 0), "the slot drop sent terminal input")
+            self.bounds.wait_gone("w:" + tab)
+            self.observer.call("session.transfer_window", session_id=self.peer_session, window_id=tab,
+                               to_session_id=self.sid, before_window_id=before, focus=False)
+            self.bounds.wait_for("w:" + tab)
+            time.sleep(0.6)
+
+    def hidden_drops(self, layout, tab, before):
+        """Move the same running tab from hidden to hidden, then into the shown session."""
+        def terminal_state(session, pane):
+            process = self.observer.call("block.method", session_id=session, block_id=pane, method="process", args={})
+            return process["child"]["pid"], self.cli(["capture", "-s", session, "-b", pane, "--trim"])
+
+        label = "Lab Transit"
+        self.cli(["new", label, "-c", str(self.lab.home), "--", "/bin/sh", "-i"])
+        transit = next(s["session_id"] for s in self.sessions() if s["label"] == label)
+        self.observer.call("session.attach", session_id=transit)
+        try:
+            for source, destination, anchor in ((self.peer_session, transit, None), (transit, self.sid, before)):
+                self.surface = self.buffer(self.source)
+                if anchor is None:
+                    target = self.center("s:" + destination)
+                else:
+                    rect = self.bounds.wait_for("w:" + anchor)
+                    target = self.surface.x + rect.center[0], self.surface.y + rect.y + rect.h // 4
+                start = self.center(f"cached:{len(source)}:{source}:{tab}")
+                self.move_to_control(start)
+                attached = self.resources()[2][source]
+                origin = View.read(self.observer, source)
+                active = {sid: self.view(sid)["active_window_id"] for sid in (source, destination, self.sid)}
+                order = [row["window_id"] for row in self.view(destination)["windows"]]
+                order.insert(len(order) if anchor is None else order.index(anchor), tab)
+                fixture = self.fixtures[tab]
+                sample = fixture.sample(time.monotonic() + 8, self.lab.check_interrupt)
+                (pane,) = origin.panes[tab]
+                pid, output = terminal_state(source, pane)
+                need(pid > 0 and output.strip(), "missing process or output before the hidden drop")
+                positions = {actor: len(path.read_text()) for actor, path in self.audits.items()}
+                self.drag("sidebar", "transfer", start, target, False)
+                self.wait_for("the hidden tab to land", lambda:
+                              [row["window_id"] for row in self.view(destination)["windows"]] == order)
+                self.wait_for("the temporary attachment to go away", lambda: self.resources()[2][source] == attached)
+                self.bounds.wait_gone(f"cached:{len(source)}:{source}:{tab}")
+                self.bounds.wait_for("w:" + tab)
+                self.wait_for("the hidden move to select the moved tab", lambda:
+                              self.view(destination)["active_window_id"] == tab)
+                need(all(self.view(sid)["active_window_id"] == wid for sid, wid in active.items() if sid != destination),
+                     "the drop changed another session's active tab")
+                landed = View.read(self.observer, destination)
+                need(landed.panes[tab] == origin.panes[tab], "the drop changed the moved tab's panes")
+                need(terminal_state(destination, pane) == (pid, output), "the drop changed the pane's process or output")
+                after = fixture.sample(time.monotonic() + 8, self.lab.check_interrupt)
+                need(after.counts == sample.counts == (0, 0, 0), "the hidden drop sent terminal input")
+                requests = self.requests(positions)
+                source_requests = requests["A"]
+                mutations = [name for name in source_requests if name not in TRANSFER_FOLLOWUPS | LOCAL_WINDOW_FOLLOWUPS]
+                need(mutations[:4] == ["session.attach", "session.transfer_window", "session.detach", "session.focus_window"]
+                     and all(name in TRANSFER_SWITCH - {"session.focus_window"} for name in mutations[4:]),
+                     f"unexpected hidden drop requests: {requests}")
+                emit(phase="product", backend=self.backend, revision=self.args.revision, layout=layout,
+                     case="hidden-to-hidden" if anchor is None else "hidden-to-shown", status="pass", requests=requests)
+                if destination != self.sid:
+                    self.show_cached_tab(self.sid, active[self.sid])
+        finally:
+            self.observer.call("session.destroy", session_id=transit)
 
     def check_existing(self, case, tab, other, wid):
         lane = "sidebar" if self.layout in ("left", "right") else "toolbar"
@@ -1024,9 +1109,11 @@ class ProductDrag(DragCheck):
             self.product_case(layout, "below", alpha)
             self.surface = self.buffer(self.source)
             self.product_case(layout, "reorder", beta, self.center(prefix + alpha))
-            if layout == "left":
+            if layout in ("left", "right"):
+                self.slot_drops(layout, beta, alpha)
                 self.surface = self.buffer(self.source)
                 self.product_case(layout, "transfer", beta, self.center("s:" + self.peer_session))
+                self.hidden_drops(layout, beta, alpha)
             if self.backend == "x11" and layout == "above":
                 self.product_case(layout, "lost", beta)
 

@@ -560,6 +560,7 @@ impl Workspace {
             .rev()
             .map(|(_, text)| {
                 div()
+                    .occlude()
                     .max_w(px(max_w))
                     .px(px(14.0))
                     .py(px(8.0))
@@ -658,7 +659,7 @@ fn tab_transfer_refusal(why: NotSent) -> Refusal {
     match why {
         NotSent::Unavailable(why) => tab_move_refusal(why),
         NotSent::NotReady => refused(TAB_MOVE_NOT_READY),
-        NotSent::Disconnected => refused(why.message()),
+        NotSent::Disconnected | NotSent::OtherHost | NotSent::Closing => refused(why.message()),
     }
 }
 
