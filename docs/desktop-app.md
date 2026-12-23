@@ -757,6 +757,12 @@ toolbar above or below the panes, or in a sidebar on the left or right of
 the window. Below the panes, the toolbar moves the window and holds its
 buttons, and what it opens opens upward. On the right, the title row's
 sidebar toggle sits over the sidebar, beside the window's buttons.
+Changing **Toolbar layout** puts the toolbar or sidebar and the pane area
+in their new places on the first frame. Visible tabs and the walkthrough
+page move with them. Terminal text follows **Smooth terminal resizing**, as
+when you resize the window. With it off, a smaller pane can clip the old
+grid until Rex resizes it. **Toggle Sidebar** still animates.
+
 **Settings > Interface > Window** lets you set **Sidebar text size** to
 System, 14 pt or 15 pt. Use the reset arrow to return to System. Titles,
 rename fields and **Activity** rows follow the size without changing the
@@ -1070,8 +1076,14 @@ the main window closes. It doesn't reopen when you relaunch the app.
 
 ### Empty sessions and appearance
 
-An empty session offers **New Tab** and **Close Session**. The palette also
-switches between light and dark, or back to following the desktop.
+An empty session shows "Nothing open in" and its name, with **New Tab** and
+**Close Session** below. **New Tab** shows its shortcut if it has one. The
+Rex Ox robot above the name takes the window's color and hides when the
+window is too short for it. With **High Contrast** on, the robot is a flat
+shape with no shadows.
+
+The palette also switches between light and dark, or back to following the
+desktop.
 
 ### Pointer, selection and Find
 
@@ -1110,13 +1122,29 @@ without a prompt. To skip the prompt, turn off
 Use **Move Pane to Tab…** or **Move Pane to New Tab** to move a pane
 between tabs.
 
-To move a tiled pane, hover over its header while another pane has focus
-(or in a single-pane tab), then drag the four-arrow handle. Drop near an
-edge of another tile to make an equal split there without rebalancing the
-others, or drop in the center of a tile in the same tab to swap the two
-panes without changing split ratios or focus. The blue preview shows a half
-tile for a split and the whole tile for a swap. Clicking the handle without
-dragging focuses the pane.
+In the main workspace, hover over the icon or title of a tiled pane that
+can be moved. The icon changes to four arrows, and one pill appears around
+the icon and title. Drag the pill. Drop near an edge of another tile to make
+an equal split there without rebalancing the others, or drop in the center
+of a tile in the same tab to swap the two panes without changing split
+ratios or focus. The blue preview shows a half tile for a split and the
+whole tile for a swap.
+
+Clicking the pill without dragging focuses the pane, and double-clicking it
+renames the pane. In a narrow pane the title shortens to leave room for the
+header buttons, and the pill holds only the icon when no title fits. With
+**Toolbar layout** set to **Left** or **Right**, dragging the empty part of a
+header moves the window.
+
+Rest the pointer on a pane's icon or title to read the full title. This
+works for tiled, zoomed and floating panes, even if the pane can't be moved
+or its tab is in its own window. The card wraps long titles. It shows the
+folder, and the host label for a pane on another host, unless the title
+already ends with them. Text that doesn't fit in the card ends with an
+ellipsis, and a very short window leaves out the folder, then the host
+label. Scrolling, clicking or pressing a key closes the card until you move
+the pointer again. It also closes when something covers the title or the
+window loses focus.
 
 Within the same session, you can also drag a pane to another tab:
 
@@ -1145,6 +1173,18 @@ invalid release leaves the layout unchanged. If Rex refuses or doesn't
 confirm a drop, `rex-gui` reports it and refreshes the view without
 retrying; check the refreshed layout before trying a cross-tab drop again,
 because a multi-step route can leave a partial change.
+
+When you drop a pane into a new tab, `rex-gui` pauses input in the main window
+once Rex has made the tab, until the window shows the pane there. It discards
+keys typed during the pause, as it does when you switch tabs. If Rex refuses
+the drop, typing resumes in the tab you started from. If Rex doesn't answer,
+this pause ends after a new read of the session, or after 30 seconds at the
+latest. Typing can still wait after that, for example while the window
+refreshes the session. If Rex stops answering partway through a drop, check
+which pane has focus before you type: a key can reach a pane the window
+doesn't show. The pause doesn't apply to tab and pane windows. While one is
+open, typing in the main window is paused for the whole of a drop into
+another tab, and the 30-second limit doesn't apply.
 
 A pane that changes size can reflow before the server applies the new size:
 while a gap or the sidebar edge is dragged, a pane is split or zoomed, the

@@ -70,7 +70,7 @@ pub(crate) fn terminal_title(
     Some(format!("{} {}", process.name, title_directory(cwd, home)))
 }
 
-fn title_directory(cwd: &str, home: Option<&str>) -> String {
+pub(crate) fn title_directory(cwd: &str, home: Option<&str>) -> String {
     let Some(home) = home.filter(|home| !home.is_empty()) else { return cwd.to_owned() };
     let prefix = home.trim_end_matches('/');
     if !cwd.is_empty() && cwd.trim_end_matches('/') == prefix {

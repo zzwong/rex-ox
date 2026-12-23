@@ -7,7 +7,7 @@ use gpui_kit::{
 
 use rex_core::view::{SessionView, Window as ViewTab};
 
-use super::{Drag, SurfaceKey, Workspace, pane_gestures::ReleaseSuppression};
+use super::{Command, Drag, SurfaceKey, Workspace, pane_gestures::ReleaseSuppression};
 use crate::{
     history::Location,
     stage::{RADIUS, float_drawn_bounds},
@@ -46,6 +46,7 @@ pub struct Capture {
     area: Bounds<Pixels>,
     title: SharedString,
     press: Point<Pixels>,
+    rename_on_click: bool,
     pointer: Option<Point<Pixels>>,
     started: bool,
     other_button_released: bool,
@@ -222,19 +223,19 @@ impl Workspace {
             return false;
         }
         let Some(window) = self.stage_tab().filter(|w| !zoomed(*w)) else { return false };
-        if self.surface.stage_window.as_deref() != window.id() || self.surface.placement.float_of(block).is_some() {
-            return false;
-        }
-        self.focused_block().as_deref() != Some(block) || window.blocks().count() == 1
+        self.surface.stage_window.as_deref() == window.id() && self.surface.placement.float_of(block).is_none()
+    }
+
+    pub(crate) fn can_arm_tiled_drag(&self, block: &str) -> bool {
+        self.surface.stage_frame.is_some()
+            && self.can_drag_tiled(block)
+            && !self.was_destroyed()
+            && !self.tiled_drag_obscured()
+            && self.last_direct_epoch() == self.accepted_epoch()
     }
 
     pub(crate) fn arm_tiled_drag(&mut self, source: String, at: Point<Pixels>) -> bool {
-        if self.surface.stage_frame.is_none()
-            || !self.can_drag_tiled(&source)
-            || self.was_destroyed()
-            || self.tiled_drag_obscured()
-            || self.last_direct_epoch() != self.accepted_epoch()
-        {
+        if !self.can_arm_tiled_drag(&source) {
             return false;
         }
         let Some(window) = self.stage_tab().and_then(|tab| tab.id()).map(str::to_owned) else { return false };
@@ -243,6 +244,7 @@ impl Workspace {
         self.sidebar_top_press = None;
         self.title_press = false;
         let title = self.block_presentation(&source).title.into();
+        let rename_on_click = self.take_double_click(&format!("header:{source}"));
         self.surface.drag = Some(Drag::Tiled(Box::new(Capture {
             surface: self.surface.key,
             connection: self.accepted_epoch(),
@@ -257,6 +259,7 @@ impl Workspace {
             area: self.surface.stage_area,
             title,
             press: at,
+            rename_on_click,
             pointer: Some(at),
             started: false,
             other_button_released: false,
@@ -373,9 +376,14 @@ impl Workspace {
                 .or_else(|| stage_hovered.then(|| self.tiled_target(&capture, at, window).map(|hit| hit.0)).flatten())
         }) {
             Release::Cancel => {}
+            Release::Focus if capture.rename_on_click => {
+                self.command_on(&capture.source, Command::RenamePane, window, cx);
+            }
             Release::Focus => {
+                self.record_click(&format!("header:{}", capture.source), false);
                 self.surface.focus.focus(window, cx);
                 self.close_find(window, cx);
+                self.clear_pointer_selections(&capture.source);
                 self.focus_pane(&capture.source, cx);
             }
             Release::Drop(target) => self.enqueue_pane_drop(&capture, target, at),
