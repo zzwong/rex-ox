@@ -1854,18 +1854,34 @@ leaves the visible window frame, the tab stays in its original slot, even
 if you return over a different tab or a session label before releasing.
 The window shadow counts as outside. Press Escape to cancel a drag.
 In the Left or Right sidebar, drag a tab from the shown session onto another
-session's label to move it to the end of that session. You can drop onto a
-collapsed session. Once Rex confirms the move, the window shows the moved
-tab unless you navigated elsewhere or the connection changed. This requires
-Rex API r22 or later and at least two tabs in the source session.
-While the pointer is above or below the tab's own list, within the width of
-the sidebar's rows, the tab rests in its slot. A label is highlighted only
-if the tab can move there. The + and chevron buttons beside a label don't
-take a drop. When you drop on another session's label and `rex-gui` can tell
-that the move isn't allowed, a notice says why and the move isn't requested.
-For example, tabs can't move to another host, and a tab from a session the
-window isn't showing can't move until you show that session. Rex can still
-refuse a move that was requested, and a notice says so.
+session's label to move it to the end of that session, or between that
+session's tabs to choose its place. Once Rex confirms the move, the window
+shows the moved tab unless you navigated elsewhere or the connection changed.
+Over another session's tabs, a line shows where the tab will land:
+above a row while the pointer is in its upper half, below it in the lower
+half. The lower half of the last row, and the **No tabs** row of an empty
+session, mean the end. A row at the edge of the list takes a drop only where
+its line is in view. You can drop onto a collapsed session's label, but
+dragging over it doesn't open it. Dragging doesn't scroll the list either.
+Right after a tab moves into a session, you can't drop another between that
+session's tabs until the list updates. A drop there shows a notice and, if
+the last read of the list failed, starts another. The label still takes a
+drop.
+
+Moving a tab this way requires Rex API r22 or later and at least two tabs in
+the source session. While the pointer is above or below the tab's own list,
+within the width of the sidebar's rows, the tab rests in its slot. A label
+is highlighted, or a line appears, only if the tab can move there. The + and
+chevron buttons beside a label, a row's close button, and the
+**Loading tabs…** and **Tabs unavailable** rows don't take a drop. When you
+drop on another session's label or tabs and `rex-gui` can tell that the move
+isn't allowed, a notice says why and the move isn't requested. For example,
+tabs can't move to another host, and a tab from a session the window isn't
+showing can't move until you show that session. Rex can still refuse a move
+that was requested, such as when the tab below the line has closed or moved.
+A notice says the move failed, the tab stays where it was, and `rex-gui`
+doesn't try again.
+
 On another host you can expand a session, see a tab's activity, mute and
 unread marks, and choose it. **New Tab** on another host opens that host
 with the new tab selected. Confirming **Close Tab** switches to its host and

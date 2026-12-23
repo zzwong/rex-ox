@@ -15,7 +15,7 @@ mod picker;
 
 fn job(connection: u64) -> TransferTab {
     let attention = crate::attention::Store::at(None, "fake-transfer").capture_tab_transfer("s", "w", "d");
-    TransferTab { connection, source: "s".into(), tab: "w".into(), destination: "d".into(), attention }
+    TransferTab { connection, source: "s".into(), tab: "w".into(), destination: "d".into(), before: None, attention }
 }
 
 fn view(session: &str, revision: u64, tabs: &[&str]) -> Value {
@@ -141,7 +141,7 @@ fn a_lost_transfer_reply_warns_the_origin_after_the_link_goes_down() {
         let (queue, mut jobs) = ordered_queue::channel();
         ws.update(cx, |ws, _, cx| {
             setup_source(ws, &ctl, rt.handle(), queue);
-            ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), cx);
+            ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, cx);
         })
         .unwrap();
         let Ok(Ordered::TransferTab(transfer, None)) = jobs.try_recv() else { panic!("drop was not submitted") };
@@ -381,7 +381,7 @@ fn only_a_confirmed_tab_transfer_follows_the_tab() {
             assert!(!ws.is_switching());
             assert!(jobs.try_recv().is_err(), "an unconfirmed move was retried");
 
-            ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "other".into(), "d".into(), cx);
+            ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "other".into(), "d".into(), None, cx);
             assert!(jobs.try_recv().is_ok());
             assert!(!ws.is_switching(), "a drop followed before confirmation");
             ws.tab_transferred(stamp, Outcome::Moved { source_revision: 5, destination_revision: 11 }, cx);
@@ -413,7 +413,7 @@ fn a_destination_window_takes_the_flags_even_if_it_saw_the_move_before_confirmat
                     setup_source(ws, &ctl, rt.handle(), queue);
                     ws.attention = crate::attention::Store::at(Some(path.clone()), ws.endpoint());
                     ws.attention.set_tab("s", "w", flags);
-                    ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), cx);
+                    ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), None, cx);
                 })
                 .unwrap();
             let dest = open_test_workspace(rt.handle(), cx);
@@ -524,10 +524,10 @@ fn acknowledgment_carries_pruned_flags_and_rejects_old_shown_cached_and_switch_v
                     assert!(!ws.can_transfer_tab(&scope, "w"));
                     ws.tab_transfers.finish_new_window(stamp);
                     let navigated = Scope { navigation: scope.navigation + 1, ..scope.clone() };
-                    ws.transfer_tab_to_session(navigated, "w".into(), "d".into(), cx);
-                    ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "missing".into(), cx);
+                    ws.transfer_tab_to_session(navigated, "w".into(), "d".into(), None, cx);
+                    ws.transfer_tab_to_session(scope.clone(), "w".into(), "missing".into(), None, cx);
                     assert!(rx.try_recv().is_err());
-                    ws.transfer_tab_to_session(scope, "w".into(), "d".into(), cx);
+                    ws.transfer_tab_to_session(scope, "w".into(), "d".into(), None, cx);
                     assert!(matches!(rx.try_recv(), Ok(Ordered::TransferTab(..))));
                     assert!(ws.tab_for_new_window(Some("w")).is_err());
                     ws.on_view(view("s", 4, &["other"]));

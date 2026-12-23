@@ -543,7 +543,7 @@ impl Workspace {
                     .gap(px(4.0))
                     .child(new_tab)
                     .children(chevron);
-                let buttons = self.tab_reorder.cover_session_name(buttons).into_any_element();
+                let buttons = self.tab_reorder.cover_drops(buttons).into_any_element();
                 Some(row_end_overlay([buttons], row_fill(theme, hover), hover, true))
             } else {
                 None
@@ -583,8 +583,9 @@ impl Workspace {
             } else {
                 label.into_any_element()
             };
+            let slot_line = self.takes_dragged_tab(&host.canonical, &s.id, true).then(|| color(slot_line_color(theme)));
             let label = if in_sidebar && !leaving && !renaming && !activity_full {
-                let wash = self.takes_dragged_tab(&host.canonical, &s.id).then(|| alpha(theme.accent, 0.30));
+                let wash = self.takes_dragged_tab(&host.canonical, &s.id, false).then(|| alpha(theme.accent, 0.30));
                 self.tab_reorder.session_label(label, &host.canonical, &s.id, wash)
             } else {
                 label
@@ -637,7 +638,9 @@ impl Workspace {
                 crate::sidebar::FilteredSessionStatus::Loading => {
                     loading_above |= active_row_ix.is_none() && self.sidebar_host_loading(host);
                     let key = row_key(host, multi_host, &format!("loading:{}", s.id));
-                    rows.push(quiet_sidebar_row(key, "Loading tabs…", title_x, row_h, insets, theme));
+                    rows.push(
+                        quiet_sidebar_row(key, "Loading tabs…", title_x, row_h, insets, theme).into_any_element(),
+                    );
                     y += row_step;
                 }
                 crate::sidebar::FilteredSessionStatus::Unavailable(_) => {
@@ -685,13 +688,21 @@ impl Workspace {
                 crate::sidebar::FilteredSessionStatus::Loaded(matched_tabs) if !current => {
                     if matched_tabs.is_empty() {
                         let key = row_key(host, multi_host, &format!("empty:{}", s.id));
-                        rows.push(quiet_sidebar_row(key, "No tabs", title_x, row_h, insets, theme));
+                        rows.push(
+                            quiet_sidebar_row(key, "No tabs", title_x, row_h, insets, theme)
+                                .when(!s.collapsed, |d| {
+                                    let slots = &self.tab_reorder;
+                                    d.children(slots.drop_slots(&host.canonical, &s.id, None, None, slot_line))
+                                })
+                                .into_any_element(),
+                        );
                         y += row_step;
                     } else {
                         let step = row_step / scale;
                         let lane =
                             TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
-                        for (i, m) in matched_tabs.into_iter().enumerate() {
+                        let mut tabs = matched_tabs.into_iter().enumerate().peekable();
+                        while let Some((i, m)) = tabs.next() {
                             let wid = m.tab.window_id.clone();
                             let (position, lifted, moving) =
                                 lane.as_ref().map_or((i as f32 * step, false, false), |lane| {
@@ -799,6 +810,16 @@ impl Workspace {
                                     .children(icon_group)
                                     .child(label)
                                     .children(close)
+                                    .when(!lifted && !s.collapsed, |d| {
+                                        let next = tabs.peek().map(|(_, m)| m.tab.window_id.as_str());
+                                        d.children(self.tab_reorder.drop_slots(
+                                            &host.canonical,
+                                            &s.id,
+                                            Some(&wid),
+                                            next,
+                                            slot_line,
+                                        ))
+                                    })
                                     .when(host.is_current, |d| {
                                         d.on_mouse_down(
                                             MouseButton::Right,
@@ -1039,6 +1060,11 @@ impl Workspace {
                                 .children(restore)
                                 .children(close)
                                 .children(hint)
+                                .when(!lifted && !s.collapsed, |d| {
+                                    // Every drop on the shown session is refused, so where it would land doesn't matter.
+                                    let slots = &self.tab_reorder;
+                                    d.children(slots.drop_slots(&host.canonical, &s.id, Some(&wid), None, slot_line))
+                                })
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
@@ -1441,6 +1467,16 @@ fn row_fill(theme: &Theme, hover: f32) -> u32 {
     crate::themes::mix(theme.chrome, theme.raised, 0.7 * hover)
 }
 
+/// The shade nearest the accent that reads on both the lit row the line is drawn on and the plain row beside it.
+pub(crate) fn slot_line_color(theme: &Theme) -> u32 {
+    use crate::themes::{contrast_ratio, mix};
+    let (plain, lit) = (theme.chrome, row_fill(theme, 1.0));
+    let worst = |shade: u32| contrast_ratio(shade, plain).min(contrast_ratio(shade, lit));
+    let shades = (0..=20).flat_map(|step| [0x000000, 0xffffff].map(|end| mix(theme.accent, end, step as f32 / 20.0)));
+    let readable = shades.clone().find(|shade| worst(*shade) >= 3.0);
+    readable.or_else(|| shades.max_by(|a, b| worst(*a).total_cmp(&worst(*b)))).unwrap_or(theme.accent)
+}
+
 /// The end of a tab row, measured in from the row's right edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct TabRowEnd {
@@ -1502,9 +1538,10 @@ fn quiet_sidebar_row(
     row_h: f32,
     (left, right): (Pixels, Pixels),
     theme: &Theme,
-) -> AnyElement {
+) -> Stateful<Div> {
     div()
         .id(SharedString::from(id))
+        .relative()
         .h(px(row_h))
         .ml(left)
         .mr(right)
@@ -1515,7 +1552,6 @@ fn quiet_sidebar_row(
         .text_size(px(12.0))
         .text_color(color(theme.faint))
         .child(text)
-        .into_any_element()
 }
 
 fn sidebar_tab_label(title: &str, positions: &[usize], base_color: Hsla, theme: &Theme) -> Div {

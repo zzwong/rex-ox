@@ -560,6 +560,7 @@ impl Workspace {
             .rev()
             .map(|(_, text)| {
                 div()
+                    .occlude()
                     .max_w(px(max_w))
                     .px(px(14.0))
                     .py(px(8.0))

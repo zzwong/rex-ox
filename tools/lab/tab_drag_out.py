@@ -727,7 +727,8 @@ class ProductDrag(DragCheck):
                 raise Failed("the GNOME pointer did not reach the control")
         time.sleep(0.15)
 
-    def product_case(self, layout, case, tab, neighbor=None, *, existing=None, capture=None, unprimed=None):
+    def product_case(self, layout, case, tab, neighbor=None, *, existing=None, capture=None, unprimed=None,
+                     slot=None):
         lane = "sidebar" if layout in ("left", "right") else "toolbar"
         self.display.activate(self.source)
         self.surface = self.buffer(self.source)
@@ -835,9 +836,11 @@ class ProductDrag(DragCheck):
             self.wait_for("the inside drop to change the tab order", lambda:
                           [item["window_id"] for item in self.view(self.sid)["windows"]] == order)
             if case == "transfer":
-                self.wait_for("transfer to the session label", lambda: [item["window_id"] for item in
-                              self.view(self.peer_session)["windows"]] ==
-                              [item["window_id"] for item in destination["windows"]] + [tab])
+                landed = [item["window_id"] for item in destination["windows"]]
+                landed.insert(len(landed) if slot is None else slot, tab)
+                self.wait_for("transfer to the session label or slot", lambda: [item["window_id"] for item in
+                              self.view(self.peer_session)["windows"]] == landed)
+                info["slot"] = slot
         else:
             time.sleep(0.45)
             need(self.tab_window() is None, "a cancelled drag opened a tab window")
@@ -863,6 +866,26 @@ class ProductDrag(DragCheck):
              requests=requests, **info)
         if case == "transfer":
             self.show_cached_tab(self.sid, before["active_window_id"])
+
+    def slot_drops(self, layout, tab, before):
+        """Drop at the top, middle and end of the peer's rows, putting the tab back each time."""
+        if len(self.peer_tabs()) < 2:
+            self.cli(["window", "new", "-s", PEER_SESSION])
+            self.wait_for("a second peer tab", lambda: len(self.peer_tabs()) == 2)
+            time.sleep(0.6)
+        peers = self.peer_tabs()
+        for slot, row, part in ((0, 0, 0.25), (1, 1, 0.25), (len(peers), -1, 0.75)):
+            self.surface = self.buffer(self.source)
+            rect = self.bounds.wait_for(f"cached:{len(self.peer_session)}:{self.peer_session}:{peers[row]}")
+            target = self.surface.x + rect.center[0], self.surface.y + rect.y + int(rect.h * part)
+            self.product_case(layout, "transfer", tab, target, slot=slot)
+            sample = self.fixtures[tab].sample(time.monotonic() + 8, self.lab.check_interrupt)
+            need(sample.counts == (0, 0, 0), "the slot drop sent terminal input")
+            self.bounds.wait_gone("w:" + tab)
+            self.observer.call("session.transfer_window", session_id=self.peer_session, window_id=tab,
+                               to_session_id=self.sid, before_window_id=before, focus=False)
+            self.bounds.wait_for("w:" + tab)
+            time.sleep(0.6)
 
     def check_existing(self, case, tab, other, wid):
         lane = "sidebar" if self.layout in ("left", "right") else "toolbar"
@@ -1028,6 +1051,7 @@ class ProductDrag(DragCheck):
             self.surface = self.buffer(self.source)
             self.product_case(layout, "reorder", beta, self.center(prefix + alpha))
             if layout in ("left", "right"):
+                self.slot_drops(layout, beta, alpha)
                 self.surface = self.buffer(self.source)
                 self.product_case(layout, "transfer", beta, self.center("s:" + self.peer_session))
             if self.backend == "x11" and layout == "above":
