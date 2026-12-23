@@ -34,7 +34,7 @@ pub(crate) use presentation::LAID_OUT_NEW_SESSION_HINT;
 #[allow(unused_imports, reason = "keep the switcher::row_layout path")]
 pub use presentation::row_layout;
 use presentation::{HEADER_H, MAX_LIST_H, ROW_H};
-pub(crate) use presentation::{PickerLabels, PickerRow, PickerSpeech};
+pub(crate) use presentation::{PickerLabels, PickerRow, PickerSpeech, duplicate_session_suffixes};
 #[cfg(test)]
 use shortcuts::session_shortcuts;
 use shortcuts::{NumberedKey, SessionShortcuts};

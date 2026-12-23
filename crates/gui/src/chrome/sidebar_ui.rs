@@ -435,6 +435,7 @@ impl Workspace {
             .text_color(color(theme.muted))
             .hover(|d| d.bg(alpha(theme.danger, crate::header::CLOSE_HOVER_WASH)).text_color(color(theme.danger)))
             .child(compact(IconName::X))
+            .map(|d| self.tab_reorder.cover_drops(d))
             .when_some(drop_target, |d, tab| self.watch_pane_drop_close(d, tab))
             .on_mouse_down(MouseButton::Left, {
                 let key = guard_key.clone();

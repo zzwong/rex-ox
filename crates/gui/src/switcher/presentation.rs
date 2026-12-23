@@ -5,7 +5,7 @@ use gpui_kit::{component::input::Input, prelude::*, *};
 mod accessibility;
 
 use accessibility::picker_option;
-pub(crate) use accessibility::{PickerLabels, PickerSpeech};
+pub(crate) use accessibility::{PickerLabels, PickerSpeech, duplicate_session_suffixes};
 
 use crate::{
     icons::{COMPACT, IconName, compact, icon, sized},

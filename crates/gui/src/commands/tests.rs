@@ -456,6 +456,7 @@ fn palette_keeps_ellipses_on_rows_that_ask_for_input() {
             "New Session on Host…",
             "Go to Directory…",
             "Go to Anything…",
+            "Move Tab to Session…",
             "Move Pane to Tab…",
             "Find…",
             "Insert Path…",
@@ -801,6 +802,7 @@ fn palette_rows_are_unchanged() {
         "Move Tab to New Window",
         "Move Tab to Previous Session",
         "Move Tab to Next Session",
+        "Move Tab to Session…",
         "Float Tab",
         "Show Previous Tab",
         "Show Next Tab",
@@ -1036,6 +1038,18 @@ fn palette_rows_are_unchanged() {
     }
     let titles: Vec<_> = items.iter().map(|i| i.title.as_str()).collect();
     assert_eq!(titles, expected);
+}
+
+#[::core::prelude::v1::test]
+fn move_tab_session_picker_has_an_optional_nonrepeating_shortcut() {
+    let id = "client.tab.move_to_session";
+    let entry = by_shortcut(id).unwrap();
+    assert_eq!(entry.name, Some(id));
+    assert_eq!(entry.scope, Scope::Session);
+    assert!(entry.row && !entry.repeats);
+    assert_eq!(shortcut_command(id), Some(Command::MoveTabToChosenSession));
+    let shortcut = crate::settings::default_shortcuts().into_iter().find(|e| e.id == id).unwrap();
+    assert!(shortcut.default_keys.is_empty());
 }
 
 #[::core::prelude::v1::test]

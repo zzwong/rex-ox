@@ -1080,6 +1080,128 @@ fn remote_positions_do_not_follow_a_pending_session_switch() {
 }
 
 #[::core::prelude::v1::test]
+fn repeated_remote_tab_picker_request_preserves_search_and_selection() {
+    use crate::workspace::tests::show_test_snapshot;
+    use rex_core::session::SessionEntry;
+
+    workspace_peer("repeated_remote_tab_picker_request_preserves_search_and_selection", |window, app, rt, peer, _| {
+        const ACTION: &str = "client.tab.move_to_session";
+        app.update(|cx| {
+            window
+                .update(cx, |ws, _, cx| {
+                    let mut view = two_panes();
+                    view["windows"].as_array_mut().unwrap().push(json!({"window_id":"spare"}));
+                    show_test_snapshot(ws, view);
+                    ws.sessions.load(
+                        [("s2", "Lab Birch"), ("s3", "Lab Cedar")]
+                            .map(|(id, label)| SessionEntry { id: id.into(), label: label.into() })
+                            .into(),
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                    run(ws, "first", ACTION, Value::Null, Value::Null, cx);
+                })
+                .unwrap();
+        });
+        let mut first = [receive(rt, peer), receive(rt, peer)];
+        first.sort_by(|a, b| a["method"].as_str().cmp(&b["method"].as_str()));
+        assert_eq!(first[0]["method"], "client.reply");
+        assert_eq!(first[0]["payload"], json!({"call_id":"first", "result":null}));
+        assert_eq!(first[1]["method"], "session.list");
+
+        let (input, choice) = app.update(|cx| {
+            window
+                .update(cx, |ws, window, cx| {
+                    let p = ws.palette.as_mut().expect("the first request should open the picker");
+                    assert!(matches!(p.mode, Mode::MoveTabToSession(_)));
+                    p.input.update(cx, |input, cx| input.set_value("Lab", window, cx));
+                    p.refilter(cx);
+                    p.selected = 1;
+                    let choice = p.chosen().expect("search should match two destinations");
+                    let input = p.input.entity_id();
+                    run(ws, "second", ACTION, Value::Null, Value::Null, cx);
+                    (input, choice)
+                })
+                .unwrap()
+        });
+        let second = receive(rt, peer);
+        assert_eq!(second["method"], "client.reply");
+        assert_eq!(second["payload"], json!({"call_id":"second", "result":null}));
+        app.update(|cx| {
+            window
+                .update(cx, |ws, _, cx| {
+                    let p = ws.palette.as_ref().expect("the repeated request should leave the picker open");
+                    assert_eq!(p.query(cx), "Lab");
+                    assert_eq!(p.chosen(), Some(choice));
+                    assert_eq!(p.input.entity_id(), input);
+                })
+                .unwrap();
+        });
+        expect_no_request(rt, peer);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn remote_tab_picker_refuses_while_a_script_question_is_submitting() {
+    use crate::workspace::tests::{script_question_keys::request_question, show_test_snapshot};
+    use rex_core::{prompt::Answer, session::SessionEntry};
+
+    workspace_peer("remote_tab_picker_refuses_while_a_script_question_is_submitting", |window, app, rt, peer, _| {
+        let question_input = app.update(|cx| {
+            window
+                .update(cx, |ws, window, cx| {
+                    let mut view = two_panes();
+                    view["windows"].as_array_mut().unwrap().push(json!({"window_id":"spare"}));
+                    show_test_snapshot(ws, view);
+                    ws.sessions.load(
+                        vec![SessionEntry { id: "s2".into(), label: "Lab Birch".into() }],
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                    assert!(ws.tab_session_picker_target(None).is_ok());
+                    request_question(ws, json!({"kind":"input"}), window, cx);
+                    assert!(ws.has_script_question_card());
+                    let input = ws.palette.as_ref().unwrap().input.clone();
+                    input.update(cx, |input, cx| input.set_value("Lab answer", window, cx));
+                    ws.answer_prompt(&Answer::Text("Lab answer".into()), cx);
+                    assert!(ws.script_question_submitting());
+                    input
+                })
+                .unwrap()
+        });
+        let answer = receive(rt, peer);
+        assert_eq!(answer["method"], "client.reply");
+        assert_eq!(answer["payload"], json!({"call_id":"ask", "result":{"text":"Lab answer"}}));
+
+        app.update(|cx| {
+            window
+                .update(cx, |ws, _, cx| {
+                    run(ws, "picker", "client.tab.move_to_session", Value::Null, Value::Null, cx);
+                })
+                .unwrap();
+        });
+        app.update(|cx| {
+            window
+                .update(cx, |ws, window, cx| {
+                    assert!(ws.has_script_question_card() && ws.script_question_submitting());
+                    let p = ws.palette.as_ref().unwrap();
+                    assert_eq!(p.input.entity_id(), question_input.entity_id());
+                    assert_eq!(p.query(cx), "Lab answer");
+                    assert!(p.input.read(cx).focus_handle(cx).is_focused(window));
+                    assert!(
+                        ws.remote_control.notices.is_empty(),
+                        "the refused picker showed an accepted-action notice"
+                    );
+                })
+                .unwrap();
+        });
+        let reply = reply_only(rt, peer, "picker", "refused");
+        assert_eq!(reply["payload"]["error"]["message"], "Wait for the script question’s answer to finish sending.");
+        expect_no_request(rt, peer);
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_remote_tab_move_is_refused_unless_it_is_queued() {
     workspace_peer("a_remote_tab_move_is_refused_unless_it_is_queued", |window, app, rt, peer, _| {
         let action = "client.tab.move_to_next_session";
@@ -1098,11 +1220,18 @@ fn a_remote_tab_move_is_refused_unless_it_is_queued() {
                     ws.switches.attempt = Some(1);
                     ws.switches.navigation = ws.navigation;
                     run(ws, "switching", action, Value::Null, Value::Null, cx);
+                    assert_eq!(
+                        ws.tab_session_picker_target(None).unwrap_err().message(),
+                        "Waiting for the session to update"
+                    );
+                    run(ws, "switching-picker", "client.tab.move_to_session", Value::Null, Value::Null, cx);
                 })
                 .unwrap()
         });
-        let reply = reply_only(rt, peer, "switching", "refused");
-        assert_eq!(reply["payload"]["error"]["message"], TAB_MOVE_NOT_READY);
+        for id in ["switching", "switching-picker"] {
+            let reply = reply_only(rt, peer, id, "refused");
+            assert_eq!(reply["payload"]["error"]["message"], TAB_MOVE_NOT_READY);
+        }
         assert!(jobs.try_recv().is_err());
 
         let (closed, closed_jobs) = crate::workspace::ordered_queue::channel();

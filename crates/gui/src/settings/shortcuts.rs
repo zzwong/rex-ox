@@ -161,6 +161,7 @@ const SPECS: &[Spec] = &[
             ("client.tab.move_to_new_window", &[]),
             ("client.tab.move_to_previous_session", &[]),
             ("client.tab.move_to_next_session", &[]),
+            ("client.tab.move_to_session", &[]),
             ("client.tab.float", &[]),
             ("client.tab.mute", &[]),
             ("tab.unread", &["Ctrl+Alt+Shift+U"]),
