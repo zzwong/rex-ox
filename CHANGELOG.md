@@ -34,8 +34,6 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
-- In `rex-gui`, **Reconnecting** and **Connected** appear at the top center of the pane area when the toolbar can't show them, including in **Quick Terminal**. The terminal stays the same size.
-- In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, reconnecting to Rex no longer keeps **Install updates automatically** from restarting the app.
 - In `rex-gui`, if you paste, click another pane and keep typing, a letter is no longer lost while the window refreshes to show the pane you clicked.
 - In `rex-gui`, when you drop a pane into a new tab on a slow connection, keys you type while the window still shows the old tab no longer go to the moved pane. Typing now pauses from when Rex makes the tab until the window shows the pane there, and keys typed during the pause are discarded, as they are when you switch tabs. The pause ends if Rex refuses the drop, and after 30 seconds at the latest if Rex doesn't answer, though typing can still wait for the session to refresh. If Rex stops answering partway through, a key can still reach a pane the window doesn't show. The pause doesn't apply to tab and pane windows. While one is open, typing in the main window is paused for the whole drop, without the 30-second limit.
 - In `rex-gui`, changing **Toolbar layout** puts the toolbar or sidebar and the pane area in their new places on the first frame. Visible tabs and the walkthrough page move with them. Terminal text follows **Smooth terminal resizing**, and **Toggle Sidebar** still animates.
@@ -50,6 +48,8 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, with **Closing last tab** set to **Close session**, an empty session now stays open after its last program exits if another client is attached to it. Closing it could end a program that client could still bring back with **Undo Close**.
 - In `rex-gui`, if you finish the walkthrough and the switch to your next session fails or you choose another place first, a later switch no longer closes the walkthrough's session, along with anything running there.
 - In `rex-gui`, you can drag the shown session's only tab out of the sidebar to show it in its own window.
+- In `rex-gui`, **Reconnecting** and **Connected** appear at the top center of the pane area when the toolbar can't show them, including in **Quick Terminal**. The terminal stays the same size.
+- In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, reconnecting to Rex no longer keeps **Install updates automatically** from restarting the app.
 
 ## [1.8.0] - 2026-12-22
 
