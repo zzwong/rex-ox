@@ -38,30 +38,37 @@ pub(super) enum Want {
 
 pub(super) struct RowMotion {
     pub want: Want,
+    target: Option<usize>,
     x: Spring,
 }
 
 impl RowMotion {
     pub fn new() -> Self {
-        Self { want: Want::Place, x: Spring::pixels(0.0, THEME_ROW) }
+        Self { want: Want::Place, target: None, x: Spring::pixels(0.0, THEME_ROW) }
     }
 
-    /// Settles [`Want::Show`] for the tile picked.
-    pub fn look_for(&mut self, picked: usize, scroll: &ScrollHandle, width: f32) {
-        if self.want == Want::Show {
-            self.want = if in_view(picked, scroll.offset().x.as_f32(), width) { Want::Rest } else { Want::Travel };
+    /// Goes to tile `target` if it isn't where the row last went, or, with
+    /// `show`, if it is out of view.
+    pub fn aim(&mut self, target: Option<usize>, show: bool) {
+        let changed = std::mem::replace(&mut self.target, target) != target;
+        if self.want == Want::Rest && (changed || show) {
+            self.want = if changed { Want::Travel } else { Want::Show };
         }
     }
 
-    /// Moves the row toward `goal` and says whether it has further to go.
-    pub fn step(&mut self, scroll: &ScrollHandle, goal: Option<f32>, style: Style, now: Instant) -> bool {
+    /// Scrolls a row of `count` tiles, `width` wide, and says whether it has further to go.
+    pub fn step(&mut self, scroll: &ScrollHandle, count: usize, width: f32, style: Style, now: Instant) -> bool {
         let at = scroll.offset();
+        let goal = self.target.map(|i| centered(i, count, width));
+        if self.want == Want::Show && self.target.is_some_and(|i| in_view(i, at.x.as_f32(), width)) {
+            self.want = Want::Rest;
+        }
         match (std::mem::replace(&mut self.want, Want::Rest), goal) {
             (Want::Place, goal) => {
                 self.x.snap(goal.unwrap_or(0.0));
                 scroll.set_offset(point(px(self.x.value()), at.y));
             }
-            (Want::Travel, Some(goal)) => {
+            (Want::Travel | Want::Show, Some(goal)) => {
                 self.x.snap(at.x.as_f32());
                 self.x.set(goal);
             }
@@ -92,7 +99,8 @@ mod tests {
     fn settled(style: Style, now: Instant) -> (RowMotion, ScrollHandle, f32) {
         let (mut row, scroll) = (RowMotion::new(), ScrollHandle::new());
         let goal = centered(5, 12, WIDTH);
-        assert!(!row.step(&scroll, Some(goal), style, now), "opening the step must not animate");
+        row.aim(Some(5), false);
+        assert!(!row.step(&scroll, 12, WIDTH, style, now), "opening the step must not animate");
         assert_eq!(at(&scroll), goal);
         (row, scroll, goal)
     }
@@ -113,12 +121,12 @@ mod tests {
         let start = Instant::now();
         let (mut row, scroll, from) = settled(Style::Snappy, start);
         let goal = centered(7, 12, WIDTH);
-        row.want = Want::Travel;
-        assert!(row.step(&scroll, Some(goal), Style::Snappy, start));
+        row.aim(Some(7), false);
+        assert!(row.step(&scroll, 12, WIDTH, Style::Snappy, start));
         let first = at(&scroll);
         assert!(first < from && first > goal, "{first} is not between {from} and {goal}");
-        assert!(row.step(&scroll, Some(goal), Style::Snappy, start + Duration::from_millis(100)));
-        assert!(!row.step(&scroll, Some(goal), Style::Snappy, start + Duration::from_millis(170)));
+        assert!(row.step(&scroll, 12, WIDTH, Style::Snappy, start + Duration::from_millis(100)));
+        assert!(!row.step(&scroll, 12, WIDTH, Style::Snappy, start + Duration::from_millis(170)));
         assert_eq!(at(&scroll), goal);
     }
 
@@ -127,8 +135,8 @@ mod tests {
         let start = Instant::now();
         let (mut row, scroll, _) = settled(Style::Off, start);
         let goal = centered(7, 12, WIDTH);
-        row.want = Want::Travel;
-        assert!(!row.step(&scroll, Some(goal), Style::Off, start));
+        row.aim(Some(7), false);
+        assert!(!row.step(&scroll, 12, WIDTH, Style::Off, start));
         assert_eq!(at(&scroll), goal);
     }
 
@@ -136,11 +144,10 @@ mod tests {
     fn scrolling_by_hand_ends_the_travel() {
         let start = Instant::now();
         let (mut row, scroll, _) = settled(Style::Snappy, start);
-        let goal = centered(9, 12, WIDTH);
-        row.want = Want::Travel;
-        assert!(row.step(&scroll, Some(goal), Style::Snappy, start));
+        row.aim(Some(9), false);
+        assert!(row.step(&scroll, 12, WIDTH, Style::Snappy, start));
         scroll.set_offset(point(px(-40.0), px(0.0)));
-        assert!(!row.step(&scroll, Some(goal), Style::Snappy, start + Duration::from_millis(16)));
+        assert!(!row.step(&scroll, 12, WIDTH, Style::Snappy, start + Duration::from_millis(16)));
         assert_eq!(at(&scroll), -40.0);
     }
 }
