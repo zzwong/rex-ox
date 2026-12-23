@@ -67,6 +67,10 @@ impl Interface {
         self.view
     }
 
+    pub fn flavor(&self) -> Option<&str> {
+        self.flavor.as_deref()
+    }
+
     pub fn is_terminal(&self) -> bool {
         self.view == View::Terminal
     }

@@ -30,7 +30,7 @@ pub use reveal::bar_slot_height;
 pub(crate) use reveal::folding_toolbar_extent;
 pub(crate) use tab_icon::{
     IconFocus, TabIconStyle, icon_tinted, select_tab_icons, stack_step, tab_icon, tab_icon_at_height, tab_icon_group,
-    tab_icon_group_with_chrome, tab_icons_width,
+    tab_icon_group_with_chrome, tab_icons_width, tab_mark_for_presentation,
 };
 
 use crate::{
