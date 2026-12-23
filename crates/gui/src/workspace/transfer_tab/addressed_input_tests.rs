@@ -14,17 +14,27 @@ fn picker(ws: &mut Workspace, cx: &mut Context<Workspace>) {
 
 #[::core::prelude::v1::test]
 fn picker_refuses_keys_until_the_front_tab_move_is_answered() {
-    front_tab_input("picker_refuses_keys_until_the_front_tab_move_is_answered", picker, Land::Destination);
+    front_tab_input(
+        module_path!(),
+        "picker_refuses_keys_until_the_front_tab_move_is_answered",
+        picker,
+        Land::Destination,
+    );
 }
 
 #[::core::prelude::v1::test]
 fn unconfirmed_front_tab_move_addresses_the_visible_pane() {
-    front_tab_input("unconfirmed_front_tab_move_addresses_the_visible_pane", picker, Land::Unconfirmed);
+    front_tab_input(module_path!(), "unconfirmed_front_tab_move_addresses_the_visible_pane", picker, Land::Unconfirmed);
 }
 
 #[::core::prelude::v1::test]
 fn lost_front_tab_move_reply_addresses_the_visible_pane_after_resume() {
-    front_tab_input("lost_front_tab_move_reply_addresses_the_visible_pane_after_resume", picker, Land::Resume);
+    front_tab_input(
+        module_path!(),
+        "lost_front_tab_move_reply_addresses_the_visible_pane_after_resume",
+        picker,
+        Land::Resume,
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,8 +53,13 @@ fn pane_view(session: &str, revision: u64) -> Value {
     view
 }
 
-pub(super) fn front_tab_input(name: &str, trigger: fn(&mut Workspace, &mut Context<Workspace>), land: Land) {
-    with_test_workspace(module_path!(), name, move |handle, app| {
+pub(super) fn front_tab_input(
+    module: &str,
+    name: &str,
+    trigger: fn(&mut Workspace, &mut Context<Workspace>),
+    land: Land,
+) {
+    with_test_workspace(module, name, move |handle, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let (listener, ctl, mut events, peer) = rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
