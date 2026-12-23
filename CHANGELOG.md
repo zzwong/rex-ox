@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Changed
+
+- In `rex-gui`, a session with no tabs says "Nothing open in" and its name under a raised figure of the Rex Ox robot, and **New Tab** shows its shortcut.
+
 ### Fixed
 
 - In `rex-gui`, if you paste, click another pane and keep typing, a letter is no longer lost while the window refreshes to show the pane you clicked.
