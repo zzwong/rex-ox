@@ -6,6 +6,22 @@ use crate::{
 };
 use gpui_kit::{Modifiers, MouseButton, Pixels, Point, VisualTestContext, WindowHandle, point, px, size};
 
+#[::core::prelude::v1::test]
+fn name_drop_refuses_keys_until_the_front_tab_move_is_answered() {
+    use addressed_input::{Land, front_tab_input};
+
+    front_tab_input(
+        "name_drop_refuses_keys_until_the_front_tab_move_is_answered",
+        |ws, cx| {
+            let scope = ws.tab_transfer_scope().unwrap();
+            let source = scope.session.clone();
+            let target = Target { host: scope.host.clone(), session: "d".into() };
+            ws.drop_tab_on_session(Some(scope), &source, "w1".into(), target, cx);
+        },
+        Land::Unconfirmed,
+    );
+}
+
 fn fixture(
     name: &str,
     run: impl FnOnce(WindowHandle<Workspace>, &mut VisualTestContext, &mut ordered_queue::OrderedRx),
