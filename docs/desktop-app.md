@@ -164,13 +164,21 @@ Without `--hold`, the usual **Closing last tab** behavior in
 receives includes the launched pane, its exit can count as closing the last
 tab even when you did not type into it. A window opened with any of these
 options ends with its session: when the session closes, the window closes
-too, instead of showing another session. With **Closing last tab** set to
-**Close session**, if the app confirms that the exit left the host's only
-session empty with no detached programs, the window closes and leaves that
-session on the server. If the session stays open with no tabs, the window
-shows **New Tab** and **Close Session**. If other tabs remain, the window
-continues to show them. These windows do not change the session that a
-later `rex-gui` launch reopens.
+too, instead of showing another session. Moving the only tab to another
+session can close the session it leaves. Once the app asks Rex for that
+close, the window no longer ends with that session, even if Rex refuses or
+doesn't answer. If the app keeps the session instead, the window still ends
+with it. In its new session, the moved program counts as any other: its
+exit doesn't close the window.
+
+With **Closing last tab** set to **Close session**, if the app confirms
+that the exit left the host's only session empty with no detached programs,
+the window closes and leaves that session on the server. If the host has
+another session and another client is attached to this one, the empty
+session and the window stay open. If the session stays open with no tabs,
+the window shows **New Tab** and **Close Session**. If other tabs remain,
+the window continues to show them. These windows do not change the session
+that a later `rex-gui` launch reopens.
 
 The desktop entry declares `X-TerminalArgExec=-e`, `X-TerminalArgDir=--dir=`,
 `X-TerminalArgTitle=--title=`, `X-TerminalArgAppId=--app-id=` and
@@ -1039,7 +1047,12 @@ program exits:
   the session if it is the host's only one or the checks find other work,
   such as a detached pane or audio block. Another client can still add
   work after the last check. When you type `exit` in the last shell,
-  cleanup can wait for an earlier **Undo Close** hold to expire.
+  cleanup can wait for an earlier **Undo Close** hold to expire. After a
+  program exits, the app also keeps the empty session if another client is
+  attached to it, because that client may still be able to undo a close
+  there. A second window showing the session counts as another client, even
+  when it is idle. The session stays open after that client leaves; use
+  **Close Session** to close it.
 - **Keep session** closes only the selected tab or pane. Work outside that
   target stays live. If no tabs remain, the session shows **New Tab** and
   **Close Session**. The same empty stage appears when the last program
@@ -1074,29 +1087,75 @@ the session above or below the shown one in the sidebar. The last session
 wraps to the first on the same host.
 Sessions that are closing are skipped. Once Rex confirms the move, the
 window shows the tab in its new session, so holding a bound key keeps
-moving it. A key that repeats while a move is in flight is ignored. A
+moving it. A key that repeats while a move is in flight is ignored. A held
+key moves only the tab it started with. It stops if the move is refused or
+not confirmed, or if the window can't follow the tab. It also stops if
+another tab is in front when the window arrives or when the key next
+repeats. Press the key again to move a tab after that. A
 **Remote Control** request is refused instead when the window is changing
 sessions, is waiting for an updated session view, or can't send the move,
 so the caller can try again.
 
 Both actions move the tab the same way as dropping it on that session's
-label in the sidebar, then show it there. They are disabled for a
-session's only tab, whichever **Closing last tab** choice is set, and when
-there is no other session. They have no default keys: assign them in
+label in the sidebar, then show it there. They are disabled when there is
+no other session. Moving a session's only tab leaves the session empty, and
+**Closing last tab** decides what happens to it:
+
+- **Close session** closes the empty session once Rex confirms the move.
+  The app keeps the session if it finds a tab or a detached pane there, or
+  if another client is attached to it, as after a program exits. The app
+  also keeps the session if a check fails or the connection changes during
+  the checks. Another client can still add work after the last check, and
+  that work closes with the session. Closing can wait for this window's own
+  earlier **Undo Close** hold to expire. If the connection drops during that
+  wait and soon resumes, the session can still close after the hold, once
+  the checks pass again. **Undo Close** can't bring back a session closed
+  this way, but the moved tab's programs keep running.
+- **Keep session** leaves the empty session open.
+
+You can also drag a session's only tab to another session in the sidebar.
+The window shows the moved tab once Rex confirms the move.
+
+The actions have no default keys: assign them in
 **Settings > Shortcuts**, or bind `client.tab.move_to_previous_session` and
 `client.tab.move_to_next_session` in Rex. If a move isn't confirmed, check
 both sessions; the client doesn't retry.
 
+### Move Tab to Session…
+
+On API r22 and newer, **Move Tab to Session…** moves a tab, including its
+running programs, to the end of another session on the same host. Use it
+from a tab's menu to move that tab, or from the **Command Palette** or a
+shortcut to move the tab in front.
+
+The picker lists the other sessions in sidebar order and skips those that
+are closing. Type to filter the list, then choose a session. If the tab is
+in front when you choose, the window follows it. Otherwise, the window
+stays where it is. A session's only tab can move too, and **Closing last
+tab** applies to the session it leaves, as for **Move Tab to Next Session**.
+Escape goes back to your search if you opened the picker from the **Command
+Palette**. Otherwise, it closes the picker and returns you to the terminal.
+
+While Rex confirms a move of the front tab, typing shows the notice
+“Input wasn’t sent while switching sessions.” Wait for the tab to open
+before typing again.
+
+If the move is unavailable, the menu and palette show why. If a move isn't
+confirmed, check both sessions; the client doesn't retry.
+
+There is no default key. Assign one in **Settings > Shortcuts**, or bind
+`client.tab.move_to_session` in Rex.
+
 ### Show Tab in Its Own Window
 
 Choose **Show Tab in Its Own Window** in a tab's menu or in the palette.
-You can also drag a tab chip or sidebar row outside the window and release
-it. This does exactly what **Show Tab in Its Own Window** does: the tab
-stays in the same session and order, and Rex's tab selection and pane focus
-stay unchanged. The new window presents the tab's panes and reports their
-PTY sizes as usual. Showing a previously unvisited pane can take size
-ownership, so other clients may see an ownership or grid change. Unlike
-**Move Tab to New Window**, Show doesn't create a session or move any panes.
+You can also drag a tab chip or a sidebar row from the session the window
+is showing and release it outside the window. The tab stays in the same
+session and order, and Rex's tab selection and pane focus stay unchanged.
+The new window presents the tab's panes and reports their PTY sizes as
+usual. Showing a previously unvisited pane can take size ownership, so
+other clients may see an ownership or grid change. Unlike **Move Tab to New
+Window**, this action doesn't create a session or move any panes.
 
 The tab stays dimmed in the toolbar or sidebar. Select it to see a blank
 stage with **Close Tab**, or select another tab to work in both windows.
@@ -1837,10 +1896,41 @@ Drag a tab within the toolbar or sidebar to reorder it. If the pointer
 leaves the visible window frame, the tab stays in its original slot, even
 if you return over a different tab or a session label before releasing.
 The window shadow counts as outside. Press Escape to cancel a drag.
-In the Left or Right sidebar, drag a tab from the shown session onto another
-session's label to move it to the end of that session without switching
-sessions or opening a window. You can drop onto a collapsed session. This
-requires Rex API r22 or later and at least two tabs in the source session.
+With **Toolbar layout** set to **Left** or **Right**, drag a tab from any
+expanded session on the current host. Drop it on another session's name to
+add it at the end, or between that session's tabs to choose its place.
+Once Rex confirms the move, the window shows the moved tab unless you
+navigated elsewhere or the connection changed. You can drag a session's
+only tab. **Closing last tab** decides what happens to the empty session.
+If you drag a tab from a session the window isn't showing, you can keep
+typing until Rex confirms the move. Dropping that tab outside the window
+does nothing.
+If another client was sizing the moved pane, Rex can release that control
+or give it to this window.
+Over another session's tabs, a line shows where the tab will land:
+above a row while the pointer is in its upper half, below it in the lower
+half. The lower half of the last row, and the **No tabs** row of an empty
+session, mean the end. A row at the edge of the list takes a drop only where
+its line is in view. You can drop onto a collapsed session's label, but
+dragging over it doesn't open it. Dragging doesn't scroll the list either.
+After a move, a drop between tabs waits for the destination list to update.
+A drag from a session the window isn't showing also needs both sessions to
+be up to date, even for a drop on a name. A refused drop shows a notice and
+reads a stale sidebar list again if its last read failed.
+
+Moving a tab this way requires Rex API r22 or later. The tab rests in its
+slot while the pointer is above or below the tab's list and within the
+width of the sidebar's rows. A label is highlighted, or a line appears, only
+if the tab can move there. The + and chevron buttons beside a label, a row's
+close button, the sidebar resize strip, and the **Loading tabs…** and
+**Tabs unavailable** rows don't take a drop. If `rex-gui` can tell that a
+drop on another session's label or tabs isn't allowed, a notice says why
+and the move isn't requested. For example, tabs can't move to another host
+or into a closing session. Rex can still refuse a requested move, such as
+when the tab below the line has closed or moved.
+A notice says the move failed, the tab stays where it was, and `rex-gui`
+doesn't try again.
+
 On another host you can expand a session, see a tab's activity, mute and
 unread marks, and choose it. **New Tab** on another host opens that host
 with the new tab selected. Confirming **Close Tab** switches to its host and

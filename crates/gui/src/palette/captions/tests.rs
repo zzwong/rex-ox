@@ -3,7 +3,10 @@ use serde_json::json;
 use super::*;
 use crate::{
     commands::UNDO_CLOSE_DISCONNECTED,
-    palette::tests::{asking, footer_labels},
+    palette::{
+        TabSessionSource,
+        tests::{asking, footer_labels},
+    },
     tab_menu::TabMoveUnavailable,
 };
 
@@ -71,11 +74,30 @@ fn the_footer_offers_change_keybinding_only_on_bindable_rows() {
 }
 
 #[::core::prelude::v1::test]
+fn move_tab_picker_footer_uses_back_only_over_another_step() {
+    let source = TabSessionSource {
+        scope: crate::chrome::tab_drag::Scope {
+            host: "Lab".into(),
+            connection: 1,
+            session: "s1".into(),
+            incarnation: 1,
+            navigation: 0,
+        },
+        tab: "w1".into(),
+    };
+    let mode = Mode::MoveTabToSession(source);
+    let hint = |in_step| footer_labels(&footer_hints_for(&mode, None, in_step, None, false));
+    assert_eq!(hint(true), [("Back".to_owned(), "Esc")]);
+    assert_eq!(hint(false), [("Cancel".to_owned(), "Esc")]);
+}
+
+#[::core::prelude::v1::test]
 fn unavailable_commands_do_not_offer_run_or_change_keybinding() {
     let unavailable = CommandAvailability {
         connected: false,
         tab_move: Some(TabMoveUnavailable::RequiresRevision),
-        tab_to_session: [Some(TabMoveUnavailable::OnlyTab), Some(TabMoveUnavailable::RequiresRevision)],
+        tab_to_session: Some(TabMoveUnavailable::RequiresRevision),
+        tab_to_chosen_session: Some(TabMoveUnavailable::NoOtherSession.message()),
         tab_float: Some("This is the session's only tab."),
         pane_window: Some("Float the pane first"),
         restart: Some(crate::server_restart::Unavailable::NotService),
@@ -87,14 +109,15 @@ fn unavailable_commands_do_not_offer_run_or_change_keybinding() {
     for (command, reason) in [
         (Command::UndoClose, UNDO_CLOSE_DISCONNECTED),
         (Command::MoveTabToNewWindow, TabMoveUnavailable::RequiresRevision.message()),
-        (Command::MoveTabToSession(false), TabMoveUnavailable::OnlyTab.message()),
+        (Command::MoveTabToSession(false), TabMoveUnavailable::RequiresRevision.message()),
         (Command::MoveTabToSession(true), TabMoveUnavailable::RequiresRevision.message()),
+        (Command::MoveTabToChosenSession, TabMoveUnavailable::NoOtherSession.message()),
         (Command::FloatTab(None), "This is the session's only tab."),
         (Command::ShowTabWindow(None), "Restore the other tab to this window first."),
         (Command::RestoreTabWindow(None), "No tab is in its own window."),
         (Command::ShowPaneWindow, "Float the pane first"),
     ] {
-        let action = Action::Run(command);
+        let action = Action::Run(command.clone());
         assert_eq!(unavailable.why(&action), Some(reason));
         assert_eq!(available.why(&action), None);
         let hints = |availability: CommandAvailability, in_step| {
@@ -108,6 +131,7 @@ fn unavailable_commands_do_not_offer_run_or_change_keybinding() {
         };
         assert_eq!(hints(unavailable, false), []);
         assert_eq!(hints(unavailable, true), [("Back".to_owned(), "Esc")]);
-        assert_eq!(hints(available, false), [("Change Keybinding".to_owned(), "Ctrl ↩"), ("Run".to_owned(), "↩")]);
+        let enter = if command == Command::MoveTabToChosenSession { "Open" } else { "Run" };
+        assert_eq!(hints(available, false), [("Change Keybinding".to_owned(), "Ctrl ↩"), (enter.to_owned(), "↩")]);
     }
 }

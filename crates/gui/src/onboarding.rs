@@ -747,11 +747,12 @@ impl Workspace {
             .or_else(|| self.sessions.entries.iter().map(|s| s.id.clone()).find(|id| Some(id) != onboarding.as_ref()));
         // The session goes once the switch away has landed, so it's never
         // the shown session when it closes.
-        self.onboarding_done = onboarding;
         match target {
             Some(id) => self.switch_to(id),
             None => self.new_session_after_onboarding(),
         }
+        // Set last, because choosing a destination retires an earlier one.
+        self.onboarding_done = onboarding.filter(|_| self.is_switching());
         cx.notify();
     }
 

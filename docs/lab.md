@@ -2101,7 +2101,10 @@ checks out-and-back, Escape, and lost-grab cancellation. It checks that
 another drop of the same tab requests activation of the existing window
 (the desktop can deny it), and that a different tab produces a fresh
 "Restore the other tab to this window first." notice. An ordinary reorder
-and a sidebar label transfer must still work. Repeat the GNOME runs with
+and a sidebar label transfer must still work. In the Left and Right layouts
+the driver also drops a tab at the top, in the middle and at the end of the
+peer session's rows, and checks its place and that its program still
+answers. Repeat the GNOME runs with
 `--window-state maximized` and `--window-state tiled`. The qualified managed
 floating command explicitly uses `--product --layout above`; it must not be
 confused with the unqualified trace command above:

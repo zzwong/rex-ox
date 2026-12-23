@@ -385,6 +385,7 @@ impl Workspace {
                     .collect();
                 (items, all, "Move pane to tab…".into())
             }
+            Mode::MoveTabToSession(source) => (self.tab_session_rows(source), all, "Search sessions…".into()),
             Mode::Rename(target) => {
                 let current = match target {
                     Target::Tab(w) => session::windows(self.snapshot().raw())

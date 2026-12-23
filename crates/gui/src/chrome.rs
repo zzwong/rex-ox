@@ -9,6 +9,8 @@ mod hover;
 mod notices;
 mod sidebar_list;
 pub(crate) use sidebar_list::ROW_RADIUS as SIDEBAR_ROW_RADIUS;
+#[cfg(test)]
+pub(crate) use sidebar_list::slot_line_color;
 pub(crate) mod sidebar_resize;
 mod sidebar_ui;
 pub(crate) mod tab_drag;
@@ -127,7 +129,7 @@ impl Render for Workspace {
             self.sync_sidebar_share(viewport.width.as_f32());
             self.reconcile_sidebar_hosts();
         }
-        self.tab_reorder.begin_frame(navigation && self.tab_transfer_allowed(window, cx), window);
+        self.tab_reorder.begin_frame(navigation && self.session_names_take_drops(window, cx));
         let layout = self.settings.toolbar_layout;
         let horizontal = !layout.has_sidebar();
         let sidebar_out = navigation && self.sidebar_open && !horizontal;

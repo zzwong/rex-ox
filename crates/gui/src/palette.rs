@@ -35,6 +35,9 @@ mod layout;
 mod model;
 mod presentation;
 mod rows;
+mod tab_transfer;
+
+use tab_transfer::TabSessionSource;
 
 use captions::shortcut_id;
 pub use layout::card_width;
@@ -93,6 +96,7 @@ pub enum Action {
     Script(String, Option<serde_json::Value>),
     /// Move a pane into a tab: the block, then the window.
     MoveToTab(String, String),
+    MoveTabToSession(TabSessionSource, String),
     /// A pane of the current session.
     Pane(String),
     /// A tab or pane of any session: the session, then which.
@@ -156,6 +160,7 @@ impl StatusEdit {
 
 pub(crate) enum PendingAction {
     Run(Action),
+    TabSessionPicker { input: EntityId, source: TabSessionSource },
     Path { identity: Arc<()>, step: Step, choice: Option<u64> },
 }
 
@@ -549,7 +554,8 @@ struct CommandAvailability {
     connected: bool,
     tab_move: Option<TabMoveUnavailable>,
     /// Why the active tab can't move to the previous or the next session.
-    tab_to_session: [Option<TabMoveUnavailable>; 2],
+    tab_to_session: Option<TabMoveUnavailable>,
+    tab_to_chosen_session: Option<&'static str>,
     tab_float: Option<&'static str>,
     tab_window_show: Option<&'static str>,
     tab_window_restore: bool,
@@ -564,9 +570,8 @@ impl CommandAvailability {
             Action::UnavailableFavorite(_) => Some("Unavailable"),
             Action::Run(Command::UndoClose) => (!self.connected).then_some(UNDO_CLOSE_DISCONNECTED),
             Action::Run(Command::MoveTabToNewWindow) => self.tab_move.map(TabMoveUnavailable::message),
-            Action::Run(Command::MoveTabToSession(forward)) => {
-                self.tab_to_session[usize::from(*forward)].map(TabMoveUnavailable::message)
-            }
+            Action::Run(Command::MoveTabToSession(_)) => self.tab_to_session.map(TabMoveUnavailable::message),
+            Action::Run(Command::MoveTabToChosenSession) => self.tab_to_chosen_session,
             Action::Run(Command::FloatTab(None)) => self.tab_float,
             Action::Run(Command::ShowTabWindow(None)) => self.tab_window_show,
             Action::Run(Command::RestoreTabWindow(None)) => {
@@ -675,6 +680,9 @@ impl Workspace {
             cx.notify();
             return;
         };
+        if matches!(mode, Mode::MoveTabToSession(_)) {
+            self.close_find(window, cx);
+        }
         crate::updates::idle::interrupt(cx);
         self.cancel_tiled_drag();
         self.cancel_prompt(cx);
@@ -931,7 +939,8 @@ impl Workspace {
         CommandAvailability {
             connected: self.close_connection().is_some(),
             tab_move: self.tab_for_new_window(None).err(),
-            tab_to_session: [false, true].map(|forward| self.adjacent_tab_transfer(forward).err()),
+            tab_to_session: self.adjacent_tab_transfer(true).err(),
+            tab_to_chosen_session: self.tab_session_picker_target(None).err().map(|why| why.message()),
             tab_float: self.can_float_tab(None).err(),
             tab_window_show: self.tab_to_show_in_window(None).err(),
             tab_window_restore: self.tab_window_to_restore(None).is_some(),
@@ -951,6 +960,12 @@ impl Workspace {
         let Some(action) = self.palette.as_ref().and_then(Palette::chosen) else { return };
         if self.palette_availability().why(&action).is_some() {
             cx.notify();
+            return;
+        }
+        if let Action::MoveTabToSession(source, destination) = action {
+            self.after_palette_closed(window, cx, |ws, _, cx| {
+                ws.move_tab_to_chosen_session(source.scope, source.tab, destination, cx);
+            });
             return;
         }
         let exit_accepted = matches!(
@@ -1000,6 +1015,10 @@ impl Workspace {
                 let choice = browse.host.as_ref().map(|_| RecentPaths::choice(cx));
                 PendingAction::Path { identity: browse.identity.clone(), step, choice }
             }
+            Action::Run(Command::MoveTabToChosenSession) => PendingAction::TabSessionPicker {
+                input: self.palette.as_ref()?.input.entity_id(),
+                source: self.tab_session_picker_source(None).ok()?,
+            },
             action => PendingAction::Run(action.for_dispatch()),
         })
     }
@@ -1065,6 +1084,10 @@ impl Workspace {
         }
         let action = match pending {
             Some(PendingAction::Run(action)) => action,
+            Some(PendingAction::TabSessionPicker { input, source }) => {
+                self.push_tab_session_picker(input, source, window, cx);
+                return;
+            }
             Some(PendingAction::Path { identity, step, choice }) => {
                 self.commit_browse_path(&identity, step, choice, window, cx);
                 return;
@@ -1244,6 +1267,7 @@ impl Workspace {
             }
             Action::Theme(_)
             | Action::FollowedTheme
+            | Action::MoveTabToSession(..)
             | Action::OpenStep(_)
             | Action::Back
             | Action::UnavailableFavorite(_)
@@ -1661,7 +1685,7 @@ impl Workspace {
         self.palette_enter_at(secondary, gpui_linux::last_key_held(), Instant::now(), window, cx);
     }
 
-    fn palette_enter_at(
+    pub(crate) fn palette_enter_at(
         &mut self,
         secondary: bool,
         held: bool,
@@ -1670,7 +1694,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(p) = self.palette_input(cx) else { return };
-        if p.prompt.is_some() && !crate::workspace::script_questions::enter_allowed(p.opened, now, held) {
+        let held_tab_session = held
+            && (matches!(p.mode, Mode::MoveTabToSession(_))
+                || (!secondary
+                    && p.chosen_item()
+                        .is_some_and(|item| item.action == Action::Run(Command::MoveTabToChosenSession))));
+        if held_tab_session
+            || (p.prompt.is_some() && !crate::workspace::script_questions::enter_allowed(p.opened, now, held))
+        {
             return;
         }
         let browsing = self.palette.as_ref().is_some_and(|p| matches!(p.mode, Mode::Dirs(_)));

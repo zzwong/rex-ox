@@ -7,7 +7,7 @@ use gpui_kit::{assets::IconName, prelude::*, *};
 use rex_core::{session, view::SessionView};
 
 use crate::{
-    commands::{RESTORE_TAB_WINDOW, SHOW_TAB_WINDOW},
+    commands::{MOVE_TAB_TO_SESSION, RESTORE_TAB_WINDOW, SHOW_TAB_WINDOW},
     icons,
     palette::Mode,
     popover::{self, Reveal},
@@ -77,6 +77,7 @@ pub struct TabMenu {
     /// The card's width, measured when the menu opens rather than on every
     /// frame.
     width: Option<f32>,
+    move_reasons: [Option<&'static str>; 2],
     float_reason: Option<&'static str>,
     presentation: TabPresentation,
 }
@@ -88,6 +89,7 @@ pub enum Item {
     MoveLeft,
     MoveRight,
     MoveToNewWindow,
+    MoveToSession,
     ShowInOwnWindow,
     RestoreToThisWindow,
     Float,
@@ -197,7 +199,15 @@ impl OtherTarget {
 /// whether each item can run. The mark row reads Mark as Read on a tab that
 /// carries a done or unread mark, and only a tab other than the one in front
 /// has panes to move into it.
-fn items(index: usize, count: usize, marked: bool, into_current: bool, to_new_window: bool, can_float: bool) -> Items {
+fn items(
+    index: usize,
+    count: usize,
+    marked: bool,
+    into_current: bool,
+    to_new_window: bool,
+    to_session: bool,
+    can_float: bool,
+) -> Items {
     let mut list = vec![
         Some((Item::Rename, true)),
         None,
@@ -207,6 +217,7 @@ fn items(index: usize, count: usize, marked: bool, into_current: bool, to_new_wi
         Some((Item::MoveLeft, index > 0)),
         Some((Item::MoveRight, index + 1 < count)),
         Some((Item::MoveToNewWindow, to_new_window)),
+        Some((Item::MoveToSession, to_session)),
         Some((Item::Float, can_float)),
     ];
     if into_current {
@@ -238,7 +249,7 @@ enum Labels {
     Tab {
         other: bool,
         muted: bool,
-        unavailable: Option<TabMoveUnavailable>,
+        move_reasons: [Option<&'static str>; 2],
         float_reason: Option<&'static str>,
         presentation: TabPresentation,
     },
@@ -264,6 +275,7 @@ fn tab_row(place: Place, item: Item, muted: bool) -> RowText {
         Item::MoveLeft => (up.to_owned(), IconName::SquareArrowUp),
         Item::MoveRight => (down.to_owned(), IconName::SquareArrowDown),
         Item::MoveToNewWindow => ("Move Tab to New Window".to_owned(), IconName::ExternalLink),
+        Item::MoveToSession => (MOVE_TAB_TO_SESSION.to_owned(), IconName::Move),
         Item::ShowInOwnWindow => (SHOW_TAB_WINDOW.to_owned(), IconName::AppWindow),
         Item::RestoreToThisWindow => (RESTORE_TAB_WINDOW.to_owned(), IconName::ArrowLeft),
         Item::Float => ("Float Tab".to_owned(), IconName::Layers2),
@@ -313,6 +325,7 @@ fn tab_hint(own_session: bool, item: Item, keys: &crate::keybind::Keymap) -> Opt
         // A key can't name the tab these act on.
         Item::Go
         | Item::MoveToNewWindow
+        | Item::MoveToSession
         | Item::ShowInOwnWindow
         | Item::Float
         | Item::MoveIntoCurrent
@@ -359,7 +372,13 @@ impl TabMoveUnavailable {
     }
 }
 
-pub(crate) const TAB_TRANSFER_REVISION: u64 = 22;
+const TAB_TRANSFER_REVISION: u64 = 22;
+
+pub(crate) fn check_tab_transfer_revision(revision: Option<u64>) -> Result<(), TabMoveUnavailable> {
+    (revision.ok_or(TabMoveUnavailable::Disconnected)? >= TAB_TRANSFER_REVISION)
+        .then_some(())
+        .ok_or(TabMoveUnavailable::RequiresRevision)
+}
 
 fn transfer_tab<'v>(
     revision: Option<u64>,
@@ -367,10 +386,7 @@ fn transfer_tab<'v>(
     view: SessionView<'v>,
     tab: Option<&str>,
 ) -> Result<&'v str, TabMoveUnavailable> {
-    let revision = revision.ok_or(TabMoveUnavailable::Disconnected)?;
-    if revision < TAB_TRANSFER_REVISION {
-        return Err(TabMoveUnavailable::RequiresRevision);
-    }
+    check_tab_transfer_revision(revision)?;
     if shown.is_empty() || view.session_id() != Some(shown) {
         return Err(TabMoveUnavailable::NoTab);
     }
@@ -379,19 +395,21 @@ fn transfer_tab<'v>(
         .and_then(|id| view.window(id))
         .and_then(|w| w.id())
         .ok_or(TabMoveUnavailable::NoTab)?;
-    if view.windows().take(2).count() < 2 {
-        return Err(TabMoveUnavailable::OnlyTab);
-    }
     Ok(tab)
 }
 
 impl Workspace {
     /// Checks an exact tab when given, or the active tab when not.
-    pub(crate) fn tab_for_new_window(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {
+    pub(crate) fn tab_for_session_move(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {
         if self.tab_move_pending() {
             return Err(TabMoveUnavailable::MovePending);
         }
         self.tab_for_transfer(tab)
+    }
+
+    pub(crate) fn tab_for_new_window(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {
+        let tab = self.tab_for_session_move(tab)?;
+        self.snapshot().windows().nth(1).is_some().then_some(tab).ok_or(TabMoveUnavailable::OnlyTab)
     }
 
     pub(crate) fn tab_for_transfer(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {
@@ -548,6 +566,7 @@ impl Workspace {
             hovered: None,
             prior_focus,
             width: None,
+            move_reasons: [None; 2],
             float_reason: None,
             presentation: TabPresentation::default(),
         });
@@ -663,9 +682,6 @@ impl Workspace {
                 self.close_activity(window, cx);
             }
             self.close_tab_menu_restoring_focus(cx);
-            if matches!(item, Item::MoveToNewWindow | Item::ShowInOwnWindow | Item::RestoreToThisWindow | Item::Float) {
-                return;
-            }
             if item == Item::Close {
                 let payload = serde_json::json!({"session_id": session, "window_id": id});
                 self.close_ordered("session.close_window", payload);
@@ -677,7 +693,7 @@ impl Workspace {
         self.close_tab_menu_restoring_focus(cx);
         // A row of the Activity list closes it when the action it runs
         // navigates or opens something over it.
-        if from_activity && matches!(item, Item::Go | Item::Rename | Item::MoveIntoCurrent) {
+        if from_activity && matches!(item, Item::Go | Item::Rename | Item::MoveIntoCurrent | Item::MoveToSession) {
             self.close_activity(window, cx);
         }
         let ids: Vec<String> = self.snapshot().windows().filter_map(|w| w.id().map(str::to_owned)).collect();
@@ -694,6 +710,7 @@ impl Workspace {
                     self.move_tab_to_new_window(id, gpui_linux::x11_user_event_time(), cx);
                 }
             }
+            Item::MoveToSession => self.open_tab_session_picker(Some(&id), window, cx),
             Item::ShowInOwnWindow => self.command(Command::ShowTabWindow(Some(id)), cx),
             Item::RestoreToThisWindow => self.command(Command::RestoreTabWindow(Some(id)), cx),
             Item::Float => self.command(Command::FloatTab(Some(id)), cx),
@@ -842,7 +859,7 @@ impl Workspace {
                 labels: Labels::Tab {
                     other,
                     muted,
-                    unavailable: None,
+                    move_reasons: [None; 2],
                     float_reason: None,
                     presentation: TabPresentation::default(),
                 },
@@ -851,7 +868,10 @@ impl Workspace {
         let view = self.snapshot();
         let ids: Vec<_> = view.windows().filter_map(|w| w.id()).collect();
         let index = ids.iter().position(|&w| w == id)?;
-        let unavailable = self.tab_for_new_window(Some(id)).err();
+        let move_reasons = [
+            self.tab_for_new_window(Some(id)).err().map(TabMoveUnavailable::message),
+            self.tab_session_picker_target(Some(id)).err().map(|why| why.message()),
+        ];
         let float_reason = self.can_float_tab(Some(id)).err();
         // A tab can only hand its panes to a different tab in front.
         let into_current = self.main_tab_id().is_some_and(|w| w != id);
@@ -859,10 +879,18 @@ impl Workspace {
             show_reason: self.tab_to_show_in_window(Some(id)).err(),
             can_restore: self.tab_window_to_restore(Some(id)).is_some(),
         };
-        let mut rows = items(index, ids.len(), marked, into_current, unavailable.is_none(), float_reason.is_none());
+        let mut rows = items(
+            index,
+            ids.len(),
+            marked,
+            into_current,
+            move_reasons[0].is_none(),
+            move_reasons[1].is_none(),
+            float_reason.is_none(),
+        );
         let before_float = rows.iter().position(|row| matches!(row, Some((Item::Float, _)))).unwrap();
         rows.splice(before_float..before_float, presentation.rows());
-        Some(MenuRows { items: rows, labels: Labels::Tab { other, muted, unavailable, float_reason, presentation } })
+        Some(MenuRows { items: rows, labels: Labels::Tab { other, muted, move_reasons, float_reason, presentation } })
     }
 
     fn session_menu_rows(&self, m: &TabMenu, session: &str) -> Option<MenuRows> {
@@ -906,19 +934,21 @@ impl Workspace {
         };
         let m = self.tab_menu.as_mut()?;
         m.selected = m.selected.filter(|&item| enabled(&items, item));
-        if let Labels::Tab { float_reason, presentation, .. } = labels
-            && (m.float_reason != float_reason || m.presentation != presentation)
+        if let Labels::Tab { move_reasons, float_reason, presentation, .. } = labels
+            && (m.move_reasons != move_reasons || m.float_reason != float_reason || m.presentation != presentation)
         {
+            m.move_reasons = move_reasons;
             m.float_reason = float_reason;
             m.presentation = presentation;
             m.width = None;
         }
         let (place, keys) = (m.place, &self.keys);
         let row = |item: Item| match labels {
-            Labels::Tab { other, muted, unavailable, float_reason, presentation } => {
+            Labels::Tab { other, muted, move_reasons, float_reason, presentation } => {
                 let mut text = tab_row(place, item, muted);
                 let reason = match item {
-                    Item::MoveToNewWindow => unavailable.map(TabMoveUnavailable::message),
+                    Item::MoveToNewWindow => move_reasons[0],
+                    Item::MoveToSession => move_reasons[1],
                     Item::Float => float_reason,
                     Item::ShowInOwnWindow => presentation.show_reason,
                     _ => None,
@@ -1008,7 +1038,7 @@ fn menu_card(
     let width = match *width {
         Some(width) => width,
         None => {
-            let has_reason = [Item::MoveToNewWindow, Item::Float, Item::ShowInOwnWindow]
+            let has_reason = [Item::MoveToNewWindow, Item::MoveToSession, Item::Float, Item::ShowInOwnWindow]
                 .into_iter()
                 .any(|i| list.contains(&Some((i, false))));
             let rows: Vec<RowText> = list.iter().flatten().map(|(item, _)| text(*item)).collect();
@@ -1064,6 +1094,7 @@ fn menu_card(
                 }))
                 .children(hint.map(|h| crate::keycaps::keycaps(&h, key_ink)));
         let row = match item {
+            Item::MoveToSession => crate::bounds::watching(row, "tab-menu-move-to-session"),
             Item::Float => crate::bounds::watching(row, "tab-menu-float"),
             Item::ShowInOwnWindow => crate::bounds::watching(row, "tab-menu-show-window"),
             Item::RestoreToThisWindow => crate::bounds::watching(row, "tab-menu-restore-window"),

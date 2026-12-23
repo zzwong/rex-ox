@@ -93,9 +93,10 @@ impl Workspace {
 
 pub(super) const BAND_WIDTH: Pixels = px(6.0);
 
-pub(super) fn handle(layout: ToolbarLayout, viewport: f32, cx: &Context<Workspace>) -> impl IntoElement + use<> {
+pub(super) fn handle(ws: &Workspace, viewport: f32, cx: &Context<Workspace>) -> impl IntoElement + use<> {
+    let layout = ws.settings.toolbar_layout;
     let this = cx.entity().downgrade();
-    canvas(
+    let band = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll),
         move |_, hitbox, window, cx| {
             let Some(ws) = this.upgrade() else { return };
@@ -142,12 +143,14 @@ pub(super) fn handle(layout: ToolbarLayout, viewport: f32, cx: &Context<Workspac
                 }
             });
         },
-    )
-    .absolute()
-    .top_0()
-    .h_full()
-    .w(BAND_WIDTH)
-    .map(|d| if layout.is_right() { d.left_0() } else { d.right_0() })
+    );
+    ws.tab_reorder
+        .cover_drops(div().child(band.absolute().inset_0()))
+        .absolute()
+        .top_0()
+        .h_full()
+        .w(BAND_WIDTH)
+        .map(|d| if layout.is_right() { d.left_0() } else { d.right_0() })
 }
 
 #[cfg(test)]

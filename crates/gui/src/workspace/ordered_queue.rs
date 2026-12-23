@@ -831,7 +831,7 @@ pub(super) async fn run_ordered(
                 continue;
             }
             Ordered::TransferTab(job, focus) => {
-                let unknown = job.run(&worker, &replies, control_id).await;
+                let unknown = job.run(&attachments, &replies, control_id).await;
                 if let Some(focus) = focus {
                     focus.observe(&worker, &replies, unknown).await;
                 }

@@ -1,28 +1,50 @@
 use super::*;
 use crate::{
     sidebar::SessionTabsState,
-    workspace::tests::{TestPeer, show_test_session, test_control_peer, with_test_workspace},
+    workspace::tests::{
+        TestPeer, connect_test_peer, reconnect_test_peer, show_test_session, test_control_peer, with_test_workspace,
+    },
 };
 use futures::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "addressed_input_tests.rs"]
+mod addressed_input;
+#[path = "drop_tests.rs"]
+mod drop;
+#[path = "held_tests.rs"]
+mod held;
+#[path = "only_tab_tests.rs"]
+mod only_tab;
+#[path = "picker_tests.rs"]
+mod picker;
+
 fn job(connection: u64) -> TransferTab {
     let attention = crate::attention::Store::at(None, "fake-transfer").capture_tab_transfer("s", "w", "d");
-    TransferTab { connection, source: "s".into(), tab: "w".into(), destination: "d".into(), attention }
+    let [source, tab, destination] = ["s", "w", "d"].map(String::from);
+    TransferTab { connection, source, tab, destination, before: None, attention }
 }
 
 fn view(session: &str, revision: u64, tabs: &[&str]) -> Value {
     let windows: Vec<_> = tabs.iter().map(|tab| json!({"window_id":tab})).collect();
-    json!({"session_id":session, "revision":revision, "windows":windows})
+    if windows.is_empty() {
+        json!({"session_id":session, "revision":revision})
+    } else {
+        json!({"session_id":session, "revision":revision, "windows":windows})
+    }
 }
 
 fn mutation() -> Value {
     json!({"session_id":"s", "window_id":"w", "to_session_id":"d", "focus":false})
 }
 
+async fn next_rpc(peer: &mut TestPeer, expected: &str) -> Value {
+    let frame = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.expect(expected).unwrap().unwrap();
+    serde_json::from_str(&frame.into_text().unwrap()).unwrap()
+}
+
 async fn request(peer: &mut TestPeer, method: &str, payload: Value) -> Value {
-    let frame = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap();
-    let request: Value = serde_json::from_str(&frame.into_text().unwrap()).unwrap();
+    let request = next_rpc(peer, method).await;
     assert_eq!(request["method"], method);
     assert_eq!(request["payload"], payload);
     request["id"].clone()
@@ -30,6 +52,14 @@ async fn request(peer: &mut TestPeer, method: &str, payload: Value) -> Value {
 
 async fn send(peer: &mut TestPeer, response: Value) {
     peer.send(Message::text(response.to_string())).await.unwrap();
+}
+
+async fn answer(peer: &mut TestPeer, id: Value, payload: Value) {
+    send(peer, json!({"type":"response", "id":id, "seq":0, "payload":payload})).await;
+}
+
+async fn next_reply(replies: &mut mpsc::UnboundedReceiver<Msg>) -> Msg {
+    tokio::time::timeout(Duration::from_secs(2), replies.recv()).await.unwrap().unwrap()
 }
 
 #[tokio::test]
@@ -71,23 +101,19 @@ async fn ordered_job_uses_the_captured_generation_and_sends_only_the_transfer() 
 }
 
 #[tokio::test]
-async fn sibling_gone_refusal_and_timeout_never_issue_a_follow_up_mutation() {
+async fn a_gone_tab_refusal_and_timeout_never_issue_a_follow_up_mutation() {
     for (tabs, reply, refusal) in [
-        (&["w"][..], None, Some("only tab")),
-        (&["w", "other"][..], Some(Err(anyhow::anyhow!("destination refused"))), Some("destination refused")),
-        (&["w", "other"][..], Some(Err(control::Unanswered { waited: Duration::ZERO }.into())), None),
+        (&["other"][..], None, Some("no longer")),
+        (&["w"][..], Some(Err(anyhow::anyhow!("destination refused"))), Some("destination refused")),
+        (&["w"][..], Some(Err(control::Unanswered { waited: Duration::ZERO }.into())), None),
     ] {
-        let mut script = [Some(Ok(view("s", 4, tabs))), reply].into_iter().flatten();
-        let mut methods = ["session.view", "session.transfer_window"].into_iter();
         let outcome = job(42)
-            .transfer(|connection, method, args| {
-                assert_eq!(connection, 42);
-                assert_eq!(Some(method), methods.next());
-                assert_eq!(args, if method == "session.view" { json!({"session_id":"s"}) } else { mutation() });
-                std::future::ready(script.next().expect("unexpected request"))
+            .transfer(Ok(view("s", 4, tabs)), |method, args| {
+                assert_eq!(method, "session.transfer_window");
+                assert_eq!(args, mutation());
+                std::future::ready(reply.expect("unexpected request"))
             })
             .await;
-        assert!(script.next().is_none(), "prewritten response left unread");
         if let Some(reason) = refusal {
             assert!(matches!(outcome, Outcome::Refused(refused) if refused.contains(reason)));
         } else {
@@ -98,30 +124,36 @@ async fn sibling_gone_refusal_and_timeout_never_issue_a_follow_up_mutation() {
 
 #[tokio::test]
 async fn a_source_read_timeout_does_not_imply_a_move_was_sent() {
-    let mut calls = 0;
     let outcome = job(42)
-        .transfer(|_, method, _| {
-            calls += 1;
-            assert_eq!(method, "session.view");
-            std::future::ready(Err(control::Unanswered { waited: Duration::ZERO }.into()))
+        .transfer(Err(control::Unanswered { waited: Duration::ZERO }.into()), |_, _| -> std::future::Ready<_> {
+            panic!("move after a source timeout")
         })
         .await;
-    assert_eq!(calls, 1);
     assert!(matches!(outcome, Outcome::Refused(reason) if reason.starts_with("Couldn't read the source session")));
 }
 
 #[tokio::test]
-async fn disconnect_before_the_mutation_reply_does_not_report_an_acknowledgment() {
-    let (ctl, _events, mut peer) = test_control_peer().await;
+async fn disconnect_during_a_hidden_move_releases_its_attachment_on_resume_without_retry() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
     let connection = ctl.connection();
+    let attachments = Attachments::new(ctl.clone(), connection, "shown".into());
     let (tx, mut replies) = mpsc::unbounded_channel();
-    tokio::join!(job(connection).run(&ctl, &tx, 1), async {
-        let id = request(&mut peer, "session.view", json!({"session_id":"s"})).await;
-        send(&mut peer, json!({"type":"response", "id":id, "seq":0, "payload":view("s",4,&["w","other"])})).await;
+    tokio::join!(job(connection).run(&attachments, &tx, 1), async {
+        let id = request(&mut peer, "session.attach", json!({"session_id":"s"})).await;
+        send(&mut peer, json!({"type":"response", "id":id, "seq":0, "payload":{"view":view("s",4,&["w","other"])}}))
+            .await;
         request(&mut peer, "session.transfer_window", mutation()).await;
         drop(peer);
     });
     assert!(matches!(replies.try_recv(), Ok(Msg::TabTransferred { outcome: Outcome::NotConfirmed, .. })));
+    let mut peer = reconnect_test_peer(&listener, &ctl, true).await;
+    let (guard, resumed) = attachments.reconnect(ctl.connection(), connection).await.unwrap();
+    assert!(resumed);
+    drop(guard);
+    let id = request(&mut peer, "session.detach", json!({"session_id":"s"})).await;
+    send(&mut peer, json!({"type":"response", "id":id, "seq":0, "payload":{}})).await;
+    assert!(tokio::time::timeout(Duration::from_millis(70), peer.next()).await.is_err());
     assert!(replies.try_recv().is_err());
     ctl.close();
 }
@@ -134,13 +166,14 @@ fn a_lost_transfer_reply_warns_the_origin_after_the_link_goes_down() {
         let (queue, mut jobs) = ordered_queue::channel();
         ws.update(cx, |ws, _, cx| {
             setup_source(ws, &ctl, rt.handle(), queue);
-            ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), cx);
+            drop_on_destination(ws, cx);
         })
         .unwrap();
         let Ok(Ordered::TransferTab(transfer, None)) = jobs.try_recv() else { panic!("drop was not submitted") };
         let (tx, mut messages) = mpsc::unbounded_channel();
+        let attachments = Attachments::new(ctl.clone(), ctl.connection(), "s".into());
         rt.block_on(async {
-            tokio::join!(transfer.run(&ctl, &tx, 1), async {
+            tokio::join!(transfer.run(&attachments, &tx, 1), async {
                 let id = request(&mut peer, "session.view", json!({"session_id":"s"})).await;
                 send(&mut peer, json!({"type":"response", "id":id, "seq":0, "payload":view("s",4,&["w","other"])}))
                     .await;
@@ -161,6 +194,12 @@ fn a_lost_transfer_reply_warns_the_origin_after_the_link_goes_down() {
         });
         ctl.close();
     });
+}
+
+fn drop_on_destination(ws: &mut Workspace, cx: &mut Context<Workspace>) {
+    let scope = ws.tab_transfer_scope().unwrap();
+    let target = Target { host: scope.host.clone(), session: "d".into(), slot: false, before: None };
+    ws.drop_tab_on_session(Some(scope), "s", "w".into(), target, cx);
 }
 
 fn setup_source(ws: &mut Workspace, ctl: &Control, rt: &Handle, queue: OrderedTx) {
@@ -188,6 +227,53 @@ fn load_sessions(ws: &mut Workspace, ids: &[&str]) {
     ws.sessions.load(entries, 0, ws.sessions.epoch());
 }
 
+fn stale_drop_rereads(name: &str, destination: &'static str) {
+    with_test_workspace(module_path!(), name, move |ws, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        let (queue, mut jobs) = ordered_queue::channel();
+        let (tx, mut replies) = mpsc::unbounded_channel();
+        let drop_tab = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+            let scope = ws.tab_transfer_scope().unwrap();
+            let target = Target { host: scope.host.clone(), session: destination.into(), slot: false, before: None };
+            ws.drop_tab_on_session(Some(scope), "birch", "b1".into(), target, cx);
+        };
+        ws.update(cx, |ws, _, cx| {
+            show_active(ws, &ctl, rt.handle(), queue);
+            load_sessions(ws, &["s", "birch", "d"]);
+            ws.sidebar_state.cache_view("birch", &view("birch", 4, &["b1", "b2"]));
+            ws.msg_tx = tx;
+            ws.displayed.announce(destination, 9);
+            ws.sidebar_state.note_tab_transfer(destination, 9);
+            assert!(ws.sidebar_state.tabs_of(destination).is_none());
+            drop_tab(ws, cx);
+            drop_tab(ws, cx);
+            assert!(jobs.try_recv().is_err());
+            let read = rt.block_on(async {
+                let id = request(&mut peer, "session.view", json!({"session_id":destination})).await;
+                answer(&mut peer, id, active_view(destination, 9, &["w", "other"])).await;
+                next_reply(&mut replies).await
+            });
+            ws.on_msg(read, cx);
+            drop_tab(ws, cx);
+            assert!(matches!(jobs.try_recv(), Ok(Ordered::TransferTab(job, None)) if job.destination == destination));
+        })
+        .unwrap();
+        assert!(rt.block_on(async { tokio::time::timeout(Duration::from_millis(70), peer.next()).await }).is_err());
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_refused_drop_reads_a_missing_hidden_list_once() {
+    stale_drop_rereads("a_refused_drop_reads_a_missing_hidden_list_once", "d");
+}
+
+#[::core::prelude::v1::test]
+fn a_refused_drop_reads_a_stale_shown_view_once() {
+    stale_drop_rereads("a_refused_drop_reads_a_stale_shown_view_once", "s");
+}
+
 #[::core::prelude::v1::test]
 fn adjacent_moves_pick_the_neighbor_in_sidebar_order_and_wrap() {
     with_test_workspace(module_path!(), "adjacent_moves_pick_the_neighbor_in_sidebar_order_and_wrap", |ws, cx| {
@@ -212,7 +298,7 @@ fn adjacent_moves_pick_the_neighbor_in_sidebar_order_and_wrap() {
             assert_eq!(ws.adjacent_tab_transfer(true), Err(TabMoveUnavailable::NoOtherSession));
             load_sessions(ws, &["s", "d"]);
             ws.on_view(active_view("s", 6, &["w"]));
-            assert_eq!(ws.adjacent_tab_transfer(true), Err(TabMoveUnavailable::OnlyTab));
+            assert_eq!(ws.adjacent_tab_transfer(true), Ok(("w", "d")), "a session's only tab can move");
         })
         .unwrap();
         ctl.close();
@@ -267,62 +353,6 @@ fn a_keyboard_move_shows_the_tab_in_its_new_session_once_confirmed() {
 }
 
 #[::core::prelude::v1::test]
-fn a_held_move_follows_the_same_tab_into_a_third_session() {
-    with_test_workspace(module_path!(), "a_held_move_follows_the_same_tab_into_a_third_session", |ws, cx| {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _events, _peer) = rt.block_on(test_control_peer());
-        ws.update(cx, |ws, window, cx| {
-            let (queue, mut jobs) = ordered_queue::channel();
-            show_active(ws, &ctl, rt.handle(), queue);
-            ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), "s".into()));
-            load_sessions(ws, &["s", "d", "third"]);
-            ws.take_keymap(&json!({"bindings": [
-                {"keys": ["ctrl+j"], "action": "client.tab.move_to_next_session"}
-            ]}));
-            let press = |ws: &mut Workspace, is_held, window: &mut Window, cx: &mut Context<Workspace>| {
-                ws.on_key_down(
-                    &gpui_kit::KeyDownEvent {
-                        keystroke: gpui_kit::Keystroke::parse("ctrl-j").unwrap(),
-                        is_held,
-                        prefer_character_input: false,
-                    },
-                    window,
-                    cx,
-                );
-            };
-            press(ws, false, window, cx);
-            let Ok(Ordered::TransferTab(first, _)) = jobs.try_recv() else { panic!("missing first move") };
-            assert_eq!((first.source.as_str(), first.tab.as_str(), first.destination.as_str()), ("s", "w", "d"));
-            let stamp = Stamp { incarnation: ws.incarnation(), connection: ctl.connection() };
-            ws.tab_transferred(stamp, Outcome::Moved { source_revision: 6, destination_revision: 11 }, cx);
-            press(ws, true, window, cx);
-            assert!(jobs.try_recv().is_err(), "cannot repeat until the destination is shown");
-            let (shown, mut handoff) = tokio::sync::oneshot::channel();
-            ws.on_msg(
-                Msg::Switched {
-                    control_id: ws.incarnation(),
-                    connection: ctl.connection(),
-                    seq: ws.switches.attempt.unwrap(),
-                    session_id: "d".into(),
-                    view: active_view("d", 11, &["w", "sibling"]),
-                    exact: None,
-                    shown,
-                    attach_outcome: None,
-                },
-                cx,
-            );
-            assert!(matches!(handoff.try_recv(), Ok(SwitchHandoff::Shown(_))));
-            assert_eq!(ws.adjacent_tab_transfer(true), Ok(("w", "third")));
-            press(ws, true, window, cx);
-            let Ok(Ordered::TransferTab(next, _)) = jobs.try_recv() else { panic!("missing held move") };
-            assert_eq!((next.source.as_str(), next.tab.as_str(), next.destination.as_str()), ("d", "w", "third"));
-        })
-        .unwrap();
-        ctl.close();
-    });
-}
-
-#[::core::prelude::v1::test]
 fn a_keyboard_move_does_not_follow_after_the_user_navigates_elsewhere() {
     with_test_workspace(
         module_path!(),
@@ -356,13 +386,13 @@ fn a_keyboard_move_does_not_follow_after_the_user_navigates_elsewhere() {
 }
 
 #[::core::prelude::v1::test]
-fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
+fn a_drop_does_not_follow_after_navigation_and_an_unconfirmed_move_is_not_retried() {
     with_test_workspace(
         module_path!(),
-        "a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session",
+        "a_drop_does_not_follow_after_navigation_and_an_unconfirmed_move_is_not_retried",
         |ws, cx| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            let (ctl, _events, _peer) = rt.block_on(test_control_peer());
+            let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
             ws.update(cx, |ws, _, cx| {
                 let (queue, mut jobs) = ordered_queue::channel();
                 show_active(ws, &ctl, rt.handle(), queue);
@@ -370,9 +400,23 @@ fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
                 load_sessions(ws, &["s", "d"]);
                 let stamp = Stamp { incarnation: 1, connection: ctl.connection() };
 
-                ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), cx);
+                drop_on_destination(ws, cx);
                 assert!(jobs.try_recv().is_ok());
-                ws.tab_transferred(stamp, Outcome::Moved { source_revision: 5, destination_revision: 11 }, cx);
+                ws.displayed.announce("s", 6);
+                let read = ws.displayed.begin_refresh().unwrap();
+                let errors = async {
+                    for _ in 0..3 {
+                        let id = request(&mut peer, "session.view", json!({"session_id":"s"})).await;
+                        send(&mut peer, json!({"type":"response", "id":id, "seq":0, "error":{"code":"internal"}}))
+                            .await;
+                    }
+                };
+                let reply = rt.block_on(async { tokio::join!(read.run(&ctl, ctl.connection(), "s"), errors).0 });
+                ws.displayed.finish_refresh(reply);
+                assert!(ws.displayed.refresh_stalled());
+                ws.choose_switch_target();
+                ws.tab_transferred(stamp, Outcome::Moved { source_revision: 6, destination_revision: 11 }, cx);
+                assert!(!ws.displayed.refresh_stalled(), "confirmation should restart the exhausted refresh");
                 assert!(!ws.is_switching());
                 assert_eq!(ws.shown_id(), "s");
 
@@ -411,7 +455,7 @@ fn a_destination_window_takes_the_flags_even_if_it_saw_the_move_before_confirmat
                     setup_source(ws, &ctl, rt.handle(), queue);
                     ws.attention = crate::attention::Store::at(Some(path.clone()), ws.endpoint());
                     ws.attention.set_tab("s", "w", flags);
-                    ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), cx);
+                    drop_on_destination(ws, cx);
                 })
                 .unwrap();
             let dest = open_test_workspace(rt.handle(), cx);
@@ -522,10 +566,13 @@ fn acknowledgment_carries_pruned_flags_and_rejects_old_shown_cached_and_switch_v
                     assert!(!ws.can_transfer_tab(&scope, "w"));
                     ws.tab_transfers.finish_new_window(stamp);
                     let navigated = Scope { navigation: scope.navigation + 1, ..scope.clone() };
-                    ws.transfer_tab_to_session(navigated, "w".into(), "d".into(), cx);
-                    ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "missing".into(), cx);
+                    assert_eq!(ws.start_tab_transfer(navigated, "w".into(), "d".into(), cx), Err(NotSent::NotReady));
+                    assert_eq!(
+                        ws.start_tab_transfer(scope.clone(), "w".into(), "missing".into(), cx),
+                        Err(NotSent::NotReady)
+                    );
                     assert!(rx.try_recv().is_err());
-                    ws.transfer_tab_to_session(scope, "w".into(), "d".into(), cx);
+                    ws.start_tab_transfer(scope, "w".into(), "d".into(), cx).unwrap();
                     assert!(matches!(rx.try_recv(), Ok(Ordered::TransferTab(..))));
                     assert!(ws.tab_for_new_window(Some("w")).is_err());
                     ws.on_view(view("s", 4, &["other"]));

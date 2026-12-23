@@ -7,7 +7,7 @@ mod accessibility;
 mod legible_tests;
 
 use accessibility::picker_option;
-pub(crate) use accessibility::{PickerLabels, PickerSpeech};
+pub(crate) use accessibility::{PickerLabels, PickerSpeech, duplicate_session_suffixes};
 
 use crate::{
     icons::{COMPACT, IconName, compact, icon, sized},

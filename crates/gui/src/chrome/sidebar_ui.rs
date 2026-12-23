@@ -189,7 +189,7 @@ impl TabLane {
     ) -> Option<Self> {
         // Observed hosts deliberately have no mutation connection. Other
         // sessions on the connected host can use the normal control socket.
-        if filtered || !host.is_current || !ws.is_connected() || tabs.len() < 2 {
+        if filtered || !host.is_current || !ws.is_connected() || tabs.is_empty() {
             return None;
         }
         let track = ws.tab_reorder.track(session, super::tab_drag::Axis::Y);
@@ -440,6 +440,7 @@ impl Workspace {
                     .text_color(crate::header::close_hover_ink(theme, rows))
             })
             .child(compact(IconName::X))
+            .map(|d| self.tab_reorder.cover_drops(d))
             .when_some(drop_target, |d, tab| self.watch_pane_drop_close(d, tab))
             .on_mouse_down(MouseButton::Left, {
                 let key = guard_key.clone();

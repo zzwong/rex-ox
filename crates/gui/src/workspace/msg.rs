@@ -206,6 +206,7 @@ pub enum Msg {
     SessionEnding {
         connection: u64,
         session: String,
+        after_move: bool,
     },
     /// A session this window set out to close stays, or may: the close
     /// failed or went unanswered, or the session was the host's only one or
@@ -213,6 +214,14 @@ pub enum Msg {
     SessionKept {
         connection: u64,
         session: String,
+    },
+    /// A confirmed tab move left this session with no tabs at `revision`.
+    MoveEmptied {
+        stamp: transfer_tab::Stamp,
+        session: String,
+        revision: u64,
+        /// Taken at confirmation, so a later choice can't widen it.
+        permit: crate::closing::ImplicitEnd,
     },
     PresentedCloseSettled(CloseTicket),
     PresentedPaneClosed(CloseTicket),

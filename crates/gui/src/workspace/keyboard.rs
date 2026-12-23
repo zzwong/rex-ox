@@ -473,6 +473,9 @@ impl Workspace {
         if cmd == Command::OpenPalette && self.has_waiting_question() && self.open_waiting_question(window, cx) {
             return;
         }
+        if matches!(cmd, Command::MoveTabToSession(_)) {
+            return self.move_tab_from_key(|ws| ws.command_from_action(cmd, intent, window, cx));
+        }
         self.command_from_action(cmd, intent, window, cx);
     }
 
@@ -878,6 +881,8 @@ pub(super) struct RepeatKey {
     code: Option<u32>,
     pub(super) focus: Option<super::pane_focus::FocusReply>,
     pub(super) undo: Option<std::sync::Arc<super::group_undo_input::UndoInput>>,
+    /// The tab a move to another session started with, or an empty ID.
+    pub(super) moving: Option<String>,
 }
 
 enum RepeatIdentity {
@@ -890,7 +895,7 @@ impl RepeatKey {
         let identity = physical
             .and_then(|p| p.name)
             .map_or_else(|| RepeatIdentity::Logical(k.key.clone()), RepeatIdentity::Physical);
-        Self { press, identity, code: terminal_keys::down_code(), focus: None, undo: None }
+        Self { press, identity, code: terminal_keys::down_code(), focus: None, undo: None, moving: None }
     }
 
     // A shell without release reports has no KeyHold. Until the press is accepted,
@@ -1349,6 +1354,9 @@ impl Workspace {
         let had_mark = self.surface.marked_text.take().is_some();
         self.surface.empty_preedit = if had_mark { EmptyPreedit::AfterVisibleCommit } else { EmptyPreedit::Idle };
         let mut by = self.surface.typed_by.take();
+        if !text.is_empty() && window.is_window_active() && self.reject_pending_tab_move_input(cx) {
+            return;
+        }
         let physical =
             by.as_ref().filter(|_| !had_mark).and_then(|by| by.physical_key(text, terminal_keys::down_code()));
         // Only a key's own commit can wait for a directional choice; other text has no key behind it.

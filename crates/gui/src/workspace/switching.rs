@@ -120,9 +120,9 @@ pub(super) struct SwitchState {
     session_seq: u64,
     notices: SwitchNotices,
     pub(super) attempt: Option<u64>,
-    // Creations also use the attachment lane. Only a known destination
-    // in another session makes the shown pane ambiguous for typing.
+    // A creation has no destination to fence input on the shown session.
     pub(super) destination: Option<String>,
+    retired_attaches: Vec<RetiredAttach>,
     // A late attachment may still need release. It must not start a new
     // focus request once the user has abandoned the selection.
     focus_intent: Option<Arc<()>>,
@@ -145,6 +145,12 @@ pub(super) struct SwitchState {
     pub(super) deferred_reopen: Option<u64>,
     // A choice made before the replacement root exists has no attach ID yet.
     startup_exact: Option<(Option<u64>, ExactOpening)>,
+}
+
+struct RetiredAttach {
+    id: String,
+    // Without a worker to settle it, the result is still unknown until the attachment changes.
+    waiting: Option<u64>,
 }
 
 pub(super) enum ReconnectInput {
@@ -308,6 +314,7 @@ impl Workspace {
         // and releases an unused attachment when its reply arrives.
         self.choose_switch_target();
         self.switches.cancel_session();
+        self.settle_held_move(false);
         self.report_switch("Session switch cancelled");
         self.check_shown();
         cx.notify();
@@ -403,15 +410,20 @@ impl Workspace {
         None
     }
 
+    pub(super) fn reject_pending_tab_move_input(&mut self, cx: &mut Context<Self>) -> bool {
+        self.tab_transfers.input.waiting() && self.reject_pending_session_input(cx)
+    }
+
     /// While a live session choice is pending, the old pane is still on
     /// screen. Sending there or buffering for the new session would guess
     /// where the user meant to type. Reconnect has its own input lifetime.
     pub(super) fn reject_pending_session_input(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.displayed.awaiting_view_paint() {
+        let moving = self.tab_transfers.input.waiting();
+        if !moving && self.displayed.awaiting_view_paint() {
             self.reject_refreshing_input(cx);
             return true;
         }
-        if !self.session_input_paused() {
+        if !moving && !self.session_input_paused() {
             return false;
         }
         self.clear_key_repeat();
@@ -557,13 +569,34 @@ impl SwitchState {
     }
 
     pub(super) fn cancel_session(&mut self) {
-        self.attempt = None;
+        if let (Some(seq), Some(id)) = (self.attempt.take(), self.destination.take()) {
+            self.retired_attaches.push(RetiredAttach { id, waiting: Some(seq) });
+        }
         self.choose();
+    }
+
+    pub(super) fn settle_retired_attach(&mut self, seq: u64, target: Option<&str>, deadline: bool) -> bool {
+        if let Some(index) = self.retired_attaches.iter().position(|attach| attach.waiting == Some(seq)) {
+            if deadline {
+                self.retired_attaches[index].waiting = None;
+            } else {
+                self.retired_attaches.swap_remove(index);
+            }
+            return true;
+        }
+        if deadline
+            && self.attempt == Some(seq)
+            && let Some(id) = target
+        {
+            self.retired_attaches.push(RetiredAttach { id: id.to_owned(), waiting: None });
+        }
+        false
     }
 
     pub(super) fn reconnect(&mut self) {
         // A switch from the lost socket can no longer change the UI.
         self.cancel_session();
+        self.retired_attaches.clear();
         // The refreshed list can supply a successor, but not a second replacement.
         if let Some(handover) = &mut self.handover {
             handover.reset_after_reconnect();
@@ -572,6 +605,7 @@ impl SwitchState {
 
     pub(super) fn finish_attachment(&mut self) {
         self.handover = None;
+        self.retired_attaches.retain(|attach| attach.waiting.is_some());
     }
 
     pub(super) fn is_handover_from(&self, shown: &str) -> bool {
@@ -599,6 +633,12 @@ impl SwitchState {
     }
 
     pub(super) fn next_after_destroy(&mut self, shown: &str, successor: Option<&str>) -> Option<DestroyedSuccessor> {
+        if successor.is_some_and(|id| {
+            (self.session_pending() && self.destination.as_deref() == Some(id))
+                || self.retired_attaches.iter().any(|attach| attach.id == id)
+        }) {
+            return None;
+        }
         if !self.is_handover_from(shown) {
             self.handover = Some(Handover::new(shown));
         }

@@ -143,13 +143,18 @@ impl Workspace {
             self.reconcile_ordinary_pane_focus(rev);
         }
         crate::attention::reassign_pending_tabs(&mut self.outcomes, arriving);
-        let cleanup = self.ends.cleanup_revision(
-            &self.implicit_end,
-            self.displayed.shown_id(),
-            arriving.raw(),
-            self.displayed.snapshot().raw(),
-            Instant::now(),
-        );
+        // An empty view may be from our transfer, whose reply owns the cleanup.
+        let cleanup = if self.tab_transfers.moving_from(self.displayed.shown_id()) {
+            None
+        } else {
+            self.ends.cleanup_revision(
+                &self.implicit_end,
+                self.displayed.shown_id(),
+                arriving.raw(),
+                self.displayed.snapshot().raw(),
+                Instant::now(),
+            )
+        };
         self.for_each_surface(|ws| {
             if ws.surface.marked_text.is_none()
                 && ws.surface.typed_by.is_none()

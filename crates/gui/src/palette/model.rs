@@ -31,6 +31,7 @@ pub enum Mode {
     Modes,
     /// The tabs the pane can move to.
     MoveToTab(String),
+    MoveTabToSession(super::TabSessionSource),
     /// A new name for a pane, a tab or the session.
     Rename(Target),
     CheckingRestart,
@@ -988,6 +989,9 @@ impl Palette {
             return;
         }
         self.shown = rank_items(query, &self.items, self.typed_only);
+        if matches!(self.mode, Mode::MoveTabToSession(_)) {
+            self.shown.sort_unstable_by_key(|(index, _)| *index);
+        }
     }
 
     /// Puts fresh rows in place of the list's, keeping the selected row
