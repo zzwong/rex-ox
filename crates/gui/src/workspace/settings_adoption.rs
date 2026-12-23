@@ -216,9 +216,10 @@ impl Workspace {
                 let policy = next.custom_schemes;
                 let saved = crate::settings::Settings::update_committed(|committed| committed.custom_schemes = policy);
                 self.finish_settings_commit(saved, window, cx)?;
-            } else if decl.activity_kind().is_some() {
+            } else if decl.activity_kind().is_some() || matches!(decl.field, "theme_light" | "theme_dark") {
+                // Another window may have changed the file since this one read it.
                 self.commit_status_change(window, cx, |committed| {
-                    decl.apply(committed, value.as_ref()).expect("validated status arguments");
+                    decl.apply(committed, value.as_ref()).expect("validated setting arguments");
                 })?;
             } else if next != self.settings {
                 let saved = next.save_changes(&self.settings_base);

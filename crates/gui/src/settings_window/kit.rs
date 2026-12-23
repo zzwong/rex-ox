@@ -996,25 +996,19 @@ pub enum TileSize {
     Small,
     /// 30 px, leading a card, a host's row or a sheet.
     Large,
-    /// 60 px, over a page of the walkthrough, with the 20 px glyph drawn at
-    /// twice its size.
-    Hero,
 }
 
 impl TileSize {
     pub const fn grid(self) -> Grid {
         match self {
             Self::Small => Grid::Px16,
-            Self::Large | Self::Hero => Grid::Px20,
+            Self::Large => Grid::Px20,
         }
     }
 
     /// The side the glyph is drawn at.
     pub const fn mark(self) -> f32 {
-        match self {
-            Self::Hero => self.grid().side() * 2.0,
-            _ => self.grid().side(),
-        }
+        self.grid().side()
     }
 
     pub const fn side(self) -> f32 {
@@ -1038,11 +1032,6 @@ fn glyph_mark(glyph: Glyph, size: TileSize) -> Icon {
 
 pub fn symbol_tile(bg: u32, glyph: Glyph, size: TileSize, icons: &IconFinish) -> Div {
     tile(bg, size, Finish::Tint, icons, || glyph_mark(glyph, size))
-}
-
-/// A tile with a Lucide icon for a mark, for a picture no glyph covers.
-pub fn icon_tile(bg: u32, icon: IconName, size: TileSize, icons: &IconFinish) -> Div {
-    tile(bg, size, Finish::Tint, icons, || crate::icons::sized(icon, size.mark()))
 }
 
 pub fn section_tile(section: Section, icons: &IconFinish) -> Div {
@@ -1340,6 +1329,19 @@ pub fn theme_thumbnail(
     ui_theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    hinted_theme_thumbnail(id, preview, label, None, selected, ui_theme, on_click)
+}
+
+/// `hint` tells the theme from another that reads the same.
+pub(crate) fn hinted_theme_thumbnail(
+    id: impl Into<ElementId>,
+    preview: &Theme,
+    label: &str,
+    hint: Option<&'static str>,
+    selected: bool,
+    ui_theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     let card_border = if preview.dark { alpha(0xffffff, 0.12) } else { alpha(0x000000, 0.14) };
     let inner_panel = mix(preview.bg, preview.fg, 0.07);
     let mut dots = div().flex().items_center().justify_center().pt(px(6.0));
@@ -1358,7 +1360,7 @@ pub fn theme_thumbnail(
         .id(id)
         .group(TILE_GROUP)
         .role(Role::RadioButton)
-        .aria_label(label.to_owned())
+        .aria_label(hint.map_or_else(|| label.to_owned(), |hint| format!("{label}, {hint}")))
         .aria_toggled(if selected { Toggled::True } else { Toggled::False })
         .cursor_pointer()
         .on_click(on_click)
@@ -1428,12 +1430,20 @@ pub fn theme_thumbnail(
         .child(
             div()
                 .w_full()
-                .truncate()
-                .text_center()
+                .flex()
+                .justify_center()
+                .gap(px(4.0))
                 .text_size(px(11.0))
-                .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(color(ui_theme.text)))
-                .when(!selected, |d| d.text_color(color(ui_theme.muted)))
-                .child(label.to_owned()),
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_center()
+                        .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(color(ui_theme.text)))
+                        .when(!selected, |d| d.text_color(color(ui_theme.muted)))
+                        .child(label.to_owned()),
+                )
+                .children(hint.map(|hint| div().flex_none().text_color(color(ui_theme.muted)).child(hint))),
         )
 }
 
@@ -1566,7 +1576,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn every_tile_centres_its_glyph_on_whole_pixels() {
-        for size in [TileSize::Small, TileSize::Large, TileSize::Hero] {
+        for size in [TileSize::Small, TileSize::Large] {
             let margin = size.side() - size.mark();
             assert_eq!(size.side().fract(), 0.0, "{size:?}");
             assert_eq!(margin % 2.0, 0.0, "{size:?} leaves a margin of {margin}");
