@@ -60,6 +60,10 @@ impl Ends {
         }
     }
 
+    pub(crate) fn discard_exit_in(&mut self, tab: rex_core::view::Window<'_>) {
+        self.exited.take_if(|block| tab.blocks().any(|pane| pane.id() == Some(block.as_str())));
+    }
+
     pub fn typed(&mut self, block: &str, now: Instant) {
         self.exited = None;
         match &mut self.typed {
@@ -324,7 +328,7 @@ fn empty_revision(view: &Value, session: &str) -> Option<u64> {
 
 pub(crate) enum EmptyAfter {
     Shown(u64),
-    /// This window's own command moved the last tab away.
+    /// This window moved the last tab away.
     Moved(u64),
 }
 

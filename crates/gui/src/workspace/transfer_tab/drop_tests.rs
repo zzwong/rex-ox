@@ -43,8 +43,7 @@ fn slot_drop_refuses_keys_until_the_front_tab_move_is_answered() {
         |ws, cx| {
             let scope = ws.tab_transfer_scope().unwrap();
             let source = scope.session.clone();
-            ws.queue_tab_transfer(&source, "w1".into(), ("d".into(), Some("before".into())), Some(scope), false, cx)
-                .unwrap();
+            ws.queue_tab_transfer(&source, "w1".into(), ("d".into(), Some("before".into())), Some(scope), cx).unwrap();
         },
         Land::Unconfirmed,
     );
@@ -80,7 +79,7 @@ fn fixture_with_peer(
     });
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(super) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
@@ -93,7 +92,7 @@ fn type_during_drag(cx: &mut VisualTestContext) {
     assert!(cx.update(|window, _| window.last_input_was_keyboard()));
 }
 
-fn at(cx: &mut VisualTestContext, selector: &'static str) -> Point<Pixels> {
+pub(super) fn at(cx: &mut VisualTestContext, selector: &'static str) -> Point<Pixels> {
     cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not shown")).center()
 }
 
@@ -102,7 +101,7 @@ const SLOW: f32 = 4.0;
 const JUMP: f32 = f32::INFINITY;
 
 /// Holds the tab and moves it in steps of at most `stride`, painting each one.
-fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>, stride: f32) {
+pub(super) fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>, stride: f32) {
     cx.simulate_mouse_move(from, None, Modifiers::default());
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     draw(cx);
@@ -115,7 +114,7 @@ fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>, stri
     }
 }
 
-fn release(cx: &mut VisualTestContext, at: Point<Pixels>) {
+pub(super) fn release(cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
     draw(cx);
 }
@@ -124,7 +123,7 @@ fn highlighted(ws: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Optio
     target(ws, cx).map(|target| target.session)
 }
 
-fn target(ws: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Option<Target> {
+pub(super) fn target(ws: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Option<Target> {
     ws.update(cx, |ws, window, _| ws.highlighted_target(window)).unwrap()
 }
 
@@ -630,18 +629,16 @@ async fn run_hidden_drop(job: TransferTab, keep: bool, reply: &str) -> Msg {
     tokio::join!(job.run(&attachments, &tx, 1), async {
         let id = request(&mut peer, if keep { "session.view" } else { "session.attach" }, source.clone()).await;
         send(&mut peer, json!({"type":"response", "id":id, "seq":0, "payload":{"view":view}})).await;
-        if reply != "only" {
-            let id = request(&mut peer, "session.transfer_window", args).await;
-            let mut response = json!({"type":"response", "id":id, "seq":0});
-            match reply {
-                "moved" => response["payload"] = json!({"revision":6, "to_revision":7}),
-                "not_found" => response["error"] = json!({"code":"not_found", "message":"anchor gone"}),
-                "lost" => {}
-                _ => unreachable!(),
-            }
-            if reply != "lost" {
-                send(&mut peer, response).await;
-            }
+        let id = request(&mut peer, "session.transfer_window", args).await;
+        let mut response = json!({"type":"response", "id":id, "seq":0});
+        match reply {
+            "moved" | "only" => response["payload"] = json!({"revision":6, "to_revision":7}),
+            "not_found" => response["error"] = json!({"code":"not_found", "message":"anchor gone"}),
+            "lost" => {}
+            _ => unreachable!(),
+        }
+        if reply != "lost" {
+            send(&mut peer, response).await;
         }
         if !keep {
             let id = request(&mut peer, "session.detach", source).await;
@@ -681,8 +678,8 @@ fn hidden_drag(name: &str, destination: &str, slot_drop: bool, cases: &[(&str, O
                 assert_eq!(ws.toast.take().as_ref().map(|t| t.text.as_ref()), notice);
                 assert_eq!(ws.attention.tab(if notice.is_some() { "birch" } else { destination }, "b1"), flags);
                 assert_eq!((ws.shown_id(), ws.main_tab_id()), ("s", Some("w")));
-                assert_eq!(ws.is_switching(), reply == "moved" && destination != "s");
-                if reply == "moved" && destination == "s" {
+                assert_eq!(ws.is_switching(), notice.is_none() && destination != "s");
+                if notice.is_none() && destination == "s" {
                     let chosen = ws.local_pane_focus.as_ref().and_then(|f| f.tab_choice.as_ref());
                     assert_eq!(chosen.map(|(_, _, tab)| tab.as_str()), Some("b1"));
                 }
@@ -705,12 +702,7 @@ fn a_hidden_tab_moves_into_a_shown_slot_and_selects_the_moved_tab() {
         "a_hidden_tab_moves_into_a_shown_slot_and_selects_the_moved_tab",
         "s",
         true,
-        &[
-            ("not_found", Some(SLOT_GONE)),
-            ("lost", Some(NOT_CONFIRMED)),
-            ("only", Some("Couldn't move the tab: This is the session's only tab")),
-            ("moved", None),
-        ],
+        &[("not_found", Some(SLOT_GONE)), ("lost", Some(NOT_CONFIRMED)), ("only", None)],
     );
 }
 

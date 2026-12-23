@@ -86,14 +86,16 @@ enum Pending {
         attention: Arc<TabTransfer>,
         /// A late reply may follow the tab only if this scope is still current.
         follow: Option<Scope>,
-        /// Whether **Closing last tab** applies to the source. A drag never closes it.
-        cleans_up: bool,
         press: Option<PressId>,
     },
     ToNewWindow(Stamp),
 }
 
 impl Transfers {
+    pub(super) fn moving_from(&self, session: &str) -> bool {
+        matches!(&self.pending, Some(Pending::ToSession { source, .. }) if source == session)
+    }
+
     pub(super) fn connection_lost(&mut self) {
         // A queued transfer can still report a lost reply after Link::Lost or Back.
         if matches!(self.pending, Some(Pending::ToNewWindow(_))) {
@@ -126,7 +128,6 @@ pub(super) struct TransferTab {
     tab: String,
     destination: String,
     before: Option<String>,
-    can_empty: bool,
     attention: Arc<TabTransfer>,
 }
 
@@ -172,7 +173,7 @@ impl TransferTab {
             Ok(view) => view,
             Err(error) => return source_failure(error),
         };
-        if let Err(error) = move_tab::check_source(source, &self.source, &self.tab, self.can_empty) {
+        if let Err(error) = move_tab::check_source(source, &self.source, &self.tab, true) {
             return failure(error);
         }
         let (source, tab, destination) = (&self.source, &self.tab, &self.destination);
@@ -286,8 +287,7 @@ impl Workspace {
         if hidden {
             self.check_cached_drag_tab(source, tab).map_err(NotSent::Unavailable)?;
         } else {
-            let tab = self.tab_for_transfer(Some(tab)).and_then(|tab| self.with_other_tabs(tab));
-            tab.map_err(NotSent::Unavailable)?;
+            self.tab_for_transfer(Some(tab)).map_err(NotSent::Unavailable)?;
         }
         (source != session && (session == scope.session || self.sessions.position(session).is_some()))
             .then_some(scope)
@@ -298,9 +298,6 @@ impl Workspace {
         check_tab_transfer_revision(self.current_control_revision())?;
         if self.is_quick_terminal() || self.sidebar_state.cached_tab(source, tab).is_none() {
             return Err(TabMoveUnavailable::NoTab);
-        }
-        if self.sidebar_state.tab_count(source) == Some(1) {
-            return Err(TabMoveUnavailable::OnlyTab);
         }
         Ok(())
     }
@@ -336,14 +333,7 @@ impl Workspace {
             Ok(_) if target.slot && !self.tab_reorder.slot_line_shown() => {}
             Ok(scope) => {
                 // A closed queue already shows its notice, and a drop has no caller waiting for a reply.
-                let _ = self.queue_tab_transfer(
-                    source,
-                    tab,
-                    (target.session, target.before),
-                    Some(scope.clone()),
-                    false,
-                    cx,
-                );
+                let _ = self.queue_tab_transfer(source, tab, (target.session, target.before), Some(scope.clone()), cx);
             }
             Err(why) => {
                 if why == NotSent::NotReady && scope.as_ref().is_some_and(|scope| self.current_tab_scope(scope)) {
@@ -443,7 +433,7 @@ impl Workspace {
             return Err(NotSent::NotReady);
         }
         let follow = (self.main_tab_id() == Some(tab.as_str())).then(|| scope.clone());
-        self.queue_tab_transfer(&scope.session, tab, (destination, None), follow, true, cx)
+        self.queue_tab_transfer(&scope.session, tab, (destination, None), follow, cx)
     }
 
     fn queue_tab_transfer(
@@ -452,7 +442,6 @@ impl Workspace {
         tab: String,
         (destination, before): (String, Option<String>),
         follow: Option<Scope>,
-        can_empty: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), NotSent> {
         let attention = self.attention.capture_tab_transfer(source, &tab, &destination);
@@ -464,7 +453,6 @@ impl Workspace {
             tab: tab.clone(),
             destination: destination.clone(),
             before,
-            can_empty,
             attention: attention.clone(),
         };
         let focus = moves_stage.then(|| self.expect_compound_focus()).flatten();
@@ -484,7 +472,6 @@ impl Workspace {
             destination,
             attention,
             follow,
-            cleans_up: can_empty,
             press: None,
         });
         cx.notify();
@@ -497,7 +484,7 @@ impl Workspace {
         {
             return;
         }
-        let Some(Pending::ToSession { source, tab, destination, attention, follow, cleans_up, mut press, .. }) =
+        let Some(Pending::ToSession { source, tab, destination, attention, follow, mut press, .. }) =
             self.tab_transfers.pending.take()
         else {
             return;
@@ -509,6 +496,13 @@ impl Workspace {
             } else {
                 MoveInput::Normal
             };
+        }
+        // A late empty view may be from the transfer, not the pane's earlier exit.
+        if !matches!(outcome, Outcome::Refused(_))
+            && source == self.shown_id()
+            && let Some(tab) = self.displayed.snapshot().window(&tab)
+        {
+            self.ends.discard_exit_in(tab);
         }
         match outcome {
             Outcome::Moved { source_revision, destination_revision } if current => {
@@ -522,9 +516,7 @@ impl Workspace {
                         self.tab_transfers.following = press.take();
                     }
                 }
-                if cleans_up {
-                    self.check_moved_source(stamp, revisions[0].0.clone(), source_revision);
-                }
+                self.check_moved_source(stamp, revisions[0].0.clone(), source_revision);
                 let origin = self.surface.window_handle;
                 let server = self.endpoint().to_owned();
                 // A peer may already have installed the new view; it won't get
