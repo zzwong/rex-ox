@@ -123,7 +123,7 @@ impl Workspace {
             self.toast(format!("{} was closed", self.session_label()), warn);
         }
         let successor = self.displayed.successor(&self.sessions);
-        match self.switches.next_after_destroy(self.displayed.shown_id(), successor) {
+        match self.switches.next_after_destroy(self.displayed.shown_id(), successor, self.navigation) {
             Some(DestroyedSuccessor::Switch(id)) => self.request_session_switch(id, None),
             Some(DestroyedSuccessor::Create) => self.replace_last_session(),
             None => return,

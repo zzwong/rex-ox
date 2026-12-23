@@ -122,6 +122,7 @@ pub(super) struct SwitchState {
     pub(super) attempt: Option<u64>,
     // Creations also use the attachment lane. Only a known destination
     // in another session makes the shown pane ambiguous for typing.
+    // A timed-out attach also keeps its destination so the successor cannot retry it.
     pub(super) destination: Option<String>,
     // A late attachment may still need release. It must not start a new
     // focus request once the user has abandoned the selection.
@@ -553,6 +554,7 @@ impl SwitchState {
 
     pub(super) fn cancel_session(&mut self) {
         self.attempt = None;
+        self.destination = None;
         self.choose();
     }
 
@@ -593,9 +595,21 @@ impl SwitchState {
             .then(|| self.next.take().unwrap_or_else(|| (shown.to_owned(), SessionTarget::Restored)))
     }
 
-    pub(super) fn next_after_destroy(&mut self, shown: &str, successor: Option<&str>) -> Option<DestroyedSuccessor> {
+    pub(super) fn next_after_destroy(
+        &mut self,
+        shown: &str,
+        successor: Option<&str>,
+        navigation: u64,
+    ) -> Option<DestroyedSuccessor> {
         if !self.is_handover_from(shown) {
-            self.handover = Some(Handover::new(shown));
+            let mut handover = Handover::new(shown);
+            // A switch in flight or past its attach deadline already tried this destination.
+            if self.navigation == navigation
+                && let Some(target) = &self.destination
+            {
+                handover.attempted.insert(target.clone());
+            }
+            self.handover = Some(handover);
         }
         self.handover.as_mut().and_then(|h| h.next(successor))
     }

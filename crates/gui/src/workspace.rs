@@ -1009,6 +1009,9 @@ impl Workspace {
                     self.switches.complete_session(reply, &self.sessions, &self.sidebar_state, &self.displayed);
                 let switching =
                     self.switches.destination.as_deref() == Some(session_id.as_str()) && self.shown_id() != session_id;
+                if !matches!(completion, SessionCompletion::Stale | SessionCompletion::ReadAgain) {
+                    self.switches.destination = None;
+                }
                 let landing = match completion {
                     SessionCompletion::Stale => return,
                     SessionCompletion::Superseded => None,
@@ -1066,6 +1069,9 @@ impl Workspace {
                     }
                 }
                 if let Some(error) = self.switches.fail_session(seq, live, self.navigation, target, error) {
+                    if attach_outcome != Some(session::AttachOutcome::Deadline) {
+                        self.switches.destination = None;
+                    }
                     self.finish_session_switch_failed(error);
                 }
             }

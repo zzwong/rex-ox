@@ -170,7 +170,7 @@ fn restored_inventory_can_supersede_only_its_own_successor_attempt() {
     displayed.finish_bootstrap(landing, || {});
     assert!(displayed.mark_destroyed("shown"));
     assert_eq!(
-        switches.next_after_destroy("shown", Some("successor")),
+        switches.next_after_destroy("shown", Some("successor"), 0),
         Some(DestroyedSuccessor::Switch("successor".into()))
     );
     let successor = switches.begin_session(1).unwrap();
@@ -192,16 +192,25 @@ fn restored_inventory_can_supersede_only_its_own_successor_attempt() {
 fn successor_attempts_are_bounded_and_back_does_not_reset_replacement_creation() {
     let mut switches = SwitchState::default();
     for id in ["next", "other", "last"] {
-        assert_eq!(switches.next_after_destroy("shown", Some(id)), Some(DestroyedSuccessor::Switch(id.into())));
-        assert_eq!(switches.next_after_destroy("shown", Some(id)), None);
+        assert_eq!(switches.next_after_destroy("shown", Some(id), 0), Some(DestroyedSuccessor::Switch(id.into())));
+        assert_eq!(switches.next_after_destroy("shown", Some(id), 0), None);
     }
-    assert_eq!(switches.next_after_destroy("shown", Some("fourth")), None);
-    assert_eq!(switches.next_after_destroy("shown", None), None);
+    assert_eq!(switches.next_after_destroy("shown", Some("fourth"), 0), None);
+    assert_eq!(switches.next_after_destroy("shown", None, 0), None);
     switches.reconnect();
-    assert_eq!(switches.next_after_destroy("shown", None), Some(DestroyedSuccessor::Create));
+    assert_eq!(switches.next_after_destroy("shown", None, 0), Some(DestroyedSuccessor::Create));
     switches.reconnect();
-    assert_eq!(switches.next_after_destroy("shown", None), None);
-    assert_eq!(switches.next_after_destroy("shown", Some("next")), Some(DestroyedSuccessor::Switch("next".into())));
+    assert_eq!(switches.next_after_destroy("shown", None, 0), None);
+    assert_eq!(switches.next_after_destroy("shown", Some("next"), 0), Some(DestroyedSuccessor::Switch("next".into())));
+}
+
+#[::core::prelude::v1::test]
+fn a_successor_does_not_queue_a_switch_already_in_flight() {
+    let mut switches = SwitchState::default();
+    let attempt = switches.begin_session(1).unwrap();
+    switches.destination = Some("next".into());
+    assert_eq!(switches.next_after_destroy("shown", Some("next"), 1), None);
+    assert_eq!(switches.attempt, Some(attempt));
 }
 
 #[::core::prelude::v1::test]
