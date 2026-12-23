@@ -8,6 +8,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[path = "picker_tests.rs"]
 mod picker;
+#[path = "typing_tests.rs"]
+mod typing;
 
 fn job(connection: u64) -> TransferTab {
     let attention = crate::attention::Store::at(None, "fake-transfer").capture_tab_transfer("s", "w", "d");

@@ -69,6 +69,17 @@ pub(super) enum QuickKey {
 }
 
 impl QuickKey {
+    pub(super) fn hold(keys: &mut Vec<Self>, key: RexKey, physical: Option<PhysicalKey>) -> bool {
+        if keys.len() >= 64 {
+            return false;
+        }
+        if key.action == "press" || (key.action == "repeat" && physical.is_some_and(|key| Self::holds(keys, key.code)))
+        {
+            keys.push(Self::Down(key, physical));
+        }
+        true
+    }
+
     fn holds(keys: &[Self], code: u32) -> bool {
         keys.iter()
             .rev()
@@ -87,7 +98,7 @@ impl Workspace {
         keys: Vec<QuickKey>,
         expected: Option<(String, Option<String>)>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if expected.is_some_and(|(session, tab)| {
             session != self.shown_id() || tab.is_some_and(|tab| self.main_tab_id() != Some(tab.as_str()))
         }) {
@@ -95,17 +106,33 @@ impl Workspace {
                 "The Quick Terminal session or tab changed. Keys typed while opening were discarded.",
                 true,
             );
-            return;
+            return false;
         }
-        let Some(target) = self.main_surface_target(cx) else { return };
+        let Some(target) = self.main_surface_target(cx) else { return false };
         for event in keys {
             match event {
                 QuickKey::Down(key, physical) => {
                     self.send_main_surface_key(Some(target.clone()), key, &[], physical, cx)
                 }
-                QuickKey::Up(code, mods) => self.release_presenter_key_code(code, mods),
+                QuickKey::Up(code, mods) => self.release_terminal_key_code(code, mods),
             }
         }
+        true
+    }
+
+    fn hold_tab_transfer_key(
+        &mut self,
+        key: &RexKey,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(keys) = self.tab_move_keys() else { return false };
+        if !prefix.is_empty() || !QuickKey::hold(keys, key.clone(), physical) {
+            self.toast_wrapped(super::switching::SWITCH_KEYS_NOT_SENT, true);
+            cx.notify();
+        }
+        true
     }
 
     fn terminal_key_connection(&self) -> u64 {
@@ -135,6 +162,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let press = self.repeat_press(&key, physical).map(|(id, _)| id);
+        if self.tab_move_keys().is_some() {
+            self.clear_repeat_for_press(press);
+            self.toast_wrapped(super::switching::SWITCH_KEYS_NOT_SENT, true);
+            cx.notify();
+            return;
+        }
         // Rex may run a binding on its own focus, so it can't wait behind held keys.
         self.end_directional_hold(super::SurfaceKey::Main);
         if !self.main_stage_requires_address() {
@@ -227,6 +260,9 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        if self.hold_tab_transfer_key(&key, prefix, physical, cx) {
+            return;
+        }
         let Some(gate) = self.ordered_tx.as_ref().map(|tx| tx.undo_input.clone()) else {
             return self.send_ordinary_key(key, prefix, physical, cx);
         };
@@ -413,7 +449,7 @@ impl Workspace {
         prefix: &[String],
         physical: Option<PhysicalKey>,
     ) {
-        if !self.main_stage_requires_address() {
+        if !self.main_stage_requires_address() && self.tab_move_keys().is_none() {
             self.send_key_after_relative_focus_ordinary(key, prefix, physical);
         }
     }
@@ -437,18 +473,17 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        if self.hold_tab_transfer_key(&key, prefix, physical, cx) {
+            return;
+        }
         if target.is_none()
             && self.is_quick_terminal()
             && self.shown_id().is_empty()
             && prefix.is_empty()
             && let Some(pending) = self.pending_attach.as_mut()
             && pending.active_id().is_some()
-            && pending.quick_keys.len() < 64
-            && (key.action == "press"
-                || (key.action == "repeat"
-                    && physical.is_some_and(|key| QuickKey::holds(&pending.quick_keys, key.code))))
+            && QuickKey::hold(&mut pending.quick_keys, key.clone(), physical)
         {
-            pending.quick_keys.push(QuickKey::Down(key, physical));
             return;
         }
         if self.displayed.awaiting_view_paint()
@@ -644,6 +679,13 @@ impl Workspace {
     }
 
     pub(crate) fn release_terminal_key(&mut self) {
+        if let Some((code, mods)) = up_info()
+            && let Some(keys) = self.tab_move_keys()
+            && QuickKey::holds(keys, code)
+        {
+            keys.push(QuickKey::Up(code, mods));
+            return;
+        }
         if !self.main_stage_requires_address() {
             return self.release_terminal_key_ordinary();
         }
