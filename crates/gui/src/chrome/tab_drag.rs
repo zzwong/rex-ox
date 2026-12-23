@@ -788,7 +788,7 @@ pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
                                 Some(Drop::Outside { scope, tab, position }) => {
                                     ws.show_dragged_tab_window(&scope, &tab, position, window, cx);
                                 }
-                                None => {}
+                                _ => {}
                             }
                         }
                         cx.notify();

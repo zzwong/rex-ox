@@ -1105,7 +1105,8 @@ no other session. Moving a session's only tab leaves the session empty, and
   this way, but the moved tab's programs keep running.
 - **Keep session** leaves the empty session open.
 
-You can't drag a session's only tab to another session.
+You can also drag a session's only tab to another session in the sidebar.
+The window shows the moved tab once Rex confirms the move.
 
 The actions have no default keys: assign them in
 **Settings > Shortcuts**, or bind `client.tab.move_to_previous_session` and
@@ -1140,13 +1141,13 @@ There is no default key. Assign one in **Settings > Shortcuts**, or bind
 ### Show Tab in Its Own Window
 
 Choose **Show Tab in Its Own Window** in a tab's menu or in the palette.
-You can also drag a tab chip or sidebar row outside the window and release
-it. This does exactly what **Show Tab in Its Own Window** does: the tab
-stays in the same session and order, and Rex's tab selection and pane focus
-stay unchanged. The new window presents the tab's panes and reports their
-PTY sizes as usual. Showing a previously unvisited pane can take size
-ownership, so other clients may see an ownership or grid change. Unlike
-**Move Tab to New Window**, Show doesn't create a session or move any panes.
+You can also drag a tab chip or a sidebar row from the session the window
+is showing and release it outside the window. The tab stays in the same
+session and order, and Rex's tab selection and pane focus stay unchanged.
+The new window presents the tab's panes and reports their PTY sizes as
+usual. Showing a previously unvisited pane can take size ownership, so
+other clients may see an ownership or grid change. Unlike **Move Tab to New
+Window**, this action doesn't create a session or move any panes.
 
 The tab stays dimmed in the toolbar or sidebar. Select it to see a blank
 stage with **Close Tab**, or select another tab to work in both windows.
@@ -1891,9 +1892,11 @@ With **Toolbar layout** set to **Left** or **Right**, drag a tab from any
 expanded session on the current host. Drop it on another session's name to
 add it at the end, or between that session's tabs to choose its place.
 Once Rex confirms the move, the window shows the moved tab unless you
-navigated elsewhere or the connection changed. If you drag a tab from a
-session the window isn't showing, you can keep typing until Rex confirms
-the move. Dropping that tab outside the window does nothing.
+navigated elsewhere or the connection changed. You can drag a session's
+only tab. **Closing last tab** decides what happens to the empty session.
+If you drag a tab from a session the window isn't showing, you can keep
+typing until Rex confirms the move. Dropping that tab outside the window
+does nothing.
 If another client was sizing the moved pane, Rex can release that control
 or give it to this window.
 Over another session's tabs, a line shows where the tab will land:
@@ -1907,17 +1910,16 @@ A drag from a session the window isn't showing also needs both sessions to
 be up to date, even for a drop on a name. A refused drop shows a notice and
 reads a stale sidebar list again if its last read failed.
 
-Moving a tab this way requires Rex API r22 or later and at least two tabs in
-the source session. While the pointer is above or below the tab's own list,
-within the width of the sidebar's rows, the tab rests in its slot. A label
-is highlighted, or a line appears, only if the tab can move there. The + and
-chevron buttons beside a label, a row's close button, the sidebar resize
-strip, and the **Loading tabs…** and **Tabs unavailable** rows don't take a
-drop. If `rex-gui` can tell that a drop on another session's label or tabs
-isn't allowed, a notice says why and the move isn't requested. For example,
-tabs can't move to another host or into a closing session. Rex can still
-refuse a requested move, such as when the tab below the line has closed or
-moved.
+Moving a tab this way requires Rex API r22 or later. The tab rests in its
+slot while the pointer is above or below the tab's list and within the
+width of the sidebar's rows. A label is highlighted, or a line appears, only
+if the tab can move there. The + and chevron buttons beside a label, a row's
+close button, the sidebar resize strip, and the **Loading tabs…** and
+**Tabs unavailable** rows don't take a drop. If `rex-gui` can tell that a
+drop on another session's label or tabs isn't allowed, a notice says why
+and the move isn't requested. For example, tabs can't move to another host
+or into a closing session. Rex can still refuse a requested move, such as
+when the tab below the line has closed or moved.
 A notice says the move failed, the tab stays where it was, and `rex-gui`
 doesn't try again.
 

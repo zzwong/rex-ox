@@ -127,7 +127,7 @@ fn a_press_during_another_tabs_drag_moves_its_own_tab_afterwards() {
         let refused = || Outcome::Refused("refused".into());
         for (source, tab, outcome) in [("s", "other", refused()), ("third", "t", refused()), ("third", "t", moved())] {
             let scope = ws.tab_transfer_scope().unwrap();
-            let sent = ws.queue_tab_transfer(source, tab.into(), ("d".into(), None), Some(scope), false, cx);
+            let sent = ws.queue_tab_transfer(source, tab.into(), ("d".into(), None), Some(scope), cx);
             assert!(sent.is_ok() && held.sent() == Some([source, tab, "d"].map(String::from)));
             if matches!(outcome, Outcome::Moved { .. }) {
                 ws.choose_switch_target();

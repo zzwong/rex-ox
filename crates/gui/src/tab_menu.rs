@@ -417,11 +417,8 @@ impl Workspace {
     }
 
     pub(crate) fn tab_for_new_window(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {
-        self.tab_for_session_move(tab).and_then(|tab| self.with_other_tabs(tab))
-    }
-
-    pub(crate) fn with_other_tabs<'a>(&self, tab: &'a str) -> Result<&'a str, TabMoveUnavailable> {
-        (self.snapshot().windows().nth(1).is_some()).then_some(tab).ok_or(TabMoveUnavailable::OnlyTab)
+        let tab = self.tab_for_session_move(tab)?;
+        self.snapshot().windows().nth(1).is_some().then_some(tab).ok_or(TabMoveUnavailable::OnlyTab)
     }
 
     pub(crate) fn tab_for_transfer(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {

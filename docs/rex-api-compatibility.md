@@ -339,7 +339,7 @@ under the revision that adds it.
 | r19 | `focus_history.reverse` becomes available. |
 | r20 | `block.close`, `session.close_window` and `session.destroy` accept the qualified boolean field `undoable`, and `client.undo_close {}` restores the caller's most recent undoable close (see the [Server API reference](https://www.superlogical.com/rex/docs/reference/api.md); the published reference documents `undoable_for_secs` instead, which is not qualified before r33). Through r32, both clients send `undoable: true` for deliberate closes; see r33 for the replacement. Empty or expired history returns `not_found`. Restoring a session needs a new attachment to read its current view and reopen its data streams. |
 | r21 | A window view can carry `tiled_zoomed_block_id` even when a float has focus. Both clients draw the zoomed tile behind the floats. A separately zoomed float still fills the pane layout. |
-| r22 | `session.transfer_window` moves a tab and its running blocks to another session. Observers receive the existing close/create events. Transferring the last tab leaves the source session open. In **Close session** mode, `rex-gui` requires evidence of its own close, a tab its own command moved to another session or a `child_exited` event from the pane it typed into before cleaning up an empty session. `rex-gui`'s **Move Tab to New Window** creates an empty destination session, transfers the tab there, then attaches a new workspace window by session ID. `rex-tui` does not initiate transfers. |
+| r22 | `session.transfer_window` moves a tab and its running blocks to another session. Observers receive the existing close/create events. Transferring the last tab leaves the source session open. In **Close session** mode, `rex-gui` requires evidence of its own close, a tab it moved to another session by command or sidebar drop, or a `child_exited` event from a pane it launched or typed into before cleaning up an empty session. `rex-gui`'s **Move Tab to New Window** creates an empty destination session, transfers the tab there, then attaches a new workspace window by session ID. `rex-tui` does not initiate transfers. |
 | r23 | The filesystem block's `com.superlogical.fs.download_begin` and `com.superlogical.fs.upload_begin` transfer tar streams. These are separate from the terminal's file methods. |
 | r24 | `program_resume_changed` replaces the live, command-free records for one terminal block. Inspecting the focused pane with **Show Program Resume** in `rex-gui` or Ctrl+] then r in `rex-tui` issues a deliberate `com.superlogical.terminal.program_resume_records` read. The GUI hides arguments until revealed, and `rex-tui` discards them. Neither reconnect nor server restart triggers a lookup or launches a program from either client. |
 | r25 | `rex-gui` advertises `client.url.open` and handles `rex open` requests. The CLI uses the existing `client_perform_requested` event even at r24; rex-ox does not offer or act on the action below r25. `rex-gui` forwards remote loopback URLs and downloads files through the terminal before handing them to the desktop. `rex-tui` lets the user review and copy ordinary supported HTTP(S) URLs or save server files to the client machine. It can review and forward `localhost`, literal IPv4 loopback and `[::1]` URLs; the listener runs on the machine running `rex-tui`, which may differ from the machine displaying it. See [review links and files from Rex](terminal-client.md#review-links-and-files-from-rex). |
@@ -486,15 +486,17 @@ r22 cross-session tab transfer.
 `session.transfer_window` (see the
 [Server API reference](https://www.superlogical.com/rex/docs/reference/api.md))
 has no minimum tab count or expected-revision argument. **Move Tab to New
-Window** and sidebar drags need another tab in the source. `rex-gui` checks
-again before sending the transfer, but another client can remove the other
-tab after that check. In that race both programs stay running in their
-destinations and the empty source session stays open.
+Window** needs another tab in the source. `rex-gui` checks again before
+sending the transfer, but another client can remove the other tab after
+that check. In that race both programs stay running in their destinations
+and the empty source session stays open.
 
 **Move Tab to Previous Session**, **Move Tab to Next Session** and **Move
-Tab to Session…** accept a session's only tab. After Rex confirms one of
-these moves, `rex-gui` reads the source. If it has no tabs at the reply's
-`revision`, the last-tab cleanup below applies.
+Tab to Session…**, and sidebar drags to another session, accept a session's
+only tab. After Rex confirms a move, `rex-gui` reads the source if **Closing
+last tab** is set to **Close session**. If it has no tabs at the reply's
+`revision`, the last-tab cleanup below applies. A sidebar drag follows the
+tab once Rex confirms the move.
 
 Rex Server 1.0.1, preview.25 and 1.1.0-snapshot.3555 leave `windows` out of
 the view of a session with no tabs. `rex-gui` counts a missing key, null and

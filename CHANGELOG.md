@@ -16,8 +16,8 @@ releases, see [stable recipe pins][pins].
 - The first time you open `rex-gui`, a short opening plays before the walkthrough: the Rex Ox robot lights up in the dark, and his outline opens onto the first page. It takes 1.2 seconds, or up to 2 seconds longer while the page loads, and plays once. Any click or key ends it, and so does a message, an error or a question. It doesn't play if you have used `rex-gui` before, while a screen reader is connected, with **Animation style** set to **Off**, with animations turned off on the desktop, or if the desktop takes more than about 300 ms to say whether it allows them.
 - Every step of the walkthrough in `rex-gui` works from the keyboard. Tab goes through its controls, and the arrow keys pick a color scheme, a toolbar layout, a theme or an agent. Before, Tab reached only the buttons under the first two steps.
 - In `rex-gui`, **Move Tab to Session…** in the tab menu and **Command Palette** moves a tab and its running programs to a session you choose on the same host.
-- In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, you can drag a tab from any expanded session on the current host into another session. A line shows where the tab will land. Dropping it on the session's name adds it to the end. The window shows the moved tab once Rex confirms the move.
 - In `rex-gui`, **Move Tab to Previous Session**, **Move Tab to Next Session** and **Move Tab to Session…** can move a session's only tab. With **Closing last tab** set to **Close session**, the empty session then closes unless the app finds other work in it or another client is attached to it. **Undo Close** can't bring that session back. A held shortcut moves only the tab it started with, and stops if the move isn't confirmed.
+- In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, you can drag a tab from any expanded session on the current host into another session. A line shows where the tab will land. Dropping it on the session's name adds it to the end. You can drag a session's only tab, too. **Closing last tab** applies to the session it leaves. The window shows the moved tab once Rex confirms the move.
 
 ### Changed
 
@@ -42,6 +42,7 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, cancelling the switch after moving the only tab no longer repeats an unanswered request to attach to the destination when the empty session closes.
 - In `rex-gui`, with **Closing last tab** set to **Close session**, an empty session now stays open after its last program exits if another client is attached to it. Closing it could end a program that client could still bring back with **Undo Close**.
 - In `rex-gui`, if you finish the walkthrough and the switch to your next session fails or you choose another place first, a later switch no longer closes the walkthrough's session, along with anything running there.
+- In `rex-gui`, you can drag the shown session's only tab out of the sidebar to show it in its own window.
 
 ## [1.8.0] - 2026-12-22
 

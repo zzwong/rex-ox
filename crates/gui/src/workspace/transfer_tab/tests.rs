@@ -22,12 +22,16 @@ mod picker;
 fn job(connection: u64) -> TransferTab {
     let attention = crate::attention::Store::at(None, "fake-transfer").capture_tab_transfer("s", "w", "d");
     let [source, tab, destination] = ["s", "w", "d"].map(String::from);
-    TransferTab { connection, source, tab, destination, before: None, can_empty: false, attention }
+    TransferTab { connection, source, tab, destination, before: None, attention }
 }
 
 fn view(session: &str, revision: u64, tabs: &[&str]) -> Value {
     let windows: Vec<_> = tabs.iter().map(|tab| json!({"window_id":tab})).collect();
-    json!({"session_id":session, "revision":revision, "windows":windows})
+    if windows.is_empty() {
+        json!({"session_id":session, "revision":revision})
+    } else {
+        json!({"session_id":session, "revision":revision, "windows":windows})
+    }
 }
 
 fn mutation() -> Value {
@@ -97,11 +101,11 @@ async fn ordered_job_uses_the_captured_generation_and_sends_only_the_transfer() 
 }
 
 #[tokio::test]
-async fn sibling_gone_refusal_and_timeout_never_issue_a_follow_up_mutation() {
+async fn a_gone_tab_refusal_and_timeout_never_issue_a_follow_up_mutation() {
     for (tabs, reply, refusal) in [
-        (&["w"][..], None, Some("only tab")),
-        (&["w", "other"][..], Some(Err(anyhow::anyhow!("destination refused"))), Some("destination refused")),
-        (&["w", "other"][..], Some(Err(control::Unanswered { waited: Duration::ZERO }.into())), None),
+        (&["other"][..], None, Some("no longer")),
+        (&["w"][..], Some(Err(anyhow::anyhow!("destination refused"))), Some("destination refused")),
+        (&["w"][..], Some(Err(control::Unanswered { waited: Duration::ZERO }.into())), None),
     ] {
         let outcome = job(42)
             .transfer(Ok(view("s", 4, tabs)), |method, args| {
