@@ -341,6 +341,26 @@ fn paired_devices_render_rows_with_short_id_and_connected() {
 }
 
 #[::core::prelude::v1::test]
+fn a_guest_keeps_pairing_on_without_appearing_in_paired_devices() {
+    let mut status = pairing_fixture();
+    let guest = json!({"id": SECOND_ID, "client_id": "client:lab-beta", "connected": true});
+    status["guests"] = json!([guest]);
+    let info = ready_info(status_reply(status));
+    let PairedSection::Ready { pairing, .. } = paired_section(true, Some(&info), None, None) else {
+        panic!("expected a paired devices section");
+    };
+    assert_eq!(pairing.devices, vec![device(DEVICE_ID, Some("lab-gamma"), Some("2026-12-17T00:00:00Z"), true)]);
+
+    let info = ready_info(status_reply(json!({"state": "on", "guests": [guest]})));
+    let PairedSection::Ready { pairing, .. } = paired_section(true, Some(&info), None, None) else {
+        panic!("expected an empty paired devices section");
+    };
+    assert_eq!(pairing.state, PairingState::On);
+    assert!(pairing.devices.is_empty());
+    assert!(pairing.request.is_none());
+}
+
+#[::core::prelude::v1::test]
 fn ineligible_cases_show_one_footnote_each() {
     let remote = "https://rex.example.invalid";
     let ssh = "ssh://lab-alpha@build-01.example.invalid";
