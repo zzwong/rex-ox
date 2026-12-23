@@ -106,6 +106,10 @@ pub fn card(theme: &Theme, open: f32) -> Div {
         .shadow(shadow(theme, open))
 }
 
+pub fn secondary_text(theme: &Theme) -> u32 {
+    theme.legible(theme.muted, [theme.raised])
+}
+
 pub fn shadow(theme: &Theme, open: f32) -> Vec<BoxShadow> {
     let (ambient, edge) = if theme.dark { (0.40, 0.25) } else { (0.16, 0.12) };
     let layer = |opacity, y, blur| BoxShadow {

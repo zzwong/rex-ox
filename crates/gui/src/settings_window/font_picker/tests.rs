@@ -53,12 +53,15 @@ fn font_preview_positions_follow_terminal_spacing_and_row_pitch() {
 #[test]
 fn font_preview_preserves_sample_cells_and_ligature_spans() {
     let spans: Vec<_> = preview_spans(&Theme::kiln()).collect();
+    // At 680 px the sample has room for 32 default-width cells at the 18 pt preview cap.
+    for (row, span) in &spans {
+        assert!(span.col + span.cells <= 32, "sample row {row} clips {:?}", span.text);
+    }
     let find = |text| &spans.iter().find(|(_, s)| s.text == text).unwrap().1;
     let branch = find("⎇");
     assert_eq!((branch.col, branch.cells), (6, 1));
     assert_eq!(find("main").col, 8);
     assert_eq!(find("&&").cells, 2);
-    assert_eq!(find("->").cells, 2);
     let complete = find("complete!");
     let elapsed = find("(1.24");
     assert_eq!(elapsed.col, complete.col + complete.cells + 1);

@@ -492,7 +492,7 @@ impl PickerRow<'_> {
                 .flex()
                 .items_center()
                 .text_size(px(12.0))
-                .text_color(color(theme.faint))
+                .text_color(color(popover::secondary_text(theme)))
                 .child(div().truncate().child(text.clone()))
                 .id(format!("switcher-notice-{text}"))
                 .when(surface.is_some(), |row| row.role(Role::Label).aria_label(text.clone()))
@@ -595,7 +595,7 @@ impl PickerRow<'_> {
             }
             Entry::NewSession { host_name, is_current_host, query, .. } => {
                 let ink = if lit { on_accent } else { color(theme.text) };
-                let hint = if lit || theme.high_contrast { ink } else { color(theme.faint) };
+                let hint = if lit || theme.high_contrast { ink } else { color(popover::secondary_text(theme)) };
                 let text = match (is_current_host, query.as_deref()) {
                     (true, Some(name)) => format!("New Session “{name}”"),
                     (true, None) => "New Session".into(),

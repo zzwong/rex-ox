@@ -356,7 +356,7 @@ impl Workspace {
                     .px(px(ROW_PAD))
                     .py(px(14.0))
                     .text_size(scale.text(12.0))
-                    .text_color(color(theme.faint))
+                    .text_color(color(theme.legible(theme.muted, [theme.chrome])))
                     .child(activity_panel::EMPTY)
                     .into_any_element(),
             );

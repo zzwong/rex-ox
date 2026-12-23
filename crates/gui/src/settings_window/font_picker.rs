@@ -44,8 +44,8 @@ fn preview_metrics(cache: &mut Option<Rc<Metrics>>, ts: &TextSystem, settings: &
 fn preview_spans(terminal: &Theme) -> impl Iterator<Item = (u16, Span)> + use<> {
     const COMPLETE: &str = "Build complete!";
     [
-        (0, 0, "~/rex ⎇ main $ cargo build && cargo test", terminal.fg, false, false),
-        (1, 0, "src/main.rs:4: warning: 'run() -> bool' is deprecated", terminal.muted, false, false),
+        (0, 0, "~/rex ⎇ main $ make && make test", terminal.fg, false, false),
+        (1, 0, "warning: 'run()' is deprecated", terminal.muted, false, false),
         (2, 0, COMPLETE, terminal.ok, true, false),
         (2, COMPLETE.chars().count() as u16 + 1, "(1.24 sec)", terminal.fg, false, true),
         (3, 0, "Normal", terminal.fg, false, false),

@@ -3,6 +3,53 @@ use gpui_kit::{Keystroke, Modifiers};
 use super::*;
 
 #[::core::prelude::v1::test]
+fn diagnostics_server_row_keeps_the_label_when_the_value_is_long() {
+    use crate::{marks::test_scene::SceneProbe, workspace::tests::test_workspace_child};
+    use gpui_wgpu::CosmicTextSystem;
+    use std::sync::Arc;
+
+    if !test_workspace_child(module_path!(), "diagnostics_server_row_keeps_the_label_when_the_value_is_long", |_, _| {})
+    {
+        return;
+    }
+    struct Row(&'static str, String);
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            server_row(self.0, self.1.clone(), &Theme::kiln())
+        }
+    }
+
+    let probe = SceneProbe::default();
+    let mut app = probe.app_with_text_system(Arc::new(CosmicTextSystem::new("IBM Plex Sans")));
+    let theme = Theme::kiln();
+    let mut paint = |label, value: String| {
+        let handle = app.open_window(size(px(380.0), px(100.0)), |_, cx| cx.new(|_| Row(label, value))).unwrap();
+        app.update_window(handle.into(), |_, window, _| {
+            let scene = probe.capture(window);
+            let ink = |ink| {
+                scene
+                    .glyphs
+                    .iter()
+                    .filter(|g| g.color == color(ink))
+                    .map(|g| g.bounds)
+                    .reduce(|a, b| a.union(&b))
+                    .unwrap()
+            };
+            (ink(theme.text), ink(theme.muted), window.scale_factor())
+        })
+        .unwrap()
+    };
+    let long = format!("/run/user/1000/lab-alpha/{}/server.sock", "synthetic-endpoint/".repeat(4));
+    for label in ["Endpoint", "Server API revisions"] {
+        let (short_label, _, _) = paint(label, "short".into());
+        let (long_label, value, scale) = paint(label, long.clone());
+        assert_eq!(short_label, long_label, "{label} must keep its width and stay on one line");
+        assert!(value.left() > long_label.right() && value.right() <= px(380.0).scale(scale));
+        assert!(value.size.height <= px(15.0).scale(scale));
+    }
+}
+
+#[::core::prelude::v1::test]
 fn diagnostics_scrollbar_drags_clear_of_the_frame_and_dismisses_menus() {
     crate::workspace::tests::with_test_native_input_workspace(
         module_path!(),

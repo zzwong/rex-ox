@@ -36,6 +36,9 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
+- In `rex-gui`, empty **Activity** messages and other faint popover text are easier to read.
+- In `rex-gui`, **Diagnostics > Rex Server** keeps **Endpoint** on one line. Hover over a shortened value to read it in full.
+- In `rex-gui`, the font sample in **Settings > Terminal** fits in a narrow window.
 - In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, closing a tab under the pointer no longer shows the next tab's **Close Tab** tooltip until you move the pointer.
 - In `rex-gui`, long notices in tab and pane windows wrap so **Dismiss** stays inside the window.
 - In `rex-gui`, **Settings > Themes** stops showing **Following Ghostty** as soon as it detects that the Ghostty configuration is missing, even while the last colors are still in use.

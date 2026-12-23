@@ -195,6 +195,19 @@ pub fn row(label: &str, subtitle: Option<&str>, right: impl IntoElement, theme: 
     row_inner(None, label, subtitle.map(str::to_owned), right, theme)
 }
 
+pub(crate) fn value_row(label: &str, value: impl IntoElement, theme: &Theme) -> Div {
+    row_frame()
+        .child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(px(13.0))
+                .text_color(color(theme.text))
+                .child(label.to_owned()),
+        )
+        .child(div().min_w_0().flex().items_center().child(value))
+}
+
 pub(super) fn shortcut_row(label: &str, note: Option<Div>, right: Div, theme: &Theme) -> Div {
     // The controls can take several lines. A server note always follows
     // the last line and has the full width of the row.
@@ -237,14 +250,7 @@ fn row_inner(
     right: impl IntoElement,
     theme: &Theme,
 ) -> Div {
-    div()
-        .min_h(px(40.0))
-        .px(px(14.0))
-        .py(px(8.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
+    row_frame()
         .child(
             div().flex_1().min_w_0().flex().items_center().gap(px(10.0)).children(leading).child(
                 div()
@@ -258,6 +264,10 @@ fn row_inner(
             ),
         )
         .child(div().flex_shrink_0().flex().items_center().child(right))
+}
+
+fn row_frame() -> Div {
+    div().min_h(px(40.0)).px(px(14.0)).py(px(8.0)).flex().items_center().justify_between().gap(px(12.0))
 }
 
 pub fn disclosure_row(

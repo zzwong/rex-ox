@@ -192,7 +192,7 @@ impl Workspace {
             .child(field_lead(snapshot.chip.clone(), theme))
             .child(
                 div()
-                    .text_color(color(if header_empty { theme.faint } else { theme.text }))
+                    .text_color(color(if header_empty { placeholder_ink(theme) } else { theme.text }))
                     .truncate()
                     .child(header_text),
             );
@@ -506,7 +506,7 @@ impl Workspace {
                         .track_focus(&p.input.read(cx).focus_handle(cx))
                         .px(px(4.0))
                         .text_size(px(13.0))
-                        .text_color(color(if has_text { theme.text } else { theme.faint }))
+                        .text_color(color(if has_text { theme.text } else { placeholder_ink(theme) }))
                         .truncate()
                         .child(if has_text { query.clone() } else { p.placeholder.clone() });
                 }
@@ -785,6 +785,10 @@ fn field_fill(theme: &Theme) -> Hsla {
     alpha(theme.text, if theme.dark { 0.09 } else { 0.06 })
 }
 
+fn placeholder_ink(theme: &Theme) -> u32 {
+    theme.legible(theme.muted, [crate::themes::mix(theme.raised, theme.text, field_fill(theme).a)])
+}
+
 fn card(theme: &Theme, width: f32) -> Div {
     div()
         .w(px(width))
@@ -809,7 +813,13 @@ fn section(title: SharedString, theme: &Theme) -> impl IntoElement {
 }
 
 fn empty_row(text: &'static str, theme: &Theme) -> Div {
-    div().h(px(ROW_H)).px(px(INSET + 10.0)).flex().items_center().text_color(color(theme.faint)).child(text)
+    div()
+        .h(px(ROW_H))
+        .px(px(INSET + 10.0))
+        .flex()
+        .items_center()
+        .text_color(color(crate::popover::secondary_text(theme)))
+        .child(text)
 }
 
 fn footer(hints: &[(SharedString, &'static str)], dimmed: bool, theme: &Theme) -> Div {
@@ -968,7 +978,10 @@ fn row(
         .child(title)
         // The detail fills the spacer's remaining width instead of competing with the title.
         .child(div().flex_1().min_w_0().when_some(item.detail.as_deref(), |d, detail| {
-            d.text_size(px(12.0)).text_color(soft(theme.faint, 0.7)).truncate().child(detail.to_owned())
+            d.text_size(px(12.0))
+                .text_color(soft(theme.legible(theme.faint, [theme.raised]), 0.7))
+                .truncate()
+                .child(detail.to_owned())
         }))
         .children(unavailable.filter(|_| reason_line.is_none()).or(item.tail.as_deref()).map(|t| {
             let size = if unavailable.is_some() { 11.0 } else { 12.0 };

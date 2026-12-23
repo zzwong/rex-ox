@@ -1013,16 +1013,7 @@ impl Workspace {
             }
         }
         if count == 0 {
-            rows.push(
-                div()
-                    .h(px(EMPTY_H))
-                    .px(px(PAD + 10.0))
-                    .flex()
-                    .items_center()
-                    .text_color(color(theme.faint))
-                    .child(empty)
-                    .into_any_element(),
-            );
+            rows.push(empty_row(empty, theme).into_any_element());
         }
 
         let anchored = match left {
@@ -1138,6 +1129,16 @@ pub(crate) fn group_heading(theme: &Theme, heading: &str, state: Option<State>, 
             d.child(div().size(scale.len(5.0)).flex_shrink_0().rounded_full().bg(color(theme.danger)))
         })
         .into_any_element()
+}
+
+fn empty_row(text: &'static str, theme: &Theme) -> Div {
+    div()
+        .h(px(EMPTY_H))
+        .px(px(PAD + 10.0))
+        .flex()
+        .items_center()
+        .text_color(color(popover::secondary_text(theme)))
+        .child(text)
 }
 
 fn filter_glyph(theme: &Theme) -> impl IntoElement {

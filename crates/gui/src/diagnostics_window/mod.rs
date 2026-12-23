@@ -643,15 +643,16 @@ impl DiagnosticsWindow {
     ) -> AnyElement {
         let copied = value.clone();
         let id = SharedString::from(format!("diag-copy-{id}-{label}"));
-        kit::row(
+        kit::value_row(
             label,
-            None,
             div()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .child(
                     div()
+                        .min_w_0()
                         .max_w(px(430.0))
                         .truncate()
                         .font_family(crate::stage::FONT_FAMILY)
@@ -659,14 +660,14 @@ impl DiagnosticsWindow {
                         .text_color(color(theme.muted))
                         .child(value),
                 )
-                .child(kit::button(
+                .child(div().flex_shrink_0().child(kit::button(
                     id,
                     "Copy",
                     ButtonStyle::Neutral,
                     true,
                     theme,
                     cx.listener(move |diag, _, _, cx| diag.copy(copied.clone(), label, cx)),
-                )),
+                ))),
             theme,
         )
         .into_any_element()
@@ -831,27 +832,18 @@ impl DiagnosticsWindow {
             .and_then(|ticket| self.live_workspace(ticket, cx))
             .and_then(Workspace::current_control_revision);
         let revision = negotiated.map_or_else(|| "Not connected".to_owned(), |r| format!("r{r}"));
-        let value = |text: String| div().text_size(px(12.5)).text_color(color(theme.muted)).child(text);
+        let row = |label, value| server_row(label, value, theme).into_any_element();
         let rows = vec![
-            kit::row("Version", None, value(facts.version_label()), theme).into_any_element(),
-            kit::row("Commit", None, value(facts.commit.clone().unwrap_or_else(|| "Unknown".to_owned())), theme)
-                .into_any_element(),
-            kit::row("Platform", None, value(facts.platform.clone().unwrap_or_else(|| "Unknown".to_owned())), theme)
-                .into_any_element(),
-            kit::row("Server API revisions", None, value(facts.offered()), theme).into_any_element(),
-            kit::row("Client API offer", None, value(crate::diagnostics::offered_api_range()), theme)
-                .into_any_element(),
-            kit::row("API revision in use", None, value(revision), theme).into_any_element(),
-            kit::row("Uptime", None, value(facts.uptime(SystemTime::now())), theme).into_any_element(),
-            kit::row("Endpoint", None, value(endpoint.to_owned()), theme).into_any_element(),
-            kit::row("Clients", None, value(facts.client_count()), theme).into_any_element(),
-            kit::row(
-                "Sessions",
-                None,
-                value(facts.sessions.map_or_else(|| "Unknown".to_owned(), |n| n.to_string())),
-                theme,
-            )
-            .into_any_element(),
+            row("Version", facts.version_label()),
+            row("Commit", facts.commit.clone().unwrap_or_else(|| "Unknown".to_owned())),
+            row("Platform", facts.platform.clone().unwrap_or_else(|| "Unknown".to_owned())),
+            row("Server API revisions", facts.offered()),
+            row("Client API offer", crate::diagnostics::offered_api_range()),
+            row("API revision in use", revision),
+            row("Uptime", facts.uptime(SystemTime::now())),
+            row("Endpoint", endpoint.to_owned()),
+            row("Clients", facts.client_count()),
+            row("Sessions", facts.sessions.map_or_else(|| "Unknown".to_owned(), |n| n.to_string())),
         ];
 
         div()
@@ -1149,6 +1141,22 @@ impl DiagnosticsWindow {
                 .into_any_element(),
         )
     }
+}
+
+fn server_row(label: &'static str, value: String, theme: &Theme) -> Div {
+    let value = SharedString::from(value);
+    kit::value_row(
+        label,
+        div()
+            .id(label)
+            .min_w_0()
+            .truncate()
+            .text_size(px(12.5))
+            .text_color(color(theme.muted))
+            .tooltip(kit::text_tooltip(value.clone(), theme))
+            .child(value),
+        theme,
+    )
 }
 
 fn workspace_target(handle: WindowHandle<Workspace>, cx: &App) -> Option<(&Workspace, Target)> {

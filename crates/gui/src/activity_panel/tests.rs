@@ -1,5 +1,6 @@
 use gpui_kit::{
-    Bounds, Keystroke, Modifiers, MouseButton, Pixels, ScrollHandle, VisualTestContext, WindowHandle, point, px, size,
+    Bounds, Keystroke, Modifiers, MouseButton, Pixels, ScrollHandle, Styled, VisualTestContext, WindowHandle, point,
+    px, size,
 };
 use serde_json::json;
 
@@ -19,6 +20,29 @@ use crate::{
         tests::{focused_pane_view, show_test_session, show_test_snapshot, with_test_native_input_workspace},
     },
 };
+
+#[::core::prelude::v1::test]
+fn activity_empty_text_has_contrast_in_every_built_in_theme() {
+    let hex = |ink: gpui_kit::Hsla| {
+        let ink = ink.to_rgb();
+        let channel = |c: f32| (c * 255.0).round() as u32;
+        (channel(ink.r) << 16) | (channel(ink.g) << 8) | channel(ink.b)
+    };
+    let mut weak = Vec::new();
+    for theme in crate::themes::built_in() {
+        for tint in [false, true] {
+            let theme = theme.for_interface(tint, theme.dark);
+            let mut card = crate::popover::card(&theme, 1.0);
+            let ground = card.style().background.as_ref().unwrap().color().unwrap().as_solid().unwrap();
+            let ink = super::empty_row(super::EMPTY, &theme).text_style().color.unwrap();
+            let ratio = crate::themes::contrast_ratio(hex(ink), hex(ground));
+            if ratio < 4.5 {
+                weak.push(format!("{}: {ratio:.2}", theme.name));
+            }
+        }
+    }
+    assert!(weak.is_empty(), "{} themes below 4.5:1: {}", weak.len(), weak.join(", "));
+}
 
 fn load_programs(ws: &mut Workspace, count: usize) {
     let records =
