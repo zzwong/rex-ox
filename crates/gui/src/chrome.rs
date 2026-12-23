@@ -224,6 +224,7 @@ impl Render for Workspace {
         let sidebar = if sidebar_w > 0.0 && window.is_visible() {
             self.sidebar(&interface, sidebar_w, now, &mut animating, reveal, window, cx).into_any_element()
         } else {
+            self.hover_tips.clear_sidebar_tabs();
             div().into_any_element()
         };
         let presented = self.main_tab_id().and_then(|tab| self.presented_tab(tab).map(|token| (tab.to_owned(), token)));
@@ -475,7 +476,9 @@ impl Render for Workspace {
         #[cfg(feature = "terminal-bench")]
         let root = root.child(crate::terminal_bench::tab_drag::input(cx));
         let root = root
-            .when(navigation, |root| root.child(title_strip::window_drag_input(cx)))
+            .when(navigation, |root| {
+                root.child(self.hover_tips.sidebar_pointer_input()).child(title_strip::window_drag_input(cx))
+            })
             .child(self.pane_drop_geometry_start());
         let root = root.map(|d| {
             let (above, below) = if !navigation {
