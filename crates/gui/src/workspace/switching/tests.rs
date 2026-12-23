@@ -170,7 +170,7 @@ fn restored_inventory_can_supersede_only_its_own_successor_attempt() {
     displayed.finish_bootstrap(landing, || {});
     assert!(displayed.mark_destroyed("shown"));
     assert_eq!(
-        switches.next_after_destroy("shown", Some("successor"), 0),
+        switches.next_after_destroy("shown", Some("successor")),
         Some(DestroyedSuccessor::Switch("successor".into()))
     );
     let successor = switches.begin_session(1).unwrap();
@@ -192,25 +192,16 @@ fn restored_inventory_can_supersede_only_its_own_successor_attempt() {
 fn successor_attempts_are_bounded_and_back_does_not_reset_replacement_creation() {
     let mut switches = SwitchState::default();
     for id in ["next", "other", "last"] {
-        assert_eq!(switches.next_after_destroy("shown", Some(id), 0), Some(DestroyedSuccessor::Switch(id.into())));
-        assert_eq!(switches.next_after_destroy("shown", Some(id), 0), None);
+        assert_eq!(switches.next_after_destroy("shown", Some(id)), Some(DestroyedSuccessor::Switch(id.into())));
+        assert_eq!(switches.next_after_destroy("shown", Some(id)), None);
     }
-    assert_eq!(switches.next_after_destroy("shown", Some("fourth"), 0), None);
-    assert_eq!(switches.next_after_destroy("shown", None, 0), None);
+    assert_eq!(switches.next_after_destroy("shown", Some("fourth")), None);
+    assert_eq!(switches.next_after_destroy("shown", None), None);
     switches.reconnect();
-    assert_eq!(switches.next_after_destroy("shown", None, 0), Some(DestroyedSuccessor::Create));
+    assert_eq!(switches.next_after_destroy("shown", None), Some(DestroyedSuccessor::Create));
     switches.reconnect();
-    assert_eq!(switches.next_after_destroy("shown", None, 0), None);
-    assert_eq!(switches.next_after_destroy("shown", Some("next"), 0), Some(DestroyedSuccessor::Switch("next".into())));
-}
-
-#[::core::prelude::v1::test]
-fn a_successor_does_not_queue_a_switch_already_in_flight() {
-    let mut switches = SwitchState::default();
-    let attempt = switches.begin_session(1).unwrap();
-    switches.destination = Some("next".into());
-    assert_eq!(switches.next_after_destroy("shown", Some("next"), 1), None);
-    assert_eq!(switches.attempt, Some(attempt));
+    assert_eq!(switches.next_after_destroy("shown", None), None);
+    assert_eq!(switches.next_after_destroy("shown", Some("next")), Some(DestroyedSuccessor::Switch("next".into())));
 }
 
 #[::core::prelude::v1::test]
@@ -253,6 +244,18 @@ fn switch_notice_expires_only_its_own_action() {
 }
 
 #[::core::prelude::v1::test]
+fn a_successor_waits_until_a_cancelled_attach_worker_settles() {
+    let mut switches = SwitchState::default();
+    let attempt = switches.begin_session(1).unwrap();
+    switches.destination = Some("next".into());
+    assert_eq!(switches.next_after_destroy("shown", Some("next")), None);
+    switches.cancel_session();
+    assert_eq!(switches.next_after_destroy("shown", Some("next")), None);
+    assert!(switches.settle_retired_attach(attempt, Some("next"), false));
+    assert_eq!(switches.next_after_destroy("shown", Some("next")), Some(DestroyedSuccessor::Switch("next".into())));
+}
+
+#[::core::prelude::v1::test]
 fn a_question_cannot_reannounce_a_switch_failure() {
     use crate::workspace::{Toast, tests::with_test_workspace};
 
@@ -263,7 +266,7 @@ fn a_question_cannot_reannounce_a_switch_failure() {
                 let seq = ws.switches.begin_session(ws.navigation).unwrap();
                 ws.switches.destination = Some("destination".into());
                 ws.switches.attempt = None;
-                ws.finish_session_switch_failed(Some("private failure".into()), false);
+                ws.finish_session_switch_failed(Some("private failure".into()));
                 let status = Some((seq, "Session switch failed"));
                 assert_eq!(ws.switch_result_notice(true, cx), status);
                 ws.question_notices.toast = Some(Toast::message("Allow questions from Lab", false));
@@ -292,7 +295,7 @@ fn replacing_a_delayed_failure_does_not_drop_its_announcement() {
                 ws.switches.destination = Some("destination".into());
                 ws.switches.attempt = None;
                 ws.switches.notices.after = Some(now + SWITCH_SPEECH_GAP);
-                ws.finish_session_switch_failed(Some("private failure".into()), false);
+                ws.finish_session_switch_failed(Some("private failure".into()));
                 assert_eq!(ws.switch_result_notice(true, cx), None);
                 assert!(ws.switches.notices.timer.is_some());
                 ws.toast("replacement", false);

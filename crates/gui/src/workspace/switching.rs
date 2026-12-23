@@ -623,7 +623,10 @@ impl SwitchState {
     }
 
     pub(super) fn next_after_destroy(&mut self, shown: &str, successor: Option<&str>) -> Option<DestroyedSuccessor> {
-        if successor.is_some_and(|id| self.retired_attaches.iter().any(|attach| attach.id == id)) {
+        if successor.is_some_and(|id| {
+            (self.session_pending() && self.destination.as_deref() == Some(id))
+                || self.retired_attaches.iter().any(|attach| attach.id == id)
+        }) {
             return None;
         }
         if !self.is_handover_from(shown) {
