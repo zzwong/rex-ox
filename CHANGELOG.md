@@ -37,6 +37,7 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, a click in the walkthrough selects its pane. Before, the keys you typed next could still go to a terminal beside it.
 - In `rex-gui`, picking a **Toolbar layout** in **Settings > Interface** with the arrow keys scrolls to the choice if it is out of view.
 - In `rex-gui`, typing while Rex confirms a move of the front tab shows a notice instead of sending keys to the tab left behind.
+- In `rex-gui`, with **Toolbar layout** set to **Left** or **Right**, a tab dragged slowly onto another session's name in the sidebar now moves there. When `rex-gui` can tell as you drop the tab that the move isn't allowed, a notice says why and the move isn't requested.
 
 ## [1.8.0] - 2026-12-22
 

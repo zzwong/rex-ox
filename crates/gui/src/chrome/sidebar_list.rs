@@ -535,7 +535,16 @@ impl Workspace {
             let controls = if hover > 0.0 && !leaving && !renaming {
                 let new_tab = self.new_tab_button(host.clone(), s.id.clone(), theme, cx);
                 let chevron = (!filtering).then(|| chevron.into_any_element());
-                Some(row_end_overlay(std::iter::once(new_tab).chain(chevron), row_fill(theme, hover), hover, true))
+                let buttons = div()
+                    .debug_selector(|| format!("session-buttons:{}", s.id))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(new_tab)
+                    .children(chevron);
+                let buttons = self.tab_reorder.cover_session_name(buttons).into_any_element();
+                Some(row_end_overlay([buttons], row_fill(theme, hover), hover, true))
             } else {
                 None
             };
@@ -574,13 +583,9 @@ impl Workspace {
             } else {
                 label.into_any_element()
             };
-            let label = if in_sidebar
-                && !leaving
-                && !renaming
-                && !activity_full
-                && !(host.is_current && self.ending.contains(&s.id))
-            {
-                self.tab_reorder.session_label(label, &host.canonical, &s.id, alpha(theme.accent, 0.30))
+            let label = if in_sidebar && !leaving && !renaming && !activity_full {
+                let wash = self.takes_dragged_tab(&host.canonical, &s.id).then(|| alpha(theme.accent, 0.30));
+                self.tab_reorder.session_label(label, &host.canonical, &s.id, wash)
             } else {
                 label
             };

@@ -1858,6 +1858,14 @@ session's label to move it to the end of that session. You can drop onto a
 collapsed session. Once Rex confirms the move, the window shows the moved
 tab unless you navigated elsewhere or the connection changed. This requires
 Rex API r22 or later and at least two tabs in the source session.
+While the pointer is above or below the tab's own list, within the width of
+the sidebar's rows, the tab rests in its slot. A label is highlighted only
+if the tab can move there. The + and chevron buttons beside a label don't
+take a drop. When you drop on another session's label and `rex-gui` can tell
+that the move isn't allowed, a notice says why and the move isn't requested.
+For example, tabs can't move to another host, and a tab from a session the
+window isn't showing can't move until you show that session. Rex can still
+refuse a move that was requested, and a notice says so.
 On another host you can expand a session, see a tab's activity, mute and
 unread marks, and choose it. **New Tab** on another host opens that host
 with the new tab selected. Confirming **Close Tab** switches to its host and

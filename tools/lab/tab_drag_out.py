@@ -345,12 +345,15 @@ class DragCheck(Smoke):
     def move(self, target):
         self.keys(f"move:{target[0]},{target[1]}")
 
-    def drag_motion(self, start, target):
-        if self.recording:
-            for step in range(1, 10):
-                self.move(tuple(a + (b - a) * step // 10 for a, b in zip(start, target)))
-                time.sleep(0.04)
+    def drag_motion(self, start, target, *, slow=False):
+        distance = max(abs(b - a) for a, b in zip(start, target))
+        steps = (distance + 3) // 4 if slow else 10 if self.recording else 1
+        for step in range(1, steps):
+            self.move(tuple(a + (b - a) * step // steps for a, b in zip(start, target)))
+            time.sleep(0.04)
         self.move(target)
+        if slow:
+            time.sleep(0.04)
 
     # These gestures depend on backend internals to inject uninterrupted input and hide the source.
     def release(self):
@@ -416,7 +419,7 @@ class DragCheck(Smoke):
                 self.move((r.x + r.w - 50, target[1]))
             if case == "return" and self.args.window_state != "floating":
                 self.move((x, frame.y + 2))
-            self.drag_motion(start, target)
+            self.drag_motion(start, target, slow=case == "transfer")
             if case == "return":
                 self.drag_motion(target, neighbor)
             elif case == "escape":
@@ -1024,7 +1027,7 @@ class ProductDrag(DragCheck):
             self.product_case(layout, "below", alpha)
             self.surface = self.buffer(self.source)
             self.product_case(layout, "reorder", beta, self.center(prefix + alpha))
-            if layout == "left":
+            if layout in ("left", "right"):
                 self.surface = self.buffer(self.source)
                 self.product_case(layout, "transfer", beta, self.center("s:" + self.peer_session))
             if self.backend == "x11" and layout == "above":

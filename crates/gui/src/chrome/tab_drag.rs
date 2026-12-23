@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod session_labels;
+pub(crate) use session_labels::Target;
 
 #[cfg(feature = "terminal-bench")]
 use crate::terminal_bench::tab_drag as trace;
@@ -80,6 +81,11 @@ impl Track {
     fn contains(&self, p: Point<Pixels>) -> bool {
         self.area.get().visible.is_some_and(|b| !b.is_empty() && b.contains(&p))
     }
+
+    /// Whether `p` is in the sidebar column the lane's rows are drawn in, at any height.
+    fn in_column(&self, p: Point<Pixels>) -> bool {
+        self.area.get().visible.is_some_and(|b| (b.left()..b.right()).contains(&p.x))
+    }
 }
 
 /// A tab row that can start a reorder: its lane, its id, and where it sits
@@ -144,7 +150,7 @@ impl Move {
 #[derive(Debug, PartialEq)]
 enum Drop {
     Reorder { session: String, movement: Move },
-    Transfer { scope: Scope, tab: String, destination: String },
+    Transfer { scope: Option<Scope>, source: String, tab: String, target: Target },
     Outside { scope: Scope, tab: String, position: Point<Pixels> },
 }
 
@@ -319,14 +325,11 @@ impl TabReorder {
         self.landing = None;
     }
 
-    pub(super) fn begin_frame(&mut self, transfer_preview: bool, window: &Window) {
-        self.transfer_preview = transfer_preview && self.drag.as_ref().is_some_and(|drag| !drag.excursion);
-        self.pin_to_source = self.transfer_preview
-            && self
-                .drag
-                .as_ref()
-                .and_then(|drag| drag.scope.as_ref())
-                .is_some_and(|scope| self.labels.target_at(scope, window).is_some());
+    pub(super) fn begin_frame(&mut self, names_take_drops: bool) {
+        self.transfer_preview = names_take_drops && self.drag.as_ref().is_some_and(|drag| !drag.excursion);
+        // The lifted row blocks the mouse, so under the pointer it would hide the session names it passes.
+        self.pin_to_source =
+            self.transfer_preview && self.drag.as_ref().is_some_and(|drag| drag.track.in_column(drag.pointer));
         self.labels.clear();
     }
 
@@ -505,7 +508,7 @@ impl TabReorder {
         pointer: Point<Pixels>,
         visible: Bounds<Pixels>,
         shown: &str,
-        destination: impl FnOnce(&session_labels::Labels, &Scope) -> Option<String>,
+        target: impl FnOnce(&session_labels::Labels, &str) -> Option<Target>,
     ) -> Option<Drop> {
         let outside = !visible.contains(&pointer);
         // The release may be the first event beyond the frame. Only an excursion,
@@ -518,11 +521,10 @@ impl TabReorder {
                 .filter(|scope| outside && drag.track.session() == shown && scope.session == shown)
                 .map(|scope| Drop::Outside { scope, tab: drag.tab, position: pointer });
         }
-        if let Some(scope) = drag.scope
-            && let Some(destination) = destination(&self.labels, &scope)
-        {
+        if let Some(target) = target(&self.labels, drag.track.session()) {
             self.landing = None;
-            return Some(Drop::Transfer { scope, tab: drag.tab, destination });
+            let source = drag.track.session().to_owned();
+            return Some(Drop::Transfer { scope: drag.scope, source, tab: drag.tab, target });
         }
         let frame = drag.frame?;
         let from = frame.index(&drag.tab)?;
@@ -762,21 +764,22 @@ pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
                 {
                     ws.update(cx, |ws, cx| {
                         if !ws.cancel_invalid_tab_drag() {
-                            let transfer = ws.tab_transfer_allowed(window, cx);
+                            let names_take_drops = ws.session_names_take_drops(window, cx);
                             let shown = ws.shown_id().to_owned();
+                            let host = rex_core::server::canonical_address(ws.endpoint());
                             match ws.tab_reorder.release(
                                 ev.position,
                                 super::visible_frame(window),
                                 &shown,
-                                |labels, scope| {
-                                    if transfer { labels.target_at(scope, window) } else { None }
+                                |labels, source| {
+                                    if names_take_drops { labels.target_at(&host, source, window) } else { None }
                                 },
                             ) {
                                 Some(Drop::Reorder { session, movement }) => {
                                     ws.submit_tab_reorder(session, movement);
                                 }
-                                Some(Drop::Transfer { scope, tab, destination }) => {
-                                    ws.transfer_tab_to_session(scope, tab, destination, cx);
+                                Some(Drop::Transfer { scope, source, tab, target }) => {
+                                    ws.drop_tab_on_session(scope, &source, tab, target, cx);
                                 }
                                 Some(Drop::Outside { scope, tab, position }) => {
                                     ws.show_dragged_tab_window(&scope, &tab, position, window, cx);

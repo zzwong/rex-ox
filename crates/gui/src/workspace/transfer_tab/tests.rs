@@ -8,6 +8,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[path = "addressed_input_tests.rs"]
 mod addressed_input;
+#[path = "drop_tests.rs"]
+mod drop;
 #[path = "picker_tests.rs"]
 mod picker;
 

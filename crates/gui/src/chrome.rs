@@ -127,7 +127,7 @@ impl Render for Workspace {
             self.sync_sidebar_share(viewport.width.as_f32());
             self.reconcile_sidebar_hosts();
         }
-        self.tab_reorder.begin_frame(navigation && self.tab_transfer_allowed(window, cx), window);
+        self.tab_reorder.begin_frame(navigation && self.session_names_take_drops(window, cx));
         let layout = self.settings.toolbar_layout;
         let horizontal = !layout.has_sidebar();
         let sidebar_out = navigation && self.sidebar_open && !horizontal;
