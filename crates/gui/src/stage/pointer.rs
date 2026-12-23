@@ -880,13 +880,12 @@ impl Workspace {
         self.focus_pane(&block, cx);
         if on_header.is_some() {
             if main && ev.button == MouseButton::Left {
-                let pill = (!self.over_folding_toolbar(ev.position, window))
-                    .then(|| self.tiled_drag_title_at(ev.position, window))
-                    .flatten();
-                let kind = if pill.as_ref() == Some(&block) { "pane-drag" } else { "header" };
-                if self.double_click(&format!("{kind}:{block}")) {
+                if self.double_click(&format!("header:{block}")) {
                     self.command_on(&block, Command::RenamePane, window, cx);
-                } else if self.settings.toolbar_layout.has_sidebar() && pill.is_none() {
+                } else if self.settings.toolbar_layout.has_sidebar()
+                    && (self.over_folding_toolbar(ev.position, window)
+                        || self.tiled_drag_title_at(ev.position, window).is_none())
+                {
                     self.surface.header_press = Some(ev.position);
                 }
             }

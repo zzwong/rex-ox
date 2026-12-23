@@ -244,7 +244,7 @@ impl Workspace {
         self.sidebar_top_press = None;
         self.title_press = false;
         let title = self.block_presentation(&source).title.into();
-        let rename_on_click = self.take_double_click(&format!("pane-drag:{source}"));
+        let rename_on_click = self.take_double_click(&format!("header:{source}"));
         self.surface.drag = Some(Drag::Tiled(Box::new(Capture {
             surface: self.surface.key,
             connection: self.accepted_epoch(),
@@ -380,7 +380,7 @@ impl Workspace {
                 self.command_on(&capture.source, Command::RenamePane, window, cx);
             }
             Release::Focus => {
-                self.record_click(&format!("pane-drag:{}", capture.source), false);
+                self.record_click(&format!("header:{}", capture.source), false);
                 self.surface.focus.focus(window, cx);
                 self.close_find(window, cx);
                 self.clear_pointer_selections(&capture.source);

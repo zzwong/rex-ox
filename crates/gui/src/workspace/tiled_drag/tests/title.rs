@@ -321,8 +321,8 @@ fn find_blocks_drag_but_a_press_on_the_resting_title_focuses_the_pane() {
 }
 
 #[test]
-fn compact_resting_titles_match_main_and_hits_follow_the_painted_frame() {
-    with_drag_stage("title::compact_resting_titles_match_main_and_hits_follow_the_painted_frame", |ws, cx, _, _, _| {
+fn compact_titles_keep_their_resting_width_and_track_hits() {
+    with_drag_stage("title::compact_titles_keep_their_resting_width_and_track_hits", |ws, cx, _, _, _| {
         ws.update(cx, |ws, _, _| {
             ws.motion = crate::motion::Style::Off;
             ws.settings.focus_follows_mouse = false;
@@ -339,7 +339,7 @@ fn compact_resting_titles_match_main_and_hits_follow_the_painted_frame() {
                     assert_eq!(tile.size.width, px(width));
                     assert_eq!(ws.stage_focused_block(), Some("target"));
                     assert_eq!(ws.pane_host_label("source").is_some(), host.is_some());
-                    let end = ws.test_main_resting_title_end("source", tile, window);
+                    let end = ws.test_resting_title_end("source", tile, window);
                     assert_eq!(ws.test_painted_title_end("source"), Some(end), "{width}px, {host:?}");
                     let y = tile.top() + px(crate::header::HEADER / 2.);
                     let pill = ws.surface.painted_drag_pills["source"];
