@@ -2917,7 +2917,8 @@ is part of an emoji keycap.
 
 `rex-gui` uses its bundled Symbols Nerd Font for missing private-use icons
 in terminals, the Rex file browser, and tab and pane titles. Your terminal
-font and **Fallback fonts** still take priority.
+font and **Fallback fonts** still take priority. The app draws box, block and
+Powerline separator characters itself, so they always fill the line.
 
 If a display scale makes a color drawing too expensive, the terminal can
 use a lower-resolution tile at the same size and position. It tries

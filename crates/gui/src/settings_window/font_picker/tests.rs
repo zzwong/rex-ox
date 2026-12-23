@@ -62,6 +62,7 @@ fn font_preview_preserves_sample_cells_and_ligature_spans() {
     assert_eq!((branch.col, branch.cells), (6, 1));
     assert_eq!(find("main").col, 8);
     assert_eq!(find("&&").cells, 2);
+    assert_eq!(find("->").cells, 2);
     let complete = find("complete!");
     let elapsed = find("(1.24");
     assert_eq!(elapsed.col, complete.col + complete.cells + 1);
