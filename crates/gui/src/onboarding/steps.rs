@@ -60,6 +60,8 @@ struct TravelTime {
     drawn: Option<Instant>,
     pressed: bool,
     lost: Duration,
+    /// How many presses the window lost before the button came up.
+    cancelled: usize,
 }
 
 impl TravelTime {
@@ -70,7 +72,6 @@ impl TravelTime {
         }
     }
 
-    /// The button has come up, or the window can no longer hear whether it does.
     fn release(&mut self, now: Instant) {
         if let Some(drawn) = self.drawn.filter(|_| std::mem::take(&mut self.pressed)) {
             self.lost = now.saturating_duration_since(drawn);
@@ -117,6 +118,7 @@ pub(super) struct StepPage {
     pub now: Instant,
     moving: bool,
     travel: f32,
+    cancelled: usize,
     parts: Rc<RefCell<Parts>>,
     carried: Carried,
 }
@@ -166,6 +168,7 @@ impl StepMotion {
             now: travel_now,
             moving,
             travel,
+            cancelled: time.cancelled,
             parts: self.parts.clone(),
             carried: Carried::default(),
         };
@@ -176,8 +179,10 @@ impl StepMotion {
         }
     }
 
-    pub(crate) fn release(&self, now: Instant) {
+    /// The window can no longer hear the button come up, so a press doesn't count.
+    pub(crate) fn cancel_press(&self, now: Instant) {
         let mut time = self.time.get();
+        time.cancelled += usize::from(time.pressed);
         time.release(now);
         self.time.set(time);
     }
@@ -266,7 +271,8 @@ impl StepPage {
         if !self.live {
             return div().invisible().child(button).into_any_element();
         }
-        let button = div().occlude().child(button).into_any_element();
+        // The button remembers a press by its ID, so a new one forgets a press that was cancelled.
+        let button = div().id(("onboarding-main", self.cancelled)).occlude().child(button).into_any_element();
         let carried = self.moving.then(|| self.carried.clone());
         Traveling { child: Some(button), travel: self.travel, parts: self.parts.clone(), carried }.into_any_element()
     }

@@ -6,18 +6,11 @@ use crate::{
     motion::Style,
     onboarding::{
         MigrationChoice,
-        steps::tests::{draw, drawn, load_themes, rest, step, with_walkthrough},
+        steps::tests::{draw, drawn, key_down, key_up, load_themes, press, rest, step, with_walkthrough},
     },
     settings::{ColorScheme, ToolbarLayout},
-    workspace::tests::{bootstrap_test_control, show_test_snapshot, test_control_peer},
+    workspace::tests::{bootstrap_test_control, show_test_session, show_test_snapshot, test_control_peer},
 };
-
-fn press(cx: &mut VisualTestContext, key: &'static str) {
-    let keystroke = Keystroke::parse(key).unwrap();
-    cx.simulate_event(KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
-    cx.simulate_event(KeyUpEvent { keystroke });
-    draw(cx);
-}
 
 /// Shows `step` with the keys on the pane, and the agents looked up already.
 fn show(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext, step: &str) {
@@ -51,6 +44,61 @@ fn round(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Vec<
         }
         stops.push(stop);
     }
+}
+
+#[::core::prelude::v1::test]
+fn tab_goes_through_the_first_page_once_a_character_is_composed() {
+    let name = "tab_goes_through_the_first_page_once_a_character_is_composed";
+    with_walkthrough(module_path!(), name, Style::Off, |workspace, cx| {
+        for (typed, key) in [("", "tab"), ("´", "shift-tab")] {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    EntityInputHandler::replace_and_mark_text_in_range(ws, None, typed, None, window, cx);
+                })
+                .unwrap();
+            if typed.is_empty() {
+                press(cx, "multi_key");
+            }
+            press(cx, key);
+            assert_eq!(on(workspace, cx), None, "{key} belongs to the character");
+        }
+        workspace.update(cx, EntityInputHandler::unmark_text).unwrap();
+        let [advance, skip] = ["onboarding-welcome-continue", "onboarding-welcome-skip"];
+        for (key, stop) in [("tab", advance), ("tab", skip), ("shift-tab", advance), ("escape", advance)] {
+            press(cx, key);
+            assert_eq!(on(workspace, cx), Some(stop), "after {key}");
+        }
+        assert_eq!(step(workspace, cx), "");
+        press(cx, "enter");
+        assert_eq!(step(workspace, cx), "appearance");
+        assert_eq!(on(workspace, cx), None);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_key_released_on_another_session_or_step_does_nothing() {
+    let name = "a_key_released_on_another_session_or_step_does_nothing";
+    with_walkthrough(module_path!(), name, Style::Off, |workspace, cx| {
+        // Each change comes without a frame, so the old one still has the focus and hears the release.
+        type Change = fn(&mut Workspace);
+        let changes: [(Change, &str); 2] = [
+            (|ws| show_test_session(ws, "lab-other"), "appearance"),
+            (|ws| drop(ws.onboarding_steps.insert("b1".into(), String::new())), ""),
+        ];
+        for (change, left_on) in changes {
+            workspace.update(cx, |ws, _, _| show_test_session(ws, "lab-steps")).unwrap();
+            show(workspace, cx, "appearance");
+            press(cx, "shift-tab");
+            assert_eq!(on(workspace, cx), Some("onboarding-continue"));
+            key_down(cx, "enter");
+            workspace.update(cx, |ws, _, _| change(ws)).unwrap();
+            key_up(cx, "enter");
+            assert_eq!(step(workspace, cx), left_on);
+        }
+        draw(cx);
+        press(cx, "tab");
+        assert_eq!(on(workspace, cx), Some("onboarding-welcome-continue"));
+    });
 }
 
 #[::core::prelude::v1::test]

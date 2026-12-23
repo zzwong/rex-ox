@@ -104,6 +104,12 @@ impl Choices {
     }
 }
 
+impl Stops {
+    fn focused(&self, window: &Window) -> Option<usize> {
+        self.order.iter().position(|(_, handle)| handle.is_focused(window))
+    }
+}
+
 /// Scrolls the page to a ring that has just come up outside `scroll`'s view.
 pub(super) fn reveal(ring: &Reveal, scroll: &ScrollHandle) {
     let (Some(ring), view) = (ring.take(), scroll.bounds()) else { return };
@@ -117,16 +123,15 @@ pub(super) fn reveal(ring: &Reveal, scroll: &ScrollHandle) {
 impl Workspace {
     /// Starts a frame's stops for the page that takes input.
     pub(super) fn begin_stops(&mut self, block: &str, step: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let same = self.onboarding_stops.as_ref().is_some_and(|stops| {
-            stops.session == self.shown_id()
-                && stops.block == block
-                && stops.step == step
-                && self.chosen_pane() == Some(block)
-        });
-        if !same {
+        let chosen = self.chosen_pane() == Some(block);
+        let same = self
+            .onboarding_stops
+            .as_ref()
+            .is_some_and(|stops| stops.session == self.shown_id() && stops.block == block && stops.step == step);
+        if !chosen || !same {
             self.drop_stops(window, cx);
         }
-        if self.chosen_pane() != Some(block) {
+        if !chosen {
             return;
         }
         let (before, was_ringed, reveal) = self
@@ -195,7 +200,8 @@ impl Workspace {
     }
 
     fn focused_stop(&self, window: &Window) -> Option<&'static str> {
-        self.current_stops()?.order.iter().find(|(_, handle)| handle.is_focused(window)).map(|(id, _)| *id)
+        let stops = self.current_stops()?;
+        stops.focused(window).map(|at| stops.order[at].0)
     }
 
     pub(crate) fn onboarding_has_focus(&self, window: &Window) -> bool {
@@ -204,14 +210,15 @@ impl Workspace {
 
     pub(crate) fn onboarding_takes_tab(&self, window: &Window, cx: &App) -> bool {
         !self.overlay_has_keys(window, cx)
-            && self.current_stops().is_some_and(|stops| !stops.order.is_empty())
-            && (self.surface.focus.is_focused(window) || self.onboarding_has_focus(window))
+            && self.current_stops().is_some_and(|stops| {
+                stops.focused(window).is_some() || (!stops.order.is_empty() && self.surface.focus.is_focused(window))
+            })
     }
 
     pub(crate) fn onboarding_tab(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(stops) = self.current_stops() else { return false };
         let count = stops.order.len();
-        let next = match stops.order.iter().position(|(_, handle)| handle.is_focused(window)) {
+        let next = match stops.focused(window) {
             Some(at) => (at + if back { count - 1 } else { 1 }) % count,
             None if count > 0 && self.surface.focus.is_focused(window) => {
                 if back {
@@ -243,13 +250,6 @@ impl Workspace {
                 ws.surface.focus.focus(window, cx);
             }
         }))
-    }
-}
-
-#[cfg(test)]
-impl Stops {
-    pub(super) fn handle(&self, id: &str) -> FocusHandle {
-        self.order.iter().find(|(stop, _)| *stop == id).unwrap_or_else(|| panic!("no stop {id}")).1.clone()
     }
 }
 

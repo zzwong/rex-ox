@@ -110,7 +110,7 @@ impl Workspace {
                 }
             }
             if !ws.surface.window_active {
-                ws.onboarding_motion.release(cx.background_executor().now());
+                ws.onboarding_motion.cancel_press(cx.background_executor().now());
                 // Ctrl can be released while another window has the keyboard.
                 ws.surface.link_ctrl = false;
                 ws.sidebar_swipe = Default::default();
@@ -146,7 +146,7 @@ impl Workspace {
             }
             ws.sidebar_window_visible = visibility.is_visible();
             if !visibility.is_visible() {
-                ws.onboarding_motion.release(cx.background_executor().now());
+                ws.onboarding_motion.cancel_press(cx.background_executor().now());
             }
             ws.reset_cursor_blink_at(Instant::now());
             ws.reconcile_sidebar_hosts();

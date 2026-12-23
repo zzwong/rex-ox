@@ -79,6 +79,40 @@ pub(in crate::onboarding) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
+pub(in crate::onboarding) fn run(cx: &mut VisualTestContext, frames: usize) {
+    for _ in 0..frames {
+        cx.background_executor.advance_clock(FRAME);
+        draw(cx);
+    }
+}
+
+pub(in crate::onboarding) fn key_down(cx: &mut VisualTestContext, key: &'static str) {
+    let keystroke = Keystroke::parse(key).unwrap();
+    cx.simulate_event(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false });
+}
+
+pub(in crate::onboarding) fn key_up(cx: &mut VisualTestContext, key: &'static str) {
+    cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse(key).unwrap() });
+}
+
+pub(in crate::onboarding) fn press(cx: &mut VisualTestContext, key: &'static str) {
+    key_down(cx, key);
+    key_up(cx, key);
+    draw(cx);
+}
+
+/// A session whose one pane is the walkthrough on `step`.
+pub(in crate::onboarding) fn show_walkthrough(ws: &mut Workspace, step: &str) {
+    show_test_session(ws, "lab-steps");
+    let mut snapshot = focused_pane_view(FLAVOR);
+    let layer = &mut snapshot["windows"][0]["layers"][0];
+    layer["kind"] = json!("tiled");
+    layer["layout"] = json!({"block_id": "b1"});
+    show_test_snapshot(ws, snapshot);
+    mark_test_attached(ws);
+    ws.onboarding_steps.insert("b1".into(), step.into());
+}
+
 /// The walkthrough on its first page, drawn and at rest.
 pub(in crate::onboarding) fn with_walkthrough(
     module: &str,
@@ -101,15 +135,8 @@ pub(in crate::onboarding) fn with_walkthrough_text(
         cx.simulate_window_resize(workspace.into(), size(px(1000.0), px(800.0)));
         workspace
             .update(cx, |ws, window, cx| {
-                show_test_session(ws, "lab-steps");
-                let mut snapshot = focused_pane_view(FLAVOR);
-                let layer = &mut snapshot["windows"][0]["layers"][0];
-                layer["kind"] = json!("tiled");
-                layer["layout"] = json!({"block_id": "b1"});
-                show_test_snapshot(ws, snapshot);
-                mark_test_attached(ws);
+                show_walkthrough(ws, "");
                 ws.motion = style;
-                ws.onboarding_steps.insert("b1".into(), String::new());
                 ws.surface.focus.focus(window, cx);
             })
             .unwrap();
@@ -128,6 +155,12 @@ fn go(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext, step: &str
         })
         .unwrap();
     draw(cx);
+}
+
+/// Shows `step` at rest, without the way there.
+fn cut_to(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext, step: &str) {
+    workspace.update(cx, |ws, _, _| ws.onboarding_motion.cut()).unwrap();
+    go(workspace, cx, step);
 }
 
 pub(in crate::onboarding) fn step(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> String {
@@ -190,10 +223,7 @@ fn a_change_midway_starts_from_where_things_are() {
     with_walkthrough(module_path!(), "a_change_midway_starts_from_where_things_are", Style::Snappy, |workspace, cx| {
         let welcome = drawn(workspace, cx);
         go(workspace, cx, "appearance");
-        for _ in 0..4 {
-            cx.background_executor.advance_clock(FRAME);
-            go(workspace, cx, "appearance");
-        }
+        run(cx, 4);
         let midway = drawn(workspace, cx);
         assert!(distance(midway[2], welcome[2]) > 50.0);
         go(workspace, cx, "finish");
@@ -232,14 +262,7 @@ fn clicks_and_keys_go_to_the_new_page_from_its_first_frame() {
             workspace.update(cx, |ws, window, cx| ws.surface.focus.focus(window, cx)).unwrap();
             go(workspace, cx, "appearance");
             for key in ["shift-tab", "shift-tab", "enter"] {
-                let keystroke = Keystroke::parse(key).unwrap();
-                cx.simulate_event(KeyDownEvent {
-                    keystroke: keystroke.clone(),
-                    is_held: false,
-                    prefer_character_input: false,
-                });
-                cx.simulate_event(KeyUpEvent { keystroke });
-                draw(cx);
+                press(cx, key);
             }
             assert_eq!(step(workspace, cx), "", "Shift+Tab reaches Back in the first frame");
         },
@@ -252,12 +275,6 @@ fn a_press_on_a_moving_button_still_counts() {
     with_walkthrough(module_path!(), name, Style::Snappy, |workspace, cx| {
         go(workspace, cx, "appearance");
         go(workspace, cx, "");
-        let run = |cx: &mut VisualTestContext, frames: usize| {
-            for _ in 0..frames {
-                cx.background_executor.advance_clock(FRAME);
-                go(workspace, cx, "");
-            }
-        };
         run(cx, 1);
         let pressed = drawn(workspace, cx)[2];
         cx.simulate_mouse_down(pressed.center(), MouseButton::Left, Default::default());
@@ -286,10 +303,7 @@ fn a_press_on_a_moving_button_still_counts() {
         go(workspace, cx, "appearance");
         let back = point(main.left() - px(10.0 + 17.0), main.center().y);
         cx.simulate_mouse_down(back, MouseButton::Left, Default::default());
-        for _ in 0..5 {
-            cx.background_executor.advance_clock(FRAME);
-            go(workspace, cx, "appearance");
-        }
+        run(cx, 5);
         cx.simulate_mouse_up(back, MouseButton::Left, Default::default());
         assert_eq!(step(workspace, cx), "", "Back takes a press that starts while the page is moving");
     });
@@ -358,23 +372,15 @@ fn a_press_on_a_moving_button_reaches_nothing_under_it() {
             (step(workspace, cx), workspace.update(cx, settings).unwrap())
         };
         let settings = state(cx).1;
-        let frames = |cx: &mut VisualTestContext, count: usize| {
-            for _ in 0..count {
-                cx.background_executor.advance_clock(FRAME);
-                draw(cx);
-            }
-        };
         for (from, to, next) in [("", "appearance", "agents"), ("appearance", "", "appearance")] {
             for wait in 3..12 {
-                workspace.update(cx, |ws, _, _| ws.motion = Style::Off).unwrap();
-                go(workspace, cx, from);
-                workspace.update(cx, |ws, _, _| ws.motion = Style::Snappy).unwrap();
+                cut_to(workspace, cx, from);
                 go(workspace, cx, to);
-                frames(cx, wait);
+                run(cx, wait);
                 let button = drawn(workspace, cx)[2].center();
                 cx.simulate_mouse_move(button, None, Default::default());
                 cx.simulate_mouse_down(button, MouseButton::Left, Default::default());
-                frames(cx, 5);
+                run(cx, 5);
                 cx.simulate_mouse_up(button, MouseButton::Left, Default::default());
                 let pressed = state(cx);
                 assert_eq!(pressed, (next.to_owned(), settings.clone()), "frame {wait} on the way to {to:?}");
@@ -385,34 +391,32 @@ fn a_press_on_a_moving_button_reaches_nothing_under_it() {
 }
 
 #[::core::prelude::v1::test]
-fn a_release_the_window_never_hears_of_lets_the_button_go_on() {
-    let name = "a_release_the_window_never_hears_of_lets_the_button_go_on";
+fn a_press_the_window_loses_lets_the_button_go_on_and_never_counts() {
+    let name = "a_press_the_window_loses_lets_the_button_go_on_and_never_counts";
     with_walkthrough(module_path!(), name, Style::Snappy, |workspace, cx| {
         for how in ["losing the keyboard", "being hidden"] {
-            cx.update(|window, _| window.activate_window());
-            cx.simulate_visibility_change(WindowVisibility::Visible);
-            cx.run_until_parked();
-            go(workspace, cx, "");
-            rest(cx);
+            cut_to(workspace, cx, "");
             go(workspace, cx, "appearance");
-            let frames = |cx: &mut VisualTestContext, count: usize| {
-                for _ in 0..count {
-                    cx.background_executor.advance_clock(FRAME);
-                    draw(cx);
-                }
-            };
-            frames(cx, 2);
+            run(cx, 2);
             let pressed = drawn(workspace, cx)[2];
             cx.simulate_mouse_down(pressed.center(), MouseButton::Left, Default::default());
-            frames(cx, 4);
+            run(cx, 4);
             assert_eq!(drawn(workspace, cx)[2], pressed, "the press holds it");
             match how {
                 "being hidden" => cx.simulate_visibility_change(WindowVisibility::Hidden),
                 _ => cx.deactivate_window(),
             }
-            frames(cx, 2);
+            run(cx, 2);
             assert!(distance(drawn(workspace, cx)[2], pressed) > 0.0, "{how} left it where it was");
-            cx.simulate_mouse_up(point(px(2.0), px(2.0)), MouseButton::Left, Default::default());
+
+            cx.update(|window, _| window.activate_window());
+            cx.simulate_visibility_change(WindowVisibility::Visible);
+            run(cx, 20);
+            let at = drawn(workspace, cx)[2].center();
+            for button in [MouseButton::Right, MouseButton::Left] {
+                cx.simulate_mouse_up(at, button, Default::default());
+                assert_eq!(step(workspace, cx), "appearance", "after {how}, {button:?} finished the lost press");
+            }
         }
     });
 }
