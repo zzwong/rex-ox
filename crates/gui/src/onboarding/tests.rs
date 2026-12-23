@@ -16,6 +16,7 @@ fn page_scrollbar_keeps_the_padded_viewport_and_fixed_footer() {
                 .items_center()
                 .justify_center()
                 .child(PageContent {
+                    reveal: None,
                     head: div().h(self.height),
                     thumb_colors: scrollbars::ThumbColors::new(&Theme::for_appearance(true)),
                 })
@@ -89,12 +90,16 @@ fn welcome_tab_routes_to_the_footer_and_enter_advances() {
                 ws.surface.focus.focus(window, cx);
             })
             .unwrap();
-        let (advance, skip, pane) = app
-            .update_window(workspace.into(), |root, window, cx| {
-                window.draw(cx).clear(cx);
-                let ws = root.downcast::<crate::workspace::Workspace>().unwrap().read(cx);
-                let focus = ws.current_footer_focus().expect("the tiled Welcome pane and its footer rendered");
-                (focus.first.clone(), focus.second.clone(), ws.surface.focus.clone())
+        // The stage prepaints the pane before the next frame can mount the overlay.
+        for _ in 0..2 {
+            app.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        }
+        let (advance, skip, pane) = workspace
+            .update(app, |ws, _, _| {
+                let stops = ws.current_stops().expect("the tiled Welcome pane and its footer rendered");
+                let [advance, skip] =
+                    ["onboarding-welcome-continue", "onboarding-welcome-skip"].map(|id| stops.handle(id));
+                (advance, skip, ws.surface.focus.clone())
             })
             .unwrap();
         let send = |app: &mut App, key: &'static str, down: bool, up: bool| {
@@ -142,7 +147,7 @@ fn welcome_tab_routes_to_the_footer_and_enter_advances() {
         stroke(app, "tab", &skip);
         stroke(app, "shift-tab", &advance);
         stroke(app, "escape", &advance);
-        assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Welcome));
+        assert_ne!(workspace.read(app).unwrap().onboarding_steps.get("b1").map(String::as_str), Some("appearance"));
         stroke(app, "enter", &pane);
         assert_eq!(workspace.read(app).unwrap().onboarding_steps.get("b1").map(String::as_str), Some("appearance"));
     });
@@ -176,10 +181,10 @@ fn appearance_footer_routes_keyboard_and_rejects_a_stale_release() {
             app.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
         };
         let handles = |app: &App| {
-            let focus = workspace.read(app).unwrap().current_footer_focus().expect("a placed footer");
-            assert!(focus.page == FooterPage::Appearance);
-            (focus.first.clone(), focus.second.clone())
+            let stops = workspace.read(app).unwrap().current_stops().expect("a placed footer");
+            (stops.handle("onboarding-previous"), stops.handle("onboarding-continue"))
         };
+        let step = |app: &App| workspace.read(app).unwrap().onboarding_steps["b1"].clone();
         let send = |app: &mut App, key: &'static str, down: bool, up: bool| {
             app.update_window(workspace.into(), |_, window, cx| {
                 let keystroke = Keystroke::parse(key).unwrap();
@@ -225,12 +230,13 @@ fn appearance_footer_routes_keyboard_and_rejects_a_stale_release() {
             .unwrap();
         stroke(app, "shift-tab", &pane);
         workspace.update(app, gpui_kit::EntityInputHandler::unmark_text).unwrap();
-        stroke(app, "tab", &back);
+        stroke(app, "shift-tab", &advance);
+        stroke(app, "shift-tab", &back);
         stroke(app, "tab", &advance);
         stroke(app, "shift-tab", &back);
         draw(app);
         send(app, "space", true, true);
-        assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Welcome));
+        assert_eq!(step(app), "");
         draw(app);
 
         workspace
@@ -239,9 +245,8 @@ fn appearance_footer_routes_keyboard_and_rejects_a_stale_release() {
             })
             .unwrap();
         draw(app);
-        let (back, advance) = handles(app);
-        stroke(app, "tab", &back);
-        stroke(app, "tab", &advance);
+        let (_, advance) = handles(app);
+        stroke(app, "shift-tab", &advance);
         draw(app);
         send(app, "enter", true, false);
         workspace
@@ -250,9 +255,9 @@ fn appearance_footer_routes_keyboard_and_rejects_a_stale_release() {
                 crate::workspace::tests::show_test_session(ws, "other-fixture");
             })
             .unwrap();
-        assert!(workspace.read(app).unwrap().current_footer_focus().is_none());
+        assert!(workspace.read(app).unwrap().current_stops().is_none());
         send(app, "enter", false, true);
-        assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Appearance));
+        assert_eq!(step(app), "appearance");
 
         workspace
             .update(app, |ws, window, cx| {
@@ -261,9 +266,8 @@ fn appearance_footer_routes_keyboard_and_rejects_a_stale_release() {
             })
             .unwrap();
         draw(app);
-        let (back, advance) = handles(app);
-        stroke(app, "tab", &back);
-        stroke(app, "tab", &advance);
+        let (_, advance) = handles(app);
+        stroke(app, "shift-tab", &advance);
         draw(app);
         send(app, "enter", true, false);
         workspace
@@ -271,19 +275,18 @@ fn appearance_footer_routes_keyboard_and_rejects_a_stale_release() {
                 // Change only the accepted step while the old frame still owns focus.
                 ws.onboarding_steps.insert("b1".into(), String::new());
                 assert!(advance.is_focused(window));
-                assert!(ws.current_footer_focus().is_none());
+                assert!(ws.current_stops().is_none());
             })
             .unwrap();
         send(app, "enter", false, true);
-        assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Welcome));
+        assert_eq!(step(app), "");
 
         draw(app);
         let welcome = workspace
             .update(app, |ws, window, cx| {
-                let focus = ws.current_footer_focus().expect("the new Welcome footer rendered");
-                assert!(focus.page == FooterPage::Welcome);
-                assert!(focus.first != advance);
-                let first = focus.first.clone();
+                let stops = ws.current_stops().expect("the new Welcome footer rendered");
+                let first = stops.handle("onboarding-welcome-continue");
+                assert!(first != advance);
                 ws.surface.focus.focus(window, cx);
                 first
             })
@@ -291,12 +294,11 @@ fn appearance_footer_routes_keyboard_and_rejects_a_stale_release() {
         stroke(app, "tab", &welcome);
         draw(app);
         send(app, "space", true, true);
-        assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Appearance));
+        assert_eq!(step(app), "appearance");
 
         draw(app);
-        let (back, advance) = handles(app);
-        stroke(app, "tab", &back);
-        stroke(app, "tab", &advance);
+        let (_, advance) = handles(app);
+        stroke(app, "shift-tab", &advance);
         draw(app);
         send(app, "enter", true, true);
         // Check the result, then restore Appearance before teardown can render Agents and start its probe.
@@ -307,6 +309,12 @@ fn appearance_footer_routes_keyboard_and_rejects_a_stale_release() {
             })
             .unwrap();
     });
+}
+
+#[::core::prelude::v1::test]
+fn the_last_page_names_shortcuts_as_settings_does() {
+    let titles = FINISH_SHORTCUTS.map(|command| crate::commands::shortcut_title(&command));
+    assert_eq!(titles, ["Command Palette", "Change Session", "Split Pane Right"].map(Some));
 }
 
 #[::core::prelude::v1::test]

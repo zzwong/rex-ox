@@ -408,7 +408,7 @@ pub struct Workspace {
     pub(crate) onboarding_themes: crate::onboarding::ThemeStrip,
     pub(crate) onboarding_motion: crate::onboarding::StepMotion,
     pub(crate) opening: Option<crate::onboarding::Opening>,
-    pub(crate) onboarding_footer_focus: Option<crate::onboarding::OnboardingFooterFocus>,
+    pub(crate) onboarding_stops: Option<crate::onboarding::Stops>,
     /// The session the walkthrough was opened from, to return to.
     pub(crate) onboarding_return: Option<String>,
     /// The finished walkthrough's session, destroyed once the window has

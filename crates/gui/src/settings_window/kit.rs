@@ -1329,6 +1329,19 @@ pub fn theme_thumbnail(
     ui_theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    hinted_theme_thumbnail(id, preview, label, None, selected, ui_theme, on_click)
+}
+
+/// `hint` tells the theme from another that reads the same.
+pub(crate) fn hinted_theme_thumbnail(
+    id: impl Into<ElementId>,
+    preview: &Theme,
+    label: &str,
+    hint: Option<&'static str>,
+    selected: bool,
+    ui_theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     let card_border = if preview.dark { alpha(0xffffff, 0.12) } else { alpha(0x000000, 0.14) };
     let inner_panel = mix(preview.bg, preview.fg, 0.07);
     let mut dots = div().flex().items_center().justify_center().pt(px(6.0));
@@ -1347,7 +1360,7 @@ pub fn theme_thumbnail(
         .id(id)
         .group(TILE_GROUP)
         .role(Role::RadioButton)
-        .aria_label(label.to_owned())
+        .aria_label(hint.map_or_else(|| label.to_owned(), |hint| format!("{label}, {hint}")))
         .aria_toggled(if selected { Toggled::True } else { Toggled::False })
         .cursor_pointer()
         .on_click(on_click)
@@ -1417,12 +1430,20 @@ pub fn theme_thumbnail(
         .child(
             div()
                 .w_full()
-                .truncate()
-                .text_center()
+                .flex()
+                .justify_center()
+                .gap(px(4.0))
                 .text_size(px(11.0))
-                .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(color(ui_theme.text)))
-                .when(!selected, |d| d.text_color(color(ui_theme.muted)))
-                .child(label.to_owned()),
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_center()
+                        .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(color(ui_theme.text)))
+                        .when(!selected, |d| d.text_color(color(ui_theme.muted)))
+                        .child(label.to_owned()),
+                )
+                .children(hint.map(|hint| div().flex_none().text_color(color(ui_theme.muted)).child(hint))),
         )
 }
 

@@ -358,8 +358,8 @@ impl Render for Workspace {
             && self.tab_menu.as_ref().is_none_or(|m| m.reveal.closing)
             && self.stage_focused_block().is_some_and(|block| self.is_terminal_block(block));
         let copy_tab = self.surface.copy.is_some() && self.surface.focus.is_focused(window);
-        // Onboarding footers need the raw event so Compose can claim Tab before they move focus.
-        let raw_tab = terminal_tab || copy_tab || self.onboarding_footer_tab_target(window, cx);
+        // The walkthrough needs the raw event so Compose can claim Tab before it moves focus.
+        let raw_tab = terminal_tab || copy_tab || self.onboarding_takes_tab(window, cx);
         let root = div()
             .id("rex")
             .key_context(if raw_tab { "Rex RawTab" } else { "Rex" })
@@ -469,7 +469,7 @@ impl Render for Workspace {
         let root = root.when(navigation, |root| {
             root.children(self.folding_toolbar(&interface, now, &mut animating, reveal, viewport, window, cx))
         });
-        let root = root.children(overlays).children(self.onboarding_overlay(drawing_stage, &interface, cx));
+        let root = root.children(overlays).children(self.onboarding_overlay(drawing_stage, &interface, window, cx));
         let root = root.children(self.chip_overlay(&interface, window, now, &mut animating));
         let root = root.children(self.switcher_overlay(&interface, now, &mut animating, hang, viewport, cx));
         self.sync_switcher_shortcuts(window, cx);

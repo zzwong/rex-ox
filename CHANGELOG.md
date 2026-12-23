@@ -14,13 +14,15 @@ releases, see [stable recipe pins][pins].
 - Hover over a pane's icon or title in `rex-gui` to see the full title, its folder, and the host label for a pane on another host. The card leaves out a folder or host label that the title already ends with.
 - In `rex-gui`, drag a file or folder from Rex's file browser onto a shell in the same tab to type its quoted path there. Nothing is copied and Enter is not sent. This needs Rex API r55 or later, and both panes must run on the server's own machine.
 - The first time you open `rex-gui`, a short opening plays before the walkthrough: the Rex Ox robot lights up in the dark, and his outline opens onto the first page. It takes 1.2 seconds, or up to 2 seconds longer while the page loads, and plays once. Any click or key ends it. It doesn't play with **Animation style** set to **Off** or with animations turned off on the desktop.
+- Every step of the walkthrough in `rex-gui` works from the keyboard. Tab goes through its controls, and the arrow keys pick a color scheme, a toolbar layout, a theme or an agent. Before, Tab reached only the buttons under the first two steps.
 
 ### Changed
 
 - In `rex-gui`, a session with no tabs says "Nothing open in" and its name under a raised figure of the Rex Ox robot, and **New Tab** shows its shortcut.
 - In the main `rex-gui` workspace, you can drag an eligible tiled pane by its title or its icon, including the focused pane. Hovering over either shows one pill around both. With **Toolbar layout** set to **Left** or **Right**, dragging the pill moves the pane and dragging empty header space moves the window.
 - `rex-gui` shows a folder icon instead of the terminal icon for panes running Rex's file browser, and tab hover cards list them as **File Browser** instead of **Terminal**.
-- In `rex-gui`, the walkthrough moves between steps instead of switching pages. The picture, the heading and **Continue** travel to their new places while the rest fades, in both directions, and the new step takes clicks and keys at once. The robot is the picture on every step, **Back** is a round arrow button beside **Continue**, and picking a theme scrolls it to the middle of the row. The appearance step no longer has **Choose Theme…**, since its row already holds every theme. The **Color scheme** and **Toolbar layout** choices, there and in **Settings > Interface**, are small drawings of a window.
+- In `rex-gui`, the walkthrough moves between steps instead of switching pages. The picture, the heading and **Continue** travel to their new places while the rest fades, in both directions, and the new step takes clicks and keys at once. The robot is the picture on every step, **Back** is a round arrow button beside **Continue**, and picking a theme scrolls it to the middle of the row. The appearance step no longer has **Choose Theme…**, since its row already holds every theme, and one of your themes that shares its name with another says **Custom**. The **Color scheme** and **Toolbar layout** choices, there and in **Settings > Interface**, are small drawings of a window. The last page uses the names in **Settings > Shortcuts**.
+- **Open Onboarding Session** in `rex-gui` starts at the walkthrough's first page. Before, it returned to the step you had left.
 
 ### Fixed
 

@@ -428,7 +428,7 @@ impl Workspace {
             onboarding_themes: Default::default(),
             onboarding_motion: Default::default(),
             opening: first_run.then(|| crate::onboarding::Opening::first_launch(fresh, motion, window, cx)).flatten(),
-            onboarding_footer_focus: None,
+            onboarding_stops: None,
             onboarding_return: None,
             onboarding_done: None,
             role,

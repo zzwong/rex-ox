@@ -181,7 +181,7 @@ impl Workspace {
         if !composing
             && !k.modifiers.modified()
             && matches!(k.key.as_str(), "enter" | "space")
-            && self.onboarding_footer_has_focus(window)
+            && self.onboarding_has_focus(window)
         {
             // The focused GPUI button owns this press and synthesizes its click on key-up.
             return;

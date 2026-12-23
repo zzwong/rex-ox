@@ -328,9 +328,8 @@ fn a_key_ends_it_and_reaches_the_page_unless_it_is_enter() {
         assert!(first_launch(workspace, cx));
         press(cx, "tab");
         assert!(!playing(workspace, cx));
-        let on_footer = |ws: &mut Workspace, window: &mut Window, _: &mut Context<Workspace>| {
-            ws.onboarding_footer_has_focus(window)
-        };
+        let on_footer =
+            |ws: &mut Workspace, window: &mut Window, _: &mut Context<Workspace>| ws.onboarding_has_focus(window);
         assert!(workspace.update(cx, on_footer).unwrap(), "Tab must also reach the page");
 
         fs::remove_file(state_dir().unwrap().join(PLAYED)).unwrap();

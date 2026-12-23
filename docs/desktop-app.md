@@ -20,11 +20,18 @@ your terminal configuration, and a last page with three shortcuts. The
 round **Back** button beside **Continue** returns to the step before. The
 appearance step changes the app as you pick. Its **Theme** row holds every
 theme for the light or dark appearance in use, your own first, and scrolls
-the theme you pick to its middle. When you change step, the picture, the
+the theme you pick to its middle. If one of your themes has the same name as
+another, yours also says **Custom**. When you change step, the picture, the
 heading and the main button move to their new places while the rest fades.
 You can click or type on the new step straight away. With **Animation
 style** set to **Off**, or animations turned off on the desktop, steps and
 the theme row change at once.
+
+Every step also works from the keyboard. Tab and Shift+Tab go through its
+controls, and Enter or Space presses the one with the ring. A group of
+choices is one stop: the arrow keys pick the choice beside the current one.
+**Open Onboarding Session** starts at the first page. A walkthrough you left
+unfinished keeps its step when Rex Ox comes back to it by itself.
 
 ## Launching and session restore
 

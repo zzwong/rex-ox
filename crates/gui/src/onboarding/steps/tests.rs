@@ -222,7 +222,7 @@ fn clicks_and_keys_go_to_the_new_page_from_its_first_frame() {
             go(workspace, cx, "");
             workspace.update(cx, |ws, window, cx| ws.surface.focus.focus(window, cx)).unwrap();
             go(workspace, cx, "appearance");
-            for key in ["tab", "enter"] {
+            for key in ["shift-tab", "shift-tab", "enter"] {
                 let keystroke = Keystroke::parse(key).unwrap();
                 cx.simulate_event(KeyDownEvent {
                     keystroke: keystroke.clone(),
@@ -232,9 +232,58 @@ fn clicks_and_keys_go_to_the_new_page_from_its_first_frame() {
                 cx.simulate_event(KeyUpEvent { keystroke });
                 draw(cx);
             }
-            assert_eq!(step(workspace, cx), "", "Tab reaches Back in the first frame");
+            assert_eq!(step(workspace, cx), "", "Shift+Tab reaches Back in the first frame");
         },
     );
+}
+
+#[::core::prelude::v1::test]
+fn a_press_on_a_moving_button_still_counts() {
+    let name = "a_press_on_a_moving_button_still_counts";
+    with_walkthrough(module_path!(), name, Style::Snappy, |workspace, cx| {
+        go(workspace, cx, "appearance");
+        go(workspace, cx, "");
+        let run = |cx: &mut VisualTestContext, frames: usize| {
+            for _ in 0..frames {
+                cx.background_executor.advance_clock(FRAME);
+                go(workspace, cx, "");
+            }
+        };
+        run(cx, 1);
+        let pressed = drawn(workspace, cx)[2];
+        cx.simulate_mouse_down(pressed.center(), MouseButton::Left, Default::default());
+        run(cx, 30);
+        assert_eq!(drawn(workspace, cx)[2], pressed, "the button moved from under the pointer");
+        // Elsewhere, so that it isn't a click and the way goes on.
+        cx.simulate_mouse_up(pressed.center() - point(px(0.0), px(200.0)), MouseButton::Left, Default::default());
+        assert_eq!(step(workspace, cx), "");
+        run(cx, 1);
+        let on = drawn(workspace, cx)[2];
+        run(cx, 1);
+        let next = drawn(workspace, cx)[2];
+        assert!(distance(on, pressed) > 0.0 && distance(next, on) > 0.0, "{pressed:?} jumped to {on:?}");
+        let on = next;
+
+        cx.simulate_mouse_down(on.center(), MouseButton::Left, Default::default());
+        run(cx, 5);
+        cx.simulate_mouse_up(on.center(), MouseButton::Left, Default::default());
+        assert_eq!(step(workspace, cx), "appearance");
+
+        go(workspace, cx, "appearance");
+        rest(cx);
+        let main = drawn(workspace, cx)[2];
+        go(workspace, cx, "");
+        rest(cx);
+        go(workspace, cx, "appearance");
+        let back = point(main.left() - px(10.0 + 17.0), main.center().y);
+        cx.simulate_mouse_down(back, MouseButton::Left, Default::default());
+        for _ in 0..5 {
+            cx.background_executor.advance_clock(FRAME);
+            go(workspace, cx, "appearance");
+        }
+        cx.simulate_mouse_up(back, MouseButton::Left, Default::default());
+        assert_eq!(step(workspace, cx), "", "Back takes a press that starts while the page is moving");
+    });
 }
 
 #[::core::prelude::v1::test]

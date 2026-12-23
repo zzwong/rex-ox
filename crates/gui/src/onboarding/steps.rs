@@ -2,7 +2,11 @@
 //! step, so they travel to their new places; the rest of the old page fades
 //! out while the rest of the new one fades in. Only the new page takes input.
 
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{base::ElementExt as _, prelude::*, *};
 
@@ -24,16 +28,13 @@ pub(super) enum Part {
 pub(super) struct Parts {
     /// Where each part was when the step last changed.
     from: [Option<Bounds<Pixels>>; 3],
-    /// Where each part belongs on the step shown, as laid out this frame.
-    home: [Option<Bounds<Pixels>>; 3],
     pub(super) drawn: [Option<Bounds<Pixels>>; 3],
 }
 
 impl Parts {
-    /// Notes where a part belongs and says where to draw it.
+    /// Says where to draw a part that belongs at `home`.
     fn place(&mut self, part: Part, home: Bounds<Pixels>, travel: f32) -> Bounds<Pixels> {
         let i = part as usize;
-        self.home[i] = Some(home);
         let at = self.from[i].map_or(home, |from| between(from, home, travel));
         self.drawn[i] = Some(at);
         at
@@ -51,6 +52,31 @@ fn between(from: Bounds<Pixels>, to: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
     )
 }
 
+/// The time by which controls travel. It stands still while a mouse button is
+/// down, since a click only counts if the button comes up over what it went down on.
+#[derive(Clone, Copy, Default)]
+struct TravelTime {
+    /// The time of the frame on screen.
+    drawn: Option<Instant>,
+    pressed: bool,
+    lost: Duration,
+}
+
+impl TravelTime {
+    fn frame(&mut self, now: Instant) -> Instant {
+        match self.drawn {
+            Some(drawn) if self.pressed => drawn,
+            _ => *self.drawn.insert(now - self.lost),
+        }
+    }
+
+    fn release(&mut self, now: Instant) {
+        if let Some(drawn) = self.drawn.filter(|_| std::mem::take(&mut self.pressed)) {
+            self.lost = now.saturating_duration_since(drawn);
+        }
+    }
+}
+
 /// How far the walkthrough's pages are through a step change.
 #[derive(Default)]
 pub(crate) struct StepMotion {
@@ -62,6 +88,7 @@ pub(crate) struct StepMotion {
     /// The pages on their way out, and how much of each still shows.
     leaving: Vec<(String, Spring)>,
     pub(super) parts: Rc<RefCell<Parts>>,
+    time: Rc<Cell<TravelTime>>,
 }
 
 /// One frame of a step change.
@@ -85,6 +112,8 @@ pub(super) struct StepPage {
     /// The page takes input, looks things up and holds the focus.
     pub live: bool,
     pub opacity: f32,
+    /// The time by which this page's controls travel.
+    pub now: Instant,
     moving: bool,
     travel: f32,
     parts: Rc<RefCell<Parts>>,
@@ -110,13 +139,16 @@ impl StepMotion {
         if let Some(before) = before.filter(|_| entered) {
             self.leave(before, step);
         }
-        let advance = |spring: &mut Option<Spring>| {
+        let mut time = self.time.get();
+        let travel_now = time.frame(now);
+        self.time.set(time);
+        let advance = |spring: &mut Option<Spring>, now| {
             let value = spring.as_mut().map_or(1.0, |s| s.step(style, now));
             spring.take_if(|s| s.settled());
             value
         };
-        let travel = advance(&mut self.travel);
-        let opacity = advance(&mut self.shown);
+        let travel = advance(&mut self.travel, travel_now);
+        let opacity = advance(&mut self.shown, now);
         let moving = self.travel.is_some();
         self.leaving.retain_mut(|(_, fade)| {
             fade.step(style, now);
@@ -126,6 +158,7 @@ impl StepMotion {
             step: step.to_owned(),
             live,
             opacity,
+            now: travel_now,
             moving,
             travel,
             parts: self.parts.clone(),
@@ -135,6 +168,36 @@ impl StepMotion {
             page: page(step, true, opacity),
             leaving: self.leaving.iter().map(|(step, fade)| page(step, false, fade.value())).collect(),
         }
+    }
+
+    /// Watches the mouse over the pages for [`TravelTime`].
+    pub(super) fn press_watch(&self) -> impl IntoElement {
+        let time = self.time.clone();
+        let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            let change = move |change: &dyn Fn(&mut TravelTime)| {
+                let mut now = time.get();
+                change(&mut now);
+                time.set(now);
+            };
+            let (press, release, lift) = (change.clone(), change.clone(), change);
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, _| {
+                if phase.capture() && ev.button == MouseButton::Left && bounds.contains(&ev.position) {
+                    press(&|time| time.pressed = true);
+                }
+            });
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                if phase.capture() && ev.button == MouseButton::Left {
+                    release(&|time| time.release(cx.background_executor().now()));
+                }
+            });
+            // The button can come up where the window doesn't hear of it.
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                if phase.capture() && ev.pressed_button.is_none() {
+                    lift(&|time| time.release(cx.background_executor().now()));
+                }
+            });
+        };
+        canvas(|_, _, _| (), paint).absolute().inset_0()
     }
 
     fn leave(&mut self, before: String, step: &str) {
