@@ -123,9 +123,9 @@ impl Workspace {
                     let using_current_switch = self.switches.navigation == self.navigation;
                     let onboarding_done = self.onboarding_done.take();
                     self.reset_navigation();
-                    // A tab position is relative to the destination the user already picked.
+                    // A tab position refines the exit even when its destination is still queued.
+                    self.onboarding_done = onboarding_done;
                     if using_current_switch {
-                        self.onboarding_done = onboarding_done;
                         self.switches.navigation = self.navigation;
                     }
                 }
@@ -144,9 +144,6 @@ impl Workspace {
     }
 
     pub(super) fn finish_session_switch_failed(&mut self, error: Option<String>) {
-        if self.switches.navigation == self.navigation {
-            self.onboarding_done = None;
-        }
         self.settle_held_move(false);
         if self.selected_session_destination().is_some() {
             self.retire_session_composition();
@@ -159,6 +156,9 @@ impl Workspace {
         }
         self.switches.destination = None;
         self.continue_session_switch(false);
+        if !self.is_switching() {
+            self.onboarding_done = None;
+        }
         self.check_shown();
     }
 
@@ -516,6 +516,6 @@ impl Workspace {
         self.refresh_cached_pane_hosts();
         self.take_outcomes();
         self.remember_shown();
-        Some((onboarding_done, installed))
+        Some((onboarding_done.filter(|_| installed), installed))
     }
 }

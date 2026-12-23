@@ -9,6 +9,9 @@ use gpui_kit::EntityInputHandler;
 use tokio::runtime::{Builder, Runtime};
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "walkthrough_switch.rs"]
+mod walkthrough_switch;
+
 fn view(session: &str, active: &str, tabs: &[&str], revision: u64) -> Value {
     let windows: Vec<_> = tabs
         .iter()
