@@ -35,8 +35,12 @@ fn typed_during_transfer(name: &str, confirmed: bool) {
                 let mut view = focused_pane_view(session::SHELL_FLAVOR);
                 view["session_id"] = json!(source);
                 view["revision"] = json!(2);
+                view["windows"][0]["layers"][0]["kind"] = json!("tiled");
+                view["windows"][0]["layers"][0]["layout"] = json!({"block_id":"b1"});
                 view["windows"].as_array_mut().unwrap().push(json!({"window_id":"other"}));
                 show_test_snapshot(ws, view.clone());
+                ws.terminals.install_test_follower("b1");
+                assert!(ws.displayed.painted(Some("b1".into())).is_none());
                 load_sessions(ws, &[&source, "d"]);
                 ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), source.clone()));
                 let (queue, mut jobs) = ordered_queue::channel();
@@ -69,6 +73,13 @@ fn typed_during_transfer(name: &str, confirmed: bool) {
                 ws.on_msg(replies.try_recv().unwrap(), cx);
                 if !confirmed {
                     assert!(ws.toast.as_ref().unwrap().text.contains(NOT_CONFIRMED));
+                    ws.send_key(rex_core::keys::RexKey::typed('z'), cx);
+                    let key = rt
+                        .block_on(async { tokio::time::timeout(Duration::from_secs(2), read_key(&mut peer)).await })
+                        .unwrap();
+                    assert_eq!(key["payload"]["session_id"], source);
+                    assert_eq!(key["payload"]["block_id"], "b1", "readback is still outstanding");
+                    assert_eq!(key["payload"]["key"]["text"], "z", "the held key was not discarded");
                     return;
                 }
                 let mut view = focused_pane_view(session::SHELL_FLAVOR);
