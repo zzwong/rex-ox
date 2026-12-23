@@ -12,6 +12,8 @@ use tokio::runtime::Runtime;
 mod recovery;
 #[path = "directional_hold_repeat.rs"]
 mod repeat;
+#[path = "directional_regressions.rs"]
+mod regressions;
 
 type Peer = crate::workspace::tests::TestPeer;
 
