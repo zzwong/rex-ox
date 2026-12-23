@@ -1740,9 +1740,10 @@ leaves the visible window frame, the tab stays in its original slot, even
 if you return over a different tab or a session label before releasing.
 The window shadow counts as outside. Press Escape to cancel a drag.
 In the Left or Right sidebar, drag a tab from the shown session onto another
-session's label to move it to the end of that session without switching
-sessions or opening a window. You can drop onto a collapsed session. This
-requires Rex API r22 or later and at least two tabs in the source session.
+session's label to move it to the end of that session. You can drop onto a
+collapsed session. Once Rex confirms the move, the window shows the moved
+tab unless you navigated elsewhere or the connection changed. This requires
+Rex API r22 or later and at least two tabs in the source session.
 While the pointer is above or below the tab's own list, within the width of
 the sidebar's rows, the tab rests in its slot. A label is highlighted only
 if the tab can move there. The + and chevron buttons beside a label don't
