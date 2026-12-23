@@ -148,6 +148,7 @@ impl Workspace {
             self.onboarding_done = None;
         }
         self.settle_held_move(false);
+        self.discard_follow_keys();
         if self.selected_session_destination().is_some() {
             self.retire_session_composition();
         }
@@ -510,6 +511,7 @@ impl Workspace {
         // Lifts the closed blocks too, so a same-ID restore can follow them again.
         let (inbox, data_rx) = self.terminals.renew_for_switch();
         Self::pump_data(inbox, data_rx, cx);
+        self.fence_tab_move_landing();
         let installed = self.apply_view(view);
         self.settle_held_move(true);
         self.refresh_cached_pane_hosts();

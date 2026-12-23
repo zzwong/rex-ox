@@ -91,6 +91,7 @@ struct SwitchProgress {
 
 // Orca can discard a result immediately following progress or another result.
 const SWITCH_SPEECH_GAP: Duration = Duration::from_millis(150);
+pub(super) const SWITCH_KEYS_NOT_SENT: &str = "Input wasn’t sent while switching sessions.";
 
 #[derive(Default)]
 struct SwitchNotices {
@@ -419,7 +420,7 @@ impl Workspace {
         let message = if self.pending_tab_choice().is_some() {
             "Input wasn’t sent while switching tabs."
         } else {
-            "Input wasn’t sent while switching sessions."
+            SWITCH_KEYS_NOT_SENT
         };
         self.toast_wrapped(message, true);
         cx.notify();
@@ -901,6 +902,7 @@ impl Workspace {
     }
 
     pub(crate) fn choose_switch_target(&mut self) -> u64 {
+        self.discard_follow_keys();
         if self.session_input_paused()
             || self.ordered_tx.as_ref().is_some_and(|tx| {
                 tx.undo_input.admit(|run| run.is_some_and(|run| run.guards_input(self) && run.owns_input(self)))
