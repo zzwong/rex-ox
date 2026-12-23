@@ -33,6 +33,7 @@ fn slot_drop_refuses_keys_until_the_front_tab_move_is_answered() {
     use addressed_input::{Land, front_tab_input};
 
     front_tab_input(
+        module_path!(),
         "slot_drop_refuses_keys_until_the_front_tab_move_is_answered",
         |ws, cx| {
             let scope = ws.tab_transfer_scope().unwrap();
