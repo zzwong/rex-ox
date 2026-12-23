@@ -1845,16 +1845,16 @@ fn a_failed_toolbar_toggle_does_not_go_live_or_leak_into_the_next_save() {
                     assert!(error.danger && error.text.starts_with("Saving settings:"));
                     assert_eq!(std::fs::read(&path).unwrap(), broken);
                     let layouts = (ws.settings.toolbar_layout, ws.settings_base.toolbar_layout);
-                    let target = ws.toolbar.layout.target();
+                    let layout_changed = ws.toolbar.layout_changed;
 
                     std::fs::write(&path, "{}").unwrap();
                     ws.command_in(Command::TextSize(Some(1.0)), window, cx);
                     let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                     assert_eq!(
-                        (layouts, target, raw),
+                        (layouts, layout_changed, raw),
                         (
                             (ToolbarLayout::Above, ToolbarLayout::Above),
-                            1.0,
+                            false,
                             json!({"font_size": 15.0, "inactive_content_opacity": 70, "inactive_surface_opacity": 70})
                         )
                     );
@@ -1884,7 +1884,7 @@ fn toolbar_toggle_matches_the_window_even_if_the_committed_layout_differs() {
                         assert_eq!(Settings::read_committed().unwrap().toolbar_layout, expected);
                         assert_eq!(ws.settings.toolbar_layout, expected);
                         assert_eq!(ws.settings_base.toolbar_layout, expected);
-                        assert_eq!(ws.toolbar.layout.target(), if expected.has_sidebar() { 0.0 } else { 1.0 });
+                        assert!(ws.toolbar.layout_changed);
                     }
                 })
                 .unwrap();

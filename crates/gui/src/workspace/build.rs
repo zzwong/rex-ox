@@ -243,7 +243,6 @@ impl Workspace {
         cx.defer(move |cx| {
             let _ = weak.update(cx, Self::sync_window_theme);
         });
-        let above = !settings.toolbar_layout.has_sidebar();
         let sidebar_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let _sidebar_filter_sub = Self::subscribe_sidebar_filter(&sidebar_filter, window, cx);
         let attention = crate::attention::Store::open(&server);
@@ -395,7 +394,7 @@ impl Workspace {
             navigation: 0,
             system_dark: is_dark(window.appearance()),
             high_contrast: SystemContrast::enabled(cx),
-            toolbar: crate::toolbar::Toolbar::new(above, toolbar_focus),
+            toolbar: crate::toolbar::Toolbar::new(toolbar_focus),
             tab_reorder: Default::default(),
             switcher: None,
             host_sessions,
