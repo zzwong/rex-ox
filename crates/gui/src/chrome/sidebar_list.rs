@@ -12,6 +12,7 @@ use crate::{
     scrollbars,
     settings::ToolbarLayout,
     settings_window::kit,
+    sidebar::MatchedTab,
     tab_status::{SCRIM_GAP, TrailCover, scrim_fade},
     theme::{Theme, alpha, color},
     toolbar::{IconFocus, TAB_ICON, stack_step, tab_icon_group, tab_icons_width},
@@ -633,6 +634,16 @@ impl Workspace {
                 continue;
             }
             let (tabs_from, tabs_y) = (rows.len(), y);
+            let tab_drop_row = |ws: &Workspace, row: Stateful<Div>, lifted, tabs: &[MatchedTab], i| {
+                if lifted {
+                    ws.tab_reorder.cover_drops(row)
+                } else if !s.collapsed {
+                    let tab = |i| tabs.get(i).map(|m: &MatchedTab| m.tab.window_id.as_str());
+                    row.children(ws.tab_reorder.drop_slots(&host.canonical, &s.id, tab(i), tab(i + 1), slot_line))
+                } else {
+                    row
+                }
+            };
             match s.status {
                 crate::sidebar::FilteredSessionStatus::Collapsed => {}
                 crate::sidebar::FilteredSessionStatus::Loading => {
@@ -701,8 +712,7 @@ impl Workspace {
                         let step = row_step / scale;
                         let lane =
                             TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
-                        let mut tabs = matched_tabs.into_iter().enumerate().peekable();
-                        while let Some((i, m)) = tabs.next() {
+                        for (i, m) in matched_tabs.iter().enumerate() {
                             let wid = m.tab.window_id.clone();
                             let (position, lifted, moving) =
                                 lane.as_ref().map_or((i as f32 * step, false, false), |lane| {
@@ -801,7 +811,7 @@ impl Workspace {
                                     .aria_label(m.tab.name.clone())
                                     .aria_selected(is_kbd_selected)
                                     .aria_level(if multi_host { 3 } else { 2 })
-                                    .when(lifted, |d| self.tab_reorder.cover_drops(d.bg(color(theme.raised))))
+                                    .when(lifted, |d| d.bg(color(theme.raised)))
                                     .when(is_kbd_selected, |d| {
                                         d.bg(alpha(theme.accent, 0.16))
                                             .border_1()
@@ -810,16 +820,7 @@ impl Workspace {
                                     .children(icon_group)
                                     .child(label)
                                     .children(close)
-                                    .when(!lifted && !s.collapsed, |d| {
-                                        let next = tabs.peek().map(|(_, m)| m.tab.window_id.as_str());
-                                        d.children(self.tab_reorder.drop_slots(
-                                            &host.canonical,
-                                            &s.id,
-                                            Some(&wid),
-                                            next,
-                                            slot_line,
-                                        ))
-                                    })
+                                    .map(|row| tab_drop_row(self, row, lifted, &matched_tabs, i))
                                     .when(host.is_current, |d| {
                                         d.on_mouse_down(
                                             MouseButton::Right,
@@ -895,8 +896,7 @@ impl Workspace {
                 crate::sidebar::FilteredSessionStatus::Loaded(matched_tabs) => {
                     let step = row_step / scale;
                     let lane = TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
-                    let mut tabs = matched_tabs.into_iter().enumerate().peekable();
-                    while let Some((i, m)) = tabs.next() {
+                    for (i, m) in matched_tabs.iter().enumerate() {
                         let wid = m.tab.window_id.clone();
                         let (position, lifted, moving) =
                             lane.as_ref().map_or((i as f32 * step, false, false), |lane| {
@@ -1035,7 +1035,7 @@ impl Workspace {
                                 .aria_level(if multi_host { 3 } else { 2 })
                                 .when(presented, |d| d.aria_description(crate::toolbar::PRESENTED_TAB))
                                 .when(is_active && folding.is_some(), |d| d.rounded_full().bg(color(theme.raised)))
-                                .when(lifted, |d| self.tab_reorder.cover_drops(d.bg(color(theme.raised))))
+                                .when(lifted, |d| d.bg(color(theme.raised)))
                                 .when(is_kbd_selected, |d| {
                                     d.bg(alpha(theme.accent, 0.16)).border_1().border_color(alpha(theme.accent, 0.55))
                                 })
@@ -1061,16 +1061,7 @@ impl Workspace {
                                 .children(restore)
                                 .children(close)
                                 .children(hint)
-                                .when(!lifted && !s.collapsed, |d| {
-                                    let next = tabs.peek().map(|(_, m)| m.tab.window_id.as_str());
-                                    d.children(self.tab_reorder.drop_slots(
-                                        &host.canonical,
-                                        &s.id,
-                                        Some(&wid),
-                                        next,
-                                        slot_line,
-                                    ))
-                                })
+                                .map(|row| tab_drop_row(self, row, lifted, &matched_tabs, i))
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {

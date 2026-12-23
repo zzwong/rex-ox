@@ -7,7 +7,7 @@ use crate::{
     attention::TabTransfer,
     chrome::tab_drag::{Scope, Target},
     closing::{EmptyAfter, ImplicitEnd},
-    tab_menu::{TAB_TRANSFER_REVISION, TabMoveUnavailable},
+    tab_menu::{TabMoveUnavailable, check_tab_transfer_revision},
 };
 
 const NOT_CONFIRMED: &str = "Tab move not confirmed; check both sessions";
@@ -111,15 +111,6 @@ pub(super) struct TransferTab {
     attention: Arc<TabTransfer>,
 }
 
-#[derive(Clone, Copy)]
-enum Via {
-    /// Still refuses a session's only tab.
-    Drag,
-    Command {
-        follow: bool,
-    },
-}
-
 pub enum Outcome {
     Moved { source_revision: u64, destination_revision: u64 },
     NotConfirmed,
@@ -137,7 +128,7 @@ impl TransferTab {
         let outcome = match attachments.begin(self.connection).await {
             Ok(mut attach) => {
                 let source = attach.view_for_tab_transfer(&self.source).await;
-                let outcome = self.transfer(source, |_, method, args| attach.socket.request(method, args)).await;
+                let outcome = self.transfer(source, |method, args| attach.socket.request(method, args)).await;
                 if !attach.is_showing(&self.source) {
                     attach.release_idle(&self.source).await;
                 }
@@ -156,7 +147,7 @@ impl TransferTab {
     async fn transfer<F: Future<Output = anyhow::Result<Value>>>(
         &self,
         source: anyhow::Result<Value>,
-        call: impl FnOnce(u64, &'static str, Value) -> F,
+        call: impl FnOnce(&'static str, Value) -> F,
     ) -> Outcome {
         let source = match source {
             Ok(view) => view,
@@ -170,7 +161,7 @@ impl TransferTab {
         if let Some(before) = &self.before {
             args["before_window_id"] = json!(before);
         }
-        match call(self.connection, "session.transfer_window", args).await {
+        match call("session.transfer_window", args).await {
             Ok(reply) => match (reply["revision"].as_u64(), reply["to_revision"].as_u64()) {
                 (Some(source_revision), Some(destination_revision)) => {
                     Outcome::Moved { source_revision, destination_revision }
@@ -224,36 +215,38 @@ impl Workspace {
         self.tab_transfers.pending.is_some()
     }
 
+    fn tab_reorder_pending(&self) -> bool {
+        Arc::strong_count(&self.tab_transfers.direct_reorders) > 1 || self.tab_reorder.any_pending()
+    }
+
     pub(crate) fn tab_move_pending(&self) -> bool {
-        self.tab_transfer_pending()
-            || Arc::strong_count(&self.tab_transfers.direct_reorders) > 1
-            || self.tab_reorder.any_pending()
+        self.tab_transfer_pending() || self.tab_reorder_pending()
     }
 
     pub(super) fn main_tab_move_pending(&self) -> bool {
-        if matches!(&self.tab_transfers.pending, Some(Pending::ToSession { source, .. }) if source != self.shown_id()) {
-            return Arc::strong_count(&self.tab_transfers.direct_reorders) > 1 || self.tab_reorder.any_pending();
-        }
-        self.tab_move_pending()
+        self.tab_reorder_pending()
+            || match &self.tab_transfers.pending {
+                Some(Pending::ToSession { source, .. }) => source == self.shown_id(),
+                pending => pending.is_some(),
+            }
     }
 
     pub(crate) fn can_transfer_tab(&self, scope: &Scope, tab: &str) -> bool {
         self.current_tab_scope(scope)
-            && !self.tab_move_pending()
             && !self.older_than_tab_transfer(self.shown_id(), self.snapshot().raw())
-            && self.tab_for_transfer(Some(tab)).is_ok()
+            && self.tab_for_session_move(Some(tab)).is_ok()
     }
 
     /// Whether a tab dragged from `source` can move to `session` on `host`, between its tabs if `slot`.
-    pub(crate) fn check_tab_drop(
+    pub(crate) fn check_tab_drop<'a>(
         &self,
-        scope: Option<&Scope>,
+        scope: Option<&'a Scope>,
         source: &str,
         tab: &str,
         host: &str,
         session: &str,
         slot: bool,
-    ) -> Result<(), NotSent> {
+    ) -> Result<&'a Scope, NotSent> {
         let scope = scope.filter(|scope| self.current_tab_scope(scope)).ok_or(NotSent::NotReady)?;
         if self.ending.contains(source) {
             return Err(NotSent::Closing);
@@ -278,15 +271,12 @@ impl Workspace {
             tab.map_err(NotSent::Unavailable)?;
         }
         (source != session && (session == scope.session || self.sessions.position(session).is_some()))
-            .then_some(())
+            .then_some(scope)
             .ok_or(NotSent::NotReady)
     }
 
     fn check_cached_drag_tab(&self, source: &str, tab: &str) -> Result<(), TabMoveUnavailable> {
-        let revision = self.current_control_revision().ok_or(TabMoveUnavailable::Disconnected)?;
-        if revision < TAB_TRANSFER_REVISION {
-            return Err(TabMoveUnavailable::RequiresRevision);
-        }
+        check_tab_transfer_revision(self.current_control_revision())?;
         if self.is_quick_terminal() || self.sidebar_state.cached_tab(source, tab).is_none() {
             return Err(TabMoveUnavailable::NoTab);
         }
@@ -322,16 +312,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Target { host, session, slot, .. } = &target;
-        match (self.check_tab_drop(scope.as_ref(), source, &tab, host, session, *slot), scope) {
+        match self.check_tab_drop(scope.as_ref(), source, &tab, host, session, *slot) {
             // Released before a paint could show where the tab would land.
-            (Ok(()), _) if target.slot && !self.tab_reorder.slot_line_shown() => {}
-            (Ok(()), Some(scope)) => {
+            Ok(_) if target.slot && !self.tab_reorder.slot_line_shown() => {}
+            Ok(scope) => {
                 // A closed queue already shows its notice, and a drop has no caller waiting for a reply.
-                let _ = self.queue_tab_transfer(&scope, source, tab, (target.session, target.before), Via::Drag, cx);
+                let _ = self.queue_tab_transfer(
+                    source,
+                    tab,
+                    (target.session, target.before),
+                    Some(scope.clone()),
+                    false,
+                    cx,
+                );
             }
-            (checked, scope) => {
-                let why = checked.err().unwrap_or(NotSent::NotReady);
-                if why == NotSent::NotReady && scope.is_some_and(|scope| self.current_tab_scope(&scope)) {
+            Err(why) => {
+                if why == NotSent::NotReady && scope.as_ref().is_some_and(|scope| self.current_tab_scope(scope)) {
                     for (id, old) in [source, session].into_iter().zip(self.old_tab_drop_views(source, session, *slot))
                     {
                         if old && id == self.shown_id() {
@@ -379,7 +375,7 @@ impl Workspace {
         let scope = self.tab_transfer_scope().ok_or(NotSent::NotReady)?;
         let (tab, destination) = self.adjacent_tab_transfer(forward).map_err(NotSent::Unavailable)?;
         let (tab, destination) = (tab.to_owned(), destination.to_owned());
-        self.start_tab_transfer(scope, tab, destination, None, true, cx)
+        self.start_tab_transfer(scope, tab, destination, cx)
     }
 
     pub(crate) fn is_other_tab_session(&self, id: &str) -> bool {
@@ -405,8 +401,7 @@ impl Workspace {
         destination: String,
         cx: &mut Context<Self>,
     ) {
-        let follow = self.main_tab_id() == Some(tab.as_str());
-        if let Err(NotSent::NotReady) = self.start_tab_transfer(scope, tab, destination, None, follow, cx) {
+        if let Err(NotSent::NotReady) = self.start_tab_transfer(scope, tab, destination, cx) {
             self.toast(TAB_MOVE_STALE, false);
             cx.notify();
         }
@@ -423,36 +418,34 @@ impl Workspace {
         scope: Scope,
         tab: String,
         destination: String,
-        before: Option<String>,
-        follow: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), NotSent> {
         if !self.can_start_tab_transfer(&scope, &tab, &destination) {
             return Err(NotSent::NotReady);
         }
-        self.queue_tab_transfer(&scope, &scope.session, tab, (destination, before), Via::Command { follow }, cx)
+        let follow = (self.main_tab_id() == Some(tab.as_str())).then(|| scope.clone());
+        self.queue_tab_transfer(&scope.session, tab, (destination, None), follow, true, cx)
     }
 
     fn queue_tab_transfer(
         &mut self,
-        scope: &Scope,
         source: &str,
         tab: String,
         (destination, before): (String, Option<String>),
-        via: Via,
+        follow: Option<Scope>,
+        can_empty: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), NotSent> {
         let attention = self.attention.capture_tab_transfer(source, &tab, &destination);
-        let moves_stage = source == scope.session && self.main_tab_id() == Some(&tab);
-        let follow = matches!(via, Via::Command { follow: true }).then(|| scope.clone());
-        let command = matches!(via, Via::Command { .. });
+        let moves_stage = source == self.shown_id() && self.main_tab_id() == Some(&tab);
+        let stamp = Stamp { incarnation: self.incarnation(), connection: self.accepted_epoch() };
         let job = TransferTab {
-            connection: scope.connection,
+            connection: stamp.connection,
             source: source.to_owned(),
             tab: tab.clone(),
             destination: destination.clone(),
             before,
-            can_empty: command,
+            can_empty,
             attention: attention.clone(),
         };
         let focus = moves_stage.then(|| self.expect_compound_focus()).flatten();
@@ -461,7 +454,6 @@ impl Workspace {
             cx.notify();
             return Err(NotSent::Disconnected);
         }
-        let stamp = Stamp { incarnation: scope.incarnation, connection: scope.connection };
         self.tab_transfers.pending = Some(Pending::ToSession {
             stamp,
             source: source.to_owned(),
@@ -469,7 +461,7 @@ impl Workspace {
             destination,
             attention,
             follow,
-            cleans_up: command,
+            cleans_up: can_empty,
             press: None,
         });
         cx.notify();

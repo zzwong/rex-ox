@@ -102,8 +102,7 @@ async fn sibling_gone_refusal_and_timeout_never_issue_a_follow_up_mutation() {
         (&["w", "other"][..], Some(Err(control::Unanswered { waited: Duration::ZERO }.into())), None),
     ] {
         let outcome = job(42)
-            .transfer(Ok(view("s", 4, tabs)), |connection, method, args| {
-                assert_eq!(connection, 42);
+            .transfer(Ok(view("s", 4, tabs)), |method, args| {
                 assert_eq!(method, "session.transfer_window");
                 assert_eq!(args, mutation());
                 std::future::ready(reply.expect("unexpected request"))
@@ -120,7 +119,7 @@ async fn sibling_gone_refusal_and_timeout_never_issue_a_follow_up_mutation() {
 #[tokio::test]
 async fn a_source_read_timeout_does_not_imply_a_move_was_sent() {
     let outcome = job(42)
-        .transfer(Err(control::Unanswered { waited: Duration::ZERO }.into()), |_, _, _| -> std::future::Ready<_> {
+        .transfer(Err(control::Unanswered { waited: Duration::ZERO }.into()), |_, _| -> std::future::Ready<_> {
             panic!("move after a source timeout")
         })
         .await;
@@ -348,62 +347,6 @@ fn a_keyboard_move_shows_the_tab_in_its_new_session_once_confirmed() {
 }
 
 #[::core::prelude::v1::test]
-fn a_held_move_follows_the_same_tab_into_a_third_session() {
-    with_test_workspace(module_path!(), "a_held_move_follows_the_same_tab_into_a_third_session", |ws, cx| {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _events, _peer) = rt.block_on(test_control_peer());
-        ws.update(cx, |ws, window, cx| {
-            let (queue, mut jobs) = ordered_queue::channel();
-            show_active(ws, &ctl, rt.handle(), queue);
-            ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), "s".into()));
-            load_sessions(ws, &["s", "d", "third"]);
-            ws.take_keymap(&json!({"bindings": [
-                {"keys": ["ctrl+j"], "action": "client.tab.move_to_next_session"}
-            ]}));
-            let press = |ws: &mut Workspace, is_held, window: &mut Window, cx: &mut Context<Workspace>| {
-                ws.on_key_down(
-                    &gpui_kit::KeyDownEvent {
-                        keystroke: gpui_kit::Keystroke::parse("ctrl-j").unwrap(),
-                        is_held,
-                        prefer_character_input: false,
-                    },
-                    window,
-                    cx,
-                );
-            };
-            press(ws, false, window, cx);
-            let Ok(Ordered::TransferTab(first, _)) = jobs.try_recv() else { panic!("missing first move") };
-            assert_eq!((first.source.as_str(), first.tab.as_str(), first.destination.as_str()), ("s", "w", "d"));
-            let stamp = Stamp { incarnation: ws.incarnation(), connection: ctl.connection() };
-            ws.tab_transferred(stamp, Outcome::Moved { source_revision: 6, destination_revision: 11 }, cx);
-            press(ws, true, window, cx);
-            assert!(jobs.try_recv().is_err(), "cannot repeat until the destination is shown");
-            let (shown, mut handoff) = tokio::sync::oneshot::channel();
-            ws.on_msg(
-                Msg::Switched {
-                    control_id: ws.incarnation(),
-                    connection: ctl.connection(),
-                    seq: ws.switches.attempt.unwrap(),
-                    session_id: "d".into(),
-                    view: active_view("d", 11, &["w", "sibling"]),
-                    exact: None,
-                    shown,
-                    attach_outcome: None,
-                },
-                cx,
-            );
-            assert!(matches!(handoff.try_recv(), Ok(SwitchHandoff::Shown(_))));
-            assert_eq!(ws.adjacent_tab_transfer(true), Ok(("w", "third")));
-            press(ws, true, window, cx);
-            let Ok(Ordered::TransferTab(next, _)) = jobs.try_recv() else { panic!("missing held move") };
-            assert_eq!((next.source.as_str(), next.tab.as_str(), next.destination.as_str()), ("d", "w", "third"));
-        })
-        .unwrap();
-        ctl.close();
-    });
-}
-
-#[::core::prelude::v1::test]
 fn a_keyboard_move_does_not_follow_after_the_user_navigates_elsewhere() {
     with_test_workspace(
         module_path!(),
@@ -437,10 +380,10 @@ fn a_keyboard_move_does_not_follow_after_the_user_navigates_elsewhere() {
 }
 
 #[::core::prelude::v1::test]
-fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
+fn a_drop_does_not_follow_after_navigation_and_an_unconfirmed_move_is_not_retried() {
     with_test_workspace(
         module_path!(),
-        "a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session",
+        "a_drop_does_not_follow_after_navigation_and_an_unconfirmed_move_is_not_retried",
         |ws, cx| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
@@ -465,6 +408,7 @@ fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
                 let reply = rt.block_on(async { tokio::join!(read.run(&ctl, ctl.connection(), "s"), errors).0 });
                 ws.displayed.finish_refresh(reply);
                 assert!(ws.displayed.refresh_stalled());
+                ws.choose_switch_target();
                 ws.tab_transferred(stamp, Outcome::Moved { source_revision: 6, destination_revision: 11 }, cx);
                 assert!(!ws.displayed.refresh_stalled(), "confirmation should restart the exhausted refresh");
                 assert!(!ws.is_switching());
@@ -616,16 +560,13 @@ fn acknowledgment_carries_pruned_flags_and_rejects_old_shown_cached_and_switch_v
                     assert!(!ws.can_transfer_tab(&scope, "w"));
                     ws.tab_transfers.finish_new_window(stamp);
                     let navigated = Scope { navigation: scope.navigation + 1, ..scope.clone() };
+                    assert_eq!(ws.start_tab_transfer(navigated, "w".into(), "d".into(), cx), Err(NotSent::NotReady));
                     assert_eq!(
-                        ws.start_tab_transfer(navigated, "w".into(), "d".into(), None, false, cx),
-                        Err(NotSent::NotReady)
-                    );
-                    assert_eq!(
-                        ws.start_tab_transfer(scope.clone(), "w".into(), "missing".into(), None, false, cx),
+                        ws.start_tab_transfer(scope.clone(), "w".into(), "missing".into(), cx),
                         Err(NotSent::NotReady)
                     );
                     assert!(rx.try_recv().is_err());
-                    ws.start_tab_transfer(scope, "w".into(), "d".into(), None, false, cx).unwrap();
+                    ws.start_tab_transfer(scope, "w".into(), "d".into(), cx).unwrap();
                     assert!(matches!(rx.try_recv(), Ok(Ordered::TransferTab(..))));
                     assert!(ws.tab_for_new_window(Some("w")).is_err());
                     ws.on_view(view("s", 4, &["other"]));

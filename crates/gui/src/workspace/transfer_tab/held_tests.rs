@@ -14,16 +14,16 @@ struct Held<'a> {
 }
 
 impl Held<'_> {
-    fn press(&mut self, ws: &mut Workspace, is_held: bool, cx: &mut Context<Workspace>) -> Option<(String, String)> {
+    fn press(&mut self, ws: &mut Workspace, is_held: bool, cx: &mut Context<Workspace>) -> Option<[String; 3]> {
         let keystroke = Keystroke::parse(SHORTCUT).unwrap();
         ws.on_key_down(&KeyDownEvent { keystroke, is_held, prefer_character_input: false }, self.window, cx);
         self.sent()
     }
 
-    fn sent(&mut self) -> Option<(String, String)> {
+    fn sent(&mut self) -> Option<[String; 3]> {
         let jobs = std::iter::from_fn(|| self.jobs.try_recv().ok());
         let mut moves = jobs.filter_map(|job| match job {
-            Ordered::TransferTab(job, _) => Some((job.source, job.tab)),
+            Ordered::TransferTab(job, _) => Some([job.source, job.tab, job.destination]),
             _ => None,
         });
         let sent = moves.next();
@@ -40,14 +40,14 @@ impl Held<'_> {
     }
 
     /// Lands the follow with this tab in front.
-    fn land(&self, ws: &mut Workspace, front: &str, cx: &mut Context<Workspace>) {
+    fn land(&self, ws: &mut Workspace, tabs: &[&str], cx: &mut Context<Workspace>) {
         let (shown, mut handoff) = tokio::sync::oneshot::channel();
         let msg = Msg::Switched {
             control_id: ws.incarnation(),
             connection: self.ctl.connection(),
             seq: ws.switches.attempt.unwrap(),
             session_id: "d".into(),
-            view: active_view("d", 11, &[front]),
+            view: active_view("d", 11, tabs),
             exact: None,
             shown,
             attach_outcome: None,
@@ -92,17 +92,30 @@ fn with_key(
     });
 }
 
+#[::core::prelude::v1::test]
+fn a_held_move_follows_the_same_tab_into_a_third_session() {
+    let name = "a_held_move_follows_the_same_tab_into_a_third_session";
+    with_key(module_path!(), name, true, |ws, held, cx| {
+        assert_eq!(held.press(ws, false, cx), Some(["s", "w", "d"].map(String::from)));
+        held.moved(ws, cx);
+        assert_eq!(held.press(ws, true, cx), None, "cannot repeat until the destination is shown");
+        held.land(ws, &["w", "sibling"], cx);
+        assert_eq!(ws.adjacent_tab_transfer(true), Ok(("w", "third")));
+        assert_eq!(held.press(ws, true, cx), Some(["d", "w", "third"].map(String::from)));
+    });
+}
+
 /// Moves a tab with a key that stays down, then expects its repeats to move nothing and a new press to work.
 fn retires(module: &str, name: &str, rex: bool, end: fn(&mut Workspace, &mut Held, &mut Context<Workspace>)) {
     with_key(module, name, rex, move |ws, held, cx| {
-        assert_eq!(held.press(ws, false, cx), Some(("s".into(), "w".into())));
+        assert_eq!(held.press(ws, false, cx), Some(["s", "w", "d"].map(String::from)));
         assert_eq!(held.press(ws, true, cx), None, "sent again before the first move finished");
         end(ws, held, cx);
         assert!(!ws.tab_transfer_pending() && !ws.is_switching());
-        let front = Some((ws.shown_id().to_owned(), ws.main_tab_id().unwrap().to_owned()));
+        let front = Some([ws.shown_id(), ws.main_tab_id().unwrap()].map(String::from));
         assert_eq!(held.press(ws, true, cx), None, "the held key moved a tab");
         assert_eq!(held.press(ws, true, cx), None, "the held key moved a tab later");
-        assert_eq!(held.press(ws, false, cx), front, "a new press did nothing");
+        assert_eq!(held.press(ws, false, cx).map(|[s, tab, _]| [s, tab]), front, "a new press did nothing");
     });
 }
 
@@ -114,11 +127,18 @@ fn a_press_during_another_tabs_drag_moves_its_own_tab_afterwards() {
         let refused = || Outcome::Refused("refused".into());
         for (source, tab, outcome) in [("s", "other", refused()), ("third", "t", refused()), ("third", "t", moved())] {
             let scope = ws.tab_transfer_scope().unwrap();
-            let sent = ws.queue_tab_transfer(&scope, source, tab.into(), ("d".into(), None), Via::Drag, cx);
-            assert!(sent.is_ok() && held.sent() == Some((source.into(), tab.into())));
+            let sent = ws.queue_tab_transfer(source, tab.into(), ("d".into(), None), Some(scope), false, cx);
+            assert!(sent.is_ok() && held.sent() == Some([source, tab, "d"].map(String::from)));
+            if matches!(outcome, Outcome::Moved { .. }) {
+                ws.choose_switch_target();
+            }
             assert_eq!(held.press(ws, false, cx), None, "sent during the drag");
             held.finish(ws, outcome, cx);
-            assert_eq!(held.press(ws, true, cx), Some(("s".into(), "w".into())), "{source}: the drag ended the press");
+            assert_eq!(
+                held.press(ws, true, cx),
+                Some(["s", "w", "d"].map(String::from)),
+                "{source}: the drag ended the press"
+            );
             held.finish(ws, refused(), cx);
         }
     });
@@ -165,17 +185,17 @@ retires! {
     };
     a_destination_with_only_another_tab: |ws, held, cx| {
         held.moved(ws, cx);
-        held.land(ws, "v", cx);
+        held.land(ws, &["v"], cx);
     };
     another_tab_in_front_at_landing: |ws, held, cx| {
         held.moved(ws, cx);
-        held.land(ws, "v", cx);
+        held.land(ws, &["v"], cx);
         ws.on_view(active_view("d", 12, &["w", "v"]));
         assert_eq!(ws.main_tab_id(), Some("w"));
     };
     another_tab_selected_after_landing: |ws, held, cx| {
         held.moved(ws, cx);
-        held.land(ws, "w", cx);
+        held.land(ws, &["w"], cx);
         ws.on_view(active_view("d", 12, &["v", "w"]));
     };
 }

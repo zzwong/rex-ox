@@ -13,15 +13,21 @@ use gpui_kit::{
     App, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
     VisualTestContext, Window, WindowHandle, point, px, size,
 };
+use ordered_queue::OrderedRx;
+use tokio::runtime::Runtime;
 
-fn fixture(
+fn fixture(name: &str, run: impl FnOnce(WindowHandle<Workspace>, &mut VisualTestContext, &mut OrderedRx)) {
+    fixture_with_peer(name, |handle, cx, mut jobs, _, _, _| run(handle, cx, &mut jobs));
+}
+
+fn fixture_with_peer(
     name: &str,
-    run: impl FnOnce(WindowHandle<Workspace>, &mut VisualTestContext, &mut ordered_queue::OrderedRx),
+    run: impl FnOnce(WindowHandle<Workspace>, &mut VisualTestContext, OrderedRx, &Runtime, &Control, TestPeer),
 ) {
     with_test_native_input_workspace(module_path!(), name, |handle, cx| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _events, _peer) = rt.block_on(test_control_peer());
-        let (queue, mut jobs) = ordered_queue::channel();
+        let (ctl, _events, peer) = rt.block_on(test_control_peer());
+        let (queue, jobs) = ordered_queue::channel();
         cx.simulate_resize(size(px(1000.0), px(700.0)));
         handle
             .update(cx, |ws, _, _| {
@@ -35,7 +41,7 @@ fn fixture(
             })
             .unwrap();
         draw(cx);
-        run(handle, cx, &mut jobs);
+        run(handle, cx, jobs, &rt, &ctl, peer);
         ctl.close();
     });
 }
@@ -161,7 +167,8 @@ fn a_quick_drag_lands_in_the_slot_under_the_pointer_on_the_right() {
 
 #[::core::prelude::v1::test]
 fn a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once() {
-    fixture("a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once", |ws, cx, jobs| {
+    let name = "a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once";
+    fixture_with_peer(name, |ws, cx, mut jobs, rt, ctl, mut peer| {
         let (from, to) = (at(cx, "sidebar-title:w:other"), slot(cx, "session-name:birch", 0, 0.25));
         drag(cx, from, to, SLOW);
         assert_eq!(target(ws, cx).unwrap().before.as_deref(), Some("b1"));
@@ -171,8 +178,6 @@ fn a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once() {
         release(cx, to);
         let Ok(Ordered::TransferTab(mut job, _)) = jobs.try_recv() else { panic!("the drop sent no move") };
 
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
         let mut refuse = |job: &TransferTab, code: &str| {
             let mut args = json!({"session_id": "s", "window_id": "other", "to_session_id": "birch", "focus": false});
             if let Some(before) = &job.before {
@@ -184,7 +189,7 @@ fn a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once() {
                 send(&mut peer, json!({"type": "response", "id": id, "seq": 0, "error": refusal})).await;
                 assert!(tokio::time::timeout(Duration::from_millis(70), peer.next()).await.is_err(), "sent again");
             };
-            let transfer = job.transfer(Ok(view("s", 5, &["w", "other"])), |_, method, args| ctl.request(method, args));
+            let transfer = job.transfer(Ok(view("s", 5, &["w", "other"])), |method, args| ctl.request(method, args));
             rt.block_on(async { tokio::join!(transfer, answers).0 })
         };
         assert_eq!(job.before.as_deref(), Some("b2"));
@@ -194,7 +199,6 @@ fn a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once() {
             let Outcome::Refused(said) = refuse(&job, code) else { panic!("{code} is a refusal") };
             assert_eq!(said, format!("Couldn't move the tab: {code}: before window window:01a2"));
         }
-        ctl.close();
         ws.update(cx, |ws, _, cx| {
             let stamp = Stamp { incarnation: ws.incarnation(), connection: ws.accepted_epoch() };
             ws.tab_transferred(stamp, outcome, cx);
@@ -203,7 +207,7 @@ fn a_slot_follows_a_tab_that_closes_and_a_missing_tab_is_refused_once() {
             assert!(!ws.tab_transfer_pending());
         })
         .unwrap();
-        assert_unmoved(ws, cx, jobs, "refused");
+        assert_unmoved(ws, cx, &mut jobs, "refused");
     });
 }
 
@@ -297,32 +301,19 @@ fn an_old_tab_list_takes_no_drop_between_its_tabs() {
             assert_eq!(said.as_deref(), Some("Waiting for the session to update"));
             assert_unmoved(ws, cx, jobs, "an old list");
         }
-        let mut lands = |cx: &mut VisualTestContext, to, before: Option<&str>| {
-            drag(cx, from, to, SLOW);
-            release(cx, to);
-            let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("the drop sent no move") };
-            assert_eq!((job.destination.as_str(), job.before.as_deref()), ("birch", before));
-            ws.update(cx, |ws, _, _| ws.tab_transfers.pending = None).unwrap();
-        };
-        lands(cx, name, None);
-        ws.update(cx, |ws, _, _| ws.sidebar_state.cache_view("birch", &view("birch", 9, &["b1", "b3", "b2"]))).unwrap();
-        draw(cx);
-        let to = slot(cx, "session-name:birch", 1, 0.25);
-        lands(cx, to, Some("b3"));
+        drag(cx, from, name, SLOW);
+        release(cx, name);
+        let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("the drop sent no move") };
+        assert_eq!((job.destination.as_str(), job.before.as_deref()), ("birch", None));
     });
 }
 
 #[::core::prelude::v1::test]
 fn a_refused_drop_reads_an_old_tab_list_again_once() {
-    fixture("a_refused_drop_reads_an_old_tab_list_again_once", |ws, cx, _| {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
-        let (queue, mut jobs) = ordered_queue::channel();
+    let name = "a_refused_drop_reads_an_old_tab_list_again_once";
+    fixture_with_peer(name, |ws, cx, mut jobs, rt, _, mut peer| {
         let (tx, mut replies) = mpsc::unbounded_channel();
         ws.update(cx, |ws, _, _| {
-            show_active(ws, &ctl, rt.handle(), queue);
-            load_sessions(ws, &["s", "birch", "d"]);
-            ws.sidebar_state.cache_view("birch", &view("birch", 4, &["b1", "b2"]));
             ws.msg_tx = tx;
             ws.sidebar_state.note_tab_transfer("birch", 9);
             ws.refresh_tab_session("birch", 9);
@@ -382,7 +373,6 @@ fn a_refused_drop_reads_an_old_tab_list_again_once() {
         release(cx, to);
         let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("the drop sent no move") };
         assert_eq!((job.destination.as_str(), job.before.as_deref()), ("birch", Some("b3")));
-        ctl.close();
     });
 }
 
@@ -631,17 +621,17 @@ async fn run_hidden_drop(job: TransferTab, keep: bool, reply: &str) -> Msg {
 }
 
 fn hidden_drag(name: &str, destination: &str, slot_drop: bool, cases: &[(&str, Option<&str>)]) {
-    fixture(name, |ws, cx, jobs| {
+    fixture_with_peer(name, |ws, cx, mut jobs, rt, ctl, _| {
         let flags = TabFlags { muted: true, unread: true };
         let focus = ws
             .update(cx, |ws, window, cx| {
                 ws.attention = crate::attention::Store::at(None, ws.endpoint());
                 ws.attention.set_tab("birch", "b1", flags);
+                ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "s".into()));
                 ws.surface.focus.focus(window, cx);
                 window.focused(cx).unwrap()
             })
             .unwrap();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         for (reply, notice) in cases.iter().copied() {
             let from = slot(cx, "session-name:birch", 0, 0.5);
             let to = if slot_drop { slot(cx, "session-name:s", 0, 0.75) } else { at(cx, "session-name:d") };
@@ -657,11 +647,15 @@ fn hidden_drag(name: &str, destination: &str, slot_drop: bool, cases: &[(&str, O
                 assert_eq!(ws.toast.take().as_ref().map(|t| t.text.as_ref()), notice);
                 assert_eq!(ws.attention.tab(if notice.is_some() { "birch" } else { destination }, "b1"), flags);
                 assert_eq!((ws.shown_id(), ws.main_tab_id()), ("s", Some("w")));
-                assert!(!ws.is_switching());
+                assert_eq!(ws.is_switching(), reply == "moved" && destination != "s");
+                if reply == "moved" && destination == "s" {
+                    let chosen = ws.local_pane_focus.as_ref().and_then(|f| f.tab_choice.as_ref());
+                    assert_eq!(chosen.map(|(_, _, tab)| tab.as_str()), Some("b1"));
+                }
                 assert_eq!(window.focused(cx).as_ref(), Some(&focus));
             })
             .unwrap();
-            assert_unmoved(ws, cx, jobs, reply);
+            assert_unmoved(ws, cx, &mut jobs, reply);
         }
     });
 }
@@ -672,9 +666,9 @@ fn a_hidden_tab_moves_to_a_hidden_session_name() {
 }
 
 #[::core::prelude::v1::test]
-fn a_hidden_tab_moves_into_a_shown_slot_without_taking_focus() {
+fn a_hidden_tab_moves_into_a_shown_slot_and_selects_the_moved_tab() {
     hidden_drag(
-        "a_hidden_tab_moves_into_a_shown_slot_without_taking_focus",
+        "a_hidden_tab_moves_into_a_shown_slot_and_selects_the_moved_tab",
         "s",
         true,
         &[
@@ -687,16 +681,12 @@ fn a_hidden_tab_moves_into_a_shown_slot_without_taking_focus() {
 }
 
 fn hidden_drop_with_input(name: &str, destination: &str) {
-    fixture(name, |ws, cx, _| {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
-        let (queue, jobs) = ordered_queue::channel();
+    fixture_with_peer(name, |ws, cx, jobs, rt, ctl, mut peer| {
         let (tx, mut replies) = mpsc::unbounded_channel();
         let attachments = Attachments::new(ctl.clone(), ctl.connection(), "s".into());
         ws.update(cx, |ws, window, cx| {
             install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |err| panic!("{err}"));
             bootstrap_test_display(ws, "s", ctl.connection());
-            ws.ordered_tx = Some(queue);
             ws.msg_tx = tx.clone();
             let mut shown = active_view("s", 6, &["w", "other"]);
             shown["windows"][0] = json!({"window_id":"w", "focused_block_id":"pane", "layers":[{
@@ -709,7 +699,7 @@ fn hidden_drop_with_input(name: &str, destination: &str) {
             window.activate_window();
             ws.surface.focus.focus(window, cx);
             assert!(ws.main_surface_target(cx).is_some());
-            drop(rt.spawn(run_ordered(jobs, ctl, attachments, tx, ws.incarnation())));
+            drop(rt.spawn(run_ordered(jobs, ctl.clone(), attachments, tx, ws.incarnation())));
         })
         .unwrap();
         draw(cx);
@@ -738,6 +728,7 @@ fn hidden_drop_with_input(name: &str, destination: &str) {
             if destination == "s" {
                 return;
             }
+            ws.update(cx, |ws, _, _| ws.choose_switch_target()).unwrap();
             answer(&mut peer, transfer, json!({"revision":6, "to_revision":7})).await;
             let id = request(&mut peer, "session.detach", source).await;
             answer(&mut peer, id, json!({})).await;

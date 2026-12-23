@@ -6,14 +6,15 @@ use super::TabReorder;
 use crate::workspace::Workspace;
 
 #[derive(Clone, Default)]
-pub(super) struct Labels(Rc<RefCell<Vec<Label>>>);
+pub(super) struct Labels {
+    boxes: Rc<RefCell<Vec<Label>>>,
+    painted_slot: Rc<RefCell<Option<Target>>>,
+}
 
 struct Label {
     /// None for surfaces that cover a name or slot and take no drop.
     target: Option<Target>,
     hitbox: Hitbox,
-    /// Whether the last paint drew this slot's line.
-    lined: bool,
 }
 
 /// Where a release puts the tab: a session, and the tab there it lands before.
@@ -31,17 +32,18 @@ const SLOT_LINE: Pixels = px(2.0);
 
 impl Labels {
     pub fn clear(&self) {
-        self.0.borrow_mut().clear();
+        self.boxes.borrow_mut().clear();
+        self.forget_line();
     }
 
     fn record(&self, target: Option<Target>, hitbox: Hitbox) {
         if !hitbox.bounds.intersect(&hitbox.content_mask.bounds).is_empty() {
-            self.0.borrow_mut().push(Label { target, hitbox, lined: false });
+            self.boxes.borrow_mut().push(Label { target, hitbox });
         }
     }
 
     fn with_hit<R>(&self, hit: impl Fn(&Hitbox) -> bool, read: impl FnOnce(&Label) -> R) -> Option<R> {
-        let labels = self.0.borrow();
+        let labels = self.boxes.borrow();
         // A row is recorded after its close button, so the last hit alone would let the row win.
         labels.iter().rev().filter(|label| hit(&label.hitbox)).min_by_key(|label| label.target.is_some()).map(read)
     }
@@ -58,19 +60,14 @@ impl Labels {
 
     /// Forgets the last drag's line, which can still be on screen when the next drag starts.
     pub(super) fn forget_line(&self) {
-        self.0.borrow_mut().iter_mut().for_each(|label| label.lined = false);
-    }
-
-    /// The slot whose line is on screen.
-    pub(super) fn line(&self) -> Option<Target> {
-        self.0.borrow().iter().find(|label| label.lined)?.target.clone()
+        self.painted_slot.take();
     }
 
     /// Where a release puts the tab: at the line on screen, even if the pointer has moved since that paint.
     pub(super) fn drop_at(&self, host: &str, source: &str, window: &Window) -> Option<Target> {
         let hit = self.target_at(host, source, window)?;
-        match self.line() {
-            Some(line) => (line.host == hit.host && line.session == hit.session).then_some(line),
+        match self.painted_slot.borrow().as_ref() {
+            Some(line) => (line.host == hit.host && line.session == hit.session).then(|| line.clone()),
             None => Some(hit),
         }
     }
@@ -105,9 +102,8 @@ impl Labels {
                 id
             },
             move |bounds, id, window, _| {
-                // GPUI has resolved the frame's hitboxes by paint, including
-                // clipping and any overlays inserted after the sidebar.
                 if let Some(wash) = tint
+                    && id.should_handle_scroll(window)
                     && paint_labels.with_hit(|h| h.should_handle_scroll(window), |label| label.hitbox.id) == Some(id)
                 {
                     window.paint_quad(fill(bounds, wash).corner_radii(px(5.0)));
@@ -130,7 +126,7 @@ impl Labels {
 
 impl TabReorder {
     pub(crate) fn slot_line_shown(&self) -> bool {
-        self.labels.line().is_some()
+        self.labels.painted_slot.borrow().is_some()
     }
 
     pub(in crate::chrome) fn session_label(
@@ -181,11 +177,14 @@ impl TabReorder {
                 })
             },
             move |_, halves, window, _| {
-                let Some(line) = line else { return };
-                let hit = paint_labels.with_hit(|h| h.should_handle_scroll(window), |label| label.hitbox.id);
-                if let Some((id, edge)) = halves.into_iter().find(|(id, _)| hit == Some(*id)) {
+                if let Some(line) = line
+                    && halves.iter().any(|(id, _)| id.should_handle_scroll(window))
+                    && let Some((id, Some(target))) = paint_labels
+                        .with_hit(|h| h.should_handle_scroll(window), |label| (label.hitbox.id, label.target.clone()))
+                    && let Some((_, edge)) = halves.into_iter().find(|(half, _)| *half == id)
+                {
                     window.paint_quad(fill(edge, line));
-                    paint_labels.0.borrow_mut().iter_mut().for_each(|label| label.lined |= label.hitbox.id == id);
+                    paint_labels.painted_slot.replace(Some(target));
                 }
             },
         );
@@ -268,7 +267,7 @@ mod tests {
                 draw(cx);
                 let pointer = ws
                     .update(cx, |ws, _, _| {
-                        let labels = ws.tab_reorder.labels.0.borrow();
+                        let labels = ws.tab_reorder.labels.boxes.borrow();
                         let bounds = labels
                             .iter()
                             .find(|label| label.target.as_ref().is_some_and(|to| to.session == "folded"))
