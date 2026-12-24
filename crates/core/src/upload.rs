@@ -32,6 +32,8 @@ const CHUNK: usize = 64 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Every file in a batch needs an open stream until Rex types the paths.
 pub const MAX_BATCH_FILES: usize = 16;
+/// Rex refuses a larger file.
+pub const MAX_FILE: u64 = 100 << 20;
 /// How long the server may take to type the paths after the last byte.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(120);
 

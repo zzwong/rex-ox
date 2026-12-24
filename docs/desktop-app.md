@@ -1881,14 +1881,55 @@ of a file or of a folder it is in.
 Before typing an original path, `rex-gui` checks that the pane's server runs
 on this machine and sees the same files. The check takes up to a second, and
 keys you type in the meantime follow the paths. If the check fails, such as
-for a server in a container or behind a relay, Rex copies up to 16 files as
-it does for a remote pane. A larger drop, or one with a folder, shows a notice
-instead. To copy those files, open **Upload to Pane Folder…** from the palette
-or pane menu.
+for a server in a container or behind a relay, Rex copies the files and
+folders as it does for a remote pane. On a server below Rex API r51, a folder
+or a drop of more than 16 files shows a notice instead. To copy those files,
+open **Upload to Pane Folder…** from the palette or pane menu.
 
-On a remote pane, you can drop up to 16 files. Rex uploads a copy of each and
-types the copies' paths. A drop that includes a folder asks to copy the whole
-selection with **Upload to Pane Folder…** instead.
+### Drops on a remote pane
+
+On a remote pane, Rex copies what you drop to the pane's machine, then types
+the paths of the copies. From Rex API r51 you can drop up to 256 files and
+folders at a time. One drop can copy up to 1 GiB, and up to 25,000 files and
+folders counting those inside folders. Where the copies go depends on the
+pane:
+
+- At a shell prompt, they go into the shell's current folder and are typed as
+  `./name`. Nothing there is replaced: if a name is taken, the copy gets a
+  number.
+- In a running program, they go into Rex's own storage on that machine and are
+  typed as full paths. Each file can be up to 100 MiB. Rex keeps up to 2 GiB
+  for a terminal and deletes the oldest copies first, so a path from an
+  earlier drop can stop working.
+
+When a copy takes longer than a moment, a card names the item and the host
+and shows how much has been copied, with a **Cancel** button. The paths are
+typed together once everything has arrived. If you cancel, or a copy fails
+before then, nothing is typed and Rex deletes what it received. Once
+everything has been sent, the drop can't be cancelled. If the result is lost
+at that point, the card asks you to check the pane. `rex-gui` sends a drop
+only once.
+
+You can type in the pane during a copy, and the paths then follow what you
+typed. You can also switch tabs or sessions. Leaving the host, closing the
+window or quitting asks first. A link that you drop is followed and keeps its
+own name. Links, FIFOs, sockets and devices inside a folder are left out, and
+the card says how many.
+
+Drops of up to 16 files also work in these cases, through the upload that
+**Insert File…** uses:
+
+- The server negotiates an API revision below r51.
+- A copy, upload or download with a card is already running in the window. A
+  window runs one of those at a time.
+- A file's name contains a line break or an invisible character, isn't valid
+  UTF-8 or is longer than 250 bytes.
+- Rex refuses the drop, such as in a folder where the shell can't write.
+
+These copies go into Rex's own storage, also at a prompt, and no card shows.
+A larger drop, or one with a folder, shows a notice instead. Below r51, a drop
+with a folder asks to copy the whole selection with **Upload to Pane
+Folder…**.
 
 Nothing is typed or sent if `rex-gui` can't confirm that the last pane you
 dragged over is still the target. If the file list arrives too late to

@@ -10,7 +10,7 @@ use std::{
 
 use futures::future::{Either, select};
 use gpui_kit::{prelude::*, *};
-use rex_core::{control, input::PasteReservation, server, upload};
+use rex_core::{control, input::PasteReservation, revision, server, terminal_drop, upload};
 use tokio::sync::oneshot;
 
 use super::{
@@ -25,7 +25,7 @@ use crate::{dirs, motion};
 const PASTE_SMALL_FILE_DROPS: bool = true;
 
 const STOPPED: &str = "Insert File stopped because the target changed. No files were sent.";
-const DROP_STOPPED: &str = "Couldn't confirm the drop target. No files were sent.";
+pub(super) const DROP_STOPPED: &str = "Couldn't confirm the drop target. No files were sent.";
 const UNCONFIRMED: &str = "Rex didn't confirm Insert File. Check the pane before inserting again.";
 const UNSUPPORTED: &str = "This Rex server doesn't support Insert File. Update the server to insert files.";
 const UNSEEN: &str = "Rex Ox couldn't confirm that this server sees these files. Nothing was sent.";
@@ -40,7 +40,17 @@ enum Source {
     Drop,
 }
 
+/// Which items the pane's terminal takes in a drop.
+#[derive(Clone, Copy, Default)]
+struct Takes {
+    files: bool,
+    folders: bool,
+}
+
 enum DropSelection {
+    /// For the pane's terminal to copy. Also says whether an upload could take them instead.
+    Items(Vec<PathBuf>, bool),
+    TooManyItems,
     Files(Vec<upload::Outgoing>),
     WithFolder(Vec<PathBuf>),
     TooMany,
@@ -65,8 +75,20 @@ fn untypeable_name(path: &Path) -> String {
     name.to_string_lossy().replace(dirs::unsafe_to_type, "\u{fffd}")
 }
 
-fn inspect_drop(paths: Vec<PathBuf>) -> anyhow::Result<DropSelection> {
-    if paths.iter().any(|path| path.is_dir()) {
+fn inspect_drop(paths: Vec<PathBuf>, takes: Takes) -> anyhow::Result<DropSelection> {
+    let folders = paths.iter().filter(|path| path.is_dir()).count();
+    let taken = (folders == 0 || takes.folders) && (folders == paths.len() || takes.files);
+    let small = folders == 0 && paths.len() <= upload::MAX_BATCH_FILES;
+    // An upload cleans a name that a drop would refuse.
+    let named = || paths.iter().all(|path| path.file_name().is_some_and(terminal_drop::takes_name));
+    if taken && (!small || named()) {
+        return Ok(if paths.len() > terminal_drop::MAX_ITEMS {
+            DropSelection::TooManyItems
+        } else {
+            DropSelection::Items(paths, small)
+        });
+    }
+    if folders > 0 {
         return Ok(DropSelection::WithFolder(paths));
     }
     if paths.len() > upload::MAX_BATCH_FILES {
@@ -111,6 +133,11 @@ impl FileTarget {
                 .and_then(|tab| tab.id())
                 .is_some_and(|tab| Some(tab) == self.tab.as_deref())
             && ws.pane_availability(&self.pane.block).is_none()
+    }
+
+    /// Whether `ws` can still send the drop. A host switch gives the window another workspace.
+    fn takes_drop(&self, ws: &Workspace, cx: &Context<Workspace>) -> bool {
+        self.origin == cx.entity_id() && self.is_current_drop(ws)
     }
 }
 
@@ -246,7 +273,7 @@ impl Workspace {
         let paths = paths.paths().to_vec();
         match self.same_machine_claim(&target.pane) {
             Some(claim) => self.paste_if_same_machine(target, claim, paths, cx),
-            None => self.inspect_dropped_files(target, paths, cx),
+            None => self.copy_dropped_files(target, paths, cx),
         }
     }
 
@@ -258,7 +285,7 @@ impl Workspace {
         paths: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let Some(ctl) = self.installed_control().cloned() else { return self.inspect_dropped_files(target, paths, cx) };
+        let Some(ctl) = self.installed_control().cloned() else { return self.copy_dropped_files(target, paths, cx) };
         let window = self.surface.window_handle.downcast::<Self>().expect("workspace window");
         let upload = Self::hold_terminal_upload(cx);
         let (proc, dropped, claimed) = (same_machine::proc_root(cx), paths.clone(), claim.clone());
@@ -279,7 +306,7 @@ impl Workspace {
             } else {
                 proof.abort();
                 drop(place);
-                let _ = window.update(cx, |ws, _, cx| ws.inspect_dropped_files(target, paths, cx));
+                let _ = window.update(cx, |ws, _, cx| ws.copy_dropped_files(target, paths, cx));
             }
         })
         .detach();
@@ -293,9 +320,7 @@ impl Workspace {
         paths: &[PathBuf],
         cx: &mut Context<Self>,
     ) {
-        let proven = target.origin == cx.entity_id()
-            && target.is_current_drop(self)
-            && self.same_machine_claim(&target.pane).as_ref() == Some(claim);
+        let proven = target.takes_drop(self, cx) && self.same_machine_claim(&target.pane).as_ref() == Some(claim);
         let Some((pane, place)) = place.filter(|_| proven) else { return self.insert_file_notice(DROP_STOPPED, cx) };
         let text = match typed_paths(paths) {
             Ok(text) => text,
@@ -329,49 +354,85 @@ impl Workspace {
         self.released_drop.take().map(|drop| ReleasedDrop { id: drop.id, target: None })
     }
 
-    fn inspect_dropped_files(&mut self, target: Rc<FileTarget>, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn copy_dropped_files(&mut self, target: Rc<FileTarget>, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let takes = self.takes_in_drop(&target.pane.block);
+        self.inspect_dropped_files(target, paths, takes, cx);
+    }
+
+    fn inspect_dropped_files(
+        &mut self,
+        target: Rc<FileTarget>,
+        paths: Vec<PathBuf>,
+        takes: Takes,
+        cx: &mut Context<Self>,
+    ) {
         let window = self.surface.window_handle.downcast::<Self>().expect("workspace window");
         let upload = Self::hold_terminal_upload(cx);
-        let selection = self.rt.spawn_blocking(move || inspect_drop(paths));
+        let selection = self.rt.spawn_blocking(move || inspect_drop(paths, takes));
         cx.spawn(async move |_, cx| {
             let _upload = upload;
             let selection = selection.await;
-            let Ok(Some(send)) = window.update(cx, |ws, window, cx| {
-                if target.origin != cx.entity_id() || !target.is_current_drop(ws) {
-                    ws.insert_file_notice(DROP_STOPPED, cx);
-                    return None;
+            let _ = window.update(cx, |ws, window, cx| {
+                if !target.takes_drop(ws, cx) {
+                    return ws.insert_file_notice(DROP_STOPPED, cx);
                 }
                 let unseen = ws.unseen_files_notice(&target.pane.block);
-                let files = match (selection, unseen) {
+                match (selection, unseen) {
+                    (Ok(Ok(DropSelection::Items(paths, true))), _) if ws.transfer_busy(cx) => {
+                        ws.inspect_dropped_files(target, paths, Takes::default(), cx);
+                    }
+                    (Ok(Ok(DropSelection::Items(paths, small))), _) => ws.run_drop(target, paths, small, cx),
+                    (Ok(Ok(DropSelection::TooManyItems)), _) => {
+                        let most = terminal_drop::MAX_ITEMS;
+                        ws.insert_file_notice(format!("Drop up to {most} files and folders at a time."), cx);
+                    }
                     (Ok(Ok(DropSelection::WithFolder(_) | DropSelection::TooMany)), Some(notice)) => {
                         ws.toast_wrapped(notice, true);
                         cx.notify();
-                        return None;
                     }
                     (Ok(Ok(DropSelection::WithFolder(paths))), None) => {
                         ws.drop_to_pane_folder(target.pane.block.clone(), paths, window, cx);
-                        return None;
                     }
                     (Ok(Ok(DropSelection::TooMany)), None) => {
                         ws.insert_file_notice(format!("Drop up to {} files at a time.", upload::MAX_BATCH_FILES), cx);
-                        return None;
                     }
-                    (Ok(Ok(DropSelection::Files(files))), _) => files,
-                    _ => {
-                        ws.insert_file_notice(UNREADABLE, cx);
-                        return None;
-                    }
-                };
-                Some(ws.send_insert_files(&target.pane, files, Source::Drop))
-            }) else {
-                return;
-            };
-            drop(target);
+                    (Ok(Ok(DropSelection::Files(files))), _) => ws.upload_dropped_files(&target, files, cx),
+                    _ => ws.insert_file_notice(UNREADABLE, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Copies the files with the upload that **Insert File…** uses. The caller has checked the target in this turn.
+    pub(super) fn upload_dropped_files(
+        &mut self,
+        target: &FileTarget,
+        files: Vec<upload::Outgoing>,
+        cx: &mut Context<Self>,
+    ) {
+        let window = self.surface.window_handle.downcast::<Self>().expect("workspace window");
+        let upload = Self::hold_terminal_upload(cx);
+        let send = self.send_insert_files(&target.pane, files, Source::Drop);
+        cx.spawn(async move |_, cx| {
+            let _upload = upload;
             if let Some(message) = send.await.unwrap_or(Some(UNCONFIRMED)) {
                 let _ = window.update(cx, |ws, _, cx| ws.insert_file_notice(message, cx));
             }
         })
         .detach();
+    }
+
+    fn takes_in_drop(&self, block: &str) -> Takes {
+        if !self.current_control_revision().is_some_and(|r| revision::TERMINAL_DROP.contains(r))
+            || !self.made_by_terminal(block)
+        {
+            return Takes::default();
+        }
+        let row = self.snapshot().block(block).map(|row| row.raw());
+        let kinds = row.and_then(|row| row["drop"].as_array());
+        let takes = |kind| kinds.is_some_and(|kinds| kinds.iter().any(|k| k == kind));
+        Takes { files: takes("file"), folders: takes("directory") }
     }
 
     fn file_target_ready(&self) -> bool {
@@ -534,7 +595,11 @@ fn failure_message(error: &anyhow::Error, still_connected: bool, source: Source)
 
 #[cfg(test)]
 #[path = "insert_file/tests.rs"]
-mod tests;
+pub(super) mod tests;
+
+#[cfg(test)]
+#[path = "insert_file/remote_drop_tests.rs"]
+pub(super) mod remote_drop_tests;
 
 #[cfg(test)]
 #[path = "insert_file/local_drop_tests.rs"]

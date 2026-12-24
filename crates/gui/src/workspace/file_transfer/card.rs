@@ -18,7 +18,7 @@ pub(super) fn phase_label(direction: Direction, p: Progress) -> String {
         Phase::Preparing => "Preparing…".to_owned(),
         Phase::Copying => format!("Copying {} of {}", size_label(p.done), size_label(p.total)),
         Phase::Finishing => match direction {
-            Direction::Upload => "Finishing on the server…".to_owned(),
+            Direction::Upload | Direction::Drop => "Finishing on the server…".to_owned(),
             Direction::Download => "Finishing…".to_owned(),
         },
     }
@@ -26,7 +26,7 @@ pub(super) fn phase_label(direction: Direction, p: Progress) -> String {
 
 impl Workspace {
     fn dismiss_transfer_card(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.file_transfer.job.as_ref().is_some_and(|job| job.id == id) && self.file_transfer.dismiss_ended() {
+        if self.file_transfer.shown().is_some_and(|job| job.id == id) && self.file_transfer.dismiss_ended() {
             cx.notify();
         }
     }
@@ -67,8 +67,7 @@ impl Workspace {
         max_w: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let job = self.file_transfer.job.as_ref()?;
-        let direction = job.label.direction;
+        let job = self.file_transfer.shown()?;
         let finishing_upload = job.finishing_upload();
         let (lead, text, detail, tone, shown, running): (AnyElement, String, Option<String>, u32, f32, bool) =
             match &job.state {
@@ -83,7 +82,7 @@ impl Workspace {
                     (
                         crate::chrome::progress_pie(fraction, color(theme.accent)),
                         job.label.running(),
-                        Some(phase_label(direction, seen)),
+                        Some(job.label.progress(seen)),
                         theme.accent,
                         1.0,
                         true,

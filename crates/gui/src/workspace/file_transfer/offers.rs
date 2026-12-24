@@ -163,9 +163,10 @@ impl Page {
                 };
                 (rows, offer.question())
             }
-            Self::Running { finishing: true, .. } => {
-                (vec![Item::new("Keep Waiting", Action::Back)], "Finishing upload on the server…".to_owned())
-            }
+            Self::Running { finishing: true, direction, .. } => (
+                vec![Item::new("Keep Waiting", Action::Back)],
+                format!("Finishing {} on the server…", direction.noun()),
+            ),
             Self::Running { direction, .. } => (
                 vec![
                     Item::new("Keep Going", Action::Back),
@@ -220,7 +221,7 @@ impl Page {
 fn article(direction: Direction) -> &'static str {
     match direction {
         Direction::Upload => "An",
-        Direction::Download => "A",
+        Direction::Download | Direction::Drop => "A",
     }
 }
 

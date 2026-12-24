@@ -12,14 +12,17 @@ releases, see [stable recipe pins][pins].
 ### Added
 
 - In `rex-gui`, drop any number of files and folders on a terminal pane on This Computer to type their original paths. Before, folders and drops of more than 16 files were refused there.
+- In `rex-gui`, drop folders, or up to 256 files and folders at a time, on a remote terminal pane. Rex copies them to the pane's machine and types their paths once everything has arrived. A longer copy shows a card with its progress and **Cancel**. One drop can copy up to 1 GiB. This needs Rex API r51 or later. Before, a remote pane took up to 16 files, and a folder opened **Upload to Pane Folder…**, as they still do on older servers.
 - In `rex-gui`, a thin blue outline marks the pane that will take files you drag from another app.
 
 ### Changed
 
-- In `rex-gui`, dropping files on a terminal pane on This Computer types the paths of the files themselves. Before, Rex copied each file and typed the copy's path. Nothing is copied now, so a program you give the path to works on your file. Rex still copies a drop of up to 16 files when a path has a character that can't be typed safely, or when `rex-gui` can't confirm that the pane's server sees the same files, such as in a container. A larger drop, or one with a folder, shows a notice then.
+- In `rex-gui`, dropping files on a terminal pane on This Computer types the paths of the files themselves. Before, Rex copied each file and typed the copy's path. Nothing is copied now, so a program you give the path to works on your file. Rex still copies a drop of up to 16 files when a path has a character that can't be typed safely. When `rex-gui` can't confirm that the pane's server sees the same files, such as in a container, a drop is copied as it is for a remote pane. Below Rex API r51, a larger drop, or one with a folder, shows a notice then.
+- In `rex-gui`, files that you drop at a shell prompt on a remote pane now go into the shell's current folder and are typed as `./name`, from Rex API r51. Nothing there is replaced. Before, they went into Rex's own storage and were typed as full paths. In a running program they still do.
 
 ### Fixed
 
+- In `rex-gui`, choosing a file of 8 GiB or more for **Upload to Pane Folder…** says that it is over the limit. Before, the card showed an internal error.
 - In `rex-gui`, files you drop right after typing are no longer ignored when the pointer hasn't moved over the window in between.
 - In `rex-gui`, **Focus Next Pane** and **Focus Previous Pane** reach panes that a zoomed pane hides while a tab or pane is in its own window, and in the Quick Terminal. Moving to a hidden pane ends the zoom, as it already did in the ordinary window. Before, the commands skipped hidden panes, or did nothing if no other pane was showing.
 

@@ -68,8 +68,7 @@ impl UploadPlan {
         if roots.is_empty() {
             bail!("nothing to send");
         }
-        let mut plan =
-            Self { members: Vec::new(), counts: Counts::default(), skipped: 0, tar_len: tar::END.len() as u64 };
+        let mut plan = Self::empty();
         let mut names = HashSet::new();
         for root in roots {
             let name = root.file_name().ok_or_else(|| anyhow!("{} has no name to send it under", root.display()))?;
@@ -84,6 +83,31 @@ impl UploadPlan {
         }
         limits.check(plan.counts, Some(plan.tar_len))?;
         Ok(plan)
+    }
+
+    fn empty() -> Self {
+        Self { members: Vec::new(), counts: Counts::default(), skipped: 0, tar_len: tar::END.len() as u64 }
+    }
+
+    /// Reads one item of a drop whose earlier items hold `used`. A link chosen as the item is followed and keeps its
+    /// own name.
+    pub(crate) fn dropped(item: &Path, used: Counts, limits: Limits) -> Result<Self> {
+        let name = item.file_name().ok_or_else(|| anyhow!("{} has no name to send it under", item.display()))?;
+        let name = utf8(name, item)?;
+        let unreadable = || format!("{} can't be read", item.display());
+        let mut local = item.with_file_name(name);
+        if fs::symlink_metadata(&local).with_context(unreadable)?.is_symlink() {
+            local = fs::canonicalize(&local).with_context(unreadable)?;
+        }
+        let mut plan = Self { counts: used, ..Self::empty() };
+        plan.add(&local, Path::new(name), true, limits)?;
+        plan.counts =
+            Counts { roots: 1, entries: plan.counts.entries - used.entries, size: plan.counts.size - used.size };
+        Ok(plan)
+    }
+
+    pub(crate) fn root(&self) -> &Member {
+        &self.members[0].1
     }
 
     fn add(&mut self, local: &Path, path: &Path, root: bool, limits: Limits) -> Result<()> {
@@ -106,9 +130,10 @@ impl UploadPlan {
         let member = Member { path, kind, size, mode: meta.mode() & 0o777, mtime: meta.mtime().max(0) as u64 };
         self.counts.entries += 1;
         self.counts.size += size;
-        self.tar_len += tar::header(&member).len() as u64 + size + tar::padding(size);
         // Checked as the walk goes, so a huge tree isn't read to the end
-        // just to be refused.
+        // just to be refused, and before the header, which can't hold 8 GiB.
+        limits.check(self.counts, None)?;
+        self.tar_len += tar::header(&member).len() as u64 + size + tar::padding(size);
         limits.check(self.counts, Some(self.tar_len))?;
         self.members.push((local.to_owned(), member.clone(), Stamp::of(&meta)));
         if kind == Kind::Dir {

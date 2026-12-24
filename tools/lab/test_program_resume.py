@@ -22,7 +22,7 @@ class ResumeAuditTests(unittest.TestCase):
     def test_counts_requests_without_dumping_arguments_or_unrecognized_methods(self):
         request = {"type": "request", "payload": {"block_id": BLOCK, "args": [PRIVATE]}}
         for method in ("client.key", "hosts.put", RECORDS, "session.create", "com.superlogical.fs.download_begin",
-                       "com.superlogical.fs.upload_begin"):
+                       "com.superlogical.fs.upload_begin", "com.superlogical.terminal.drop"):
             self.assertEqual(summary({**request, "method": method}, True), f"request {method} block={TAG}")
         for method in ("write", "program_resume_records", "resize", PRIVATE):
             request["payload"]["method"] = method

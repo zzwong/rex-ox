@@ -36,7 +36,11 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use futures_util::{SinkExt, StreamExt, future::join_all};
+use futures_util::{
+    SinkExt, StreamExt,
+    future::join_all,
+    stream::{SplitSink, SplitStream},
+};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
@@ -49,6 +53,7 @@ pub use local::UploadPlan;
 use crate::{
     control::Control,
     data::{BYTES_SUBPROTOCOL, DataConn, End},
+    server::Ws,
     tunnel::lists_flavor,
     upload::new_uuid,
 };
@@ -60,7 +65,7 @@ pub const MIN_REVISION: u64 = 23;
 /// The largest binary message sent or accepted on a transfer stream.
 pub const MESSAGE: usize = 64 * 1024;
 /// How long the server may take to write an upload after its last byte.
-const FINISH_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const FINISH_TIMEOUT: Duration = Duration::from_secs(120);
 const EXIT_CLOSE_LIMIT: Duration = Duration::from_secs(2);
 
 /// The most one job moves in either direction. These are this client's
@@ -438,7 +443,7 @@ impl TransferCommit {
         self.state.load(Ordering::Relaxed) == Self::STARTED
     }
 
-    fn begin(&self) -> bool {
+    pub(crate) fn begin(&self) -> bool {
         self.state.compare_exchange(Self::OPEN, Self::STARTED, Ordering::Relaxed, Ordering::Relaxed).is_ok()
     }
 }
@@ -494,10 +499,34 @@ async fn send_archive(
     progress: &mut (impl FnMut(Progress) + Send),
 ) -> Result<()> {
     let total = plan.counts.size;
+    progress(Progress { phase: Phase::Copying, done: 0, total });
+    let (mut tx, mut rx) =
+        send_content(conn, plan, |done| progress(Progress { phase: Phase::Copying, done, total })).await?;
+    if !commit.begin() {
+        bail!("upload cancelled before sending its end marker");
+    }
+    progress(Progress { phase: Phase::Finishing, done: total, total });
+    tokio::time::timeout(FINISH_TIMEOUT, async {
+        tx.send(Message::binary(Vec::new())).await.map_err(|e| OutcomeUnknown(e.to_string()))?;
+        match next_close(&mut rx).await {
+            Closed::Normal => Ok(()),
+            Closed::Failed(_, why) => Err(UploadWriteFailed(why).into()),
+            Closed::Lost(_, why) => Err(OutcomeUnknown(why).into()),
+        }
+    })
+    .await
+    .map_err(|_| OutcomeUnknown(format!("no answer within {}s", FINISH_TIMEOUT.as_secs())))?
+}
+
+/// Streams the archive without its end message, reporting the content sent so far.
+pub(crate) async fn send_content(
+    conn: DataConn,
+    plan: &UploadPlan,
+    mut sent: impl FnMut(u64) + Send,
+) -> Result<(SplitSink<Ws, Message>, SplitStream<Ws>)> {
     let (mut tx, mut rx) = conn.ws.split();
     // Reading the plan's files happens on blocking threads, a message at a time.
     let mut source = Some(plan.source(MESSAGE));
-    progress(Progress { phase: Phase::Copying, done: 0, total });
     loop {
         let mut s = source.take().expect("the source is put back after each message");
         let (s, next) = tokio::task::spawn_blocking(move || {
@@ -513,38 +542,39 @@ async fn send_archive(
         // socket.
         tokio::select! {
             sent = tx.send(Message::binary(message)) => sent?,
-            m = next_close(&mut rx) => bail!("Rex stopped the upload before it was sent: {m}"),
+            m = next_close(&mut rx) => return Err(EndedEarly(m).into()),
         }
-        progress(Progress { phase: Phase::Copying, done, total });
+        sent(done);
     }
     ended_early(&mut rx)?;
-    if !commit.begin() {
-        bail!("upload cancelled before sending its end marker");
-    }
-    progress(Progress { phase: Phase::Finishing, done: total, total });
-    tokio::time::timeout(FINISH_TIMEOUT, async {
-        tx.send(Message::binary(Vec::new())).await.map_err(|e| OutcomeUnknown(e.to_string()))?;
-        match next_close(&mut rx).await {
-            Closed::Normal => Ok(()),
-            Closed::Failed(why) => Err(UploadWriteFailed(why).into()),
-            Closed::Lost(why) => Err(OutcomeUnknown(why).into()),
-        }
-    })
-    .await
-    .map_err(|_| OutcomeUnknown(format!("no answer within {}s", FINISH_TIMEOUT.as_secs())))?
+    Ok((tx, rx))
 }
 
-enum Closed {
+/// Rex ended the stream before the whole archive had gone out.
+#[derive(Debug)]
+pub(crate) struct EndedEarly(pub Closed);
+
+impl fmt::Display for EndedEarly {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Rex stopped the upload before it was sent: {}", self.0)
+    }
+}
+
+impl std::error::Error for EndedEarly {}
+
+#[derive(Debug)]
+pub(crate) enum Closed {
     Normal,
-    Failed(String),
-    Lost(String),
+    Failed(u16, String),
+    /// The close code, if Rex sent one.
+    Lost(Option<u16>, String),
 }
 
 impl fmt::Display for Closed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Normal => write!(f, "it closed the stream"),
-            Self::Failed(why) | Self::Lost(why) => write!(f, "{why}"),
+            Self::Failed(_, why) | Self::Lost(_, why) => write!(f, "{why}"),
         }
     }
 }
@@ -565,26 +595,28 @@ fn closing(next: Incoming) -> Option<Closed> {
             // A transport close can arrive after Rex has written the files.
             // Rex uses 4006 for fs errors, including destination conflicts.
             match (f.code, f.reason.as_str()) {
-                (CloseCode::Library(4006), _) => Closed::Failed(detail),
-                (CloseCode::Error, reason) if !matches!(reason, "" | "context canceled") => Closed::Failed(detail),
-                _ => Closed::Lost(detail),
+                (CloseCode::Library(4006), _) => Closed::Failed(code, detail),
+                (CloseCode::Error, reason) if !matches!(reason, "" | "context canceled") => {
+                    Closed::Failed(code, detail)
+                }
+                _ => Closed::Lost(Some(code), detail),
             }
         }
-        Ok(Message::Close(None)) => Closed::Lost("closed without a status".into()),
+        Ok(Message::Close(None)) => Closed::Lost(None, "closed without a status".into()),
         Ok(_) => return None,
-        Err(e) => Closed::Lost(e.to_string()),
+        Err(e) => Closed::Lost(None, e.to_string()),
     })
 }
 
 /// Waits for the stream to end, passing over data messages: the server's
 /// own empty message can arrive before any input and means nothing.
-async fn next_close<S>(rx: &mut S) -> Closed
+pub(crate) async fn next_close<S>(rx: &mut S) -> Closed
 where
     S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
     loop {
         match rx.next().await {
-            None => return Closed::Lost("connection lost".into()),
+            None => return Closed::Lost(None, "connection lost".into()),
             next => {
                 if let Some(closed) = closing(next) {
                     return closed;
@@ -604,13 +636,13 @@ where
     use futures_util::FutureExt;
     while let Some(next) = rx.next().now_or_never() {
         let closed = match next {
-            None => Closed::Lost("connection lost".into()),
+            None => Closed::Lost(None, "connection lost".into()),
             next => match closing(next) {
                 Some(closed) => closed,
                 None => continue,
             },
         };
-        bail!("Rex stopped the upload before it was sent: {closed}");
+        return Err(EndedEarly(closed).into());
     }
     Ok(())
 }

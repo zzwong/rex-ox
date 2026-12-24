@@ -21,7 +21,7 @@ use gpui_kit::{prelude::*, *};
 use rex_core::{
     control::Control,
     fs_transfer::{self, BlockCleanup, LIMITS, Phase, Progress, TransferCommit, Unsupported, UploadPlan},
-    server, session,
+    server, session, terminal_drop,
 };
 use serde_json::json;
 use tokio::sync::watch;
@@ -35,6 +35,7 @@ use crate::{
 
 mod card;
 mod chooser;
+mod drops;
 mod eligibility;
 mod exit;
 mod folder_reveal;
@@ -42,6 +43,7 @@ mod offers;
 mod runner;
 
 use card::{DownloadAction, FADE};
+use drops::DropEnd;
 pub(crate) use eligibility::Unavailable;
 use eligibility::{CreatorState, folder_drop_availability};
 #[allow(unused_imports, reason = "preserve the file_transfer capability API")]
@@ -57,6 +59,8 @@ const ENDED: Duration = Duration::from_secs(8);
 pub(crate) enum Direction {
     Upload,
     Download,
+    /// Files and folders dropped on a pane, whose paths Rex types once they've arrived.
+    Drop,
 }
 
 impl Direction {
@@ -64,6 +68,7 @@ impl Direction {
         match self {
             Self::Upload => "Upload failed",
             Self::Download => "Download failed",
+            Self::Drop => "Drop failed",
         }
     }
 
@@ -71,6 +76,7 @@ impl Direction {
         match self {
             Self::Upload => "upload",
             Self::Download => "download",
+            Self::Drop => "drop",
         }
     }
 
@@ -78,6 +84,7 @@ impl Direction {
         match self {
             Self::Upload => "Upload",
             Self::Download => "Download",
+            Self::Drop => "Drop",
         }
     }
 }
@@ -201,15 +208,19 @@ fn reason(e: &anyhow::Error) -> String {
                     text = format!("{text}: {cause}");
                 }
             }
-            if let Some(first) = text.get(..1).map(str::to_uppercase) {
-                text.replace_range(..1, &first);
-            }
-            if !text.ends_with(['.', '!', '?']) {
-                text.push('.');
-            }
-            text
+            sentence(text)
         }
     }
+}
+
+fn sentence(mut text: String) -> String {
+    if let Some(first) = text.get(..1).map(str::to_uppercase) {
+        text.replace_range(..1, &first);
+    }
+    if !text.ends_with(['.', '!', '?']) {
+        text.push('.');
+    }
+    text
 }
 
 /// How a job ended.
@@ -229,6 +240,7 @@ enum Outcome {
     Cancelled,
     /// The job's control connection stopped being the window's.
     Disconnected,
+    Drop(DropEnd),
 }
 
 impl fmt::Debug for Outcome {
@@ -245,6 +257,7 @@ impl fmt::Debug for Outcome {
             Self::Unknown => f.write_str("Unknown"),
             Self::Cancelled => f.write_str("Cancelled"),
             Self::Disconnected => f.write_str("Disconnected"),
+            Self::Drop(end) => end.fmt(f),
         }
     }
 }
@@ -257,15 +270,21 @@ impl Outcome {
             Self::Downloaded { .. } => "Download complete. Some links were skipped.",
             Self::Failed(_) | Self::BlockUnconfirmed => direction.failure_message(),
             Self::UploadWriteFailed(_) => "Upload failed. Some files may have changed.",
-            Self::Unknown => "Upload outcome unknown",
+            Self::Unknown => match direction {
+                Direction::Drop => "Drop outcome unknown",
+                _ => "Upload outcome unknown",
+            },
             Self::Cancelled => match direction {
                 Direction::Upload => "Upload cancelled",
                 Direction::Download => "Download cancelled",
+                Direction::Drop => "Drop cancelled",
             },
             Self::Disconnected => match direction {
                 Direction::Upload => "Upload stopped. Connection changed.",
                 Direction::Download => "Download stopped. Connection changed.",
+                Direction::Drop => "Drop stopped. Connection changed.",
             },
+            Self::Drop(end) => end.accessible_message(),
         }
     }
 
@@ -319,6 +338,7 @@ struct Label {
     direction: Direction,
     /// One root's name, or how many there are.
     what: String,
+    items: usize,
     host: String,
     /// The server directory as shown, home abbreviated.
     dir: String,
@@ -330,7 +350,16 @@ impl Label {
         match self.direction {
             Direction::Upload => format!("Uploading {} to {}", self.what, self.host),
             Direction::Download => format!("Downloading {} from {}", self.what, self.host),
+            Direction::Drop => format!("Copying {} to {}", self.what, self.host),
         }
+    }
+
+    fn progress(&self, p: Progress) -> String {
+        if self.direction != Direction::Drop || p.phase != Phase::Copying {
+            return card::phase_label(self.direction, p);
+        }
+        let typed = if self.items == 1 { "The path is typed at the end." } else { "The paths are typed at the end." };
+        format!("{} of {}. {typed}", size_label(p.done), size_label(p.total))
     }
 
     fn ended(&self, outcome: Outcome) -> Ended {
@@ -339,6 +368,8 @@ impl Label {
         let mut skipped_note = None;
         let mut local_download = None;
         let (text, detail, tone) = match outcome {
+            outcome if self.direction == Direction::Drop => drops::ended(self, outcome),
+            Outcome::Drop(_) => unreachable!("only a drop ends as one"),
             Outcome::Uploaded(path) => {
                 let at = if path.is_empty() { self.dir.clone() } else { dirs::abbreviate(&path, &self.home) };
                 (format!("Uploaded {} to {}", self.what, self.host), Some(at), Tone::Done)
@@ -427,7 +458,7 @@ impl Job {
         }
         let disconnected = reason == StopReason::Disconnect;
         let committed = !commit.cancel_before_commit();
-        if committed && reason == StopReason::Cancel && self.label.direction == Direction::Upload {
+        if committed && reason == StopReason::Cancel && self.label.direction != Direction::Download {
             // A click from before the end marker must leave the receipt reader alive.
             return None;
         }
@@ -437,7 +468,7 @@ impl Job {
             return None;
         }
         if committed && (disconnected || self.label.direction == Direction::Download) {
-            // An upload's result arrives on its data stream independently of
+            // An upload's or a drop's result arrives on its data stream independently of
             // control. A download's local publication also owns its result.
             *seen = *progress.borrow();
             *settling = true;
@@ -466,8 +497,9 @@ impl Job {
             && matches!(&self.state, State::Running { commit, .. } if commit.started())
     }
 
+    /// Whether everything an upload or a drop sends has gone, so only the server can end it.
     fn finishing_upload(&self) -> bool {
-        self.label.direction == Direction::Upload
+        self.label.direction != Direction::Download
             && matches!(&self.state, State::Running { commit, .. } if commit.started())
     }
 
@@ -506,12 +538,40 @@ pub(crate) struct Transfers {
     creator: Option<(u64, CreatorState)>,
     probing: Option<u64>,
     job: Option<Job>,
+    /// A failure that a drop's job took the place of. It shows again when that job leaves no card.
+    earlier: Option<Job>,
+    /// A drop too recent to show a card: most end before one could be read.
+    quiet: Option<u64>,
     cleanups: Vec<BlockCleanup>,
 }
 
 impl Transfers {
     pub(super) fn dismiss_ended(&mut self) -> bool {
-        self.job.take_if(|job| matches!(job.state, State::Ended { .. })).is_some()
+        if self.running_quietly() {
+            return self.earlier.take().is_some();
+        }
+        let ended = self.job.as_ref().is_some_and(|job| matches!(job.state, State::Ended { .. }));
+        if ended {
+            self.clear_job();
+        }
+        ended
+    }
+
+    fn is_running(&self, id: u64) -> bool {
+        self.job.as_ref().is_some_and(|job| job.id == id && matches!(job.state, State::Running { .. }))
+    }
+
+    fn running_quietly(&self) -> bool {
+        self.quiet.is_some_and(|id| self.is_running(id))
+    }
+
+    /// The job whose card is on screen.
+    fn shown(&self) -> Option<&Job> {
+        if self.running_quietly() { self.earlier.as_ref() } else { self.job.as_ref() }
+    }
+
+    fn clear_job(&mut self) {
+        self.job = self.earlier.take();
     }
 
     fn next(&mut self) -> u64 {
@@ -578,8 +638,8 @@ impl Transfers {
     /// The new root can still report the old job's result (or replace a
     /// provisional stop with a definitive result that was already arriving).
     fn take_switch_notice(&mut self) -> Self {
-        let job = self.job.take();
-        Self { job, seq: self.seq, cleanups: std::mem::take(&mut self.cleanups), ..Self::default() }
+        let (job, earlier) = (self.job.take(), self.earlier.take());
+        Self { job, earlier, seq: self.seq, cleanups: std::mem::take(&mut self.cleanups), ..Self::default() }
     }
 
     /// The pane the browser that is opening belongs to.
@@ -736,7 +796,9 @@ impl Workspace {
                     (Direction::Upload, Some(dir)) => ws.upload_into(browse, dir, window, cx),
                     // The pane hasn't said where it is: ask, on its server.
                     (Direction::Upload, None) => ws.browse_for_transfer(Purpose::UploadTo, browse, window, cx),
-                    (Direction::Download, _) => ws.browse_for_transfer(Purpose::Download, browse, window, cx),
+                    (Direction::Download | Direction::Drop, _) => {
+                        ws.browse_for_transfer(Purpose::Download, browse, window, cx)
+                    }
                 }
             });
         })
@@ -930,6 +992,7 @@ mod tests {
         Label {
             direction,
             what: "2 items".into(),
+            items: 2,
             host: "Studio".into(),
             dir: "~/src/app".into(),
             home: "/home/u".into(),

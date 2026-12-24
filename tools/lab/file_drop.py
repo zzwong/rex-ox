@@ -48,12 +48,21 @@ with open(sys.argv[1], 'wb', buffering=0) as log:
 
 # The outline's blue over the light theme's background.
 OUTLINE = "#80b2fa"
+# From this revision rex-gui asks the pane's terminal to copy a drop on a remote pane.
+TERMINAL_DROP = 51
 
 
 def typed(paths):
     """The text Rex Ox types for these paths."""
     return "".join(re.sub(r"([\x20-\x7e])", lambda c: c[0] if re.match(r"[\w/.,:@%+-]", c[0]) else "\\" + c[0], str(p)) + " "
                    for p in paths).encode()
+
+
+def contents(path):
+    """A file's bytes, or those of every file in a folder."""
+    if not path.is_dir():
+        return path.read_bytes()
+    return {str(p.relative_to(path)): p.read_bytes() if p.is_file() else None for p in path.rglob("*")}
 
 
 def require(condition, message):
@@ -91,8 +100,8 @@ class Panes(Smoke):
 
     def upload_requests(self):
         trace = (self.lab.dir / "logs" / "relay.log").read_text()
-        return tuple(trace.count(f"control up request com.superlogical.{block}.upload_begin block=")
-                     for block in ("terminal", "fs"))
+        return tuple(trace.count(f"control up request com.superlogical.{method} block=")
+                     for method in ("terminal.upload_begin", "fs.upload_begin", "terminal.drop"))
 
     def signal_target(self, number):
         os.kill(int(Path(f"{self.right}.pid").read_text()), number)
@@ -307,27 +316,33 @@ class Drops:
         self.shot(label)
         print(f"PASS {label}: {len(paths)} original paths in one paste, no copy, no Enter")
 
-    def prompt(self, label, paths):
+    def prompt(self, host, label, paths, expected=None):
         """Runs a command with the dropped paths, and compares what the shell read."""
-        local = self.local
-        log = local.right.read_bytes()
-        local.signal_target(signal.SIGUSR2)
-        pane = next(block for block in local.pane_ids() if block != local.focus)
-        send = ["send", "-s", local.SESSION, "-b", pane]
-        out = local.lab.dir / "prompt.args"
-        self.local.cli([*send, "printf '%s\\0' "])
+        log = host.right.read_bytes()
+        pane = next(block for block in host.pane_ids() if block != host.focus)
+        send = ["send", "-s", host.SESSION, "-b", pane]
+        out = host.lab.dir / f"{label}.args"
+        last = paths[-1].name.replace(" ", "\\ ")
+
+        def shown():
+            # A path wraps at the pane's edge.
+            return host.cli(["capture", "-s", host.SESSION, "-b", pane]).replace("\n", "").count(last)
+
+        host.cli([*send, "printf '%s\\0' "])
+        before = shown()
         self.drag(paths)
-        # A path wraps at the pane's edge.
-        local.wait_for("the paths at the prompt", lambda: paths[-1].name in local.cli(
-            ["capture", "-s", local.SESSION, "-b", pane]).replace("\n", ""))
+        self.local.wait_for("the paths at the prompt", lambda: shown() > before)
         require(not out.exists(), "a drop pressed Enter")
         self.shot(label)
-        local.cli([*send, f"> {out}\r"])
-        expected = b"".join(bytes(path) + b"\0" for path in paths)
-        local.wait_for("the shell to run the command", lambda: out.exists() and out.stat().st_size >= len(expected))
-        require(out.read_bytes() == expected, "the shell read different paths")
-        require(local.right.read_bytes() == log and local.focused_block() == local.focus, "a drop moved the focus")
-        print(f"PASS {label}: Bash read {len(paths)} original paths")
+        host.cli([*send, f"> {out}\r"])
+        self.local.wait_for("the shell to run the command",
+                            lambda: out.exists() and out.read_bytes().count(b"\0") >= len(paths))
+        read = [Path(os.fsdecode(path)) for path in out.read_bytes().split(b"\0")[:-1]]
+        if expected is not None:
+            require(out.read_bytes() == b"".join(os.fsencode(p) + b"\0" for p in expected), "the shell read different paths")
+        require(host.right.read_bytes() == log and host.focused_block() == host.focus, "a drop moved the focus")
+        print(f"PASS {label}: Bash read {len(paths)} paths")
+        return read
 
     def outline(self, label):
         """How many pixels of the right pane have the outline's color."""
@@ -377,7 +392,9 @@ class Drops:
         print(f"PASS outline: shown over the pane, gone after {cleared} and a release outside")
 
     def files(self, pane, label, paths, *, record=False, drag=None):
+        self.local.bounds.wait_gone("toast")
         offset = len(pane.right.read_bytes())
+        before = pane.upload_requests()
         if record:
             clip, video = self.record()
         (drag or self.drag)(paths)
@@ -395,16 +412,19 @@ class Drops:
 
         received = self.local.wait_for("the dropped paths in the target PTY", delivery)
         uploaded = [Path(name) for name in shlex.split(received.decode())]
-        require([p.name for p in uploaded] == source_names, "wrong filename order or duplicate paths")
+        require([p.name for p in uploaded] == source_names, "wrong name order or duplicate paths")
         expected = " ".join(str(p).replace(" ", "\\ ") for p in uploaded) + " "
         require(received == expected.encode(), "expected escaped paths, one trailing space and no Enter")
         for dst, src in zip(uploaded, paths, strict=True):
             require(dst.is_relative_to(pane.lab.dir / "server-state" / "uploads"),
                     "a path did not come from the intended lab server")
-            require(dst.read_bytes() == src.read_bytes(), "the server file differs from the source")
+            require(contents(dst) == contents(src), "the server's copy differs from the source")
         time.sleep(0.35)
         require(pane.right.read_bytes()[offset:] == received, "extra input after the drop")
-        require("palette" not in self.local.bounds.read(), "a file-only drop opened a confirmation")
+        require(not {"palette", "transfer", "toast"} & self.local.bounds.read().keys(),
+                "a finished drop left a question, a card or a notice")
+        sent = tuple(now - then for then, now in zip(before, pane.upload_requests(), strict=True))
+        require(sent == ((0, 0, 1) if pane.revision >= TERMINAL_DROP else (len(paths), 0, 0)), f"requests sent: {sent}")
         pane.untouched()
         self.shot(label)
         if record:
@@ -412,6 +432,83 @@ class Drops:
             self.local.lab.forget("drop-clip", clip.pid)
             shutil.copyfile(video, self.args.evidence / f"{self.local.lab.name}-drop.mp4")
         print(f"PASS {label}: {len(paths)} exact paths, ordered bytes, one trailing space, no Enter or confirmation")
+
+    def slow(self, pane, label, paths, *, meanwhile=None, cancel=False):
+        """Holds a copy back until its card shows, then lets it finish or cancels it.
+
+        A file dropped meanwhile must be uploaded without waiting for the copy."""
+        local, offset = self.local, len(pane.right.read_bytes())
+        kit.relay_settings(pane.lab, rate_kib=512, only="data")
+        self.drag(paths)
+        local.bounds.wait_for("transfer-cancel")
+        time.sleep(1)
+        self.shot(label)
+        require(pane.right.read_bytes()[offset:] == b"", "a path was typed before everything arrived")
+        if meanwhile:
+            before = pane.upload_requests()
+            self.drag([meanwhile])
+            uploaded = typed([meanwhile.name])
+            local.wait_for("the file dropped meanwhile", lambda: pane.right.read_bytes()[offset:].endswith(b"/" + uploaded))
+            require(pane.upload_requests() == (before[0] + 1, *before[1:]), "the second drop wasn't one upload")
+            require("transfer-cancel" in local.bounds.read(), "the copy ended before the second drop")
+            offset = len(pane.right.read_bytes())
+        if cancel:
+            local.click("transfer-cancel")
+            local.bounds.wait_for("transfer-close")
+        kit.relay_settings(pane.lab, rate_kib=0, only="data")
+        if cancel:
+            time.sleep(1.5)
+            require(pane.right.read_bytes()[offset:] == b"", "a cancelled drop typed a path")
+            self.shot(f"{label}-ended")
+            self.close_card()
+        else:
+            local.wait_for("the dropped paths", lambda: pane.right.read_bytes()[offset:].count(b" ") >= len(paths))
+            local.bounds.wait_gone("transfer")
+        pane.untouched()
+        ended = "nothing typed after Cancel" if cancel else "paths typed only at the end, and the card went"
+        print(f"PASS {label}: {ended}")
+
+    def close_card(self):
+        self.local.display.activate(self.local.rex_window())
+        self.local.click("transfer-close")
+        self.local.bounds.wait_gone("transfer")
+
+    def terminal_drops(self, pane, note, folder, limit):
+        """Folders, mixes and many files on a remote pane, in a program and at a prompt."""
+        self.files(pane, "remote-folder", [folder])
+        self.files(pane, "remote-mixed", [note, folder])
+        self.files(pane, "remote-many", limit)
+        large = note.with_name("sample project")
+        large.mkdir()
+        for part in range(8):
+            (large / f"part{part}.bin").write_bytes(os.urandom(1 << 20))
+        self.slow(pane, "remote-slow", [large], meanwhile=note)
+        self.slow(pane, "remote-cancel", [large], cancel=True)
+        require(not list(pane.cwd.iterdir()), "a drop on a program wrote in the shell's folder")
+
+        pane.signal_target(signal.SIGUSR2)
+        for label, taken in (("remote-prompt", ""), ("remote-prompt-taken", " 2")):
+            names = [f"sample notes{taken}.txt", f"{folder.name}{taken}"]
+            read = self.prompt(pane, label, [note, folder])
+            require([p.name for p in read] == names, f"the shell read {read}")
+            require(all(contents(pane.cwd / name) == contents(src) for name, src in zip(names, (note, folder), strict=True)),
+                    "the copy in the shell's folder differs from the source")
+
+        # Rex can't copy into this folder. A file falls back to the upload, and a folder can't.
+        pane.cwd.chmod(0o555)
+        try:
+            (stored,) = self.prompt(pane, "remote-refused-file", [note])
+            require(stored.is_relative_to(pane.lab.dir / "server-state" / "uploads"), f"the file went to {stored}")
+            require(contents(stored) == contents(note), "the uploaded file differs from the source")
+            before = self.snapshots()
+            self.drag([folder])
+            self.local.bounds.wait_for("transfer-close")
+            self.shot("remote-refused-folder")
+            require([a[:2] for _, a in self.snapshots()] == [b[:2] for _, b in before], "a refused folder was uploaded")
+            self.close_card()
+        finally:
+            pane.cwd.chmod(0o755)
+        print("PASS remote refusals: the file was uploaded, and the folder's card gave the reason")
 
     def confirmation(self, pane, label, paths):
         self.local.bounds.wait_gone("toast")
@@ -458,7 +555,8 @@ class Drops:
         data = files / "sample.bin"
         data.write_bytes(bytes(range(256)))
         folder = files / "sample folder"
-        folder.mkdir()
+        (folder / "nested").mkdir(parents=True)
+        (folder / "nested" / "inner notes.txt").write_text("Synthetic nested note\n")
         limit = [files / f"item{i:02}.txt" for i in range(17)]
         for p in limit:
             p.write_bytes(b"synthetic")
@@ -480,14 +578,18 @@ class Drops:
             local.signal_target(signal.SIGUSR1)
             for label, paths in (("file", [png]), ("folder", [folder]), ("mixed", [note, folder]), ("limit", limit)):
                 self.originals(f"bracketed-{label}", paths, bracketed=True)
-            self.prompt("prompt", [note, folder, odd, *limit])
+            local.signal_target(signal.SIGUSR2)
+            self.prompt(local, "prompt", [note, folder, odd, *limit], [note, folder, odd, *limit])
             self.delayed(png, switch=True)
         if self.args.baseline:
             self.confirmation(remote, "remote-file", [png])
             self.confirmation(remote, "remote-limit", limit)
         else:
             self.files(remote, "remote-single", [png], record=self.args.record)
-            self.files(remote, "remote-mixed", [note, png, data])
+            self.files(remote, "remote-files", [note, png, data])
+        if not self.args.baseline and remote.revision >= TERMINAL_DROP:
+            return self.terminal_drops(remote, note, folder, limit)
+        if not self.args.baseline:
             self.rejected(remote, "remote-limit", limit)
         if remote.revision < 23:
             self.rejected(remote, "remote-folder", [note, folder])
