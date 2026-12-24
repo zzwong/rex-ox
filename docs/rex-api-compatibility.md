@@ -770,9 +770,10 @@ The same copy in a running program went to terminal storage. On the same
 three snapshots, a drop with one readable path hint and one missing path
 hint returned a `send` ref for the missing item. Rex created a directory
 in the shell's working directory before any stream opened. A readable
-path can also paste immediately. Get the user's consent for that paste
-and possible working-directory write before calling
-`com.superlogical.terminal.drop`; waiting for `send` is too late.
+path can also paste immediately. So a client that wants to ask the user must
+do it before calling `com.superlogical.terminal.drop`; waiting for `send` is
+too late. `rex-gui` doesn't ask: it sends no path, a copy never replaces
+anything, and nothing is typed before everything has arrived.
 
 These are Linux Unix-socket results. This comparison did not test the Mac
 client, file browser content streams, or drops over SSH. Its cancellation

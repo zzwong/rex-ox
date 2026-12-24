@@ -538,6 +538,8 @@ pub(crate) struct Transfers {
     creator: Option<(u64, CreatorState)>,
     probing: Option<u64>,
     job: Option<Job>,
+    /// A failure that a drop's job took the place of. It shows again when that job leaves no card.
+    earlier: Option<Job>,
     /// A drop too recent to show a card: most end before one could be read.
     quiet: Option<u64>,
     cleanups: Vec<BlockCleanup>,
@@ -545,7 +547,31 @@ pub(crate) struct Transfers {
 
 impl Transfers {
     pub(super) fn dismiss_ended(&mut self) -> bool {
-        self.job.take_if(|job| matches!(job.state, State::Ended { .. })).is_some()
+        if self.running_quietly() {
+            return self.earlier.take().is_some();
+        }
+        let ended = self.job.as_ref().is_some_and(|job| matches!(job.state, State::Ended { .. }));
+        if ended {
+            self.clear_job();
+        }
+        ended
+    }
+
+    fn is_running(&self, id: u64) -> bool {
+        self.job.as_ref().is_some_and(|job| job.id == id && matches!(job.state, State::Running { .. }))
+    }
+
+    fn running_quietly(&self) -> bool {
+        self.quiet.is_some_and(|id| self.is_running(id))
+    }
+
+    /// The job whose card is on screen.
+    fn shown(&self) -> Option<&Job> {
+        if self.running_quietly() { self.earlier.as_ref() } else { self.job.as_ref() }
+    }
+
+    fn clear_job(&mut self) {
+        self.job = self.earlier.take();
     }
 
     fn next(&mut self) -> u64 {
@@ -612,8 +638,8 @@ impl Transfers {
     /// The new root can still report the old job's result (or replace a
     /// provisional stop with a definitive result that was already arriving).
     fn take_switch_notice(&mut self) -> Self {
-        let job = self.job.take();
-        Self { job, seq: self.seq, cleanups: std::mem::take(&mut self.cleanups), ..Self::default() }
+        let (job, earlier) = (self.job.take(), self.earlier.take());
+        Self { job, earlier, seq: self.seq, cleanups: std::mem::take(&mut self.cleanups), ..Self::default() }
     }
 
     /// The pane the browser that is opening belongs to.

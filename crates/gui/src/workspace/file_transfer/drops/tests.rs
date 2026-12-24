@@ -12,7 +12,7 @@ impl Workspace {
     pub(in crate::workspace) fn test_transfer_card(&mut self, cx: &mut Context<Self>) -> Option<(String, String)> {
         let theme = self.theme.clone();
         self.transfer_card(&theme, Instant::now(), &mut false, 460.0, cx)?;
-        let job = self.file_transfer.job.as_ref()?;
+        let job = self.file_transfer.shown()?;
         Some(match &job.state {
             State::Running { seen, .. } => (job.label.running(), job.label.progress(*seen)),
             State::Ended { ended, .. } => (ended.text.clone(), ended.detail.clone().unwrap_or_default()),
@@ -269,5 +269,74 @@ fn losing_the_connection_stops_a_drop() {
         app.advance_clock(Duration::from_millis(100));
         let stopped = "The connection to Rex changed. Nothing was typed.";
         assert_eq!(fixture.card(app), Some(("Drop stopped".into(), stopped.into())));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_failure_card_outlasts_a_drop_that_needs_no_card() {
+    with_pane("a_failure_card_outlasts_a_drop_that_needs_no_card", |fixture, app| {
+        let folder = fixture.make("sample folder/");
+        let small = std::slice::from_ref(&fixture.file).to_vec();
+        fixture.drop_paths(app, std::slice::from_ref(&folder));
+        let request = fixture.ask_drop(app);
+        fixture.refuse(&request);
+        fixture.wait(app, |ws| !ws.test_transfer_running());
+        let failure = Some(("Rex refused the drop".to_owned(), "Fixture reason.".to_owned()));
+        assert_eq!(fixture.card(app), failure);
+
+        fixture.drop_paths(app, &small);
+        let request = fixture.ask_drop(app);
+        assert_eq!(fixture.card(app), failure, "while the drop shows no card");
+        let mut streams = fixture.accept_items(app, &request);
+        assert!(fixture.receive(&mut streams[0]));
+        fixture.close_stream(&mut streams[0], 1000);
+        fixture.wait(app, |ws| !ws.test_transfer_running());
+        assert_eq!(fixture.card(app), failure, "after the paths were typed");
+
+        fixture.drop_paths(app, &small);
+        let request = fixture.ask_drop(app);
+        fixture.refuse(&request);
+        let upload = fixture.ask(app, "com.superlogical.terminal.upload_begin");
+        assert_eq!(fixture.card(app), failure, "after the drop became an upload");
+        fixture.refuse(&upload);
+
+        // Closing it while a drop runs leaves the drop alone.
+        fixture.drop_paths(app, &small);
+        let request = fixture.ask_drop(app);
+        update(fixture, app, |ws, _, _| {
+            assert!(ws.file_transfer.dismiss_ended());
+            assert!(ws.test_transfer_running());
+            assert!(!ws.file_transfer.dismiss_ended());
+        });
+        assert_eq!(fixture.card(app), None);
+        let mut streams = fixture.accept_items(app, &request);
+        assert!(fixture.receive(&mut streams[0]));
+        fixture.close_stream(&mut streams[0], 1000);
+        fixture.wait(app, |ws| !ws.test_transfer_running());
+        assert_eq!(fixture.card(app), None);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_refused_drop_stays_quiet_and_can_be_cancelled_before_the_upload() {
+    with_pane("a_refused_drop_stays_quiet_and_can_be_cancelled_before_the_upload", |fixture, app| {
+        fixture.drop_paths(app, std::slice::from_ref(&fixture.file));
+        let request = fixture.ask_drop(app);
+        // The fixture has one blocking thread, so the upload's look at the files waits for it.
+        let (unblock, blocked) = std::sync::mpsc::channel();
+        let _guard = fixture.rt.spawn_blocking(move || blocked.recv());
+        fixture.refuse(&request);
+        settle(fixture, app);
+        app.advance_clock(QUIET);
+        settle(fixture, app);
+        assert_eq!(fixture.card(app), None);
+        update(fixture, app, |ws, _, cx| {
+            assert!(ws.test_transfer_running());
+            ws.cancel_transfer(ws.file_transfer.job.as_ref().unwrap().id, cx);
+        });
+        unblock.send(()).unwrap();
+        settle(fixture, app);
+        assert_eq!(fixture.card(app), Some(("Drop cancelled".into(), "Nothing was typed.".into())));
+        fixture.assert_quiet();
     });
 }

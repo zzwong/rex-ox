@@ -26,7 +26,7 @@ pub(super) fn phase_label(direction: Direction, p: Progress) -> String {
 
 impl Workspace {
     fn dismiss_transfer_card(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.file_transfer.job.as_ref().is_some_and(|job| job.id == id) && self.file_transfer.dismiss_ended() {
+        if self.file_transfer.shown().is_some_and(|job| job.id == id) && self.file_transfer.dismiss_ended() {
             cx.notify();
         }
     }
@@ -67,10 +67,7 @@ impl Workspace {
         max_w: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let job = self.file_transfer.job.as_ref()?;
-        if self.file_transfer.quiet == Some(job.id) && matches!(job.state, State::Running { .. }) {
-            return None;
-        }
+        let job = self.file_transfer.shown()?;
         let finishing_upload = job.finishing_upload();
         let (lead, text, detail, tone, shown, running): (AnyElement, String, Option<String>, u32, f32, bool) =
             match &job.state {

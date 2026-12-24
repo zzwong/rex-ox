@@ -183,6 +183,10 @@ impl Workspace {
             }
         });
         let mut answered = seen.clone();
+        let failed = |job: &mut Job| matches!(&job.state, State::Ended { ended, .. } if ended.tone == Tone::Failed);
+        if let Some(failure) = self.file_transfer.job.take_if(failed) {
+            self.file_transfer.earlier = Some(failure);
+        }
         let id = self.start_job(target.pane.connection, label, seen, commit.clone(), task, cx);
         self.file_transfer.quiet = Some(id);
         cx.spawn(async move |this, cx| {
@@ -193,7 +197,7 @@ impl Workspace {
                 }
                 let ctl = ws.installed_control().filter(|_| target.is_current_drop(ws)).cloned();
                 let Some(ctl) = ctl else {
-                    ws.file_transfer.job = None;
+                    ws.file_transfer.clear_job();
                     ws.toast(DROP_STOPPED, true);
                     return cx.notify();
                 };
@@ -214,7 +218,7 @@ impl Workspace {
                 if !ws.file_transfer.is_running(id) {
                     return;
                 }
-                ws.file_transfer.job = None;
+                ws.file_transfer.clear_job();
                 if target.is_current_drop(ws) {
                     ws.upload_dropped_files(&target, files, cx);
                 } else {
@@ -226,9 +230,9 @@ impl Workspace {
         .detach();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(QUIET).await;
-            if uploads {
-                // An upload shows no card, so none may appear while Rex can still refuse the drop.
-                let _ = answered.wait_for(|p| p.phase != Phase::Preparing).await;
+            // An upload shows no card, so none may appear for a drop that Rex can still refuse or has refused.
+            if uploads && answered.wait_for(|p| p.phase != Phase::Preparing).await.is_err() {
+                return;
             }
             let _ = this.update(cx, |ws, cx| {
                 if ws.file_transfer.quiet.take_if(|quiet| *quiet == id).is_some() {
@@ -237,12 +241,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-}
-
-impl Transfers {
-    fn is_running(&self, id: u64) -> bool {
-        self.job.as_ref().is_some_and(|job| job.id == id && matches!(job.state, State::Running { .. }))
     }
 }
 

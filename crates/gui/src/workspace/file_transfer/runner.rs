@@ -262,7 +262,7 @@ impl Workspace {
         };
         if outcome == Outcome::Drop(DropEnd::Typed { skipped: 0 }) {
             // The path on the pane's line is the receipt.
-            self.file_transfer.job = None;
+            self.file_transfer.clear_job();
             return cx.notify();
         }
         Self::finish_transfer_card(job, outcome, false, cx);
@@ -336,7 +336,7 @@ impl Workspace {
                         return false;
                     }
                     if deadline == at + ENDED {
-                        ws.file_transfer.job = None;
+                        ws.file_transfer.clear_job();
                     }
                     cx.notify();
                     true
