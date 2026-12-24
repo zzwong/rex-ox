@@ -263,12 +263,24 @@ fn restored(panes: bool, target: &str) -> Value {
     }
 }
 
-fn run_group(name: &str, panes: bool) {
+fn run_group(name: &str, panes: bool, scoped: bool) {
     with_test_workspace(module_path!(), name, move |stage, app| {
         let targets = if panes { &PANES } else { &TABS };
         let mut lab = begin(stage, app, panes, targets, false);
         let first = lab.undo();
-        stage.update(app, |ws, _, _| assert!(ws.focus_order.pending(ws.accepted_epoch()))).unwrap();
+        stage
+            .update(app, |ws, _, _| {
+                assert!(ws.focus_order.pending(ws.accepted_epoch()));
+                if scoped {
+                    let mut view = ws.snapshot().raw().clone();
+                    view["windows"][0]["layers"][0]["blocks"][0]["creator_name"] = json!("com.superlogical.fs");
+                    show_test_snapshot(ws, view);
+                    ws.take_keymap(&json!({"bindings":[{
+                        "keys":["f5"], "block_type":"com.superlogical.fs", "action":"com.superlogical.fs.rename"
+                    }]}));
+                }
+            })
+            .unwrap();
         key_down(stage, app, false);
         lab.quiet();
         lab.answer(&first, restored(panes, targets[3]));
@@ -332,12 +344,17 @@ fn run_group(name: &str, panes: bool) {
 
 #[test]
 fn group_undo_input_waits_for_return_to_the_kept_tab() {
-    run_group("group_undo_input_waits_for_return_to_the_kept_tab", false);
+    run_group("group_undo_input_waits_for_return_to_the_kept_tab", false, false);
 }
 
 #[test]
 fn group_undo_input_waits_for_return_to_the_kept_pane() {
-    run_group("group_undo_input_waits_for_return_to_the_kept_pane", true);
+    run_group("group_undo_input_waits_for_return_to_the_kept_pane", true, false);
+}
+
+#[test]
+fn scoped_f5_waits_for_group_undo_to_restore_its_input_route() {
+    run_group("scoped_f5_waits_for_group_undo_to_restore_its_input_route", true, true);
 }
 
 #[test]

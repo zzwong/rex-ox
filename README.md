@@ -13,7 +13,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/forged%20in-Rust-b7410e?style=flat-square&labelColor=262220&logo=rust&logoColor=f0a04b" alt="Forged in Rust">
   <img src="https://img.shields.io/badge/Linux-Wayland%20%C2%B7%20X11-8c3614?style=flat-square&labelColor=262220&logo=linux&logoColor=f0a04b" alt="Linux: Wayland and X11">
-  <a href="#compatibility"><img src="https://img.shields.io/badge/Rex%20API-r20%E2%80%93r67-5c3828?style=flat-square&labelColor=262220" alt="Rex API r20–r67"></a>
+  <a href="#compatibility"><img src="https://img.shields.io/badge/Rex%20API-r20%E2%80%93r69-5c3828?style=flat-square&labelColor=262220" alt="Rex API r20–r69"></a>
 </p>
 
 <!-- /package: omit -->
@@ -285,7 +285,7 @@ Most workspace shortcuts use Ctrl+Shift, so plain Ctrl keys pass through to the 
 
 ## Compatibility
 
-Both clients are tested with **Rex Server 1.0.1** from the stable channel. By default, rex-ox offers Rex API revisions **r20** to **r67** and uses **r31** with that server, which supports r0 through r31. Rex 1.1.0-snapshot.3750 uses r67, 1.1.0-preview.3 uses r65, and 1.1.0-preview.1, 1.1.0-snapshot.3518 and 1.1.0-snapshot.3555 use r57. Rex 1.0.2-snapshot.3468 supports r0 through r55, and rex-ox uses r55 with it. Rex 1.0.2-snapshot.3416 supports r0 through r50 and 1.0.2-snapshot.3317 supports r0 through r47, and rex-ox uses those maximums with them. Rex 1.0.2-preview.3 and 1.0.2-snapshot.3133 support r0 through r41, and rex-ox uses r41 with them. Other builds negotiate the highest revision they share with rex-ox. Some features need more than the floor: **Move Tab to New Window** needs r22, filesystem upload and download need r23 (terminal-channel uploads such as **Insert File…** and drag-and-drop require r11 and work on all supported revisions), Program Resume needs r24, and `rex open` needs r25. From r27, a Program Resume lookup can identify a detected program. [Rex API compatibility](docs/rex-api-compatibility.md) records what each revision changes and which server builds were tested.
+Both clients are tested with **Rex Server 1.0.1** from the stable channel. By default, rex-ox offers Rex API revisions **r20** to **r69** and uses **r31** with that server, which supports r0 through r31. Rex 1.1.0-snapshot.3779 and 1.1.0-preview.4 use r69. Rex 1.1.0-snapshot.3750 uses r67, 1.1.0-preview.3 uses r65, and 1.1.0-preview.1, 1.1.0-snapshot.3518 and 1.1.0-snapshot.3555 use r57. Rex 1.0.2-snapshot.3468 supports r0 through r55, and rex-ox uses r55 with it. Rex 1.0.2-snapshot.3416 supports r0 through r50 and 1.0.2-snapshot.3317 supports r0 through r47, and rex-ox uses those maximums with them. Rex 1.0.2-preview.3 and 1.0.2-snapshot.3133 support r0 through r41, and rex-ox uses r41 with them. Other builds negotiate the highest revision they share with rex-ox. Some features need more than the floor: **Move Tab to New Window** needs r22, filesystem upload and download need r23 (terminal-channel uploads such as **Insert File…** and drag-and-drop require r11 and work on all supported revisions), Program Resume needs r24, and `rex open` needs r25. From r27, a Program Resume lookup can identify a detected program. [Rex API compatibility](docs/rex-api-compatibility.md) records what each revision changes and which server builds were tested.
 
 The desktop client runs on Wayland and X11. The terminal client does not need a desktop. See [Installing and building](docs/building.md) for Linux build prerequisites and local checks.
 

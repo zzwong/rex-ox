@@ -1,5 +1,7 @@
 //! Shortcuts in a presenter may only use addresses from that surface.
 
+use std::collections::HashSet;
+
 use gpui_kit::{AnyElement, Context, KeyDownEvent, Window, div, prelude::*};
 use rex_core::session::create::Direction;
 use serde_json::{Value, json};
@@ -15,6 +17,7 @@ use crate::{
         Command, Ordered,
         image_paste::PasteContent,
         pane_focus::{FocusCall, FocusCompletion, FocusView, command_direction},
+        terminal_keys,
     },
 };
 
@@ -22,26 +25,43 @@ use crate::{
 pub(super) struct Shortcuts {
     keymap: KeyState,
     repeat: Option<(String, Option<Command>)>,
+    pub(super) scoped_keys: HashSet<u32>,
 }
 
 impl Shortcuts {
-    fn resolve(&mut self, ws: &Workspace, ev: &KeyDownEvent) -> PressBinding {
+    /// A key can stay down while the window is inactive, so a scoped press keeps its repeats.
+    pub(super) fn clear(&mut self) {
+        let scoped_keys = std::mem::take(&mut self.scoped_keys);
+        *self = Self { scoped_keys, ..Self::default() };
+    }
+
+    /// None skips fallback shortcuts and goes straight to native pane input.
+    fn resolve(&mut self, ws: &Workspace, ev: &KeyDownEvent, pane: Option<Token>) -> Option<PressBinding> {
         let key = &ev.keystroke.key;
         if ev.is_held
             && let Some((pressed, cmd)) = &self.repeat
             && pressed == key
         {
-            return cmd.clone().map_or(PressBinding::Reserved, PressBinding::Command);
+            return Some(cmd.clone().map_or(PressBinding::Reserved, PressBinding::Command));
         }
-        let Some(press) = KeyPress::new(&ev.keystroke, keys::current_physical()) else {
-            return PressBinding::Unbound;
+        let physical = keys::current_physical();
+        let Some(press) = KeyPress::new(&ev.keystroke, physical) else {
+            return Some(PressBinding::Unbound);
         };
-        // Resolve sequences locally. Even a binding that the presenter won't run must not leak to the PTY.
-        let binding = match ws
-            .server_keymap
-            .as_ref()
-            .map(|map| map.resolve(&mut self.keymap, &press, |name| ws.actions.performs(name)))
-        {
+        // Even a binding that the presenter won't run must not leak to the PTY.
+        let binding = match ws.server_keymap.as_ref().map(|map| {
+            let scoped = !ev.is_held
+                && ws.matches_focused_block(map, ev, physical, || {
+                    let token = pane?;
+                    ws.named_directional_block(SurfaceKey::Presenter(token)).or_else(|| ws.presenter_input_block(token))
+                });
+            map.resolve_with_scope(&mut self.keymap, &press, scoped, |name| ws.actions.performs(name))
+        }) {
+            Some(Outcome::Scoped) => {
+                self.repeat = None;
+                self.scoped_keys.extend(terminal_keys::down_code());
+                return None;
+            }
             Some(Outcome::Run { action, args, .. }) => {
                 ws.actions.command(&action, args.as_ref()).map_or(PressBinding::Reserved, PressBinding::Command)
             }
@@ -70,7 +90,7 @@ impl Shortcuts {
             PressBinding::Reserved => Some((key.clone(), None)),
             PressBinding::Unbound => None,
         };
-        binding
+        Some(binding)
     }
 }
 
@@ -91,7 +111,13 @@ impl PendingFocus {
 
 impl PresenterWindow {
     /// A recognized shortcut is consumed even if it is disallowed or its target disappeared.
-    pub(super) fn shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn shortcut(
+        &mut self,
+        ev: &KeyDownEvent,
+        scoped_repeat: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(owner) = self.owner.upgrade() else { return true };
         let key = SurfaceKey::Presenter(self.token);
         let mut restore = false;
@@ -107,7 +133,11 @@ impl PresenterWindow {
                 }
                 return true;
             }
-            let binding = self.shortcuts.resolve(ws, ev);
+            if scoped_repeat {
+                return false;
+            }
+            let pane = self.focus.is_focused(window).then_some(self.token);
+            let Some(binding) = self.shortcuts.resolve(ws, ev, pane) else { return false };
             if let PressBinding::Command(Command::RestoreTabWindow(tab)) = &binding {
                 restore = match ws.presenters.scope(self.token) {
                     Some(super::Scope::Tab(id)) => tab.as_ref().is_none_or(|tab| tab == id),

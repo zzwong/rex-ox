@@ -90,6 +90,31 @@ async fn quiet(peer: &mut TestPeer) {
 }
 
 #[tokio::test]
+async fn reverse_uses_the_method_for_the_transactions_revision() {
+    use crate::workspace::tests::accept_test_peer_with_revision;
+
+    for (revision, method) in
+        [(67, "focus_history.reverse"), (68, "server.focus_history.reverse"), (69, "server.focus_history.reverse")]
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (connection, mut peer) = tokio::join!(
+            control::Control::connect(&endpoint),
+            accept_test_peer_with_revision(&listener, false, revision)
+        );
+        let (ctl, _) = connection.unwrap();
+        let gate = Attachments::new(ctl.clone(), ctl.connection(), "s".into());
+        let tx = gate.begin(ctl.connection()).await.unwrap();
+        let (result, ()) = tokio::join!(
+            reverse(&tx, Some(7)),
+            reply(&mut peer, method, json!({"cursor":7}), json!({"reversed":false}))
+        );
+        assert!(result.unwrap().is_none());
+        ctl.close();
+    }
+}
+
+#[tokio::test]
 async fn frontier_back_sends_an_empty_payload_then_only_the_cursor_without_focusing() {
     let (ctl, _, mut peer) = test_control_peer().await;
     let gate = Attachments::new(ctl.clone(), ctl.connection(), "s".into());
@@ -98,7 +123,7 @@ async fn frontier_back_sends_an_empty_payload_then_only_the_cursor_without_focus
     let mut walk = FocusWalk::default();
     let (first, _keep_first) = job(ctl.connection(), c.clone(), walk.plan(Direction::Back, &c).unwrap());
     tokio::join!(first.run(&gate, &tx), async {
-        reply(&mut peer, "focus_history.reverse", json!({}), reverse_reply(12, &b)).await;
+        reply(&mut peer, "server.focus_history.reverse", json!({}), reverse_reply(12, &b)).await;
         reply(&mut peer, "session.view", json!({"session_id":"s"}), view("s", "t1", "b", 2)).await;
         let shown = landed(&mut rx, &b, Some(12)).await;
         quiet(&mut peer).await;
@@ -108,7 +133,7 @@ async fn frontier_back_sends_an_empty_payload_then_only_the_cursor_without_focus
     });
     let (next, _keep_next) = job(ctl.connection(), b.clone(), walk.plan(Direction::Back, &b).unwrap());
     tokio::join!(next.run(&gate, &tx), async {
-        reply(&mut peer, "focus_history.reverse", json!({"cursor":12}), reverse_reply(11, &x)).await;
+        reply(&mut peer, "server.focus_history.reverse", json!({"cursor":12}), reverse_reply(11, &x)).await;
         reply(&mut peer, "session.attach", json!({"session_id":"other"}), json!({"view":view("other","t3","x",1)}))
             .await;
         landed(&mut rx, &x, Some(11)).await.send(SwitchHandoff::ReadAgain).ok().unwrap();
@@ -155,7 +180,7 @@ async fn canceled_reverse_never_attaches_its_late_destination_and_stale_jobs_do_
     let c = place("s", "t2", "c");
     let (held, keep) = job(ctl.connection(), c.clone(), Step::Reverse(None));
     tokio::join!(held.run(&gate, &tx), async {
-        let req = request(&mut peer, "focus_history.reverse", json!({})).await;
+        let req = request(&mut peer, "server.focus_history.reverse", json!({})).await;
         drop(keep);
         answer(&mut peer, req, reverse_reply(12, &place("other", "t1", "x"))).await;
         quiet(&mut peer).await;
@@ -175,7 +200,7 @@ async fn disconnect_during_reverse_reports_an_unknown_outcome_without_a_handoff(
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (back, _keep) = job(ctl.connection(), place("s", "t", "c"), Step::Reverse(None));
     tokio::join!(back.run(&gate, &tx), async {
-        request(&mut peer, "focus_history.reverse", json!({})).await;
+        request(&mut peer, "server.focus_history.reverse", json!({})).await;
         drop(peer);
         let Update::Failed { error, .. } = update(&mut rx).await else { panic!("lost reply must stop the step") };
         assert!(control::is_outcome_unknown(&error), "{error:#}");

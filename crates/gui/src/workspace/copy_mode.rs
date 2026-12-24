@@ -22,6 +22,7 @@ impl Workspace {
                     }
                 }
                 Some(KeyRepeat::CopyKey) => self.in_copy_mode(cx, CopyStep::Key(k)),
+                Some(KeyRepeat::CopyScoped) => {}
                 _ => return false,
             }
             return true;

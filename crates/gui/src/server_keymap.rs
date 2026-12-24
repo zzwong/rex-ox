@@ -7,11 +7,36 @@
 //! keys of a sequence came before are this client's to track, in
 //! [`KeyState`].
 
-use std::collections::HashSet;
-
 use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
 
-use crate::keybind::{Chord, KeyPress};
+use crate::{
+    keybind::{Chord, KeyPress},
+    keys::BlockStroke,
+};
+
+mod block_key;
+use block_key::BlockKey;
+
+pub(crate) fn block_global_chord(spelling: &str) -> Option<Chord> {
+    BlockKey::parse(spelling)?.global_chord()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BlockBinding {
+    pub spelling: String,
+    pub action: String,
+    pub title: Option<String>,
+    pub source: Option<String>,
+    key: BlockKey,
+}
+
+fn block_source(source: &str) -> Option<String> {
+    let (path, line) = source.rsplit_once(':')?;
+    let line = line.parse::<u64>().ok()?;
+    let file = path.rsplit(['/', '\\']).next()?;
+    (file.ends_with(".lua") && !file.chars().any(char::is_control)).then(|| format!("{file}:{line}"))
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
@@ -67,6 +92,7 @@ pub struct ScriptAction {
 pub struct ServerKeymap {
     /// In the order to try them.
     pub bindings: Vec<Binding>,
+    block_keys: BTreeMap<String, Vec<BlockBinding>>,
     pub modes: Vec<Mode>,
     pub actions: Vec<ScriptAction>,
     /// Actions and methods of block creators, such as
@@ -75,8 +101,7 @@ pub struct ServerKeymap {
     repeating_actions: HashSet<String>,
     /// Problems in `init.lua`, ready to show.
     pub problems: Vec<String>,
-    /// The configuration file's hash, to tell a `keymap_changed` event
-    /// that changes nothing.
+    /// Hash of the server's part of the keymap, independent of config generation.
     pub hash: String,
     /// Server process that produced this keymap; with `hash`, identifies it across restarts.
     pub instance_id: String,
@@ -99,9 +124,30 @@ impl ServerKeymap {
     /// can't read are left out, since no key press could match them.
     pub fn parse(v: &Value) -> Self {
         let list = |key: &str| v[key].as_array().cloned().unwrap_or_default();
+        let declared = list("actions");
+        let titles: BTreeMap<_, _> =
+            declared.iter().filter_map(|a| Some((a["name"].as_str()?, a["title"].as_str()?))).collect();
+        let mut block_keys = BTreeMap::<String, Vec<BlockBinding>>::new();
         let bindings = list("bindings")
             .iter()
             .filter_map(|b| {
+                if !b["block_type"].is_null() {
+                    let creator = b["block_type"].as_str()?.to_owned();
+                    let [key] = b["keys"].as_array()?.as_slice() else { return None };
+                    if !creator.is_empty() && b["mode"].is_null() {
+                        let spelling = key.as_str()?;
+                        let action = b["action"].as_str()?;
+                        let row = BlockBinding {
+                            key: BlockKey::parse(spelling)?,
+                            spelling: spelling.into(),
+                            action: action.into(),
+                            title: titles.get(action).map(|title| (*title).to_owned()),
+                            source: b["source"].as_str().and_then(block_source),
+                        };
+                        block_keys.entry(creator).or_default().push(row);
+                    }
+                    return None;
+                }
                 Some(Binding {
                     keys: parse_keys(&b["keys"])?,
                     action: b["action"].as_str()?.to_owned(),
@@ -122,7 +168,6 @@ impl ServerKeymap {
                 })
             })
             .collect();
-        let declared = list("actions");
         let actions = declared
             .iter()
             .filter(|a| a["kind"] == "lua")
@@ -151,6 +196,7 @@ impl ServerKeymap {
         let problems = problems(&v["diagnostics"]);
         Self {
             bindings,
+            block_keys,
             modes,
             actions,
             block_actions,
@@ -196,6 +242,21 @@ impl ServerKeymap {
         performs: impl Fn(&str) -> bool + 'a,
     ) -> Option<&'a Chord> {
         self.single_keys(performs).find(|(b, _)| b.action == action && b.args.as_ref() == args).map(|(_, key)| key)
+    }
+
+    pub(crate) fn block_bindings(&self) -> impl Iterator<Item = (&str, &BlockBinding)> {
+        self.block_keys.iter().flat_map(|(creator, rows)| rows.iter().map(move |row| (creator.as_str(), row)))
+    }
+
+    pub(crate) fn has_block_bindings(&self) -> bool {
+        !self.block_keys.is_empty()
+    }
+
+    pub(crate) fn matches_block(&self, creator: &str, stroke: impl FnOnce() -> Option<BlockStroke>) -> bool {
+        self.block_keys
+            .get(creator)
+            .and_then(|rows| Some((rows, stroke()?)))
+            .is_some_and(|(rows, stroke)| rows.iter().any(|binding| binding.key.matches(&stroke)))
     }
 
     pub fn mode(&self, name: &str) -> Option<&Mode> {
@@ -258,7 +319,17 @@ impl ServerKeymap {
     /// What a key does. `performs` says whether this client can perform a
     /// client action; any other name is the server's to run.
     pub fn resolve(&self, state: &mut KeyState, press: &KeyPress, performs: impl Fn(&str) -> bool) -> Outcome {
-        let outcome = self.resolve_press(state, press, performs);
+        self.resolve_with_scope(state, press, false, performs)
+    }
+
+    pub(crate) fn resolve_with_scope(
+        &self,
+        state: &mut KeyState,
+        press: &KeyPress,
+        scoped: bool,
+        performs: impl Fn(&str) -> bool,
+    ) -> Outcome {
+        let outcome = self.resolve_press(state, press, scoped, performs);
         state.last = Some(outcome.clone());
         outcome
     }
@@ -271,12 +342,20 @@ impl ServerKeymap {
             {
                 Outcome::Run { action: action.clone(), args: args.clone(), mode: None }
             }
-            Some(outcome @ (Outcome::Forward { .. } | Outcome::Pass | Outcome::Blocked)) => outcome.clone(),
+            Some(outcome @ (Outcome::Forward { .. } | Outcome::Pass | Outcome::Blocked | Outcome::Scoped)) => {
+                outcome.clone()
+            }
             _ => Outcome::Swallow,
         }
     }
 
-    fn resolve_press(&self, state: &mut KeyState, press: &KeyPress, performs: impl Fn(&str) -> bool) -> Outcome {
+    fn resolve_press(
+        &self,
+        state: &mut KeyState,
+        press: &KeyPress,
+        scoped: bool,
+        performs: impl Fn(&str) -> bool,
+    ) -> Outcome {
         let mut pending = std::mem::take(&mut state.pending);
         let len = pending.len() + 1;
         let matches_prefix = |keys: &[Chord]| {
@@ -288,6 +367,10 @@ impl ServerKeymap {
         for (index, entry) in layers.enumerate() {
             let name = entry.map(|entry| entry.name.as_str());
             let mode = name.and_then(|name| self.mode(name));
+            // Scoped keys precede global bindings but are never part of a mode or sequence.
+            if entry.is_none() && len == 1 && scoped {
+                return Outcome::Scoped;
+            }
             if (entry.is_none() || mode.is_some())
                 && let Some(b) = self
                     .bindings
@@ -322,7 +405,13 @@ impl ServerKeymap {
                     len > 1 && mode.blocked.iter().any(|b| matches!(b.as_slice(), [key] if press.matches(key)));
             }
         }
-        if last_blocked { Outcome::Blocked } else { Outcome::Pass }
+        if last_blocked {
+            Outcome::Blocked
+        } else if len > 1 && scoped {
+            Outcome::Scoped
+        } else {
+            Outcome::Pass
+        }
     }
 }
 
@@ -405,6 +494,8 @@ pub enum Outcome {
     Swallow,
     /// A mode blocks lower bindings and app shortcuts but lets the terminal have the key.
     Blocked,
+    /// The focused block decides what to do with the key, ahead of app shortcuts.
+    Scoped,
     /// Nothing is bound: the key does what it would without a keymap.
     Pass,
 }
@@ -425,5 +516,7 @@ pub fn problems(diagnostics: &Value) -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
+mod block_tests;
 #[cfg(test)]
 mod tests;

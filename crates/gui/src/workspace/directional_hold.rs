@@ -343,6 +343,11 @@ impl Workspace {
         self.settle_directional_hold_now(surface, cx) || self.directional_floor_pending(surface)
     }
 
+    pub(super) fn named_directional_block(&self, surface: SurfaceKey) -> Option<&str> {
+        let hold = self.directional_holds.get(&surface)?;
+        self.hold_live(hold, surface).then_some(hold.target.block.as_str())
+    }
+
     pub(super) fn main_directional_terminal_repeat(&self) -> Option<TerminalRepeat> {
         let code = super::terminal_keys::down_code()?;
         self.directional_holds

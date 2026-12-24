@@ -789,7 +789,7 @@ fn history_switch_resets_in_flight_tab_motion() {
         };
         rt.spawn(async move { back.run(&attachments, &replies).await });
         let msg = rt.block_on(async {
-            let id = request(&mut peer, "focus_history.reverse", json!({})).await;
+            let id = request(&mut peer, "server.focus_history.reverse", json!({})).await;
             respond(
                 &mut peer,
                 id,
