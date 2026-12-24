@@ -5,6 +5,35 @@ use crate::{
 };
 use gpui_kit::TestApp;
 
+#[::core::prelude::v1::test]
+fn tab_window_scoped_key_waits_for_the_named_destination() {
+    with_hold_test_at(module_path!(), "tab_window_scoped_key_waits_for_the_named_destination", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } = tab_window_move(owner, app);
+        let with_creator = |mut view: Value| {
+            view["windows"][1]["layers"][0]["blocks"][1]["creator_name"] = json!("example.files");
+            view
+        };
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, _, _| {
+                    show_test_snapshot(ws, with_creator(ws.snapshot().raw().clone()));
+                    ws.take_keymap(&json!({"bindings":[
+                        {"keys":["f5"], "block_type":"example.files", "action":"example.files.rename"},
+                        {"keys":["f5"], "action":"pane.zoom"},
+                    ]}));
+                })
+                .unwrap()
+        });
+        tab_key(app, presenter, "f5", 71, false);
+        tab_release(app, presenter, "f5", 71);
+        assert_eq!(hold_len(app, owner, surface), Some(2));
+        rt.block_on(expect_nothing(&mut peer));
+        reply(&rt, &mut peer, &mut messages, owner, app, surface, &focus, json!({"revision":2}));
+        admit(app, owner, with_creator(hold_view(2, ALT)));
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f5", "press"), (ALT, "f5", "release")]));
+    });
+}
+
 fn fixture(name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut TestApp)) {
     if !test_workspace_child(module_path!(), name, |_, _| {}) {
         return;

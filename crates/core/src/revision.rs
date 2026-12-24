@@ -28,11 +28,11 @@ impl Qualified {
 /// **Undo Close** sends the boolean `undoable` argument.
 pub const UNDO_CLOSE_BOOLEAN: Qualified = Qualified::new(&[20..=32]);
 /// **Undo Close** sends `undoable_for_secs`; from r33 the server ignores the boolean.
-pub const UNDO_CLOSE_TIMED: Qualified = Qualified::new(&[33..=67]);
+pub const UNDO_CLOSE_TIMED: Qualified = Qualified::new(&[33..=69]);
 /// An empty session label resets the session to its generated name.
-pub const GENERATED_SESSION_NAME: Qualified = Qualified::new(&[20..=67]);
+pub const GENERATED_SESSION_NAME: Qualified = Qualified::new(&[20..=69]);
 /// **Show Pane in Its Own Window** needs keys addressed to the shown pane.
-pub const PANE_WINDOW: Qualified = Qualified::new(&[20..=20, 24..=24, 30..=67]);
+pub const PANE_WINDOW: Qualified = Qualified::new(&[20..=20, 24..=24, 30..=69]);
 
 #[cfg(test)]
 mod tests {

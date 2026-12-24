@@ -73,7 +73,7 @@ fn copy_mode_binding(
         },
         KeyOutcome::Wait { mode } | KeyOutcome::Forward { mode, .. } => mode.map(|_| Route::Outside),
         KeyOutcome::Swallow | KeyOutcome::Blocked => Some(Route::Outside),
-        KeyOutcome::Pass => None,
+        KeyOutcome::Pass | KeyOutcome::Scoped => None,
     }
 }
 

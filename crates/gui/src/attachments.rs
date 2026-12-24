@@ -175,6 +175,10 @@ impl Socket {
         self.control.call_on_connection(self.connection, method, payload).await
     }
 
+    pub(crate) fn revision(&self) -> anyhow::Result<u64> {
+        Ok(self.control.info_on_connection(self.connection)?.revision)
+    }
+
     pub(crate) fn request(
         &self,
         method: &str,

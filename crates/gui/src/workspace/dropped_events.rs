@@ -180,7 +180,6 @@ impl Workspace {
             }
             self.keymap_request += 1;
             self.keymap_in_flight = Some(self.keymap_request);
-            self.keymap_changed_pending = None;
             Some((self.keymap_request, self.keymap_registration(self.current_control_revision().unwrap())))
         } else {
             None
@@ -300,6 +299,8 @@ impl Workspace {
                         self.bind_clipboard(id, scope.1, cx);
                     }
                     self.apply_current_keymap(self.keymap_request, value, cx);
+                    let pending = self.keymap_changed_pending.take();
+                    self.finish_keymap_pending(pending, scope.1);
                 }
                 _ => {}
             }

@@ -8,6 +8,7 @@ use super::{
     SettingsWindow,
     detail_focus::TabReveal,
     kit::{self, ButtonStyle},
+    shortcut_inspection::Row as InspectionRow,
 };
 use crate::{
     glyphs::Glyph,
@@ -45,8 +46,15 @@ fn shortcut_note(button: &str, server_chord: Option<Option<&Chord>>) -> Option<(
     }
 }
 
-fn shortcut_lookup_summary(winner: LookupWinner<'_>, theme: &Theme) -> Option<AnyElement> {
-    let row = |label: &str, note: &str| kit::row(label, Some(note), div(), theme).into_any_element();
+fn shortcut_lookup_summary(winner: LookupWinner<'_>, index: usize, theme: &Theme) -> Option<AnyElement> {
+    let row = |label: &str, note: &str| {
+        kit::row(label, Some(note), div(), theme)
+            .id(("shortcut-result", index))
+            .role(Role::Label)
+            .aria_label(label.to_owned())
+            .aria_description(note.to_owned())
+            .into_any_element()
+    };
     Some(match winner {
         LookupWinner::Editable(entry) => row(entry.label(), "From Settings. Search for this shortcut to edit it."),
         LookupWinner::ReadOnly { title, source } => row(
@@ -193,7 +201,7 @@ impl SettingsWindow {
             );
         }
         col = col.child(kit::footnote(
-            "Recorded shortcuts take priority over the host’s configuration. Type Ctrl+K, key:Escape or key:X to check a key or see how a sequence continues.",
+            "Recorded shortcuts take priority over the host’s configuration. Keys for one kind of pane, such as the file browser, are changed in init.lua. Type Ctrl+K, key:Escape or key:G to check a key or see how a sequence continues.",
             theme,
         ));
         if matches!(self.shortcut_map_stamp, Some((_, _, false))) {
@@ -203,13 +211,15 @@ impl SettingsWindow {
         if let Some(modes) = &self.shortcut_modes {
             col = col.child(kit::footnote(&modes.label(), theme));
         }
-        let chord = crate::keybind::parse_filter_chord(&self.shortcut_filter);
-        let active = self.shortcut_modes.as_ref().and_then(|modes| modes.lookup(chord.as_ref()?));
+        let (chord, active, scopes) = self.shortcut_filter_rows();
+        let has_scopes = !scopes.is_empty();
         let host_rows = active
             .as_ref()
             .unwrap_or(&self.host_bindings)
             .iter()
-            .filter(|row| row.matches(&query, chord.as_ref()))
+            .filter(|row| !row.is_scoped())
+            .filter(|row| row.matches(&self.shortcut_filter, chord.as_ref()))
+            .chain(scopes)
             .map(|row| {
                 self.row_with_search_mark(
                     &format!("host-binding:{}", row.note),
@@ -218,6 +228,9 @@ impl SettingsWindow {
                     div(),
                     theme,
                 )
+                .role(Role::Label)
+                .aria_label(row.title.clone())
+                .aria_description(row.note.clone())
                 .into_any_element()
             })
             .collect::<Vec<_>>();
@@ -227,7 +240,7 @@ impl SettingsWindow {
                 .child(kit::section_heading("Host bindings and overrides", true, theme))
                 .child(kit::card(theme, host_rows));
         }
-        if active.is_some() {
+        if active.is_some() && !has_scopes {
             return col.into_any_element();
         }
         if let Some(chord) = chord {
@@ -354,6 +367,21 @@ impl SettingsWindow {
         col.into_any_element()
     }
 
+    pub(super) fn shortcut_filter_rows(&self) -> (Option<Chord>, Option<Vec<InspectionRow>>, Vec<&InspectionRow>) {
+        let query = self.shortcut_filter.trim();
+        let chord = crate::keybind::parse_filter_chord(query);
+        let scopes: Vec<_> =
+            self.host_bindings.iter().filter(|row| row.is_scoped() && row.matches(query, chord.as_ref())).collect();
+        let exact = query.split_once(':').filter(|(prefix, _)| prefix.eq_ignore_ascii_case("key"));
+        let chord = if !scopes.is_empty() && (chord.is_some() || exact.is_some()) {
+            crate::server_keymap::block_global_chord(exact.map_or(query, |(_, key)| key.trim())).or(chord)
+        } else {
+            chord
+        };
+        let active = self.shortcut_modes.as_ref().and_then(|modes| modes.lookup(chord.as_ref()?));
+        (chord, active, scopes)
+    }
+
     fn shortcut_lookup(&self, chord: &Chord, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let resolved = self.effective_shortcuts.as_ref();
         let result = crate::keybind::lookup_chord(&self.data.shortcuts, chord, resolved);
@@ -371,7 +399,7 @@ impl SettingsWindow {
                 theme,
             ));
             for (index, (other, winner)) in result.alternatives.into_iter().enumerate() {
-                if let Some(row) = shortcut_lookup_summary(winner, theme) {
+                if let Some(row) = shortcut_lookup_summary(winner, index + 1, theme) {
                     col = col.child(shortcut_heading(index + 1, &other, theme)).child(kit::card(theme, vec![row]));
                 }
             }
@@ -384,7 +412,7 @@ impl SettingsWindow {
             let note = if competing {
                 "No shortcut matches these keys exactly."
             } else if resolved.is_some() {
-                "Unbound outside modes on this host."
+                "No global shortcut uses these keys on this host."
             } else {
                 "No local shortcut uses these keys."
             };
@@ -401,7 +429,7 @@ impl SettingsWindow {
                     (false, _) => "Runs locally",
                 };
                 rows.push(editable(entry, note, cx));
-            } else if let Some(row) = shortcut_lookup_summary(result.winner, theme) {
+            } else if let Some(row) = shortcut_lookup_summary(result.winner, 0, theme) {
                 rows.push(row);
             }
             if resolved.is_some() { "Shadowed in this workspace" } else { "Shadowed by another local shortcut" }

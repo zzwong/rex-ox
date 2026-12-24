@@ -22,7 +22,7 @@ releases, see [stable recipe pins][pins].
 
 ### Changed
 
-- Both clients now offer Rex API revisions r20 to r67. They use r67 with Rex 1.1.0-snapshot.3750 and r65 with Rex 1.1.0-preview.3. Stable Rex Server 1.0.1 still uses r31.
+- Both clients now offer Rex API revisions r20 to r69. They use r69 with Rex 1.1.0-preview.4, and stable Rex Server 1.0.1 still uses r31. At r69 in `rex-gui`, a file browser action bound to a single key in `init.lua` keeps that key in the browser. Sequences and mode keys can still run from any pane.
 - In `rex-gui`, a session with no tabs says "Nothing open in" and its name under a raised figure of the Rex Ox robot, and **New Tab** shows its shortcut.
 - In the main `rex-gui` workspace, you can drag an eligible tiled pane by its title or its icon, including the focused pane. Hovering over either shows one pill around both. With **Toolbar layout** set to **Left** or **Right**, dragging the pill moves the pane and dragging empty header space moves the window.
 - `rex-gui` shows a folder icon instead of the terminal icon for panes running Rex's file browser, and tab hover cards list them as **File Browser** instead of **Terminal**.

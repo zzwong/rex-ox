@@ -110,7 +110,7 @@ fn dispatched_back_and_forward_reach_the_peer() {
                 let (c, b) = (place("s", "t2", "c"), place("s", "t1", "b"));
                 ws.command_in(Command::NavigateBack, window, cx);
                 let update = rt.block_on(async {
-                    reply(&mut peer, "focus_history.reverse", json!({}), reverse_reply(12, &b)).await;
+                    reply(&mut peer, "server.focus_history.reverse", json!({}), reverse_reply(12, &b)).await;
                     reply(&mut peer, "session.view", json!({"session_id":"s"}), view("s", "t1", "b", 2)).await;
                     next_msg(&mut rx).await
                 });
@@ -216,7 +216,7 @@ async fn rejected_handoff_leaves_completion_to_the_gui() {
     let target = place("s", "t1", "b");
     let (back, _keep) = job(ctl.connection(), place("s", "t2", "c"), Step::Reverse(None));
     tokio::join!(back.run(&gate, &tx), async {
-        reply(&mut peer, "focus_history.reverse", json!({}), reverse_reply(12, &target)).await;
+        reply(&mut peer, "server.focus_history.reverse", json!({}), reverse_reply(12, &target)).await;
         reply(&mut peer, "session.view", json!({"session_id":"s"}), view("s", "t1", "b", 2)).await;
         drop(landed(&mut rx, &target, Some(12)).await);
     });
@@ -759,7 +759,7 @@ async fn cancelled_back_attach_does_not_claim_a_held_session() {
     let target = place("other", "t1", "x");
     let (back, keep) = job(ctl.connection(), place("s", "t2", "c"), Step::Reverse(None));
     tokio::join!(back.run(&gate, &tx), async {
-        reply(&mut peer, "focus_history.reverse", json!({}), reverse_reply(12, &target)).await;
+        reply(&mut peer, "server.focus_history.reverse", json!({}), reverse_reply(12, &target)).await;
         let attach = request(&mut peer, "session.attach", json!({"session_id":"other"})).await;
         drop(keep);
         answer(&mut peer, attach, json!({"view":view("other", "t1", "x", 2)})).await;

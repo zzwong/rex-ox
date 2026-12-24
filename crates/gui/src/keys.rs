@@ -240,6 +240,31 @@ fn route_with_alt_shift(k: &Keystroke, physical: Option<Physical>, alt_press_shi
     with(key)
 }
 
+pub(crate) struct BlockStroke {
+    pub wire: RexKey,
+    pub position: Option<&'static str>,
+    pub modifiers: Modifiers,
+}
+
+pub(crate) fn block_stroke(k: &Keystroke, physical: Option<Physical>) -> Option<BlockStroke> {
+    let modifiers = Modifiers { shift: physical.map_or(k.modifiers.shift, |p| p.shift), ..k.modifiers };
+    let position = physical.filter(|p| p.altgr.is_none()).and_then(|p| p.name);
+    let wire = match route(k, physical) {
+        Route::Key(key) => key,
+        Route::Text if k.key == "space" => RexKey::named("space"),
+        Route::Text => {
+            let mut chars = k.key_char.as_deref()?.chars();
+            let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+            if c.is_control() {
+                return None;
+            }
+            typed(c, physical)
+        }
+        Route::Ignore | Route::LiteralText(_) => return None,
+    };
+    Some(BlockStroke { wire, position, modifiers })
+}
+
 /// A resolved forward still uses the usual terminal routing for text and
 /// encoding, but a physical binding needs its final key named by position.
 pub fn route_forward(k: &Keystroke, physical: Option<Physical>, by_position: bool, is_held: bool) -> Route {
