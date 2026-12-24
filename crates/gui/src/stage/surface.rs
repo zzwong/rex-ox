@@ -103,6 +103,8 @@ pub struct Surface {
     // Pointer and gestures
     pub drag: Option<Drag>,
     pub file_drag: Option<Box<crate::workspace::file_drag::FileDrag>>,
+    /// Files held over the window from another app.
+    pub(crate) desktop_drag: Option<crate::workspace::insert_file::DesktopDrag>,
     /// Where the pointer last was over the stage, so pressing ctrl can light
     /// the link under a pointer that hasn't moved.
     pub pointer: Option<Point<Pixels>>,
@@ -187,6 +189,7 @@ impl Surface {
             ring: Default::default(),
             drag: None,
             file_drag: None,
+            desktop_drag: None,
             left_drag_release: None,
             tiled_focus_gate: None,
             tiled_drop_presentation: tiled_drag::Presentation::default(),

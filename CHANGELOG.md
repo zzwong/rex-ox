@@ -9,8 +9,18 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Added
+
+- In `rex-gui`, drop any number of files and folders on a terminal pane on This Computer to type their original paths. Before, folders and drops of more than 16 files were refused there.
+- In `rex-gui`, a thin blue outline marks the pane that will take files you drag from another app.
+
+### Changed
+
+- In `rex-gui`, dropping files on a terminal pane on This Computer types the paths of the files themselves. Before, Rex copied each file and typed the copy's path. Nothing is copied now, so a program you give the path to works on your file. Drops still copy when `rex-gui` can't confirm that the pane's server sees the same files, such as in a container.
+
 ### Fixed
 
+- In `rex-gui`, files you drop right after typing are no longer ignored when the pointer hasn't moved over the window in between.
 - In `rex-gui`, **Focus Next Pane** and **Focus Previous Pane** reach panes that a zoomed pane hides while a tab or pane is in its own window, and in the Quick Terminal. Moving to a hidden pane ends the zoom, as it already did in the ordinary window. Before, the commands skipped hidden panes, or did nothing if no other pane was showing.
 
 ## [1.9.0] - 2026-12-23

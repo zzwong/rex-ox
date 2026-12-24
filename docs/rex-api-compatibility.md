@@ -651,8 +651,10 @@ change. After its only tab moved, the source stayed listed, its view omitted
 
 ## Terminal drops from r49
 
-`rex-gui` 1.8.0 keeps the **Insert File…** upload path for file-only
-terminal drops. The server's `com.superlogical.terminal.drop` can copy a
+When `rex-gui` can confirm that a pane's server runs on this machine and sees
+the same files, a drop pastes the original paths and calls no drop or upload
+method. For other panes it keeps the **Insert File…** upload path for
+file-only drops. The server's `com.superlogical.terminal.drop` can copy a
 folder or more than 16 files and can paste a same-machine path without
 making a copy.
 
@@ -748,9 +750,9 @@ servers for This Computer and the saved remote host.
 | Selection | Current desktop path | `com.superlogical.terminal.drop` |
 | --- | --- | --- |
 | Three remote files | One `upload_begin` batch pastes three paths from terminal storage. | Three tar streams paste the same ordered names from terminal storage in a running program. |
-| One remote folder | Opens **Upload to Pane Folder…** confirmation. **Cancel** sends neither upload request and types nothing on either server. This Computer does not offer this confirmation for a drop. | One tar stream copies the folder, including a nested file and empty subfolder, and pastes the folder path. |
+| One remote folder | Opens **Upload to Pane Folder…** confirmation. **Cancel** sends neither upload request and types nothing on either server. | One tar stream copies the folder, including a nested file and empty subfolder, and pastes the folder path. |
 | 17 remote files | Shows a notice and sends no upload. | 17 serial tar streams copy the files and paste all 17 paths together. |
-| One file on This Computer | Uploads a copy and pastes its server storage path. | Pastes the readable original path with no stream and no copy. |
+| One file on This Computer | Pastes the original path with no upload and no copy. | Pastes the readable original path with no stream and no copy. |
 | Interrupt after sending one item and part of the next | Closing the second upload stream before its end marker closed the sibling with 1001. | The first stream had returned 1000. The second was closed before its end marker. |
 
 Each interruption was the first transfer in a separate lab. The upload

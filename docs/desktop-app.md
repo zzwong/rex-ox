@@ -1861,17 +1861,34 @@ If you switch panes, tabs, sessions or hosts, or Rex disconnects before
 the upload starts, the selection is no longer sent. If Rex doesn't confirm
 a started upload, check the pane before inserting again.
 
-On X11 and Wayland, you can also drop up to 16 files onto a local or remote
-terminal pane. Rex uploads a copy of each file, even on This Computer. It
-types the copies' escaped paths and a trailing space into the pane under
-the pointer, without asking or pressing Enter. Rex sends nothing
-if it can't confirm that the last pane you dragged over is still the target
-at release. If the file list arrives too late to identify that pane, try
-again and pause briefly over the pane before releasing.
+On X11 and Wayland, you can also drag files and folders from another app onto
+a terminal pane in the main window or the Quick Terminal. A thin blue outline
+marks the pane that will take them. The paths are typed there, escaped for a
+shell, with a space after each. Enter is not sent, and the focused pane keeps
+the focus.
 
-A drop that includes a folder asks to copy the whole selection with **Upload
-to Pane Folder…** instead. This works on remote panes. For a pane on This
-Computer, open **Upload to Pane Folder…** from the palette or pane menu.
+On This Computer, a drop types the original paths of any files and folders.
+Nothing is copied. A symbolic link types its own path, not its target's. The
+drop types nothing if a name isn't valid UTF-8 or contains a character that
+can't be typed safely, such as a line break or a mark that reverses text on
+screen. A notice names the file. A notice also says so when the paths are too
+long for one paste.
+
+Before typing an original path, `rex-gui` checks that the pane's server runs
+on this machine and sees the same files. The check takes up to a second, and
+keys you type in the meantime follow the paths. If the check fails, such as
+for a server in a container or behind a relay, Rex copies up to 16 files as
+it does for a remote pane. To copy a folder there, open **Upload to Pane
+Folder…** from the palette or pane menu.
+
+On a remote pane, you can drop up to 16 files. Rex uploads a copy of each and
+types the copies' paths. A drop that includes a folder asks to copy the whole
+selection with **Upload to Pane Folder…** instead.
+
+Nothing is typed or sent if `rex-gui` can't confirm that the last pane you
+dragged over is still the target. If the file list arrives too late to
+identify that pane, try again and pause briefly over the pane before
+releasing.
 
 ## Program Resume
 

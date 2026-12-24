@@ -334,6 +334,31 @@ fn a_file_drop_reserves_one_ordered_batch_for_the_unfocused_pane() {
 }
 
 #[::core::prelude::v1::test]
+fn a_connection_that_is_not_a_local_socket_gets_copies_whatever_the_row_says() {
+    with_fixture("a_connection_that_is_not_a_local_socket_gets_copies_whatever_the_row_says", |fixture, app| {
+        app.update(|cx| {
+            fixture
+                .window
+                .update(cx, |ws, _, _| {
+                    ws.local_server = ws.endpoint().to_owned();
+                    let mut view = next_view(ws);
+                    let row = &mut view["windows"][0]["layers"][0]["blocks"][1];
+                    row["creator_name"] = json!("com.superlogical.terminal");
+                    row["host_id"] = json!("h1");
+                    ws.on_view(view);
+                })
+                .unwrap();
+        });
+        fixture.drop_paths(app, std::slice::from_ref(&fixture.file));
+        let request = fixture.request(app);
+        assert_eq!(request["method"], UPLOAD);
+        assert!(!request.to_string().contains(fixture.file.parent().unwrap().to_str().unwrap()));
+        fixture.reply(&request, json!({"error": {"code": "refused", "message": "fixture"}}));
+        fixture.assert_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_file_list_without_a_native_release_cannot_target_the_current_pane() {
     with_fixture("a_file_list_without_a_native_release_cannot_target_the_current_pane", |fixture, app| {
         app.update(|cx| {
@@ -547,6 +572,14 @@ fn a_drop_of_seventeen_files_sends_nothing() {
 }
 
 fn drop_while_changing(name: &str, change: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)) {
+    drop_while_changing_then(name, change, |_, _| {});
+}
+
+fn drop_while_changing_then(
+    name: &str,
+    change: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    after: impl FnOnce(&mut Fixture, &mut TestApp),
+) {
     with_fixture(name, |fixture, app| {
         // Hold the file inspection until the workspace changes.
         let (unblock, blocked) = std::sync::mpsc::channel();
@@ -562,6 +595,7 @@ fn drop_while_changing(name: &str, change: impl FnOnce(&mut Workspace, &mut Wind
                 })
                 .unwrap();
         });
+        after(fixture, app);
         unblock.send(()).unwrap();
         fixture.wait(app, |ws| ws.toast.as_ref().is_some_and(|toast| toast.text == DROP_STOPPED));
         fixture.assert_drop_rejected(app);
@@ -600,6 +634,22 @@ fn a_drop_stops_when_its_pane_moves_to_another_tab() {
             }],
         }));
         ws.on_view(view);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_drop_stops_when_its_pane_becomes_unavailable_even_if_it_comes_back() {
+    let name = "a_drop_stops_when_its_pane_becomes_unavailable_even_if_it_comes_back";
+    let leave_and_return = |ws: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        ws.settle_pane_availability();
+        let gone = json!({"state": "unavailable", "reason": "plugin_crashed", "message": "fixture"});
+        for payload in [json!({"block_id": "b2", "availability": gone}), json!({"block_id": "b2"})] {
+            ws.on_block_availability(ws.accepted_epoch(), &payload, cx);
+            assert_eq!(ws.pane_availability("b2").is_some(), payload["availability"].is_object());
+        }
+    };
+    drop_while_changing_then(name, leave_and_return, |fixture, app| {
+        assert_eq!(fixture.request(app)["method"], "session.view", "a pane that comes back refreshes the view");
     });
 }
 
