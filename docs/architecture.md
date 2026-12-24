@@ -320,5 +320,7 @@ host screen.
   geometry changes.
 
 The [application root](../crates/tui/src/app.rs) orders events and performs
-host I/O, while the [core stream supervisor](../crates/core/src/stream.rs)
-handles bounded data delivery and cancellation.
+host I/O. [`events.rs`](../crates/tui/src/app/events.rs) applies the control
+connection's events, and the
+[core stream supervisor](../crates/core/src/stream.rs) handles bounded data
+delivery and cancellation.
