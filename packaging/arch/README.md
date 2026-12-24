@@ -24,9 +24,9 @@ with `release verify-asset` support. Run makepkg as an ordinary user.
 ```sh
 cd packaging/arch
 makepkg -s --verifysource
-gh release verify-asset v1.8.0 rex-ox-1.8.0-linux-x86_64.tar.gz --repo zzwong/rex-ox
+gh release verify-asset v1.9.0 rex-ox-1.9.0-linux-x86_64.tar.gz --repo zzwong/rex-ox
 makepkg -s
-sudo pacman -U ./rex-ox-bin-1.8.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./rex-ox-bin-1.9.0-1-x86_64.pkg.tar.zst
 pacman -Qkk rex-ox-bin
 pacman -Qo /usr/bin/rex-gui /usr/bin/rex-tui
 rex-gui --version
@@ -56,15 +56,16 @@ previous package file. Close both clients and repeat the build and
 
 The x86-64 check used an Arch container with pacman 7.1.0. The container
 normally excludes documentation. The check enabled it for the file
-audit. With both release archives verified, makepkg built 1.7.0 and
-1.8.0. Pacman installed, upgraded, downgraded and removed the package.
-Each audit found 41 files and no changes. The installed 1.8.0 binaries
-matched the archive and both reported the release version. The refusal
-of an unmanaged executable, the settings fixture, package ownership,
-shared libraries and installed desktop entry validation were not repeated;
-they were last checked with 1.5.0 and 1.6.0. Launcher and live session checks
-were not repeated; they were last run with 1.4.0 on X11 and GNOME Wayland
-with Rex Server 1.0.1. Other architectures have no qualification.
+audit. With both release archives verified, makepkg built 1.8.0 and
+1.9.0. Pacman installed, upgraded, downgraded and removed the package.
+Each audit found 41 files and no changes. The installed binaries matched
+their release archives. Both clients reported `1.9.0 (89263f4)` after a
+clean install and after the upgrade. The refusal of an unmanaged
+executable, the settings fixture, package ownership, shared libraries
+and installed desktop entry validation were not repeated; they were last
+checked with 1.5.0 and 1.6.0. Launcher and live session checks were not
+repeated; they were last run with 1.4.0 on X11 and GNOME Wayland with
+Rex Server 1.0.1. Other architectures have no qualification.
 
 For each new stable release, verify the asset first. Update `pkgver`
 and `sha256sums`, reset `pkgrel` to 1 and repeat the checks above in a
