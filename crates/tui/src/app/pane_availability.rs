@@ -370,6 +370,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dropped_report_reads_the_view_again() {
+        let (mut app, mut peer, mut msgs, _listener, mut events) = connect_listening(47, view(1, None)).await;
+        for (seq, pane) in [(2, Some(crashed())), (3, None)] {
+            app.on_server_event(
+                1,
+                seq,
+                &json!({"type": "event_dropped", "payload":
+                {"event_type": "block_availability_changed", "session_id": "s", "size": 70000}}),
+            );
+            let read = next(&mut peer).await;
+            assert_eq!(read["method"], "session.view");
+            // Rex raises the view's revision with every availability change.
+            peer.send(json!({"type": "response", "id": read["id"], "seq": seq,
+                "payload": {"view": view(seq, pane.clone())}}))
+                .await;
+            while app.attachment.view().revision() < seq {
+                let msg = tokio::time::timeout(Duration::from_secs(3), msgs.recv()).await.unwrap().unwrap();
+                assert!(app.deliver_msg(msg, &mut events).is_none());
+            }
+            assert_eq!(app.pane_availability("pane").is_some(), pane.is_some());
+        }
+    }
+
+    #[tokio::test]
     async fn a_pane_that_starts_unavailable_says_why_and_takes_no_input() {
         let mut first = view(1, Some(json!({"state": "hibernating", "reason": "fixture_reason"})));
         first["windows"][0]["layers"][0]["blocks"][1]["availability"] = crashed();

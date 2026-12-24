@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::event::ServerEvent;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// A line of text.
@@ -141,8 +143,8 @@ pub fn decline(call_id: &str, why: &str) -> Value {
 
 /// The refusal a passive client can send if addressed directly.
 pub fn decline_interactive_request(event: &Value, why: &str) -> Option<Value> {
-    match event["type"].as_str()? {
-        "client_prompt_requested" | "client_perform_requested" | "client_call_requested" => {
+    match ServerEvent::of(event)? {
+        ServerEvent::PromptRequested | ServerEvent::PerformRequested | ServerEvent::CallRequested => {
             let id = event["payload"]["call_id"].as_str().filter(|id| !id.is_empty())?;
             Some(decline(id, why))
         }

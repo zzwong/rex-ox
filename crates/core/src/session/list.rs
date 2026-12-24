@@ -5,9 +5,12 @@ use std::collections::HashSet;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-use crate::control::{
-    self, Control, OneShotError, ProbeError,
-    dropped::{DroppedState, SnapshotRecovery},
+use crate::{
+    control::{
+        self, Control, OneShotError, ProbeError,
+        dropped::{DroppedState, SnapshotRecovery},
+    },
+    event::{ServerEvent, SessionEvent},
 };
 
 use super::SOURCE_READ_TIMEOUT;
@@ -230,16 +233,16 @@ impl SessionList {
         self.seq = seq;
         let before = self.entries.clone();
         let p = &ev["payload"];
-        match ev["type"].as_str() {
-            Some("session_created") => {
+        match ServerEvent::of(ev) {
+            Some(ServerEvent::SessionCreated) => {
                 if let Some(e) = entry(&p["session"])
                     && !self.entries.iter().any(|s| s.id == e.id)
                 {
                     self.entries.push(e);
                 }
             }
-            Some("session_destroyed") => self.entries.retain(|s| p["session_id"] != s.id.as_str()),
-            Some("session_moved") => {
+            Some(ServerEvent::SessionDestroyed) => self.entries.retain(|s| p["session_id"] != s.id.as_str()),
+            Some(ServerEvent::SessionMoved) => {
                 let Some(at) = self.entries.iter().position(|s| p["session_id"] == s.id.as_str()) else {
                     return false;
                 };
@@ -250,7 +253,7 @@ impl SessionList {
                     .unwrap_or(self.entries.len());
                 self.entries.insert(to, moved);
             }
-            Some("session_event") => {
+            Some(ServerEvent::Session) => {
                 if let Some(label) = p["event"]["payload"]["label"].as_str()
                     && let Some(s) = self.entries.iter_mut().find(|s| p["session_id"] == s.id.as_str())
                 {
@@ -287,9 +290,9 @@ impl SessionList {
     }
 
     pub fn tracks(ev: &Value) -> bool {
-        match ev["type"].as_str() {
-            Some("session_created" | "session_destroyed" | "session_moved") => true,
-            Some("session_event") => ev["payload"]["event"]["type"] == "session_label_changed",
+        match ServerEvent::of(ev) {
+            Some(ServerEvent::SessionCreated | ServerEvent::SessionDestroyed | ServerEvent::SessionMoved) => true,
+            Some(ServerEvent::Session) => SessionEvent::of(&ev["payload"]["event"]) == Some(SessionEvent::LabelChanged),
             _ => false,
         }
     }

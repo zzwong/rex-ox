@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     control::{self, Control, OneShotError, ProbeError},
+    event::ServerEvent,
     server::{self, Target},
 };
 
@@ -218,7 +219,9 @@ pub struct SyncedHostRecord {
 }
 
 pub fn parse_hosts_changed(ev: &Value) -> Option<String> {
-    (ev["type"].as_str() == Some("hosts_changed")).then(|| ev["payload"]["hash"].as_str().map(str::to_owned)).flatten()
+    (ServerEvent::of(ev) == Some(ServerEvent::HostsChanged))
+        .then(|| ev["payload"]["hash"].as_str().map(str::to_owned))
+        .flatten()
 }
 
 /// Prefer a usable endpoint, but keep a refused address visible for repair
