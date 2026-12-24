@@ -30,6 +30,7 @@ pub mod server;
 pub mod session;
 pub mod ssh;
 pub mod stream;
+pub mod terminal_drop;
 pub mod tunnel;
 pub mod upload;
 pub mod version;

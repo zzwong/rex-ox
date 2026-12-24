@@ -34,6 +34,9 @@ pub const GENERATED_SESSION_NAME: Qualified = Qualified::new(&[20..=69]);
 /// **Show Pane in Its Own Window** needs keys addressed to the shown pane.
 pub const PANE_WINDOW: Qualified = Qualified::new(&[20..=20, 24..=24, 30..=69]);
 
+/// The server copies dropped files and folders to a terminal's machine and types their paths.
+pub const TERMINAL_DROP: Qualified = Qualified::new(&[51..=69]);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,6 +47,7 @@ mod tests {
             ("UNDO_CLOSE_TIMED", UNDO_CLOSE_TIMED),
             ("GENERATED_SESSION_NAME", GENERATED_SESSION_NAME),
             ("PANE_WINDOW", PANE_WINDOW),
+            ("TERMINAL_DROP", TERMINAL_DROP),
         ] {
             assert!(qualified.contains(API_REVISION), "{name} is not qualified at r{API_REVISION}");
         }
