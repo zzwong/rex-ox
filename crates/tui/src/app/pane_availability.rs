@@ -51,9 +51,7 @@ impl App {
         let origin = self.pending_focus_block().map(str::to_owned).or_else(|| self.focused_block())?;
         match *request {
             FocusRequest::NextPane { wrap } | FocusRequest::PreviousPane { wrap } => {
-                let placement = crate::layout::place_window(window, self.pane_area());
-                let ids: Vec<&str> =
-                    placement.layers.iter().flat_map(|l| l.panes.iter().map(|(id, _)| id.as_str())).collect();
+                let ids = focus_direction::pane_order(Window::of(window));
                 focus_direction::cycle(&ids, &origin, matches!(request, FocusRequest::NextPane { .. }), wrap)
                     .map(str::to_owned)
             }
@@ -779,6 +777,23 @@ mod tests {
         assert_eq!(app.relative_focus_target(&left).as_deref(), Some("l"));
         let (app, _peer, _msgs) = connect(47, float_view("l", Some("l"))).await;
         assert_eq!(app.relative_focus_target(&right).as_deref(), Some("r"));
+    }
+
+    #[tokio::test]
+    async fn a_next_or_previous_prediction_ignores_zoom() {
+        let next = FocusRequest::NextPane { wrap: true };
+        let previous = FocusRequest::PreviousPane { wrap: true };
+        let mut fullscreen_float = float_view("f", None);
+        fullscreen_float["windows"][0]["zoomed_block_id"] = json!("f");
+        for (view, expected_next, expected_previous) in [
+            (float_view("l", Some("l")), "r", "f"),
+            (float_view("r", Some("r")), "f", "l"),
+            (fullscreen_float, "l", "r"),
+        ] {
+            let (app, _peer, _msgs) = connect(47, view).await;
+            assert_eq!(app.relative_focus_target(&next).as_deref(), Some(expected_next));
+            assert_eq!(app.relative_focus_target(&previous).as_deref(), Some(expected_previous));
+        }
     }
 
     fn split(direction: &str, ratio: f64, before: Value, after: Value) -> Value {

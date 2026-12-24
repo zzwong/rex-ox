@@ -342,26 +342,35 @@ fn relative_focus_away_from_an_unavailable_pane_leaves_typing_for_the_new_pane()
 
 #[::core::prelude::v1::test]
 fn relative_focus_toward_an_unavailable_pane_discards_typing() {
-    with_test_workspace(module_path!(), "relative_focus_toward_an_unavailable_pane_discards_typing", |owner, cx| {
-        let (rt, mut peer) = attach(owner, cx, two_pane_view(1, "shell", Some(crashed())));
-        owner
-            .update(cx, |ws, _, cx| {
-                ws.submit_focus(FocusRequest::NextPane { wrap: true });
-                ws.send_key(RexKey::typed('x'), cx);
-            })
-            .unwrap();
-        let focus = any_next(&rt, &mut peer);
-        assert_eq!(focus["method"], "session.focus_next_pane");
-        answer(&rt, &mut peer, &focus, json!({"revision": 2}));
-        nothing_sent(&rt, &mut peer);
-        owner
-            .update(cx, |ws, _, _| {
-                assert!(ws.apply_view(two_pane_view(2, "pane", Some(crashed()))));
-                assert!(ws.pane_availability("pane").is_some());
-            })
-            .unwrap();
-        nothing_sent(&rt, &mut peer);
-    });
+    // Rex moves to a pane hidden by zoom too.
+    for zoomed in [None, Some("shell")] {
+        with_test_workspace(
+            module_path!(),
+            "relative_focus_toward_an_unavailable_pane_discards_typing",
+            move |owner, cx| {
+                let mut first = two_pane_view(1, "shell", Some(crashed()));
+                first["windows"][0]["tiled_zoomed_block_id"] = json!(zoomed);
+                let (rt, mut peer) = attach(owner, cx, first);
+                owner
+                    .update(cx, |ws, _, cx| {
+                        ws.submit_focus(FocusRequest::NextPane { wrap: true });
+                        ws.send_key(RexKey::typed('x'), cx);
+                    })
+                    .unwrap();
+                let focus = any_next(&rt, &mut peer);
+                assert_eq!(focus["method"], "session.focus_next_pane");
+                answer(&rt, &mut peer, &focus, json!({"revision": 2}));
+                nothing_sent(&rt, &mut peer);
+                owner
+                    .update(cx, |ws, _, _| {
+                        assert!(ws.apply_view(two_pane_view(2, "pane", Some(crashed()))));
+                        assert!(ws.pane_availability("pane").is_some());
+                    })
+                    .unwrap();
+                nothing_sent(&rt, &mut peer);
+            },
+        );
+    }
 }
 
 #[::core::prelude::v1::test]

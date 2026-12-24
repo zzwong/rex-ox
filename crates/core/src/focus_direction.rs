@@ -106,6 +106,23 @@ pub fn cycle<'a>(ids: &[&'a str], origin: &str, forward: bool, wrap: bool) -> Op
     next.copied()
 }
 
+/// The panes Rex steps through for next and previous: the tiled layout, then
+/// floating layers back to front. Zoom hides panes without taking them out.
+pub fn pane_order(window: Window<'_>) -> Vec<&str> {
+    let mut panes = Vec::new();
+    for layer in open_layers(window) {
+        place(&layer["layout"], Rect::UNIT, &mut panes);
+    }
+    panes.into_iter().map(|(id, _)| id).collect()
+}
+
+fn open_layers(window: Window<'_>) -> impl Iterator<Item = &Value> {
+    let layers = window.raw()["layers"].as_array().map_or(&[][..], Vec::as_slice);
+    let (tiled, rest): (Vec<_>, Vec<_>) =
+        layers.iter().filter(|layer| layer["state"] != "minimized").partition(|layer| layer["kind"] == "tiled");
+    tiled.into_iter().chain(rest)
+}
+
 struct Candidate<'a> {
     order: usize,
     id: &'a str,
@@ -127,12 +144,8 @@ pub fn target<'a>(
     eligible: impl Fn(&str) -> bool,
     recent: &[&str],
 ) -> Option<&'a str> {
-    let layers = window.raw()["layers"].as_array()?;
     let mut panes = Vec::new();
-    for layer in layers.iter().filter(|l| l["kind"] == "tiled").chain(layers.iter().filter(|l| l["kind"] != "tiled")) {
-        if layer["state"] == "minimized" || only_layer.is_some_and(|id| layer["layer_id"] != id) {
-            continue;
-        }
+    for layer in open_layers(window).filter(|layer| only_layer.is_none_or(|id| layer["layer_id"] == id)) {
         let rect =
             if only_layer.is_some() || layer["kind"] == "tiled" { Some(Rect::UNIT) } else { Rect::bounds(layer) };
         if let Some(rect) = rect {
@@ -326,6 +339,19 @@ mod tests {
                 assert_eq!(cycle(ids, "gone", forward, wrap), None);
             }
         }
+    }
+
+    #[test]
+    fn pane_order_puts_floats_last_and_leaves_out_only_minimized_layers() {
+        let float = |id: &str, state: &str| json!({"kind": "floating", "layout": {"block_id": id}, "state": state});
+        let tab = json!({"zoomed_block_id": "f", "tiled_zoomed_block_id": "b", "layers": [
+            float("f", "normal"),
+            {"kind": "tiled", "layout": ABC.view()},
+            float("hidden", "minimized"),
+            float("g", "normal"),
+        ]});
+        assert_eq!(pane_order(Window::of(&tab)), ["a", "b", "c", "f", "g"]);
+        assert!(pane_order(Window::of(&json!({}))).is_empty());
     }
 
     #[test]
