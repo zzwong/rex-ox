@@ -3382,13 +3382,30 @@ server's upload folder. It also counts the outline's pixels while a drag is
 over the pane, after it leaves, after Escape on GNOME, and after a release
 outside the window.
 
-On the remote server, the driver reads the uploaded files back and checks
-their bytes. For a folder-only or mixed drop, it checks both upload methods
-and the PTYs on both servers before confirmation and after **Cancel**. It
-also holds the file list until after release. If the host stays the same, the
-path is typed once in the release pane. Across a host switch, a toast shows
-and neither server gets an upload or input. On r20 the remote folder drop
-still requires a newer server. To compare an older binary, `--baseline`
+The driver also holds the file list until after release. If the host stays
+the same, the path is typed once in the release pane. Across a host switch,
+a toast shows and neither server gets an upload or input.
+
+On the remote server, the driver reads the copied files back and checks
+their bytes, and counts the requests that `rex-gui` sent. From r51 it drops
+files, a folder, a mix and 17 files, and each drop must be one
+`terminal.drop` with no upload, question, card or notice left behind. It then
+slows the relay to 512 KiB a second. The card must show while an 8 MiB folder
+copies and go once the path is typed, and nothing may be typed after
+**Cancel**. A file dropped while that folder copies must be uploaded and
+typed first. At a Bash prompt it drops the same mix twice and expects the
+second copy under new names. Last, it makes the shell's folder read-only. A
+file must then go through the upload, and a folder must leave a card with
+Rex's reason and no upload.
+
+Run it with snapshot.3468 at `--revision 55`, and again at
+`--revision 51 --api-revision 51`. With newer fixtures, give `--revision` the
+server's own revision, up to the client's newest.
+
+Below r51, 17 files must give a notice. For a folder-only or mixed drop, the
+driver checks both upload methods and the PTYs on both servers before
+confirmation and after **Cancel**. On r20 the remote folder drop still
+requires a newer server. To compare an older binary, `--baseline`
 expects file drops to open the copying confirmation remotely and to do
 nothing apart from a toast on This Computer. Both servers and the display
 stop at teardown; review captured images and clips before sharing.
@@ -3428,8 +3445,8 @@ any stream opens.
 
 The JSON lines record copy locations, byte and PTY checks, close codes
 and directory counts. The probe checks for remaining processes and
-removes each lab directory after teardown. To compare the current GUI
-behavior, run [`file_drop.py`](#check-insert-file-by-desktop-drop) with
+removes each lab directory after teardown. To check what `rex-gui` does with
+the method, run [`file_drop.py`](#check-insert-file-by-desktop-drop) with
 the same fixture and the desktop's default revision on both backends.
 See [the measured results](rex-api-compatibility.md#terminal-drops-from-r49).
 
