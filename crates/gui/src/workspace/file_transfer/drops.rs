@@ -4,7 +4,10 @@
 use std::rc::Rc;
 
 use futures::future::BoxFuture;
-use rex_core::terminal_drop::{DropPlan, Failure};
+use rex_core::{
+    terminal_drop::{DropPlan, Failure},
+    upload,
+};
 use tokio::sync::oneshot;
 
 use super::*;
@@ -81,15 +84,20 @@ fn refusal(why: &str) -> String {
 
 fn unread(e: &anyhow::Error) -> String {
     match e.downcast_ref::<fs_transfer::OverLimit>() {
-        Some(over) if over.limit == terminal_drop::LIMITS.content => "One drop carries at most 1 GiB.".to_owned(),
-        Some(_) => "One drop carries at most 25,000 files and folders.".to_owned(),
+        Some(over) if over.limit == terminal_drop::LIMITS.content => "A drop can copy up to 1 GiB.".to_owned(),
+        Some(_) => "A drop can copy up to 25,000 files and folders.".to_owned(),
         None => reason(e),
     }
 }
 
+/// The files as an upload sends them, if Rex would take them all.
+fn uploadable(paths: &[PathBuf]) -> Option<Vec<upload::Outgoing>> {
+    upload::outgoing(paths).ok().filter(|files| files.iter().all(|file| file.size <= upload::MAX_FILE))
+}
+
 /// A drop's card once it has ended.
 pub(super) fn ended(label: &Label, outcome: Outcome) -> (String, Option<String>, Tone) {
-    let nothing = |why: &str| Some(format!("{why} Nothing was inserted."));
+    let nothing = |why: &str| Some(format!("{why} Nothing was typed."));
     let (text, detail, tone) = match outcome {
         Outcome::Drop(DropEnd::Typed { skipped }) => {
             let left_out = match skipped {
@@ -103,7 +111,7 @@ pub(super) fn ended(label: &Label, outcome: Outcome) -> (String, Option<String>,
         Outcome::Drop(DropEnd::PaneClosed) => ("Drop stopped", nothing("The pane closed."), Tone::Failed),
         Outcome::Drop(DropEnd::Stopped(why)) | Outcome::Failed(why) => ("Drop failed", nothing(&why), Tone::Failed),
         Outcome::Disconnected => ("Drop stopped", nothing("The connection to Rex changed."), Tone::Failed),
-        Outcome::Cancelled => ("Drop cancelled", Some("Nothing was inserted.".to_owned()), Tone::Plain),
+        Outcome::Cancelled => ("Drop cancelled", Some("Nothing was typed.".to_owned()), Tone::Plain),
         _ => (
             "Drop sent, but its outcome is unknown",
             Some("Rex didn't confirm it and it wasn't sent again. Check the pane first.".to_owned()),
@@ -114,11 +122,18 @@ pub(super) fn ended(label: &Label, outcome: Outcome) -> (String, Option<String>,
 }
 
 impl Workspace {
-    /// Reads the dropped files, checks the target once more, and copies them.
+    /// Whether another transfer keeps a drop from starting in this window.
+    pub(in crate::workspace) fn transfer_busy(&self, cx: &App) -> bool {
+        self.transfer_exit_pending(cx) || self.file_transfer.running().is_some()
+    }
+
+    /// Reads the dropped files, checks the target once more, and copies them. With `uploads`, they are uploaded as
+    /// **Insert File…** does if Rex refuses the drop.
     pub(in crate::workspace) fn run_drop(
         &mut self,
         target: Rc<FileTarget>,
         paths: Vec<PathBuf>,
+        uploads: bool,
         cx: &mut Context<Self>,
     ) {
         if self.transfer_exit_pending(cx) {
@@ -143,9 +158,11 @@ impl Workspace {
         let commit = Arc::new(TransferCommit::default());
         let (read, plan) = oneshot::channel();
         let (send, sending) = oneshot::channel::<BoxFuture<'static, Result<(), Failure>>>();
+        let (refuse, refused) = oneshot::channel();
         let task = self.rt.spawn({
             let commit = commit.clone();
             async move {
+                let again = uploads.then(|| paths.clone());
                 let plan = match tokio::task::spawn_blocking(move || DropPlan::new(&paths)).await? {
                     Ok(plan) => plan,
                     Err(e) => return Ok(Outcome::Drop(DropEnd::NotRead(unread(&e)))),
@@ -155,9 +172,17 @@ impl Workspace {
                 // Only the window can start the copy, in the turn that checks the pane.
                 let Ok(sending) = sending.await else { return Ok(Outcome::Cancelled) };
                 let result = sending.await;
+                if let (Err(Failure::Refused(_)), Some(paths)) = (&result, again)
+                    && let Some(files) = tokio::task::spawn_blocking(move || uploadable(&paths)).await?
+                    && refuse.send(files).is_ok()
+                {
+                    // The window ends this job in the turn that starts the upload.
+                    return std::future::pending().await;
+                }
                 Ok(if commit.cancelled() { Outcome::Cancelled } else { Outcome::of_drop(result, skipped) })
             }
         });
+        let mut answered = seen.clone();
         let id = self.start_job(target.pane.connection, label, seen, commit.clone(), task, cx);
         self.file_transfer.quiet = Some(id);
         cx.spawn(async move |this, cx| {
@@ -184,10 +209,27 @@ impl Workspace {
                 let sending = terminal_drop::send_on_connection(terminal, plan, commit, progress);
                 let _ = send.send(Box::pin(sending));
             });
+            let Ok(files) = refused.await else { return };
+            let _ = this.update(cx, |ws, cx| {
+                if !ws.file_transfer.is_running(id) {
+                    return;
+                }
+                ws.file_transfer.job = None;
+                if target.is_current_drop(ws) {
+                    ws.upload_dropped_files(&target, files, cx);
+                } else {
+                    ws.toast(DROP_STOPPED, true);
+                }
+                cx.notify();
+            });
         })
         .detach();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(QUIET).await;
+            if uploads {
+                // An upload shows no card, so none may appear while Rex can still refuse the drop.
+                let _ = answered.wait_for(|p| p.phase != Phase::Preparing).await;
+            }
             let _ = this.update(cx, |ws, cx| {
                 if ws.file_transfer.quiet.take_if(|quiet| *quiet == id).is_some() {
                     cx.notify();
