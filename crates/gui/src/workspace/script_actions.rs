@@ -1,9 +1,11 @@
 use gpui_kit::{Context, Window};
-use rex_core::{block_actions, control};
 use serde_json::{Value, json};
 
-use super::{Command, Msg, SwitchIntent, Workspace, link_consent};
+use super::{Command, SwitchIntent, Workspace, link_consent};
 use crate::{commands::Scope, keybind::KeyPress};
+use block_calls::ActionCall;
+
+pub(super) mod block_calls;
 
 pub(crate) enum ActionOrigin<'a> {
     Key(Option<&'a KeyPress>),
@@ -76,11 +78,21 @@ impl Workspace {
                 ActionOrigin::Palette => self.command_from_action(cmd, intent, window, cx),
             }
         } else if !self.mode_action(action, args.as_ref()) {
-            let block = self.target_block();
-            if block.as_deref().is_some_and(|block| self.run_block_action(block, action, args.as_ref(), &origin)) {
+            let named = self.surface.target.clone().or_else(|| self.typing_pane().map(str::to_owned));
+            // Rex refuses arguments for a pane's own action, and says so through `client.action`.
+            if args.is_none()
+                && let Some(block) = &named
+                && self.call_block_action(ActionCall {
+                    action: action.to_owned(),
+                    block: block.clone(),
+                    from_key: matches!(origin, ActionOrigin::Key(_)),
+                    target: None,
+                })
+            {
                 cx.notify();
                 return;
             }
+            let block = named.or_else(|| self.target_block());
             let origin = match origin {
                 ActionOrigin::Key(_) => "key",
                 ActionOrigin::Palette => "palette",
@@ -145,54 +157,21 @@ impl Workspace {
                 }
                 None
             };
-            if self.run_block_action(&block, action, args.as_ref(), &origin) {
-                self.redraw_entered_stage(cx);
-                return;
-            }
-            let origin = match origin {
-                ActionOrigin::Key(_) => "key",
-                ActionOrigin::Palette => "palette",
+            let call = ActionCall {
+                action: action.to_owned(),
+                block,
+                from_key: matches!(origin, ActionOrigin::Key(_)),
+                target: target.clone(),
             };
-            let mut payload =
-                json!({"action": action, "origin": origin, "session_id": self.shown_id(), "block_id": block});
-            if let Some(args) = args {
-                payload["args"] = args;
+            let mut payload = call.client_action(self.shown_id());
+            if args.is_some() || !self.call_block_action(call) {
+                if let Some(args) = args {
+                    payload["args"] = args;
+                }
+                self.queue_script_action(payload, target);
             }
-            self.queue_script_action(payload, target);
         }
         self.redraw_entered_stage(cx);
-    }
-
-    /// Runs an action of the pane's type. `client.action` would hold back keys for a text field it opens.
-    fn run_block_action(&self, block: &str, action: &str, args: Option<&Value>, origin: &ActionOrigin<'_>) -> bool {
-        // Rex refuses arguments for a published action, and says so through `client.action`.
-        if args.is_some() {
-            return false;
-        }
-        let Some((connection, ctl)) = self.forward_connection().zip(self.installed_control()) else { return false };
-        let view = self.snapshot();
-        let Some(creator) = view.block(block).and_then(|b| b.creator()) else { return false };
-        let find = match origin {
-            ActionOrigin::Key(_) => block_actions::for_key,
-            ActionOrigin::Palette => block_actions::published,
-        };
-        let Some(found) = self.creators.applied_list(connection).and_then(|list| find(list, creator, action)) else {
-            return false;
-        };
-        let mut payload = json!({"session_id": self.shown_id(), "block_id": block, "method": found.method});
-        if let Some(args) = found.args {
-            payload["args"] = args;
-        }
-        // The ordered queue would hold later commands until the field closes.
-        let (answer, tx) = (ctl.request_on_connection(connection, "block.method", payload), self.msg_tx.clone());
-        self.rt.spawn(async move {
-            if let Err(error) = answer.await
-                && let Some(text) = block_action_refusal(found.title.as_deref(), &error)
-            {
-                let _ = tx.send(Msg::Status(text));
-            }
-        });
-        true
     }
 
     /// Enters or leaves a keymap mode. False for any other action.
@@ -272,21 +251,6 @@ impl Workspace {
             self.command_in_with_intent(cmd, intent, window, cx);
         }
     }
-}
-
-/// What to say when Rex refuses a block action. A field can stay open past the deadline, so no answer isn't a refusal.
-fn block_action_refusal(title: Option<&str>, error: &anyhow::Error) -> Option<String> {
-    if control::is_outcome_unknown(error) {
-        return None;
-    }
-    let reason = match control::rpc_error(error) {
-        // Rex can repeat the code at the start of its message.
-        Some((code, message)) => {
-            message.strip_prefix(code).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(message).to_owned()
-        }
-        None => format!("{error:#}"),
-    };
-    Some(title.map_or_else(|| reason.clone(), |title| format!("{title}: {reason}")))
 }
 
 /// Whether a command picks the agent socket that signs every SSH connection

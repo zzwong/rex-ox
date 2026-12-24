@@ -462,6 +462,7 @@ pub struct Workspace {
     keymap_changed_pending: Option<(String, Option<String>)>,
     /// The block creators the server last listed on the current connection.
     creators: rex_core::refresh::CreatorCache,
+    block_calls: script_actions::block_calls::BlockCalls,
     pub key_state: crate::server_keymap::KeyState,
     key_repeat: Option<(RepeatKey, KeyRepeat)>,
     key_press_generation: u64,

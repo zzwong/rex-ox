@@ -23,8 +23,10 @@ fn commands_view(floating: bool) -> Value {
     let presented = &mut view["windows"][1];
     let layer = &mut presented["layers"][0];
     layer["layer_id"] = json!("presented-tiled");
-    let target = json!({"block_id": TARGET, "flavor":"com.superlogical.terminal.shell"});
-    let sibling = json!({"block_id": ALT, "flavor":"com.superlogical.terminal.shell"});
+    let target = json!({"block_id": TARGET, "flavor":"com.superlogical.terminal.shell",
+        "creator_name":"com.superlogical.terminal"});
+    let sibling = json!({"block_id": ALT, "flavor":"com.superlogical.terminal.shell",
+        "creator_name":"com.superlogical.terminal"});
     if floating {
         layer["layout"] = json!({"block_id": ALT});
         layer["blocks"] = json!([sibling]);

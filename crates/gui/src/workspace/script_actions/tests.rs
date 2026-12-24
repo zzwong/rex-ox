@@ -47,7 +47,7 @@ fn servers_cannot_choose_the_ssh_agent() {
 const WAIT: Duration = Duration::from_secs(3);
 
 /// Shows a pane of the lab block type, and has the window's cached list publish its actions.
-fn show_lab_block(ws: &mut Workspace) -> mpsc::UnboundedReceiver<Msg> {
+pub(super) fn show_lab_block(ws: &mut Workspace) -> mpsc::UnboundedReceiver<Msg> {
     show_pane(ws, "com.example.lab");
     let connection = ws.accepted_epoch();
     let revision = ws.current_control_revision().unwrap();
@@ -84,44 +84,30 @@ async fn next(peer: &mut TestPeer) -> Value {
 }
 
 #[test]
-fn a_block_action_runs_as_one_method_call_that_holds_nothing_back() {
-    with_test_workspace(
-        module_path!(),
-        "a_block_action_runs_as_one_method_call_that_holds_nothing_back",
-        |handle, cx| {
+fn a_block_action_runs_as_one_method_call_on_its_pane() {
+    with_test_workspace(module_path!(), "a_block_action_runs_as_one_method_call_on_its_pane", |handle, cx| {
+        for (action, call) in
+            [("ask", json!({"method": "ask"})), ("ten", json!({"method": "bump", "args": {"by": 10}}))]
+        {
             let (rt, mut peer, session, _notices) = handle
                 .update(cx, |ws, window, cx| {
                     let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
-                    let _ordered = start_ordered_worker(ws, &rt);
+                    ws.creators = Default::default();
                     let notices = show_lab_block(ws);
-                    ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);
-                    ws.call_ordered("fixture.after", json!({}));
-                    ws.run_action("com.example.lab.ten", None, ActionOrigin::Key(None), false, window, cx);
+                    let name = format!("com.example.lab.{action}");
+                    ws.run_action(&name, None, ActionOrigin::Key(None), false, window, cx);
                     (rt, peer, ws.shown_id().to_owned(), notices)
                 })
                 .unwrap();
             rt.block_on(async {
-                let mut seen = Vec::new();
-                for _ in 0..3 {
-                    let rpc = next(&mut peer).await;
-                    seen.push((rpc["method"].as_str().unwrap().to_owned(), rpc["payload"].clone()));
-                }
-                seen.sort_by_key(|(method, payload)| (method.clone(), payload["method"].to_string()));
-                assert_eq!(
-                    seen,
-                    [
-                        ("block.method".into(), json!({"session_id": session, "block_id": "b1", "method": "ask"})),
-                        (
-                            "block.method".into(),
-                            json!({"session_id": session, "block_id": "b1", "method": "bump", "args": {"by": 10}})
-                        ),
-                        ("fixture.after".into(), json!({})),
-                    ]
-                );
+                let rpc = next(&mut peer).await;
+                let mut expected = call;
+                (expected["session_id"], expected["block_id"]) = (json!(session), json!("b1"));
+                assert_eq!((&rpc["method"], &rpc["payload"]), (&json!("block.method"), &expected));
                 assert!(timeout(Duration::from_millis(150), request(&mut peer)).await.is_err());
             });
-        },
-    );
+        }
+    });
 }
 
 #[test]

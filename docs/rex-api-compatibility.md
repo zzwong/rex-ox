@@ -419,7 +419,7 @@ back all behavior on that build.
 | r66 | Adds guest data access for blocks on another server. An empty `server.pairing.admit` request changed from `revision_too_low` to `bad_request` at r66. The notes add `guests` to pairing status; with no guests, the field was absent. A synthetic **Paired Devices** test keeps guests out of the list, including when pairing is `on` with no paired devices. |
 | r67 | According to the notes, two local HTTP routes let a server open the guest connection on behalf of a client. Neither client uses guest access. The lab did not open a guest connection. |
 | r68 | `server.focus_history.reverse` is the new name for `focus_history.reverse`. **Navigate Back** and drag focus restoration in `rex-gui` use the new name from r68. `rex-tui` still uses the alias. |
-| r69 | `client.keymap` marks a binding that belongs to a block type with `block_type`. `rex-gui` leaves that key to a pane of that type and skips the binding elsewhere. `rex-tui` does not read `client.keymap`. Both clients leave the keys and action metadata in the block descriptions unused. See [Block keys from r69](#block-keys-from-r69). |
+| r69 | `client.keymap` marks a binding that belongs to a block type with `block_type`. `rex-gui` leaves that key to a pane of that type and skips the binding elsewhere. `rex-tui` does not read `client.keymap`. For a key the user bound, `rex-gui` also reads the `action` metadata of block methods. Neither client uses their `keys`. See [Block keys from r69](#block-keys-from-r69). |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -574,12 +574,22 @@ in its filename field. Sequences and mode keys can still run from any pane.
 
 When a sequence, a mode key or a binding without `block_type` names an
 action, `rex-gui` looks for it in the `actions` that `block_creator.list`
-gives for the focused pane's type. If the action is there and the binding
-has no arguments, `rex-gui` calls its method with `block.method` and any
-arguments Rex fixed for it. It sends the call once, outside the queue for
-ordered requests. A refusal shows the action's title and Rex's reason. All
-other server actions go through `client.action`, and so does a pane action
-before the first list arrives.
+gives for the pane's type. If the action is there and the binding has no
+arguments, `rex-gui` calls its method with `block.method` and any arguments
+Rex fixed for it. It sends the call once, outside the queue for ordered
+requests. All other server actions go through `client.action`. So does a
+pane action while the list isn't fresh, because a plugin reload can change
+what the action runs and Rex looks it up in its current list.
+
+The action goes to the pane that typing would go to. After a click that is
+the clicked pane, even before Rex's new view arrives. After a relative move
+such as **Focus Next Pane**, or during a session switch, the pane isn't
+known yet, and the action goes through `client.action`. In the Quick
+Terminal, an action is dropped with the same notice as a key while a late
+focus move leaves the pane in doubt.
+
+A refusal shows the action's title and Rex's reason. If Rex reports a
+timeout, the notice asks the user to check for changes before trying again.
 
 The difference matters for an action that opens a text field in its pane,
 as a Lua block can. Rex holds later `client.key` requests on the connection
@@ -589,6 +599,16 @@ the field. `block.method` doesn't hold them. On 1.1.0-snapshot.3788 and
 then typed into its field. Rex can also handle a key before the method if
 both arrive together: with no gap on a local socket, 4 of 40 keys went to
 the block instead of the field. With a gap of 2 ms, none of 40 did.
+
+Rex can also run two `block.method` calls out of order. With **Select Next
+Item** and **Open** sent to the file browser with no gap on a local socket,
+**Open** ran first in 27 of 40 tries on 1.1.0-snapshot.3788 and 23 of 40 on
+1.1.0-preview.4. `client.action` kept the order every time. `rex-gui`
+therefore holds each of these calls until the one before it on the
+connection is answered, for at most 250 ms after that one was sent. A text
+field gives no answer while it is open, so the limit keeps the next action
+from waiting for it. Typing and the queue for ordered requests don't wait. A
+reconnect drops the calls that were still waiting.
 
 A block type can keep an action out of `actions`, as a Lua method with
 `palette = false` does on 1.1.0-snapshot.3788. From r69 the list still
@@ -617,9 +637,14 @@ Known limits:
   1.1.0-preview.4 hold later keys on the connection until a text field
   opened that way closes. A key the block type defines itself doesn't hold
   them, and neither does a sequence.
-- If no answer comes in 15 seconds, `rex-gui` shows nothing, because a text
-  field in the pane can stay open longer. If Rex refuses the action or it
-  fails after that, the user gets no notice.
+- If no answer comes in 15 seconds, or the connection is lost first,
+  `rex-gui` shows nothing. A text field in the pane can stay open longer than
+  that. If Rex refuses the action or it fails after that, the user gets no
+  notice.
+- Text typed right after a second action can reach the pane before that
+  action does, because typing doesn't wait for it.
+- An action that went through `client.action` can still be running when the
+  next one goes out as `block.method`.
 
 Rex reports `block_type: "com.superlogical.fs"` for this binding. It
 matches the pane's `creator_name`, not its `com.superlogical.fs.browser`
@@ -1018,11 +1043,16 @@ SHA-256. This is a change of the build, not of a revision.
 
 At r43 and newer `rex-gui` compares the `generation` in
 `block_creators_changed` and in `block_creator.list` replies with the
-applied one. A new attachment, a different generation, a reconnect, an
-`event_dropped` gap or a panel asking for the list starts one
-`block_creator.list` read. Several notices in a burst share one read, and a
-notice during a read causes at most one follow-up. A reply from another
-connection or an older request is dropped. Below r43 it refreshes the list
+applied one. The first attachment, every reconnect, a different generation
+and an `event_dropped` gap each start a `block_creator.list` read. So does a
+feature that needs the list when there is no fresh one. Switching sessions
+on the same connection doesn't. Several notices in a burst share one read,
+and a notice during a read causes at most one follow-up. A reply from
+another connection or an older request is dropped. A list is fresh until a
+notice, a gap or a reconnect starts a read, and again once that read
+succeeds. If the read and any follow-up fail, the list stays stale until the
+next read. Only block actions need a fresh list; other features keep using
+the last one read on the connection. Below r43 it refreshes the list
 on the per-session `creator_changed` event and ignores
 `block_creators_changed`. `rex-tui` keeps no creator list; it checks the
 list before each transfer or forward that needs a creator and reports when

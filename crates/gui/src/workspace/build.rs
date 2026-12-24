@@ -394,6 +394,7 @@ impl Workspace {
             keymap_in_flight: None,
             keymap_changed_pending: None,
             creators: rex_core::refresh::CreatorCache::new(),
+            block_calls: Default::default(),
             key_state: Default::default(),
             key_repeat: None,
             key_press_generation: 0,

@@ -289,6 +289,33 @@ impl Workspace {
         });
     }
 
+    /// Whether a queued or relative move has yet to name the pane that input follows.
+    pub(super) fn input_pane_unnamed(&self) -> bool {
+        self.pending_pane_focus().is_some_and(|focus| focus.block.is_none())
+            || self.focus_order.pane_input_pending(self.accepted_epoch())
+    }
+
+    /// The pane a fresh key goes to now. None while a relative move, a switch or an unpainted view leaves that open.
+    pub(super) fn typing_pane(&self) -> Option<&str> {
+        let undoing = self
+            .ordered_tx
+            .as_ref()
+            .is_some_and(|tx| tx.undo_input.admit(|run| run.is_some_and(|run| run.guards_input(self))));
+        if !undoing
+            && let Some(click) = &self.local_pane_focus
+            && self.handed_off_click(click.pending_reply().as_ref()).is_some()
+        {
+            return click.block.as_deref();
+        }
+        let block = self.chosen_pane()?;
+        let settled = if self.displayed.awaiting_view_paint() {
+            self.can_address_painted_key(block)
+        } else {
+            !self.session_input_paused() && !self.switch_input_waiting() && !self.input_pane_unnamed()
+        };
+        (settled && !undoing).then_some(block)
+    }
+
     // Confirmation can precede both the last queued key and the first paint of the chosen pane.
     fn clicked_key_focus(&self, pending: Option<&FocusReply>) -> Option<FocusReply> {
         let choice = self.local_pane_focus.as_ref()?;
@@ -308,6 +335,16 @@ impl Workspace {
         }
     }
 
+    /// The clicked pane that a key follows while its view or an earlier focus move is still on its way.
+    fn handed_off_click(&self, pending: Option<&FocusReply>) -> Option<FocusReply> {
+        let handing_off = if self.displayed.awaiting_view_paint() {
+            self.displayed.prompt_refresh()
+        } else {
+            self.focus_order.pane_input_pending(self.accepted_epoch())
+        };
+        handing_off.then(|| self.clicked_key_focus(pending)).flatten()
+    }
+
     fn send_ordinary_key(
         &mut self,
         key: RexKey,
@@ -322,15 +359,9 @@ impl Workspace {
             return;
         }
         let refreshing = self.displayed.awaiting_view_paint();
-        let handing_off = if refreshing {
-            self.displayed.prompt_refresh()
-        } else {
-            self.focus_order.pane_input_pending(self.accepted_epoch())
-        };
-        if handing_off
-            && key.action == "press"
+        if key.action == "press"
             && prefix.is_empty()
-            && let Some(focus) = self.clicked_key_focus(reply.as_ref())
+            && let Some(focus) = self.handed_off_click(reply.as_ref())
         {
             self.send_key_after_focus_on(self.accepted_epoch(), key, prefix, physical, Some(focus));
             self.note_pane_key();
@@ -362,9 +393,7 @@ impl Workspace {
         let connection = self.terminal_key_connection();
         let focus = self.pending_pane_focus();
         let focus_queued = self.focus_order.pending(self.accepted_epoch());
-        if focus.is_some_and(|focus| focus.block.is_none())
-            || self.focus_order.pane_input_pending(self.accepted_epoch())
-        {
+        if self.input_pane_unnamed() {
             self.send_key_after_focus_on(connection, key, prefix, physical, reply);
             self.note_pane_key();
             return;
