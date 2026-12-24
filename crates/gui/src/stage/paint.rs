@@ -249,7 +249,7 @@ impl Workspace {
             content_mask,
             (origin, size(m.cell_w, m.line_h), grid.map_or(0.0, |g| g.fraction)),
             frame,
-            frame.is_some_and(|f| extends_paper(f, mode)),
+            if frame.is_some_and(|f| extends_paper(f, mode)) { mode } else { PanePaddingColor::Off },
             theme.bg,
             header,
         ) {

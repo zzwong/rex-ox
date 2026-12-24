@@ -65,6 +65,7 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, finishing **Welcome** during a session switch closes its session only after you land in a session that still exists and Rex confirms there is no other work or client using the walkthrough session.
 - In `rex-gui`, if a question is open when a switch to another host finishes, the keys you press no longer go to the new terminal behind it. A question about closing something on the old host then goes away by itself, and nothing is closed.
 - In `rex-gui`, when a tab, pane or session can't be closed, the message says what wasn't closed in plain words instead of naming a Rex API method. If something changed after you confirmed, it names the command to choose again.
+- In `rex-gui`, with **Fill with program colors** set to **Automatic**, the cursor in the file browser's rename field no longer stretches to the bottom of the pane. Colors in a full-screen program's top and bottom rows now fill the padding above and below only when they cover the whole row, and the sides still follow each row. **Always** fills from every row, as before.
 - In `rex-gui`, Powerline separators join prompt colors without gaps, even when you increase **Line height**. The app draws them itself, even if your font has them.
 
 ## [1.8.0] - 2026-12-22
