@@ -128,7 +128,8 @@ impl<'a> DroppedState<'a> {
             | SessionEvent::WindowLabelChanged
             | SessionEvent::WindowCreated
             | SessionEvent::WindowClosed
-            | SessionEvent::BlockClosed => session().map(Self::View),
+            | SessionEvent::BlockClosed
+            | SessionEvent::AvailabilityChanged => session().map(Self::View),
             SessionEvent::CreatorChanged => Some(Self::Creators),
             SessionEvent::Block if fields["creator_name"] == "com.superlogical.terminal" => {
                 let (session, block) = (session()?, id("block_id")?);
@@ -145,10 +146,7 @@ impl<'a> DroppedState<'a> {
                 };
                 Some(Self::Terminal { session, block, field })
             }
-            SessionEvent::Block
-            | SessionEvent::ActiveWindowChanged
-            | SessionEvent::AvailabilityChanged
-            | SessionEvent::ClientConnected => None,
+            SessionEvent::Block | SessionEvent::ActiveWindowChanged | SessionEvent::ClientConnected => None,
         }
     }
 }
@@ -190,9 +188,12 @@ mod tests {
         Some(match fields["event_type"].as_str()? {
             "session_created" | "session_destroyed" | "session_moved" => DroppedState::Sessions,
             "session_label_changed" => DroppedState::SessionLabel(session()?),
-            "session_view_changed" | "window_label_changed" | "window_created" | "window_closed" | "block_closed" => {
-                DroppedState::View(session()?)
-            }
+            "session_view_changed"
+            | "window_label_changed"
+            | "window_created"
+            | "window_closed"
+            | "block_closed"
+            | "block_availability_changed" => DroppedState::View(session()?),
             "hosts_changed" => DroppedState::Hosts,
             "keymap_changed" => DroppedState::Keymap,
             "block_creators_changed" | "creator_changed" => DroppedState::Creators,
@@ -262,6 +263,7 @@ mod tests {
                 "title_changed",
                 Some(DroppedState::Terminal { session: "s", block: "b", field: TerminalState::Title }),
             ),
+            ("block_availability_changed", "", Some(DroppedState::View("s"))),
             ("block_event", "ports_changed", Some(DroppedState::Ports { session: "s", block: "b" })),
             ("block_creators_changed", "", Some(DroppedState::Creators)),
             ("creator_changed", "", Some(DroppedState::Creators)),
