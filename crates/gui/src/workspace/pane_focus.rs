@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 
 use rex_core::{
     control::{self, Control},
-    focus_direction::Direction,
+    focus_direction::{self, Direction},
     session::{self, FocusRequest},
     view::SessionView,
 };
@@ -735,18 +735,11 @@ impl Workspace {
             }
             FocusRequest::NextPane { wrap } | FocusRequest::PreviousPane { wrap } => {
                 let origin = self.stage_focused_block().filter(|id| displayed(id))?;
-                let area = self.surface.stage_area;
-                let area = if area.size.width.as_f32() > 0.0 && area.size.height.as_f32() > 0.0 {
-                    area
-                } else {
-                    gpui_kit::Bounds::new(
-                        gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(0.0)),
-                        gpui_kit::size(gpui_kit::px(1000.0), gpui_kit::px(1000.0)),
-                    )
-                };
-                let stage = crate::split::place_window(self.stage_tab()?.raw(), area, self.gap());
-                let ids = stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
-                relative::cycle(&ids, origin, matches!(request, FocusRequest::NextPane { .. }), wrap).map(str::to_owned)
+                let blocks = self.directional_blocks();
+                let mut ids = focus_direction::pane_order(self.stage_tab()?);
+                ids.retain(|id| blocks.get(id) == Some(&super::presenters::Presenter::Main));
+                focus_direction::cycle(&ids, origin, matches!(request, FocusRequest::NextPane { .. }), wrap)
+                    .map(str::to_owned)
             }
             FocusRequest::NextWindow { wrap } | FocusRequest::PreviousWindow { wrap } => {
                 let tab = self.relative_tab_choice(request, wrap)?;
@@ -757,7 +750,7 @@ impl Workspace {
     }
 
     fn relative_tab_choice(&self, request: &FocusRequest, wrap: bool) -> Option<String> {
-        relative::cycle(
+        focus_direction::cycle(
             &self.shown_tab_order(),
             self.main_tab_id()?,
             matches!(request, FocusRequest::NextWindow { .. }),
@@ -773,14 +766,8 @@ impl Workspace {
                 self.relative_tab_choice(&request, wrap).map(FocusRequest::Window)
             }
             _ if self.main_window_input_pending() => None,
-            FocusRequest::Direction { .. } => self.relative_focus_block(&request).map(FocusRequest::Block),
-            FocusRequest::NextPane { wrap } | FocusRequest::PreviousPane { wrap } => {
-                let displayed = |pane: &str| self.surface_presents(super::presenters::Presenter::Main, pane);
-                let origin = self.stage_focused_block().filter(|id| displayed(id))?;
-                let stage = crate::split::place_window(self.stage_tab()?.raw(), self.surface.stage_area, self.gap());
-                let ids = stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
-                relative::cycle(&ids, origin, matches!(request, FocusRequest::NextPane { .. }), wrap)
-                    .map(|block| FocusRequest::Block(block.to_owned()))
+            FocusRequest::Direction { .. } | FocusRequest::NextPane { .. } | FocusRequest::PreviousPane { .. } => {
+                self.relative_focus_block(&request).map(FocusRequest::Block)
             }
         }
     }
@@ -789,9 +776,10 @@ impl Workspace {
         if self.post_restore.is_some() {
             return;
         }
-        let directional = matches!(call.selection(), Some(FocusRequest::Direction { .. }));
-        let relative_pane = directional
-            || matches!(call.selection(), Some(FocusRequest::NextPane { .. } | FocusRequest::PreviousPane { .. }));
+        let directional = matches!(
+            call.selection(),
+            Some(FocusRequest::Direction { .. } | FocusRequest::NextPane { .. } | FocusRequest::PreviousPane { .. })
+        );
         let call = match call {
             FocusCall::Select { session, request } => {
                 let Some(request) = self.addressed_focus(request) else { return };
@@ -853,14 +841,7 @@ impl Workspace {
             self.choose_main_tab(tab);
             self.sync_main_tab_shelf();
         }
-        let hold_target = relative_pane
-            .then(|| {
-                surface.clone().or_else(|| {
-                    let block = block.as_deref()?;
-                    self.directional_block_target(super::presenters::Presenter::Main, block)
-                })
-            })
-            .flatten();
+        let hold_target = surface.clone().filter(|_| directional);
         let mut completed = self.expect_focus_target(block, None, Some(main));
         completed.surface = surface;
         completed.directional = directional;

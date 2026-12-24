@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Fixed
+
+- In `rex-gui`, **Focus Next Pane** and **Focus Previous Pane** reach panes that a zoomed pane hides while a tab or pane is in its own window, and in the Quick Terminal. Moving to a hidden pane ends the zoom, as it already did in the ordinary window. Before, the commands skipped hidden panes, or did nothing if no other pane was showing.
+
 ## [1.9.0] - 2026-12-23
 
 ### Added

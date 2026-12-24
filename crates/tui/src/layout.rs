@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use rex_core::{
     session::{PaneResize, create::Direction},
-    view::Window,
+    view::{Window, first_leaf, last_leaf},
 };
 use serde_json::Value;
 
@@ -276,7 +276,7 @@ fn place(window: &Value, area: Rect, honor_zoom: bool) -> Placement {
             let label = window["focused_block_id"]
                 .as_str()
                 .and_then(find_block)
-                .or_else(|| first_leaf(node).as_deref().and_then(find_block))
+                .or_else(|| first_leaf(node).and_then(find_block))
                 .and_then(|b| b["label"].as_str())
                 .unwrap_or_default()
                 .to_owned();
@@ -328,8 +328,8 @@ fn place_node(node: &Value, r: Rect, p: &mut Layer) {
             p.borders.push(Border {
                 line: Line::Horizontal { x: r.x, y: r.y + a, len: r.w },
                 direction: "vertical",
-                before,
-                after,
+                before: before.to_owned(),
+                after: after.to_owned(),
                 start: r.y,
                 len: r.h,
             });
@@ -344,28 +344,14 @@ fn place_node(node: &Value, r: Rect, p: &mut Layer) {
             p.borders.push(Border {
                 line: Line::Vertical { x: r.x + a, y: r.y, len: r.h },
                 direction: "horizontal",
-                before,
-                after,
+                before: before.to_owned(),
+                after: after.to_owned(),
                 start: r.x,
                 len: r.w,
             });
         }
         place_node(&split["after"], Rect { x: r.x + a + 1, w: b, ..r }, p);
     }
-}
-
-fn first_leaf(node: &Value) -> Option<String> {
-    node["block_id"].as_str().map(str::to_owned).or_else(|| {
-        let split = node.get("split")?;
-        first_leaf(&split["before"]).or_else(|| first_leaf(&split["after"]))
-    })
-}
-
-fn last_leaf(node: &Value) -> Option<String> {
-    node["block_id"].as_str().map(str::to_owned).or_else(|| {
-        let split = node.get("split")?;
-        last_leaf(&split["after"]).or_else(|| last_leaf(&split["before"]))
-    })
 }
 
 /// Splits `n` cells into before and after parts with one border cell between.

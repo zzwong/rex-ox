@@ -93,6 +93,73 @@ fn quick_terminal_directional_focus_reaches_a_zoom_hidden_tile() {
     focus_out_of_zoom("quick_terminal_directional_focus_reaches_a_zoom_hidden_tile", "quick", "tiled_zoomed_block_id");
 }
 
+/// Rex steps through TARGET, ALT and the floating card in that order, whichever of them is zoomed.
+fn step_through_zoom(
+    name: &'static str,
+    open: fn(&mut Workspace, &mut Context<Workspace>),
+    cases: &[(&'static str, &'static str, bool, &'static str)],
+) {
+    for &(field, zoomed, forward, expected) in cases {
+        with_focus_test(name, move |owner, cx| {
+            let (rt, mut peer, messages) = owner
+                .update(cx, |ws, _, cx| {
+                    let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                    let mut view = zoom_view(field);
+                    view["windows"][1][field] = json!(zoomed);
+                    view["windows"][1]["focused_block_id"] = json!(zoomed);
+                    show_test_snapshot(ws, view);
+                    let messages = start_ordered_worker(ws, &rt);
+                    open(ws, cx);
+                    assert_eq!(ws.stage_focused_block(), Some(zoomed));
+                    ws.command(Command::CyclePane(forward), cx);
+                    (rt, peer, messages)
+                })
+                .unwrap();
+            check_focus_request(owner, cx, &rt, &mut peer, messages, expected);
+        });
+    }
+}
+
+const STEPS: &[(&str, &str, bool, &str)] = &[
+    ("tiled_zoomed_block_id", TARGET, true, ALT),
+    ("tiled_zoomed_block_id", TARGET, false, "card-pane"),
+    ("tiled_zoomed_block_id", ALT, false, TARGET),
+    ("zoomed_block_id", "card-pane", true, TARGET),
+    ("zoomed_block_id", "card-pane", false, ALT),
+];
+
+#[::core::prelude::v1::test]
+fn next_and_previous_pane_ignore_zoom_beside_a_tab_window() {
+    step_through_zoom(
+        "next_and_previous_pane_ignore_zoom_beside_a_tab_window",
+        |ws, cx| {
+            present(ws, "peer", cx);
+        },
+        STEPS,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn next_and_previous_pane_ignore_zoom_in_the_quick_terminal() {
+    step_through_zoom(
+        "next_and_previous_pane_ignore_zoom_in_the_quick_terminal",
+        |ws, _| pin_test_quick_tab(ws),
+        STEPS,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn next_and_previous_pane_skip_a_pane_in_its_own_window() {
+    step_through_zoom(
+        "next_and_previous_pane_skip_a_pane_in_its_own_window",
+        |ws, cx| {
+            ws.open_test_presenter_scope(Scope::Layer { tab: "presented".into(), layer: "card".into() }, cx);
+            assert!(ws.lent_pane_presenter("card-pane").is_some());
+        },
+        &[("tiled_zoomed_block_id", TARGET, true, ALT), ("tiled_zoomed_block_id", TARGET, false, ALT)],
+    );
+}
+
 #[::core::prelude::v1::test]
 fn tab_window_directional_focus_reaches_a_tile_from_a_fullscreen_float() {
     with_focus_test("tab_window_directional_focus_reaches_a_tile_from_a_fullscreen_float", |owner, cx| {

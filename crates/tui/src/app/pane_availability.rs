@@ -49,24 +49,11 @@ impl App {
         let view = self.attachment.raw_view();
         let window = self.active_window()?;
         let origin = self.pending_focus_block().map(str::to_owned).or_else(|| self.focused_block())?;
-        let cycle = |ids: &[&str], forward: bool, wrap: bool| -> Option<String> {
-            let at = ids.iter().position(|id| *id == origin)?;
-            if ids.len() < 2 {
-                return None;
-            }
-            let next = if forward {
-                ids.get(at + 1).or_else(|| wrap.then(|| ids.first()).flatten())
-            } else {
-                at.checked_sub(1).and_then(|i| ids.get(i)).or_else(|| wrap.then(|| ids.last()).flatten())
-            };
-            next.map(|id| (*id).to_owned())
-        };
         match *request {
             FocusRequest::NextPane { wrap } | FocusRequest::PreviousPane { wrap } => {
-                let placement = crate::layout::place_window(window, self.pane_area());
-                let ids: Vec<&str> =
-                    placement.layers.iter().flat_map(|l| l.panes.iter().map(|(id, _)| id.as_str())).collect();
-                cycle(&ids, matches!(request, FocusRequest::NextPane { .. }), wrap)
+                let ids = focus_direction::pane_order(Window::of(window));
+                focus_direction::cycle(&ids, &origin, matches!(request, FocusRequest::NextPane { .. }), wrap)
+                    .map(str::to_owned)
             }
             FocusRequest::Direction { direction, wrap } => {
                 let window = Window::of(window);
@@ -78,19 +65,11 @@ impl App {
                 let windows = view["windows"].as_array()?;
                 let ids: Vec<&str> = windows.iter().filter_map(|w| w["window_id"].as_str()).collect();
                 let active = view["active_window_id"].as_str()?;
-                let at = ids.iter().position(|id| *id == active)?;
-                if ids.len() < 2 {
-                    return None;
-                }
                 let forward = matches!(request, FocusRequest::NextWindow { .. });
-                let next = if forward {
-                    ids.get(at + 1).or_else(|| wrap.then(|| ids.first()).flatten())?
-                } else {
-                    at.checked_sub(1).and_then(|i| ids.get(i)).or_else(|| wrap.then(|| ids.last()).flatten())?
-                };
+                let next = focus_direction::cycle(&ids, active, forward, wrap)?;
                 windows
                     .iter()
-                    .find(|w| w["window_id"].as_str() == Some(*next))
+                    .find(|w| w["window_id"].as_str() == Some(next))
                     .and_then(|w| w["focused_block_id"].as_str())
                     .map(str::to_owned)
             }
@@ -798,6 +777,23 @@ mod tests {
         assert_eq!(app.relative_focus_target(&left).as_deref(), Some("l"));
         let (app, _peer, _msgs) = connect(47, float_view("l", Some("l"))).await;
         assert_eq!(app.relative_focus_target(&right).as_deref(), Some("r"));
+    }
+
+    #[tokio::test]
+    async fn a_next_or_previous_prediction_ignores_zoom() {
+        let next = FocusRequest::NextPane { wrap: true };
+        let previous = FocusRequest::PreviousPane { wrap: true };
+        let mut fullscreen_float = float_view("f", None);
+        fullscreen_float["windows"][0]["zoomed_block_id"] = json!("f");
+        for (view, expected_next, expected_previous) in [
+            (float_view("l", Some("l")), "r", "f"),
+            (float_view("r", Some("r")), "f", "l"),
+            (fullscreen_float, "l", "r"),
+        ] {
+            let (app, _peer, _msgs) = connect(47, view).await;
+            assert_eq!(app.relative_focus_target(&next).as_deref(), Some(expected_next));
+            assert_eq!(app.relative_focus_target(&previous).as_deref(), Some(expected_previous));
+        }
     }
 
     fn split(direction: &str, ratio: f64, before: Value, after: Value) -> Value {

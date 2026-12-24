@@ -1,4 +1,4 @@
-use super::{Command, cycle, move_session_payload, move_tab_payload};
+use super::{Command, move_session_payload, move_tab_payload};
 use crate::workspace::{
     Ordered,
     tests::{show_test_snapshot, with_test_workspace},
@@ -464,13 +464,4 @@ fn sessions_move_one_place_and_stop_at_the_ends() {
     assert_eq!(move_session_payload(&ids, "c", true), None, "the last session can't go down");
     assert_eq!(move_session_payload(&["a"], "a", true), None);
     assert_eq!(move_session_payload(&ids, "gone", true), None, "a session the list doesn't have");
-}
-
-#[::core::prelude::v1::test]
-fn sessions_cycle_around_the_list() {
-    let ids = ["a", "b", "c"];
-    assert_eq!(cycle(&ids, "c", true), Some("a"));
-    assert_eq!(cycle(&ids, "a", false), Some("c"));
-    assert_eq!(cycle(&["a"], "a", true), None);
-    assert_eq!(cycle(&ids, "z", true), None);
 }

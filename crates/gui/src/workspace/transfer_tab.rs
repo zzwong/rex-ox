@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use rex_core::focus_direction;
+
 use super::{keyboard::PressId, *};
 use crate::{
     attention::TabTransfer,
@@ -365,7 +367,8 @@ impl Workspace {
             .map(|entry| entry.id.as_str())
             .filter(|id| *id == shown || !self.ending.contains(*id))
             .collect();
-        let destination = command_dispatch::cycle(&ids, shown, forward).ok_or(TabMoveUnavailable::NoOtherSession)?;
+        let destination =
+            focus_direction::cycle(&ids, shown, forward, true).ok_or(TabMoveUnavailable::NoOtherSession)?;
         Ok((tab, destination))
     }
 
