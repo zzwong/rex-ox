@@ -1,16 +1,16 @@
 {
-  "tag": "v1.8.0",
-  "commit": "dfbc0dfb579aa72c16b8a3ec3651392f074ec68b",
+  "tag": "v1.9.0",
+  "commit": "89263f4db9986fa7823687d19db969eea8646b10",
   "amd64": {
-    "deb": "rex-ox_1.8.0-1_amd64.deb",
-    "deb_sha256": "f9fb051213351bce33ed77efbceae351e2d623f7c950281909f40123e1915b42",
-    "tar": "rex-ox-1.8.0-linux-x86_64.tar.gz",
-    "tar_sha256": "52061a2238a9b37d27e7c94851bf0c256c02559c7ab15dae8dbcb4874282ce1b"
+    "deb": "rex-ox_1.9.0-1_amd64.deb",
+    "deb_sha256": "64829cecb8bac68ea4a3618d47d27512fbf857feee38b23aaa13e6929b9c53b4",
+    "tar": "rex-ox-1.9.0-linux-x86_64.tar.gz",
+    "tar_sha256": "179996c4dfb4cd113ad0c2999a3699ee7e686130fdc081e6f2d0334a5a95639a"
   },
   "arm64": {
-    "deb": "rex-ox_1.8.0-1_arm64.deb",
-    "deb_sha256": "77c6c60970a4e5c337658b9208a0f18ee9b6616561b676e8e90cc788d2b6df8f",
-    "tar": "rex-ox-1.8.0-linux-aarch64.tar.gz",
-    "tar_sha256": "d0ed1bc20f4391d683b11544147cf921f2d780adcc6b5dc0fe9dbaee2fb42445"
+    "deb": "rex-ox_1.9.0-1_arm64.deb",
+    "deb_sha256": "150e9a8ebce5cc19b4b3ebff490b4a38aef5a12d9a6ebf593be58d6e01f3d8be",
+    "tar": "rex-ox-1.9.0-linux-aarch64.tar.gz",
+    "tar_sha256": "76077b773093e9ad8c2d5a520de7fb94ce95cf0deead23c30e4cc331c9ba9b3c"
   }
 }
