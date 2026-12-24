@@ -577,11 +577,9 @@ action, `rex-gui` looks for it in the `actions` that `block_creator.list`
 gives for the focused pane's type. If the action is there and the binding
 has no arguments, `rex-gui` calls its method with `block.method` and any
 arguments Rex fixed for it. It sends the call once, outside the queue for
-ordered requests. A refusal shows the action's title and Rex's reason. If
-no answer comes in 15 seconds, `rex-gui` shows nothing, because a text
-field in the pane can stay open longer. All other server actions go
-through `client.action`, and so does a pane action before the first list
-arrives.
+ordered requests. A refusal shows the action's title and Rex's reason. All
+other server actions go through `client.action`, and so does a pane action
+before the first list arrives.
 
 The difference matters for an action that opens a text field in its pane,
 as a Lua block can. Rex holds later `client.key` requests on the connection
@@ -592,9 +590,36 @@ then typed into its field. Rex can also handle a key before the method if
 both arrive together: with no gap on a local socket, 4 of 40 keys went to
 the block instead of the field. With a gap of 2 ms, none of 40 did.
 
-A Lua method with `palette = false` is not in `actions`, so a sequence
-bound to it still uses `client.action`. If it opens a text field, the field
-gets no keys from this client.
+A block type can keep an action out of `actions`, as a Lua method with
+`palette = false` does on 1.1.0-snapshot.3788. From r69 the list still
+describes it in the method's `action` field, under the method's name. A key
+uses that field when `actions` doesn't have the name, because the user chose
+the action by binding it. The command palette must not use it: it also holds
+actions that need text, such as **Rename**, and movement in a list.
+
+A pane's action follows the session server's list even when another host
+runs the pane. The list holds only the session server's own block types,
+each with that server's `host_id`. The pane has the other server's
+`host_id`, and its `host` is a `hosts.list` record ID, so neither matches a
+row. Rex uses the same list for `client.action`: with two private servers on
+1.1.0-snapshot.3788 and 1.1.0-preview.4, it took the method and arguments
+from the session server's plugin and ran them in the other server's pane. An
+action that only the other server's plugin has is refused.
+
+Known limits:
+
+- Below r69, a sequence bound to an action that is not in `actions` uses
+  `client.action`. If the action opens a text field, the field gets no keys
+  from this client. A Lua method without a `title` has neither field and
+  behaves the same at r69.
+- At r69, `rex-gui` sends a single key bound to a pane action as pane input.
+  When another host runs the pane, Rex 1.1.0-snapshot.3788 and
+  1.1.0-preview.4 hold later keys on the connection until a text field
+  opened that way closes. A key the block type defines itself doesn't hold
+  them, and neither does a sequence.
+- If no answer comes in 15 seconds, `rex-gui` shows nothing, because a text
+  field in the pane can stay open longer. If Rex refuses the action or it
+  fails after that, the user gets no notice.
 
 Rex reports `block_type: "com.superlogical.fs"` for this binding. It
 matches the pane's `creator_name`, not its `com.superlogical.fs.browser`

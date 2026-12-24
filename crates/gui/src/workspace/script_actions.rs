@@ -77,7 +77,7 @@ impl Workspace {
             }
         } else if !self.mode_action(action, args.as_ref()) {
             let block = self.target_block();
-            if block.as_deref().is_some_and(|block| self.run_block_action(block, action, args.as_ref())) {
+            if block.as_deref().is_some_and(|block| self.run_block_action(block, action, args.as_ref(), &origin)) {
                 cx.notify();
                 return;
             }
@@ -135,10 +135,6 @@ impl Workspace {
             if self.main_window_input_pending() || !self.server_focus_matches_main() {
                 return;
             }
-            let origin = match origin {
-                ActionOrigin::Key(_) => "key",
-                ActionOrigin::Palette => "palette",
-            };
             let Some(block) = self.target_block() else { return };
             let target = if self.is_quick_terminal() {
                 let Some(target) = self.quick_pane_target(&block) else { return };
@@ -149,10 +145,14 @@ impl Workspace {
                 }
                 None
             };
-            if self.run_block_action(&block, action, args.as_ref()) {
+            if self.run_block_action(&block, action, args.as_ref(), &origin) {
                 self.redraw_entered_stage(cx);
                 return;
             }
+            let origin = match origin {
+                ActionOrigin::Key(_) => "key",
+                ActionOrigin::Palette => "palette",
+            };
             let mut payload =
                 json!({"action": action, "origin": origin, "session_id": self.shown_id(), "block_id": block});
             if let Some(args) = args {
@@ -163,20 +163,20 @@ impl Workspace {
         self.redraw_entered_stage(cx);
     }
 
-    /// Runs an action the pane's type publishes. `client.action` would hold back keys for a text field it opens.
-    fn run_block_action(&self, block: &str, action: &str, args: Option<&Value>) -> bool {
+    /// Runs an action of the pane's type. `client.action` would hold back keys for a text field it opens.
+    fn run_block_action(&self, block: &str, action: &str, args: Option<&Value>, origin: &ActionOrigin<'_>) -> bool {
         // Rex refuses arguments for a published action, and says so through `client.action`.
         if args.is_some() {
             return false;
         }
         let Some((connection, ctl)) = self.forward_connection().zip(self.installed_control()) else { return false };
         let view = self.snapshot();
-        let Some((target, creator)) = view.block(block).and_then(|b| Some((b, b.creator()?))) else { return false };
-        let Some(found) = self
-            .creators
-            .applied_list(connection)
-            .and_then(|list| block_actions::find(list, creator, target.host(), action))
-        else {
+        let Some(creator) = view.block(block).and_then(|b| b.creator()) else { return false };
+        let find = match origin {
+            ActionOrigin::Key(_) => block_actions::for_key,
+            ActionOrigin::Palette => block_actions::published,
+        };
+        let Some(found) = self.creators.applied_list(connection).and_then(|list| find(list, creator, action)) else {
             return false;
         };
         let mut payload = json!({"session_id": self.shown_id(), "block_id": block, "method": found.method});

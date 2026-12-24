@@ -53,11 +53,12 @@ fn show_lab_block(ws: &mut Workspace) -> mpsc::UnboundedReceiver<Msg> {
     let revision = ws.current_control_revision().unwrap();
     let fetch = ws.creators.ensure_fetch(connection, revision).unwrap();
     let list = json!({"creators": [
-        {"name": "com.example.lab", "api": {"methods": {
+        {"name": "com.example.lab", "host_id": "host-a", "api": {"methods": {
             "ask": {"actions": [{"name": "ask", "title": "Ask For A Name"}]},
             "zero": {"actions": [{"name": "zero", "title": "Reset Count"}]},
             "bump": {"actions": [{"name": "bump", "title": "Add One"},
                                  {"name": "ten", "title": "Add Ten", "args": {"by": 10}}]},
+            "hush": {"action": {"title": "Ask Quietly"}},
         }}},
         {"name": "com.example.other", "api": {"methods": {"go": {"actions": [{"name": "go", "title": "Go"}]}}}},
     ]});
@@ -121,6 +122,55 @@ fn a_block_action_runs_as_one_method_call_that_holds_nothing_back() {
             });
         },
     );
+}
+
+#[test]
+fn only_a_key_runs_an_action_kept_out_of_palettes_as_a_method() {
+    with_test_workspace(module_path!(), "only_a_key_runs_an_action_kept_out_of_palettes_as_a_method", |handle, cx| {
+        let (rt, mut peer, _ordered) = handle
+            .update(cx, |ws, window, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let ordered = start_ordered_worker(ws, &rt);
+                let _notices = show_lab_block(ws);
+                ws.run_action("com.example.lab.hush", None, ActionOrigin::Key(None), false, window, cx);
+                ws.run_action("com.example.lab.hush", None, ActionOrigin::Palette, false, window, cx);
+                (rt, peer, ordered)
+            })
+            .unwrap();
+        rt.block_on(async {
+            let mut seen = [next(&mut peer).await, next(&mut peer).await];
+            seen.sort_by_key(|rpc| rpc["method"].to_string());
+            assert_eq!((&seen[0]["method"], &seen[0]["payload"]["method"]), (&json!("block.method"), &json!("hush")));
+            assert_eq!(
+                (&seen[1]["method"], &seen[1]["payload"]["origin"]),
+                (&json!("client.action"), &json!("palette"))
+            );
+        });
+    });
+}
+
+#[test]
+fn a_pane_on_another_host_runs_the_session_servers_action() {
+    with_test_workspace(module_path!(), "a_pane_on_another_host_runs_the_session_servers_action", |handle, cx| {
+        let (rt, mut peer, _notices) = handle
+            .update(cx, |ws, window, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let notices = show_lab_block(ws);
+                let mut view = ws.snapshot().raw().clone();
+                view["revision"] = json!(2);
+                let row = &mut view["windows"][0]["layers"][0]["blocks"][0];
+                (row["host"], row["host_id"]) = (json!("host:lab-beta"), json!("host-b"));
+                show_test_snapshot(ws, view);
+                ws.run_action("com.example.lab.ten", None, ActionOrigin::Key(None), false, window, cx);
+                (rt, peer, notices)
+            })
+            .unwrap();
+        rt.block_on(async {
+            let rpc = next(&mut peer).await;
+            assert_eq!(rpc["method"], "block.method");
+            assert_eq!((&rpc["payload"]["method"], &rpc["payload"]["args"]), (&json!("bump"), &json!({"by": 10})));
+        });
+    });
 }
 
 #[test]
