@@ -10,7 +10,7 @@ use std::{
 
 use futures::future::{Either, select};
 use gpui_kit::{prelude::*, *};
-use rex_core::{control, input::PasteReservation, upload};
+use rex_core::{control, input::PasteReservation, server, upload};
 use tokio::sync::oneshot;
 
 use super::{
@@ -28,6 +28,9 @@ const STOPPED: &str = "Insert File stopped because the target changed. No files 
 const DROP_STOPPED: &str = "Couldn't confirm the drop target. No files were sent.";
 const UNCONFIRMED: &str = "Rex didn't confirm Insert File. Check the pane before inserting again.";
 const UNSUPPORTED: &str = "This Rex server doesn't support Insert File. Update the server to insert files.";
+const UNSEEN: &str = "Rex Ox couldn't confirm that this server sees these files. Nothing was sent.";
+const UNSEEN_UPLOAD: &str =
+    "Rex Ox couldn't confirm that this server sees these files. Use Upload to Pane Folder… to copy them.";
 const TOO_LONG: &str = "Too many files for one drop.";
 const UNREADABLE: &str = "Couldn't read the files. Check that they are available and try again.";
 
@@ -43,8 +46,10 @@ enum DropSelection {
     TooMany,
 }
 
+/// Copies need no typed path, so a drop that can be copied is never refused for an unsafe name.
 fn pastes_own_paths(paths: &[PathBuf]) -> bool {
-    PASTE_SMALL_FILE_DROPS || paths.len() > upload::MAX_BATCH_FILES || paths.iter().any(|path| path.is_dir())
+    let copyable = paths.len() <= upload::MAX_BATCH_FILES && !paths.iter().any(|path| path.is_dir());
+    !copyable || (PASTE_SMALL_FILE_DROPS && typed_paths(paths).is_ok())
 }
 
 /// Each path followed by a space, or the name in the first path that can't be typed.
@@ -191,6 +196,10 @@ impl Workspace {
     ) {
         let pointer = drag.event.position;
         count_as_pointer_input(pointer, window, cx);
+        // Files already released can wait for their list, and the pointer no longer chooses the pane.
+        if self.released_drop.is_some() {
+            return;
+        }
         self.surface.desktop_drag.get_or_insert_with(|| DesktopDrag { pointer, outline: Default::default() }).pointer =
             pointer;
         cx.notify();
@@ -308,6 +317,13 @@ impl Workspace {
         }
     }
 
+    /// Why a folder or a large drop was refused on This Computer, where these usually paste their paths.
+    fn unseen_files_notice(&self, block: &str) -> Option<&'static str> {
+        let here = server::same_server(self.endpoint(), &self.local_server)
+            && self.snapshot().block(block)?.raw()["host"].is_null();
+        here.then(|| if self.transfer_unavailable(Some(block)).is_none() { UNSEEN_UPLOAD } else { UNSEEN })
+    }
+
     pub(super) fn take_retired_file_drop(&mut self) -> Option<ReleasedDrop> {
         // The window still owns the transfer, but a new workspace can only report its rejection.
         self.released_drop.take().map(|drop| ReleasedDrop { id: drop.id, target: None })
@@ -325,16 +341,22 @@ impl Workspace {
                     ws.insert_file_notice(DROP_STOPPED, cx);
                     return None;
                 }
-                let files = match selection {
-                    Ok(Ok(DropSelection::WithFolder(paths))) => {
+                let unseen = ws.unseen_files_notice(&target.pane.block);
+                let files = match (selection, unseen) {
+                    (Ok(Ok(DropSelection::WithFolder(_) | DropSelection::TooMany)), Some(notice)) => {
+                        ws.toast_wrapped(notice, true);
+                        cx.notify();
+                        return None;
+                    }
+                    (Ok(Ok(DropSelection::WithFolder(paths))), None) => {
                         ws.drop_to_pane_folder(target.pane.block.clone(), paths, window, cx);
                         return None;
                     }
-                    Ok(Ok(DropSelection::TooMany)) => {
+                    (Ok(Ok(DropSelection::TooMany)), None) => {
                         ws.insert_file_notice(format!("Drop up to {} files at a time.", upload::MAX_BATCH_FILES), cx);
                         return None;
                     }
-                    Ok(Ok(DropSelection::Files(files))) => files,
+                    (Ok(Ok(DropSelection::Files(files))), _) => files,
                     _ => {
                         ws.insert_file_notice(UNREADABLE, cx);
                         return None;

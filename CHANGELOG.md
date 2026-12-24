@@ -16,7 +16,7 @@ releases, see [stable recipe pins][pins].
 
 ### Changed
 
-- In `rex-gui`, dropping files on a terminal pane on This Computer types the paths of the files themselves. Before, Rex copied each file and typed the copy's path. Nothing is copied now, so a program you give the path to works on your file. Drops still copy when `rex-gui` can't confirm that the pane's server sees the same files, such as in a container.
+- In `rex-gui`, dropping files on a terminal pane on This Computer types the paths of the files themselves. Before, Rex copied each file and typed the copy's path. Nothing is copied now, so a program you give the path to works on your file. Rex still copies a drop of up to 16 files when a path has a character that can't be typed safely, or when `rex-gui` can't confirm that the pane's server sees the same files, such as in a container. A larger drop, or one with a folder, shows a notice then.
 
 ### Fixed
 

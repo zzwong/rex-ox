@@ -657,24 +657,94 @@ fn a_new_session_or_connection_or_host_stops_the_paste() {
     });
 }
 
+/// Names with a character that can't be typed, and how a notice shows them.
+const UNTYPEABLE: [(&[u8], &str); 3] = [
+    (b"line\nbreak.txt", "line\u{fffd}break.txt"),
+    ("photo\u{202e}gnp.txt".as_bytes(), "photo\u{fffd}gnp.txt"),
+    (b"caf\xe9.txt", "caf\u{fffd}.txt"),
+];
+
+#[::core::prelude::v1::test]
+fn a_few_files_whose_paths_cannot_be_typed_are_copied_without_asking() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    with_lab("a_few_files_whose_paths_cannot_be_typed_are_copied_without_asking", |lab| {
+        let at = lab.center("b2");
+        for (name, _) in UNTYPEABLE {
+            let file = lab.folder.join(OsStr::from_bytes(name));
+            std::fs::write(&file, b"fixture").unwrap();
+            lab.drop_at(at, std::slice::from_ref(&file));
+            lab.copied(&String::from_utf8_lossy(name));
+            // The name itself is plain here, and its folder's isn't.
+            let folder = file.with_extension("folder");
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("inside.txt"), b"fixture").unwrap();
+            lab.drop_at(at, &[folder.join("inside.txt")]);
+            lab.copied("inside.txt");
+            lab.quiet();
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_folder_or_a_large_drop_without_proof_names_the_upload_that_works() {
+    with_lab("a_folder_or_a_large_drop_without_proof_names_the_upload_that_works", |lab| {
+        let many = ["notes.md"; upload::MAX_BATCH_FILES + 1];
+        for names in [&["fixtures"][..], &["notes.md", "fixtures"], &many] {
+            for answer in [Some("h2"), None] {
+                lab.drop_on("b2", names);
+                let status = lab.request("server.status");
+                match answer {
+                    Some(host) => lab.reply(&status, json!({"host_id": host})),
+                    None => lab.app.advance_clock(PROVE_WITHIN),
+                }
+                lab.settle();
+                assert_eq!(lab.notice().as_deref(), Some(UNSEEN_UPLOAD));
+                lab.quiet();
+            }
+        }
+        // Nothing can be uploaded to a pane that Rex's own terminal didn't make.
+        lab.row(1, "creator_name", json!("com.example.browser"));
+        lab.drop_on("b2", &["fixtures"]);
+        lab.settle();
+        assert_eq!(lab.notice().as_deref(), Some(UNSEEN));
+        lab.row(1, "creator_name", json!("com.superlogical.terminal"));
+        // A pane on another machine keeps its own notices.
+        lab.row(1, "host", json!("elsewhere"));
+        for (names, notice) in
+            [(&["fixtures"][..], "Needs a remote terminal pane"), (&many, "Drop up to 16 files at a time.")]
+        {
+            lab.drop_on("b2", names);
+            lab.settle();
+            assert_eq!(lab.notice().as_deref(), Some(notice));
+        }
+        lab.quiet();
+    });
+}
+
 #[::core::prelude::v1::test]
 fn names_that_cannot_be_typed_and_long_drops_type_nothing() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     with_lab("names_that_cannot_be_typed_and_long_drops_type_nothing", |lab| {
         let at = lab.center("b2");
-        for (name, shown) in [
-            (&b"line\nbreak.txt"[..], "line\u{fffd}break.txt"),
-            ("photo\u{202e}gnp.sh".as_bytes(), "photo\u{fffd}gnp.sh"),
-            (b"caf\xe9.txt", "caf\u{fffd}.txt"),
-        ] {
-            let paths = [lab.folder.join("notes.md"), lab.folder.join(OsStr::from_bytes(name))];
-            lab.drop_at(at, &paths);
-            let status = lab.request("server.status");
-            lab.prove(&status);
-            lab.settle();
-            let expected = format!("“{shown}” has a character that can't be typed safely. Nothing was inserted.");
-            assert_eq!(lab.notice(), Some(expected));
-            lab.quiet();
+        let (notes, folder) = (lab.folder.join("notes.md"), lab.folder.join("fixtures"));
+        for (name, shown) in UNTYPEABLE {
+            let file = lab.folder.join(OsStr::from_bytes(name));
+            let inside = file.with_extension("folder");
+            let within = shown.replace(".txt", ".folder");
+            std::fs::create_dir_all(&inside).unwrap();
+            let mut many = vec![notes.clone(); upload::MAX_BATCH_FILES];
+            many.push(file.clone());
+            for (paths, shown) in
+                [(vec![folder.clone(), file], shown), (vec![inside.join("..")], &within), (many, shown)]
+            {
+                lab.drop_at(at, &paths);
+                let status = lab.request("server.status");
+                lab.prove(&status);
+                lab.settle();
+                let expected = format!("“{shown}” has a character that can't be typed safely. Nothing was inserted.");
+                assert_eq!(lab.notice(), Some(expected));
+                lab.quiet();
+            }
         }
         let long = lab.folder.join("x".repeat(200));
         lab.drop_at(at, &vec![long; 6_000]);
@@ -756,6 +826,29 @@ fn a_drop_types_into_every_kind_of_main_window_pane() {
             .unwrap();
         });
         lab.quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_key_before_the_release_does_not_bring_the_outline_back() {
+    with_lab("a_key_before_the_release_does_not_bring_the_outline_back", |lab| {
+        let (position, paths) = (lab.center("b2"), lab.paths(&["notes.md"]));
+        lab.enter(position, &paths);
+        assert_eq!(lab.outlined(), ["b2"]);
+        lab.key("enter");
+        lab.typed_key("enter");
+        lab.files([FileDropEvent::Released { id: FileDropId::allocate(), position }]);
+        assert_eq!(lab.outlined(), [""; 0]);
+        lab.files([FileDropEvent::Pending { position }]);
+        assert_eq!(lab.outlined(), [""; 0], "the pointer moves on while the file list is on its way");
+        lab.files([FileDropEvent::Submit { position }]);
+        let status = lab.request("server.status");
+        lab.prove(&status);
+        let typed = lab.typed(&["notes.md"]);
+        lab.wrote("b2", &typed);
+        lab.enter(position, &paths);
+        assert_eq!(lab.outlined(), ["b2"], "the next drag has its outline");
+        lab.files([FileDropEvent::Exited]);
     });
 }
 

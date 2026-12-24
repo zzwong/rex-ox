@@ -1868,18 +1868,23 @@ shell, with a space after each. Enter is not sent, and the focused pane keeps
 the focus.
 
 On This Computer, a drop types the original paths of any files and folders.
-Nothing is copied. A symbolic link types its own path, not its target's. The
-drop types nothing if a name isn't valid UTF-8 or contains a character that
-can't be typed safely, such as a line break or a mark that reverses text on
-screen. A notice names the file. A notice also says so when the paths are too
-long for one paste.
+Nothing is copied. A symbolic link types its own path, not its target's. A
+notice says so when the paths are too long for one paste.
+
+Some paths can't be typed safely: those that aren't valid UTF-8, or that
+contain a line break, another control character or a mark that reverses text
+on screen. If a drop of up to 16 files has such a path, Rex copies the files
+as it does for a remote pane. A larger drop, or one with a folder, types
+nothing, and a notice shows the name that can't be typed. It can be the name
+of a file or of a folder it is in.
 
 Before typing an original path, `rex-gui` checks that the pane's server runs
 on this machine and sees the same files. The check takes up to a second, and
 keys you type in the meantime follow the paths. If the check fails, such as
 for a server in a container or behind a relay, Rex copies up to 16 files as
-it does for a remote pane. To copy a folder there, open **Upload to Pane
-Folder…** from the palette or pane menu.
+it does for a remote pane. A larger drop, or one with a folder, shows a notice
+instead. To copy those files, open **Upload to Pane Folder…** from the palette
+or pane menu.
 
 On a remote pane, you can drop up to 16 files. Rex uploads a copy of each and
 types the copies' paths. A drop that includes a folder asks to copy the whole
