@@ -399,9 +399,9 @@ back all behavior on that build.
 | r46 | According to the server's notes, requests accept `forwarded_for` and `data.connect` accepts `channel_nonce`. An invalid `channel_nonce` fails with `bad_request` from r46; an invalid `forwarded_for` failed only at r47. Neither client sends either. |
 | r47 | Blocks and flavors carry `ui`, the kinds of user interface a block presents, in order of preference. Terminal blocks list `["terminal"]`. Both clients follow it from r47; see [Block interfaces from r47](#block-interfaces-from-r47). |
 | r48 | A block that runs on another host carries `host`, the ID of its record in `hosts.list`. The two-server probe saw it in attach and bootstrap views, `session.view`, `session.list_blocks`, `session.describe_block` and `block_created`. The same remote pane omitted it at r47; local panes on stable 1.0.1 r30/r31 and on the newer fixtures omitted it too. `rex-gui` shows the host label in pane headers, accessible names, pane window titles and tab hover cards. `rex-tui` shows it on the pane's frame or top row. Neither client adds a label without the field. See [Blocks on another host from r48](#blocks-on-another-host-from-r48). |
-| r49 | Blocks and flavors can carry `drag` and `drop`, what can be dragged out of a block and what it accepts. On snapshot.3468 terminal blocks list `drop: ["file", "directory"]`, and the file browser flavor lists `drag: true` as well. `com.superlogical.terminal.drop` and `com.superlogical.fs.drag` stop answering `revision_too_low`. From r55, `rex-gui` reads both members and calls `com.superlogical.fs.drag` to type a dragged path into a shell. `rex-tui` reads neither member, and neither client calls the drop methods. See [Terminal drops from r49](#terminal-drops-from-r49). |
+| r49 | Blocks and flavors can carry `drag` and `drop`, what can be dragged out of a block and what it accepts. On snapshot.3468 terminal blocks list `drop: ["file", "directory"]`, and the file browser flavor lists `drag: true` as well. `com.superlogical.terminal.drop` and `com.superlogical.fs.drag` stop answering `revision_too_low`. From r55, `rex-gui` reads both members and calls `com.superlogical.fs.drag` to type a dragged path into a shell. From r51, it reads a terminal row's `drop` before it calls `com.superlogical.terminal.drop`. `rex-tui` reads neither member and calls no drop method. See [Terminal drops from r49](#terminal-drops-from-r49). |
 | r50 | Nothing in those calls and events. According to the server's notes, a Tailscale `error` can be set while `state` is `starting`, as a notice rather than a failure, and a peer below r50 receives the same pair. `rex-gui` reports no Tailscale failure while `state` is `starting`, whatever `error` holds, at any revision. A unit test covers this; Tailscale was not enabled in the lab. |
-| r51 | Adds content transfers for drops whose items the target cannot open by path. A target can return `send` refs for byte streams carrying tar. Snapshot.3468 also returns working refs when pinned to r49 or r50; snapshot.3416 refuses a pathless drop at those pins. Neither client calls the drop methods. See [Terminal drops from r49](#terminal-drops-from-r49). |
+| r51 | Adds content transfers for drops whose items the target cannot open by path. A target can return `send` refs for byte streams carrying tar. Snapshot.3468 also returns working refs when pinned to r49 or r50; snapshot.3416 refuses a pathless drop at those pins. `rex-gui` sends `com.superlogical.terminal.drop` from r51 and never calls the file browser's drop method. `rex-tui` calls neither. See [Terminal drops from r49](#terminal-drops-from-r49). |
 | r52 | `com.superlogical.fs.drop` stops answering `revision_too_low`. Neither client calls it. Nothing else in those calls and events. |
 | r53 | `server.status` and the `server_status` of `session.bootstrap` add `network_plugins`, and r53 adds the server event `network_plugins_changed`. Neither client reads them. See [Network plugins from r53](#network-plugins-from-r53). |
 | r54 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the server's notes, r54 adds `GET /api/net/dial`, a local HTTP route that connects a client through a network plugin. The route is outside the control connection, so a pinned control peer cannot show the revision. Neither client dials. |
@@ -653,10 +653,10 @@ change. After its only tab moved, the source stayed listed, its view omitted
 
 When `rex-gui` can confirm that a pane's server runs on this machine and sees
 the same files, a drop pastes the original paths and calls no drop or upload
-method. For other panes it keeps the **Insert File…** upload path for
-file-only drops. The server's `com.superlogical.terminal.drop` can copy a
-folder or more than 16 files and can paste a same-machine path without
-making a copy.
+method. For other panes it calls `com.superlogical.terminal.drop` from r51 to
+r69, if the pane's row lists every kind in the selection under `drop`. It
+never sends `path`. See [how `rex-gui` drops](#how-rex-gui-drops). At other
+revisions it uses the **Insert File…** upload for up to 16 files.
 
 ### Method schemas
 
@@ -747,7 +747,7 @@ sent to the focused pane. The desktop comparison used the existing
 `file_drop.py` driver on X11 and native GNOME Wayland, with distinct lab
 servers for This Computer and the saved remote host.
 
-| Selection | Current desktop path | `com.superlogical.terminal.drop` |
+| Selection | Desktop path below r51 | `com.superlogical.terminal.drop` |
 | --- | --- | --- |
 | Three remote files | One `upload_begin` batch pastes three paths from terminal storage. | Three tar streams paste the same ordered names from terminal storage in a running program. |
 | One remote folder | Opens **Upload to Pane Folder…** confirmation. **Cancel** sends neither upload request and types nothing on either server. | One tar stream copies the folder, including a nested file and empty subfolder, and pastes the folder path. |
@@ -774,10 +774,67 @@ path can also paste immediately. Get the user's consent for that paste
 and possible working-directory write before calling
 `com.superlogical.terminal.drop`; waiting for `send` is too late.
 
-These are Linux Unix-socket results. The study did not test the Mac
-client, file browser content streams, or drops over SSH. Cancellation
-covers a running program and an interrupted data stream, not lost final
-confirmation, server restart or cleanup in a shell's working directory.
+These are Linux Unix-socket results. This comparison did not test the Mac
+client, file browser content streams, or drops over SSH. Its cancellation
+rows cover a running program and an interrupted data stream.
+
+### Limits, order and closes
+
+A second study used raw peers on snapshot.3468 (r51 and r55), snapshot.3555
+(r57), preview.3 (r65), and preview.4 and snapshot.3784 (r69). Over SSH, it
+used a private `sshd` on the same machine, with and without 50 ms of delay.
+
+- **Sizes:** In a running program, a file over 100 MiB is refused in the
+  method's reply. A folder over 1 GiB is refused only after all of it has
+  been sent, with close 4006 and no explanation. At an idle prompt neither
+  limit applied.
+- **Order:** From preview.3 the server takes items strictly in order, and a
+  later stream can wait minutes for its turn. Waiting for one item's close
+  before sending another item's end message can deadlock.
+- **Concurrency:** With 50 ms of delay over SSH, a folder and 200 small files
+  took 52 s one at a time and 7 s with eight streams.
+- **Names:** A taken name gets a number, and nothing is replaced or merged.
+  An item's name is refused if it holds a control or format character, other
+  than U+200C and U+200D. The set was the same on snapshot.3468 and
+  snapshot.3784. At a prompt, a taken name of 255 bytes closes with 1011.
+- **A folder where the shell can't write:** The method refuses the drop in its
+  reply. `upload_begin` accepts the same file, because it writes to terminal
+  storage.
+- **Closes:** 4006 means that Rex discarded the drop. 4000 (`block closed`)
+  means that the pane closed.
+- **Server restart:** After a kill in the middle of a copy at a prompt, the
+  hidden `.rex-fs-` folder was gone once the restarted server's socket was
+  up. In a running program, a partial copy stayed in terminal storage after
+  SIGKILL.
+
+### How `rex-gui` drops
+
+The code is in `crates/core/src/terminal_drop.rs`.
+
+- It reads the whole selection first and stops at 256 items, 1 GiB or 25,000
+  entries, so no refusal has to wait for the bytes.
+- It checks the pane and queues the request in one turn. It opens streams only
+  if the reply asks for each item once, with distinct refs. A lost or
+  unexpected reply ends the drop, and nothing is sent again.
+- It sends items in order over at most eight streams. The last end message
+  still unsent, across all streams, commits the drop. Before it, a stop
+  sends no further end message and Rex discards the drop.
+- After it, 1000 on every stream is success and 4006 means that nothing was
+  typed. Any other ending, or 120 s without one, is an unknown outcome.
+- A drop of 1 to 16 plain files goes through `upload_begin` if a name is
+  longer than 250 bytes or has a character that the method refuses, if a
+  transfer is already running in the window, or if the server answers the
+  request with an error. The last case applies only to files of at most
+  100 MiB, and no content has been sent by then.
+
+`file_drop.py` passed with `rex-gui` on X11 at r51 and r55 (snapshot.3468),
+r65 (preview.3) and r69 (preview.4 and snapshot.3784), and on headless GNOME
+Wayland at r55 and r69 with the same builds. One more X11 run at r69 reached
+the server through a private `sshd` with 50 ms of delay. A 1 MiB file took
+about 0.35 s from release to the typed path, and a folder with 200 small files
+took 6.8 s. The upload route passed on both backends at r31 (1.0.1) and on X11
+at r20 (snapshot.2683). No desktop run covered a second machine, a full disk,
+or a server on macOS or Windows.
 
 ## Block plugins from r42
 
