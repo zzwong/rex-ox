@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::is_this_computer_label;
 use crate::{
     control::{Control, dropped::DroppedState},
+    event::ServerEvent,
     view::SessionView,
 };
 
@@ -89,7 +90,8 @@ impl PaneHosts {
     pub fn on_event(&mut self, connection: u64, seq: u64, event: &Value) -> Option<PaneHostRead> {
         if self.connection != Some(connection)
             || (seq != 0 && seq <= self.watermark)
-            || !(event["type"] == "hosts_changed" || DroppedState::from_event(event) == Some(DroppedState::Hosts))
+            || !(ServerEvent::of(event) == Some(ServerEvent::HostsChanged)
+                || DroppedState::from_event(event) == Some(DroppedState::Hosts))
         {
             return None;
         }
