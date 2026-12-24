@@ -320,8 +320,7 @@ impl Workspace {
         paths: &[PathBuf],
         cx: &mut Context<Self>,
     ) {
-        let proven = target.takes_drop(self, cx)
-            && self.same_machine_claim(&target.pane).as_ref() == Some(claim);
+        let proven = target.takes_drop(self, cx) && self.same_machine_claim(&target.pane).as_ref() == Some(claim);
         let Some((pane, place)) = place.filter(|_| proven) else { return self.insert_file_notice(DROP_STOPPED, cx) };
         let text = match typed_paths(paths) {
             Ok(text) => text,
@@ -596,7 +595,11 @@ fn failure_message(error: &anyhow::Error, still_connected: bool, source: Source)
 
 #[cfg(test)]
 #[path = "insert_file/tests.rs"]
-mod tests;
+pub(super) mod tests;
+
+#[cfg(test)]
+#[path = "insert_file/remote_drop_tests.rs"]
+pub(super) mod remote_drop_tests;
 
 #[cfg(test)]
 #[path = "insert_file/local_drop_tests.rs"]

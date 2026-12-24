@@ -245,3 +245,6 @@ impl Transfers {
         self.job.as_ref().is_some_and(|job| job.id == id && matches!(job.state, State::Running { .. }))
     }
 }
+
+#[cfg(test)]
+mod tests;

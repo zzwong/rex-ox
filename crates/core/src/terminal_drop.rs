@@ -167,9 +167,10 @@ pub fn send_on_connection(
 /// The ref for each item, if the server asked for every item exactly once.
 fn refs(reply: &Value, items: usize) -> Option<Vec<String>> {
     let sends = reply["send"].as_array().filter(|sends| sends.len() == items)?;
+    // An empty slot also makes a blank ref a repeated one.
     let mut refs = vec![String::new(); items];
     for send in sends {
-        let reference = send["ref"].as_str().filter(|r| !r.is_empty() && !refs.iter().any(|seen| seen == r))?;
+        let reference = send["ref"].as_str().filter(|r| !refs.iter().any(|seen| seen == r))?;
         let slot = refs.get_mut(usize::try_from(send["item"].as_u64()?).ok()?).filter(|slot| slot.is_empty())?;
         *slot = reference.to_owned();
     }
@@ -281,3 +282,6 @@ impl Sending {
 fn no_answer(within: Duration) -> String {
     format!("no answer within {}s", within.as_secs())
 }
+
+#[cfg(test)]
+mod tests;

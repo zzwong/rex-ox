@@ -8,21 +8,21 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
 use crate::workspace::tests::{
-    TestPeer, accept_test_peer, accept_test_terminal_generation, connect_test_peer, drag_resize::input,
-    install_test_terminal_control, reinstall_test_control_at_accepted_epoch, show_test_session, show_test_snapshot,
-    test_workspace_root_at, with_test_clipboard_workspace,
+    TestPeer, accept_test_peer, accept_test_peer_with_revision, accept_test_terminal_generation, connect_test_peer,
+    drag_resize::input, install_test_terminal_control, reinstall_test_control_at_accepted_epoch, show_test_session,
+    show_test_snapshot, test_workspace_root_at, with_test_clipboard_workspace,
 };
 
 const UPLOAD: &str = "com.superlogical.terminal.upload_begin";
 type Reply = oneshot::Sender<anyhow::Result<Option<Vec<PathBuf>>>>;
 
-struct Fixture {
-    window: WindowHandle<Workspace>,
-    rt: Runtime,
-    listener: TcpListener,
-    peer: TestPeer,
+pub(in crate::workspace) struct Fixture {
+    pub(in crate::workspace) window: WindowHandle<Workspace>,
+    pub(in crate::workspace) rt: Runtime,
+    pub(in crate::workspace) listener: TcpListener,
+    pub(in crate::workspace) peer: TestPeer,
     events: mpsc::UnboundedReceiver<control::Event>,
-    file: PathBuf,
+    pub(in crate::workspace) file: PathBuf,
 }
 
 impl Fixture {
@@ -86,7 +86,7 @@ impl Fixture {
         self.assert_quiet();
     }
 
-    fn assert_quiet(&mut self) {
+    pub(in crate::workspace) fn assert_quiet(&mut self) {
         self.rt.block_on(assert_quiet(&mut self.peer, &self.listener));
     }
 
@@ -119,7 +119,7 @@ impl Fixture {
         app.run_until_parked();
     }
 
-    fn drop_paths(&self, app: &mut TestApp, paths: &[PathBuf]) {
+    pub(in crate::workspace) fn drop_paths(&self, app: &mut TestApp, paths: &[PathBuf]) {
         self.release_with_paths(app, paths);
         self.submit_at(app, "b2");
     }
@@ -134,7 +134,7 @@ impl Fixture {
     }
 
     #[track_caller]
-    fn wait(&self, app: &mut TestApp, check: impl Fn(&Workspace) -> bool) {
+    pub(in crate::workspace) fn wait(&self, app: &mut TestApp, check: impl Fn(&Workspace) -> bool) {
         for _ in 0..100 {
             app.run_until_parked();
             if app.update(|cx| check(self.window.read(cx).unwrap())) {
@@ -145,13 +145,13 @@ impl Fixture {
         panic!("file selection did not reach the expected state");
     }
 
-    fn reply(&mut self, request: &Value, result: Value) {
+    pub(in crate::workspace) fn reply(&mut self, request: &Value, result: Value) {
         let mut response = json!({"type": "response", "id": request["id"]});
         response.as_object_mut().unwrap().extend(result.as_object().unwrap().clone());
         self.rt.block_on(self.peer.send(Message::text(response.to_string()))).unwrap();
     }
 
-    fn request(&mut self, app: &mut TestApp) -> Value {
+    pub(in crate::workspace) fn request(&mut self, app: &mut TestApp) -> Value {
         (0..100)
             .find_map(|_| {
                 app.run_until_parked();
@@ -182,11 +182,26 @@ fn with_fixture_using(
     prepare: impl FnOnce(control::Control) -> control::Control,
     test: impl FnOnce(&mut Fixture, &mut TestApp),
 ) {
-    with_test_clipboard_workspace(module_path!(), name, |window, app| {
+    with_fixture_at(module_path!(), name, control::API_REVISION, prepare, test);
+}
+
+pub(in crate::workspace) fn with_fixture_at(
+    module: &str,
+    name: &str,
+    revision: u64,
+    prepare: impl FnOnce(control::Control) -> control::Control,
+    test: impl FnOnce(&mut Fixture, &mut TestApp),
+) {
+    with_test_clipboard_workspace(module, name, |window, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
         let (listener, ctl, events, peer) = rt.block_on(async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let (ctl, events, peer) = connect_test_peer(&listener).await;
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let (control, peer) = tokio::join!(
+                control::Control::connect(&endpoint),
+                accept_test_peer_with_revision(&listener, false, revision)
+            );
+            let (ctl, events) = control.unwrap();
             (listener, ctl, events, peer)
         });
         let ctl = prepare(ctl);
@@ -602,7 +617,7 @@ fn drop_while_changing_then(
     });
 }
 
-fn next_view(ws: &Workspace) -> Value {
+pub(in crate::workspace) fn next_view(ws: &Workspace) -> Value {
     let mut view = ws.snapshot().raw().clone();
     view["revision"] = json!(ws.view_floor() + 1);
     view
