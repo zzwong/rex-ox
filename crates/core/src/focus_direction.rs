@@ -91,6 +91,21 @@ struct Axes {
     high: f64,
 }
 
+/// The ID one step from `origin` in `ids`, going around the ends if `wrap`.
+/// `None` when `origin` isn't listed or there is nowhere else to go.
+pub fn cycle<'a>(ids: &[&'a str], origin: &str, forward: bool, wrap: bool) -> Option<&'a str> {
+    let at = ids.iter().position(|id| *id == origin)?;
+    if ids.len() < 2 {
+        return None;
+    }
+    let next = if forward {
+        ids.get(at + 1).or_else(|| wrap.then(|| ids.first()).flatten())
+    } else {
+        at.checked_sub(1).and_then(|i| ids.get(i)).or_else(|| wrap.then(|| ids.last()).flatten())
+    };
+    next.copied()
+}
+
 struct Candidate<'a> {
     order: usize,
     id: &'a str,
@@ -295,6 +310,23 @@ mod tests {
     const FULLSCREEN_PROBED: &[Row] = &[
         ("fullscreen-zoom-from-float", &HALVES, "r l f", Left, true, Some("l"), &[("f", [0.6, 0.1, 0.2, 0.3])], false, true),
     ];
+
+    #[test]
+    fn a_step_stops_or_goes_around_at_the_ends() {
+        let ids = ["a", "b", "c", "d"];
+        for count in 0..=ids.len() {
+            let ids = &ids[..count];
+            for (forward, wrap) in [(true, true), (true, false), (false, true), (false, false)] {
+                for (at, origin) in ids.iter().enumerate() {
+                    let (next, end) =
+                        if forward { ((at + 1) % count, count - 1) } else { ((at + count - 1) % count, 0) };
+                    let expected = (count > 1 && (wrap || at != end)).then(|| ids[next]);
+                    assert_eq!(cycle(ids, origin, forward, wrap), expected, "{count} {origin} {forward} {wrap}");
+                }
+                assert_eq!(cycle(ids, "gone", forward, wrap), None);
+            }
+        }
+    }
 
     #[test]
     fn every_probed_case_matches_the_server() {

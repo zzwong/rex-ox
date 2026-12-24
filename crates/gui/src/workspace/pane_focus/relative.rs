@@ -28,19 +28,6 @@ impl Workspace {
     }
 }
 
-pub(super) fn cycle<'a>(ids: &[&'a str], origin: &str, forward: bool, wrap: bool) -> Option<&'a str> {
-    let at = ids.iter().position(|id| *id == origin)?;
-    if ids.len() < 2 {
-        return None;
-    }
-    let next = if forward {
-        ids.get(at + 1).or_else(|| wrap.then(|| ids.first()).flatten())
-    } else {
-        at.checked_sub(1).and_then(|i| ids.get(i)).or_else(|| wrap.then(|| ids.last()).flatten())
-    };
-    next.copied()
-}
-
 #[cfg(test)]
 mod tests {
     use rex_core::focus_direction::{Direction, target};

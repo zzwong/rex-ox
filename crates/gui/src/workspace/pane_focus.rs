@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 
 use rex_core::{
     control::{self, Control},
-    focus_direction::Direction,
+    focus_direction::{self, Direction},
     session::{self, FocusRequest},
     view::SessionView,
 };
@@ -746,7 +746,8 @@ impl Workspace {
                 };
                 let stage = crate::split::place_window(self.stage_tab()?.raw(), area, self.gap());
                 let ids = stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
-                relative::cycle(&ids, origin, matches!(request, FocusRequest::NextPane { .. }), wrap).map(str::to_owned)
+                focus_direction::cycle(&ids, origin, matches!(request, FocusRequest::NextPane { .. }), wrap)
+                    .map(str::to_owned)
             }
             FocusRequest::NextWindow { wrap } | FocusRequest::PreviousWindow { wrap } => {
                 let tab = self.relative_tab_choice(request, wrap)?;
@@ -757,7 +758,7 @@ impl Workspace {
     }
 
     fn relative_tab_choice(&self, request: &FocusRequest, wrap: bool) -> Option<String> {
-        relative::cycle(
+        focus_direction::cycle(
             &self.shown_tab_order(),
             self.main_tab_id()?,
             matches!(request, FocusRequest::NextWindow { .. }),
@@ -779,7 +780,7 @@ impl Workspace {
                 let origin = self.stage_focused_block().filter(|id| displayed(id))?;
                 let stage = crate::split::place_window(self.stage_tab()?.raw(), self.surface.stage_area, self.gap());
                 let ids = stage.panes.iter().map(|(id, _)| id.as_str()).filter(|id| displayed(id)).collect::<Vec<_>>();
-                relative::cycle(&ids, origin, matches!(request, FocusRequest::NextPane { .. }), wrap)
+                focus_direction::cycle(&ids, origin, matches!(request, FocusRequest::NextPane { .. }), wrap)
                     .map(|block| FocusRequest::Block(block.to_owned()))
             }
         }

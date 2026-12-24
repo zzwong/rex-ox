@@ -49,24 +49,13 @@ impl App {
         let view = self.attachment.raw_view();
         let window = self.active_window()?;
         let origin = self.pending_focus_block().map(str::to_owned).or_else(|| self.focused_block())?;
-        let cycle = |ids: &[&str], forward: bool, wrap: bool| -> Option<String> {
-            let at = ids.iter().position(|id| *id == origin)?;
-            if ids.len() < 2 {
-                return None;
-            }
-            let next = if forward {
-                ids.get(at + 1).or_else(|| wrap.then(|| ids.first()).flatten())
-            } else {
-                at.checked_sub(1).and_then(|i| ids.get(i)).or_else(|| wrap.then(|| ids.last()).flatten())
-            };
-            next.map(|id| (*id).to_owned())
-        };
         match *request {
             FocusRequest::NextPane { wrap } | FocusRequest::PreviousPane { wrap } => {
                 let placement = crate::layout::place_window(window, self.pane_area());
                 let ids: Vec<&str> =
                     placement.layers.iter().flat_map(|l| l.panes.iter().map(|(id, _)| id.as_str())).collect();
-                cycle(&ids, matches!(request, FocusRequest::NextPane { .. }), wrap)
+                focus_direction::cycle(&ids, &origin, matches!(request, FocusRequest::NextPane { .. }), wrap)
+                    .map(str::to_owned)
             }
             FocusRequest::Direction { direction, wrap } => {
                 let window = Window::of(window);
@@ -78,19 +67,11 @@ impl App {
                 let windows = view["windows"].as_array()?;
                 let ids: Vec<&str> = windows.iter().filter_map(|w| w["window_id"].as_str()).collect();
                 let active = view["active_window_id"].as_str()?;
-                let at = ids.iter().position(|id| *id == active)?;
-                if ids.len() < 2 {
-                    return None;
-                }
                 let forward = matches!(request, FocusRequest::NextWindow { .. });
-                let next = if forward {
-                    ids.get(at + 1).or_else(|| wrap.then(|| ids.first()).flatten())?
-                } else {
-                    at.checked_sub(1).and_then(|i| ids.get(i)).or_else(|| wrap.then(|| ids.last()).flatten())?
-                };
+                let next = focus_direction::cycle(&ids, active, forward, wrap)?;
                 windows
                     .iter()
-                    .find(|w| w["window_id"].as_str() == Some(*next))
+                    .find(|w| w["window_id"].as_str() == Some(next))
                     .and_then(|w| w["focused_block_id"].as_str())
                     .map(str::to_owned)
             }

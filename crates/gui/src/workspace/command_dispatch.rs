@@ -1,7 +1,10 @@
 use std::time::Instant;
 
 use gpui_kit::{Context, Window};
-use rex_core::session::{self, FocusRequest, PaneResize};
+use rex_core::{
+    focus_direction,
+    session::{self, FocusRequest, PaneResize},
+};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -1226,7 +1229,7 @@ impl Workspace {
             }
             Command::CycleSession(forward) => {
                 let ids: Vec<&str> = self.sessions.entries.iter().map(|e| e.id.as_str()).collect();
-                match cycle(&ids, self.shown_id(), forward) {
+                match focus_direction::cycle(&ids, self.shown_id(), forward, true) {
                     Some(id) => self.switch_to(id.to_owned()),
                     None => {
                         self.toast("No other session", false);
@@ -1320,17 +1323,6 @@ pub(crate) fn move_session_payload(ids: &[&str], session: &str, forward: bool) -
         let before = ids.get(at.checked_sub(1)?)?;
         Some(json!({"session_id": session, "before_session_id": before}))
     }
-}
-
-/// The ID after `current` in `ids`, or before it, wrapping around. `None`
-/// when there is nothing else to go to.
-pub(super) fn cycle<'a>(ids: &[&'a str], current: &str, forward: bool) -> Option<&'a str> {
-    let at = ids.iter().position(|id| *id == current)?;
-    if ids.len() < 2 {
-        return None;
-    }
-    let n = ids.len();
-    Some(ids[if forward { (at + 1) % n } else { (at + n - 1) % n }])
 }
 
 #[cfg(test)]
