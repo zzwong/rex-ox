@@ -16,6 +16,7 @@ use crate::{
     header, images,
     motion::{BoundsSpring, Feel, Spring, Style},
     resize_preview::{self, REBUILDS_PER_FRAME, Wake},
+    settings::PanePaddingColor,
     split::{Divider, Float, Placement, place_stage_layer, place_stage_tab},
     term::{Frame, PaintedLinkView, RowPaint, Term, ViewStamp},
     workspace::{Drag, WindowResize, Workspace},
@@ -373,6 +374,10 @@ pub(super) enum PaddingPaper {
     Regions(Vec<(Bounds<Pixels>, Paper)>),
 }
 
+fn fills_row(row: &RowPaint, cols: u16) -> bool {
+    row.bgs.iter().map(|&(_, count, _)| count).sum::<u16>() == cols
+}
+
 /// Partition the card into disjoint pieces: translucent paper must be applied
 /// once, not colored margins stacked on top of another pane-sized fill.
 pub(super) fn padding_regions(
@@ -380,13 +385,14 @@ pub(super) fn padding_regions(
     content: Bounds<Pixels>,
     (origin, cell, fraction): (Point<Pixels>, Size<Pixels>, f32),
     frame: Option<&Frame>,
-    extend: bool,
+    mode: PanePaddingColor,
     theme_bg: u32,
     header: Paper,
 ) -> PaddingPaper {
     let theme = Paper::Surface(theme_bg);
     let Some(f) = frame.filter(|f| f.cols > 0 && !f.rows.is_empty()) else { return PaddingPaper::Solid(theme) };
     let default = Paper::Surface(f.bg);
+    let extend = mode != PanePaddingColor::Off;
     let margin = if extend { default } else { theme };
     let edge = f.edge.as_ref().filter(|_| fraction > 0.0);
     let rows = || f.rows.iter().chain(edge);
@@ -424,7 +430,9 @@ pub(super) fn padding_regions(
             }
             let x_at = |col: u16| (origin.x + cell.width * f32::from(col)).clamp(l, r);
             let mut left = l;
-            for &(col, count, paper) in row.bgs.iter().filter(|_| extend) {
+            // A row with gaps can hold a cursor the program draws itself, which would grow into a bar.
+            let project = extend && (mode == PanePaddingColor::Always || fills_row(row, f.cols));
+            for &(col, count, paper) in row.bgs.iter().filter(|_| project) {
                 let start = if col == 0 { l } else { x_at(col) };
                 let end = col + count;
                 let right = if end == f.cols { r } else { x_at(end) };

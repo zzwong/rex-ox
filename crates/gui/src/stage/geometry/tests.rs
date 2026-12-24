@@ -484,7 +484,8 @@ fn padding_projects_edge_runs_and_coalesces_equal_side_samples() {
         rows: vec![edge_row(&[(0, 1, 2), (2, 1, 3)]), edge_row(&[(0, 1, 2)]), edge_row(&[(1, 2, 4)])],
         ..Frame::default()
     };
-    let painted = padding_regions(pane, content, (origin, cell, 0.0), Some(&f), true, 0, Paper::Cell(9));
+    let painted =
+        padding_regions(pane, content, (origin, cell, 0.0), Some(&f), PanePaddingColor::Always, 0, Paper::Cell(9));
     for (x, y, color) in [
         (1.0, 1.0, 9),
         (0.5, 8.5, 2),
@@ -503,9 +504,30 @@ fn padding_projects_edge_runs_and_coalesces_equal_side_samples() {
     }
     let PaddingPaper::Regions(parts) = painted else { panic!("the pane has distinct papers") };
     assert!(parts.contains(&(box_at(0.0, 12.0, 7.0, 24.0), Paper::Cell(2))));
-    let off = padding_regions(pane, content, (origin, cell, 0.0), Some(&f), false, 0, Paper::Surface(0));
+    let off =
+        padding_regions(pane, content, (origin, cell, 0.0), Some(&f), PanePaddingColor::Off, 0, Paper::Surface(0));
     assert_eq!(sampled_paper(&off, 51.0, 8.5), Paper::Surface(0));
     assert_eq!(sampled_paper(&off, 8.0, 13.0), Paper::Surface(f.bg));
+}
+
+#[test]
+fn automatic_padding_extends_only_whole_rows_above_and_below() {
+    let pane = box_at(0.0, 0.0, 50.0, 60.0);
+    let grid = (point(px(10.0), px(10.0)), size(px(10.0), px(20.0)), 0.0);
+    let paper = |last: &[(u16, u16, u32)], mode| {
+        let f =
+            Frame { bg: 1, cols: 3, rows: vec![edge_row(&[(0, 1, 2), (1, 2, 3)]), edge_row(last)], ..Frame::default() };
+        let painted = padding_regions(pane, pane, grid, Some(&f), mode, 0, Paper::Surface(0));
+        [(15.0, 5.0), (25.0, 5.0), (5.0, 40.0), (15.0, 55.0), (25.0, 55.0)]
+            .map(|(x, y)| sampled_paper(&painted, x, y).rgb())
+    };
+    let cursor = [(1, 1, 7)];
+    assert_eq!(paper(&cursor, PanePaddingColor::Automatic), [2, 3, 1, 1, 1]);
+    assert_eq!(paper(&cursor, PanePaddingColor::Always), [2, 3, 1, 1, 7]);
+    let selected = [(0, 2, 8)];
+    assert_eq!(paper(&selected, PanePaddingColor::Automatic), [2, 3, 8, 1, 1]);
+    let whole = [(0, 1, 5), (1, 2, 6)];
+    assert_eq!(paper(&whole, PanePaddingColor::Automatic), [2, 3, 5, 5, 6]);
 }
 
 #[test]
@@ -520,7 +542,7 @@ fn fractional_padding_follows_the_visible_rows_without_moving_chrome() {
         edge: Some(edge_row(&[(0, 1, 4), (1, 1, 5)])),
         ..Frame::default()
     };
-    let painted = padding_regions(pane, content, grid, Some(&frame), true, 0, Paper::Cell(9));
+    let painted = padding_regions(pane, content, grid, Some(&frame), PanePaddingColor::Always, 0, Paper::Cell(9));
     for (x, y, rgb) in [
         (3.0, 5.0, 9),  // header
         (3.0, 12.0, 2), // top margin
@@ -545,7 +567,7 @@ fn explicit_padding_and_header_paper_use_grid_alpha_even_when_rgb_matches_defaul
     let content = box_at(0.0, 10.0, 40.0, 50.0);
     let grid = (point(px(10.0), px(20.0)), size(px(10.0), px(12.0)), 0.0);
     let header = program_header_bg(Some(&frame), PanePaddingColor::Always, true).unwrap();
-    let paper = padding_regions(pane, content, grid, Some(&frame), true, bg, header);
+    let paper = padding_regions(pane, content, grid, Some(&frame), PanePaddingColor::Always, bg, header);
     let grid_ink = Paper::Cell(bg).fill(0x112233, 0.2, 1.0);
     let fill_at = |x, y| sampled_paper(&paper, x, y).fill(0x112233, 0.2, 0.65);
     assert_eq!(grid_ink.a, 1.0);
@@ -571,15 +593,23 @@ fn paper_is_clipped_to_the_pane_and_uses_either_text_origin() {
     for (anchor, y) in [(TerminalAnchoring::Top, 8.0), (TerminalAnchoring::Bottom, 9.5)] {
         let origin = super::text_origin(&m, pane, 0.0, anchor);
         assert_eq!(origin.y, px(y));
-        let part = padding_regions(pane, pane, (origin, cell, 0.0), Some(&f), false, 0, Paper::Surface(0));
+        let part =
+            padding_regions(pane, pane, (origin, cell, 0.0), Some(&f), PanePaddingColor::Off, 0, Paper::Surface(0));
         assert_eq!(sampled_paper(&part, 12.0, y - 0.25), Paper::Surface(0));
         assert_eq!(sampled_paper(&part, 12.0, y + 0.25), Paper::Surface(1));
         assert_eq!(sampled_paper(&part, 45.25, y + 0.25), Paper::Surface(0));
     }
     // A transient grid from the previous layout can be bigger than its card.
     let narrow = box_at(0.0, 0.0, 25.0, 25.0);
-    let part =
-        padding_regions(narrow, pane, (point(px(5.0), px(0.0)), cell, 0.0), Some(&f), false, 0, Paper::Surface(0));
+    let part = padding_regions(
+        narrow,
+        pane,
+        (point(px(5.0), px(0.0)), cell, 0.0),
+        Some(&f),
+        PanePaddingColor::Off,
+        0,
+        Paper::Surface(0),
+    );
     let PaddingPaper::Regions(parts) = part else { panic!("different default and margin paper") };
     assert!(parts.iter().all(|(r, _)| r.intersect(&narrow) == *r));
     assert!(parts.contains(&(box_at(5.0, 0.0, 20.0, 25.0), Paper::Surface(1))));

@@ -226,7 +226,15 @@ fn program_header_uses_only_effective_uniform_top_paper() {
     let cell = size(px(10.0), px(12.0));
     for frame in [None, Some(&empty)] {
         assert_eq!(
-            padding_regions(pane, pane, (pane.origin, cell, 0.0), frame, true, 42, Paper::Surface(42)),
+            padding_regions(
+                pane,
+                pane,
+                (pane.origin, cell, 0.0),
+                frame,
+                PanePaddingColor::Always,
+                42,
+                Paper::Surface(42)
+            ),
             PaddingPaper::Solid(Paper::Surface(42))
         );
     }
