@@ -1411,11 +1411,6 @@ move wraps to the far side. In a single row, **Focus Pane Down** moves to a
 pane beside the current one. Moving from a zoomed tile or fullscreen
 floating card to a hidden tile ends the zoom.
 
-**Focus Next Pane** and **Focus Previous Pane** step through the tiled
-panes in layout order, then the floating cards from back to front, and wrap
-at the ends. They include panes hidden by zoom. They work in the main window
-and the Quick Terminal, but not in a separate tab or pane window.
-
 In the ordinary main window Rex picks the target. In a window opened with
 **Show Tab in Its Own Window** or **Show Pane in Its Own Window**, in the
 Quick Terminal, and in the main window while such a window is open, Rex Ox
@@ -1424,6 +1419,11 @@ minimum drawn sizes do not affect the target. It skips minimized cards and
 panes in other windows. If a move in a tab or pane window is cancelled
 because its destination is no longer available there, select a pane when
 you see “Select a pane to resume typing.”
+
+**Focus Next Pane** and **Focus Previous Pane** step through the tiled
+panes in layout order, then the floating cards from back to front, and wrap
+at the ends. They include panes hidden by zoom. They work in the main window
+and the Quick Terminal, but not in a separate tab or pane window.
 
 Known limits:
 
