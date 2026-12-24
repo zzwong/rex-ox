@@ -61,10 +61,10 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let id = self.file_transfer.next();
         let label = Label {
             direction: offer.direction(),
             what: counted(offer.names()),
+            items: offer.names().len(),
             host: offer.binding.host.clone(),
             dir: dirs::abbreviate(&offer.dir, &offer.binding.home),
             home: offer.binding.home.clone(),
@@ -120,10 +120,24 @@ impl Workspace {
                 result
             }
         });
+        self.start_job(connection, label, rx, commit, task, cx);
+    }
+
+    pub(super) fn start_job(
+        &mut self,
+        connection: u64,
+        label: Label,
+        progress: watch::Receiver<Progress>,
+        commit: Arc<TransferCommit>,
+        task: JoinHandle<anyhow::Result<Outcome>>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.file_transfer.next();
         let task = TransferTask::new(task, commit.clone());
         let result = task.result.clone();
         Self::track_transfer_cleanup(result.clone(), commit.clone(), cx);
-        let state = State::Running { progress: rx, seen: start, commit, settling: false, stopping: None, task };
+        let seen = *progress.borrow();
+        let state = State::Running { progress, seen, commit, settling: false, stopping: None, task };
         self.file_transfer.job = Some(Job { id, connection, label, state });
         self.file_transfer.cleanups.retain(|cleanup| !cleanup.is_finished());
         let window = self.surface.window_handle.downcast::<Self>().expect("workspace window");
@@ -156,6 +170,7 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+        id
     }
 
     /// Reports a transfer that failed before it could be confirmed, on the
@@ -171,10 +186,12 @@ impl Workspace {
         let text = match direction {
             Direction::Upload => "Nothing was uploaded",
             Direction::Download => "Nothing was downloaded",
+            Direction::Drop => "Nothing was copied",
         };
         let label = Label {
             direction,
             what: String::new(),
+            items: 0,
             host: binding.host.clone(),
             dir: String::new(),
             home: binding.home.clone(),
@@ -225,13 +242,15 @@ impl Workspace {
         }
         let outcome = match &mut job.state {
             State::Running { commit, .. }
-                if job.label.direction == Direction::Upload
+                if job.label.direction != Direction::Download
                     && commit.started()
                     && matches!(outcome, Outcome::Failed(_)) =>
             {
                 Outcome::Unknown
             }
-            State::Running { stopping, settling, .. } if matches!(outcome, Outcome::Cancelled | Outcome::Failed(_)) => {
+            State::Running { stopping, settling, .. }
+                if matches!(outcome, Outcome::Cancelled | Outcome::Failed(_) | Outcome::Drop(DropEnd::Stopped(_))) =>
+            {
                 // A stream that went away with control is different from a file error.
                 let gone = !*settling && live != Some(job.connection);
                 stopping.take().unwrap_or(if gone { Outcome::Disconnected } else { outcome })
@@ -241,12 +260,19 @@ impl Workspace {
             State::Ended { stopped: true, .. } if outcome != Outcome::Cancelled => outcome,
             State::Ended { .. } => return,
         };
+        if outcome == Outcome::Drop(DropEnd::Typed { skipped: 0 }) {
+            // The path on the pane's line is the receipt.
+            self.file_transfer.job = None;
+            return cx.notify();
+        }
         Self::finish_transfer_card(job, outcome, false, cx);
     }
 
     fn sync_upload_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(palette) = self.palette.as_mut() else { return };
-        let Mode::Transfer(page @ Page::Running { id, direction: Direction::Upload, .. }) = &palette.mode else {
+        let Mode::Transfer(page @ Page::Running { id, direction: Direction::Upload | Direction::Drop, .. }) =
+            &palette.mode
+        else {
             return;
         };
         match self.file_transfer.running_page() {

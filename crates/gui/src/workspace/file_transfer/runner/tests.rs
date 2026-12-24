@@ -569,6 +569,7 @@ fn transfer_failure_card_shows_the_server_creation_refusal() {
                     let outcome = Outcome::of_error(&result.unwrap_err().context("opening the transfer channel"));
                     let debug_outcome = format!("{outcome:?}");
                     let ended = Label {
+                        items: 1,
                         direction: Direction::Download,
                         what: "notes".into(),
                         host: "Fixture".into(),

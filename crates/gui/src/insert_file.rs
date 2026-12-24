@@ -10,7 +10,7 @@ use std::{
 
 use futures::future::{Either, select};
 use gpui_kit::{prelude::*, *};
-use rex_core::{control, input::PasteReservation, server, upload};
+use rex_core::{control, input::PasteReservation, revision, server, terminal_drop, upload};
 use tokio::sync::oneshot;
 
 use super::{
@@ -25,7 +25,7 @@ use crate::{dirs, motion};
 const PASTE_SMALL_FILE_DROPS: bool = true;
 
 const STOPPED: &str = "Insert File stopped because the target changed. No files were sent.";
-const DROP_STOPPED: &str = "Couldn't confirm the drop target. No files were sent.";
+pub(super) const DROP_STOPPED: &str = "Couldn't confirm the drop target. No files were sent.";
 const UNCONFIRMED: &str = "Rex didn't confirm Insert File. Check the pane before inserting again.";
 const UNSUPPORTED: &str = "This Rex server doesn't support Insert File. Update the server to insert files.";
 const UNSEEN: &str = "Rex Ox couldn't confirm that this server sees these files. Nothing was sent.";
@@ -40,7 +40,17 @@ enum Source {
     Drop,
 }
 
+/// Which items the pane's terminal takes in a drop.
+#[derive(Clone, Copy, Default)]
+struct Takes {
+    files: bool,
+    folders: bool,
+}
+
 enum DropSelection {
+    /// For the pane's terminal to copy.
+    Items(Vec<PathBuf>),
+    TooManyItems,
     Files(Vec<upload::Outgoing>),
     WithFolder(Vec<PathBuf>),
     TooMany,
@@ -65,8 +75,21 @@ fn untypeable_name(path: &Path) -> String {
     name.to_string_lossy().replace(dirs::unsafe_to_type, "\u{fffd}")
 }
 
-fn inspect_drop(paths: Vec<PathBuf>) -> anyhow::Result<DropSelection> {
-    if paths.iter().any(|path| path.is_dir()) {
+fn inspect_drop(paths: Vec<PathBuf>, takes: Takes) -> anyhow::Result<DropSelection> {
+    let folders = paths.iter().filter(|path| path.is_dir()).count();
+    let taken = (folders == 0 || takes.folders) && (folders == paths.len() || takes.files);
+    // An upload cleans a name that a drop would refuse.
+    let uploads = folders == 0
+        && paths.len() <= upload::MAX_BATCH_FILES
+        && !paths.iter().all(|path| path.file_name().is_some_and(terminal_drop::takes_name));
+    if taken && !uploads {
+        return Ok(if paths.len() > terminal_drop::MAX_ITEMS {
+            DropSelection::TooManyItems
+        } else {
+            DropSelection::Items(paths)
+        });
+    }
+    if folders > 0 {
         return Ok(DropSelection::WithFolder(paths));
     }
     if paths.len() > upload::MAX_BATCH_FILES {
@@ -332,7 +355,8 @@ impl Workspace {
     fn inspect_dropped_files(&mut self, target: Rc<FileTarget>, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let window = self.surface.window_handle.downcast::<Self>().expect("workspace window");
         let upload = Self::hold_terminal_upload(cx);
-        let selection = self.rt.spawn_blocking(move || inspect_drop(paths));
+        let takes = self.takes_in_drop(&target.pane.block);
+        let selection = self.rt.spawn_blocking(move || inspect_drop(paths, takes));
         cx.spawn(async move |_, cx| {
             let _upload = upload;
             let selection = selection.await;
@@ -343,6 +367,15 @@ impl Workspace {
                 }
                 let unseen = ws.unseen_files_notice(&target.pane.block);
                 let files = match (selection, unseen) {
+                    (Ok(Ok(DropSelection::Items(paths))), _) => {
+                        ws.run_drop(target.clone(), paths, cx);
+                        return None;
+                    }
+                    (Ok(Ok(DropSelection::TooManyItems)), _) => {
+                        let most = terminal_drop::MAX_ITEMS;
+                        ws.insert_file_notice(format!("Drop up to {most} files and folders at a time."), cx);
+                        return None;
+                    }
                     (Ok(Ok(DropSelection::WithFolder(_) | DropSelection::TooMany)), Some(notice)) => {
                         ws.toast_wrapped(notice, true);
                         cx.notify();
@@ -372,6 +405,18 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    fn takes_in_drop(&self, block: &str) -> Takes {
+        if !self.current_control_revision().is_some_and(|r| revision::TERMINAL_DROP.contains(r))
+            || !self.made_by_terminal(block)
+        {
+            return Takes::default();
+        }
+        let row = self.snapshot().block(block).map(|row| row.raw());
+        let kinds = row.and_then(|row| row["drop"].as_array());
+        let takes = |kind| kinds.is_some_and(|kinds| kinds.iter().any(|k| k == kind));
+        Takes { files: takes("file"), folders: takes("directory") }
     }
 
     fn file_target_ready(&self) -> bool {
