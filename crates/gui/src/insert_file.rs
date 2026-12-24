@@ -1,16 +1,37 @@
 //! Insert File and desktop file drops ask Rex to type local paths as one batch.
 
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    pin::pin,
+    rc::Rc,
+    time::Instant,
+};
 
+use futures::future::{Either, select};
 use gpui_kit::{prelude::*, *};
-use rex_core::{control, upload};
+use rex_core::{control, input::PasteReservation, server, upload};
+use tokio::sync::oneshot;
 
-use super::{Workspace, image_paste::PasteTarget};
+use super::{
+    Workspace,
+    file_drag::DropOutline,
+    image_paste::{PasteContent, PasteTarget},
+    same_machine::{self, Claim, PROVE_WITHIN},
+};
+use crate::{dirs, motion};
+
+/// Whether a drop of 1 to 16 files on This Computer pastes their own paths. `false` sends copies instead.
+const PASTE_SMALL_FILE_DROPS: bool = true;
 
 const STOPPED: &str = "Insert File stopped because the target changed. No files were sent.";
 const DROP_STOPPED: &str = "Couldn't confirm the drop target. No files were sent.";
 const UNCONFIRMED: &str = "Rex didn't confirm Insert File. Check the pane before inserting again.";
 const UNSUPPORTED: &str = "This Rex server doesn't support Insert File. Update the server to insert files.";
+const UNSEEN: &str = "Rex Ox couldn't confirm that this server sees these files. Nothing was sent.";
+const UNSEEN_UPLOAD: &str =
+    "Rex Ox couldn't confirm that this server sees these files. Use Upload to Pane Folder… to copy them.";
+const TOO_LONG: &str = "Too many files for one drop.";
 const UNREADABLE: &str = "Couldn't read the files. Check that they are available and try again.";
 
 #[derive(Clone, Copy)]
@@ -23,6 +44,25 @@ enum DropSelection {
     Files(Vec<upload::Outgoing>),
     WithFolder(Vec<PathBuf>),
     TooMany,
+}
+
+/// Copies need no typed path, so a drop that can be copied is never refused for an unsafe name.
+fn pastes_own_paths(paths: &[PathBuf]) -> bool {
+    let copyable = paths.len() <= upload::MAX_BATCH_FILES && !paths.iter().any(|path| path.is_dir());
+    !copyable || (PASTE_SMALL_FILE_DROPS && typed_paths(paths).is_ok())
+}
+
+/// Each path followed by a space, or the name in the first path that can't be typed.
+fn typed_paths(paths: &[PathBuf]) -> Result<String, String> {
+    paths
+        .iter()
+        .map(|path| dirs::typed_path(path).map(|typed| typed + " ").ok_or_else(|| untypeable_name(path)))
+        .collect()
+}
+
+fn untypeable_name(path: &Path) -> String {
+    let name = path.iter().find(|part| dirs::typed_path(Path::new(part)).is_none()).unwrap_or(path.as_os_str());
+    name.to_string_lossy().replace(dirs::unsafe_to_type, "\u{fffd}")
 }
 
 fn inspect_drop(paths: Vec<PathBuf>) -> anyhow::Result<DropSelection> {
@@ -70,6 +110,7 @@ impl FileTarget {
                 .window_of(&self.pane.block)
                 .and_then(|tab| tab.id())
                 .is_some_and(|tab| Some(tab) == self.tab.as_deref())
+            && ws.pane_availability(&self.pane.block).is_none()
     }
 }
 
@@ -89,6 +130,26 @@ pub(super) struct ReleasedDrop {
     target: Option<FileTarget>,
 }
 
+/// After a key, GPUI ignores the pointer and any drop until the mouse moves, and a drag from another app isn't a move.
+fn count_as_pointer_input(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    if !window.last_input_was_keyboard() {
+        return;
+    }
+    window.defer(cx, move |window, cx| {
+        if cx.has_active_drag() {
+            let pressed_button = Some(MouseButton::Left);
+            let moved = MouseMoveEvent { position, pressed_button, modifiers: Default::default() };
+            window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+        }
+    });
+}
+
+/// Files that another app holds over the window.
+pub(crate) struct DesktopDrag {
+    pointer: Point<Pixels>,
+    outline: DropOutline,
+}
+
 impl Workspace {
     pub(super) fn insert_file(&mut self, cx: &mut Context<Self>) {
         self.choose_insert_files(
@@ -106,15 +167,13 @@ impl Workspace {
     }
 
     pub(crate) fn file_drop_lifecycle(&mut self, event: &FileDropEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.surface.desktop_drag = None;
         match *event {
             FileDropEvent::Released { id, position } => {
-                self.released_drop = self.drop_pane_at(position, window).map(|block| ReleasedDrop {
-                    id,
-                    target: self
-                        .pane_paste_target(Some(block))
-                        .map(|pane| FileTarget::new(self, pane, cx))
-                        .filter(|target| target.is_current_drop(self)),
-                });
+                count_as_pointer_input(position, window, cx);
+                self.released_drop = self
+                    .drop_pane_at(position, window)
+                    .map(|block| ReleasedDrop { id, target: self.file_drop_target(block, cx) });
             }
             FileDropEvent::ReleaseFinished { id } if self.released_drop.as_ref().is_some_and(|drop| drop.id == id) => {
                 self.released_drop = None;
@@ -122,6 +181,52 @@ impl Workspace {
             FileDropEvent::Exited => self.released_drop = None,
             _ => {}
         }
+    }
+
+    fn file_drop_target(&self, block: String, cx: &Context<Self>) -> Option<FileTarget> {
+        let target = FileTarget::new(self, self.pane_paste_target(Some(block))?, cx);
+        target.is_current_drop(self).then_some(target)
+    }
+
+    pub(crate) fn desktop_drag_moved(
+        &mut self,
+        drag: &DragMoveEvent<ExternalPaths>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pointer = drag.event.position;
+        count_as_pointer_input(pointer, window, cx);
+        // Files already released can wait for their list, and the pointer no longer chooses the pane.
+        if self.released_drop.is_some() {
+            return;
+        }
+        self.surface.desktop_drag.get_or_insert_with(|| DesktopDrag { pointer, outline: Default::default() }).pointer =
+            pointer;
+        cx.notify();
+    }
+
+    /// Outlines the pane that would take the files. Returns whether it is still fading in.
+    pub(crate) fn paint_desktop_drag(
+        &mut self,
+        floating: bool,
+        (hovered, dark): (bool, bool),
+        style: motion::Style,
+        now: Instant,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> bool {
+        // GPUI drops its record of a drag that ends elsewhere, so an outline can't outlive it.
+        let Some(mut drag) = self.surface.desktop_drag.take().filter(|_| cx.has_active_drag()) else { return false };
+        let target = self
+            .drop_pane_at(drag.pointer, window)
+            .filter(|block| {
+                hovered && self.made_by_terminal(block) && self.file_drop_target(block.clone(), cx).is_some()
+            })
+            .and_then(|block| self.painted_bounds(&block).map(|bounds| (block, bounds)));
+        let above = target.as_ref().is_some_and(|(block, _)| self.surface.placement.float_of(block).is_some());
+        let moving = (target.is_none() || above == floating) && drag.outline.paint(target, dark, style, now, window);
+        self.surface.desktop_drag = Some(drag);
+        moving
     }
 
     pub(crate) fn drop_on_stage(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
@@ -135,7 +240,88 @@ impl Workspace {
             self.insert_file_notice(DROP_STOPPED, cx);
             return;
         };
-        self.inspect_dropped_files(Rc::new(target), paths.paths().to_vec(), cx);
+        let target = Rc::new(target);
+        self.inspecting_drops.retain(|drop| drop.strong_count() > 0);
+        self.inspecting_drops.push(Rc::downgrade(&target));
+        let paths = paths.paths().to_vec();
+        match self.same_machine_claim(&target.pane) {
+            Some(claim) => self.paste_if_same_machine(target, claim, paths, cx),
+            None => self.inspect_dropped_files(target, paths, cx),
+        }
+    }
+
+    /// Pastes the files' own paths once the server is known to see them, and copies the files otherwise.
+    fn paste_if_same_machine(
+        &mut self,
+        target: Rc<FileTarget>,
+        claim: Claim,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ctl) = self.installed_control().cloned() else { return self.inspect_dropped_files(target, paths, cx) };
+        let window = self.surface.window_handle.downcast::<Self>().expect("workspace window");
+        let upload = Self::hold_terminal_upload(cx);
+        let (proc, dropped, claimed) = (same_machine::proc_root(cx), paths.clone(), claim.clone());
+        let mut proof = self.rt.spawn(async move {
+            let wanted = tokio::task::spawn_blocking(move || pastes_own_paths(&dropped)).await;
+            wanted.is_ok_and(|wanted| wanted) && same_machine::prove(ctl, claimed, proc).await
+        });
+        // Keys typed after the drop wait behind this place until the proof settles.
+        let (holder, place) = oneshot::channel();
+        self.queue_pane_paste(Some(target.pane.block.clone()), PasteContent::Place(holder), cx);
+        cx.spawn(async move |_, cx| {
+            let _upload = upload;
+            let bound = cx.background_executor().timer(PROVE_WITHIN);
+            let proven = matches!(select(&mut proof, pin!(bound)).await, Either::Left((Ok(true), _)));
+            if proven {
+                let place = place.await.ok();
+                let _ = window.update(cx, |ws, _, cx| ws.paste_own_paths(&target, &claim, place, &paths, cx));
+            } else {
+                proof.abort();
+                drop(place);
+                let _ = window.update(cx, |ws, _, cx| ws.inspect_dropped_files(target, paths, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn paste_own_paths(
+        &mut self,
+        target: &FileTarget,
+        claim: &Claim,
+        place: Option<(PasteTarget, PasteReservation)>,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        let proven = target.origin == cx.entity_id()
+            && target.is_current_drop(self)
+            && self.same_machine_claim(&target.pane).as_ref() == Some(claim);
+        let Some((pane, place)) = place.filter(|_| proven) else { return self.insert_file_notice(DROP_STOPPED, cx) };
+        let text = match typed_paths(paths) {
+            Ok(text) => text,
+            Err(name) => {
+                self.toast_wrapped(
+                    format!("“{name}” has a character that can't be typed safely. Nothing was inserted."),
+                    true,
+                );
+                return cx.notify();
+            }
+        };
+        if self.fits_one_paste(&pane, &text) == Some(false) {
+            return self.insert_file_notice(TOO_LONG, cx);
+        }
+        // The program may have changed its paste mode while the proof ran.
+        let place = self.terminals.get(&pane.block).and_then(|term| place.with_current_mode(&term.pane));
+        if !place.is_some_and(|place| self.send_pane_paste(&pane, place, &text, cx)) {
+            self.insert_file_notice(DROP_STOPPED, cx);
+        }
+    }
+
+    /// Why a folder or a large drop was refused on This Computer, where these usually paste their paths.
+    fn unseen_files_notice(&self, block: &str) -> Option<&'static str> {
+        let here = server::same_server(self.endpoint(), &self.local_server)
+            && self.snapshot().block(block)?.raw()["host"].is_null();
+        here.then(|| if self.transfer_unavailable(Some(block)).is_none() { UNSEEN_UPLOAD } else { UNSEEN })
     }
 
     pub(super) fn take_retired_file_drop(&mut self) -> Option<ReleasedDrop> {
@@ -144,8 +330,6 @@ impl Workspace {
     }
 
     fn inspect_dropped_files(&mut self, target: Rc<FileTarget>, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.inspecting_drops.retain(|drop| drop.strong_count() > 0);
-        self.inspecting_drops.push(Rc::downgrade(&target));
         let window = self.surface.window_handle.downcast::<Self>().expect("workspace window");
         let upload = Self::hold_terminal_upload(cx);
         let selection = self.rt.spawn_blocking(move || inspect_drop(paths));
@@ -157,16 +341,22 @@ impl Workspace {
                     ws.insert_file_notice(DROP_STOPPED, cx);
                     return None;
                 }
-                let files = match selection {
-                    Ok(Ok(DropSelection::WithFolder(paths))) => {
+                let unseen = ws.unseen_files_notice(&target.pane.block);
+                let files = match (selection, unseen) {
+                    (Ok(Ok(DropSelection::WithFolder(_) | DropSelection::TooMany)), Some(notice)) => {
+                        ws.toast_wrapped(notice, true);
+                        cx.notify();
+                        return None;
+                    }
+                    (Ok(Ok(DropSelection::WithFolder(paths))), None) => {
                         ws.drop_to_pane_folder(target.pane.block.clone(), paths, window, cx);
                         return None;
                     }
-                    Ok(Ok(DropSelection::TooMany)) => {
+                    (Ok(Ok(DropSelection::TooMany)), None) => {
                         ws.insert_file_notice(format!("Drop up to {} files at a time.", upload::MAX_BATCH_FILES), cx);
                         return None;
                     }
-                    Ok(Ok(DropSelection::Files(files))) => files,
+                    (Ok(Ok(DropSelection::Files(files))), _) => files,
                     _ => {
                         ws.insert_file_notice(UNREADABLE, cx);
                         return None;
@@ -345,3 +535,7 @@ fn failure_message(error: &anyhow::Error, still_connected: bool, source: Source)
 #[cfg(test)]
 #[path = "insert_file/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "insert_file/local_drop_tests.rs"]
+mod local_drop_tests;

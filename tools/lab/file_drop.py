@@ -4,6 +4,7 @@
 import argparse
 import base64
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -25,8 +26,17 @@ SOURCE_TITLE = "File Drop Source"
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aUuoAAAAASUVORK5CYII="
 )
-READER = """import os, sys, tty
+READER = """import os, signal, sys, termios, tty
+def shell(*_):
+    termios.tcsetattr(0, termios.TCSANOW, cooked)
+    os.write(1, b'\\x1b[2J\\x1b[H')
+    os.execvpe('bash', ['bash', '--noprofile', '--norc', '-i'], {**os.environ, 'PS1': 'lab $ '})
+signal.signal(signal.SIGUSR1, lambda *_: os.write(1, b'\\x1b[?2004h'))
+signal.signal(signal.SIGUSR2, shell)
 with open(sys.argv[1], 'wb', buffering=0) as log:
+    cooked = termios.tcgetattr(0)
+    with open(sys.argv[1] + '.pid', 'w') as pid:
+        pid.write(str(os.getpid()))
     tty.setraw(0)
     log.write(b'ready\\n')
     os.write(1, sys.argv[2].encode() + b'\\r\\n\\r\\n')
@@ -34,6 +44,16 @@ with open(sys.argv[1], 'wb', buffering=0) as log:
         log.write(chunk)
         os.write(1, chunk)
 """
+
+
+# The outline's blue over the light theme's background.
+OUTLINE = "#80b2fa"
+
+
+def typed(paths):
+    """The text Rex Ox types for these paths."""
+    return "".join(re.sub(r"([\x20-\x7e])", lambda c: c[0] if re.match(r"[\w/.,:@%+-]", c[0]) else "\\" + c[0], str(p)) + " "
+                   for p in paths).encode()
 
 
 def require(condition, message):
@@ -74,6 +94,13 @@ class Panes(Smoke):
         return tuple(trace.count(f"control up request com.superlogical.{block}.upload_begin block=")
                      for block in ("terminal", "fs"))
 
+    def signal_target(self, number):
+        os.kill(int(Path(f"{self.right}.pid").read_text()), number)
+        time.sleep(0.5)
+
+    def uploads(self):
+        return set((self.lab.dir / "server-state" / "uploads").rglob("*"))
+
     def snapshot(self):
         return (self.left.read_bytes(), self.right.read_bytes()), self.upload_requests()
 
@@ -81,9 +108,12 @@ class Panes(Smoke):
         require(self.left.read_bytes() == b"ready\n", "a drop reached the focused pane")
         require(self.focused_block() == self.focus, "a drop changed server focus")
 
-    def wait_for_gui(self, window):
+    def wait_for_gui(self, window, *, relay=True):
         window.bounds.wait_for("toolbar-new-tab")
         self.wait_for("the GUI to attach", lambda: self.attached_session() == self.session_id())
+        if not relay:
+            print(f"Workspace attached to {self.SESSION} on the server's own socket")
+            return
         log = self.lab.dir / "logs" / "relay.log"
 
         def workspace_revision():
@@ -116,8 +146,8 @@ class Drops:
         local.open_gui({
             "toolbar_layout": "left", "sidebar_width": 230,
             "remote_hosts": [{"id": "drop-remote", "name": "Remote Lab", "address": kit.endpoint(remote.lab, True)}],
-        }, relay=True, relay_as_local=True)
-        local.wait_for_gui(local)
+        }, relay=self.args.baseline, relay_as_local=self.args.baseline)
+        local.wait_for_gui(local, relay=self.args.baseline)
         gui = local.rex_window()
         env = local.lab.env(**kit.display_env(local.lab), GDK_BACKEND="wayland" if local.backend == "gnome" else "x11",
                             GTK_A11Y="none", GSETTINGS_BACKEND="memory")
@@ -224,10 +254,7 @@ class Drops:
         before = self.snapshots()
         drag = self.delayed_x11 if self.local.backend == "x11" else self.delayed_wayland
         if not switch:
-            self.files(self.local, "late-list", [path], drag=lambda _: drag(path, False))
-            terminal, fs = before[0][1]
-            require(self.local.upload_requests() == (terminal + 1, fs),
-                    "late file list did not reserve exactly one local terminal upload")
+            self.originals("late-list", [path], drag=lambda _: drag(path, False))
             require(self.remote.snapshot() == before[1], "late file list reserved an upload or reached the other host")
             return
         drag(path, True)
@@ -260,6 +287,94 @@ class Drops:
         ], local.lab.env(**kit.display_env(local.lab)))
         time.sleep(0.6)
         return p, out
+
+    def originals(self, label, paths, *, drag=None, bracketed=False):
+        """A drop on the server's own socket types the paths of the files themselves."""
+        local = self.local
+        self.local.bounds.wait_gone("toast")
+        offset, uploads, remote = len(local.right.read_bytes()), local.uploads(), self.remote.snapshot()
+        text = typed(paths)
+        if bracketed:
+            text = b"\x1b[200~" + text + b"\x1b[201~"
+        (drag or self.drag)(paths)
+        local.wait_for("the original paths in the target PTY", lambda: len(local.right.read_bytes()) >= offset + len(text))
+        time.sleep(0.35)
+        require(local.right.read_bytes()[offset:] == text, "expected the original paths in one paste and no Enter")
+        require(local.uploads() == uploads, "a drop on the server's own machine copied a file")
+        require(not {"palette", "toast"} & self.local.bounds.read().keys(), "a drop on this machine asked or warned")
+        require(self.remote.snapshot() == remote, "a drop on this machine reached the other server")
+        local.untouched()
+        self.shot(label)
+        print(f"PASS {label}: {len(paths)} original paths in one paste, no copy, no Enter")
+
+    def prompt(self, label, paths):
+        """Runs a command with the dropped paths, and compares what the shell read."""
+        local = self.local
+        log = local.right.read_bytes()
+        local.signal_target(signal.SIGUSR2)
+        pane = next(block for block in local.pane_ids() if block != local.focus)
+        send = ["send", "-s", local.SESSION, "-b", pane]
+        out = local.lab.dir / "prompt.args"
+        self.local.cli([*send, "printf '%s\\0' "])
+        self.drag(paths)
+        # A path wraps at the pane's edge.
+        local.wait_for("the paths at the prompt", lambda: paths[-1].name in local.cli(
+            ["capture", "-s", local.SESSION, "-b", pane]).replace("\n", ""))
+        require(not out.exists(), "a drop pressed Enter")
+        self.shot(label)
+        local.cli([*send, f"> {out}\r"])
+        expected = b"".join(bytes(path) + b"\0" for path in paths)
+        local.wait_for("the shell to run the command", lambda: out.exists() and out.stat().st_size >= len(expected))
+        require(out.read_bytes() == expected, "the shell read different paths")
+        require(local.right.read_bytes() == log and local.focused_block() == local.focus, "a drop moved the focus")
+        print(f"PASS {label}: Bash read {len(paths)} original paths")
+
+    def outline(self, label):
+        """How many pixels of the right pane have the outline's color."""
+        x, y = self.local.place
+        image = kit.shot(self.local.lab, label)
+        area = f"{self.width // 2}x{self.height}+{x + self.width // 2}+{y}"
+        count = subprocess.run(["magick", str(image), "-crop", area, "+repage", "-alpha", "off", "-fuzz", "3%",
+                                "-fill", "black", "+opaque", OUTLINE, "-fill", "white", "-opaque", OUTLINE,
+                                "-format", "%[fx:round(mean*w*h)]", "info:"], check=True, capture_output=True, text=True)
+        shutil.copyfile(image, self.args.evidence / f"{self.local.lab.name}-{label}.png")
+        return int(count.stdout)
+
+    def hover(self, paths):
+        """The outline follows a held drag, and goes when the drag leaves, is cancelled or ends elsewhere."""
+        local = self.local
+        self.selection.write_bytes(("\r\n".join(path.as_uri() for path in paths) + "\r\n").encode())
+        before = self.snapshots()
+        (sx, sy), (ex, ey), (tx, ty) = self.start, self.entry, self.finish
+        plain = self.outline("outline-before")
+        local.display.activate(self.source)
+        lift = [f"move:{sx},{sy}", f"move:{sx},{sy}", "press:1", f"move:{sx+35},{sy}", "sleep:0.25"]
+        over = [f"move:{ex},{ey}", "sleep:0.25", f"move:{tx},{ty}", "sleep:0.25", f"move:{tx+10},{ty}", "sleep:0.4"]
+        away = [f"move:{sx},{sy+80}", "sleep:0.4"]
+
+        def shown(label, wanted):
+            extra = self.outline(label) - plain
+            require((extra > self.height) if wanted else (extra < 50),
+                    f"{label}: {extra} outline pixels, expected {'an outline' if wanted else 'none'}")
+
+        local.keys(*lift, *over)
+        shown("outline-over", True)
+        local.keys(*away)
+        shown("outline-left", False)
+        local.keys(*over)
+        shown("outline-back", True)
+        if local.backend == "gnome":
+            local.keys("Escape", "sleep:0.4")
+            shown("outline-escape", False)
+        else:
+            # GTK 4 ignores Escape during an X11 drag without a window manager.
+            local.keys(*away)
+        local.keys("release:1", "sleep:0.4")
+        local.keys(*lift, *over, *away, "release:1", "sleep:0.4")
+        shown("outline-outside", False)
+        require(self.snapshots() == before, "a cancelled drag sent something")
+        cleared = "leaving, Escape" if local.backend == "gnome" else "leaving"
+        print(f"PASS outline: shown over the pane, gone after {cleared} and a release outside")
 
     def files(self, pane, label, paths, *, record=False, drag=None):
         offset = len(pane.right.read_bytes())
@@ -350,14 +465,22 @@ class Drops:
 
         if self.args.baseline:
             self.rejected(local, "local-file", [png])
-        else:
-            self.files(local, "local-single", [png])
-            self.files(local, "local-mixed", [note, png, data])
-        self.rejected(local, "local-folder", [folder])
-        if self.args.baseline:
+            self.rejected(local, "local-folder", [folder])
             self.select_remote()
         else:
+            odd = files / "it's $HOME & ~ -rf !.txt"
+            odd.write_text("Synthetic\n")
+            self.originals("local-single", [png])
+            self.originals("local-files", [note, png, data, odd])
+            self.originals("local-folder", [folder])
+            self.originals("local-mixed-folder", [note, folder])
+            self.originals("local-limit", limit)
+            self.hover([folder])
             self.delayed(png, switch=False)
+            local.signal_target(signal.SIGUSR1)
+            for label, paths in (("file", [png]), ("folder", [folder]), ("mixed", [note, folder]), ("limit", limit)):
+                self.originals(f"bracketed-{label}", paths, bracketed=True)
+            self.prompt("prompt", [note, folder, odd, *limit])
             self.delayed(png, switch=True)
         if self.args.baseline:
             self.confirmation(remote, "remote-file", [png])

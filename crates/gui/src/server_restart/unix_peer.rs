@@ -105,6 +105,13 @@ pub(crate) async fn peer_inode(socket: LocalSocket) -> Option<u32> {
     response(buf.get(..len)?, socket)
 }
 
+/// The connected peer and the process a status reply names. None for a remote connection or an impossible PID.
+pub(crate) fn reported_pid(peer: Option<u32>, reported: u64) -> Option<(u32, u32)> {
+    let peer = peer?;
+    let pid = u32::try_from(reported).ok().filter(|&pid| pid != 0)?;
+    Some((peer, pid))
+}
+
 pub(crate) fn process_owns_socket(pid: u32, inode: u32) -> bool {
     let link = format!("socket:[{inode}]");
     fs::read_dir(format!("/proc/{pid}/fd")).ok().is_some_and(|fds| {
@@ -124,6 +131,14 @@ mod tests {
 
     async fn lookup(socket: LocalSocket) -> Option<u32> {
         tokio::time::timeout(super::super::CHECK_WITHIN, peer_inode(socket)).await.unwrap()
+    }
+
+    #[test]
+    fn remote_and_missing_or_invalid_pids_name_no_process() {
+        assert_eq!(reported_pid(Some(42), 42), Some((42, 42)));
+        assert_eq!(reported_pid(None, 42), None);
+        assert_eq!(reported_pid(Some(42), 0), None);
+        assert_eq!(reported_pid(Some(42), u64::from(u32::MAX) + 1), None);
     }
 
     #[tokio::test]

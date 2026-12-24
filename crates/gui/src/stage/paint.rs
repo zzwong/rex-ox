@@ -718,6 +718,7 @@ impl Workspace {
         self.paint_tiled_drop(hits.stage.is_hovered(window), window);
         let file_drop = (hits.stage.id.should_handle_scroll(window), theme.dark);
         moving |= self.paint_file_drop(false, file_drop, style, now, window);
+        moving |= self.paint_desktop_drag(false, file_drop, style, now, window, cx);
 
         // The shared float header already indicates pane focus through its ink.
         let header_fade = PaneFade::new(&self.settings, theme.dark, 0.0, window_dim);
@@ -813,6 +814,7 @@ impl Workspace {
         }
 
         moving |= self.paint_file_drop(true, file_drop, style, now, window);
+        moving |= self.paint_desktop_drag(true, file_drop, style, now, window, cx);
         self.schedule_cursor_blink(blink_due, window, cx);
         moving |= self.paint_trail(focused.as_deref(), now, window);
 

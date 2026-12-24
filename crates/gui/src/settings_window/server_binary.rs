@@ -54,12 +54,6 @@ impl InstalledVersion {
     }
 }
 
-fn reported_local_pid(peer: Option<u32>, reported: u64) -> Option<(u32, u32)> {
-    let peer = peer?;
-    let pid = u32::try_from(reported).ok().filter(|&pid| pid != 0)?;
-    Some((peer, pid))
-}
-
 pub(super) async fn read_local_installation(
     ctl: &Control,
     connection: u64,
@@ -68,7 +62,7 @@ pub(super) async fn read_local_installation(
 ) -> Option<InstalledBinary> {
     // A status reply alone must never choose a local executable to run. With
     // socket activation the credentials name the listener, not the acceptor.
-    let (peer, pid) = reported_local_pid(ctl.local_peer_pid(connection), reported_pid)?;
+    let (peer, pid) = unix_peer::reported_pid(ctl.local_peer_pid(connection), reported_pid)?;
     let accepted_inode = if peer == pid {
         None
     } else {
@@ -169,14 +163,6 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
-
-    #[test]
-    fn remote_and_missing_or_invalid_pids_cannot_select_an_executable() {
-        assert_eq!(reported_local_pid(Some(42), 42), Some((42, 42)));
-        assert_eq!(reported_local_pid(None, 42), None);
-        assert_eq!(reported_local_pid(Some(42), 0), None);
-        assert_eq!(reported_local_pid(Some(42), u64::from(u32::MAX) + 1), None);
-    }
 
     #[test]
     fn reads_normal_and_deleted_exe_links_without_losing_path_bytes() {

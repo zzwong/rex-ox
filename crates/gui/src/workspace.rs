@@ -89,7 +89,7 @@ pub use host_sidebar::{NARROW_WIDTH, narrow_sidebar_step};
 mod image_paste;
 pub(crate) use image_paste::install_pane_clipboard;
 #[path = "insert_file.rs"]
-mod insert_file;
+pub(crate) mod insert_file;
 mod keyboard;
 use keyboard::{EmptyPreedit, KeyRepeat, RepeatKey, TypedBy, shortcut_for_press};
 pub use keyboard::{LEADER_WAIT, SendBackTab, SendTab, bind_keys, shortcut, shortcut_with_physical};
@@ -130,6 +130,7 @@ pub(crate) use presenters::Token as PresenterToken;
 mod quick_session;
 mod remote_control;
 pub(crate) mod resume_card;
+mod same_machine;
 mod script_actions;
 pub(crate) use script_actions::ActionOrigin;
 mod dropped_events;

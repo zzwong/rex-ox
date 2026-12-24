@@ -3350,10 +3350,12 @@ comparing runs.
 ## Check Insert File by desktop drop
 
 Use a fresh lab name, GJS with the GTK 4 introspection bindings, and a
-separate fixture executable. On X11, also install a C compiler and the Xlib
-headers for the source that delays the file list. The driver opens two
-private servers. Rex sees one as This Computer and the other as a saved
-remote host on a Unix socket. The remote server does not need SSH or
+separate fixture executable. Install ImageMagick for the outline check. On
+X11, also install a C compiler and the Xlib headers for the source that
+delays the file list. The driver opens two private servers. `rex-gui`
+reaches one on its own socket, as This Computer. The other is a saved remote
+host behind a relay on a Unix socket, so `rex-gui` can't confirm that it is on
+this machine and copies files to it. The remote server does not need SSH or
 another machine.
 
 ```sh
@@ -3370,18 +3372,26 @@ change the client's offer. To check the floor, use snapshot.2683 with
 The GTK source offers the file list through the display backend. Native
 pointer movement crosses the focused pane and releases over the other pane.
 Raw PTY readers check that only the release pane gets the escaped paths,
-with one trailing space and no Enter. The driver reads the uploaded files
-back from the selected server and checks their bytes. For a folder-only or
-mixed drop, it checks both upload methods and the PTYs on both servers
-before confirmation and after **Cancel**. It also holds the file list
-until after release. If the host stays the same, Rex inserts the path
-once in the release pane. Across a host switch, Rex shows a toast
-without reserving an upload or typing in either server's panes.
-On r20 the folder drop still requires a newer server. To compare an older
-binary, `--baseline` expects file drops to open the copying confirmation
-remotely and to do nothing apart from a toast on This Computer. Both servers
-and the display stop at teardown; review captured images and clips before
-sharing.
+with one trailing space and no Enter.
+
+On This Computer, the driver drops one file, four files, a folder, a file
+with a folder, and 17 files. It repeats them with bracketed paste on, and
+drops 20 items at a Bash prompt and compares the arguments Bash read. Each
+drop must be one paste of the original paths, with nothing new in the
+server's upload folder. It also counts the outline's pixels while a drag is
+over the pane, after it leaves, after Escape on GNOME, and after a release
+outside the window.
+
+On the remote server, the driver reads the uploaded files back and checks
+their bytes. For a folder-only or mixed drop, it checks both upload methods
+and the PTYs on both servers before confirmation and after **Cancel**. It
+also holds the file list until after release. If the host stays the same, the
+path is typed once in the release pane. Across a host switch, a toast shows
+and neither server gets an upload or input. On r20 the remote folder drop
+still requires a newer server. To compare an older binary, `--baseline`
+expects file drops to open the copying confirmation remotely and to do
+nothing apart from a toast on This Computer. Both servers and the display
+stop at teardown; review captured images and clips before sharing.
 
 ## Check the terminal drop method
 

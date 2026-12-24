@@ -21,7 +21,8 @@ impl Workspace {
         let warning =
             self.settings.confirm_multiline_paste.then(|| paste::warning(&text, reservation.bracketed())).flatten();
         let Some(warning) = warning else {
-            return self.send_pane_paste(&target, reservation, &text, cx);
+            self.send_pane_paste(&target, reservation, &text, cx);
+            return;
         };
 
         // Clipboard reads can finish outside the originating window's update.

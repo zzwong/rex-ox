@@ -372,6 +372,7 @@ impl Render for Workspace {
             .on_file_drop_lifecycle(cx.listener(Self::file_drop_lifecycle))
             .when(presented.is_none(), |d| {
                 d.children(pane_strip.and_then(|height| self.pane_drag_strip(strip_start, height, cx)))
+                    .on_drag_move(cx.listener(Self::desktop_drag_moved))
                     .on_drop(cx.listener(Self::drop_on_stage))
             })
             .into_any_element();

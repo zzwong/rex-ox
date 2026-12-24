@@ -182,9 +182,13 @@ struct TextWrite {
 type PasteStarted = oneshot::Sender<TextWrite>;
 
 pub(super) enum PasteContent {
-    Clipboard { allow_image: bool },
+    Clipboard {
+        allow_image: bool,
+    },
     Captured(reader::CapturedClipboard),
     Text(String),
+    /// Holds the place in the pane's input, and hands it over to be filled or given up.
+    Place(oneshot::Sender<(PasteTarget, PasteReservation)>),
 }
 
 pub struct PanePaste {
@@ -497,6 +501,12 @@ impl Workspace {
                 return;
             }
             PasteContent::Text(text) => Some(text),
+            PasteContent::Place(holder) => {
+                if let Some(place) = self.reserve_pane_paste(&target, started, self.bracketed_paste(&target)) {
+                    let _ = holder.send((target, place));
+                }
+                return;
+            }
         };
         if let Some(text) = text
             && let Some(reservation) = self.reserve_pane_paste(&target, started, self.bracketed_paste(&target))
@@ -559,18 +569,21 @@ impl Workspace {
         Some(reservation)
     }
 
-    fn send_pane_paste(
+    /// Returns whether the pane's input took the text.
+    pub(super) fn send_pane_paste(
         &mut self,
         target: &PasteTarget,
         reservation: PasteReservation,
         text: &str,
         cx: &mut Context<Self>,
-    ) {
-        if target.is_current(self) && reservation.fill(text) {
+    ) -> bool {
+        let sent = target.is_current(self) && reservation.fill(text);
+        if sent {
             // Only accepted terminal input may end Copy Mode and clear its selection.
             self.prepare_paste_input(target, cx);
             self.note_pane_key();
         }
+        sent
     }
 
     fn prepare_paste_input(&mut self, target: &PasteTarget, cx: &mut Context<Self>) {

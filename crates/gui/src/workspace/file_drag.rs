@@ -58,9 +58,48 @@ pub struct FileDrag {
     rows: BrowserRows,
     answer: Answer,
     phase: Phase,
-    outline: Option<(String, Spring)>,
+    outline: DropOutline,
     timer: Option<Task<()>>,
     _asked: Task<()>,
+}
+
+/// The outline around the pane that would take a drop, which fades in as the drag reaches the pane.
+#[derive(Default)]
+pub(super) struct DropOutline(Option<(String, Spring)>);
+
+impl DropOutline {
+    /// Returns whether it is still fading in.
+    pub(super) fn paint(
+        &mut self,
+        target: Option<(String, Bounds<Pixels>)>,
+        dark: bool,
+        style: motion::Style,
+        now: Instant,
+        window: &mut Window,
+    ) -> bool {
+        let Some((block, bounds)) = target else {
+            self.0 = None;
+            return false;
+        };
+        let (_, shown) = match self.0.take() {
+            Some(outline) if outline.0 == block => self.0.insert(outline),
+            _ => {
+                let mut shown = Spring::new(0.0, motion::DRAG_PILL);
+                shown.set(1.0);
+                self.0.insert((block, shown))
+            }
+        };
+        let ink = shown.step(style, now) * if dark { 1.0 } else { LIGHT_DROP_ALPHA };
+        window.paint_quad(quad(
+            bounds,
+            px(RADIUS),
+            transparent_black(),
+            px(1.0),
+            alpha(DROP_BLUE, ink),
+            BorderStyle::Solid,
+        ));
+        !shown.settled()
+    }
 }
 
 enum Phase {
@@ -250,7 +289,7 @@ impl Workspace {
             rows,
             answer: Answer::Waiting,
             phase: Phase::Pressed,
-            outline: None,
+            outline: DropOutline::default(),
             timer: None,
             _asked: asked,
         }));
@@ -559,12 +598,16 @@ impl Workspace {
             .is_some_and(|kinds| files.iter().all(|file| kinds.iter().any(|kind| *kind == file.kind)))
     }
 
+    /// A paste sent in pieces could leave half a path at the prompt. None without a connection.
+    pub(super) fn fits_one_paste(&self, pane: &PasteTarget, text: &str) -> Option<bool> {
+        let room = paste::budget(self.installed_control()?, &pane.session, &pane.block)?;
+        Some(paste::pieces(text, true, room).len() == 1)
+    }
+
     /// Queues the paths behind earlier input, as for a pasted clipboard. None when nothing was queued.
     fn paste_dragged_files(&mut self, pane: &PasteTarget, files: &[Dragged], cx: &mut Context<Self>) -> Option<()> {
         let text: String = files.iter().map(|file| dirs::shell_word(&file.path) + " ").collect();
-        let room = paste::budget(self.installed_control()?, &pane.session, &pane.block)?;
-        // A paste sent in pieces could leave half a path at the prompt.
-        if paste::pieces(&text, true, room).len() != 1 {
+        if !self.fits_one_paste(pane, &text)? {
             return None;
         }
         let submitted = self.input.as_ref()?.submissions();
@@ -590,31 +633,7 @@ impl Workspace {
         };
         let above = target.as_ref().is_some_and(|(block, _)| self.surface.placement.float_of(block).is_some());
         let Some(drag) = &mut self.surface.file_drag else { return false };
-        let Some((block, bounds)) = target else {
-            drag.outline = None;
-            return false;
-        };
-        if above != floating {
-            return false;
-        }
-        let (_, shown) = match drag.outline.take() {
-            Some(outline) if outline.0 == block => drag.outline.insert(outline),
-            _ => {
-                let mut shown = Spring::new(0.0, motion::DRAG_PILL);
-                shown.set(1.0);
-                drag.outline.insert((block, shown))
-            }
-        };
-        let ink = shown.step(style, now) * if dark { 1.0 } else { LIGHT_DROP_ALPHA };
-        window.paint_quad(quad(
-            bounds,
-            px(RADIUS),
-            transparent_black(),
-            px(1.0),
-            alpha(DROP_BLUE, ink),
-            BorderStyle::Solid,
-        ));
-        !shown.settled()
+        (target.is_none() || above == floating) && drag.outline.paint(target, dark, style, now, window)
     }
 
     pub(crate) fn file_drag_ghost(

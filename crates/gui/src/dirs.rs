@@ -4,7 +4,7 @@
 //! The field holds a path. Everything up to its last slash is the directory
 //! listed; the rest narrows that directory's entries.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 use gpui_kit::{App, Global};
 use serde_json::Value;
@@ -271,10 +271,13 @@ pub fn single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// Punctuation that no shell reads in the middle of a word.
+const PLAIN: &str = "/._-+,:@%";
+
 /// `s` as one shell word, quoted only when a shell would read something in
 /// it. `=` and `~` stay quoted: zsh expands a word that starts with either.
 pub fn shell_word(s: &str) -> String {
-    let plain = !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+,:@%".contains(c));
+    let plain = !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || PLAIN.contains(c));
     if plain { s.to_owned() } else { single_quote(s) }
 }
 
@@ -283,6 +286,26 @@ pub fn shell_word(s: &str) -> String {
 /// line editor, not the quoting, and could cancel the line and run the rest.
 pub fn typeable(path: &str) -> bool {
     !path.chars().any(char::is_control)
+}
+
+/// `path` as Rex types a dropped file: a backslash before each character a shell could read.
+/// None when a character could edit the line, or make it look like a different path.
+pub fn typed_path(path: &Path) -> Option<String> {
+    let path = path.to_str().filter(|path| !path.chars().any(unsafe_to_type))?;
+    let mut typed = String::with_capacity(path.len());
+    for c in path.chars() {
+        if c.is_ascii() && !c.is_ascii_alphanumeric() && !PLAIN.contains(c) {
+            typed.push('\\');
+        }
+        typed.push(c);
+    }
+    Some(typed)
+}
+
+/// Control characters, line separators, and the marks that reorder text on screen.
+pub fn unsafe_to_type(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// What Go types into the shell. Ctrl-U clears anything already on the
@@ -458,6 +481,48 @@ mod tests {
             assert!(shell_word(risky).starts_with('\''), "{risky} left bare");
         }
         assert_eq!(shell_word("/tmp/x/it's a dir"), r"'/tmp/x/it'\''s a dir'");
+    }
+
+    #[test]
+    fn a_dropped_path_is_typed_as_rex_types_it_and_reads_back_whole() {
+        let folder = "/lab/Field notes/";
+        let names = [
+            ("two words.txt", r"two\ words.txt"),
+            ("it's.txt", r"it\'s.txt"),
+            ("say \"hi\".txt", r#"say\ \"hi\".txt"#),
+            ("$HOME.txt", r"\$HOME.txt"),
+            ("bang!.txt", r"bang\!.txt"),
+            ("~tilde", r"\~tilde"),
+            ("-rf", "-rf"),
+            ("*.txt", r"\*.txt"),
+            ("semi;colon.txt", r"semi\;colon.txt"),
+            (r"back\slash.txt", r"back\\slash.txt"),
+            ("café 日本.txt", r"café\ 日本.txt"),
+            ("a=b#(c)&[d]{e}|f<g>`h`^?", r"a\=b\#\(c\)\&\[d\]\{e\}\|f\<g\>\`h\`\^\?"),
+        ];
+        let mut line = String::from("printf '%s\\0'");
+        for (name, typed) in names {
+            let word = typed_path(Path::new(&format!("{folder}{name}"))).unwrap();
+            assert_eq!(word, format!(r"/lab/Field\ notes/{typed}"));
+            line += &format!(" {word}");
+        }
+        let read = std::process::Command::new("sh").args(["-c", &line]).output().unwrap();
+        assert!(read.status.success() && read.stderr.is_empty(), "{read:?}");
+        let read = String::from_utf8(read.stdout).unwrap();
+        let read: Vec<_> = read.split_terminator('\0').map(|path| path.strip_prefix(folder).unwrap()).collect();
+        assert_eq!(read, names.map(|(name, _)| name));
+    }
+
+    #[test]
+    fn a_dropped_path_that_could_act_or_mislead_is_refused() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        for c in [
+            '\n', '\t', '\x03', '\x1b', '\u{7f}', '\u{85}', '\u{61c}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{202a}',
+            '\u{202e}', '\u{2066}', '\u{2069}',
+        ] {
+            assert_eq!(typed_path(Path::new(&format!("/lab/a{c}b"))), None, "{c:?}");
+        }
+        assert_eq!(typed_path(Path::new(OsStr::from_bytes(b"/lab/caf\xe9"))), None);
     }
 
     #[test]
