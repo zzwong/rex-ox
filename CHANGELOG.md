@@ -22,7 +22,7 @@ releases, see [stable recipe pins][pins].
 
 ### Changed
 
-- Both clients now offer Rex API revisions r20 to r67. They use r67 with Rex 1.1.0-snapshot.3750 and r65 with Rex 1.1.0-preview.3. Stable Rex Server 1.0.1 still uses r31.
+- Both clients now offer Rex API revisions r20 to r69. They use r69 with Rex 1.1.0-preview.4, and stable Rex Server 1.0.1 still uses r31. At r69 in `rex-gui`, a file browser action bound to a single key in `init.lua` keeps that key in the browser. Sequences and mode keys can still run from any pane.
 - In `rex-gui`, a session with no tabs says "Nothing open in" and its name under a raised figure of the Rex Ox robot, and **New Tab** shows its shortcut.
 - In the main `rex-gui` workspace, you can drag an eligible tiled pane by its title or its icon, including the focused pane. Hovering over either shows one pill around both. With **Toolbar layout** set to **Left** or **Right**, dragging the pill moves the pane and dragging empty header space moves the window.
 - `rex-gui` shows a folder icon instead of the terminal icon for panes running Rex's file browser, and tab hover cards list them as **File Browser** instead of **Terminal**.
@@ -65,8 +65,8 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, finishing **Welcome** during a session switch closes its session only after you land in a session that still exists and Rex confirms there is no other work or client using the walkthrough session.
 - In `rex-gui`, if a question is open when a switch to another host finishes, the keys you press no longer go to the new terminal behind it. A question about closing something on the old host then goes away by itself, and nothing is closed.
 - In `rex-gui`, when a tab, pane or session can't be closed, the message says what wasn't closed in plain words instead of naming a Rex API method. If something changed after you confirmed, it names the command to choose again.
-- In `rex-gui`, with **Fill with program colors** set to **Automatic**, the cursor in the file browser's rename field no longer stretches to the bottom of the pane. Colors in a full-screen program's top and bottom rows now fill the padding above and below only when they cover the whole row, and the sides still follow each row. **Always** fills from every row, as before.
 - In `rex-gui`, Powerline separators join prompt colors without gaps, even when you increase **Line height**. The app draws them itself, even if your font has them.
+- In `rex-gui`, with **Fill with program colors** set to **Automatic**, the cursor in the file browser's rename field no longer stretches to the bottom of the pane. Colors in a full-screen program's top and bottom rows now fill the padding above and below only when they cover the whole row, and the sides still follow each row. **Always** fills from every row, as before.
 
 ## [1.8.0] - 2026-12-22
 

@@ -122,6 +122,18 @@ impl Fixture {
         app.update(|cx| self.workspace.update(cx, |ws, ws_cx| ws.on_msg(msg, ws_cx)));
     }
 
+    fn start_keymap_repair(&mut self, app: &mut TestApp) -> Value {
+        app.update(|cx| self.workspace.update(cx, |ws, _| ws.fetch_keymap()));
+        let first = self.next_request();
+        self.finish_keymap(app, &first, 1, "h1");
+        self.deliver_event(
+            app,
+            2,
+            json!({"type":"event_dropped","payload":{"event_type":"keymap_changed","size":70000}}),
+        );
+        self.next_request()
+    }
+
     fn finish_keymap(&mut self, app: &mut TestApp, request: &Value, seq: u64, hash: &str) {
         self.finish_keymap_with_instance(app, request, seq, hash, "I1");
     }
@@ -138,7 +150,7 @@ impl Fixture {
             request,
             seq,
             json!({
-                "config": {"hash": hash, "instance_id": instance_id, "generation": seq, "path": "/lab/init.lua"},
+                "config": {"hash": hash, "instance_id": instance_id, "generation": 2, "path": "/lab/init.lua"},
                 "bindings": [
                     {"keys": ["ctrl+alt+j"], "action": "client.tab.new", "source": "settings"}
                 ],
@@ -150,7 +162,7 @@ impl Fixture {
 }
 
 fn keymap_event(hash: &str) -> Value {
-    json!({"type":"keymap_changed","payload":{"generation":2,"hash":hash}})
+    json!({"type":"keymap_changed","payload":{"generation":2,"hash":hash,"instance_id":"I1"}})
 }
 
 fn creators_event(generation: u64) -> Value {
@@ -234,10 +246,10 @@ fn keymap_notifications_coalesce_and_keep_active_mode_and_local_override() {
 }
 
 #[::core::prelude::v1::test]
-fn keymap_change_during_a_fetch_causes_one_more_read() {
+fn keymap_change_at_the_same_generation_during_a_fetch_causes_one_more_read() {
     with_test_clipboard_workspace(
         module_path!(),
-        "keymap_change_during_a_fetch_causes_one_more_read",
+        "keymap_change_at_the_same_generation_during_a_fetch_causes_one_more_read",
         |handle, app| {
             let mut f = Fixture::open(handle, app);
             app.update(|cx| f.workspace.update(cx, |ws, _| ws.fetch_keymap()));
@@ -393,6 +405,94 @@ fn below_r43_uses_creator_changed_and_ignores_the_generation_event() {
             f.deliver_event(app, 3, creator_changed);
             let again = f.next_request();
             assert_eq!(again["method"], "block_creator.list");
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn repair_does_not_install_a_keymap_older_than_the_notice() {
+    with_test_clipboard_workspace(
+        module_path!(),
+        "repair_does_not_install_a_keymap_older_than_the_notice",
+        |handle, app| {
+            let mut f = Fixture::open_with_revision(handle, app, Some(67));
+            let repair = f.start_keymap_repair(app);
+            f.deliver_event(app, 3, keymap_event("h3"));
+            f.reply(
+                &repair,
+                2,
+                json!({
+                    "config":{"hash":"h2","instance_id":"I1","generation":2},
+                    "bindings":[{"keys":["n"],"action":"client.tab.new"}],
+                }),
+            );
+            f.deliver_message(app);
+            app.update(|cx| assert_eq!(f.workspace.read(cx).server_keymap.as_ref().unwrap().hash, "h1"));
+            let followup = f.next_request();
+            assert_eq!(followup["method"], "client.keymap");
+            f.finish_keymap(app, &followup, 3, "h3");
+            app.update(|cx| assert_eq!(f.workspace.read(cx).server_keymap.as_ref().unwrap().hash, "h3"));
+            f.expect_quiet();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn plugin_mid_read() {
+    with_test_clipboard_workspace(module_path!(), "plugin_mid_read", |handle, app| {
+        let mut f = Fixture::open_with_revision(handle, app, Some(69));
+        let repair = f.start_keymap_repair(app);
+        f.deliver_event(
+            app,
+            3,
+            json!({"type":"keymap_changed","payload":{"generation":2,"hash":"h2","instance_id":"I2"}}),
+        );
+        f.finish_keymap(app, &repair, 3, "h1");
+        let followup = f.next_request();
+        assert_eq!(followup["method"], "client.keymap");
+        f.finish_keymap_with_instance(app, &followup, 4, "h2", "I2");
+        app.update(|cx| {
+            let map = f.workspace.read(cx).server_keymap.as_ref().unwrap();
+            assert_eq!((&*map.hash, &*map.instance_id), ("h2", "I2"));
+        });
+        f.expect_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_repair_matching_the_latest_notice_needs_no_followup() {
+    with_test_clipboard_workspace(
+        module_path!(),
+        "a_repair_matching_the_latest_notice_needs_no_followup",
+        |handle, app| {
+            let mut f = Fixture::open_with_revision(handle, app, Some(69));
+            let repair = f.start_keymap_repair(app);
+            f.deliver_event(app, 3, keymap_event("h2"));
+            f.deliver_event(app, 4, keymap_event("h3"));
+            f.finish_keymap(app, &repair, 4, "h3");
+            app.update(|cx| assert_eq!(f.workspace.read(cx).server_keymap.as_ref().unwrap().hash, "h3"));
+            f.expect_quiet();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn an_old_map_after_a_failed_repair_is_reread_only_once() {
+    with_test_clipboard_workspace(
+        module_path!(),
+        "an_old_map_after_a_failed_repair_is_reread_only_once",
+        |handle, app| {
+            let mut f = Fixture::open_with_revision(handle, app, Some(69));
+            let repair = f.start_keymap_repair(app);
+            f.deliver_event(app, 3, keymap_event("h2"));
+            f.reply_error(&repair, 3, "test_error");
+            f.deliver_message(app);
+            let retry = f.next_request();
+            f.finish_keymap(app, &retry, 3, "h1");
+            let ordinary = f.next_request();
+            assert_eq!(ordinary["method"], "client.keymap");
+            f.finish_keymap(app, &ordinary, 4, "h1");
+            f.expect_quiet();
         },
     );
 }

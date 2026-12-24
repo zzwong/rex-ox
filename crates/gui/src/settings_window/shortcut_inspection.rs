@@ -10,16 +10,35 @@ use crate::{
 
 pub(super) struct Row {
     keys: Vec<Chord>,
+    block: Option<(String, String)>,
     pub title: String,
     pub note: String,
 }
 
 impl Row {
+    pub fn is_scoped(&self) -> bool {
+        self.block.is_some()
+    }
+
     pub fn matches(&self, query: &str, chord: Option<&Chord>) -> bool {
-        match chord {
-            Some(chord) => self.keys.first() == Some(chord),
-            None => self.title.to_ascii_lowercase().contains(query) || self.note.to_ascii_lowercase().contains(query),
+        let query = query.trim();
+        if let Some((key, action)) = &self.block {
+            if let Some((prefix, exact)) = query.split_once(':')
+                && prefix.eq_ignore_ascii_case("key")
+            {
+                return exact.trim() == key;
+            }
+            if chord.is_some() {
+                return query == key;
+            }
+            if action.to_ascii_lowercase().contains(&query.to_ascii_lowercase()) {
+                return true;
+            }
+        } else if let Some(chord) = chord {
+            return self.keys.first() == Some(chord);
         }
+        let query = query.to_ascii_lowercase();
+        self.title.to_ascii_lowercase().contains(&query) || self.note.to_ascii_lowercase().contains(&query)
     }
 }
 
@@ -54,7 +73,9 @@ impl ActiveModes {
         let mut state = self.state.clone();
         let press = KeyPress::exact(chord.clone());
         let outcome = self.map.resolve(&mut state, &press, |name| self.actions.performs(name));
-        let note = |title: &str| vec![Row { keys: vec![chord.clone()], title: title.into(), note: chord.to_string() }];
+        let note = |title: &str| {
+            vec![Row { keys: vec![chord.clone()], block: None, title: title.into(), note: chord.to_string() }]
+        };
         match outcome {
             Outcome::Swallow if state.modes != self.state.modes => Some(note("Leave the active mode")),
             Outcome::Swallow => Some(note("The active mode ignores this key")),
@@ -82,6 +103,15 @@ pub(super) fn rows(map: &ServerKeymap, actions: &ClientActions) -> Vec<Row> {
         }
         collect(&mut rows, map, actions, state, None);
     }
+    rows.extend(map.block_bindings().map(|(creator, binding)| {
+        let pane = if creator == "com.superlogical.fs" { "File Browser" } else { creator };
+        Row {
+            keys: Vec::new(),
+            block: Some((binding.spelling.clone(), binding.action.clone())),
+            title: binding.title.as_ref().unwrap_or(&binding.action).clone(),
+            note: format!("{} · {pane} · {}", binding.spelling, binding.source.as_deref().unwrap_or("Host keymap")),
+        }
+    }));
     rows
 }
 
@@ -124,7 +154,7 @@ fn collect(rows: &mut Vec<Row>, map: &ServerKeymap, actions: &ClientActions, sta
                 Some(name) => format!("{keys} · {name} mode · {source}"),
                 None => format!("{keys} · {source}"),
             };
-            rows.push(Row { keys: binding.keys.clone(), title, note });
+            rows.push(Row { keys: binding.keys.clone(), block: None, title, note });
         }
     }
 }

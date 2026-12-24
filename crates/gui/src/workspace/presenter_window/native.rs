@@ -254,7 +254,7 @@ impl PresenterWindow {
         self.composition = None;
         self.marked = None;
         self.empty_preedit = EmptyPreedit::Idle;
-        self.shortcuts = commands::Shortcuts::default();
+        self.shortcuts.clear();
     }
 
     pub(in crate::workspace) fn input_target(&self, cx: &App) -> Option<SurfaceTarget> {
@@ -308,10 +308,19 @@ impl PresenterWindow {
             }
             return;
         }
+        let code = terminal_keys::down_code();
+        let scoped_repeat = code.is_some_and(|code| {
+            if event.is_held {
+                self.shortcuts.scoped_keys.contains(&code)
+            } else {
+                self.shortcuts.scoped_keys.remove(&code);
+                false
+            }
+        });
         let k = &event.keystroke;
         self.typed = None;
         let composing = self.empty_preedit.owns_key(k, self.marked.is_some());
-        if !composing && self.shortcut(event, window, cx) {
+        if !composing && self.shortcut(event, scoped_repeat, window, cx) {
             window.prevent_default();
             cx.stop_propagation();
             return;
@@ -327,7 +336,7 @@ impl PresenterWindow {
             self.composition = None;
         }
         let physical = keys::current_physical();
-        let position = terminal_keys::down_code().map(|code| PhysicalKey { code, pair_release: !event.is_held });
+        let position = code.map(|code| PhysicalKey { code, pair_release: !event.is_held });
         match keys::route_key_down(event, physical, None) {
             Route::LiteralText(key) => {
                 self.marked = None;
@@ -372,6 +381,7 @@ impl PresenterWindow {
 
     pub(super) fn key_up(&mut self, _: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some((code, mods)) = terminal_keys::up_info() else { return };
+        self.shortcuts.scoped_keys.remove(&code);
         let Some(owner) = self.owner.upgrade() else { return };
         let surface = SurfaceKey::Presenter(self.token);
         if !owner.update(cx, |ws, _| ws.hold_directional_release(surface, code, mods))

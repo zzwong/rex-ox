@@ -48,7 +48,9 @@ async fn local_pairing_wire_contract() {
     );
     assert!(matches!(
         (version.rex_version.as_str(), info.server_max_revision, expected),
-        ("1.1.0-snapshot.3750", 67, 57..=67)
+        ("1.1.0-snapshot.3779", 69, 67..=69)
+            | ("1.1.0-preview.4", 69, 69)
+            | ("1.1.0-snapshot.3750", 67, 57..=67)
             | ("1.1.0-preview.3", 65, 65)
             | ("1.1.0-preview.1" | "1.1.0-snapshot.3518" | "1.1.0-snapshot.3555", 57, 30..=57)
             | ("1.0.2-snapshot.3468", 55, 30..=55)

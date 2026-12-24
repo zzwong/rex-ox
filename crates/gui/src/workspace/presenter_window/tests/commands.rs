@@ -110,7 +110,7 @@ fn press(presenter: WindowHandle<PresenterWindow>, cx: &mut App, key: &KeyDownEv
     presenter
         .update(cx, |this, window, cx| {
             this.focus.focus(window, cx);
-            assert!(this.shortcut(key, window, cx), "fixture key must be recognized");
+            assert!(this.shortcut(key, false, window, cx), "fixture key must be recognized");
         })
         .unwrap();
 }
@@ -721,9 +721,42 @@ fn copy_block_id_from_the_pane_window_terminal_menu() {
         assert_eq!(owner.read(cx).unwrap().toast.as_ref().unwrap().text.as_ref(), "Copied block ID");
         presenter
             .update(cx, |this, window, cx| {
-                assert!(!this.shortcut(&binding_press(), window, cx), "Down left a prefix in the keymap");
+                assert!(!this.shortcut(&binding_press(), false, window, cx), "Down left a prefix in the keymap");
             })
             .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn an_open_menu_takes_the_repeats_of_a_scoped_key() {
+    with_presenter_test("an_open_menu_takes_the_repeats_of_a_scoped_key", |owner, cx| {
+        let (_rt, _peer, presenter) = setup_scoped_commands(owner, cx, "pane.copy_id", true, true);
+        let selected = |cx: &mut App| {
+            owner
+                .update(cx, |ws, _, _| {
+                    let token = ws.lent_pane_presenter(TARGET).unwrap();
+                    ws.surface_for(SurfaceKey::Presenter(token)).unwrap().menu.as_ref().unwrap().selected
+                })
+                .unwrap()
+        };
+        owner
+            .update(cx, |ws, _, cx| {
+                let token = ws.lent_pane_presenter(TARGET).unwrap();
+                ws.with_surface(SurfaceKey::Presenter(token), |ws| {
+                    ws.open_context_menu(ws.terminal_menu(TARGET), Some(TARGET.into()), Default::default(), cx);
+                })
+                .unwrap();
+            })
+            .unwrap();
+        assert_eq!(selected(cx), None);
+        presenter
+            .update(cx, |this, window, cx| {
+                let down =
+                    KeyDownEvent { keystroke: Keystroke::parse("down").unwrap(), is_held: true, ..binding_press() };
+                assert!(this.shortcut(&down, true, window, cx));
+            })
+            .unwrap();
+        assert!(selected(cx).is_some());
     });
 }
 

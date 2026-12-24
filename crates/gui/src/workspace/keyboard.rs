@@ -238,6 +238,19 @@ impl Workspace {
         self.server_keymap = Some(map);
     }
 
+    pub(super) fn matches_focused_block<'a>(
+        &'a self,
+        map: &crate::server_keymap::ServerKeymap,
+        ev: &KeyDownEvent,
+        physical: Option<Physical>,
+        pane: impl FnOnce() -> Option<&'a str>,
+    ) -> bool {
+        map.has_block_bindings()
+            && pane()
+                .and_then(|id| self.displayed.snapshot().block(id)?.creator())
+                .is_some_and(|creator| map.matches_block(creator, || keys::block_stroke(&ev.keystroke, physical)))
+    }
+
     /// Lets the server's keymap decide what a key does before app shortcuts.
     fn server_key(
         &mut self,
@@ -264,7 +277,19 @@ impl Workspace {
         let outcome = if ev.is_held {
             map.held(&self.key_state, |name| actions.repeats(name))
         } else if let Some(press) = press {
-            map.resolve(&mut self.key_state, press, |name| actions.performs(name))
+            let scoped = !composing
+                && self.matches_focused_block(map, ev, physical, || {
+                    let focused = self.surface.focus.is_focused(window)
+                        || (self.activity_sidebar && self.activity_focus.is_focused(window));
+                    if !focused
+                        || self.session_input_paused()
+                        || self.pending_pane_focus().is_some_and(|f| f.block.is_none())
+                    {
+                        return None;
+                    }
+                    self.chosen_pane()
+                });
+            map.resolve_with_scope(&mut self.key_state, press, scoped, |name| actions.performs(name))
         } else {
             return ServerKey::Unbound;
         };
@@ -274,7 +299,13 @@ impl Workspace {
         }
         match outcome {
             Outcome::Pass => ServerKey::Unbound,
-            Outcome::Blocked => ServerKey::Terminal,
+            Outcome::Scoped
+                if self.surface.copy.as_ref().is_some_and(|copy| self.chosen_pane() == Some(&copy.block)) =>
+            {
+                self.remember_key(&ev.keystroke, physical, KeyRepeat::CopyScoped);
+                ServerKey::Taken
+            }
+            Outcome::Scoped | Outcome::Blocked => ServerKey::Terminal,
             Outcome::Wait { .. } | Outcome::Swallow => ServerKey::Taken,
             Outcome::Run { action, args, mode } => {
                 // The hints are for the sequence and the one-shot mode the key
@@ -328,12 +359,13 @@ impl Workspace {
     }
 
     pub(super) fn on_keymap_changed(&mut self, ev: &Value) {
-        if self.repairing_keymap() {
-            return;
-        }
         let payload = &ev["payload"];
         let hash = payload["hash"].as_str().unwrap_or_default().to_owned();
         let instance_id = payload["instance_id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+        if self.repairing_keymap() {
+            self.keymap_changed_pending = Some((hash, instance_id));
+            return;
+        }
         let current = self.keymap_stamp == Some((self.accepted_epoch(), self.keymap_request))
             && self.server_keymap.as_ref().is_some_and(|map| map.identifies(&hash, instance_id.as_deref()));
         if current {
@@ -921,6 +953,7 @@ pub(super) enum KeyRepeat {
     Forward { key: rex_core::keys::RexKey, prefix: Vec<String> },
     CopyBinding { command: Command, repeats: bool },
     CopyKey,
+    CopyScoped,
     Terminal { alt_press_shift: Option<bool> },
 }
 

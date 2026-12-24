@@ -173,7 +173,7 @@ impl Navigate {
         // Start at the current server focus, but skip any other tabs the
         // pointer crossed. The returned cursor belongs to this detour only.
         let args = json!({"session_id": origin.session, "window_id": origin.tab});
-        let Some((cursor, target)) = parse_reverse(tx.socket.call("focus_history.reverse", args).await?)? else {
+        let Some((cursor, target)) = parse_reverse(call_reverse(tx, args).await?)? else {
             return Ok(Some(Update::Stopped(None)));
         };
         anyhow::ensure!(
@@ -270,7 +270,12 @@ impl Navigate {
 }
 
 async fn reverse(tx: &Transaction<'_>, older: Option<u64>) -> anyhow::Result<Option<(u64, Location)>> {
-    reverse_reply(tx.socket.call("focus_history.reverse", reverse_payload(older)).await?, older)
+    reverse_reply(call_reverse(tx, reverse_payload(older)).await?, older)
+}
+
+async fn call_reverse(tx: &Transaction<'_>, args: Value) -> anyhow::Result<Value> {
+    let method = if tx.socket.revision()? >= 68 { "server.focus_history.reverse" } else { "focus_history.reverse" };
+    tx.socket.call(method, args).await
 }
 
 async fn read_view(tx: &Transaction<'_>, target: &Location) -> anyhow::Result<Value> {
