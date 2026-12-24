@@ -1,7 +1,8 @@
 use gpui_kit::{Context, Window};
+use rex_core::{block_actions, control};
 use serde_json::{Value, json};
 
-use super::{Command, SwitchIntent, Workspace, link_consent};
+use super::{Command, Msg, SwitchIntent, Workspace, link_consent};
 use crate::{commands::Scope, keybind::KeyPress};
 
 pub(crate) enum ActionOrigin<'a> {
@@ -11,7 +12,7 @@ pub(crate) enum ActionOrigin<'a> {
 
 impl Workspace {
     /// Runs an action a key or the palette named: this client's own, a mode
-    /// change, or the server's, through `client.action`.
+    /// change, the pane's own, or the server's, through `client.action`.
     pub(crate) fn run_action(
         &mut self,
         action: &str,
@@ -75,12 +76,17 @@ impl Workspace {
                 ActionOrigin::Palette => self.command_from_action(cmd, intent, window, cx),
             }
         } else if !self.mode_action(action, args.as_ref()) {
+            let block = self.target_block();
+            if block.as_deref().is_some_and(|block| self.run_block_action(block, action, args.as_ref())) {
+                cx.notify();
+                return;
+            }
             let origin = match origin {
                 ActionOrigin::Key(_) => "key",
                 ActionOrigin::Palette => "palette",
             };
             let mut payload = json!({"action": action, "origin": origin, "session_id": self.shown_id()});
-            if let Some(block) = self.target_block() {
+            if let Some(block) = block {
                 payload["block_id"] = json!(block);
             }
             if let Some(args) = args {
@@ -143,6 +149,10 @@ impl Workspace {
                 }
                 None
             };
+            if self.run_block_action(&block, action, args.as_ref()) {
+                self.redraw_entered_stage(cx);
+                return;
+            }
             let mut payload =
                 json!({"action": action, "origin": origin, "session_id": self.shown_id(), "block_id": block});
             if let Some(args) = args {
@@ -151,6 +161,38 @@ impl Workspace {
             self.queue_script_action(payload, target);
         }
         self.redraw_entered_stage(cx);
+    }
+
+    /// Runs an action the pane's type publishes. `client.action` would hold back keys for a text field it opens.
+    fn run_block_action(&self, block: &str, action: &str, args: Option<&Value>) -> bool {
+        // Rex refuses arguments for a published action, and says so through `client.action`.
+        if args.is_some() {
+            return false;
+        }
+        let Some((connection, ctl)) = self.forward_connection().zip(self.installed_control()) else { return false };
+        let view = self.snapshot();
+        let Some((target, creator)) = view.block(block).and_then(|b| Some((b, b.creator()?))) else { return false };
+        let Some(found) = self
+            .creators
+            .applied_list(connection)
+            .and_then(|list| block_actions::find(list, creator, target.host(), action))
+        else {
+            return false;
+        };
+        let mut payload = json!({"session_id": self.shown_id(), "block_id": block, "method": found.method});
+        if let Some(args) = found.args {
+            payload["args"] = args;
+        }
+        // The ordered queue would hold later commands until the field closes.
+        let (answer, tx) = (ctl.request_on_connection(connection, "block.method", payload), self.msg_tx.clone());
+        self.rt.spawn(async move {
+            if let Err(error) = answer.await
+                && let Some(text) = block_action_refusal(found.title.as_deref(), &error)
+            {
+                let _ = tx.send(Msg::Status(text));
+            }
+        });
+        true
     }
 
     /// Enters or leaves a keymap mode. False for any other action.
@@ -230,6 +272,21 @@ impl Workspace {
             self.command_in_with_intent(cmd, intent, window, cx);
         }
     }
+}
+
+/// What to say when Rex refuses a block action. A field can stay open past the deadline, so no answer isn't a refusal.
+fn block_action_refusal(title: Option<&str>, error: &anyhow::Error) -> Option<String> {
+    if control::is_outcome_unknown(error) {
+        return None;
+    }
+    let reason = match control::rpc_error(error) {
+        // Rex can repeat the code at the start of its message.
+        Some((code, message)) => {
+            message.strip_prefix(code).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(message).to_owned()
+        }
+        None => format!("{error:#}"),
+    };
+    Some(title.map_or_else(|| reason.clone(), |title| format!("{title}: {reason}")))
 }
 
 /// Whether a command picks the agent socket that signs every SSH connection

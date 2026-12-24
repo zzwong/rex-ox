@@ -572,6 +572,30 @@ key in the file browser. For example, with
 the browser and n types in a shell. The browser can treat the key as text
 in its filename field. Sequences and mode keys can still run from any pane.
 
+When a sequence, a mode key or a binding without `block_type` names an
+action, `rex-gui` looks for it in the `actions` that `block_creator.list`
+gives for the focused pane's type. If the action is there and the binding
+has no arguments, `rex-gui` calls its method with `block.method` and any
+arguments Rex fixed for it. It sends the call once, outside the queue for
+ordered requests. A refusal shows the action's title and Rex's reason. If
+no answer comes in 15 seconds, `rex-gui` shows nothing, because a text
+field in the pane can stay open longer. All other server actions go
+through `client.action`, and so does a pane action before the first list
+arrives.
+
+The difference matters for an action that opens a text field in its pane,
+as a Lua block can. Rex holds later `client.key` requests on the connection
+until a `client.action` request ends, so what the user types never reaches
+the field. `block.method` doesn't hold them. On 1.1.0-snapshot.3788 and
+1.1.0-preview.4 at r69, an X11 lab ran such an action with Ctrl+B, I and
+then typed into its field. Rex can also handle a key before the method if
+both arrive together: with no gap on a local socket, 4 of 40 keys went to
+the block instead of the field. With a gap of 2 ms, none of 40 did.
+
+A Lua method with `palette = false` is not in `actions`, so a sequence
+bound to it still uses `client.action`. If it opens a text field, the field
+gets no keys from this client.
+
 Rex reports `block_type: "com.superlogical.fs"` for this binding. It
 matches the pane's `creator_name`, not its `com.superlogical.fs.browser`
 flavor. `rex-gui` sends a matched key as ordinary pane input instead of
@@ -969,15 +993,15 @@ SHA-256. This is a change of the build, not of a revision.
 
 At r43 and newer `rex-gui` compares the `generation` in
 `block_creators_changed` and in `block_creator.list` replies with the
-applied one. A different generation, a reconnect, an `event_dropped` gap or
-a panel asking for the list starts one `block_creator.list` read. Several
-notices in a burst share one read, and a notice during a read causes at
-most one follow-up. A reply from another connection or an older request is
-dropped. Below r43 it refreshes the list on the per-session
-`creator_changed` event and ignores `block_creators_changed`. `rex-tui`
-keeps no creator list; it checks the list before each transfer or forward
-that needs a creator and reports when the creator is missing. Neither
-client polls.
+applied one. A new attachment, a different generation, a reconnect, an
+`event_dropped` gap or a panel asking for the list starts one
+`block_creator.list` read. Several notices in a burst share one read, and a
+notice during a read causes at most one follow-up. A reply from another
+connection or an older request is dropped. Below r43 it refreshes the list
+on the per-session `creator_changed` event and ignores
+`block_creators_changed`. `rex-tui` keeps no creator list; it checks the
+list before each transfer or forward that needs a creator and reports when
+the creator is missing. Neither client polls.
 
 `rex-gui` identifies its `client.keymap` by `config.hash` and, when an
 event carries it, `config.instance_id`. A `keymap_changed` event with the

@@ -727,7 +727,8 @@ impl Workspace {
         self.sync_pane_availability_control();
         self.bind_clipboard(instance_id.as_deref().unwrap_or_default(), connection, cx);
         self.fetch_pane_drop_methods();
-        self.observe_creators();
+        // A key bound to a block's action needs the list before anything else asks for it.
+        self.ensure_creator_list();
         if self.palette.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Commands) {
             self.probe_server_restart(cx);
             self.probe_transfer_support(cx);

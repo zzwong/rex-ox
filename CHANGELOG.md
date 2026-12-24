@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Fixed
+
+- In `rex-gui`, when a key sequence in `init.lua` runs an action that opens a text field in a Lua block, what you type goes into the field. Before, the field stayed empty, and no pane in the window got your keys until it closed. If Rex refuses such an action, the notice names the action and gives Rex's reason.
+
 ## [1.10.0] - 2026-12-24
 
 ### Added
