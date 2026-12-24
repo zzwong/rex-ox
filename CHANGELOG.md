@@ -9,16 +9,18 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-24
+
 ### Added
 
 - In `rex-gui`, drop any number of files and folders on a terminal pane on This Computer to type their original paths. Before, folders and drops of more than 16 files were refused there.
-- In `rex-gui`, drop folders, or up to 256 files and folders at a time, on a remote terminal pane. Rex copies them to the pane's machine and types their paths once everything has arrived. A longer copy shows a card with its progress and **Cancel**. One drop can copy up to 1 GiB. This needs Rex API r51 or later. Before, a remote pane took up to 16 files, and a folder opened **Upload to Pane Folder…**, as they still do on older servers.
+- In `rex-gui`, drop folders, or up to 256 files and folders at a time, on a remote terminal pane. Rex copies them to the pane's machine and types their paths once everything has arrived. A longer copy shows a card with its progress and **Cancel**. One drop can copy up to 1 GiB. This needs Rex API r51 or later. On older servers, including stable Rex 1.0.1, a remote pane still takes up to 16 files, and a folder opens **Upload to Pane Folder…**.
 - In `rex-gui`, a thin blue outline marks the pane that will take files you drag from another app.
 
 ### Changed
 
-- In `rex-gui`, dropping files on a terminal pane on This Computer types the paths of the files themselves. Before, Rex copied each file and typed the copy's path. Nothing is copied now, so a program you give the path to works on your file. Rex still copies a drop of up to 16 files when a path has a character that can't be typed safely. When `rex-gui` can't confirm that the pane's server sees the same files, such as in a container, a drop is copied as it is for a remote pane. Below Rex API r51, a larger drop, or one with a folder, shows a notice then.
-- In `rex-gui`, files that you drop at a shell prompt on a remote pane now go into the shell's current folder and are typed as `./name`, from Rex API r51. Nothing there is replaced. Before, they went into Rex's own storage and were typed as full paths. In a running program they still do.
+- In `rex-gui`, dropping files on a terminal pane on This Computer types the paths of the files themselves. Before, Rex copied each file and typed the copy's path. Now a program you give the path to works on your own file. If a path has a character that can't be typed safely, Rex still copies the files, up to 16 at a time. If `rex-gui` can't confirm that the pane's server sees the same files, such as in a container, it treats the pane as a remote one.
+- In `rex-gui`, files that you drop at a shell prompt on a remote pane now go into the shell's current folder and are typed as `./name`, from Rex API r51. Nothing there is replaced: if a name is taken, the copy gets a number. Before, they went into Rex's own storage and were typed as full paths. In a running program they still do.
 
 ### Fixed
 
