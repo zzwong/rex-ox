@@ -199,7 +199,7 @@ fn a_background_pane_waits_without_changing_tabs_only_from_r74() {
                         assert_eq!(ws.main_tab_id(), Some("one"));
                         assert_eq!(ws.has_script_question_card(), revision == 73);
                         if revision == 74 {
-                            assert!(ws.waiting_question_label().unwrap().ends_with("Lab Beta · Notes"));
+                            assert_eq!(ws.waiting_question_label().unwrap(), "Question from Lab Beta · Notes");
                             assert!(ws.open_waiting_question(window, cx));
                         }
                         ws.dismiss_palette(window, cx);
