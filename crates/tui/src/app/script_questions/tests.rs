@@ -374,6 +374,35 @@ async fn a_second_question_is_reported_as_busy_only_from_r73() {
 }
 
 #[tokio::test]
+async fn a_question_is_refused_until_esc_closes_the_last_one() {
+    tokio::time::timeout(TIMEOUT, async {
+        let view = json!({"session_id":"s", "revision":4, "label":"main", "windows":[]});
+        let (mut app, _, mut peer, _, mut events) = recovery_fixture_at(73, view).await;
+        approve(&mut app);
+        let input = json!({"kind": INPUT});
+        request(&mut app, &mut peer, &mut events, "ended", input.clone()).await;
+        open(&mut app);
+        event(&mut app, &mut peer, &mut events, "client_prompt_ended", json!({"call_id":"ended"})).await;
+        let mut output = Vec::new();
+        app.render_to(&mut output).unwrap();
+        assert!(String::from_utf8(output).unwrap().contains("Esc close · Script question ended"));
+
+        request(&mut app, &mut peer, &mut events, "early", input.clone()).await;
+        assert!(!app.script_questions.waiting(), "taken while the user still has a question to close");
+        let busy = prompt::decline_busy("early", 73, "another script question is pending");
+        let sent = expect_reply(&mut peer, busy).await;
+        peer.answer(&sent, json!({})).await;
+
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        request(&mut app, &mut peer, &mut events, "next", input).await;
+        assert!(app.script_questions.waiting());
+        no_request(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn expiry_and_server_withdrawal_consume_late_input_without_replying() {
     tokio::time::timeout(TIMEOUT, async {
         let (mut app, _, mut peer, _, mut events) = recovery_fixture().await;

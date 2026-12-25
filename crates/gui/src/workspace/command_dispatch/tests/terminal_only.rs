@@ -10,7 +10,7 @@ use crate::{
     workspace::{
         Workspace,
         creation_tests::request,
-        tests::{install_test_mirror, install_test_terminal_peer},
+        tests::{bootstrap_test_display, install_test_mirror, install_test_terminal_peer},
     },
 };
 
@@ -84,5 +84,26 @@ fn only_a_terminal_pane_is_cleared_or_reset() {
                 });
             }
         }
+    });
+}
+
+/// From r47 a terminal can offer only interfaces that this client can't draw. The pane is then a card.
+#[test]
+fn a_terminal_shown_as_a_card_is_not_cleared_or_reset() {
+    let name = "a_terminal_shown_as_a_card_is_not_cleared_or_reset";
+    with_test_workspace(module_path!(), name, |handle, cx| {
+        handle
+            .update(cx, |ws, _, _| {
+                let mut card = view(73, "com.superlogical.terminal", "com.superlogical.terminal.shell");
+                card["windows"][0]["layers"][0]["blocks"][0]["ui"] = json!(["example-canvas"]);
+                bootstrap_test_display(ws, "fixture", ws.accepted_epoch());
+                show_test_snapshot(ws, card);
+                assert!(ws.made_by_terminal("b1") && !ws.is_terminal_block("b1"));
+                for title in ["Clear Terminal", "Reset Terminal"] {
+                    assert!(!enabled(ws, title), "{title}");
+                }
+                assert!(enabled(ws, "Close Pane"));
+            })
+            .unwrap();
     });
 }
