@@ -196,8 +196,8 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual([check for check, ok, _ in judge(pins, snapshots, events) if not ok], failed)
 
     def test_revisions_must_be_offered_by_the_clients(self):
-        self.assertEqual(revisions("73,55,52,53"), [52, 53, 55, 73])
-        for value in ("19", "74", "52,", ""):
+        self.assertEqual(revisions("74,55,52,53"), [52, 53, 55, 74])
+        for value in ("19", "75", "52,", ""):
             with self.subTest(value=value), self.assertRaises((argparse.ArgumentTypeError, ValueError)):
                 revisions(value)
 
