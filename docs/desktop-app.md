@@ -1712,14 +1712,25 @@ during the first 300 ms or on a held repeat. Switching hosts drops the old
 questions without replying. Switching sessions on the same host keeps the
 open question in the main window.
 
-From Rex API r74, when a pane asks a question in the app, **From** also
-names the tab and pane. An unnamed pane shows the end of its ID. The
-question opens in the window showing the pane, including a tab window, a
-pane's own window or the Quick Terminal. Restoring the tab or pane closes
-its window and cancels an open question there. If the pane isn't visible
-or the app is waiting for a newer layout, the question waits in
-**Question from** without switching tabs. The chip names the source pane
-instead of the host. Open it to see both.
+From Rex API r74, **From** also names the tab and pane when a pane asks a
+question. The chip names the pane instead of the host. Both labels follow
+moves and renames. In a split with two **Files** panes, for example, the
+label says **Left** or **Right**. An outline marks the asking pane while
+the question is open. If Rex Ox can't tell which name to show, it uses the
+end of the pane ID. Your answer still goes to the original question.
+
+A pane's question can open in the main window, a tab or pane window, or
+the Quick Terminal. If the pane doesn't have keyboard focus, even in a
+visible split or float, the question waits in **Question from**. It also
+waits while the app expects a newer layout. Opening the question doesn't
+switch tabs. If another window already has a question open, the chip and
+its shortcut ask the desktop to bring that window forward first. Answer or
+cancel there, then open the next question.
+
+An open question stays in its window. Restoring a tab or pane closes its
+window and cancels an open question there. Start server key sequences in
+the main window. A question can follow a pane into its own window even
+when the sequence doesn't work there.
 
 Wait for the question to open before typing an answer. Keys you press
 before the question arrives or while it waits can still run commands in
@@ -1729,9 +1740,9 @@ When you run a server action with a shortcut, only pane input after the
 shortcut counts as recent.
 
 `rex-gui` shows one question and queues up to 16 more. Stable 1.0.1 and
-preview.4 send only one at a time. On those servers and at r73, extra
-questions get `busy` unless another app takes them. On snapshot.3811 and
-snapshot.3842 capped below r73, they can get `unsupported`.
+preview.4 send only one at a time. On those servers and from r73, extra
+questions get `busy` unless another app takes them. With the client capped
+at r72 on snapshot.3811 or snapshot.3842, they get `unsupported` instead.
 
 Use **Allow script questions** in **Settings > Remote Hosts** to decide which
 hosts can ask. This Computer and eligible hosts saved before this setting
