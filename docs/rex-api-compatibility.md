@@ -622,7 +622,9 @@ method behind the action directly. `rex-gui` chooses when the key is
 pressed:
 
 - From r70, every server action goes out as `client.action`, except on a
-  pane that another host runs.
+  pane that another host runs. An action of the pane's own type goes out at
+  once, so Rex keeps it in order with the keys typed before and after it.
+  Other server actions use the queue for ordered requests.
 - Through r69, and at every revision on a pane that another host runs, an
   action of the pane's own type goes out as a direct `block.method` call.
   `rex-gui` makes the call when the binding has no arguments and the
@@ -757,8 +759,8 @@ Known limits:
   tell it from a server that doesn't. With `rex-gui` capped at r69, a
   sequence for **Rename** is refused there, because the direct call lacks
   the new name.
-- From r70, an action that works for a while holds back typing until it asks
-  for text or ends.
+- From r70, an action that works for a while holds back typing and focus
+  changes in every pane until it asks for text or ends.
 - Below r69, a sequence bound to an action that is not in `actions` uses
   `client.action`. If the action opens a text field, the field gets no keys
   from this client.
@@ -774,9 +776,9 @@ Known limits:
   first, `rex-gui` shows nothing. A text field in the pane can stay open
   longer than that. If Rex refuses the action or it fails after that, the
   user gets no notice.
-- Text typed right after a second action can reach the pane before that
-  action does, because typing doesn't wait for an action that hasn't gone
-  out yet.
+- Text typed right after a second direct call can reach the pane before that
+  call does, because typing doesn't wait for a call that hasn't gone out
+  yet.
 - Through r69, an action that went through `client.action` can still be
   running when the next one goes out as `block.method`.
 

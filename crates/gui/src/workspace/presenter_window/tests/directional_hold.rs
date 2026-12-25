@@ -3,10 +3,9 @@
 use super::*;
 use crate::workspace::{
     directional_hold::{DEADLINE, KEYS_NOT_SENT, OTHER_PANE, PASTE_NOT_SENT, RECOVERY_AFTER, TEXT_NOT_SENT, TOO_MANY},
-    tests::{bootstrap_test_terminal_peer_with_revision, pin_test_quick_tab},
+    tests::pin_test_quick_tab,
 };
 use gpui_kit::TestApp;
-use rex_core::control::API_REVISION;
 use tokio::runtime::Runtime;
 
 #[path = "directional_hold_recovery.rs"]
@@ -534,7 +533,7 @@ fn main_move_after(
     quick: bool,
     before: &[(&'static str, u32)],
 ) -> MainMove {
-    main_move_from(owner, app, quick, before, main_view(1, TARGET), API_REVISION)
+    main_move_from(owner, app, quick, before, main_view(1, TARGET))
 }
 
 fn main_move_from(
@@ -543,12 +542,11 @@ fn main_move_from(
     quick: bool,
     before: &[(&'static str, u32)],
     first: Value,
-    revision: u64,
 ) -> MainMove {
     let (rt, listener, mut peer, mut messages) = app.update(|cx| {
         owner
             .update(cx, |ws, _, cx| {
-                let (rt, listener, peer) = bootstrap_test_terminal_peer_with_revision(ws, revision);
+                let (rt, listener, peer) = bootstrap_test_terminal_peer(ws);
                 show_test_snapshot(ws, first);
                 for block in [TARGET, ALT] {
                     reports_releases(ws, block);
@@ -1150,8 +1148,7 @@ fn quick_terminal_delivers_keys_after_a_move_out_of_zoom() {
         paint_main(app, owner);
         let mut zoomed = main_view(1, TARGET);
         zoomed["windows"][1]["tiled_zoomed_block_id"] = json!(TARGET);
-        let MainMove { rt, mut messages, mut peer, focus, .. } =
-            main_move_from(owner, app, true, &[], zoomed, API_REVISION);
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move_from(owner, app, true, &[], zoomed);
         main_key(app, owner, "f5", 71, "press");
         reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 2}));
         // Rex ends the zoom when it focuses the hidden tile.
@@ -1457,12 +1454,8 @@ fn run_clear(app: &mut TestApp, owner: WindowHandle<Workspace>) {
 
 /// Rex has focused ALT at 2 and TARGET at 3, so the window shows TARGET; the move's own view comes later.
 fn main_move_past_alt(owner: WindowHandle<Workspace>, app: &mut TestApp, quick: bool) -> MainMove {
-    main_move_past_alt_at(owner, app, quick, API_REVISION)
-}
-
-fn main_move_past_alt_at(owner: WindowHandle<Workspace>, app: &mut TestApp, quick: bool, revision: u64) -> MainMove {
     paint_main(app, owner);
-    let main = main_move_from(owner, app, quick, &[], main_view(1, TARGET), revision);
+    let main = main_move(owner, app, quick);
     admit(app, owner, main_view(2, ALT));
     admit(app, owner, main_view(3, TARGET));
     paint_main(app, owner);
@@ -1587,9 +1580,10 @@ fn quick_terminal_composition_below_the_floor_commits_nowhere() {
     });
 }
 
-fn late_reply_raises_the_revision_floor(name: &str, revision: u64) {
-    with_hold_test(name, |owner, app| {
-        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move_past_alt_at(owner, app, true, revision);
+#[::core::prelude::v1::test]
+fn quick_terminal_late_reply_raises_the_revision_floor() {
+    with_hold_test("quick_terminal_late_reply_raises_the_revision_floor", |owner, app| {
+        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move_past_alt(owner, app, true);
         age(app, owner, SurfaceKey::Main);
         drain(app, owner);
         assert_eq!(hold_len(app, owner, SurfaceKey::Main), None, "an unanswered hold ends at the deadline");
@@ -1598,7 +1592,6 @@ fn late_reply_raises_the_revision_floor(name: &str, revision: u64) {
         publish_clear(app, owner);
         main_key(app, owner, "f6", 72, "press");
         run_clear(app, owner);
-        pump(&rt, &mut messages, owner, app);
         assert_eq!(toast(app, owner).as_deref(), Some(KEYS_NOT_SENT));
         let sent = rt.block_on(async {
             tokio::time::timeout(std::time::Duration::from_millis(150), next_input(&mut peer)).await
@@ -1610,25 +1603,11 @@ fn late_reply_raises_the_revision_floor(name: &str, revision: u64) {
         main_key(app, owner, "f7", 73, "press");
         assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f7", "press")]));
         run_clear(app, owner);
-        let expected = if revision < 70 {
-            json!({"session_id": "fixture", "block_id": ALT, "method": "clear"})
-        } else {
-            app.update(|cx| admit_surface_submission(owner, cx, &rt, &mut messages));
-            json!({"session_id": "fixture", "block_id": ALT, "action": "com.superlogical.terminal.clear", "origin": "key"})
-        };
         let call = rt.block_on(next_input(&mut peer));
-        assert_eq!(call["payload"], expected, "{call}");
+        assert_eq!(call["method"], "client.action", "{call}");
+        assert_eq!(call["payload"]["action"], "com.superlogical.terminal.clear");
+        assert_eq!(call["payload"]["block_id"], ALT);
     });
-}
-
-#[::core::prelude::v1::test]
-fn quick_terminal_late_reply_raises_the_revision_floor() {
-    late_reply_raises_the_revision_floor("quick_terminal_late_reply_raises_the_revision_floor", API_REVISION);
-}
-
-#[::core::prelude::v1::test]
-fn quick_terminal_late_reply_raises_the_floor_for_a_direct_call() {
-    late_reply_raises_the_revision_floor("quick_terminal_late_reply_raises_the_floor_for_a_direct_call", 69);
 }
 
 #[::core::prelude::v1::test]

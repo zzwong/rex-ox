@@ -1,4 +1,4 @@
-//! Direct calls of a pane's own actions, for panes where `client.action` would hold back the text typed after it.
+//! Actions of a pane's own type, in key order: by name where typing can follow at once, and as direct calls elsewhere.
 
 use std::{collections::VecDeque, time::Duration};
 
@@ -8,7 +8,10 @@ use rex_core::{
     control::{self, RpcKind},
 };
 use serde_json::{Value, json};
-use tokio::time::{Instant, timeout_at};
+use tokio::{
+    task::JoinHandle,
+    time::{Instant, timeout_at},
+};
 
 use super::super::{Msg, SurfaceKey, SurfaceTarget, Workspace, directional_hold::KEYS_NOT_SENT, presenters::Presenter};
 
@@ -29,6 +32,17 @@ pub(in crate::workspace) struct BlockCalls {
     /// The incarnation and connection of the call that holds back the rest.
     running: Option<(u64, u64)>,
     waiting: VecDeque<BlockCall>,
+    /// The action and pane of the last `client.action`, and the task that waits for its answer.
+    named: Option<(String, String, JoinHandle<()>)>,
+}
+
+impl BlockCalls {
+    fn repeats(&self, action: &str, block: &str) -> bool {
+        self.waiting.iter().any(|call| call.action == action && call.target.block == block)
+            || self.named.as_ref().is_some_and(|(last, pane, answer)| {
+                (last.as_str(), pane.as_str()) == (action, block) && !answer.is_finished()
+            })
+    }
 }
 
 /// A call as the key chose it: later changes can drop it but never redirect it.
@@ -44,9 +58,6 @@ impl Workspace {
         if !self.has_current_attachment() {
             return self.refuse_block_action(action, block, cx);
         }
-        if !self.client_action_holds_typing(block) {
-            return false;
-        }
         let Some(creator) = self.own_creator(action, block) else { return false };
         let Some(list) = self.fresh_creator_list() else { return false };
         let Some(found) = block_actions::for_key(list, creator, action) else { return false };
@@ -54,10 +65,9 @@ impl Workspace {
         if !self.admits_block_call(&target) {
             return true;
         }
-        let waiting = &mut self.block_calls.waiting;
-        let repeats = held && waiting.iter().any(|call| call.action == action && call.target.block == block);
-        if !repeats && waiting.len() < MAX_WAITING {
-            waiting.push_back(BlockCall { target, action: action.to_owned(), found });
+        let repeats = held && self.block_calls.repeats(action, block);
+        if !repeats && self.block_calls.waiting.len() < MAX_WAITING {
+            self.block_calls.waiting.push_back(BlockCall { target, action: action.to_owned(), found });
             self.submit_block_calls();
         }
         true
@@ -124,9 +134,25 @@ impl Workspace {
         }
     }
 
-    fn submit_block_call(&mut self, BlockCall { target, found, .. }: BlockCall) {
+    fn submit_block_call(&mut self, BlockCall { target, action, found }: BlockCall) {
         let Some(ctl) = self.installed_control() else { return };
-        let mut payload = json!({"session_id": target.session, "block_id": target.block, "method": found.method});
+        let mut payload = json!({"session_id": target.session, "block_id": target.block});
+        let messages = self.msg_tx.clone();
+        if !self.client_action_holds_typing(&target.block) {
+            (payload["action"], payload["origin"]) = (json!(action), json!("key"));
+            let answer = ctl.request_on_connection(target.connection, "client.action", payload);
+            // Rex keeps these in order with each other and with typing, so the next one needn't wait here.
+            let answer = self.rt.spawn(async move {
+                if let Err(error) = answer.await
+                    && let Some(text) = refusal(found.title.as_deref(), &error)
+                {
+                    let _ = messages.send(Msg::Status(text));
+                }
+            });
+            self.block_calls.named = Some((action, target.block, answer));
+            return;
+        }
+        payload["method"] = json!(found.method);
         if let Some(args) = found.args {
             payload["args"] = args;
         }
@@ -134,7 +160,6 @@ impl Workspace {
         let held_until = Instant::now() + HOLDS_NEXT;
         let link = (self.incarnation(), target.connection);
         self.block_calls.running = Some(link);
-        let messages = self.msg_tx.clone();
         self.rt.spawn(async move {
             tokio::pin!(answer);
             let early = timeout_at(held_until, &mut answer).await;

@@ -68,6 +68,15 @@ fn press(handle: WindowHandle<Workspace>, cx: &mut App, action: &str, is_held: b
         .unwrap();
 }
 
+/// Runs an action from `init.lua`, which belongs to no pane.
+fn press_script(handle: WindowHandle<Workspace>, cx: &mut App, is_held: bool) {
+    handle
+        .update(cx, |ws, window, cx| {
+            ws.run_action("fixture.script", None, ActionOrigin::Key(None), is_held, window, cx)
+        })
+        .unwrap();
+}
+
 fn waiting(handle: WindowHandle<Workspace>, cx: &mut App) -> usize {
     handle.update(cx, |ws, _, _| ws.block_calls.waiting.len()).unwrap()
 }
@@ -840,18 +849,46 @@ fn the_route_follows_the_revision_of_the_connection() {
 }
 
 #[test]
-fn from_r70_typing_follows_an_action_and_the_next_action_waits_its_turn() {
-    with_lab_at(70, "from_r70_typing_follows_an_action_and_the_next_action_waits_its_turn", |handle, cx, mut lab| {
+fn from_r70_actions_and_typing_leave_in_the_order_of_the_keys() {
+    with_lab_at(70, "from_r70_actions_and_typing_leave_in_the_order_of_the_keys", |handle, cx, mut lab| {
         handle.update(cx, |ws, _, _| show_two_panes(ws)).unwrap();
-        run(handle, cx, "ask");
-        let ask = lab.expect_client_action("ask", "b1");
-        type_x(handle, cx);
-        assert_eq!(lab.next()["method"], "client.key");
-        run(handle, cx, "ten");
-        lab.quiet();
-        lab.answer(&ask, json!({"payload": {"client_actions": []}}));
-        lab.expect_client_action("ten", "b1");
-        assert_eq!(waiting(handle, cx), 0);
+        // A script that takes a while, then two actions, and Rex answers none of them.
+        press_script(handle, cx, false);
+        assert_eq!(lab.next()["payload"]["action"], "fixture.script");
+        for action in ["ask", "ten"] {
+            run(handle, cx, action);
+            lab.expect_client_action(action, "b1");
+            type_x(handle, cx);
+            assert_eq!(lab.next()["method"], "client.key", "after {action}");
+        }
+    });
+}
+
+#[test]
+fn from_r70_typing_follows_an_action_while_another_window_is_open() {
+    with_lab_at(73, "from_r70_typing_follows_an_action_while_another_window_is_open", |handle, cx, mut lab| {
+        handle
+            .update(cx, |ws, _, _| {
+                show_two_panes(ws);
+                change_view(ws, |view| {
+                    let mut tab = view["windows"][0].clone();
+                    (tab["window_id"], tab["focused_block_id"]) = (json!("w2"), json!("b3"));
+                    tab["layers"][0]["blocks"] =
+                        json!([{"block_id": "b3", "flavor": "com.superlogical.terminal.shell"}]);
+                    tab["layers"][0]["layout"] = json!({"block_id": "b3"});
+                    view["windows"].as_array_mut().unwrap().push(tab);
+                });
+                let identity = ws.presenter_identity();
+                assert!(ws.presenters.assign(Scope::Tab("w2".into()), identity, ws.displayed.snapshot()).is_some());
+                assert!(ws.keeps_main_tab());
+            })
+            .unwrap();
+        for action in ["ask", "ten"] {
+            run(handle, cx, action);
+            lab.expect_client_action(action, "b1");
+            type_x(handle, cx);
+            assert_eq!(lab.next()["method"], "client.key", "after {action}");
+        }
     });
 }
 
@@ -922,13 +959,9 @@ fn a_refused_client_action_of_a_block_type_starts_with_its_title() {
             run(handle, cx, "ask");
             let rpc = lab.expect_client_action("ask", "b1");
             lab.answer(&rpc, json!({"error": {"code": "conflict", "status": 409, "message": message}}));
-            assert_eq!(lab.ordered_notice(handle, cx).as_deref(), Some(notice));
+            assert_eq!(lab.notice(handle, cx, WAIT).as_deref(), Some(notice));
         }
-        handle
-            .update(cx, |ws, window, cx| {
-                ws.run_action("fixture.script", None, ActionOrigin::Key(None), false, window, cx)
-            })
-            .unwrap();
+        press_script(handle, cx, false);
         let rpc = lab.next();
         lab.answer(&rpc, json!({"error": {"code": "internal", "message": "The script failed."}}));
         assert_eq!(lab.ordered_notice(handle, cx).as_deref(), Some("internal: The script failed."));
@@ -939,21 +972,26 @@ fn a_refused_client_action_of_a_block_type_starts_with_its_title() {
 fn holding_a_key_on_a_slow_client_action_leaves_no_backlog() {
     with_lab_at(73, "holding_a_key_on_a_slow_client_action_leaves_no_backlog", |handle, cx, mut lab| {
         let done = json!({"payload": {"client_actions": []}});
-        run(handle, cx, "bump");
-        let mut running = lab.expect_client_action("bump", "b1");
-        let hold = |cx: &mut App| (0..20).for_each(|_| press(handle, cx, "bump", true));
-        hold(cx);
-        run(handle, cx, "ten");
-        // A second press counts, even of the action that is still running.
-        run(handle, cx, "bump");
-        hold(cx);
-        for action in ["ten", "bump"] {
-            lab.answer(&running, done.clone());
-            running = lab.expect_client_action(action, "b1");
+        let own = |cx: &mut App, is_held| press(handle, cx, "bump", is_held);
+        let script = |cx: &mut App, is_held| press_script(handle, cx, is_held);
+        for press in [&own as &dyn Fn(&mut App, bool), &script] {
+            press(cx, false);
+            let first = lab.next();
+            assert_eq!(first["method"], "client.action");
+            (0..20).for_each(|_| press(cx, true));
+            lab.quiet();
+            // A second press counts, even while the first is unanswered.
+            press(cx, false);
+            lab.answer(&first, done.clone());
+            let second = lab.next();
+            (0..20).for_each(|_| press(cx, true));
+            lab.quiet();
+            lab.answer(&second, done.clone());
+            lab.quiet();
+            press(cx, true);
+            let repeat = lab.next();
+            assert_eq!(repeat["payload"], first["payload"]);
+            lab.answer(&repeat, done.clone());
         }
-        lab.answer(&running, done);
-        lab.quiet();
-        press(handle, cx, "bump", true);
-        lab.expect_client_action("bump", "b1");
     });
 }
