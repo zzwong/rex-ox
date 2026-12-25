@@ -952,8 +952,12 @@ impl Workspace {
         self.presenter_focus_order.queue(&tx, connection, call, Some(completed), false);
     }
 
-    pub(super) fn queue_script_action(&mut self, payload: Value, target: Option<SurfaceTarget>) {
+    pub(super) fn queue_script_action(&mut self, payload: Value, target: Option<SurfaceTarget>, is_held: bool) {
         let Some(tx) = self.ordered_tx.clone() else { return };
+        // A held key can repeat faster than Rex answers, and what piled up would run on after its release.
+        if is_held && tx.client_action_pending(&payload) {
+            return;
+        }
         if !self.keeps_main_tab() {
             // Its session and pane were chosen on this connection, so it must not go out on the next one.
             let Some(connection) = self.installed_control().map(Control::connection) else { return };

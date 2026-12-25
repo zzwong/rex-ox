@@ -921,3 +921,26 @@ fn a_refused_client_action_of_a_block_type_starts_with_its_title() {
         assert_eq!(lab.ordered_notice(handle, cx).as_deref(), Some("internal: The script failed."));
     });
 }
+
+#[test]
+fn holding_a_key_on_a_slow_client_action_leaves_no_backlog() {
+    with_lab_at(73, "holding_a_key_on_a_slow_client_action_leaves_no_backlog", |handle, cx, mut lab| {
+        let done = json!({"payload": {"client_actions": []}});
+        run(handle, cx, "bump");
+        let mut running = lab.expect_client_action("bump", "b1");
+        let hold = |cx: &mut App| (0..20).for_each(|_| press(handle, cx, "bump", true));
+        hold(cx);
+        run(handle, cx, "ten");
+        // A second press counts, even of the action that is still running.
+        run(handle, cx, "bump");
+        hold(cx);
+        for action in ["ten", "bump"] {
+            lab.answer(&running, done.clone());
+            running = lab.expect_client_action(action, "b1");
+        }
+        lab.answer(&running, done);
+        lab.quiet();
+        press(handle, cx, "bump", true);
+        lab.expect_client_action("bump", "b1");
+    });
+}

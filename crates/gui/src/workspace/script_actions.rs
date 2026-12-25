@@ -112,7 +112,7 @@ impl Workspace {
             if let Some(args) = args {
                 payload["args"] = args;
             }
-            self.queue_script_action(payload, None);
+            self.queue_script_action(payload, None, is_held);
         }
         cx.notify();
     }
@@ -179,7 +179,7 @@ impl Workspace {
             if let Some(args) = args {
                 payload["args"] = args;
             }
-            self.queue_script_action(payload, target);
+            self.queue_script_action(payload, target, is_held);
         }
         self.redraw_entered_stage(cx);
     }

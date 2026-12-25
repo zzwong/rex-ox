@@ -1,4 +1,6 @@
-use super::{Duration, Msg, Stall, channel, control};
+use serde_json::json;
+
+use super::{Duration, FocusCall, Msg, Ordered, Stall, channel, control};
 use crate::workspace::tests::{install_test_terminal_peer, with_test_workspace};
 
 #[::core::prelude::v1::test]
@@ -12,6 +14,29 @@ fn an_ordered_queue_stalled_on_the_server_toasts_once_until_it_answers_again() {
     assert_eq!(stall.toast("session.focus_block", &unanswered()), None);
     stall.clear();
     assert!(stall.toast("client.action", &unanswered()).is_some());
+}
+
+#[::core::prelude::v1::test]
+fn a_client_action_is_pending_from_its_place_in_the_queue_to_its_answer() {
+    let (tx, mut rx) = channel();
+    let [main, own_window, never] = ["one", "two", "three"].map(|action| json!({"action": action, "block_id": "b1"}));
+    let pending = || [&main, &own_window, &never].map(|payload| tx.client_action_pending(payload));
+    assert!(tx.send(Ordered::RemoteCall(1, "client.action".into(), main.clone())).is_ok());
+    let focus = Ordered::Focus {
+        connection: 1,
+        call: FocusCall::mutation("client.action", own_window.clone()),
+        sent: tokio::sync::oneshot::channel().0,
+        completed: None,
+        ignore_missing: false,
+        error_notice: None,
+    };
+    assert!(tx.send(focus).is_ok());
+    assert!(tx.send(Ordered::Call("fixture.after".into(), never.clone())).is_ok());
+    assert_eq!(pending(), [true, true, false]);
+    for left in [[true, true, false], [false, true, false], [false; 3]] {
+        assert!(rx.try_recv().is_ok());
+        assert_eq!(pending(), left);
+    }
 }
 
 #[::core::prelude::v1::test]
