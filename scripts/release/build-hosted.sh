@@ -117,20 +117,25 @@ build_deb_baseline() {
 
 build_deb() {
     (cd "$handoff" && sha256sum --strict -c "$manifest")
-    local tar_digest baseline_pins baseline_tag old_sha
-    baseline_pins=$(/usr/bin/python3 -I -B "$scripts_dir/release/deb_baseline.py" pins --arch "$guest")
-    IFS=$'\t' read -r baseline_tag old_sha <<< "$baseline_pins"
+    local tar_digest
+    if [[ ! -d $packages ]]; then mkdir -m700 -- "$packages"; fi
     read -r tar_digest _ < "$handoff/$manifest"
     install -m644 -- "$tarball" "$packages/$asset"
     wrap_deb "$PWD" "$PACKAGE_SHA" "$tar_digest" "$(<"$work/build.log.floor")" "$VERSION" "$packages/$asset" "$packages"
     (cd "$packages" && sha256sum -- "$deb" > "$work/deb.sha256")
 
-    mkdir -m700 -- "$evidence"
-    scripts/qualify-linux-deb.sh "$packages" "$baseline_tag" "$old_sha" \
-        "$VERSION" "$PACKAGE_SHA" "$work/fixtures" "$evidence"
     install -m644 -- "$packages/$deb" "$handoff/$deb"
     install -m644 -- "$work/deb.sha256" "$handoff/$deb.sha256"
-    install -m644 -- "$evidence/qualification.json" "$handoff/qualification.json"
+}
+
+smoke_deb() {
+    local baseline_pins baseline_tag old_sha
+    baseline_pins=$(/usr/bin/python3 -I -B "$scripts_dir/release/deb_baseline.py" pins --arch "$guest")
+    IFS=$'\t' read -r baseline_tag old_sha <<< "$baseline_pins"
+    install -m644 -- "$tarball" "$handoff/$deb" "$packages/"
+    mkdir -m700 -- "$evidence"
+    scripts/qualify-linux-deb.sh "$@" "$packages" "$baseline_tag" "$old_sha" \
+        "$VERSION" "$PACKAGE_SHA" "$work/fixtures" "$evidence"
 }
 
 check_packages() {
@@ -186,7 +191,7 @@ if [[ -v HOSTED_RELEASE_DRY_RUN ]]; then
         $PACKAGE_SHA == "${GITHUB_SHA:-}" ]] ||
         fail 'The hosted release build dry run requires a branch dispatch at its exact commit.'
     case ${1:-} in
-        check|start-setup|finish-setup|setup|packages|deb-baseline|tar|rpm|deb|notices|qualify) dry_run=true ;;
+        check|start-setup|finish-setup|setup|packages|deb-baseline|tar|rpm|deb|notices|build|prepare|smoke) dry_run=true ;;
         *) fail 'The hosted release build dry run only supports build and test steps.' ;;
     esac
 fi
@@ -226,16 +231,15 @@ case ${1:-} in
             binutils dpkg-dev desktop-file-utils appstream openssh-client zlib1g-dev
         command -v rpm2archive >/dev/null || fail 'Install rpm2archive before checking the Fedora package.'
         ;;
-    tar|qualify)
+    tar|build)
         check_source
-        if [[ $1 == qualify ]]; then
+        if [[ $1 == build ]]; then
             prepare_rpm & rpm_image=$!
-            scripts/test-linux-package-runtime.sh --prepare "$triple" & tar_image=$!
             scripts/ci.sh wait release-docs
-        elif $dry_run; then
-            start_memory_sampler
+        else
+            if $dry_run; then start_memory_sampler; fi
+            scripts/fetch-linux-smoke-fixture.sh "$guest" "$work/fixtures/rex"
         fi
-        scripts/fetch-linux-smoke-fixture.sh "$guest" "$work/fixtures/rex"
         build_tar "$work/build.log"
         if [[ $1 == tar ]] && $dry_run; then
             {
@@ -256,22 +260,42 @@ case ${1:-} in
         rm -rf -- "$stage"
         commit=$(git rev-parse --short=7 HEAD)
         printf '%s\n' "$commit" > "$work/short-commit"
-        if [[ $1 == qualify ]]; then
-            join_checks "$tar_image" "$rpm_image"
-            smoke_tar "$commit" & tar_test=$!
+        if [[ $1 == build ]]; then
+            wait "$rpm_image"
             wrap_rpm & rpm_wrap=$!
+            build_deb & deb_wrap=$!
+            join_checks "$rpm_wrap" "$deb_wrap"
+            check_notices
+            install -m755 -- "$TMPDIR/grid/release/examples/lab_grid" "$handoff/lab_grid"
+            printf 'glibc=%s\n' "$(<"$work/build.log.floor")" >> "$GITHUB_OUTPUT"
+            python3 -I -B scripts/release/package_checks.py stage
         else
             smoke_tar "$commit"
+            install -m755 -- "$TMPDIR/grid/release/examples/lab_grid" "$work/fixtures/lab_grid"
         fi
-        install -m755 -- "$TMPDIR/grid/release/examples/lab_grid" "$work/fixtures/lab_grid"
-        if [[ $1 == qualify ]]; then
-            join_checks "$tar_test" "$rpm_wrap"
-            smoke_rpm & rpm_test=$!
-            RELEASE_PARALLEL_SUITES=true build_deb & deb_test=$!
-            check_notices & notices=$!
-            join_checks "$rpm_test" "$deb_test" "$notices"
-            check_packages
-        fi
+        ;;
+    prepare)
+        scripts/fetch-linux-smoke-fixture.sh "$guest" "$work/fixtures/rex"
+        case $SUITE in
+            tar) scripts/test-linux-package-runtime.sh --prepare "$triple" ;;
+            rpm) docker pull --platform "$platform" "$fedora" ;;
+            ubuntu|debian)
+                scripts/qualify-linux-deb.sh --prepare "$SUITE"
+                build_deb_baseline
+                ;;
+            *) fail 'Unknown smoke suite.' ;;
+        esac
+        ;;
+    smoke)
+        install -m755 -- "$handoff/lab_grid" "$work/fixtures/lab_grid"
+        commit=$(git rev-parse --short=7 HEAD)
+        printf '%s\n' "$commit" > "$work/short-commit"
+        case $SUITE in
+            tar) smoke_tar "$commit" ;;
+            rpm) smoke_rpm ;;
+            ubuntu|debian) smoke_deb --suite "$SUITE" ;;
+            *) fail 'Unknown smoke suite.' ;;
+        esac
         ;;
     rpm)
         prepare_rpm
@@ -283,14 +307,14 @@ case ${1:-} in
         ;;
     deb)
         build_deb
+        smoke_deb
+        install -m644 -- "$evidence/qualification.json" "$handoff/qualification.json"
         check_packages
         ;;
     notices)
         check_notices
         ;;
     receipt)
-        export GLIBC
-        GLIBC=$(<"$work/build.log.floor")
         python3 -I -B scripts/release/package-receipt.py record "$handoff"
         ;;
     *) fail 'Unknown hosted release phase.' ;;

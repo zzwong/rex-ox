@@ -12,8 +12,11 @@ usage() {
         'Keep the inputs under your exclusive control. EVIDENCE_ROOT must already exist and be empty.'
 }
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
-[[ $# == 7 ]] || { usage >&2; exit 2; }
-baseline_tag=$2 old_sha=$3 new=$4 new_sha=$5
+selected=both
+if [[ ${1:-} == --suite || ${1:-} == --prepare ]]; then
+    [[ ${2:-} == ubuntu || ${2:-} == debian ]] || fail 'Expected ubuntu or debian.'
+    selected=$2
+fi
 
 host_arch=$(uname -m) deb_arch=$(dpkg --print-architecture)
 case "$host_arch:$deb_arch" in
@@ -25,6 +28,12 @@ case "$host_arch:$deb_arch" in
         debian=docker.io/library/debian@sha256:5f7804931eafcc35b5b18ed000c1858c88a5773ff78e1316e6bb6d10d0615fa0 ;;
     *) fail 'Use a native amd64 or arm64 Debian-family host.' ;;
 esac
+if [[ $# == 2 && $1 == --prepare ]]; then
+    exec podman pull --platform "linux/$deb_arch" "${!selected}"
+fi
+if [[ ${1:-} == --suite ]]; then shift 2; fi
+[[ $# == 7 ]] || { usage >&2; exit 2; }
+baseline_tag=$2 old_sha=$3 new=$4 new_sha=$5
 version_pattern='(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})'
 [[ $new =~ ^${version_pattern}$ && $new_sha =~ ^[0-9a-f]{40}$ && $new_sha != "$old_sha" ]] ||
     fail 'Give the numeric candidate version and a full candidate commit distinct from the baseline.'
@@ -238,7 +247,11 @@ run_suite() {
 }
 
 # The hosted builder can run two two-CPU guests with separate read-only pools.
-if [[ ${RELEASE_PARALLEL_SUITES:-} == true ]]; then
+if [[ $selected == ubuntu ]]; then
+    run_suite ubuntu ubuntu:24.04 "$ubuntu"
+elif [[ $selected == debian ]]; then
+    run_suite debian debian:13 "$debian"
+elif [[ ${RELEASE_PARALLEL_SUITES:-} == true ]]; then
     run_suite ubuntu ubuntu:24.04 "$ubuntu" & ubuntu_pid=$!
     run_suite debian debian:13 "$debian" & debian_pid=$!
     status=0
@@ -250,7 +263,11 @@ else
     run_suite debian debian:13 "$debian"
 fi
 for suite in ubuntu debian; do
-    pool_indexes[$suite]=$(<"$work/$suite.sha256")
+    pool_indexes[$suite]=''
+    if [[ $selected == both || $selected == "$suite" ]]; then
+        pool_indexes[$suite]=$(<"$work/$suite.sha256")
+        [[ ${pool_indexes[$suite]} =~ ^[0-9a-f]{64}$ ]] || fail 'Invalid pool index digest.'
+    fi
 done
 
 # The qualification record contains only bounded fields, never a raw guest log or a host path.
@@ -309,8 +326,11 @@ try:
     fixture = {"rex_server_version": rex_server_version, "expected_api_revision": int(api_revision),
                "archive_sha256": rex_archive_sha, "elf_sha256": rex_sha, "lab_grid_sha256": grid_sha}
     rows = []
+    regression = None
     for suite, release, image, index in (("ubuntu", "24.04", ubuntu, ubuntu_index),
                                           ("debian", "13", debian, debian_index)):
+        if not index:
+            continue
         context = {"suite": suite, "release": release, "image": image, "image_digest": image.split("@")[1],
                    "pool_index_sha256": index, "rex_sha256": rex_sha}
         for mode in "fresh", "upgrade":
@@ -358,7 +378,9 @@ PY
 
 rm -rf -- "$work" || fail 'Could not remove the qualification scratch directory.'
 work=
-mv -nT -- "$record_tmp" "$evidence/qualification.json" && [[ ! -e $record_tmp ]] ||
-    fail 'Could not write qualification.json without overwriting an existing file.'
+record=qualification.json
+if [[ $selected != both ]]; then record=$selected.json; fi
+mv -nT -- "$record_tmp" "$evidence/$record" && [[ ! -e $record_tmp ]] ||
+    fail "Could not write $record without overwriting an existing file."
 record_tmp=
-printf 'PASS: Four Debian package rows and the Ubuntu regression passed with baseline %s. See qualification.json.\n' "$baseline_tag"
+printf 'PASS: Debian package checks (%s) passed with baseline %s. See %s.\n' "$selected" "$baseline_tag" "$record"

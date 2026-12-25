@@ -8,8 +8,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import sys
+from zipfile import ZipFile, ZIP_STORED
 
 
 RECEIPT = "package-receipt.json"
@@ -144,6 +146,35 @@ def open_handoff(directory, limits):
         yield files
 
 
+def restore_archive(download, directory, limits, digest):
+    # upload-artifact stores these files without ZIP compression. Leave room for its headers.
+    archive_limit = sum(limits.values()) + 64 * 1024
+    # The service selects the download basename. Trust the bytes, not the name.
+    with os.scandir(download) as entries:
+        entry = next(entries, None)
+        if entry is None or next(entries, None) is not None:
+            raise ValueError("Expected one archive for each package download.")
+    with open_handoff(download, {entry.name: archive_limit}) as files:
+        stream = files[entry.name]
+        if stream_sha256(stream, archive_limit) != digest:
+            raise ValueError("The package archive does not match the build job's artifact digest.")
+        stream.seek(0)
+        with ZipFile(stream) as archive:
+            members = archive.infolist()
+            if len(members) != len(limits) or {member.filename for member in members} != limits.keys():
+                raise ValueError("Wrong package file set in the downloaded archive.")
+            for member in members:
+                if (member.orig_filename != member.filename or not stat.S_ISREG(member.external_attr >> 16)
+                        or member.compress_type != ZIP_STORED or member.compress_size != member.file_size
+                        or member.flag_bits & 1):
+                    raise ValueError("Expected uncompressed regular package files in the downloaded archive.")
+                check_size(member.file_size, limits[member.filename], member.filename)
+            directory.mkdir(mode=0o700)
+            for member in members:
+                with archive.open(member) as source, (directory / member.filename).open("xb") as destination:
+                    shutil.copyfileobj(source, destination)
+
+
 def read_bounded(stream, limit, name):
     data = stream.read(limit + 1)
     check_size(len(data), limit, name)
@@ -164,6 +195,17 @@ def handoff_limits(source, *, reading):
     return pairs, limits
 
 
+def checked_packages(files, pairs, limits):
+    digests = {}
+    for asset, sums in pairs.items():
+        digest = stream_sha256(files[asset], limits[asset])
+        line = f"{digest}  {asset}\n".encode("ascii")
+        if read_bounded(files[sums], limits[sums], sums) != line:
+            raise ValueError(f"{sums} does not match its package.")
+        digests.update({asset: digest, sums: hashlib.sha256(line).hexdigest()})
+    return digests
+
+
 def package_digests(directory, source, *, receipt_sha):
     pairs, limits = handoff_limits(source, reading=receipt_sha is not None)
     with open_handoff(directory, limits) as files:
@@ -172,13 +214,7 @@ def package_digests(directory, source, *, receipt_sha):
             raw = read_bounded(files[RECEIPT], RECEIPT_LIMIT, RECEIPT)
             if hashlib.sha256(raw).hexdigest() != receipt_sha:
                 raise ValueError("The receipt does not match the build job's digest.")
-        digests = {}
-        for asset, sums in pairs.items():
-            digest = stream_sha256(files[asset], limits[asset])
-            line = f"{digest}  {asset}\n".encode("ascii")
-            if read_bounded(files[sums], limits[sums], sums) != line:
-                raise ValueError(f"{sums} does not match its package.")
-            digests.update({asset: digest, sums: hashlib.sha256(line).hexdigest()})
+        digests = checked_packages(files, pairs, limits)
         evidence = read_bounded(files[DEB_QUALIFICATION], DEB_QUALIFICATION_LIMIT, DEB_QUALIFICATION)
         verify_deb_qualification(evidence, source, digests)
         digests[DEB_QUALIFICATION] = hashlib.sha256(evidence).hexdigest()
@@ -320,21 +356,25 @@ def record(directory, env):
         raise ValueError("The package files or build attempt differ from the completed checks.")
     raw = encode(data)
     path = directory / RECEIPT
-    # upload-artifact accepts a path list. It must not pick up incidental files in the directory.
-    directory = directory.absolute()
-    if any(ord(char) < 32 or char in "*?[]{}!" for char in str(directory)):
-        raise ValueError("The handoff path cannot be used in a literal upload list.")
     with path.open("xb") as stream:
         stream.write(raw)
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
         print(f"receipt-sha={hashlib.sha256(raw).hexdigest()}", file=stream)
         print(f'build-attempt={data["build_attempt"]}', file=stream)
         print(f'glibc={data["glibc"]}', file=stream)
-        print("files<<RELEASE_FILES", file=stream)
-        for name in sorted(data["files"].keys() | {RECEIPT}):
-            print(directory / name, file=stream)
-        print("RELEASE_FILES", file=stream)
+        upload_list(directory, data["files"].keys() | {RECEIPT}, stream)
     return data
+
+
+def upload_list(directory, names, stream):
+    # upload-artifact accepts a path list. It must not pick up incidental files in the directory.
+    directory = directory.absolute()
+    if any(ord(char) < 32 or char in "*?[]{}!" for char in str(directory)):
+        raise ValueError("The handoff path cannot be used in a literal upload list.")
+    print("files<<RELEASE_FILES", file=stream)
+    for name in sorted(names):
+        print(directory / name, file=stream)
+    print("RELEASE_FILES", file=stream)
 
 
 def verify(directory, env):

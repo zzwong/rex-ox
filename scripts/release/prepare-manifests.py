@@ -6,10 +6,9 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
-import stat
 import sys
 import tempfile
-from zipfile import BadZipFile, ZipFile, ZIP_STORED
+from zipfile import BadZipFile
 
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -25,32 +24,7 @@ spec.loader.exec_module(receipt)
 
 def restore(download, directory, env, digest):
     _, limits = receipt.handoff_limits(receipt.identity(env), reading=True)
-    # upload-artifact stores these files without ZIP compression. Leave room for its headers.
-    archive_limit = sum(limits.values()) + 64 * 1024
-    # The service selects the download basename. Require exactly one file and trust its bytes, not the name.
-    with os.scandir(download) as entries:
-        entry = next(entries, None)
-        if entry is None or next(entries, None) is not None:
-            raise ValueError("Expected one archive for each package download.")
-    with receipt.open_handoff(download, {entry.name: archive_limit}) as files:
-        stream = files[entry.name]
-        if receipt.stream_sha256(stream, archive_limit) != digest:
-            raise ValueError("The package archive does not match the build job's artifact digest.")
-        stream.seek(0)
-        with ZipFile(stream) as archive:
-            members = archive.infolist()
-            if len(members) != len(limits) or {member.filename for member in members} != limits.keys():
-                raise ValueError("Wrong package file set in the downloaded archive.")
-            for member in members:
-                if (member.orig_filename != member.filename or not stat.S_ISREG(member.external_attr >> 16)
-                        or member.compress_type != ZIP_STORED or member.compress_size != member.file_size
-                        or member.flag_bits & 1):
-                    raise ValueError("Expected uncompressed regular package files in the downloaded archive.")
-                receipt.check_size(member.file_size, limits[member.filename], member.filename)
-            directory.mkdir(mode=0o700)
-            for member in members:
-                with archive.open(member) as source, (directory / member.filename).open("xb") as destination:
-                    shutil.copyfileobj(source, destination)
+    receipt.restore_archive(download, directory, limits, digest)
 
 
 def read_packages(x86_download, arm_download, staging, env):
