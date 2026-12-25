@@ -400,6 +400,23 @@ async fn a_narrow_question_only_accepts_a_visible_choice() {
     }
 }
 
+#[test]
+fn a_pane_pick_never_paints_outside_a_small_frame() {
+    let mut q = question(json!({"kind":"pick", "title":"Choose a project for the next step in this job",
+        "items":[{"id":"a", "title":"Amber", "icon":"sparkle"}]}));
+    q.prompt.pane = prompt::AskingPane::from_event(&json!({"session_id":"s", "block_id":"b"}), 74);
+    for cols in 0..=32 {
+        for rows in 0..=16 {
+            let mut frame = Frame::new(cols, rows);
+            q.painted = q.draw(&mut frame, "unix:///lab/extra-long-address.sock", None);
+            let visible = (0..rows).any(|y| {
+                (0..cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>().contains("Amber")
+            });
+            assert_eq!(q.can_answer((cols, rows), false), visible, "{cols}×{rows}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_undersized_field_waits_for_a_larger_paint_and_allows_escape() {
     let (mut app, _, mut peer, _, mut events) = recovery_fixture_at(74, json!({"session_id":"s"})).await;
@@ -703,6 +720,8 @@ async fn a_two_thousand_item_pick_scrolls_to_the_last_row() {
         for _ in 1..MAX_CHOICES {
             key(&mut app, KeyCode::Down, KeyModifiers::NONE);
         }
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.script_questions.current.is_some(), "the last row has not been painted yet");
         let mut ticked = Vec::new();
         app.render_to(&mut ticked).unwrap();
         assert!(String::from_utf8(ticked).unwrap().contains("Item 2000"));
