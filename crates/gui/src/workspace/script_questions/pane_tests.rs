@@ -320,7 +320,9 @@ fn a_waiting_and_open_question_tracks_its_original_block() {
                     layout["windows"][0]["label"] = json!("Drafts");
                     show_test_snapshot(ws, layout);
                     ws.settle_prompts(window, cx);
-                    assert!(ws.palette.as_ref().unwrap().section_in(ws).unwrap().ends_with("“Drafts” · “Notes”"));
+                    let card = ws.palette.as_ref().unwrap();
+                    assert!(card.section_in(ws, |_| true).unwrap().ends_with("“Drafts” · “Notes”"));
+                    assert!(card.section_in(ws, |_| false).unwrap().starts_with("1 · "));
                 })
                 .unwrap();
         },

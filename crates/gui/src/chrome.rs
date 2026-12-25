@@ -529,7 +529,7 @@ impl Render for Workspace {
         let root = root.children(above_bottom_bar(hints, bottom_bar));
         let root =
             root.when(presented.is_none(), |d| d.children(above_bottom_bar(self.mode_chip(&interface), bottom_bar)));
-        let root = root.children(self.palette_overlay_in(&interface, now, &mut animating, viewport, cx));
+        let root = root.children(self.palette_overlay_in(&interface, now, &mut animating, viewport, window, cx));
         let floating_question = !navigation
             || self.palette.is_some()
             || self.popover_has_keys()

@@ -136,13 +136,14 @@ impl Workspace {
         now: Instant,
         animating: &mut bool,
         viewport: Size<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.palette.is_some() {
             if self.surface.key.allows_stage_input() {
                 self.palette_snapshot = None;
             }
-            return self.palette_card(theme, now, animating, viewport, cx);
+            return self.palette_card(theme, now, animating, viewport, window, cx);
         }
         self.palette_fade(theme, now, animating, cx)
     }
@@ -249,6 +250,7 @@ impl Workspace {
         now: Instant,
         animating: &mut bool,
         viewport: Size<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.refresh_palette_sessions(cx);
@@ -260,7 +262,10 @@ impl Workspace {
         self.refresh_anything_items(cx);
         let mut look = crate::anything::Look::of(self, now);
         let availability = self.palette_availability();
-        let heading = self.palette.as_ref()?.section_in(self);
+        let heading = self.palette.as_ref()?.section_in(self, |prefix| {
+            crate::toolbar::text_width(window, prefix, 11.0, FontWeight::SEMIBOLD) + 2.0 * (SECTION_INSET + 1.0)
+                <= card_width(viewport)
+        });
         let reply_notice = self.script_question_reply_notice();
         let submitting = self.script_question_submitting();
         let context_ids: Vec<_> = self
@@ -812,10 +817,12 @@ fn card(theme: &Theme, width: f32) -> Div {
         .shadow(crate::popover::shadow(theme, 1.0))
 }
 
+const SECTION_INSET: f32 = INSET + 10.0;
+
 fn section(title: SharedString, theme: &Theme) -> impl IntoElement {
     div()
         .h(px(SECTION_H))
-        .px(px(INSET + 10.0))
+        .px(px(SECTION_INSET))
         .flex()
         .items_center()
         .text_size(px(11.0))
