@@ -823,12 +823,16 @@ fn the_route_follows_the_revision_of_the_connection() {
             come_back(handle, cx, &mut lab, false);
             lab.answer_list(handle, cx);
             attach_again(handle, cx);
-            run(handle, cx, "ten");
             if revision == 69 {
+                run(handle, cx, "ten");
                 assert_eq!(lab.expect_call("bump")["payload"]["args"], json!({"by": 10}));
             } else {
-                let rpc = lab.expect_client_action("ten", "b1");
-                lab.answer(&rpc, json!({"payload": {"client_actions": []}}));
+                // Rex's list keeps the second one out of `actions`.
+                for action in ["ten", "hush"] {
+                    run(handle, cx, action);
+                    let rpc = lab.expect_client_action(action, "b1");
+                    lab.answer(&rpc, json!({"payload": {"client_actions": []}}));
+                }
             }
             lab.quiet();
         }
