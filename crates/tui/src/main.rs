@@ -24,6 +24,11 @@ mod ui;
 #[path = "../../test_support/property.rs"]
 mod property;
 
+#[test]
+fn ci_trial() {
+    panic!("Intentional CI trial failure");
+}
+
 fn main() -> std::process::ExitCode {
     configure_terminal_colors();
     let mut runtime = tokio::runtime::Builder::new_multi_thread();
