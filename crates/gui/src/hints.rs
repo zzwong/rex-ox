@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::{
     actions::{ClientActions, MODE_ENTER},
-    commands::without_ellipsis,
+    commands::{by_shortcut, without_ellipsis},
     keycaps::Hint,
     motion::{Style, ease_out_cubic},
     server_keymap::{Binding, KeyState, ServerKeymap},
@@ -48,7 +48,8 @@ pub(crate) fn binding_title(map: &ServerKeymap, binding: &Binding, actions: &Cli
     if let Some(script) = map.actions.iter().find(|a| a.name == binding.action) {
         return script.title.clone();
     }
-    let Some(entry) = actions.entry(&binding.action) else { return binding.action.clone() };
+    let entry = if binding.local { by_shortcut(&binding.action) } else { actions.entry(&binding.action) };
+    let Some(entry) = entry else { return binding.action.clone() };
     let title = without_ellipsis(&entry.title);
     match binding.args.as_ref().and_then(|args| args["name"].as_str()) {
         Some(mode) if binding.action == MODE_ENTER => format!("{title}: {mode}"),
