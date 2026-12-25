@@ -9,6 +9,7 @@ use std::{
 use gpui_kit::{Context, InputPreference, KeystrokeEvent, Subscription, Task, Window};
 use rex_core::{
     control::{is_outcome_unknown, rpc_error_code},
+    keys::RexKey,
     prompt::{self, Answer, Prompt},
     server::permission_endpoint,
 };
@@ -18,9 +19,7 @@ use super::{Command, Link, SurfaceKey, Workspace, shortcut_with_physical};
 use crate::settings::{RemoteHost, Settings};
 
 mod placement;
-
 mod typing;
-use rex_core::keys::RexKey;
 
 const WAITING_LIMIT: usize = 16;
 pub(super) const TYPING_WINDOW: Duration = Duration::from_secs(1);
@@ -203,8 +202,8 @@ impl Queue {
     }
 }
 
-pub(crate) fn enter_allowed(opened: Instant, now: Instant, held: bool) -> bool {
-    !held && now.saturating_duration_since(opened) >= ENTER_GUARD
+pub(crate) fn enter_allowed(opened: Instant, now: Instant, held: bool, from_shortcut: bool) -> bool {
+    !held && (from_shortcut || now.saturating_duration_since(opened) >= ENTER_GUARD)
 }
 
 /// A window remembers refusals even when its workspace root is replaced.
@@ -452,13 +451,15 @@ impl Workspace {
                     let early = (self.script_questions.queue.waiting.len() < WAITING_LIMIT)
                         .then(|| self.take_action_keys(connection, &prompt, received_at))
                         .flatten();
-                    let matched = early.is_some();
+                    let (early, ticket) = early.unzip();
+                    let defer = defer || (ticket.is_none() && !self.block_calls.typing_idle());
                     if let Err(call) = self.script_questions.queue.enqueue(call, prompt, early, defer, now) {
                         let payload = prompt::decline_busy(&call.id, revision, FULL);
                         self.send_question_reply(call, payload);
-                    } else if matched {
-                        // Install the field before another key can go to the stage.
+                    } else if let Some(ticket) = ticket {
+                        // Process a buffered Enter or Esc before releasing any keys that followed it.
                         self.settle_prompts(window, cx);
+                        self.finish_pane_action(&ticket);
                     }
                 }
                 Err(err) => self.decline_question(call, &err.why),

@@ -1724,9 +1724,7 @@ impl Workspace {
                         .is_some_and(|item| item.action == Action::Run(Command::MoveTabToChosenSession))));
         if held_tab_session
             || (p.prompt.is_some()
-                && (held
-                    || (!p.from_pane_shortcut
-                        && !crate::workspace::script_questions::enter_allowed(p.opened, now, held))))
+                && !crate::workspace::script_questions::enter_allowed(p.opened, now, held, p.from_pane_shortcut))
         {
             return;
         }

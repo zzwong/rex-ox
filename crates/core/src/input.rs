@@ -62,7 +62,7 @@ const KEY_SIZE: usize = 128;
 // Count even an empty reservation so stalled reads cannot queue unlimited slots.
 const RESERVATION_SIZE: usize = size_of::<Item>();
 const QUEUE_FULL: &str = "terminal input was dropped: the Rex server is too far behind";
-const CONNECTION_LOST: &str = "terminal input was dropped: the connection to the Rex server was lost";
+pub const CONNECTION_LOST: &str = "terminal input was dropped: the connection to the Rex server was lost";
 pub const KEY_NOT_SENT: &str = "Key not sent. Wait for Rex to reconnect, then try again.";
 pub const KEY_UNCONFIRMED: &str = "Couldn't confirm the key was received. Check the pane before typing it again.";
 const KEY_PANE_GONE: &str = "That pane is gone. Focus another pane.";
