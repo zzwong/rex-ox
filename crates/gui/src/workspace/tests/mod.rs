@@ -16,6 +16,7 @@ mod terminal_input;
 use std::sync::Arc;
 
 use gpui_kit::Modifiers;
+use rex_core::control::API_REVISION;
 use serde_json::json;
 
 use super::{switching::SessionTarget, *};
@@ -152,7 +153,8 @@ pub(super) fn start_ordered_worker(ws: &mut Workspace, rt: &tokio::runtime::Runt
 pub(crate) fn install_test_terminal_peer_with_short_reply_deadline(
     ws: &mut Workspace,
 ) -> (tokio::runtime::Runtime, TestPeer) {
-    let (rt, _, peer) = install_test_terminal_peer_using(ws, Control::with_short_reply_deadline, |err| panic!("{err}"));
+    let (rt, _, peer) =
+        install_test_terminal_peer_using(ws, API_REVISION, Control::with_short_reply_deadline, |err| panic!("{err}"));
     (rt, peer)
 }
 
@@ -160,17 +162,18 @@ pub(crate) fn install_test_terminal_peer_with_report(
     ws: &mut Workspace,
     report: impl Fn(String) + Send + Sync + 'static,
 ) -> (tokio::runtime::Runtime, tokio::net::TcpListener, TestPeer) {
-    install_test_terminal_peer_using(ws, |ctl| ctl, report)
+    install_test_terminal_peer_using(ws, API_REVISION, |ctl| ctl, report)
 }
 
-fn install_test_terminal_peer_using(
+pub(super) fn install_test_terminal_peer_using(
     ws: &mut Workspace,
+    max_revision: u64,
     prepare: impl FnOnce(Control) -> Control,
     report: impl Fn(String) + Send + Sync + 'static,
 ) -> (tokio::runtime::Runtime, tokio::net::TcpListener, TestPeer) {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let listener = rt.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
-    let (ctl, _, peer) = rt.block_on(connect_test_peer(&listener));
+    let (ctl, _, peer) = rt.block_on(connect_test_peer_with_revision(&listener, max_revision));
     let ctl = prepare(ctl);
     install_test_terminal_control(ws, ctl, rt.handle().clone(), report);
     (rt, listener, peer)
@@ -249,7 +252,14 @@ pub(crate) fn accept_test_later_handshake(ws: &mut Workspace) {
 pub(super) fn bootstrap_test_terminal_peer(
     ws: &mut Workspace,
 ) -> (tokio::runtime::Runtime, tokio::net::TcpListener, TestPeer) {
-    let peer = install_test_terminal_peer_with_report(ws, |error| panic!("{error}"));
+    bootstrap_test_terminal_peer_with_revision(ws, API_REVISION)
+}
+
+pub(super) fn bootstrap_test_terminal_peer_with_revision(
+    ws: &mut Workspace,
+    max_revision: u64,
+) -> (tokio::runtime::Runtime, tokio::net::TcpListener, TestPeer) {
+    let peer = install_test_terminal_peer_using(ws, max_revision, |ctl| ctl, |error| panic!("{error}"));
     let ctl = ws.installed_control().unwrap().clone();
     ws.attachments = Some(Attachments::new(ctl, ws.accepted_epoch(), ws.shown_id().to_owned()));
     peer
@@ -403,14 +413,22 @@ pub(crate) fn deliver_test_event(
 pub(crate) async fn connect_test_peer(
     listener: &tokio::net::TcpListener,
 ) -> (Control, mpsc::UnboundedReceiver<control::Event>, TestPeer) {
+    connect_test_peer_with_revision(listener, API_REVISION).await
+}
+
+async fn connect_test_peer_with_revision(
+    listener: &tokio::net::TcpListener,
+    max_revision: u64,
+) -> (Control, mpsc::UnboundedReceiver<control::Event>, TestPeer) {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let (control, peer) = tokio::join!(Control::connect(&endpoint), accept_test_peer(listener, false));
+    let (control, peer) =
+        tokio::join!(Control::connect(&endpoint), accept_test_peer_with_revision(listener, false, max_revision));
     let (ctl, events) = control.unwrap();
     (ctl, events, peer)
 }
 
 pub(crate) async fn accept_test_peer(listener: &tokio::net::TcpListener, resumed: bool) -> TestPeer {
-    accept_test_peer_with_revision(listener, resumed, rex_core::control::API_REVISION).await
+    accept_test_peer_with_revision(listener, resumed, API_REVISION).await
 }
 
 pub(crate) async fn accept_test_peer_with_revision(
@@ -447,7 +465,7 @@ pub(super) async fn accept_test_stream_as<S: tokio::io::AsyncRead + tokio::io::A
     max_message_bytes: usize,
     client: &str,
 ) -> tokio_tungstenite::WebSocketStream<S> {
-    accept_test_stream_with_revision(stream, resumed, max_message_bytes, client, rex_core::control::API_REVISION).await
+    accept_test_stream_with_revision(stream, resumed, max_message_bytes, client, API_REVISION).await
 }
 
 async fn accept_test_stream_with_revision<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(

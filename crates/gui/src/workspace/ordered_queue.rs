@@ -142,6 +142,17 @@ impl Default for FocusRoute {
     }
 }
 
+impl Ordered {
+    /// The payload of a `client.action` request.
+    fn client_action(&self) -> Option<&Value> {
+        match self {
+            Self::RemoteCall(_, method, payload) if method == "client.action" => Some(payload),
+            Self::Focus { call: FocusCall::Mutation { method: "client.action", payload }, .. } => Some(payload),
+            _ => None,
+        }
+    }
+}
+
 impl FocusRoute {
     pub(super) fn is_live(&self) -> bool {
         *self.0.lock().unwrap()
@@ -194,6 +205,7 @@ struct Queue {
     focus_route: FocusRoute,
     pane_drop_active: bool,
     close_active: bool,
+    active_action: Option<Value>,
     pane_write_bytes: usize,
     pane_write_overflow: bool,
     serial: u64,
@@ -208,8 +220,11 @@ impl Queue {
         self.jobs.retain(|queued| !matches!(&queued.job, Ordered::DragResize(update) if update.gesture == *gesture));
     }
 
+    /// Takes the next job. The worker asks for one only when the job before it is over.
     fn pop(&mut self) -> Option<Queued> {
-        let job = self.jobs.pop_front()?;
+        let job = self.jobs.pop_front();
+        self.active_action = job.as_ref().and_then(|queued| queued.job.client_action()).cloned();
+        let job = job?;
         if let Ordered::PaneWrite(write) = &job.job {
             self.pane_write_bytes -= write.size();
             if self.pane_write_bytes == 0 {
@@ -379,6 +394,13 @@ impl OrderedTx {
     pub(super) fn close_pending(&self) -> bool {
         let queue = self.queue.lock().unwrap();
         queue.close_active || queue.jobs.iter().any(|queued| matches!(queued.job, Ordered::Close(..)))
+    }
+
+    /// Whether the same `client.action` request still waits for its turn or its answer.
+    pub(super) fn client_action_pending(&self, payload: &Value) -> bool {
+        let queue = self.queue.lock().unwrap();
+        let mut waiting = queue.jobs.iter().filter_map(|queued| queued.job.client_action());
+        queue.active_action.as_ref() == Some(payload) || waiting.any(|waiting| waiting == payload)
     }
 
     pub(super) fn serial(&self) -> u64 {
@@ -595,6 +617,7 @@ pub(super) async fn run_ordered(
         })
         .await
     {
+        let action = job.client_action().and_then(|payload| payload["action"].as_str()).map(str::to_owned);
         let (method, result, report_error) = match job {
             Ordered::Call(method, payload) => {
                 let Some(answer) = FocusRoute::submit(route, || worker.request(&method, payload)) else { continue };
@@ -1009,6 +1032,10 @@ pub(super) async fn run_ordered(
             Err(e) if method == "client.action" && control::rpc_error_kind(&e) == Some(control::RpcKind::TimedOut) => {
                 stall.clear();
                 Some(Msg::Status(super::script_actions::block_calls::TIMED_OUT.into()))
+            }
+            Err(e) if action.is_some() && control::rpc_error(&e).is_some() => {
+                stall.clear();
+                action.map(|action| Msg::SubmitSurface(Box::new(move |ws| ws.show_refused_action(&action, &e))))
             }
             Err(e) if report_error => {
                 stall.clear();

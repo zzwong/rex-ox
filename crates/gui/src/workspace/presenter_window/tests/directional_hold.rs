@@ -1604,7 +1604,8 @@ fn quick_terminal_late_reply_raises_the_revision_floor() {
         assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f7", "press")]));
         run_clear(app, owner);
         let call = rt.block_on(next_input(&mut peer));
-        assert_eq!((&call["method"], &call["payload"]["method"]), (&json!("block.method"), &json!("clear")), "{call}");
+        assert_eq!(call["method"], "client.action", "{call}");
+        assert_eq!(call["payload"]["action"], "com.superlogical.terminal.clear");
         assert_eq!(call["payload"]["block_id"], ALT);
     });
 }

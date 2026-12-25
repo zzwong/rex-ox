@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use rex_core::control::Control;
 use serde_json::{Value, json};
 use tokio::{sync::mpsc, time::timeout};
 
@@ -8,9 +9,8 @@ use crate::workspace::{
     Attachment, Msg, Workspace,
     creation_tests::{answer, request},
     tests::{
-        TestPeer, bootstrap_test_terminal_peer, focused_pane_view,
-        install_test_terminal_peer_with_short_reply_deadline, pin_test_quick_tab, show_test_snapshot,
-        start_ordered_worker, test_control_peer, with_test_workspace,
+        TestPeer, bootstrap_test_terminal_peer_with_revision, focused_pane_view, install_test_terminal_peer_using,
+        pin_test_quick_tab, show_test_snapshot, start_ordered_worker, test_control_peer, with_test_workspace,
     },
 };
 
@@ -66,6 +66,7 @@ pub(super) fn lab_list() -> Value {
             "bump": {"actions": [{"name": "bump", "title": "Add One"},
                                  {"name": "ten", "title": "Add Ten", "args": {"by": 10}}]},
             "hush": {"action": {"title": "Ask Quietly"}},
+            "sort": {"actions": [{"name": "sort_any", "title": "Sort"}]},
         }}},
         {"name": "com.example.other", "api": {"methods": {"go": {"actions": [{"name": "go", "title": "Go"}]}}}},
     ]})
@@ -94,7 +95,7 @@ fn a_block_action_runs_as_one_method_call_on_its_pane() {
         {
             let (rt, mut peer, session, _notices) = handle
                 .update(cx, |ws, window, cx| {
-                    let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                    let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 69);
                     ws.creators = Default::default();
                     ws.block_calls = Default::default();
                     let notices = show_lab_block(ws);
@@ -119,7 +120,7 @@ fn only_a_key_runs_an_action_as_a_method() {
     with_test_workspace(module_path!(), "only_a_key_runs_an_action_as_a_method", |handle, cx| {
         let (rt, mut peer, _ordered) = handle
             .update(cx, |ws, window, cx| {
-                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 69);
                 let ordered = start_ordered_worker(ws, &rt);
                 let _notices = show_lab_block(ws);
                 ws.run_action("com.example.lab.hush", None, ActionOrigin::Key(None), false, window, cx);
@@ -140,26 +141,31 @@ fn only_a_key_runs_an_action_as_a_method() {
 }
 
 #[test]
-fn a_pane_on_another_host_runs_the_session_servers_action() {
-    with_test_workspace(module_path!(), "a_pane_on_another_host_runs_the_session_servers_action", |handle, cx| {
-        let (rt, mut peer, _notices) = handle
-            .update(cx, |ws, window, cx| {
-                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
-                let notices = show_lab_block(ws);
-                let mut view = ws.snapshot().raw().clone();
-                view["revision"] = json!(2);
-                let row = &mut view["windows"][0]["layers"][0]["blocks"][0];
-                (row["host"], row["host_id"]) = (json!("host:lab-beta"), json!("host-b"));
-                show_test_snapshot(ws, view);
-                ws.run_action("com.example.lab.ten", None, ActionOrigin::Key(None), false, window, cx);
-                (rt, peer, notices)
-            })
-            .unwrap();
-        rt.block_on(async {
-            let rpc = next(&mut peer).await;
-            assert_eq!(rpc["method"], "block.method");
-            assert_eq!((&rpc["payload"]["method"], &rpc["payload"]["args"]), (&json!("bump"), &json!({"by": 10})));
-        });
+fn a_pane_on_another_host_runs_the_session_servers_action_at_every_revision() {
+    let name = "a_pane_on_another_host_runs_the_session_servers_action_at_every_revision";
+    with_test_workspace(module_path!(), name, |handle, cx| {
+        for revision in [69, 73] {
+            let (rt, mut peer, _notices) = handle
+                .update(cx, |ws, window, cx| {
+                    let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, revision);
+                    ws.creators = Default::default();
+                    ws.block_calls = Default::default();
+                    let notices = show_lab_block(ws);
+                    let mut view = ws.snapshot().raw().clone();
+                    view["revision"] = json!(2);
+                    let row = &mut view["windows"][0]["layers"][0]["blocks"][0];
+                    (row["host"], row["host_id"]) = (json!("host:lab-beta"), json!("host-b"));
+                    show_test_snapshot(ws, view);
+                    ws.run_action("com.example.lab.ten", None, ActionOrigin::Key(None), false, window, cx);
+                    (rt, peer, notices)
+                })
+                .unwrap();
+            rt.block_on(async {
+                let rpc = next(&mut peer).await;
+                assert_eq!(rpc["method"], "block.method", "r{revision}");
+                assert_eq!((&rpc["payload"]["method"], &rpc["payload"]["args"]), (&json!("bump"), &json!({"by": 10})));
+            });
+        }
     });
 }
 
@@ -169,38 +175,44 @@ fn actions_the_panes_type_does_not_publish_stay_client_actions() {
         let cases = [
             ("com.example.lab", "com.example.other.go", None),
             ("com.example.lab", "com.example.lab.unlisted", None),
+            // A method can have actions without one of its own name.
+            ("com.example.lab", "com.example.lab.sort", None),
             ("com.example.lab", "com.example.lab.ten", Some(json!({"by": 4}))),
             ("com.example.lab", "fixture.script", None),
             ("com.superlogical.terminal", "com.example.lab.ask", None),
         ];
-        let (rt, mut peer, session, _ordered) = handle
-            .update(cx, |ws, window, cx| {
-                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
-                let ordered = start_ordered_worker(ws, &rt);
-                let _notices = show_lab_block(ws);
-                for (creator, action, args) in cases.clone() {
-                    show_pane(ws, creator);
-                    ws.run_action(action, args, ActionOrigin::Key(None), false, window, cx);
+        for revision in [69, 73] {
+            let (rt, mut peer, session, _ordered) = handle
+                .update(cx, |ws, window, cx| {
+                    let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, revision);
+                    ws.creators = Default::default();
+                    let ordered = start_ordered_worker(ws, &rt);
+                    let _notices = show_lab_block(ws);
+                    for (creator, action, args) in cases.clone() {
+                        show_pane(ws, creator);
+                        ws.run_action(action, args, ActionOrigin::Key(None), false, window, cx);
+                    }
+                    // The next connection has read no list yet.
+                    ws.creators = Default::default();
+                    show_pane(ws, "com.example.lab");
+                    ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);
+                    (rt, peer, ws.shown_id().to_owned(), ordered)
+                })
+                .unwrap();
+            rt.block_on(async {
+                for (_, action, args) in cases.clone().into_iter().chain([("", "com.example.lab.ask", None)]) {
+                    let rpc = next(&mut peer).await;
+                    assert_eq!(rpc["method"], "client.action", "r{revision}: {rpc}");
+                    let mut expected =
+                        json!({"action": action, "origin": "key", "session_id": session, "block_id": "b1"});
+                    if let Some(args) = args {
+                        expected["args"] = args;
+                    }
+                    assert_eq!(rpc["payload"], expected, "r{revision}");
+                    answer(&mut peer, &rpc, json!({"payload": {"client_actions": []}})).await;
                 }
-                // The next connection has read no list yet.
-                ws.creators = Default::default();
-                show_pane(ws, "com.example.lab");
-                ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);
-                (rt, peer, ws.shown_id().to_owned(), ordered)
-            })
-            .unwrap();
-        rt.block_on(async {
-            for (_, action, args) in cases.into_iter().chain([("", "com.example.lab.ask", None)]) {
-                let rpc = next(&mut peer).await;
-                assert_eq!(rpc["method"], "client.action", "{rpc}");
-                let mut expected = json!({"action": action, "origin": "key", "session_id": session, "block_id": "b1"});
-                if let Some(args) = args {
-                    expected["args"] = args;
-                }
-                assert_eq!(rpc["payload"], expected);
-                answer(&mut peer, &rpc, json!({"payload": {"client_actions": []}})).await;
-            }
-        });
+            });
+        }
     });
 }
 
@@ -209,7 +221,7 @@ fn a_refused_block_action_shows_rexs_own_sentence() {
     with_test_workspace(module_path!(), "a_refused_block_action_shows_rexs_own_sentence", |handle, cx| {
         let (rt, mut peer, mut notices) = handle
             .update(cx, |ws, window, cx| {
-                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 69);
                 let notices = show_lab_block(ws);
                 ws.run_action("com.example.lab.zero", None, ActionOrigin::Key(None), false, window, cx);
                 (rt, peer, notices)
@@ -234,7 +246,10 @@ fn a_block_action_past_its_deadline_is_neither_reported_nor_repeated() {
         |handle, cx| {
             let (rt, mut peer, mut notices) = handle
                 .update(cx, |ws, window, cx| {
-                    let (rt, peer) = install_test_terminal_peer_with_short_reply_deadline(ws);
+                    let (rt, _, peer) =
+                        install_test_terminal_peer_using(ws, 69, Control::with_short_reply_deadline, |error| {
+                            panic!("{error}")
+                        });
                     let notices = show_lab_block(ws);
                     ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);
                     // Only the running call can still send a notice.
@@ -257,7 +272,7 @@ fn the_quick_terminal_runs_a_block_action_only_on_its_own_pane() {
     with_test_workspace(module_path!(), "the_quick_terminal_runs_a_block_action_only_on_its_own_pane", |handle, cx| {
         let (rt, mut peer, _notices) = handle
             .update(cx, |ws, window, cx| {
-                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 69);
                 let notices = show_lab_block(ws);
                 pin_test_quick_tab(ws);
                 ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);

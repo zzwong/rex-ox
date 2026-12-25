@@ -1,4 +1,4 @@
-//! Direct calls of a pane's own actions. They must not hold back the text typed after them.
+//! Actions of a pane's own type, in key order: by name where typing can follow at once, and as direct calls elsewhere.
 
 use std::{collections::VecDeque, time::Duration};
 
@@ -8,7 +8,10 @@ use rex_core::{
     control::{self, RpcKind},
 };
 use serde_json::{Value, json};
-use tokio::time::{Instant, timeout_at};
+use tokio::{
+    task::JoinHandle,
+    time::{Instant, timeout_at},
+};
 
 use super::super::{Msg, SurfaceKey, SurfaceTarget, Workspace, directional_hold::KEYS_NOT_SENT, presenters::Presenter};
 
@@ -18,6 +21,9 @@ const HOLDS_NEXT: Duration = Duration::from_millis(250);
 /// Each waiting call can add `HOLDS_NEXT`, so eight finish within about two seconds of the last key.
 const MAX_WAITING: usize = 8;
 
+/// From this revision Rex answers `client.action` once a text field is open, so typing reaches the field.
+const ANSWERS_AT_FIELD: u64 = 70;
+
 pub(in crate::workspace) const TIMED_OUT: &str = "Rex ran out of time. Check for changes before trying again.";
 
 /// The connection's direct calls in key order. Rex can run two `block.method` requests out of order, so one runs at a time.
@@ -26,6 +32,17 @@ pub(in crate::workspace) struct BlockCalls {
     /// The incarnation and connection of the call that holds back the rest.
     running: Option<(u64, u64)>,
     waiting: VecDeque<BlockCall>,
+    /// The action and pane of the last `client.action`, and the task that waits for its answer.
+    named: Option<(String, String, JoinHandle<()>)>,
+}
+
+impl BlockCalls {
+    fn repeats(&self, action: &str, block: &str) -> bool {
+        self.waiting.iter().any(|call| call.action == action && call.target.block == block)
+            || self.named.as_ref().is_some_and(|(last, pane, answer)| {
+                (last.as_str(), pane.as_str()) == (action, block) && !answer.is_finished()
+            })
+    }
 }
 
 /// A call as the key chose it: later changes can drop it but never redirect it.
@@ -48,17 +65,19 @@ impl Workspace {
         if !self.admits_block_call(&target) {
             return true;
         }
-        let waiting = &mut self.block_calls.waiting;
-        let repeats = held && waiting.iter().any(|call| call.action == action && call.target.block == block);
-        if !repeats && waiting.len() < MAX_WAITING {
-            waiting.push_back(BlockCall { target, action: action.to_owned(), found });
+        let repeats = held && self.block_calls.repeats(action, block);
+        if !repeats && self.block_calls.waiting.len() < MAX_WAITING {
+            self.block_calls.waiting.push_back(BlockCall { target, action: action.to_owned(), found });
             self.submit_block_calls();
         }
         true
     }
 
-    /// Refuses an action of the pane's own type, since `client.action` could hold back typing. False when Rex's list lacks it.
+    /// Refuses an action of the pane's own type that could hold back typing or reach an unseen pane. False when Rex's list lacks it.
     pub(super) fn refuse_block_action(&mut self, action: &str, block: &str, cx: &mut Context<Self>) -> bool {
+        if !self.client_action_holds_typing(block) && !self.displayed.focus_is_unseen() {
+            return false;
+        }
         let Some(creator) = self.own_creator(action, block) else { return false };
         if self.fresh_creator_list().is_some_and(|list| block_actions::for_key(list, creator, action).is_none()) {
             return false;
@@ -72,6 +91,13 @@ impl Workspace {
         self.forward_connection() == Some(self.last_direct_epoch())
     }
 
+    /// Whether typing waits until a `client.action` on this pane ends. Without a current connection nobody knows.
+    fn client_action_holds_typing(&self, block: &str) -> bool {
+        // For a pane that another host runs, Rex still answers only when the action ends.
+        self.current_control_revision() < Some(ANSWERS_AT_FIELD)
+            || self.snapshot().block(block).is_some_and(|pane| pane.host().is_some())
+    }
+
     fn own_creator(&self, action: &str, block: &str) -> Option<&str> {
         let creator = self.snapshot().block(block)?.creator()?;
         action.strip_prefix(creator)?.starts_with('.').then_some(creator)
@@ -79,6 +105,16 @@ impl Workspace {
 
     fn fresh_creator_list(&self) -> Option<&Value> {
         self.creators.fresh_list(self.forward_connection()?)
+    }
+
+    /// Shows why Rex refused a `client.action`, in the words of a direct call if a block type owns the action.
+    pub(in crate::workspace) fn show_refused_action(&mut self, action: &str, error: &anyhow::Error) {
+        let owned = self.fresh_creator_list().and_then(|list| {
+            let creators = list["creators"].as_array()?;
+            creators.iter().find_map(|row| block_actions::for_key(list, row["name"].as_str()?, action))
+        });
+        let text = owned.and_then(|found| refusal(found.title.as_deref(), error));
+        self.toast(text.unwrap_or_else(|| format!("{error:#}")), true);
     }
 
     fn admits_block_call(&mut self, target: &SurfaceTarget) -> bool {
@@ -98,9 +134,25 @@ impl Workspace {
         }
     }
 
-    fn submit_block_call(&mut self, BlockCall { target, found, .. }: BlockCall) {
+    fn submit_block_call(&mut self, BlockCall { target, action, found }: BlockCall) {
         let Some(ctl) = self.installed_control() else { return };
-        let mut payload = json!({"session_id": target.session, "block_id": target.block, "method": found.method});
+        let mut payload = json!({"session_id": target.session, "block_id": target.block});
+        let messages = self.msg_tx.clone();
+        if !self.client_action_holds_typing(&target.block) {
+            (payload["action"], payload["origin"]) = (json!(action), json!("key"));
+            let answer = ctl.request_on_connection(target.connection, "client.action", payload);
+            // Rex keeps these in order with each other and with typing, so the next one needn't wait here.
+            let answer = self.rt.spawn(async move {
+                if let Err(error) = answer.await
+                    && let Some(text) = refusal(found.title.as_deref(), &error)
+                {
+                    let _ = messages.send(Msg::Status(text));
+                }
+            });
+            self.block_calls.named = Some((action, target.block, answer));
+            return;
+        }
+        payload["method"] = json!(found.method);
         if let Some(args) = found.args {
             payload["args"] = args;
         }
@@ -108,7 +160,6 @@ impl Workspace {
         let held_until = Instant::now() + HOLDS_NEXT;
         let link = (self.incarnation(), target.connection);
         self.block_calls.running = Some(link);
-        let messages = self.msg_tx.clone();
         self.rt.spawn(async move {
             tokio::pin!(answer);
             let early = timeout_at(held_until, &mut answer).await;
@@ -146,7 +197,11 @@ fn refusal(title: Option<&str>, error: &anyhow::Error) -> Option<String> {
         }
         None => format!("{error:#}"),
     };
-    Some(title.map_or_else(|| reason.clone(), |title| format!("{title}: {reason}")))
+    match title {
+        // Some reasons already begin with the title.
+        Some(title) if !reason.starts_with(title) => Some(format!("{title}: {reason}")),
+        _ => Some(reason),
+    }
 }
 
 #[cfg(test)]
