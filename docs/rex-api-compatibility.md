@@ -446,7 +446,7 @@ compare the behavior with preview.4.
 | r67 | According to the notes, two local HTTP routes let a server open the guest connection on behalf of a client. Neither client uses guest access. The lab did not open a guest connection. |
 | r68 | `server.focus_history.reverse` is the new name for `focus_history.reverse`. **Navigate Back** and drag focus restoration in `rex-gui` use the new name from r68. `rex-tui` still uses the alias. |
 | r69 | `client.keymap` marks a binding that belongs to a block type with `block_type`. `rex-gui` leaves that key to a pane of that type and skips the binding elsewhere. `rex-tui` does not read `client.keymap`. For a key the user bound, `rex-gui` also reads the `action` metadata of block methods. Neither client uses their `keys`. See [Block keys from r69](#block-keys-from-r69). |
-| r70 | According to the notes, `client.action` can run a block action without an argument it needs. The block then asks for it in the pane, and the reply doesn't wait for the answer. `client.keymap` stops warning about a key sequence or mode key bound without that argument. The `shortcuts` action also opens the block's help view. While a Lua block waits for an answer, another `client.action` fails with `conflict`. In the lab, r69 and r70 didn't differ. Snapshot.3811 did all of this at r69 through r73, and preview.4 did none of it at r69. `block.method` refused a missing argument on both builds at every pin. `rex-tui` doesn't send `client.action`. |
+| r70 | According to the notes, `client.action` can run a block action without an argument it needs. The block then asks for it in the pane, and the reply doesn't wait for the answer. `client.keymap` stops warning about a key sequence or mode key bound without that argument. The `shortcuts` action also opens the block's help view. While a Lua block waits for an answer, another `client.action` fails with `conflict`. In the lab, r69 and r70 didn't differ. Snapshot.3811 did all of this at r69 through r73, and preview.4 did none of it at r69. `block.method` refused a missing argument on both builds at every pin. `rex-gui` relies on this from r70. See [Block keys from r69](#block-keys-from-r69). `rex-tui` doesn't send `client.action`. |
 | r71 | According to the notes, only terminal blocks have `clear` and `reset`. In the lab, calling either on a file browser, a viewer or a Lua block returned `{}` at r69 and r70 and `method_not_found` from r71. An accepted call did nothing on snapshot.3811 and redrew the pane on preview.4. Snapshot.3811 left both methods out of the descriptions of those blocks at every pin, and preview.4 listed them. Terminal blocks didn't change. `rex-gui` offers **Clear Terminal** and **Reset Terminal** only on terminal panes, at every revision. `rex-tui` has neither command. |
 | r72 | According to the notes, the description of a block type gives each method one list of `actions`, and the method's `action` is gone. `no_palette` marks an action that is only useful as a key. An entry in `keys` names an action and has no `title` or `args`. In the lab, the built-in types had 53 actions. The lists held 30 of them at r69 through r71 and all 53 from r72, 18 with `no_palette`. Of the 84 built-in entries in `client.keymap`, those with a `title` rose from 30 to 53, with `args` from 54 to 84 and with `repeats` from 2 to 14. `rex-gui` finds a key's action in `actions`, and in `action` below r72. It takes the titles of single keys in **Settings > Shortcuts** and the repeats of held key sequences from `client.keymap`. That page lists a key sequence by the action's internal name. Neither client lists these actions in a palette, so neither reads `no_palette`. `rex-tui` reads none of these members. |
 | r73 | According to the notes, an action without fixed arguments accepts `args` even if its name isn't its method's, and `client.keymap` lists their schema. A key for a method that has actions gets a `block_type`. A single key that gives `args` to an action with fixed ones is left out, with a diagnostic. In the lab, r72 and r73 didn't differ. Snapshot.3811 accepted such `args` and left out such a key at r69 through r73, and preview.4 did neither. The schema appeared from r72. The `block_type` was there at every pin and on preview.4. No built-in action has another name than its method, so only Lua blocks and plugins are affected. A key that is left out runs nothing in any client until `init.lua` is corrected. `rex-gui` shows the diagnostic, and the key goes to the pane as typing. On preview.4 the same key ran the action with its fixed arguments. `rex-tui` doesn't read `client.keymap`. |
@@ -613,55 +613,105 @@ key in the file browser. For example, with
 the browser and n types in a shell. The browser can treat the key as text
 in its filename field. Sequences and mode keys can still run from any pane.
 
-When a sequence, a mode key or a binding without `block_type` names an
-action, `rex-gui` looks for it in the `actions` that `block_creator.list`
-gives for the pane's type. If the action is there and the binding has no
-arguments, `rex-gui` calls its method with `block.method` and any arguments
-Rex fixed for it. It sends the call once, outside the queue for ordered
-requests. All other server actions go through `client.action`, and so does
-every action chosen from the command palette. On an attached session, a pane
-action also uses `client.action` while the list isn't fresh, because a
-plugin reload can change what the action runs and Rex looks it up in its
-current list. `rex-gui` chooses the route, the method and its arguments when
-the key is pressed. A `client.action` request goes out on the connection it
-was chosen on or not at all. If that connection is replaced first, the user
-gets a notice.
+### Sequences and mode keys
+
+When a sequence, a mode key or a binding without `block_type` names a server
+action, `rex-gui` sends one of two requests. `client.action` names the
+action, and Rex looks it up in its current list. `block.method` calls the
+method behind the action directly. `rex-gui` chooses when the key is
+pressed:
+
+- From r70, every server action goes out as `client.action`, except on a
+  pane that another host runs.
+- Through r69, and at every revision on a pane that another host runs, an
+  action of the pane's own type goes out as a direct `block.method` call.
+  `rex-gui` makes the call when the binding has no arguments and the
+  `actions` that `block_creator.list` gives for the pane's type include the
+  action. It adds any arguments Rex fixed for the action. The call goes out
+  once, outside the queue for ordered requests. All other server actions go
+  out as `client.action`.
+
+Every action chosen from the command palette goes out as `client.action`. On
+an attached session, so does a pane's own action while the list isn't fresh,
+because a plugin reload can change what the action runs. A `client.action`
+request goes out on the connection it was chosen on or not at all. If that
+connection is replaced first, the user gets a notice.
+
+The difference matters for an action that opens a text field in its pane, as
+a Lua block can. Rex holds later `client.key` requests on the connection
+until it has answered a `client.action` request. On 1.1.0-snapshot.3779 and
+1.1.0-preview.4, which stop at r69, the answer comes when the action ends,
+so what the user types never reaches the field. `block.method` doesn't hold
+the keys. From r70, according to the server's notes, the answer doesn't wait
+for the user. In the lab, 1.1.0-snapshot.3811 at r70 to r73 answered within
+2 ms, and a key sent right behind the action landed in the field in every
+try. When another server ran the pane, the same build at r73 gave no answer
+and held the key while the field was open.
+
+From r70 a key can also run an action without an argument that the action
+needs. The block then asks for it. On snapshot.3811 at r73, sequences opened
+the field of **Rename** and **Filter This Folder** in the file browser, of
+**Filter List** in a viewer on a folder, and of a Lua method that asks for
+its missing argument, and the text typed next went into it. An action that
+doesn't ask shows Rex's reason, such as "Go to Folder needs the path of a
+folder." Rex refuses a direct call without the argument.
+
+While a Lua block waits for an answer to its own question, Rex refuses
+another `client.action` on that block with `conflict`, and the notice says
+that the block is waiting for an answer. A direct call waits instead. The
+file browser accepted other actions while its **Rename** field was open.
 
 The action goes to the pane that typing would go to. After a click that is
 the clicked pane, even before Rex's new view arrives. After a relative move
 such as **Focus Next Pane**, or during a session switch, the pane isn't
-known yet, and the action goes through `client.action`. In the Quick
-Terminal, an action is dropped with the same notice as a key while a late
-focus move leaves the pane in doubt.
+known yet, and the action goes out as `client.action` at every revision. In
+the Quick Terminal, an action is dropped with the same notice as a key while
+a late focus move leaves the pane in doubt.
 
-Three other moments drop the action with the notice **Input wasn’t sent
-while refreshing the session.** While the connection is down and after every
-reconnect, a pane's own action is dropped until `rex-gui` has read the
-session's view on the new connection or attached to the session again. This
-is stricter than typing: when Rex resumes the client, typing continues at
-once. `rex-gui` doesn't use `client.action` in that time, because an action
-that opens a text field would hold back typing. While a refreshed view
-hasn't been drawn and typing has no pane to go to, a pane's own action is
-dropped too. In both cases an action that isn't in a fresh list still goes
-through `client.action`, and so do actions that don't belong to the pane's
-type.
+In four cases the action is dropped with the notice **Input wasn’t sent
+while refreshing the session.**
 
-While **Undo Close** restores several tabs or panes, every server action
-from a key is dropped. Typing waits for the pane the undo returns to, and
-the pane on screen can be one that was just restored. The refusal lasts
-until the returned view is drawn.
+- While the connection is down, a pane's own action is dropped.
+- When focus moves to another pane without the user choosing it, such as
+  from another client, a pane's own action is dropped until that pane is
+  drawn. It would run in a pane the user hasn't seen.
+- Through r69, and on a pane that another host runs, a pane's own action is
+  dropped after every reconnect until `rex-gui` has read the session's view
+  on the new connection or attached to the session again. It is also dropped
+  while a refreshed view hasn't been drawn and typing has no pane to go to.
+  An action that opens a text field would hold back typing if it went out as
+  `client.action` then.
+- While **Undo Close** restores several tabs or panes, every server action
+  from a key is dropped. Typing waits for the pane the undo returns to, and
+  the pane on screen can be one that was just restored. The refusal lasts
+  until the returned view is drawn.
+
+The first three concern only the pane's own actions. An action that isn't in
+a fresh list still goes out as `client.action`, and so does one that doesn't
+belong to the pane's type. From r70 an action pressed right after a
+reconnect goes out at once. If Rex resumed the client, the action runs. If
+not, Rex refuses it until the session is attached again, as it does for
+every other server action.
 
 A refusal shows the action's title and Rex's reason. If Rex reports a
 timeout, the notice asks the user to check for changes before trying again.
 
-The difference matters for an action that opens a text field in its pane,
-as a Lua block can. Rex holds later `client.key` requests on the connection
-until a `client.action` request ends, so what the user types never reaches
-the field. `block.method` doesn't hold them. On 1.1.0-snapshot.3788 and
-1.1.0-preview.4 at r69, an X11 lab ran such an action with Ctrl+B, I and
-then typed into its field. Rex can also handle a key before the method if
-both arrive together: with no gap on a local socket, 4 of 40 keys went to
-the block instead of the field. With a gap of 2 ms, none of 40 did.
+A held key runs its action again when Rex marks the action with `repeats`.
+`rex-gui` skips a repeat while the same `client.action` request waits for
+its turn or its answer, so that repeats can't pile up on a slow connection
+and run on after the key is released. A new press always goes out. In an X11
+lab on snapshot.3811 at r73, with 300 ms of delay each way, a sequence held
+for two seconds moved a viewer to the fourth file of a folder and the file
+browser's selection to the fifth. Both stayed there after the release.
+
+### Direct calls
+
+Direct calls run in key order, but not in order with typing and other
+requests. On 1.1.0-snapshot.3788 and 1.1.0-preview.4 at r69, an X11 lab ran
+an action that opens a text field with Ctrl+B, I and then typed into the
+field. Rex can also handle a key before the method if both arrive together:
+with no gap on a local socket, 4 of 40 keys went to the block instead of the
+field. With a gap of 2 ms, none of 40 did.
 
 Rex can also run two `block.method` calls out of order. With **Select Next
 Item** and **Open** sent to the file browser with no gap on a local socket,
@@ -680,12 +730,13 @@ and the session are the same, and that the main window still shows the pane.
 Otherwise it drops the call. A reconnect or a closed connection empties the
 queue. None of these drops shows a notice.
 
-A block type can keep an action out of `actions`, as a Lua method with
-`palette = false` does on 1.1.0-snapshot.3788. From r69 the list still
-describes it in the method's `action` field, under the method's name. A key
-uses that field when `actions` doesn't have the name, because the user chose
-the action by binding it. The command palette must not use it: it also holds
-actions that need text, such as **Rename**, and movement in a list.
+A block type can mark an action as one for keys only, as a Lua method with
+`palette = false` does. Through r71, snapshot.3788 and snapshot.3811 leave
+such an action out of `actions` and describe it in the method's `action`
+field, under the method's name. From r72 it is in `actions` with
+`no_palette`. A key uses either form, because the user chose the action by
+binding it. The command palette must not offer these actions: some need
+text, such as **Rename**, and others move in a list.
 
 A pane's action follows the session server's list even when another host
 runs the pane. The list holds only the session server's own block types,
@@ -696,27 +747,42 @@ row. Rex uses the same list for `client.action`: with two private servers on
 from the session server's plugin and ran them in the other server's pane. An
 action that only the other server's plugin has is refused.
 
+An action that needs an argument is refused on such a pane through either
+request, at r73 too. The pairs tried were every combination of snapshot.3811
+and preview.4.
+
 Known limits:
 
+- Snapshot.3811 answers `client.action` early at r69 too, but a client can't
+  tell it from a server that doesn't. With `rex-gui` capped at r69, a
+  sequence for **Rename** is refused there, because the direct call lacks
+  the new name.
+- From r70, an action that works for a while holds back typing until it asks
+  for text or ends.
 - Below r69, a sequence bound to an action that is not in `actions` uses
   `client.action`. If the action opens a text field, the field gets no keys
-  from this client. A Lua method without a `title` has neither field and
-  behaves the same at r69.
-- At r69, `rex-gui` sends a single key bound to a pane action as pane input.
-  When another host runs the pane, Rex 1.1.0-snapshot.3788 and
-  1.1.0-preview.4 hold later keys on the connection until a text field
-  opened that way closes. A key the block type defines itself doesn't hold
-  them, and neither does a sequence.
-- If no answer comes in 15 seconds, or the connection is lost first,
-  `rex-gui` shows nothing. A text field in the pane can stay open longer than
-  that. If Rex refuses the action or it fails after that, the user gets no
-  notice.
+  from this client.
+- A Lua method without a `title` has no action. A sequence for it uses
+  `client.action`, and Rex answers only when the method ends. A text field
+  it opens gets no keys from this client, on snapshot.3811 at r73 as at r69.
+- From r69, `rex-gui` sends a single key bound to a pane action as pane
+  input. When another host runs the pane, Rex 1.1.0-snapshot.3788 and
+  1.1.0-preview.4 at r69 and 1.1.0-snapshot.3811 at r73 hold later keys on
+  the connection until a text field opened that way closes. A key the block
+  type defines itself doesn't hold them, and neither does a sequence.
+- If a direct call gets no answer in 15 seconds, or the connection is lost
+  first, `rex-gui` shows nothing. A text field in the pane can stay open
+  longer than that. If Rex refuses the action or it fails after that, the
+  user gets no notice.
 - Text typed right after a second action can reach the pane before that
-  action does, because typing doesn't wait for it.
-- An action that went through `client.action` can still be running when the
-  next one goes out as `block.method`.
+  action does, because typing doesn't wait for an action that hasn't gone
+  out yet.
+- Through r69, an action that went through `client.action` can still be
+  running when the next one goes out as `block.method`.
 
-Rex reports `block_type: "com.superlogical.fs"` for this binding. It
+### Single keys
+
+Rex reports `block_type: "com.superlogical.fs"` for the **Rename** key. It
 matches the pane's `creator_name`, not its `com.superlogical.fs.browser`
 flavor. `rex-gui` sends a matched key as ordinary pane input instead of
 running an app shortcut or later binding. Rex decides what the key does.
@@ -1133,9 +1199,9 @@ is dropped. So that a gap can't hide a change, a reply counts only if its
 sequence number is at or past the gap, even when its generation matches. A
 list is fresh until a notice, a gap or a reconnect starts a read, and again
 once that read succeeds. If the read and any follow-up fail, the list stays
-stale until something else starts a read, and pane actions use
-`client.action` until then. Only block actions need a fresh list; other
-features keep using the last one read on the connection. A fresh list
+stale until something else starts a read, and until then pane actions use
+`client.action` at every revision. Only block actions need a fresh list;
+other features keep using the last one read on the connection. A fresh list
 doesn't mean that the pane is ready. In a lab on 1.1.0-snapshot.3788, a
 sequence pressed as soon as Rex answered a reload had no effect in any of 20
 tries. A screenshot of one shows Rex's refusal that the plugin is

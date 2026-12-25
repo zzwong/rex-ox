@@ -17,7 +17,9 @@ releases, see [stable recipe pins][pins].
 ### Fixed
 
 - `rex-gui` offers **Clear Terminal** and **Reset Terminal** only on terminal panes. On other panes, such as Rex's file browser, the pane menu shows them disabled, and the command or its shortcut shows a short notice. Before, the menu offered them there too, but they cleared nothing.
-- In `rex-gui`, when a key sequence in `init.lua` runs an action of the pane's own type, Rex no longer holds back what you type until the action ends. This matters most for an action that opens a text field in a Lua block. It applies when `rex-gui` finds the action in its current copy of Rex's list for that type of block. Right after a reconnect, `rex-gui` can refuse such an action with a notice until the session is attached again.
+- In `rex-gui`, when a key sequence in `init.lua` runs an action of the pane's own type, Rex no longer holds back what you type until the action ends. This matters most for an action that opens a text field in a Lua block. It applies up to Rex API r69, and in a pane that another host runs, when `rex-gui` finds the action in its current copy of Rex's list for that type of block. There, `rex-gui` can refuse such an action with a notice right after a reconnect, until the session is attached again. From r70, Rex itself lets you type once the field is open.
+- In `rex-gui`, an action that repeats while you hold its key stops when you let go, also on a slow connection. Before, the repeats piled up and kept running.
+- When Rex refuses an action of the file browser, the viewer or a Lua block, `rex-gui` shows the action's title and Rex's reason, such as "Show View: No view was given." Before, the notice began with an error code.
 
 ## [1.10.0] - 2026-12-24
 
