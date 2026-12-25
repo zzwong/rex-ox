@@ -11,13 +11,13 @@ releases, see [stable recipe pins][pins].
 
 ### Changed
 
-- Both clients now offer Rex API r74. Questions from panes show the current tab number and pane position before any titles, or a short pane ID if the location is uncertain. `rex-gui` opens the question in the window showing the focused pane. Questions from other panes wait in **Question from** without taking the keyboard. An outline marks the asking pane in a split.
+- Both clients now offer Rex API r74. At r74, questions from panes show the current tab number and, for tabs with several panes, the pane's position before any titles. If the location is uncertain, they show a short pane ID. `rex-gui` opens the question in the window showing the focused pane. Questions from other panes wait in **Question from** without taking the keyboard. An outline marks the asking pane in a visible split.
 
 ### Fixed
 
-- In `rex-gui`, switching windows no longer leaves an old value in the action row after you edit a field, such as **Rename Tab**.
+- In `rex-gui`, when you double-click a tab title to rename it, Enter now saves the name even if a separate tab or pane window redrew while you were editing. Before, the field could stay open.
 - If a question ends on its own while you type in `rex-gui`, the next keys no longer run commands in the pane that regains focus. Pause for half a second, click or change focus to resume. You can type in a new field right away.
-- If a question does not fit in `rex-tui`, you can enlarge the terminal or press Esc to cancel. Before, Enter could submit a highlighted choice that the terminal did not show.
+- In `rex-tui`, Enter no longer submits a highlighted choice that is still out of view after you scroll or that does not fit in the terminal. If the question does not fit, enlarge the terminal or press Esc to cancel.
 
 ## [1.11.0] - 2026-12-25
 

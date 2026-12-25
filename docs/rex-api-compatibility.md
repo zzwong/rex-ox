@@ -3167,13 +3167,13 @@ shell. With a question open in a tab window and another waiting in the
 main window, Ctrl+Shift+P requested the tab window by ID. Xvfb had no
 window manager, so the lab checked the X11 activation request directly.
 
-On X11 at r74 and capped r73, the final character typed after switching
-windows appeared in the file name, tab label and script reply. At r74,
-two tabs with long titles and two with identical text across tab and pane
-titles showed distinct numbers. Each answer renamed only the intended
-file. After a reorder, the card showed **Tab 1** for the first tab even
-when the second tab had the title “Tab 1”. The chip and open card kept
-distinct tab numbers at window widths of 720, 460, 220 and 162 pixels.
+On X11 at r74, Enter saved a tab title edited in place after a separate
+tab or pane window redrew. Two tabs with long titles and two with identical
+text across tab and pane titles showed distinct numbers. Each answer
+renamed only the intended file. After a reorder, the card showed **Tab 1**
+for the first tab even when the second tab had the title “Tab 1”. The chip
+and open card kept distinct tab numbers at window widths of 720, 460, 220
+and 162 pixels.
 
 With `rex-gui` and `rex-tui` on the same session at r74, `rex-tui` answered
 while the desktop field held a draft. The first `q` 80 ms later and two
