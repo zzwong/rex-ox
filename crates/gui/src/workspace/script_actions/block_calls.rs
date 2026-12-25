@@ -83,11 +83,13 @@ impl Workspace {
         let call = BlockCall { target, action: action.to_owned(), found };
         if !direct {
             // A direct call on another host must not let typing pass this local action.
+            self.note_server_action_key();
             self.submit_named_action(call, args);
         } else if self.block_calls.running.is_some() && self.pending_pane_focus().is_some() {
             // Typing after the click would reach the pane before this call opened its field.
             self.reject_refreshing_input(cx);
         } else if self.block_calls.waiting.len() < MAX_WAITING {
+            self.note_server_action_key();
             self.block_calls.waiting.push_back(call);
             self.submit_block_calls();
         }

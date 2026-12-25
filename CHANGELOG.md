@@ -18,6 +18,7 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
+- In `rex-gui`, typing in a pane before you run a server action with a shortcut no longer makes its question wait in the **Question from** chip. For example, you can move to a file and use a shortcut for **Rename** right away.
 - In `rex-gui`, a shortcut you record in **Settings > Shortcuts** for **Clear Terminal**, **Reset Terminal**, **More Opaque Window** or **More Translucent Window** works in the main window, and the pane menu shows the keys of the first two. Before, the key went to the program in the pane.
 - `rex-gui` offers **Clear Terminal** and **Reset Terminal** only on terminal panes. On other panes, such as Rex's file browser, the pane menu shows them disabled, and the command or its shortcut shows a short notice. Before, the menu offered them there too, but they cleared nothing.
 - In `rex-gui`, what you type right after a key sequence from `init.lua` reaches the text field that the sequence opens in the pane, such as one in a Lua block. This also works while another action is still running, and while a tab or pane has its own window. Before, Rex held the text back, or some of it was lost. Rex 1.1.0-snapshot.3842 asks some of these questions in the app instead, such as the new name for **Rename**. Wait until the question opens before you type. Through Rex API r69, and in a pane that another host runs, `rex-gui` can refuse such a sequence with a notice right after a reconnect, until the session is attached again.

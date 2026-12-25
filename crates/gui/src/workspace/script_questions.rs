@@ -322,6 +322,11 @@ impl Workspace {
         self.script_questions.queue.last_key = Some(Instant::now());
     }
 
+    pub(super) fn note_server_action_key(&mut self) {
+        // Only typing after the shortcut should defer a question the action asks.
+        self.script_questions.queue.last_key = None;
+    }
+
     pub(super) fn drop_script_questions(&mut self) {
         self.script_questions.queue.clear();
         self.script_questions.attachment_grant = None;

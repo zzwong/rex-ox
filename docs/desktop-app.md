@@ -1712,6 +1712,9 @@ during the first 300 ms or on a held repeat. Switching hosts drops the old
 questions without replying. Switching sessions on the same host keeps the
 open question.
 
+When you run a server action with a shortcut, only pane input after the
+shortcut counts as recent.
+
 `rex-gui` shows one question and queues up to 16 more. Stable 1.0.1 and
 preview.4 send only one at a time. On those servers and at r73, extra
 questions get `busy` unless another app takes them. On snapshot.3811 and
