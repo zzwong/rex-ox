@@ -34,7 +34,6 @@ const MAX_ANSWER_BYTES: usize = 4096;
 const MAX_LABEL_CHARS: usize = 256;
 const RECENT_CALLS: usize = 256;
 const REFUSED: &str = "Script questions are disabled for this host";
-const TOO_SMALL: &str = "Enlarge the terminal to answer";
 
 #[derive(Default)]
 struct Permission {
@@ -102,6 +101,7 @@ struct Question {
     connection: u64,
     deadline: Instant,
     open: Option<u64>,
+    painted_at: Option<(u16, u16)>,
     text: String,
     selected: usize,
     /// The warning for items naming an icon Rex doesn't know, read once when
@@ -159,6 +159,7 @@ impl Question {
             connection,
             deadline,
             open: None,
+            painted_at: None,
         };
         if let Some(value) = question.prompt.value.take().filter(|_| question.prompt.kind == Kind::Input) {
             question.append_text(&value);
@@ -226,14 +227,10 @@ impl Question {
         None
     }
 
-    fn draw(&self, f: &mut Frame, host: &str) {
+    fn draw(&self, f: &mut Frame, host: &str) -> bool {
         f.cursor = None;
         if !fits((f.cols, f.rows)) {
-            let bg = Color::DarkGrey;
-            let style = Cell { fg: Color::White, bg, ..Cell::default() };
-            ui::fill(f, Rect { x: 0, y: 0, w: f.cols, h: 1 }, bg);
-            f.put_clipped(0, 0, f.cols, "Enlarge terminal · Esc cancel", &style);
-            return;
+            return too_small(f);
         }
 
         let w = f.cols.min(72);
@@ -248,7 +245,11 @@ impl Question {
         let choices = self.prompt.choices.len() + usize::from(self.prompt.allow_other);
         let notice = self.icon_notice.as_deref().map(|text| wrapped(text, width, 2)).unwrap_or_default();
         let reserved = host.len() + title.len() + notice.len() + 4;
-        let visible = choices.min((f.rows as usize).saturating_sub(reserved + 1)).min(10);
+        let Some(room) = usize::from(f.rows).checked_sub(reserved) else { return too_small(f) };
+        let visible = choices.min(room.saturating_sub(1)).min(10);
+        if choices > 0 && visible == 0 {
+            return too_small(f);
+        }
         let h = (reserved + visible) as u16;
         let r = Rect { x: (f.cols - w) / 2, y: (f.rows - h) / 2, w, h };
         let bg = Color::Rgb { r: 0x20, g: 0x20, b: 0x28 };
@@ -314,6 +315,7 @@ impl Question {
             footer.push_str(&self.confirm_label(width.saturating_sub(19).max(1)));
         }
         f.put_clipped(x, y + 1, width, &footer, &border);
+        true
     }
 
     /// The label of the control that submits, cut to `width`, with how many rows are ticked kept whole.
@@ -347,6 +349,16 @@ impl Question {
         f.put_clipped(x + 2, y, width, &mask, normal);
         f.cursor = Some(CursorState { x: x + 2 + visible as u16, y, style: SetCursorStyle::SteadyBar });
     }
+}
+
+fn too_small(f: &mut Frame) -> bool {
+    if f.rows > 0 {
+        let bg = Color::DarkGrey;
+        let style = Cell { fg: Color::White, bg, ..Cell::default() };
+        ui::fill(f, Rect { x: 0, y: 0, w: f.cols, h: 1 }, bg);
+        f.put_clipped(0, 0, f.cols, "Enlarge · Esc cancel", &style);
+    }
+    false
 }
 
 fn fits((w, h): (u16, u16)) -> bool {
@@ -458,18 +470,18 @@ impl ScriptQuestions {
         self.current.as_ref().and_then(|question| question.open).or(self.dismissal.map(|(stamp, _)| stamp))
     }
 
-    pub(super) fn draw(&self, f: &mut Frame) {
+    pub(super) fn draw(&mut self, f: &mut Frame) {
         if let Some((_, reason)) = self.dismissal {
             f.cursor = None;
             let bg = Color::Rgb { r: 0x20, g: 0x20, b: 0x28 };
             let style = Cell { fg: Color::Cyan, bg, ..Cell::default() };
-            let y = f.rows - 1;
+            let Some(y) = f.rows.checked_sub(1) else { return };
             ui::fill(f, Rect { x: 0, y, w: f.cols, h: 1 }, bg);
             f.put_clipped(0, y, f.cols, &format!("Esc close · {reason}"), &style);
-        } else if let Some(question) = self.current.as_ref().filter(|q| q.open.is_some())
+        } else if let Some(question) = self.current.as_mut().filter(|q| q.open.is_some())
             && let Some(host) = &self.permission.label
         {
-            question.draw(f, host);
+            question.painted_at = question.draw(f, host).then_some((f.cols, f.rows));
         }
     }
 }
@@ -558,9 +570,7 @@ impl App {
             self.status = Some("No script question is waiting".into());
             return;
         };
-        if !fits(self.size) {
-            self.status = Some(TOO_SMALL.into());
-        } else if self.drag.is_some() {
+        if self.drag.is_some() {
             self.status = Some("Finish the mouse action to answer".into());
         } else if connection == Some(question.connection) {
             self.script_questions.stamp += 1;
@@ -579,7 +589,7 @@ impl App {
             return;
         }
         let Some(question) = self.script_questions.current.as_mut() else { return };
-        if let Some(answer) = question.key(key, text, fits(self.size)) {
+        if let Some(answer) = question.key(key, text, question.painted_at == Some(self.size)) {
             self.finish_script_question(answer, None);
         }
         self.dirty = true;
@@ -588,7 +598,7 @@ impl App {
     pub(super) fn script_question_paste(&mut self, text: &str) {
         if let Some(question) = self.script_questions.current.as_mut()
             && question.editing()
-            && fits(self.size)
+            && question.painted_at == Some(self.size)
         {
             question.append_text(text);
             self.dirty = true;
