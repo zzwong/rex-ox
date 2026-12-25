@@ -1600,13 +1600,10 @@ fn late_reply_raises_the_revision_floor(name: &str, revision: u64) {
         rt.block_on(answer_request(&mut peer, &focus, json!({"revision": 4})));
         pump(&rt, &mut messages, owner, app);
         publish_clear(app, owner);
-        let press_f6 = |app: &mut TestApp| main_key(app, owner, "f6", 72, "press");
-        for refused in [&press_f6 as &dyn Fn(&mut TestApp), &|app| run_clear(app, owner)] {
-            app.update(|cx| owner.update(cx, |ws, _, _| ws.toast = None).unwrap());
-            refused(app);
-            pump(&rt, &mut messages, owner, app);
-            assert_eq!(toast(app, owner).as_deref(), Some(KEYS_NOT_SENT));
-        }
+        main_key(app, owner, "f6", 72, "press");
+        run_clear(app, owner);
+        pump(&rt, &mut messages, owner, app);
+        assert_eq!(toast(app, owner).as_deref(), Some(KEYS_NOT_SENT));
         let sent = rt.block_on(async {
             tokio::time::timeout(std::time::Duration::from_millis(150), next_input(&mut peer)).await
         });

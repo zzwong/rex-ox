@@ -66,6 +66,7 @@ pub(super) fn lab_list() -> Value {
             "bump": {"actions": [{"name": "bump", "title": "Add One"},
                                  {"name": "ten", "title": "Add Ten", "args": {"by": 10}}]},
             "hush": {"action": {"title": "Ask Quietly"}},
+            "sort": {"actions": [{"name": "sort_any", "title": "Sort"}]},
         }}},
         {"name": "com.example.other", "api": {"methods": {"go": {"actions": [{"name": "go", "title": "Go"}]}}}},
     ]})
@@ -174,38 +175,44 @@ fn actions_the_panes_type_does_not_publish_stay_client_actions() {
         let cases = [
             ("com.example.lab", "com.example.other.go", None),
             ("com.example.lab", "com.example.lab.unlisted", None),
+            // A method can have actions without one of its own name.
+            ("com.example.lab", "com.example.lab.sort", None),
             ("com.example.lab", "com.example.lab.ten", Some(json!({"by": 4}))),
             ("com.example.lab", "fixture.script", None),
             ("com.superlogical.terminal", "com.example.lab.ask", None),
         ];
-        let (rt, mut peer, session, _ordered) = handle
-            .update(cx, |ws, window, cx| {
-                let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 69);
-                let ordered = start_ordered_worker(ws, &rt);
-                let _notices = show_lab_block(ws);
-                for (creator, action, args) in cases.clone() {
-                    show_pane(ws, creator);
-                    ws.run_action(action, args, ActionOrigin::Key(None), false, window, cx);
+        for revision in [69, 73] {
+            let (rt, mut peer, session, _ordered) = handle
+                .update(cx, |ws, window, cx| {
+                    let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, revision);
+                    ws.creators = Default::default();
+                    let ordered = start_ordered_worker(ws, &rt);
+                    let _notices = show_lab_block(ws);
+                    for (creator, action, args) in cases.clone() {
+                        show_pane(ws, creator);
+                        ws.run_action(action, args, ActionOrigin::Key(None), false, window, cx);
+                    }
+                    // The next connection has read no list yet.
+                    ws.creators = Default::default();
+                    show_pane(ws, "com.example.lab");
+                    ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);
+                    (rt, peer, ws.shown_id().to_owned(), ordered)
+                })
+                .unwrap();
+            rt.block_on(async {
+                for (_, action, args) in cases.clone().into_iter().chain([("", "com.example.lab.ask", None)]) {
+                    let rpc = next(&mut peer).await;
+                    assert_eq!(rpc["method"], "client.action", "r{revision}: {rpc}");
+                    let mut expected =
+                        json!({"action": action, "origin": "key", "session_id": session, "block_id": "b1"});
+                    if let Some(args) = args {
+                        expected["args"] = args;
+                    }
+                    assert_eq!(rpc["payload"], expected, "r{revision}");
+                    answer(&mut peer, &rpc, json!({"payload": {"client_actions": []}})).await;
                 }
-                // The next connection has read no list yet.
-                ws.creators = Default::default();
-                show_pane(ws, "com.example.lab");
-                ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);
-                (rt, peer, ws.shown_id().to_owned(), ordered)
-            })
-            .unwrap();
-        rt.block_on(async {
-            for (_, action, args) in cases.into_iter().chain([("", "com.example.lab.ask", None)]) {
-                let rpc = next(&mut peer).await;
-                assert_eq!(rpc["method"], "client.action", "{rpc}");
-                let mut expected = json!({"action": action, "origin": "key", "session_id": session, "block_id": "b1"});
-                if let Some(args) = args {
-                    expected["args"] = args;
-                }
-                assert_eq!(rpc["payload"], expected);
-                answer(&mut peer, &rpc, json!({"payload": {"client_actions": []}})).await;
-            }
-        });
+            });
+        }
     });
 }
 
