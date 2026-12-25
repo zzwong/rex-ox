@@ -623,8 +623,9 @@ pressed:
 
 - From r70, every server action goes out as `client.action`, except on a
   pane that another host runs. An action of the pane's own type goes out at
-  once, so Rex keeps it in order with the keys typed before and after it.
-  Other server actions use the queue for ordered requests.
+  once, even if the binding supplies arguments or a direct call on another
+  host is still running. Rex keeps it in order with typing. Other server
+  actions use the queue for ordered requests.
 - Through r69, and at every revision on a pane that another host runs, an
   action of the pane's own type goes out as a direct `block.method` call.
   `rex-gui` makes the call when the binding has no arguments and the
@@ -663,37 +664,42 @@ another `client.action` on that block with `conflict`, and the notice says
 that the block is waiting for an answer. A direct call waits instead. The
 file browser accepted other actions while its **Rename** field was open.
 
-The action goes to the pane that typing would go to. After a click that is
-the clicked pane, even before Rex's new view arrives. After a relative move
-such as **Focus Next Pane**, or during a session switch, the pane isn't
-known yet, and the action goes out as `client.action` at every revision. In
-the Quick Terminal, an action is dropped with the same notice as a key while
-a late focus move leaves the pane in doubt.
+After a click in the main window, an action from a key goes to the clicked
+pane, even before Rex's new view arrives. Once Rex confirms the click,
+`rex-gui` can still send the action and typing to that pane during a slow
+refresh, unless Rex announces a newer change or the refresh fails. In the
+Quick Terminal, an action is dropped with the same notice as a key while a
+late focus move leaves the pane in doubt.
 
-In four cases the action is dropped with the notice **Input wasn’t sent
+In these cases `rex-gui` drops the action and shows **Input wasn’t sent
 while refreshing the session.**
 
 - While the connection is down, a pane's own action is dropped.
-- When focus moves to another pane without the user choosing it, such as
-  from another client, a pane's own action is dropped until that pane is
-  drawn. It would run in a pane the user hasn't seen.
+- When a new view shows that another client moved focus, a pane's own
+  action is dropped until that pane is drawn. Before the view arrives,
+  `rex-gui` may not yet know that focus moved.
 - Through r69, and on a pane that another host runs, a pane's own action is
   dropped after every reconnect until `rex-gui` has read the session's view
   on the new connection or attached to the session again. It is also dropped
   while a refreshed view hasn't been drawn and typing has no pane to go to.
   An action that opens a text field would hold back typing if it went out as
   `client.action` then.
+- While a local move leaves the typing destination unknown, `rex-gui` drops
+  server actions from keys rather than send them to the previous pane. This
+  can happen after **Focus Next Pane**, a directional move, a split, or a
+  switch to another tab or session. It also drops the action if it would
+  pass a key still waiting for focus, or if a direct call after a click
+  would have to wait behind another call. The typed keys keep their place.
 - While **Undo Close** restores several tabs or panes, every server action
   from a key is dropped. Typing waits for the pane the undo returns to, and
   the pane on screen can be one that was just restored. The refusal lasts
   until the returned view is drawn.
 
-The first three concern only the pane's own actions. An action that isn't in
-a fresh list still goes out as `client.action`, and so does one that doesn't
-belong to the pane's type. From r70 an action pressed right after a
-reconnect goes out at once. If Rex resumed the client, the action runs. If
-not, Rex refuses it until the session is attached again, as it does for
-every other server action.
+The first three concern only the pane's own actions. In those cases an
+unlisted action or one from another type still goes out as `client.action`.
+From r70 an action pressed right after a reconnect goes out at once. If
+Rex resumed the client, the action runs. If not, Rex refuses it until the
+session is attached again, as it does for every other server action.
 
 A refusal shows the action's title and Rex's reason. If Rex reports a
 timeout, the notice asks the user to check for changes before trying again.

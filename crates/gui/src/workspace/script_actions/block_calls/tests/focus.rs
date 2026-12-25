@@ -135,6 +135,49 @@ fn typing_before_action(name: &str, revision: u64) {
 }
 
 #[test]
+fn a_direct_call_after_a_click_cannot_wait_behind_another_panes_call() {
+    with_lab("focus::a_direct_call_after_a_click_cannot_wait_behind_another_panes_call", |handle, cx, mut lab| {
+        handle.update(cx, |ws, _, _| show_two_panes(ws)).unwrap();
+        run(handle, cx, "bump");
+        lab.expect_call("bump");
+        handle.update(cx, |ws, _, cx| ws.focus_pane("b2", cx)).unwrap();
+        expect_refusal(handle, cx, "typing would pass the waiting call");
+        assert_eq!(waiting(handle, cx), 0);
+    });
+}
+
+#[test]
+fn typing_cannot_pass_a_queued_action_when_the_clicked_pane_is_painted() {
+    let name = "focus::typing_cannot_pass_a_queued_action_when_the_clicked_pane_is_painted";
+    with_lab(name, |handle, cx, mut lab| {
+        handle
+            .update(cx, |ws, _, _| {
+                show_two_panes(ws);
+                ws.call_ordered("fixture.hold", json!({}));
+                ws.expect_pane_focus(Some("b2".into()), None).finish_revision(Ok(Some(3)));
+                ws.creators = Default::default();
+            })
+            .unwrap();
+        let hold = lab.next();
+        assert_eq!(hold["method"], "fixture.hold");
+        run(handle, cx, "ten");
+        handle
+            .update(cx, |ws, _, _| {
+                change_view(ws, |view| view["windows"][0]["focused_block_id"] = json!("b2"));
+                ws.reconcile_ordinary_pane_focus(3);
+                paint(ws, "b2");
+            })
+            .unwrap();
+        type_x(handle, cx);
+        lab.quiet();
+        lab.answer(&hold, json!({"payload": {}}));
+        let action = lab.expect_client_action("ten", "b2");
+        lab.answer(&action, json!({"payload": {}}));
+        assert_eq!(lab.next()["payload"]["key"]["text"], "x");
+    });
+}
+
+#[test]
 fn a_remote_call_cannot_delay_a_local_action_until_after_its_text() {
     with_lab_at(73, "focus::a_remote_call_cannot_delay_a_local_action_until_after_its_text", |handle, cx, mut lab| {
         handle

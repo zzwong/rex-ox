@@ -84,6 +84,9 @@ impl Workspace {
         if !direct {
             // A direct call on another host must not let typing pass this local action.
             self.submit_named_action(call, args);
+        } else if self.block_calls.running.is_some() && self.pending_pane_focus().is_some() {
+            // Typing after the click would reach the pane before this call opened its field.
+            self.reject_refreshing_input(cx);
         } else if self.block_calls.waiting.len() < MAX_WAITING {
             self.block_calls.waiting.push_back(call);
             self.submit_block_calls();
