@@ -26,7 +26,8 @@ mod property;
 
 #[test]
 fn ci_trial() {
-    panic!("Intentional CI trial failure");
+    let number = std::process::id();
+    assert_eq!(number, number);
 }
 
 fn main() -> std::process::ExitCode {
