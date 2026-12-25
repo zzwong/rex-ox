@@ -299,14 +299,14 @@ class RuntimeInputs(unittest.TestCase):
         archive = self.package("amd64")
         fixture = self.write("approved", elf("amd64"), True)
         args = ("--native", "--rex", fixture, archive, VERSION, COMMIT, self.target("amd64"))
-        for pin in ("20", "30", "31", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73"):
+        for pin in ("20", "30", "31", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74"):
             with self.subTest(pin=pin):
                 self.invoke(script, *args, SMOKE_API_REVISION=pin, REX_OX_API_REVISION=pin)
                 self.assertEqual(self.calls_for("docker")[-1][-3:], [pin, pin, "/fixture/rex"])
         for key in ("SMOKE_API_REVISION", "REX_OX_API_REVISION"):
-            for pin in ("19", "74"):
+            for pin in ("19", "75"):
                 with self.subTest(key=key, pin=pin):
-                    self.invoke(script, *args, status=2, message="between 20 and 73", **{key: pin})
+                    self.invoke(script, *args, status=2, message="between 20 and 74", **{key: pin})
                     self.no_calls("docker", "podman", "runuser")
 
     def test_native_rejects_bad_host_inputs_before_engine(self):

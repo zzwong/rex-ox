@@ -394,7 +394,7 @@ async fn exercise_close(
 
 #[tokio::test]
 async fn extended_hold_follows_the_last_tab_into_both_close_paths() {
-    for revision in [31, 32, 33, 41, 47, 52, 55, 57, 65, 67, 68, 69, 70, 71, 72, 73] {
+    for revision in [31, 32, 33, 41, 47, 52, 55, 57, 65, 67, 68, 69, 70, 71, 72, 73, 74] {
         for policy in [LastTabClosing::KeepSession, LastTabClosing::CloseSession] {
             exercise_close(revision, policy, CloseTarget::Tab, PeerChange::None, true).await;
         }
@@ -403,7 +403,7 @@ async fn extended_hold_follows_the_last_tab_into_both_close_paths() {
 
 #[tokio::test]
 async fn keep_session_preserves_late_peer_work_that_close_session_can_remove() {
-    for revision in [20, 31, 32, 33, 39, 40, 41, 47, 52, 55, 57, 65, 67, 68, 69, 70, 71, 72, 73] {
+    for revision in [20, 31, 32, 33, 39, 40, 41, 47, 52, 55, 57, 65, 67, 68, 69, 70, 71, 72, 73, 74] {
         for change in [PeerChange::LateTab, PeerChange::LateDetachedPane] {
             for policy in [LastTabClosing::KeepSession, LastTabClosing::CloseSession] {
                 close_across_peer_change(revision, policy, CloseTarget::Tab, change).await;
@@ -414,7 +414,7 @@ async fn keep_session_preserves_late_peer_work_that_close_session_can_remove() {
 
 #[tokio::test]
 async fn keep_session_leaves_an_empty_session_after_tab_and_pane_closes() {
-    for revision in [20, 31, 32, 33, 39, 40, 41, 47, 52, 55, 57, 65, 67, 68, 69, 70, 71, 72, 73] {
+    for revision in [20, 31, 32, 33, 39, 40, 41, 47, 52, 55, 57, 65, 67, 68, 69, 70, 71, 72, 73, 74] {
         for target in [CloseTarget::Tab, CloseTarget::Pane] {
             close_across_peer_change(revision, LastTabClosing::KeepSession, target, PeerChange::None).await;
         }
