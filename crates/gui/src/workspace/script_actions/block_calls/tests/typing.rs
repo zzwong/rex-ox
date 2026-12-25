@@ -62,6 +62,7 @@ fn answer_key(name: &str, key: &'static str, result: Value) {
             .update(cx, |ws, window, cx| {
                 ws.replace_text_in_range(None, "入力", window, cx);
                 ws.send_key(RexKey::named(key), cx);
+                ws.send_key(RexKey { action: "repeat", ..RexKey::named(key) }, cx);
                 ws.send_key(RexKey::typed('z'), cx);
             })
             .unwrap();

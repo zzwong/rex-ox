@@ -97,11 +97,19 @@ impl Workspace {
                 && p.action == action
         })?;
         let ends = |key: &RexKey| matches!(key.key.as_str(), "escape" | "enter" | "numpad_enter");
+        // A held Enter or Esc belongs to the editor through its last repeat.
+        let mut closed = false;
         let count = pending
             .keys
             .iter()
-            .position(|(key, _)| ends(key) && key.action == "press")
-            .map_or(pending.keys.len(), |i| i + 1);
+            .position(|(key, _)| {
+                if closed {
+                    return key.action != "repeat" || !ends(key);
+                }
+                closed = ends(key) && key.action == "press";
+                false
+            })
+            .unwrap_or(pending.keys.len());
         let edits = pending
             .keys
             .drain(..count)
