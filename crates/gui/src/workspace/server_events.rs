@@ -39,6 +39,7 @@ impl Workspace {
             return;
         }
         if matches!(ev, control::Event::Lost(_) | control::Event::Gone(_)) {
+            self.discard_action_keys();
             self.invalidate_path_browser(window, cx);
         }
         match ev {

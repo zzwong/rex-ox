@@ -24,6 +24,8 @@ use crate::workspace::{
     },
 };
 
+mod typing;
+
 const WAIT: Duration = Duration::from_secs(3);
 const QUIET: Duration = Duration::from_millis(100);
 

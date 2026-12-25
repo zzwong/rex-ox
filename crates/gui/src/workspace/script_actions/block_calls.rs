@@ -1,6 +1,8 @@
 //! Actions of a pane's own type, in key order: by name where typing can follow at once, and as direct calls elsewhere.
 
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
+
+mod typing;
 
 use gpui_kit::Context;
 use rex_core::{
@@ -34,11 +36,17 @@ pub(in crate::workspace) struct BlockCalls {
     waiting: VecDeque<BlockCall>,
     /// The action and pane of the last `client.action`, and the task that waits for its answer.
     named: Option<(String, String, JoinHandle<()>)>,
+    typing: VecDeque<typing::Pending>,
 }
 
 impl BlockCalls {
+    pub(in crate::workspace) fn typing_idle(&self) -> bool {
+        self.typing.is_empty()
+    }
+
     fn repeats(&self, action: &str, block: &str) -> bool {
         self.waiting.iter().any(|call| call.action == action && call.target.block == block)
+            || self.typing.iter().any(|pending| pending.repeats(action, block))
             || self.named.as_ref().is_some_and(|(last, pane, answer)| {
                 (last.as_str(), pane.as_str()) == (action, block) && !answer.is_finished()
             })
@@ -84,7 +92,11 @@ impl Workspace {
         if !direct {
             // A direct call on another host must not let typing pass this local action.
             self.note_server_action_key();
-            self.submit_named_action(call, args);
+            if self.current_control_revision() >= Some(74) {
+                self.queue_pane_action(call, args);
+            } else {
+                self.submit_named_action(call, args, None);
+            }
         } else if self.block_calls.running.is_some() && self.pending_pane_focus().is_some() {
             // Typing after the click would reach the pane before this call opened its field.
             self.reject_refreshing_input(cx);
@@ -157,7 +169,12 @@ impl Workspace {
         }
     }
 
-    fn submit_named_action(&mut self, BlockCall { target, action, found }: BlockCall, args: Option<&Value>) {
+    fn submit_named_action(
+        &mut self,
+        BlockCall { target, action, found }: BlockCall,
+        args: Option<&Value>,
+        ticket: Option<Arc<()>>,
+    ) {
         let Some(ctl) = self.installed_control() else { return };
         let mut payload =
             json!({"session_id": target.session, "block_id": target.block, "action": action, "origin": "key"});
@@ -167,7 +184,15 @@ impl Workspace {
         let messages = self.msg_tx.clone();
         let answer = ctl.request_on_connection(target.connection, "client.action", payload);
         let answer = self.rt.spawn(async move {
-            if let Err(error) = answer.await
+            let result = answer.await;
+            if let Some(ticket) = ticket {
+                // Rex can write the question just after the successful reply, on a separate frame.
+                if result.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+                let _ = messages.send(Msg::SubmitSurface(Box::new(move |ws| ws.finish_pane_action(&ticket))));
+            }
+            if let Err(error) = result
                 && let Some(text) = refusal(found.title.as_deref(), &error)
             {
                 let _ = messages.send(Msg::Status(text));

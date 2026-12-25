@@ -368,6 +368,12 @@ impl Workspace {
         {
             return;
         }
+        if !self.block_calls.typing_idle()
+            && let Some(block) = self.typing_pane().map(str::to_owned)
+            && self.hold_action_key(&block, &key, prefix, physical)
+        {
+            return;
+        }
         let refreshing = self.displayed.awaiting_view_paint();
         if key.action == "press"
             && prefix.is_empty()
@@ -586,6 +592,9 @@ impl Workspace {
             None
         };
         if !target.is_current(self) {
+            return;
+        }
+        if self.hold_action_key(&target.block, &key, prefix, physical) {
             return;
         }
         self.prepare_addressed_terminal_input(&target, cx);
