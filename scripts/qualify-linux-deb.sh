@@ -222,18 +222,36 @@ run_row() {
 declare -A pool_indexes
 new_args=("/packages/$new_deb" "/packages/$new_tar" "$new_sha" /fixtures/rex /fixtures/lab_grid /evidence)
 new_tar_mount=(-v "$packages/$new_tar:/packages/$new_tar:ro")
-for suite in ubuntu debian; do
-    if [[ $suite == ubuntu ]]; then image=$ubuntu release=ubuntu:24.04; else image=$debian release=debian:13; fi
+run_suite() {
+    local suite=$1 release=$2 image=$3
     prepare_pool "$suite" "$release" "$image" "$work/$suite"
-    pool_indexes[$suite]=$(digest_input "$work/$suite/Packages")
+    digest_input "$work/$suite/Packages" > "$work/$suite.sha256"
     command=(/src/scripts/smoke-linux-deb.sh --fresh "${new_args[@]}")
     run_row "$suite" fresh "$image" "${new_mount[@]}" "${new_tar_mount[@]}"
     command=(/src/scripts/smoke-linux-deb.sh "/packages/$old_deb" "/packages/$old_tar" "$old_sha" "${new_args[@]}")
     run_row "$suite" upgrade "$image" "${old_mount[@]}" -v "$packages/$old_tar:/packages/$old_tar:ro" \
         "${new_mount[@]}" "${new_tar_mount[@]}"
+    if [[ $suite == ubuntu ]]; then
+        command=(bash /src/scripts/test-smoke-linux-deb.sh /fixtures/rex)
+        run_row ubuntu regression "$ubuntu"
+    fi
+}
+
+# The hosted builder can run two two-CPU guests with separate read-only pools.
+if [[ ${RELEASE_PARALLEL_SUITES:-} == true ]]; then
+    run_suite ubuntu ubuntu:24.04 "$ubuntu" & ubuntu_pid=$!
+    run_suite debian debian:13 "$debian" & debian_pid=$!
+    status=0
+    wait "$ubuntu_pid" || status=$?
+    wait "$debian_pid" || status=$?
+    ((status == 0)) || exit "$status"
+else
+    run_suite ubuntu ubuntu:24.04 "$ubuntu"
+    run_suite debian debian:13 "$debian"
+fi
+for suite in ubuntu debian; do
+    pool_indexes[$suite]=$(<"$work/$suite.sha256")
 done
-command=(bash /src/scripts/test-smoke-linux-deb.sh /fixtures/rex)
-run_row ubuntu regression "$ubuntu"
 
 # The qualification record contains only bounded fields, never a raw guest log or a host path.
 record_tmp=$(mktemp -- "$evidence/.qualification.XXXXXXXX")

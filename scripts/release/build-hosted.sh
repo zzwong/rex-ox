@@ -105,6 +105,11 @@ wrap_deb() {
         --commit "$sha" --sha256 "$digest" --min-glibc "$floor" "$version" "$archive" "$output"
 }
 
+prepare_rpm() {
+    docker build --quiet --platform "$platform" --build-arg "BASE_IMAGE=$fedora" \
+        -f packaging/linux/Dockerfile.rpm packaging/linux > "$work/rpm-builder"
+}
+
 build_deb_baseline() {
     mkdir -m700 -- "$packages"
     /usr/bin/python3 -I -B "$scripts_dir/release/deb_baseline.py" fetch --arch "$guest" "$VERSION" "$packages"
@@ -126,7 +131,51 @@ build_deb() {
     install -m644 -- "$packages/$deb" "$handoff/$deb"
     install -m644 -- "$work/deb.sha256" "$handoff/$deb.sha256"
     install -m644 -- "$evidence/qualification.json" "$handoff/qualification.json"
+}
+
+check_packages() {
     python3 -I -B scripts/release/package-receipt.py check-qualification "$handoff"
+}
+
+smoke_tar() {
+    local commit=$1
+    (cd "$handoff" && sha256sum --strict -c "$manifest")
+    env -u REX_OX_API_REVISION SMOKE_API_REVISION=31 scripts/test-linux-package-runtime.sh \
+        --native --rex "$work/fixtures/rex" "$tarball" "$VERSION" "$commit" "$triple"
+    if [[ $ARCH == aarch64 ]]; then
+        SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh \
+            --native --rex "$work/fixtures/rex" "$tarball" "$VERSION" "$commit" "$triple"
+    fi
+}
+
+wrap_rpm() {
+    local builder
+    builder=$(<"$work/rpm-builder")
+    mkdir -- "$work/rpms"
+    (cd "$handoff" && sha256sum --strict -c "$manifest")
+    docker run --rm --platform "$platform" --network=none -v "$PWD:/src:ro" \
+        -v "$tarball:/in/$asset:ro" -v "$work/rpms:/rpms" "$builder" \
+        /src/scripts/package-rpm.sh "/in/$asset" /rpms
+    install -m644 -- "$work/rpms/$rpm" "$handoff/$rpm"
+    (cd "$handoff" && sha256sum -- "$rpm" > "$rpm.sha256")
+}
+
+smoke_rpm() {
+    (cd "$handoff" && sha256sum --strict -c "$manifest" "$rpm.sha256")
+    docker run --rm --platform "$platform" -v "$PWD:/src:ro" -v "$work/fixtures:/fixtures:ro" \
+        -v "$handoff:/in:ro" "$fedora" /src/scripts/smoke-linux-rpm.sh --installed-smoke \
+        /fixtures/rex /fixtures/lab_grid "/in/$asset" "$VERSION" "$(<"$work/short-commit")" "/in/$rpm"
+}
+
+check_notices() {
+    python3 -I -B scripts/check-linux-package-notices.py "$tarball" --rpm "$handoff/$rpm"
+}
+
+# Each child runs with errexit; wait for every status even if an earlier check failed.
+join_checks() {
+    local pid status=0
+    for pid do wait "$pid" || status=$?; done
+    return "$status"
 }
 
 dry_run=false
@@ -137,8 +186,8 @@ if [[ -v HOSTED_RELEASE_DRY_RUN ]]; then
         $PACKAGE_SHA == "${GITHUB_SHA:-}" ]] ||
         fail 'The hosted release build dry run requires a branch dispatch at its exact commit.'
     case ${1:-} in
-        check|setup|deb-baseline|tar|rpm|deb|notices) dry_run=true ;;
-        *) fail 'The hosted release build dry run only supports check, setup, deb-baseline, tar, rpm, deb and notices.' ;;
+        check|start-setup|finish-setup|setup|packages|deb-baseline|tar|rpm|deb|notices|qualify) dry_run=true ;;
+        *) fail 'The hosted release build dry run only supports build and test steps.' ;;
     esac
 fi
 
@@ -157,21 +206,38 @@ case ${1:-} in
         printf '### Native %s builder\n\nUbuntu 24.04 (%s), detached checkout `%s`.\n\n' \
             "$ARCH" "$guest" "$PACKAGE_SHA" >> "$GITHUB_STEP_SUMMARY"
         ;;
-    setup)
-        scripts/ci.sh rust
-        rustup component add rust-docs
+    start-setup)
+        scripts/ci.sh start release-deps bash "$0" packages
+        scripts/ci.sh start release-rust scripts/ci.sh rust
+        ;;
+    finish-setup)
+        scripts/ci.sh wait release-rust
+        scripts/ci.sh start release-docs rustup component add rust-docs
+        scripts/ci.sh wait release-deps
+        ;;
+    setup|packages)
+        if [[ $1 == setup ]]; then
+            scripts/ci.sh rust
+            rustup component add rust-docs
+        fi
         scripts/native-release-cache.sh packages
         # Ubuntu 24.04 ships rpm2archive in rpm2cpio.
         sudo apt-get install -y --no-install-recommends rpm rpm2cpio podman uidmap slirp4netns \
             binutils dpkg-dev desktop-file-utils appstream openssh-client zlib1g-dev
         command -v rpm2archive >/dev/null || fail 'Install rpm2archive before checking the Fedora package.'
         ;;
-    tar)
+    tar|qualify)
         check_source
-        if $dry_run; then start_memory_sampler; fi
+        if [[ $1 == qualify ]]; then
+            prepare_rpm & rpm_image=$!
+            scripts/test-linux-package-runtime.sh --prepare "$triple" & tar_image=$!
+            scripts/ci.sh wait release-docs
+        elif $dry_run; then
+            start_memory_sampler
+        fi
         scripts/fetch-linux-smoke-fixture.sh "$guest" "$work/fixtures/rex"
         build_tar "$work/build.log"
-        if $dry_run; then
+        if [[ $1 == tar ]] && $dry_run; then
             {
                 printf '\n### Release build\n\n'
                 grep -Ex 'release build seconds: [0-9]+' "$work/build.log"
@@ -190,43 +256,45 @@ case ${1:-} in
         rm -rf -- "$stage"
         commit=$(git rev-parse --short=7 HEAD)
         printf '%s\n' "$commit" > "$work/short-commit"
-        env -u REX_OX_API_REVISION SMOKE_API_REVISION=31 scripts/test-linux-package-runtime.sh \
-            --native --rex "$work/fixtures/rex" "$tarball" "$VERSION" "$commit" "$triple"
-        if [[ $ARCH == aarch64 ]]; then
-            SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh \
-                --native --rex "$work/fixtures/rex" "$tarball" "$VERSION" "$commit" "$triple"
+        if [[ $1 == qualify ]]; then
+            join_checks "$tar_image" "$rpm_image"
+            smoke_tar "$commit" & tar_test=$!
+            wrap_rpm & rpm_wrap=$!
+        else
+            smoke_tar "$commit"
         fi
         zig=$(mise which zig)
         ZIG="$zig" scripts/build-cache.sh run --ensure -- \
             cargo build --release --locked -p rex-tui --example lab_grid
         install -m755 -- target/release/examples/lab_grid "$work/fixtures/lab_grid"
+        if [[ $1 == qualify ]]; then
+            join_checks "$tar_test" "$rpm_wrap"
+            smoke_rpm & rpm_test=$!
+            RELEASE_PARALLEL_SUITES=true build_deb & deb_test=$!
+            check_notices & notices=$!
+            join_checks "$rpm_test" "$deb_test" "$notices"
+            check_packages
+        fi
         ;;
     rpm)
-        mkdir -- "$work/rpms"
-        builder=$(docker build --quiet --platform "$platform" --build-arg "BASE_IMAGE=$fedora" \
-            -f packaging/linux/Dockerfile.rpm packaging/linux)
-        docker run --rm --platform "$platform" --network=none -v "$PWD:/src:ro" \
-            -v "$tarball:/in/$asset:ro" -v "$work/rpms:/rpms" "$builder" \
-            /src/scripts/package-rpm.sh "/in/$asset" /rpms
-        install -m644 -- "$work/rpms/$rpm" "$handoff/$rpm"
-        (cd "$handoff" && sha256sum -- "$rpm" > "$rpm.sha256")
-        docker run --rm --platform "$platform" -v "$PWD:/src:ro" -v "$work/fixtures:/fixtures:ro" \
-            -v "$handoff:/in:ro" "$fedora" /src/scripts/smoke-linux-rpm.sh --installed-smoke \
-            /fixtures/rex /fixtures/lab_grid "/in/$asset" "$VERSION" "$(<"$work/short-commit")" "/in/$rpm"
+        prepare_rpm
+        wrap_rpm
+        smoke_rpm
         ;;
     deb-baseline)
         build_deb_baseline
         ;;
     deb)
         build_deb
+        check_packages
         ;;
     notices)
-        python3 -I -B scripts/check-linux-package-notices.py "$tarball" --rpm "$handoff/$rpm"
+        check_notices
         ;;
     receipt)
         export GLIBC
         GLIBC=$(<"$work/build.log.floor")
         python3 -I -B scripts/release/package-receipt.py record "$handoff"
         ;;
-    *) fail 'Use check, setup, deb-baseline, tar, rpm, deb, notices or receipt.' ;;
+    *) fail 'Unknown hosted release phase.' ;;
 esac
