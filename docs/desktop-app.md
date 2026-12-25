@@ -1737,10 +1737,12 @@ Wait for the question to open before typing an answer. Keys you press
 before the question arrives or while it waits can still run commands in
 the pane. For example, `q` can close a file browser.
 
-If another client answers, the pane closes or Rex withdraws the question
-while you type, `rex-gui` stops the following keys from reaching the pane.
-A notice tells you when it discards keys. Pause for half a second to resume
-typing. You don't need to pause after you submit or cancel an answer.
+If another client answers, the pane closes or Rex withdraws the question,
+focus can return to a pane while you're still typing. `rex-gui` discards
+keys that would go to that pane and shows a notice. Click or pause for
+half a second to resume typing. Changing focus, tabs, sessions or windows
+also ends the pause. A new question or field accepts typing right away.
+You don't need to pause after you submit or cancel an answer.
 
 When you run a server action with a shortcut, only pane input after the
 shortcut counts as recent.

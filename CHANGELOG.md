@@ -16,7 +16,7 @@ releases, see [stable recipe pins][pins].
 ### Fixed
 
 - In `rex-gui`, switching windows no longer leaves an old value in the action row after you edit a field, such as **Rename Tab**.
-- If an open question ends while you type in `rex-gui`, the next keys no longer run pane commands. A notice tells you to pause for half a second before typing again.
+- If a question ends on its own while you type in `rex-gui`, the next keys no longer run commands in the pane that regains focus. Pause for half a second, click or change focus to resume. You can type in a new field right away.
 - If a question does not fit in `rex-tui`, you can enlarge the terminal or press Esc to cancel. Before, Enter could submit a highlighted choice that the terminal did not show.
 
 ## [1.11.0] - 2026-12-25

@@ -526,8 +526,10 @@ or press the leader then `p` to open it. If another window already has an
 open question, the app asks the desktop to activate that window first.
 Enter and Ctrl+Enter cannot answer in the first 300 ms, and held repeats
 cannot answer. If Rex ends the question while you edit it, `rex-gui`
-discards further keys in that window until you pause for 500 ms. This
-does not apply when you submit or cancel the question yourself.
+discards keys to the pane that regains focus until you pause for 500 ms.
+A modifier alone doesn't extend the pause. A click, a change of focus,
+tab, session or window, or a new field ends it. Submitting or cancelling
+the question yourself doesn't start a pause.
 
 **Allow script questions** in **Settings > Remote Hosts** applies on this
 desktop. This Computer allows questions by default; eligible hosts saved
@@ -3180,6 +3182,14 @@ showed a notice. After a pause, `j` selected the next file. Closing the
 asking pane and letting a question expire also protected the next keys.
 At 40×11, a multiple-select question in `rex-tui` showed **Submit 2** and
 returned both checked choices, including one outside the visible rows.
+
+On X11 with snapshot.3842 at r74 and capped r73, a follow-up question
+accepted text 300 ms after the first question timed out. The lab opened
+it from the chip and with Ctrl+Shift+P. An automatic follow-up also
+accepted the text. The shell received the first key after a click in
+either pane or a tab switch by mouse or keyboard.
+Releasing Shift 340 ms after the timeout did not block a key at 600 ms.
+A held key that started during the pause did not repeat into the shell.
 
 In a PTY on snapshot.3842, a test relay added pane IDs and an unknown icon
 to script questions. At r74 the label followed a tab move. Two sources
