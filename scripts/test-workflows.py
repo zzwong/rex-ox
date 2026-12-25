@@ -534,6 +534,15 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
         self.assertIn("run: bash scripts/release/sign-manifests.sh environment release", guard)
         self.assertLess(candidate.index("uses: ./.github/actions/verify-release"), candidate.index(guard))
 
+    def test_pending_ci_can_start_only_the_build(self):
+        _, jobs = self.candidate_jobs()
+        self.assertIn('require-tag-ci.sh --pin "$TAG" "$SOURCE_SHA"', jobs["approved-source"])
+        self.assertNotIn("--pin", VERIFY.read_text())
+        self.assertNotIn("--pin", (ROOT / "scripts/release/sign-manifests.sh").read_text())
+        self.assertIn("needs: [approved-source, package-x86_64, package-aarch64]", jobs["candidate"])
+        self.assertIn("needs: [approved-source, candidate]", jobs["sign"])
+        self.assertIn("success() && needs.candidate.result == 'success'", jobs["sign"])
+
     def test_candidate_downloads_only_the_same_run_producers_by_id(self):
         _, jobs = self.candidate_jobs()
         candidate = jobs["candidate"]

@@ -1366,7 +1366,8 @@ class TagCITests(ScratchTest):
     tag = "v1.2.3"
     repo = {"full_name": "zzwong/rex-ox"}
     ci_run = dict(id=123, run_number=10, run_attempt=2, head_sha=sha, head_branch=tag, event="push",
-                  status="completed", conclusion="success", path=".github/workflows/ci.yml",
+                  status="completed", conclusion="success", run_started_at="2026-01-01T00:00:00Z",
+                  path=".github/workflows/ci.yml",
                   repository=repo, head_repository=repo)
 
     @staticmethod
@@ -1413,9 +1414,10 @@ case ${*: -1} in
 esac
 ''')
 
-    def check_ci(self, tag=None, sha=None, *, admitted=(), success=True):
+    def check_ci(self, tag=None, sha=None, *, admitted=(), success=True, pin=False):
         (self.temp / "ci-listed").unlink(missing_ok=True)
-        return self.invoke("require-tag-ci.sh", tag or self.tag, sha or self.sha, *admitted, success=success)
+        options = ["--pin"] if pin else []
+        return self.invoke("require-tag-ci.sh", *options, tag or self.tag, sha or self.sha, *admitted, success=success)
 
     def test_pins_latest_run_and_current_attempt_across_pages(self):
         older = self.ci_run | {"run_number": 9, "id": 122, "run_attempt": 5}
@@ -1457,7 +1459,8 @@ esac
 
     def test_requires_both_successful_jobs_from_that_attempt(self):
         for job in ({"status": "queued", "conclusion": None}, {"conclusion": "failure"}, {"conclusion": "skipped"},
-                    {"run_attempt": 3}, {"run_attempt": None}, {"run_id": 124}, {"head_sha": "b" * 40}):
+                    {"conclusion": "cancelled"}, {"completed_at": None}, {"run_attempt": 3}, {"run_attempt": None},
+                    {"run_id": 124}, {"head_sha": "b" * 40}):
             with self.subTest(job=job):
                 self.env["CI_JOBS"] = self.pages("jobs", [self.jobs[0], self.jobs[1] | job])
                 self.assertIn("pass both checks and dependencies", self.check_ci(success=False).stderr)
@@ -1482,11 +1485,41 @@ esac
                 self.env["CI_AGAIN"] = self.pages("workflow_runs", [self.ci_run | update])
                 self.assertIn("latest CI run or attempt changed", self.check_ci(success=False).stderr)
 
-    def test_full_rerun_cannot_admit_ci_that_passed_after_original_dispatch(self):
-        for completion in ("2026-01-01T00:00:02Z", "2026-01-01T00:00:03Z", None):
-            with self.subTest(completion=completion):
-                self.env["CI_JOBS"] = self.pages("jobs", [self.jobs[0], self.jobs[1] | {"completed_at": completion}])
-                self.assertIn("Both tag CI jobs must pass before dispatch", self.check_ci(success=False).stderr)
+    def test_can_pin_pending_ci_but_not_authorize_manifests_until_both_jobs_pass(self):
+        for status in ("queued", "in_progress"):
+            with self.subTest(status=status):
+                run = self.ci_run | {"status": status, "conclusion": None}
+                self.env |= {"CI_LIST": self.pages("workflow_runs", [run]), "CI_CURRENT": json.dumps(run),
+                             "CI_JOBS": self.pages("jobs", [])}
+                self.check_ci(pin=True)
+                self.assertIn("pinned for build only", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
+                output = Path(self.env["GITHUB_OUTPUT"])
+                self.assertEqual(output.read_text(), "ci_run=123\nci_attempt=2\n")
+                output.unlink()
+                self.check_ci(admitted=("123", "2"), success=False)
+                self.assertFalse(output.exists())
+        self.env |= {"CI_LIST": self.pages("workflow_runs", [self.ci_run]), "CI_CURRENT": json.dumps(self.ci_run)}
+        self.check_ci(admitted=("123", "2"), success=False)
+        self.env["CI_JOBS"] = self.pages("jobs", [job | {"completed_at": "2026-01-01T00:00:05Z"} for job in self.jobs])
+        self.check_ci(admitted=("123", "2"))
+
+    def test_pin_refuses_unsuccessful_or_changed_attempts(self):
+        for conclusion in ("failure", "skipped", "cancelled", None):
+            with self.subTest(conclusion=conclusion):
+                run = self.ci_run | {"conclusion": conclusion}
+                self.env |= {"CI_LIST": self.pages("workflow_runs", [run]), "CI_CURRENT": json.dumps(run)}
+                self.check_ci(pin=True, success=False)
+        self.env["CI_LIST"] = self.pages("workflow_runs", [self.ci_run])
+        self.env["CI_CURRENT"] = json.dumps(self.ci_run | {"run_attempt": 3})
+        self.check_ci(pin=True, success=False)
+
+    def test_full_rerun_cannot_admit_ci_started_after_original_dispatch(self):
+        for start in ("2026-01-01T00:00:02Z", "2026-01-01T00:00:03Z", None):
+            with self.subTest(start=start):
+                run = self.ci_run | {"run_started_at": start}
+                self.env |= {"CI_LIST": self.pages("workflow_runs", [run]), "CI_CURRENT": json.dumps(run)}
+                self.check_ci(pin=True, success=False)
+                self.check_ci(admitted=("123", "2"), success=False)
 
     def test_recheck_never_substitutes_another_successful_run_or_attempt(self):
         for admitted in (("123", "1"), ("122", "2"), ("123", "")):

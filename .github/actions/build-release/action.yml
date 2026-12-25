@@ -17,7 +17,7 @@ inputs:
     description: CI run ID for the exact tag push.
     required: true
   ci-attempt:
-    description: Successful attempt of that CI run.
+    description: Attempt that must pass before signing approval.
     required: true
   source-attempt:
     description: Build run attempt that admitted the tag.
