@@ -80,9 +80,12 @@ in the relay's welcome record.
 
 ## Results
 
-The wire runs used one fresh headless lab per row on Linux x86-64 with
-Python 3.14.8. The clients in this table are the two raw control peers,
-not the shipped frontends. Each count pair is A / B.
+The wire runs used one fresh headless lab per pin on Linux x86-64 with
+Python 3.14.8, and 3.14.10 for the last two rows. The clients in this table
+are the two raw control peers, not the shipped frontends. Each count pair
+is A / B. The command above runs each build at one pin. For r69 through r72
+on 1.1.0-snapshot.3811, that pin was lowered in the probe's `FIXTURES`
+table.
 
 | Rex Server | Selected revision | Focused BEL | Background ST | BEL after data resume¹ | `clipboard_written` on write | Markers before `exec` | Markers after `exec` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -90,15 +93,17 @@ not the shipped frontends. Each count pair is A / B.
 | `1.0.1` (stable) | r31, default | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
 | `1.0.2-snapshot.3468` | r55, default | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
 | `1.1.0-preview.1` | r57, default | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
+| `1.1.0-preview.4` | r69, default | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
+| `1.1.0-snapshot.3811` | r69–r72, capped; r73, default | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
 
 ¹ A saw the query live. Only B resumed. B received the query once after
 reconnect and kept its original stream nonce.
 
-Across 12 query samples, neither peer saw a control request, a
+Across 30 query samples, neither peer saw a control request, a
 clipboard event or an extra in-band record tied to the read. The source
 counted zero input bytes in every 200 ms sample, before any markers. The
 synthetic write appeared once in each stream and produced one
-`clipboard_written` per peer on all four builds.
+`clipboard_written` per peer at every pin in the table.
 
 In the separate stable 1.0.1 run, `rex-tui` selected r31. One data connection
 carried all three markers with no reconnect during the sample. The inner
@@ -164,7 +169,7 @@ notices, announcements and evidence.
 
 ## Limits
 
-The wire probe covers only these four pins. Silence through a control
+The wire probe covers only the pins in the table. Silence through a control
 reply and short PTY samples do not prove what every build emits after
 those bounds. The TUI run covers one foreground BEL query, not every
 terminal, multiplexer, or transport. The GUI spot checks cover X11, not

@@ -750,7 +750,8 @@ Run the matrix from the repository root with Bash and `REX_FIXTURES` set:
 ```bash
 export TMPDIR=$(mktemp -d /var/tmp/rex-pane.XXXXXXXX)
 for row in '1.0.1 30 31' '1.0.2-snapshot.3468 47 55' \
-           '1.1.0-preview.1 55 57' '1.1.0-snapshot.3518 55 57'; do
+           '1.1.0-preview.1 55 57' '1.1.0-snapshot.3518 55 57' \
+           '1.1.0-preview.4 69 69' '1.1.0-snapshot.3811 69 73'; do
     read -r build first last <<< "$row"
     for ((pin=first; pin<=last; pin++)); do
         tools/lab/pane_host_probe.py "x-pane-$build-r$pin" \
@@ -1245,14 +1246,22 @@ beside that fixture's `rex` as
 `$REX_FIXTURES/1.0.2-snapshot.3416/rex-net-tailscale` and check its
 SHA-256 before use.
 
+A newer server can refuse an older plugin. For 1.1.0-snapshot.3811, use
+the `rex-net-tailscale` from the same archive, SHA-256
+`485dd4248a29012617d04832b9605357c5dadc387709a48d384c355697b93cc6`. The
+probe below doesn't fail when a plugin does, so check that its last INFO
+line says `needs_login`.
+
 `network_plugin_probe.py` starts a lab server listening at `lab://alpha`
 through `rex-net-lab`, with `rex-net-beta` installed for dials only. It
 reads the same replies at each pinned revision, dials each plugin with
 `GET /api/net/dial`, and checks that `network_plugins` and
 `network_plugins_changed` appear from r53 and that nothing else differs.
-Each check prints one JSON line with PASS or FAIL. `--out` keeps the
-replies and events, with error text and sign-in links replaced by
-`<text>`.
+r72 moves the block actions in `block_creator.list` and `help.all`. The
+probe compares those only between pins on the same side of r72, and the
+rest of both replies at every pin. Each check prints one JSON line with
+PASS or FAIL. `--out` keeps the replies and events, with error text and
+sign-in links replaced by `<text>`.
 
 ```sh
 tools/lab/network_plugin_probe.py plugins --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" \
@@ -1283,8 +1292,10 @@ events it receives. It then writes a policy that turns off anonymous
 callers and network plugins, waits up to 150 seconds for the server to
 close the TCP listener, and reads everything again. It checks that the
 `network_plugins` rule appears only from r57, that the listener leaves
-`listeners`, and that nothing else differs from the lowest pin. Each check
-prints one JSON line with PASS or FAIL, and `--out` keeps the replies.
+`listeners`, and that nothing else differs from the lowest pin. It treats
+the block actions that r72 moves as the network plugin probe does. Each
+check prints one JSON line with PASS or FAIL, and `--out` keeps the
+replies.
 
 ```sh
 tools/lab/device_policy_probe.py policy --rex "$REX_FIXTURES/1.1.0-preview.1/rex" \
@@ -3419,14 +3430,15 @@ stop at teardown; review captured images and clips before sharing.
 Use the verified Linux x86-64 fixtures above. The probe confirms the exact
 control revision and drives the terminal method and its byte streams
 without a display. It starts a fresh lab for each run and a separate
-`NAME-up` lab for the legacy interruption comparison at r31, r55 and r57.
+`NAME-up` lab for the legacy interruption comparison at r31 and from r55.
 Use a fresh name and keep `TMPDIR` short and private:
 
 ```bash
 export TMPDIR=$(mktemp -d /var/tmp/rex-drop.XXXXXXXX)
 for row in '1.0.1 31' '1.0.2-snapshot.3416 49 50' \
            '1.0.2-snapshot.3468 48 49 50 51 52 55' \
-           '1.1.0-snapshot.3518 57' '1.1.0-snapshot.3555 57'; do
+           '1.1.0-snapshot.3518 57' '1.1.0-snapshot.3555 57' \
+           '1.1.0-preview.4 69' '1.1.0-snapshot.3811 69 70 71 72 73'; do
     read -r build pins <<< "$row"
     for pin in $pins; do
         tools/lab/terminal_drop_probe.py "x-drop-${build##*.}-$pin" \
@@ -3443,9 +3455,9 @@ row without `drop`. From r51 it sends three files, a nested folder and
 For cancellation, each method runs first in its own lab. The probe
 records the server lock entries before the transfer, interrupts the
 second stream and checks both PTYs and the directory tree at one and
-65 seconds. At r55 and r57, it also drops a file at a Bash prompt and
-checks whether a drop with mixed path hints creates a directory before
-any stream opens.
+65 seconds. From r55, it also drops a file at a Bash prompt and checks
+whether a drop with mixed path hints creates a directory before any
+stream opens.
 
 The JSON lines record copy locations, byte and PTY checks, close codes
 and directory counts. The probe checks for remaining processes and
