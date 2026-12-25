@@ -539,15 +539,16 @@ stays silent without replying, the action can still wait out its timeout and
 return `why: "timeout"`.
 
 `rex-gui` keeps one question open and up to 16 waiting. `rex-tui` keeps
-one. A client without room declines another question with the error code
-`conflict` at r73 and `not_supported` below it. If no other app can
-answer, the script then gets `why: "busy"` or `why: "unsupported"`. No
-revision covers this use of `conflict`. Snapshot.3811 turned it into
-`busy` at every pin from r69, and preview.4 turned it into `failed`. So
-the clients send it only at a revision that preview.4 can't select. In the
-lab, a second question to `rex-tui` and the eighteenth to `rex-gui`
-returned `busy` at r73 and `unsupported` at r72. Preview.4 didn't send an
-app a second question. It told the second script `busy` itself.
+one. Stable 1.0.1 at r20, r24 and r31 and preview.4 at r69 sent an app one
+question at a time, and told a second script `why: "busy"` themselves.
+Snapshot.3811 sent an app both questions at every pin from r69. A client
+without room for a question declines it with the error code `conflict` at
+r73 and `not_supported` below it. No revision covers this use of
+`conflict`. Snapshot.3811 turned it into `busy` at every pin from r69, and
+the two older builds turned it into `failed`. So the clients send it only
+at a revision that those builds can't select. In the lab, a second question
+to `rex-tui` and the eighteenth to `rex-gui` returned `busy` on
+snapshot.3811 at r73 and `unsupported` at r72.
 
 Revisions 18 and 19 add nothing to those calls and events besides
 `focus_history.reverse` (see the
