@@ -57,13 +57,13 @@ previous package file. Close both clients and repeat the build and
 The x86-64 check used two Arch containers with pacman 7.1.0. One built
 the packages and a fresh one installed them. The container normally
 excludes documentation. The check enabled it for the file audit. With
-both release archives verified, makepkg built 1.9.0 and 1.10.0. Pacman
+both release archives verified, makepkg built 1.10.0 and 1.11.0. Pacman
 refused to overwrite an unmanaged executable, then installed, upgraded,
 downgraded and removed the package with the settings fixture intact.
 Each audit found 41 files and no changes. The package owned all of its
 files, the shared libraries of both clients resolved, and the installed
-1.10.0 desktop entry passed validation. The installed binaries matched
-their release archives. Both clients reported `1.10.0 (87c844f)` after a
+1.11.0 desktop entry passed validation. The installed binaries matched
+their release archives. Both clients reported `1.11.0 (1a6cd2b)` after a
 clean install and after the upgrade. Launcher and live session checks
 were not repeated; they were last run with 1.4.0 on X11 and GNOME
 Wayland with Rex Server 1.0.1. Other architectures have no
