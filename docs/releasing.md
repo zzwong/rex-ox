@@ -274,7 +274,8 @@ comparison to show no changes before proceeding:
 
 ```sh
 git diff --exit-code "$candidate_sha" "$sha" -- \
-    .github/ scripts/release/ scripts/qualify-linux-deb.sh
+    .github/ scripts/release/ scripts/qualify-linux-deb.sh \
+    scripts/smoke-linux-package.sh
 ```
 
 The candidate qualifies only what it built. The final commit, installer

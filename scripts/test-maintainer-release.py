@@ -1077,7 +1077,8 @@ shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualifica
                              "PACKAGE_SHA": "a" * 40, "GITHUB_RUN_ID": "145", "GITHUB_RUN_ATTEMPT": "2",
                              "HOSTED_RELEASE_DRY_RUN": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
                              "GITHUB_REF_TYPE": "branch", "GITHUB_REF": "refs/heads/fixture", "GITHUB_SHA": "a" * 40,
-                             "TAG": "", "QUALIFICATION_FIXTURE": str(runner / receipt.DEB_QUALIFICATION),
+                             "TAG": "", "GITHUB_OUTPUT": str(runner / "step-output"),
+                             "QUALIFICATION_FIXTURE": str(runner / receipt.DEB_QUALIFICATION),
                              "EXPECTED_DEB_ARCH": deb_arch, "BASELINE_PINS": json.dumps(baseline_pins(deb_arch))}
                 self.invoke(str(hosted), "deb-baseline")
                 record = write_deb_qualification(runner, self.env, arch)
