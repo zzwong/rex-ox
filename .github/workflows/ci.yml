@@ -107,6 +107,25 @@ jobs:
           sudo swapon /ci-swapfile
           free -m
 
+      - name: Identify the hosted image
+        id: image
+        if: runner.environment == 'github-hosted'
+        run: |
+          if [[ -n ${ImageVersion:-} ]]; then
+            echo "key=rex-ox-debs-$ImageOS-$ImageVersion-${{ hashFiles('scripts/ci.sh') }}" >> "$GITHUB_OUTPUT"
+            echo "CI_DEB_DIR=$RUNNER_TEMP/ci-debs" >> "$GITHUB_ENV"
+          fi
+
+      - name: Restore Ubuntu packages for this image
+        id: debs
+        if: steps.image.outputs.key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.image.outputs.key }}
+          path: |
+            ${{ runner.temp }}/ci-debs/*.deb
+            ${{ runner.temp }}/ci-debs/SHA256SUMS
+
       # Overlap the setup with cache restores.
       - name: start setup in the background
         run: |
@@ -138,6 +157,10 @@ jobs:
           key: rex-ox-${{ runner.environment }}-vt-v1-ubuntu24-x64-${{ steps.vt.outputs.key }}
           path: ${{ steps.vt.outputs.path }}
 
+      - name: Identify the dependency graph
+        id: graph
+        run: scripts/ci.sh target-key >> "$GITHUB_OUTPUT"
+
       # The compiled dependencies. This is actions/cache rather than
       # Swatinem/rust-cache because rust-cache asks rustc for its key, which
       # would hold the restore until the toolchain is installed, and it
@@ -147,11 +170,10 @@ jobs:
         id: restore-target
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # v2 also contains the core + TUI feature resolution.
-          key: rex-ox-${{ runner.environment }}-target-v2-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'vendor/**', '.github/ci-test.toml') }}
+          key: rex-ox-${{ runner.environment }}-target-v3-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.graph.outputs.cargo }}-${{ hashFiles('**/Cargo.toml', '!Cargo.toml', 'vendor/**', '.github/ci-test.toml') }}
           restore-keys: |
+            rex-ox-${{ runner.environment }}-target-v3-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-
             rex-ox-${{ runner.environment }}-target-v2-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-
-            rex-ox-${{ runner.environment }}-target-v1-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
@@ -178,6 +200,17 @@ jobs:
       - name: Build and test dependencies
         timeout-minutes: 25
         run: scripts/ci.sh wait packages
+
+      - name: Save Ubuntu packages for this image
+        if: >-
+          matrix.part == 'workspace' && steps.image.outputs.key != '' && steps.debs.outputs.cache-hit != 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.image.outputs.key }}
+          path: |
+            ${{ runner.temp }}/ci-debs/*.deb
+            ${{ runner.temp }}/ci-debs/SHA256SUMS
 
       - name: Build libghostty-vt
         if: steps.restore-vt.outputs.cache-hit != 'true'
