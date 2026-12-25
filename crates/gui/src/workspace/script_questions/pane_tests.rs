@@ -33,6 +33,7 @@ fn a_pane_question_uses_the_tab_window_and_cancels_on_restore() {
                     show_test_snapshot(ws, view());
                     let presenter = ws.open_test_presenter("two", cx);
                     let token = ws.presented_tab("two").unwrap();
+                    ws.with_surface(SurfaceKey::Presenter(token), |ws| ws.surface.window_active = true);
                     ask(ws, "fixture", "b2", window, cx);
                     assert!(!ws.has_waiting_question());
                     assert!(!ws.has_script_question_card());
@@ -120,6 +121,107 @@ fn a_presenter_waits_for_typing_and_leaves_the_main_editor_alone() {
 }
 
 #[::core::prelude::v1::test]
+fn a_waiting_and_open_question_tracks_its_original_block() {
+    with_test_workspace_at(
+        module_path!(),
+        "a_waiting_and_open_question_tracks_its_original_block",
+        "/lab/question.sock",
+        |owner, cx| {
+            tests::allow_local_questions();
+            owner
+                .update(cx, |ws, window, cx| {
+                    let (_rt, _, _peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                    let mut layout = view();
+                    layout["windows"][1]["label"] = Value::Null;
+                    show_test_snapshot(ws, layout.clone());
+                    ask(ws, "fixture", "b2", window, cx);
+                    assert_eq!(ws.waiting_question_label().unwrap(), "Question from Tab 2 · Notes");
+                    layout["revision"] = json!(3);
+                    layout["windows"].as_array_mut().unwrap().reverse();
+                    show_test_snapshot(ws, layout.clone());
+                    assert_eq!(ws.waiting_question_label().unwrap(), "Question from Tab 1 · Notes");
+                    assert!(ws.open_waiting_question(window, cx));
+                    layout["revision"] = json!(4);
+                    layout["windows"][0]["label"] = json!("Drafts");
+                    show_test_snapshot(ws, layout);
+                    ws.settle_prompts(window, cx);
+                    assert!(ws.palette.as_ref().unwrap().section_in(ws).unwrap().ends_with("Drafts · Notes"));
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_visible_sibling_cannot_take_the_keyboard() {
+    with_test_workspace_at(
+        module_path!(),
+        "a_visible_sibling_cannot_take_the_keyboard",
+        "/lab/question.sock",
+        |owner, cx| {
+            tests::allow_local_questions();
+            owner.update(cx, |ws, window, cx| {
+            let (_rt, _, _peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+            let mut layout = view();
+            let layer = &mut layout["windows"][0]["layers"][0];
+            layer["layout"] = json!({"split":{"direction":"horizontal", "before":{"block_id":"b1"}, "after":{"block_id":"b3"}}});
+            layer["blocks"].as_array_mut().unwrap().push(json!({"block_id":"b3", "label":"Files"}));
+            show_test_snapshot(ws, layout);
+            ws.surface.window_active = true;
+            ws.surface.focus.focus(window, cx);
+            ask(ws, "fixture", "b3", window, cx);
+            assert!(!ws.has_script_question_card());
+            assert!(ws.has_waiting_question());
+            assert!(ws.open_waiting_question(window, cx));
+            assert!(ws.has_script_question_card());
+        }).unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_waiting_shortcut_returns_to_the_open_tab_card() {
+    use gpui_kit::AppContext;
+    crate::workspace::tests::with_test_clipboard_workspace_at(
+        module_path!(),
+        "a_waiting_shortcut_returns_to_the_open_tab_card",
+        "/lab/question.sock",
+        |owner, app| {
+            tests::allow_local_questions();
+            let (_rt, _peer, presenter) = app.update(|cx| {
+                owner
+                    .update(cx, |ws, window, cx| {
+                        let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                        show_test_snapshot(ws, view());
+                        let presenter = ws.open_test_presenter("two", cx);
+                        let token = ws.presented_tab("two").unwrap();
+                        ws.with_surface(SurfaceKey::Presenter(token), |ws| ws.surface.window_active = true);
+                        ask(ws, "fixture", "b2", window, cx);
+                        (rt, peer, presenter)
+                    })
+                    .unwrap()
+            });
+            app.update(|cx| cx.update_window(presenter, |_, window, cx| window.draw(cx).clear(cx)).unwrap());
+            app.update(|cx| owner.update(cx, |_, window, _| window.activate_window()).unwrap());
+            app.update(|cx| {
+                owner
+                    .update(cx, |ws, window, cx| {
+                        let request = json!({"call_id":"second", "prompt":{"kind":"input"}});
+                        ws.prompt_requested(ws.accepted_epoch(), &request, Instant::now(), window, cx);
+                        assert!(ws.has_waiting_question());
+                        assert!(ws.open_waiting_question(window, cx));
+                        assert!(ws.palette.is_none());
+                        assert_eq!(ws.script_questions.queue.shown.as_ref().unwrap().call.id, "question");
+                        assert_eq!(ws.script_questions.queue.waiting.front().unwrap().call.id, "second");
+                    })
+                    .unwrap()
+            });
+            app.update(|cx| assert_eq!(cx.active_window(), Some(presenter)));
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_float_asks_inline_unless_hidden_or_from_another_session() {
     with_test_workspace_at(
         module_path!(),
@@ -134,6 +236,9 @@ fn a_float_asks_inline_unless_hidden_or_from_another_session() {
                     let layer = json!({"kind":"floating", "layer_id":"notes", "layout":{"block_id":"b3"},
                         "blocks":[{"block_id":"b3", "label":"Notes"}]});
                     view["windows"][0]["layers"].as_array_mut().unwrap().push(layer);
+                    view["windows"][0]["focused_block_id"] = json!("b3");
+                    ws.surface.window_active = true;
+                    ws.surface.focus.focus(window, cx);
                     show_test_snapshot(ws, view.clone());
                     ask(ws, "fixture", "b3", window, cx);
                     assert!(ws.has_script_question_card());

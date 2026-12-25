@@ -260,6 +260,7 @@ impl Workspace {
         self.refresh_anything_items(cx);
         let mut look = crate::anything::Look::of(self, now);
         let availability = self.palette_availability();
+        let heading = self.palette.as_ref()?.section_in(self);
         let reply_notice = self.script_question_reply_notice();
         let submitting = self.script_question_submitting();
         let context_ids: Vec<_> = self
@@ -598,7 +599,7 @@ impl Workspace {
             .opacity(body_opacity)
             .pt(px(FIELD_GAP))
             .pb(px(LIST_PAD))
-            .children(p.section().map(|s| section(s, theme)))
+            .children(heading.map(|s| section(s, theme)))
             .children(p.browse_hint.map(|hint| section(hint.into(), theme)))
             .when_some(
                 match &p.mode {

@@ -30,12 +30,18 @@ impl Palette {
         }
     }
 
+    pub(crate) fn section_in(&self, ws: &crate::workspace::Workspace) -> Option<SharedString> {
+        if let Some(asking) = &self.prompt
+            && let Some(pane) = &asking.prompt.pane
+        {
+            return Some(format!("From {} · {}", asking.host, pane.label(ws.question_view())).into());
+        }
+        self.section()
+    }
+
     pub(super) fn section(&self) -> Option<SharedString> {
         match self.mode {
-            Mode::Prompt(_) => self.prompt.as_ref().map(|asking| match &asking.prompt.pane {
-                Some(pane) => format!("From {} · {}", asking.host, pane.label).into(),
-                None => format!("From {}", asking.host).into(),
-            }),
+            Mode::Prompt(_) => self.prompt.as_ref().map(|asking| format!("From {}", asking.host).into()),
             Mode::Dirs(purpose) if purpose.transfers() => {
                 let bound = self.browse.as_ref()?.bound.as_ref()?;
                 let host = bound.binding.host.as_str();
