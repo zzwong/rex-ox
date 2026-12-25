@@ -40,6 +40,9 @@ tools/lab/focus_report_probe.py focus-r69 --rex "$REX_FIXTURES/1.1.0-preview.4/r
 for pin in 69 70 71 72 73; do
     tools/lab/focus_report_probe.py "focus-new-r$pin" --rex "$REX_FIXTURES/1.1.0-snapshot.3811/rex" --revision "$pin"
 done
+for pin in 73 74; do
+    tools/lab/focus_report_probe.py "focus-3842-r$pin" --rex "$REX_FIXTURES/1.1.0-snapshot.3842/rex" --revision "$pin"
+done
 python3 -I -B -m unittest discover -s tools/lab -p test_focus_report_probe.py
 ```
 
@@ -65,6 +68,7 @@ selection and owners throughout the two addressed peer orders.
 | `1.1.0-preview.1` | r57 | 44/44 | 116 |
 | `1.1.0-preview.4` | r69 | 44/44 | 116 |
 | `1.1.0-snapshot.3811` | r69–r73 | 44/44 at each pin | 116 at each pin |
+| `1.1.0-snapshot.3842` | r73–r74 | 44/44 at each pin | 116 at each pin |
 
 `I` means `ESC [ I`, `O` means `ESC [ O` and `-` means no focus bytes.
 Panes not named in the result were silent. These results matched at every

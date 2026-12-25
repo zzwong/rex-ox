@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Changed
+
+- Both clients now offer Rex API r74. When a pane asks a question, both clients identify it. `rex-gui` shows the question in the window showing the pane. A question from a hidden pane waits without switching tabs.
+
 ## [1.11.0] - 2026-12-25
 
 ### Changed

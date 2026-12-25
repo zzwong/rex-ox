@@ -496,6 +496,10 @@ when the script allows free text. Typed and pasted text is masked. Backspace
 removes the last character and Ctrl+U clears the field, including any initial
 value. Keys and pastes are local while the question is open.
 
+From Rex API r74, when a pane asks a question in the app, the question
+also shows the tab and pane below the host. If `rex-tui` can't find the
+pane in this session, it shows the end of the pane ID instead.
+
 A pick lists up to 2,000 items and scrolls ten rows at a time. Use a known icon
 name, such as `folder`, to draw a one-cell symbol beside the item's title.
 The icon column stays one cell wide even where the terminal treats
