@@ -311,22 +311,7 @@ fn action_follows_click(name: &str, announced: bool) {
     });
 }
 
-#[test]
-fn an_action_after_a_relative_move_stays_with_rex() {
-    with_lab("an_action_after_a_relative_move_stays_with_rex", |handle, cx, mut lab| {
-        handle
-            .update(cx, |ws, _, _| {
-                show_two_panes(ws);
-                ws.submit_focus(FocusRequest::NextPane { wrap: true });
-            })
-            .unwrap();
-        run(handle, cx, "ask");
-        let rpc = lab.next();
-        assert_eq!(rpc["method"], "session.focus_next_pane", "{rpc}");
-        let rpc = lab.next();
-        assert_eq!((&rpc["method"], &rpc["payload"]["block_id"]), (&json!("client.action"), &json!("b1")), "{rpc}");
-    });
-}
+mod focus;
 
 #[test]
 fn an_action_during_a_session_switch_is_not_sent_to_the_old_pane_directly() {
