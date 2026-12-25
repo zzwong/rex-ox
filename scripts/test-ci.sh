@@ -296,6 +296,14 @@ check_test_commands() {
 tui_nextest='nextest run --config .github/ci-test.toml --locked -p rex-core -p rex-tui -j 24'
 check_test_commands 0 "$cargo_calls" test full
 check_test_commands 23 "$nextest_call" test full
+for shard in 1 2 3 4; do
+    gui_call="$nextest_call --bin rex-gui --partition hash:$shard/4"
+    check_test_commands 0 "$gui_call" "gui-$shard"
+    check_test_commands 23 "$gui_call" "gui-$shard"
+done
+other_call="$nextest_call --lib --bin rex-tui --test *"
+check_test_commands 0 "$other_call${cargo_calls#"$nextest_call"}" test-other
+check_test_commands 23 "$other_call" test-other
 check_test_commands 0 "$tui_nextest
 test --config .github/ci-test.toml --locked --doc -p rex-core -p rex-tui" test tui
 check_test_commands 23 "$tui_nextest" test tui
@@ -313,7 +321,8 @@ check_target_build_jobs() {
         failures=$((failures + 1))
     fi
 }
-check_target_build_jobs '' 1
+RUNNER_ENVIRONMENT=github-hosted check_target_build_jobs '' 4
+RUNNER_ENVIRONMENT=repository check_target_build_jobs '' 1
 check_target_build_jobs rex-ox-lab-target-v1-primary 4
 check_target_build_jobs rex-ox-lab-target-v1-fallback 4
 

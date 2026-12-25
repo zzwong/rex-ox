@@ -166,6 +166,16 @@ def unexpected_inputs(root, source):
 
 
 class ScopeInputs(unittest.TestCase):
+    def test_workspace_test_targets(self):
+        # The GUI shards and test-other name binaries explicitly. Libraries and tests use wildcards.
+        workspace = json.loads(subprocess.check_output([
+            "cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
+        ], cwd=ROOT))
+        explicit = sorted((target["kind"], target["name"])
+                          for package in workspace["packages"] for target in package["targets"]
+                          if target["test"] and target["kind"] not in (["lib"], ["test"]))
+        self.assertEqual(explicit, [(["bin"], "rex-gui"), (["bin"], "rex-tui")])
+
     def test_workspace_inputs(self):
         files = subprocess.check_output([
             "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
