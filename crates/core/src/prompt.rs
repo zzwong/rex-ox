@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::event::ServerEvent;
 
-/// Older servers can tell the script `failed` for a `conflict` reply.
+/// No revision covers a `conflict` reply. Servers known to stop below r73 turn it into `failed`.
 const CONFLICT_REVISION: u64 = 73;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,7 +145,7 @@ pub fn decline(call_id: &str, why: &str) -> Value {
 }
 
 /// The `client.reply` payload for a prompt this client can show but has no
-/// room for now. From r73 the script gets `busy`, unless another app shows it.
+/// room for now. Servers that know `conflict` tell the script `busy`, unless another app shows it.
 pub fn decline_busy(call_id: &str, revision: u64, why: &str) -> Value {
     let mut reply = decline(call_id, why);
     if revision >= CONFLICT_REVISION {
