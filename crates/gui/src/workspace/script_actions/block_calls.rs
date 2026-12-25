@@ -1,0 +1,153 @@
+//! Direct calls of a pane's own actions. They must not hold back the text typed after them.
+
+use std::{collections::VecDeque, time::Duration};
+
+use gpui_kit::Context;
+use rex_core::{
+    block_actions::{self, BlockAction},
+    control::{self, RpcKind},
+};
+use serde_json::{Value, json};
+use tokio::time::{Instant, timeout_at};
+
+use super::super::{Msg, SurfaceKey, SurfaceTarget, Workspace, directional_hold::KEYS_NOT_SENT, presenters::Presenter};
+
+/// How long a call holds back the next one. A method that opens a text field doesn't answer until the field closes.
+const HOLDS_NEXT: Duration = Duration::from_millis(250);
+
+/// Each waiting call can add `HOLDS_NEXT`, so eight finish within about two seconds of the last key.
+const MAX_WAITING: usize = 8;
+
+pub(in crate::workspace) const TIMED_OUT: &str = "Rex ran out of time. Check for changes before trying again.";
+
+/// The connection's direct calls in key order. Rex can run two `block.method` requests out of order, so one runs at a time.
+#[derive(Default)]
+pub(in crate::workspace) struct BlockCalls {
+    /// The incarnation and connection of the call that holds back the rest.
+    running: Option<(u64, u64)>,
+    waiting: VecDeque<BlockCall>,
+}
+
+/// A call as the key chose it: later changes can drop it but never redirect it.
+struct BlockCall {
+    target: SurfaceTarget,
+    action: String,
+    found: BlockAction,
+}
+
+impl Workspace {
+    /// Takes a key bound to an action of the pane's own type. False leaves it to `client.action`.
+    pub(super) fn run_block_action(&mut self, action: &str, block: &str, held: bool, cx: &mut Context<Self>) -> bool {
+        if !self.has_current_attachment() {
+            return self.refuse_block_action(action, block, cx);
+        }
+        let Some(creator) = self.own_creator(action, block) else { return false };
+        let Some(list) = self.fresh_creator_list() else { return false };
+        let Some(found) = block_actions::for_key(list, creator, action) else { return false };
+        let Some(target) = self.presented_block_target(Presenter::Main, block) else { return false };
+        if !self.admits_block_call(&target) {
+            return true;
+        }
+        let waiting = &mut self.block_calls.waiting;
+        let repeats = held && waiting.iter().any(|call| call.action == action && call.target.block == block);
+        if !repeats && waiting.len() < MAX_WAITING {
+            waiting.push_back(BlockCall { target, action: action.to_owned(), found });
+            self.submit_block_calls();
+        }
+        true
+    }
+
+    /// Refuses an action of the pane's own type, since `client.action` could hold back typing. False when Rex's list lacks it.
+    pub(super) fn refuse_block_action(&mut self, action: &str, block: &str, cx: &mut Context<Self>) -> bool {
+        let Some(creator) = self.own_creator(action, block) else { return false };
+        if self.fresh_creator_list().is_some_and(|list| block_actions::for_key(list, creator, action).is_none()) {
+            return false;
+        }
+        self.reject_refreshing_input(cx);
+        true
+    }
+
+    /// Whether this connection, and not only an earlier one of the same client, is attached to the session.
+    pub(super) fn has_current_attachment(&self) -> bool {
+        self.forward_connection() == Some(self.last_direct_epoch())
+    }
+
+    fn own_creator(&self, action: &str, block: &str) -> Option<&str> {
+        let creator = self.snapshot().block(block)?.creator()?;
+        action.strip_prefix(creator)?.starts_with('.').then_some(creator)
+    }
+
+    fn fresh_creator_list(&self) -> Option<&Value> {
+        self.creators.fresh_list(self.forward_connection()?)
+    }
+
+    fn admits_block_call(&mut self, target: &SurfaceTarget) -> bool {
+        if target.quick_tab.is_some() {
+            return target.admits_binding(self, None);
+        }
+        target.is_current(self) && !self.refuse_below_directional_floor(SurfaceKey::Main, KEYS_NOT_SENT)
+    }
+
+    fn submit_block_calls(&mut self) {
+        while self.block_calls.running.is_none()
+            && let Some(call) = self.block_calls.waiting.pop_front()
+        {
+            if self.admits_block_call(&call.target) {
+                self.submit_block_call(call);
+            }
+        }
+    }
+
+    fn submit_block_call(&mut self, BlockCall { target, found, .. }: BlockCall) {
+        let Some(ctl) = self.installed_control() else { return };
+        let mut payload = json!({"session_id": target.session, "block_id": target.block, "method": found.method});
+        if let Some(args) = found.args {
+            payload["args"] = args;
+        }
+        let answer = ctl.request_on_connection(target.connection, "block.method", payload);
+        let held_until = Instant::now() + HOLDS_NEXT;
+        let link = (self.incarnation(), target.connection);
+        self.block_calls.running = Some(link);
+        let messages = self.msg_tx.clone();
+        self.rt.spawn(async move {
+            tokio::pin!(answer);
+            let early = timeout_at(held_until, &mut answer).await;
+            let _ = messages.send(Msg::SubmitSurface(Box::new(move |ws| {
+                // A call on an earlier connection holds nothing back.
+                if ws.block_calls.running.take_if(|running| *running == link).is_some() {
+                    ws.submit_block_calls();
+                }
+            })));
+            let result = match early {
+                Ok(result) => result,
+                Err(_) => answer.await,
+            };
+            if let Err(error) = result
+                && let Some(text) = refusal(found.title.as_deref(), &error)
+            {
+                let _ = messages.send(Msg::Status(text));
+            }
+        });
+    }
+}
+
+/// What to say when Rex refuses a block action. A field can stay open past the deadline, so no answer isn't a refusal.
+fn refusal(title: Option<&str>, error: &anyhow::Error) -> Option<String> {
+    if control::is_outcome_unknown(error) {
+        return None;
+    }
+    if control::rpc_error_kind(error) == Some(RpcKind::TimedOut) {
+        return Some(TIMED_OUT.to_owned());
+    }
+    let reason = match control::rpc_error(error) {
+        // Rex can repeat the code at the start of its message.
+        Some((code, message)) => {
+            message.strip_prefix(code).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(message).to_owned()
+        }
+        None => format!("{error:#}"),
+    };
+    Some(title.map_or_else(|| reason.clone(), |title| format!("{title}: {reason}")))
+}
+
+#[cfg(test)]
+mod tests;

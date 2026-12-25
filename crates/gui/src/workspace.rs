@@ -62,6 +62,7 @@ mod control_state;
 pub use control_state::Link;
 pub(crate) use control_state::RESTORED;
 use control_state::{Back, ControlState};
+mod creator_list;
 mod directional_hold;
 mod displayed;
 mod group_undo_input;
@@ -461,6 +462,7 @@ pub struct Workspace {
     keymap_changed_pending: Option<(String, Option<String>)>,
     /// The block creators the server last listed on the current connection.
     creators: rex_core::refresh::CreatorCache,
+    block_calls: script_actions::block_calls::BlockCalls,
     pub key_state: crate::server_keymap::KeyState,
     key_repeat: Option<(RepeatKey, KeyRepeat)>,
     key_press_generation: u64,
@@ -726,7 +728,8 @@ impl Workspace {
         self.sync_pane_availability_control();
         self.bind_clipboard(instance_id.as_deref().unwrap_or_default(), connection, cx);
         self.fetch_pane_drop_methods();
-        self.observe_creators();
+        // A key bound to a block's action needs the list before anything else asks for it.
+        self.ensure_creator_list();
         if self.palette.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Commands) {
             self.probe_server_restart(cx);
             self.probe_transfer_support(cx);

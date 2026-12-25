@@ -11,6 +11,7 @@ use crate::workspace::{
     FocusCompletion, Msg, SurfaceKey, Workspace,
     directional_hold::KEYS_NOT_SENT,
     keyboard::PressId,
+    pane_focus::FocusReply,
     presenters::{Presenter, ResolvedScope, layer_contains},
 };
 
@@ -92,17 +93,21 @@ impl SurfaceTarget {
         // This binding's own pending focus receipt should not count as a competing choice.
         let own = focus.reply.subscribe();
         submit_surface(messages, move |ws| {
-            let current = self.is_current(ws)
-                && self.quick_tab.as_deref().is_some_and(|tab| ws.server_stage_focus_matches(tab, &self.block))
-                && ws.pending_pane_focus().is_none_or(|pending| pending.revision.same_channel(&own))
-                && !ws.refuse_below_directional_floor(self.surface_key(), KEYS_NOT_SENT);
-            let answer = current.then(request).flatten();
+            let answer = self.admits_binding(ws, Some(&own)).then(request).flatten();
             if answer.is_none() {
                 ws.clear_repeat_for_press(press);
             }
             answer
         })
         .await
+    }
+
+    /// Whether a binding may still go to this pane, showing the notice if a late focus move refuses it.
+    pub(in crate::workspace) fn admits_binding(&self, ws: &mut Workspace, own: Option<&FocusReply>) -> bool {
+        self.is_current(ws)
+            && self.quick_tab.as_deref().is_some_and(|tab| ws.server_stage_focus_matches(tab, &self.block))
+            && ws.pending_pane_focus().is_none_or(|pending| own.is_some_and(|own| pending.revision.same_channel(own)))
+            && !ws.refuse_below_directional_floor(self.surface_key(), KEYS_NOT_SENT)
     }
 
     pub(in crate::workspace) fn is_current(&self, ws: &Workspace) -> bool {
@@ -259,10 +264,7 @@ impl Workspace {
             return None;
         }
         // A relative focus operation has not named a pane yet. Never fall back to server focus.
-        if self.main_window_input_pending()
-            || self.pending_pane_focus().is_some_and(|focus| focus.block.is_none())
-            || self.focus_order.pane_input_pending(self.accepted_epoch())
-        {
+        if self.main_window_input_pending() || self.input_pane_unnamed() {
             return None;
         }
         self.surface_target(Presenter::Main, self.chosen_pane()?)

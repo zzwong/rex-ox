@@ -427,6 +427,7 @@ impl Workspace {
         self.clear_shortcut_sequence();
         self.connection_receipt.observe(ReceiptTransition::Disconnected, cx);
         self.ordered_tx = None;
+        self.block_calls = Default::default();
         self.pane_drop_methods = None;
         self.pane_drop_pending = Default::default();
         self.for_each_surface(|ws| ws.surface.tiled_drop_presentation = tiled_drag::Presentation::default());

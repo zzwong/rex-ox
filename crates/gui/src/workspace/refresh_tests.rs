@@ -324,14 +324,12 @@ fn creator_notifications_refresh_the_list_and_block_a_missing_creator() {
             let mut f = Fixture::open(handle, app);
             app.update(|cx| {
                 f.workspace.update(cx, |ws, _| {
-                    ws.observe_creators();
+                    ws.ensure_creator_list();
                 });
             });
-            f.expect_quiet();
-
-            f.deliver_event(app, 1, creators_event(1));
             let first = f.next_request();
             assert_eq!(first["method"], "block_creator.list");
+            f.deliver_event(app, 1, creators_event(1));
             f.deliver_event(app, 2, creators_event(1));
             f.deliver_event(app, 3, creators_event(1));
             f.expect_quiet();
@@ -386,10 +384,13 @@ fn below_r43_uses_creator_changed_and_ignores_the_generation_event() {
             app.update(|cx| {
                 f.workspace.update(cx, |ws, _| {
                     assert_eq!(ws.current_control_revision(), Some(42));
-                    ws.observe_creators();
+                    ws.ensure_creator_list();
                 });
             });
-            f.expect_quiet();
+            let first = f.next_request();
+            assert_eq!(first["method"], "block_creator.list");
+            f.reply(&first, 1, json!({"creators":[]}));
+            f.deliver_message(app);
             f.deliver_event(app, 1, creators_event(2));
             f.expect_quiet();
             let creator_changed = json!({"type":"session_event","payload":{

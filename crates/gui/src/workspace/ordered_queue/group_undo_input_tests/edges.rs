@@ -1,5 +1,5 @@
 use super::*;
-use crate::history::Direction;
+use crate::{history::Direction, workspace::script_actions::ActionOrigin};
 
 fn second_undo(lab: &mut Lab) -> Value {
     let first = lab.undo();
@@ -43,6 +43,48 @@ fn fresh_key_after_return_but_before_return_view() {
         lab.key(None, "a", "press");
         lab.quiet();
     });
+}
+
+#[test]
+fn a_key_sequence_does_not_act_on_a_pane_shown_only_during_the_undo() {
+    with_test_workspace(
+        module_path!(),
+        "a_key_sequence_does_not_act_on_a_pane_shown_only_during_the_undo",
+        |stage, app| {
+            let sequence = |app: &mut App| {
+                let origin = ActionOrigin::Key(None);
+                stage
+                    .update(app, |ws, window, cx| {
+                        ws.run_action("fixture.script", None, origin, false, window, cx);
+                        ws.toast.take().map(|toast| toast.text)
+                    })
+                    .unwrap()
+            };
+            let mut lab = begin(stage, app, true, &PANES[2..], false);
+            let first = lab.undo();
+            lab.answer(&first, restored(true, "pane-e"));
+            let second = lab.undo();
+            apply_intermediate(stage, app, true);
+            stage.update(app, |ws, _, _| paint(ws, "pane-e")).unwrap();
+            assert!(sequence(app).expect("a notice").starts_with("Input wasn’t sent"));
+            send(stage, app, 'x');
+            lab.answer(&second, restored(true, "pane-d"));
+            let focus = lab.call("session.focus_block");
+            lab.answer(&focus, json!({"revision":15}));
+            lab.finished();
+            lab.key(Some("keep-pane"), "x", "press");
+            assert!(sequence(app).is_some(), "the return is not on screen yet");
+            lab.quiet();
+            stage
+                .update(app, |ws, _, _| {
+                    assert!(ws.apply_view(origin_view(15)));
+                    paint(ws, "keep-pane");
+                })
+                .unwrap();
+            assert_eq!(sequence(app), None);
+            assert_eq!(lab.call("client.action")["payload"]["block_id"], "keep-pane");
+        },
+    );
 }
 
 #[test]

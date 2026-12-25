@@ -1428,6 +1428,30 @@ fn pump_messages(
     }
 }
 
+fn publish_clear(app: &mut TestApp, owner: WindowHandle<Workspace>) {
+    let list = json!({"creators": [{"name": "com.superlogical.terminal", "api": {"methods": {
+        "clear": {"actions": [{"name": "clear", "title": "Clear Terminal"}]}}}}]});
+    app.update(|cx| {
+        owner
+            .update(cx, |ws, _, _| {
+                let read = ws.creators.ensure_fetch(ws.accepted_epoch(), ws.current_control_revision().unwrap());
+                assert!(ws.creators.finish(read.unwrap(), Some(1), Ok(list)).applied);
+            })
+            .unwrap()
+    });
+}
+
+fn run_clear(app: &mut TestApp, owner: WindowHandle<Workspace>) {
+    let origin = crate::workspace::script_actions::ActionOrigin::Key(None);
+    app.update(|cx| {
+        owner
+            .update(cx, |ws, window, cx| {
+                ws.run_action("com.superlogical.terminal.clear", None, origin, false, window, cx);
+            })
+            .unwrap()
+    });
+}
+
 /// Rex has focused ALT at 2 and TARGET at 3, so the window shows TARGET; the move's own view comes later.
 fn main_move_past_alt(owner: WindowHandle<Workspace>, app: &mut TestApp, quick: bool) -> MainMove {
     paint_main(app, owner);
@@ -1565,13 +1589,23 @@ fn quick_terminal_late_reply_raises_the_revision_floor() {
         assert_eq!(hold_len(app, owner, SurfaceKey::Main), None, "an unanswered hold ends at the deadline");
         rt.block_on(answer_request(&mut peer, &focus, json!({"revision": 4})));
         pump(&rt, &mut messages, owner, app);
+        publish_clear(app, owner);
         main_key(app, owner, "f6", 72, "press");
-        assert!(rt.block_on(keys_sent(&mut peer)).is_empty(), "a key after the late reply went to the pane Rex left");
+        run_clear(app, owner);
+        assert_eq!(toast(app, owner).as_deref(), Some(KEYS_NOT_SENT));
+        let sent = rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_millis(150), next_input(&mut peer)).await
+        });
+        assert!(sent.is_err(), "input after the late reply went to the pane Rex left: {sent:?}");
         admit(app, owner, main_view(4, ALT));
         paint_main(app, owner);
         drain(app, owner);
         main_key(app, owner, "f7", 73, "press");
         assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f7", "press")]));
+        run_clear(app, owner);
+        let call = rt.block_on(next_input(&mut peer));
+        assert_eq!((&call["method"], &call["payload"]["method"]), (&json!("block.method"), &json!("clear")), "{call}");
+        assert_eq!(call["payload"]["block_id"], ALT);
     });
 }
 

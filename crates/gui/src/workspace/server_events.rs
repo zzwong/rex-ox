@@ -393,7 +393,8 @@ impl Workspace {
         self.settle_pane_availability();
         self.sidebar_control_since = Some(Instant::now());
         self.fetch_pane_drop_methods();
-        self.observe_creators();
+        self.ensure_creator_list();
+        self.block_calls = Default::default();
         self.local_pane_focus = None;
         let fresh_display = self.displayed.begin_back(back);
         self.presenters_transition(presenter_window::Transition::AcceptedBack { continuous }, cx);

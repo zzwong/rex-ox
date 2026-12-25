@@ -51,21 +51,7 @@ impl CreatorCache {
         Self::default()
     }
 
-    /// Switches connection, dropping stale replies and re-reading once a list was applied.
-    pub fn observe_connection(&mut self, connection: u64, revision: u64) -> Option<CreatorFetch> {
-        if self.connection == Some(connection) && self.revision == revision {
-            return None;
-        }
-        let had_applied = self.applied.is_some();
-        self.connection = Some(connection);
-        self.revision = revision;
-        self.in_flight = None;
-        self.pending = None;
-        self.stale = true;
-        had_applied.then(|| self.start_fetch(None))
-    }
-
-    /// Reads when the current connection has no applied list and none is in flight.
+    /// Reads when `connection` has no fresh list and no read is in flight. A new connection drops old replies.
     pub fn ensure_fetch(&mut self, connection: u64, revision: u64) -> Option<CreatorFetch> {
         if self.connection != Some(connection) || self.revision != revision {
             self.connection = Some(connection);
@@ -96,8 +82,7 @@ impl CreatorCache {
         }
         let notice = Notice { generation: Some(generation), seq };
         if self.in_flight.is_some() {
-            // Newest notice wins; the reply decides whether it still needs a follow-up.
-            self.pending = Some(notice);
+            self.defer(notice);
             return None;
         }
         if !self.stale
@@ -111,14 +96,14 @@ impl CreatorCache {
         Some(self.start_fetch(Some(notice)))
     }
 
-    /// Handles `creator_changed` below r43, where the list has no generation to compare.
-    pub fn note_creator_changed(&mut self, connection: u64, revision: u64, seq: Option<u64>) -> Option<CreatorFetch> {
-        if revision >= CREATOR_GENERATION_REVISION || self.connection != Some(connection) {
+    /// Handles `creator_changed`, the only notice below r43. From r43 it comes about 250 ms before the new generation.
+    pub fn note_creator_changed(&mut self, connection: u64, seq: Option<u64>) -> Option<CreatorFetch> {
+        if self.connection != Some(connection) {
             return None;
         }
         let notice = Notice { generation: None, seq };
         if self.in_flight.is_some() {
-            self.pending = Some(notice);
+            self.defer(notice);
             return None;
         }
         Some(self.start_fetch(Some(notice)))
@@ -129,20 +114,9 @@ impl CreatorCache {
         self.connection?;
         let notice = Notice { generation: None, seq };
         if self.in_flight.is_some() {
-            let merged = match self.pending {
-                Some(previous) => Notice {
-                    generation: previous.generation,
-                    seq: match (previous.seq, seq) {
-                        (Some(a), Some(b)) => Some(a.max(b)),
-                        (a, b) => a.or(b),
-                    },
-                },
-                None => notice,
-            };
-            self.pending = Some(merged);
+            self.defer(notice);
             return None;
         }
-        self.stale = true;
         Some(self.start_fetch(Some(notice)))
     }
 
@@ -177,12 +151,7 @@ impl CreatorCache {
                 (Some(event), Some(reply)) => reply >= event,
                 _ => false,
             };
-            if reply_ok && (by_generation || by_seq) {
-                None
-            } else {
-                self.stale = true;
-                Some(self.start_fetch(None))
-            }
+            if reply_ok && (by_generation || by_seq) { None } else { Some(self.start_fetch(None)) }
         } else {
             None
         };
@@ -202,6 +171,11 @@ impl CreatorCache {
         self.applied.as_ref().filter(|applied| applied.connection == connection).map(|applied| &applied.list)
     }
 
+    /// The applied list, unless a change, a gap or a failed read since leaves it in doubt.
+    pub fn fresh_list(&self, connection: u64) -> Option<&Value> {
+        self.applied_list(connection).filter(|_| !self.stale)
+    }
+
     /// The applied generation on `connection`, when the server reported one.
     pub fn applied_generation(&self, connection: u64) -> Option<Option<u64>> {
         self.applied.as_ref().filter(|applied| applied.connection == connection).map(|applied| applied.generation)
@@ -211,11 +185,22 @@ impl CreatorCache {
         self.in_flight.is_some()
     }
 
+    /// Keeps a notice for the reply, which decides whether another read is needed.
+    fn defer(&mut self, notice: Notice) {
+        self.pending = Some(match self.pending {
+            // A change without a generation can only be covered by sequence, whatever generation comes with it.
+            Some(last) => Notice { generation: last.generation.and(notice.generation), seq: last.seq.max(notice.seq) },
+            None => notice,
+        });
+    }
+
     fn start_fetch(&mut self, notice: Option<Notice>) -> CreatorFetch {
         self.next_request = self.next_request.wrapping_add(1);
         let fetch = CreatorFetch { connection: self.connection.unwrap_or_default(), request: self.next_request };
         self.in_flight = Some(fetch);
         self.pending = notice;
+        // Only a reply that applies clears this, so a failed read leaves the old list in doubt.
+        self.stale = true;
         fetch
     }
 }
@@ -235,7 +220,6 @@ mod tests {
 
     fn applied_cache(generation: u64) -> CreatorCache {
         let mut cache = CreatorCache::new();
-        assert!(cache.observe_connection(1, 47).is_none());
         let fetch = cache.ensure_fetch(1, 47).expect("first read");
         let finished = cache.finish(fetch, Some(1), Ok(list(Some(generation), "example.lab.pane")));
         assert!(finished.applied && finished.follow_up.is_none());
@@ -286,10 +270,43 @@ mod tests {
     }
 
     #[test]
+    fn a_list_is_fresh_only_while_nothing_says_it_changed() {
+        let mut cache = applied_cache(1);
+        assert_eq!(cache.fresh_list(1), cache.applied_list(1));
+        assert!(cache.fresh_list(1).is_some() && cache.fresh_list(2).is_none());
+
+        let read = cache.note_block_creators_changed(1, 47, 2, Some(2)).expect("changed generation");
+        assert!(cache.fresh_list(1).is_none(), "a read is in flight");
+        let retry = cache.finish(read, None, Err(())).follow_up.expect("the change is still unread");
+        assert!(cache.finish(retry, None, Err(())).follow_up.is_none());
+        assert!(cache.fresh_list(1).is_none() && cache.applied_list(1).is_some(), "both reads failed");
+
+        let read = cache.ensure_fetch(1, 47).expect("a failed read can be asked for again");
+        assert!(cache.finish(read, Some(3), Ok(list(Some(2), "example.lab.pane"))).applied);
+        assert!(cache.fresh_list(1).is_some());
+
+        let read = cache.note_block_creators_changed(1, 47, 3, Some(4)).expect("changed generation");
+        cache.abandon(read);
+        assert!(cache.fresh_list(1).is_none(), "nobody read the change");
+        cache.invalidate_gap(Some(5)).expect("read after a gap");
+        assert!(cache.fresh_list(1).is_none());
+    }
+
+    #[test]
+    fn every_new_connection_reads_even_before_a_list_applied() {
+        let mut cache = CreatorCache::new();
+        let lost = cache.ensure_fetch(1, 47).expect("first read");
+        let read = cache.ensure_fetch(2, 47).expect("read on the new connection");
+        assert!(!cache.finish(lost, Some(1), Ok(list(Some(1), "example.lab.pane"))).applied);
+        assert!(cache.finish(read, Some(1), Ok(list(Some(1), "example.lab.pane"))).applied);
+        assert!(cache.fresh_list(2).is_some());
+    }
+
+    #[test]
     fn a_restarted_server_with_a_lower_generation_is_changed() {
         let mut cache = applied_cache(7);
         // Reconnect to a restarted process whose counters start again.
-        let fetch = cache.observe_connection(2, 47).expect("read after reconnect");
+        let fetch = cache.ensure_fetch(2, 47).expect("read after reconnect");
         assert_eq!(fetch.connection, 2);
         let finished = cache.finish(fetch, Some(1), Ok(list(Some(1), "example.lab.pane")));
         assert!(finished.applied && finished.follow_up.is_none());
@@ -304,7 +321,7 @@ mod tests {
     fn a_reply_from_a_previous_connection_is_dropped() {
         let mut cache = applied_cache(1);
         let old = cache.note_block_creators_changed(1, 47, 2, Some(2)).expect("old read");
-        let new = cache.observe_connection(2, 47).expect("read on new connection");
+        let new = cache.ensure_fetch(2, 47).expect("read on new connection");
         assert_eq!(old.connection, 1);
         assert_eq!(new.connection, 2);
         let dropped = cache.finish(old, Some(2), Ok(list(Some(2), "old.flavor")));
@@ -332,14 +349,25 @@ mod tests {
     #[test]
     fn below_r43_uses_reload_events_and_ignores_the_generation_event() {
         let mut cache = CreatorCache::new();
-        assert!(cache.observe_connection(1, 42).is_none());
         let fetch = cache.ensure_fetch(1, 42).expect("first read");
         cache.finish(fetch, Some(1), Ok(list(None, "example.lab.pane")));
         assert!(cache.note_block_creators_changed(1, 42, 2, Some(2)).is_none());
-        let fetch = cache.note_creator_changed(1, 42, Some(3)).expect("reload refreshes below r43");
+        let fetch = cache.note_creator_changed(1, Some(3)).expect("reload refreshes below r43");
         let finished = cache.finish(fetch, Some(4), Ok(list(None, "example.lab.other")));
         assert!(finished.applied && finished.follow_up.is_none());
-        assert!(cache.note_creator_changed(1, 47, Some(5)).is_none());
+    }
+
+    #[test]
+    fn a_reload_event_puts_the_list_in_doubt_before_its_generation_changes() {
+        let mut cache = applied_cache(1);
+        assert!(cache.note_creator_changed(2, Some(2)).is_none(), "another connection");
+        let read = cache.note_creator_changed(1, Some(2)).expect("a plugin reloaded");
+        assert!(cache.fresh_list(1).is_none());
+        assert!(cache.note_creator_changed(1, Some(3)).is_none(), "a second session's event shares the read");
+        let finished = cache.finish(read, Some(3), Ok(list(Some(1), "example.lab.other")));
+        assert!(finished.applied && finished.follow_up.is_none());
+        assert_eq!(cache.fresh_list(1), Some(&list(Some(1), "example.lab.other")));
+        assert!(cache.note_block_creators_changed(1, 47, 2, Some(4)).is_some());
     }
 
     #[test]
@@ -367,5 +395,30 @@ mod tests {
         let finished = cache.finish(fetch, Some(5), Ok(list(Some(1), "example.lab.pane")));
         assert!(finished.applied);
         assert!(finished.follow_up.is_some(), "the gap came after the reply's sequence");
+    }
+
+    #[test]
+    fn a_matching_generation_does_not_cover_a_gap_after_the_reply() {
+        for gap_first in [false, true] {
+            let mut cache = applied_cache(1);
+            let read = cache.ensure_fetch(1, 48).expect("a read with no notice behind it");
+            let gap = |cache: &mut CreatorCache| assert!(cache.invalidate_gap(Some(6)).is_none());
+            let changed = |cache: &mut CreatorCache, seq| {
+                assert!(cache.note_block_creators_changed(1, 48, 2, Some(seq)).is_none());
+            };
+            if gap_first {
+                gap(&mut cache);
+                changed(&mut cache, 7);
+            } else {
+                changed(&mut cache, 4);
+                gap(&mut cache);
+            }
+            let finished = cache.finish(read, Some(5), Ok(list(Some(2), "example.lab.pane")));
+            let retry = finished.follow_up.expect("the gap can hide a change after sequence 5");
+            assert!(cache.fresh_list(1).is_none(), "gap first: {gap_first}");
+            let finished = cache.finish(retry, Some(8), Ok(list(Some(2), "example.lab.pane")));
+            assert!(finished.applied && finished.follow_up.is_none());
+            assert!(cache.fresh_list(1).is_some());
+        }
     }
 }

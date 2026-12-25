@@ -1,6 +1,18 @@
-use serde_json::json;
+use std::time::Duration;
 
-use super::script_action;
+use serde_json::{Value, json};
+use tokio::{sync::mpsc, time::timeout};
+
+use super::{ActionOrigin, script_action};
+use crate::workspace::{
+    Attachment, Msg, Workspace,
+    creation_tests::{answer, request},
+    tests::{
+        TestPeer, bootstrap_test_terminal_peer, focused_pane_view,
+        install_test_terminal_peer_with_short_reply_deadline, pin_test_quick_tab, show_test_snapshot,
+        start_ordered_worker, test_control_peer, with_test_workspace,
+    },
+};
 
 #[::core::prelude::v1::test]
 fn script_returned_actions_skip_local_only_and_custom_schemes() {
@@ -30,4 +42,275 @@ fn servers_cannot_choose_the_ssh_agent() {
     }
     let picker = actions.command(SSH_AGENT, None).unwrap();
     assert!(!super::chooses_ssh_agent(&picker));
+}
+
+const WAIT: Duration = Duration::from_secs(3);
+
+/// Shows a pane of the lab block type, and has the window's cached list publish its actions.
+pub(super) fn show_lab_block(ws: &mut Workspace) -> mpsc::UnboundedReceiver<Msg> {
+    show_pane(ws, "com.example.lab");
+    let connection = ws.accepted_epoch();
+    let revision = ws.current_control_revision().unwrap();
+    let fetch = ws.creators.ensure_fetch(connection, revision).unwrap();
+    assert!(ws.creators.finish(fetch, Some(1), Ok(lab_list())).applied);
+    let (tx, rx) = mpsc::unbounded_channel();
+    ws.msg_tx = tx;
+    rx
+}
+
+pub(super) fn lab_list() -> Value {
+    json!({"creators": [
+        {"name": "com.example.lab", "host_id": "host-a", "api": {"methods": {
+            "ask": {"actions": [{"name": "ask", "title": "Ask For A Name"}]},
+            "zero": {"actions": [{"name": "zero", "title": "Reset Count"}]},
+            "bump": {"actions": [{"name": "bump", "title": "Add One"},
+                                 {"name": "ten", "title": "Add Ten", "args": {"by": 10}}]},
+            "hush": {"action": {"title": "Ask Quietly"}},
+        }}},
+        {"name": "com.example.other", "api": {"methods": {"go": {"actions": [{"name": "go", "title": "Go"}]}}}},
+    ]})
+}
+
+fn show_pane(ws: &mut Workspace, creator: &str) {
+    let mut view = focused_pane_view("com.example.lab.counter");
+    view["session_id"] = json!(ws.shown_id());
+    view["revision"] = json!(1);
+    view["windows"][0]["layers"][0]["blocks"][0]["creator_name"] = json!(creator);
+    let layer = &mut view["windows"][0]["layers"][0];
+    layer["kind"] = json!("tiled");
+    layer["layout"] = json!({"block_id": "b1"});
+    show_test_snapshot(ws, view);
+}
+
+async fn next(peer: &mut TestPeer) -> Value {
+    timeout(WAIT, request(peer)).await.expect("expected a request")
+}
+
+#[test]
+fn a_block_action_runs_as_one_method_call_on_its_pane() {
+    with_test_workspace(module_path!(), "a_block_action_runs_as_one_method_call_on_its_pane", |handle, cx| {
+        for (action, call) in
+            [("ask", json!({"method": "ask"})), ("ten", json!({"method": "bump", "args": {"by": 10}}))]
+        {
+            let (rt, mut peer, session, _notices) = handle
+                .update(cx, |ws, window, cx| {
+                    let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                    ws.creators = Default::default();
+                    ws.block_calls = Default::default();
+                    let notices = show_lab_block(ws);
+                    let name = format!("com.example.lab.{action}");
+                    ws.run_action(&name, None, ActionOrigin::Key(None), false, window, cx);
+                    (rt, peer, ws.shown_id().to_owned(), notices)
+                })
+                .unwrap();
+            rt.block_on(async {
+                let rpc = next(&mut peer).await;
+                let mut expected = call;
+                (expected["session_id"], expected["block_id"]) = (json!(session), json!("b1"));
+                assert_eq!((&rpc["method"], &rpc["payload"]), (&json!("block.method"), &expected));
+                assert!(timeout(Duration::from_millis(150), request(&mut peer)).await.is_err());
+            });
+        }
+    });
+}
+
+#[test]
+fn only_a_key_runs_an_action_as_a_method() {
+    with_test_workspace(module_path!(), "only_a_key_runs_an_action_as_a_method", |handle, cx| {
+        let (rt, mut peer, _ordered) = handle
+            .update(cx, |ws, window, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let ordered = start_ordered_worker(ws, &rt);
+                let _notices = show_lab_block(ws);
+                ws.run_action("com.example.lab.hush", None, ActionOrigin::Key(None), false, window, cx);
+                ws.run_action("com.example.lab.ask", None, ActionOrigin::Palette, false, window, cx);
+                (rt, peer, ordered)
+            })
+            .unwrap();
+        rt.block_on(async {
+            let mut seen = [next(&mut peer).await, next(&mut peer).await];
+            seen.sort_by_key(|rpc| rpc["method"].to_string());
+            assert_eq!((&seen[0]["method"], &seen[0]["payload"]["method"]), (&json!("block.method"), &json!("hush")));
+            assert_eq!(
+                (&seen[1]["method"], &seen[1]["payload"]["origin"]),
+                (&json!("client.action"), &json!("palette"))
+            );
+        });
+    });
+}
+
+#[test]
+fn a_pane_on_another_host_runs_the_session_servers_action() {
+    with_test_workspace(module_path!(), "a_pane_on_another_host_runs_the_session_servers_action", |handle, cx| {
+        let (rt, mut peer, _notices) = handle
+            .update(cx, |ws, window, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let notices = show_lab_block(ws);
+                let mut view = ws.snapshot().raw().clone();
+                view["revision"] = json!(2);
+                let row = &mut view["windows"][0]["layers"][0]["blocks"][0];
+                (row["host"], row["host_id"]) = (json!("host:lab-beta"), json!("host-b"));
+                show_test_snapshot(ws, view);
+                ws.run_action("com.example.lab.ten", None, ActionOrigin::Key(None), false, window, cx);
+                (rt, peer, notices)
+            })
+            .unwrap();
+        rt.block_on(async {
+            let rpc = next(&mut peer).await;
+            assert_eq!(rpc["method"], "block.method");
+            assert_eq!((&rpc["payload"]["method"], &rpc["payload"]["args"]), (&json!("bump"), &json!({"by": 10})));
+        });
+    });
+}
+
+#[test]
+fn actions_the_panes_type_does_not_publish_stay_client_actions() {
+    with_test_workspace(module_path!(), "actions_the_panes_type_does_not_publish_stay_client_actions", |handle, cx| {
+        let cases = [
+            ("com.example.lab", "com.example.other.go", None),
+            ("com.example.lab", "com.example.lab.unlisted", None),
+            ("com.example.lab", "com.example.lab.ten", Some(json!({"by": 4}))),
+            ("com.example.lab", "fixture.script", None),
+            ("com.superlogical.terminal", "com.example.lab.ask", None),
+        ];
+        let (rt, mut peer, session, _ordered) = handle
+            .update(cx, |ws, window, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let ordered = start_ordered_worker(ws, &rt);
+                let _notices = show_lab_block(ws);
+                for (creator, action, args) in cases.clone() {
+                    show_pane(ws, creator);
+                    ws.run_action(action, args, ActionOrigin::Key(None), false, window, cx);
+                }
+                // The next connection has read no list yet.
+                ws.creators = Default::default();
+                show_pane(ws, "com.example.lab");
+                ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);
+                (rt, peer, ws.shown_id().to_owned(), ordered)
+            })
+            .unwrap();
+        rt.block_on(async {
+            for (_, action, args) in cases.into_iter().chain([("", "com.example.lab.ask", None)]) {
+                let rpc = next(&mut peer).await;
+                assert_eq!(rpc["method"], "client.action", "{rpc}");
+                let mut expected = json!({"action": action, "origin": "key", "session_id": session, "block_id": "b1"});
+                if let Some(args) = args {
+                    expected["args"] = args;
+                }
+                assert_eq!(rpc["payload"], expected);
+                answer(&mut peer, &rpc, json!({"payload": {"client_actions": []}})).await;
+            }
+        });
+    });
+}
+
+#[test]
+fn a_refused_block_action_shows_rexs_own_sentence() {
+    with_test_workspace(module_path!(), "a_refused_block_action_shows_rexs_own_sentence", |handle, cx| {
+        let (rt, mut peer, mut notices) = handle
+            .update(cx, |ws, window, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let notices = show_lab_block(ws);
+                ws.run_action("com.example.lab.zero", None, ActionOrigin::Key(None), false, window, cx);
+                (rt, peer, notices)
+            })
+            .unwrap();
+        rt.block_on(async {
+            let rpc = next(&mut peer).await;
+            let refusal = json!({"code": "conflict", "status": 409, "message": "conflict: The count is already zero."});
+            answer(&mut peer, &rpc, json!({"error": refusal})).await;
+            assert!(matches!(timeout(WAIT, notices.recv()).await.unwrap(), Some(Msg::SubmitSurface(_))));
+            let Some(Msg::Status(text)) = timeout(WAIT, notices.recv()).await.unwrap() else { panic!("no notice") };
+            assert_eq!(text, "Reset Count: The count is already zero.");
+        });
+    });
+}
+
+#[test]
+fn a_block_action_past_its_deadline_is_neither_reported_nor_repeated() {
+    with_test_workspace(
+        module_path!(),
+        "a_block_action_past_its_deadline_is_neither_reported_nor_repeated",
+        |handle, cx| {
+            let (rt, mut peer, mut notices) = handle
+                .update(cx, |ws, window, cx| {
+                    let (rt, peer) = install_test_terminal_peer_with_short_reply_deadline(ws);
+                    let notices = show_lab_block(ws);
+                    ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);
+                    // Only the running call can still send a notice.
+                    ws.msg_tx = mpsc::unbounded_channel().0;
+                    (rt, peer, notices)
+                })
+                .unwrap();
+            rt.block_on(async {
+                assert_eq!(next(&mut peer).await["method"], "block.method");
+                assert!(matches!(timeout(WAIT, notices.recv()).await.unwrap(), Some(Msg::SubmitSurface(_))));
+                assert!(timeout(WAIT, notices.recv()).await.expect("the call ends at its deadline").is_none());
+                assert!(timeout(Duration::from_millis(150), request(&mut peer)).await.is_err());
+            });
+        },
+    );
+}
+
+#[test]
+fn the_quick_terminal_runs_a_block_action_only_on_its_own_pane() {
+    with_test_workspace(module_path!(), "the_quick_terminal_runs_a_block_action_only_on_its_own_pane", |handle, cx| {
+        let (rt, mut peer, _notices) = handle
+            .update(cx, |ws, window, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let notices = show_lab_block(ws);
+                pin_test_quick_tab(ws);
+                ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);
+                // Another client moves the server's focus to a tab this window doesn't show.
+                let mut away = ws.snapshot().raw().clone();
+                away["revision"] = json!(2);
+                away["active_window_id"] = json!("w2");
+                away["windows"].as_array_mut().unwrap().push(json!({"window_id": "w2", "focused_block_id": "b2",
+                        "layers": [{"blocks": [{"block_id": "b2", "creator_name": "com.example.lab"}]}]}));
+                show_test_snapshot(ws, away);
+                ws.run_action("com.example.lab.zero", None, ActionOrigin::Key(None), false, window, cx);
+                (rt, peer, notices)
+            })
+            .unwrap();
+        rt.block_on(async {
+            let rpc = next(&mut peer).await;
+            assert_eq!((&rpc["payload"]["block_id"], &rpc["payload"]["method"]), (&json!("b1"), &json!("ask")));
+            assert!(timeout(Duration::from_millis(150), request(&mut peer)).await.is_err());
+        });
+    });
+}
+
+#[test]
+fn attaching_reads_the_published_actions_without_waiting_for_a_feature_to_ask() {
+    with_test_workspace(
+        module_path!(),
+        "attaching_reads_the_published_actions_without_waiting_for_a_feature_to_ask",
+        |handle, cx| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let (ctl, events, mut peer) = rt.block_on(test_control_peer());
+            handle
+                .update(cx, |ws, _, cx| {
+                    ws.rt = rt.handle().clone();
+                    let mut view = focused_pane_view("com.example.lab.counter");
+                    view["session_id"] = json!("shown");
+                    view["revision"] = json!(1);
+                    let attachment = Attachment {
+                        quick: None,
+                        connection: ctl.connection(),
+                        ctl,
+                        events,
+                        session_id: "shown".into(),
+                        view,
+                        sessions: Vec::new(),
+                        seq: 1,
+                        list_at: std::time::Instant::now(),
+                        instance_id: None,
+                    };
+                    assert!(ws.finish_attached(attachment, cx));
+                })
+                .unwrap();
+            // Nothing is answered, so no other reply can have prompted the read.
+            rt.block_on(async { while next(&mut peer).await["method"] != "block_creator.list" {} });
+        },
+    );
 }

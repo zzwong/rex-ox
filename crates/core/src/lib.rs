@@ -2,6 +2,7 @@
 //! and desktop clients.
 
 pub mod availability;
+pub mod block_actions;
 pub mod block_view;
 pub mod clipboard;
 pub mod control;

@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 use super::{Command, SwitchIntent, Workspace, link_consent};
 use crate::{commands::Scope, keybind::KeyPress};
 
+pub(super) mod block_calls;
+
 pub(crate) enum ActionOrigin<'a> {
     Key(Option<&'a KeyPress>),
     Palette,
@@ -11,7 +13,7 @@ pub(crate) enum ActionOrigin<'a> {
 
 impl Workspace {
     /// Runs an action a key or the palette named: this client's own, a mode
-    /// change, or the server's, through `client.action`.
+    /// change, the pane's own, or the server's, through `client.action`.
     pub(crate) fn run_action(
         &mut self,
         action: &str,
@@ -75,18 +77,42 @@ impl Workspace {
                 ActionOrigin::Palette => self.command_from_action(cmd, intent, window, cx),
             }
         } else if !self.mode_action(action, args.as_ref()) {
+            let mut block = self.target_block();
             let origin = match origin {
-                ActionOrigin::Key(_) => "key",
+                ActionOrigin::Key(_) => {
+                    if self.undo_guards_input() {
+                        // Typing waits for the pane the undo returns to, and the one shown now is only passing.
+                        return self.reject_refreshing_input(cx);
+                    }
+                    let typing = self.typing_pane().map(str::to_owned);
+                    let settled = typing.is_some();
+                    block = typing.or(block);
+                    // Rex refuses arguments for a pane's own action, and says so through `client.action`.
+                    if args.is_none()
+                        && let Some(pane) = &block
+                    {
+                        let taken = if settled {
+                            self.run_block_action(action, pane, is_held, cx)
+                        } else {
+                            (!self.has_current_attachment() || self.displayed.awaiting_view_paint())
+                                && self.refuse_block_action(action, pane, cx)
+                        };
+                        if taken {
+                            return cx.notify();
+                        }
+                    }
+                    "key"
+                }
                 ActionOrigin::Palette => "palette",
             };
             let mut payload = json!({"action": action, "origin": origin, "session_id": self.shown_id()});
-            if let Some(block) = self.target_block() {
+            if let Some(block) = block {
                 payload["block_id"] = json!(block);
             }
             if let Some(args) = args {
                 payload["args"] = args;
             }
-            self.call_ordered("client.action", payload);
+            self.queue_script_action(payload, None);
         }
         cx.notify();
     }
@@ -129,11 +155,16 @@ impl Workspace {
             if self.main_window_input_pending() || !self.server_focus_matches_main() {
                 return;
             }
+            let Some(block) = self.target_block() else { return };
             let origin = match origin {
-                ActionOrigin::Key(_) => "key",
+                ActionOrigin::Key(_) => {
+                    if args.is_none() && self.run_block_action(action, &block, is_held, cx) {
+                        return self.redraw_entered_stage(cx);
+                    }
+                    "key"
+                }
                 ActionOrigin::Palette => "palette",
             };
-            let Some(block) = self.target_block() else { return };
             let target = if self.is_quick_terminal() {
                 let Some(target) = self.quick_pane_target(&block) else { return };
                 Some(target)

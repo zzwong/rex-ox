@@ -1008,7 +1008,7 @@ pub(super) async fn run_ordered(
             Err(e) if control::is_unanswered(&e) => stall.toast(&method, &e).map(Msg::Status),
             Err(e) if method == "client.action" && control::rpc_error_kind(&e) == Some(control::RpcKind::TimedOut) => {
                 stall.clear();
-                Some(Msg::Status("Rex ran out of time. Check for changes before trying again.".into()))
+                Some(Msg::Status(super::script_actions::block_calls::TIMED_OUT.into()))
             }
             Err(e) if report_error => {
                 stall.clear();
