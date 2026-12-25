@@ -66,36 +66,122 @@ jobs:
           bash scripts/release/require-tag-ci.sh --pin "$TAG" "$SOURCE_SHA"
           printf 'build-attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
-  package-x86_64:
+  build-x86_64:
     needs: approved-source
     runs-on: ubuntu-24.04
     timeout-minutes: 150
-    outputs:
-      artifact-id: ${{ steps.package.outputs.artifact-id }}
-      artifact-digest: ${{ steps.package.outputs.artifact-digest }}
-      receipt-sha: ${{ steps.package.outputs.receipt-sha }}
-      build-attempt: ${{ steps.package.outputs.build-attempt }}
-      glibc: ${{ steps.package.outputs.glibc }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    env:
+      ARCH: x86_64
+    outputs: &build-outputs
+      artifact-id: ${{ steps.build.outputs.artifact-id }}
+      artifact-digest: ${{ steps.build.outputs.artifact-digest }}
+      inputs: ${{ steps.build.outputs.inputs }}
+      glibc: ${{ steps.build.outputs.glibc }}
+    steps: &build-steps
+      - &checkout-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.approved-source.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/build-release
-        id: package
-        with:
-          arch: x86_64
-          source-attempt: ${{ needs.approved-source.outputs.build-attempt }}
-          sha: ${{ needs.approved-source.outputs.sha }}
-          tag: ${{ needs.approved-source.outputs.tag }}
-          version: ${{ needs.approved-source.outputs.version }}
-          ci-run: ${{ needs.approved-source.outputs.ci-run }}
-          ci-attempt: ${{ needs.approved-source.outputs.ci-attempt }}
+        id: build
+        env: &admitted-source
+          PACKAGE_SHA: ${{ needs.approved-source.outputs.sha }}
+          SOURCE_ATTEMPT: ${{ needs.approved-source.outputs.build-attempt }}
+          VERSION: ${{ needs.approved-source.outputs.version }}
 
-  package-aarch64:
+  build-aarch64:
     needs: approved-source
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
+    env:
+      ARCH: aarch64
+    outputs: *build-outputs
+    steps: *build-steps
+
+  tar-x86_64:
+    needs: approved-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions: &test-permissions
+      contents: read
+      actions: read
+    env: {ARCH: x86_64, SUITE: tar}
+    outputs: &test-outputs
+      result: ${{ steps.test.outputs.result }}
+    steps: &test-steps
+      - *checkout-source
+      - uses: ./.github/actions/test-release
+        id: test
+        env: *admitted-source
+
+  rpm-x86_64:
+    needs: approved-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions: *test-permissions
+    env: {ARCH: x86_64, SUITE: rpm}
+    outputs: *test-outputs
+    steps: *test-steps
+
+  ubuntu-x86_64:
+    needs: approved-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions: *test-permissions
+    env: {ARCH: x86_64, SUITE: ubuntu}
+    outputs: *test-outputs
+    steps: *test-steps
+
+  debian-x86_64:
+    needs: approved-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions: *test-permissions
+    env: {ARCH: x86_64, SUITE: debian}
+    outputs: *test-outputs
+    steps: *test-steps
+
+  tar-aarch64:
+    needs: approved-source
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    permissions: *test-permissions
+    env: {ARCH: aarch64, SUITE: tar}
+    outputs: *test-outputs
+    steps: *test-steps
+
+  rpm-aarch64:
+    needs: approved-source
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    permissions: *test-permissions
+    env: {ARCH: aarch64, SUITE: rpm}
+    outputs: *test-outputs
+    steps: *test-steps
+
+  ubuntu-aarch64:
+    needs: approved-source
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    permissions: *test-permissions
+    env: {ARCH: aarch64, SUITE: ubuntu}
+    outputs: *test-outputs
+    steps: *test-steps
+
+  debian-aarch64:
+    needs: approved-source
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    permissions: *test-permissions
+    env: {ARCH: aarch64, SUITE: debian}
+    outputs: *test-outputs
+    steps: *test-steps
+
+  package-x86_64:
+    needs: [approved-source, build-x86_64, tar-x86_64, rpm-x86_64, ubuntu-x86_64, debian-x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       artifact-id: ${{ steps.package.outputs.artifact-id }}
       artifact-digest: ${{ steps.package.outputs.artifact-digest }}
@@ -107,16 +193,58 @@ jobs:
         with:
           ref: ${{ needs.approved-source.outputs.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/build-release
+      - uses: ./.github/actions/qualify-release
         id: package
+        env:
+          ARCH: x86_64
+          SOURCE_ATTEMPT: ${{ needs.approved-source.outputs.build-attempt }}
+          PACKAGE_SHA: ${{ needs.approved-source.outputs.sha }}
+          TAG: ${{ needs.approved-source.outputs.tag }}
+          VERSION: ${{ needs.approved-source.outputs.version }}
+          CI_RUN: ${{ needs.approved-source.outputs.ci-run }}
+          CI_ATTEMPT: ${{ needs.approved-source.outputs.ci-attempt }}
+          GLIBC: ${{ needs.build-x86_64.outputs.glibc }}
+          INPUT_ID: ${{ needs.build-x86_64.outputs.artifact-id }}
+          INPUT_DIGEST: ${{ needs.build-x86_64.outputs.artifact-digest }}
+          EXPECTED_INPUTS: ${{ needs.build-x86_64.outputs.inputs }}
+          TAR_RESULT: ${{ needs.tar-x86_64.outputs.result }}
+          RPM_RESULT: ${{ needs.rpm-x86_64.outputs.result }}
+          UBUNTU_RESULT: ${{ needs.ubuntu-x86_64.outputs.result }}
+          DEBIAN_RESULT: ${{ needs.debian-x86_64.outputs.result }}
+
+  package-aarch64:
+    needs: [approved-source, build-aarch64, tar-aarch64, rpm-aarch64, ubuntu-aarch64, debian-aarch64]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      artifact-id: ${{ steps.package.outputs.artifact-id }}
+      artifact-digest: ${{ steps.package.outputs.artifact-digest }}
+      receipt-sha: ${{ steps.package.outputs.receipt-sha }}
+      build-attempt: ${{ steps.package.outputs.build-attempt }}
+      glibc: ${{ steps.package.outputs.glibc }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          arch: aarch64
-          source-attempt: ${{ needs.approved-source.outputs.build-attempt }}
-          sha: ${{ needs.approved-source.outputs.sha }}
-          tag: ${{ needs.approved-source.outputs.tag }}
-          version: ${{ needs.approved-source.outputs.version }}
-          ci-run: ${{ needs.approved-source.outputs.ci-run }}
-          ci-attempt: ${{ needs.approved-source.outputs.ci-attempt }}
+          ref: ${{ needs.approved-source.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualify-release
+        id: package
+        env:
+          ARCH: aarch64
+          SOURCE_ATTEMPT: ${{ needs.approved-source.outputs.build-attempt }}
+          PACKAGE_SHA: ${{ needs.approved-source.outputs.sha }}
+          TAG: ${{ needs.approved-source.outputs.tag }}
+          VERSION: ${{ needs.approved-source.outputs.version }}
+          CI_RUN: ${{ needs.approved-source.outputs.ci-run }}
+          CI_ATTEMPT: ${{ needs.approved-source.outputs.ci-attempt }}
+          GLIBC: ${{ needs.build-aarch64.outputs.glibc }}
+          INPUT_ID: ${{ needs.build-aarch64.outputs.artifact-id }}
+          INPUT_DIGEST: ${{ needs.build-aarch64.outputs.artifact-digest }}
+          EXPECTED_INPUTS: ${{ needs.build-aarch64.outputs.inputs }}
+          TAR_RESULT: ${{ needs.tar-aarch64.outputs.result }}
+          RPM_RESULT: ${{ needs.rpm-aarch64.outputs.result }}
+          UBUNTU_RESULT: ${{ needs.ubuntu-aarch64.outputs.result }}
+          DEBIAN_RESULT: ${{ needs.debian-aarch64.outputs.result }}
 
   candidate:
     name: Verify packages and prepare unsigned manifests

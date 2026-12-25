@@ -16,7 +16,8 @@ DIGEST = r"[0-9a-f]{64}"
 POSITIVE = r"[1-9][0-9]{0,19}"
 PACKAGES = {"X86": "linux-x86_64", "ARM": "linux-aarch64"}
 METADATA = {"MANIFEST": "linux-manifests", "PROOF": "linux-manifest-proofs"}
-PACKAGE_JOBS = ("package-x86_64", "package-aarch64")
+PACKAGE_JOBS = tuple(f"{job}-{arch}" for arch in ("x86_64", "aarch64")
+                     for job in ("build", "tar", "rpm", "ubuntu", "debian", "package"))
 CANDIDATE_JOB = "Verify packages and prepare unsigned manifests"
 SIGN_JOB = "Approve and sign the four manifests"
 PROOF_JOB = "Verify signed release inventory"

@@ -30,14 +30,25 @@ def artifact_name(source):
 def wait_for_build(env, source, output):
     # The test runners prepare their images before the builder has uploaded its files.
     run = source["build_run"]
+    attempt = source["build_attempt"]
     name = artifact_name(source)
     start = time.monotonic()
     while time.monotonic() - start < 150 * 60:
-        page = api_get(env, f"actions/runs/{run}/artifacts?name={name}")
-        if page.get("total_count") == 0 and page.get("artifacts") == []:
-            elapsed = time.monotonic() - start
-            time.sleep(30 if elapsed < 300 else 15 if elapsed < 1200 else 90)
+        jobs = api_get(env, f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100")
+        builders = [job for job in jobs["jobs"] if job["name"] == f'build-{source["arch"]}']
+        if len(builders) != 1 or jobs["total_count"] != len(jobs["jobs"]):
+            raise ValueError("Expected one native builder on this attempt.")
+        builder = builders[0]
+        if (builder["run_id"] != int(run) or builder["run_attempt"] != int(attempt)
+                or builder["head_sha"] != source["commit"]):
+            raise ValueError("Wrong native builder, source or attempt.")
+        if builder["status"] != "completed":
+            # Eight readers share the repository's API budget. Back off on long builds.
+            time.sleep(15 if time.monotonic() - start < 1200 else 90)
             continue
+        if builder["conclusion"] != "success":
+            raise ValueError("The native builder did not pass.")
+        page = api_get(env, f"actions/runs/{run}/artifacts?name={name}")
         if page.get("total_count") != 1 or len(page["artifacts"]) != 1:
             raise ValueError("Expected exactly one build artifact for this attempt.")
         artifact = page["artifacts"][0]
@@ -92,7 +103,8 @@ def merge_results(env, fingerprint, grid_digest):
         elif evidence is not None:
             raise ValueError(f"Unexpected {suite} evidence.")
     ubuntu, debian = records["ubuntu"], records["debian"]
-    if debian != ubuntu | {"rows": debian["rows"], "regression": None}:
+    expected = ubuntu | {"rows": debian["rows"], "regression": None}
+    if json.dumps(debian, sort_keys=True) != json.dumps(expected, sort_keys=True):
         raise ValueError("The Ubuntu and Debian checks disagree on their inputs.")
     ubuntu["rows"].extend(debian["rows"])
     return (json.dumps(ubuntu, indent=2) + "\n").encode("ascii")
