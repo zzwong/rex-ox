@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::event::ServerEvent;
+use crate::{event::ServerEvent, session, view::SessionView};
 
 /// No revision covers a `conflict` reply. Servers known to stop below r73 turn it into `failed`.
 const CONFLICT_REVISION: u64 = 73;
@@ -37,8 +37,48 @@ pub struct Choice {
     pub selected: bool,
 }
 
+/// Presentation context only. A reply always uses the call ID on the original connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskingPane {
+    pub session: String,
+    pub block: String,
+    pub label: String,
+}
+
+impl AskingPane {
+    pub fn from_event(payload: &Value, revision: u64, view: SessionView<'_>) -> Option<Self> {
+        if revision < 74 {
+            return None;
+        }
+        let id = |key: &str| payload[key].as_str().filter(|s| !s.trim().is_empty());
+        let session = id("session_id")?;
+        let block = id("block_id")?;
+        let tab = view
+            .windows()
+            .enumerate()
+            .find(|(_, tab)| view.session_id() == Some(session) && tab.block(block).is_some());
+        let fallback = || {
+            let name = session::display_name(Some(block)).unwrap_or_default();
+            let suffix = name.chars().skip(name.chars().count().saturating_sub(8)).collect::<String>();
+            format!("Pane {suffix}")
+        };
+        let label = if let Some((index, tab)) = tab {
+            let title = (!session::has_default_label(tab.raw()))
+                .then(|| session::display_name(tab.raw()["label"].as_str()))
+                .flatten()
+                .unwrap_or_else(|| format!("Tab {}", index + 1));
+            let pane = session::display_name(tab.block(block).and_then(session::block_label)).unwrap_or_else(fallback);
+            format!("{title} · {pane}")
+        } else {
+            fallback()
+        };
+        Some(Self { session: session.into(), block: block.into(), label })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prompt {
+    pub pane: Option<AskingPane>,
     pub call_id: String,
     /// The `rex.action` name that asks.
     pub action: Option<String>,
@@ -113,6 +153,7 @@ impl Prompt {
             .unwrap_or_default();
         let multiple = kind == Kind::Pick && p["multiple"].as_bool().unwrap_or(false);
         Ok(Self {
+            pane: None,
             call_id: id,
             action: text(&payload["action"]),
             kind,
@@ -174,6 +215,20 @@ pub fn ended(payload: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pane_questions_need_both_ids_and_a_matching_view_for_names() {
+        let payload = json!({"session_id":"s", "block_id":"block:abcd1234"});
+        let view = json!({"session_id":"s", "windows":[{"window_id":"w", "label":"Lab Alpha",
+            "layers":[{"blocks":[{"block_id":"block:abcd1234", "label":"Files\n\u{202e}"}]}]}]});
+        let pane = |event: &Value, revision| AskingPane::from_event(event, revision, SessionView::of(&view));
+        assert_eq!(pane(&payload, 73), None);
+        assert_eq!(pane(&json!({"session_id":"s"}), 74), None);
+        assert_eq!(pane(&json!({"session_id":"", "block_id":"b"}), 74), None);
+        assert_eq!(pane(&payload, 74).unwrap().label, "Lab Alpha · Files");
+        let other = json!({"session_id":"other", "block_id":"block:abcd1234"});
+        assert_eq!(pane(&other, 74).unwrap().label, "Pane abcd1234");
+    }
 
     #[test]
     fn an_input_prompt_reads_its_field_and_timeout() {

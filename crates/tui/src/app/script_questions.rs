@@ -238,7 +238,10 @@ impl Question {
 
         let w = f.cols.min(72);
         let width = w - 4;
-        let host = wrapped(&format!("From {host}"), width, 2);
+        let mut host = wrapped(&format!("From {host}"), width, 2);
+        if let Some(pane) = &self.prompt.pane {
+            host.extend(wrapped(&label(&pane.label), width, 1));
+        }
         let fallback = if self.prompt.kind == Kind::Input { "Enter an answer" } else { "Choose an answer" };
         let title = if self.prompt.title.is_empty() { fallback } else { &self.prompt.title };
         let title = wrapped(title, width, 3);
@@ -499,13 +502,15 @@ impl App {
             self.status = Some(REFUSED.into());
             self.dirty = true;
             prompt::decline(id, REFUSED)
-        } else if let Some(question) = deadline.and_then(|deadline| Question::decode(payload, connection, deadline)) {
+        } else if let Some(mut question) = deadline.and_then(|deadline| Question::decode(payload, connection, deadline))
+        {
+            let revision = self.attachment.control().connection_info().map_or(0, |info| info.revision);
             if questions.current.is_none() && questions.dismissal.is_none() {
+                question.prompt.pane = prompt::AskingPane::from_event(payload, revision, self.attachment.view());
                 questions.current = Some(question);
                 self.dirty = true;
                 return;
             }
-            let revision = self.attachment.control().connection_info().map_or(0, |info| info.revision);
             prompt::decline_busy(id, revision, "another script question is pending")
         } else {
             prompt::decline(id, "unsupported or invalid script question")
