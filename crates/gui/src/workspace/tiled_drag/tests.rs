@@ -795,11 +795,11 @@ fn a_question_arriving_after_escape_waits_while_left_is_still_held() {
         ask(ws, cx, "after-escape", None);
         draw(ws, cx);
         assert_question_waiting(ws, cx);
-        assert!(ws.read(cx).unwrap().waiting_question_label().is_none());
+        assert!(ws.read(cx).unwrap().waiting_question_label(|_| true).is_none());
         assert_consume_cancelled(ws, cx, mid);
         draw(ws, cx);
         assert_question_waiting(ws, cx);
-        assert!(ws.read(cx).unwrap().waiting_question_label().is_some());
+        assert!(ws.read(cx).unwrap().waiting_question_label(|_| true).is_some());
         assert!(rx.try_recv().is_err());
     });
 }

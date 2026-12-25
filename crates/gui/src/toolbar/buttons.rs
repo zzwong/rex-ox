@@ -58,8 +58,16 @@ impl Workspace {
         button.when(!self.settings.toolbar_layout.has_sidebar(), |d| toolbar_focus_style(d.tab_index(0), theme))
     }
 
-    pub(crate) fn question_chip(&self, theme: &Theme, max_width: f32, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let label = self.waiting_question_label()?;
+    pub(crate) fn question_chip(
+        &self,
+        theme: &Theme,
+        max_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let label = self.waiting_question_label(|prefix| {
+            super::text_width(window, prefix, 12.0, FontWeight::NORMAL) + 20.0 <= max_width
+        })?;
         let key = self.surface.key;
         let button = div()
             .id("script-question-chip")

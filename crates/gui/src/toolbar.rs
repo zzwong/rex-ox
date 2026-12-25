@@ -400,7 +400,7 @@ impl Workspace {
         let nav = self.nav_buttons(theme, cx, false);
         let question_w = (width * 0.28).clamp(84.0, 210.0);
         let question = if self.palette.is_none() && !self.popover_has_keys() {
-            self.question_chip(theme, question_w, cx)
+            self.question_chip(theme, question_w, window, cx)
                 .map(|chip| chip.when(!self.has_script_question_card(), |d| self.focusable_toolbar_button(d, theme)))
         } else {
             None

@@ -259,8 +259,15 @@ impl Question {
         let width = w - 4;
         let mut host = wrapped(&format!("From {host}"), width, 2);
         if let Some(pane) = &self.prompt.pane {
-            let source = label(&pane.label(view));
-            host.push(if source.width() <= usize::from(width) { source } else { label(&pane.short_id()) });
+            let source = pane.source(view);
+            if source.location.width() > usize::from(width) {
+                return too_small(f);
+            }
+            host.push(if source.location.width() == usize::from(width) {
+                source.location
+            } else {
+                wrapped(&label(&source.label()), width, 1).remove(0)
+            });
         }
         let fallback = if self.prompt.kind == Kind::Input { "Enter an answer" } else { "Choose an answer" };
         let title = if self.prompt.title.is_empty() { fallback } else { &self.prompt.title };

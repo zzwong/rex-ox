@@ -44,6 +44,19 @@ pub struct AskingPane {
     pub block: String,
 }
 
+/// Keep the location intact even when the titles do not fit.
+pub struct PaneSource {
+    pub location: String,
+    pub compact: String,
+    pub titles: String,
+}
+
+impl PaneSource {
+    pub fn label(&self) -> String {
+        format!("{}{}", self.location, self.titles)
+    }
+}
+
 impl AskingPane {
     pub fn from_event(payload: &Value, revision: u64) -> Option<Self> {
         if revision < 74 {
@@ -53,18 +66,20 @@ impl AskingPane {
         Some(Self { session: id("session_id")?.into(), block: id("block_id")?.into() })
     }
 
-    pub fn short_id(&self) -> String {
+    fn short_id(&self) -> String {
         let name = session::display_name(Some(&self.block)).unwrap_or_default();
-        let suffix: String = name.chars().skip(name.chars().count().saturating_sub(8)).collect();
-        format!("Pane {suffix}")
+        name.chars().skip(name.chars().count().saturating_sub(8)).collect()
     }
 
     /// Resolve against the displayed layout, never the one at request time.
-    pub fn label(&self, view: Option<SessionView<'_>>) -> String {
-        view.and_then(|view| self.layout_label(view)).unwrap_or_else(|| self.short_id())
+    pub fn source(&self, view: Option<SessionView<'_>>) -> PaneSource {
+        view.and_then(|view| self.layout_source(view)).unwrap_or_else(|| {
+            let id = self.short_id();
+            PaneSource { location: format!("Pane {id}"), compact: format!("#{id}"), titles: String::new() }
+        })
     }
 
-    fn layout_label(&self, view: SessionView<'_>) -> Option<String> {
+    fn layout_source(&self, view: SessionView<'_>) -> Option<PaneSource> {
         if view.session_id()? != self.session {
             return None;
         }
@@ -73,37 +88,40 @@ impl AskingPane {
         if matches.next().is_some() || tab.blocks().filter(|b| b.id() == Some(&self.block)).count() != 1 {
             return None;
         }
-        let name = session::display_name(session::block_label(tab.block(&self.block)?))?;
-        let number = format!("Tab {}", index + 1);
-        let title = tab_title(tab)
-            .filter(|title| {
-                !view.windows().any(|other| other.id() != tab.id() && tab_title(other).as_ref() == Some(title))
-            })
-            .unwrap_or(number);
-        let duplicate = tab.blocks().any(|b| {
-            b.id() != Some(&self.block) && session::display_name(session::block_label(b)).as_ref() == Some(&name)
-        });
-        if !duplicate {
-            return Some(format!("{title} · {name}"));
+        let number = index + 1;
+        let mut location = format!("Tab {number}");
+        let mut compact = number.to_string();
+        if tab.blocks().nth(1).is_some() {
+            let order = crate::focus_direction::pane_order(tab);
+            // Minimized floats still belong to the tab, after the panes Rex steps through.
+            let minimized = tab.raw()["layers"]
+                .as_array()?
+                .iter()
+                .filter(|l| l["state"] == "minimized")
+                .flat_map(|l| l["blocks"].as_array().into_iter().flatten())
+                .filter_map(|b| b["block_id"].as_str());
+            let at = order.iter().copied().chain(minimized).position(|id| id == self.block)?;
+            let count = tab.blocks().count();
+            if at >= count {
+                return None;
+            }
+            let direction = tab.tiled_layer().and_then(|layer| layer["layout"]["split"]["direction"].as_str());
+            let place = match (count, direction) {
+                (2, Some("horizontal")) => ["Left", "Right"][at].to_owned(),
+                (2, Some("vertical")) => ["Top", "Bottom"][at].to_owned(),
+                _ => format!("Pane {}", at + 1),
+            };
+            location = format!("{location} · {place}");
+            compact = format!("{number}.{}", at + 1);
         }
-        let order = crate::focus_direction::pane_order(tab);
-        let at = order.iter().position(|&id| id == self.block)?;
-        let split = tab.tiled_layer().map(|layer| &layer["layout"]["split"]);
-        let place = match (order.len(), split.and_then(|s| s["direction"].as_str())) {
-            (2, Some("horizontal")) => ["Left", "Right"][at].to_owned(),
-            (2, Some("vertical")) => ["Top", "Bottom"][at].to_owned(),
-            _ => format!("Pane {}", at + 1),
-        };
-        Some(format!("{title} · {place} · {name}"))
+        let tab_title = tab.raw()["label"].as_str().filter(|_| !session::has_default_label(tab.raw()));
+        let pane_title = session::block_label(tab.block(&self.block)?);
+        let mut titles = String::new();
+        for title in [tab_title, pane_title].into_iter().filter_map(session::display_name) {
+            titles.push_str(&format!(" · “{title}”"));
+        }
+        Some(PaneSource { location, compact, titles })
     }
-}
-
-fn tab_title(tab: crate::view::Window<'_>) -> Option<String> {
-    if session::has_default_label(tab.raw()) {
-        return None;
-    }
-    let title = session::display_name(tab.raw()["label"].as_str())?;
-    if title.strip_prefix("Tab ").is_some_and(|n| n.parse::<usize>().is_ok()) { None } else { Some(title) }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -256,9 +274,9 @@ mod tests {
         assert_eq!(pane(&payload, 73), None);
         assert_eq!(pane(&json!({"session_id":"s"}), 74), None);
         assert_eq!(pane(&json!({"session_id":"", "block_id":"b"}), 74), None);
-        assert_eq!(pane(&payload, 74).unwrap().label(view), "Lab Alpha · Files");
+        assert_eq!(pane(&payload, 74).unwrap().source(view).label(), "Tab 1 · “Lab Alpha” · “Files”");
         let other = json!({"session_id":"other", "block_id":"block:abcd1234"});
-        assert_eq!(pane(&other, 74).unwrap().label(view), "Pane abcd1234");
+        assert_eq!(pane(&other, 74).unwrap().source(view).label(), "Pane abcd1234");
     }
 
     #[test]
@@ -268,10 +286,34 @@ mod tests {
             "blocks":[{"block_id":"right", "label":"Files"},{"block_id":"left", "label":"Files"}]}]}]});
         let label = |block| {
             let event = json!({"session_id":"s", "block_id":block});
-            AskingPane::from_event(&event, 74).unwrap().label(Some(SessionView::of(&view)))
+            AskingPane::from_event(&event, 74).unwrap().source(Some(SessionView::of(&view))).label()
         };
-        assert_eq!(label("right"), "Tab 1 · Right · Files");
-        assert_eq!(label("left"), "Tab 1 · Left · Files");
+        assert_eq!(label("right"), "Tab 1 · Right · “Files”");
+        assert_eq!(label("left"), "Tab 1 · Left · “Files”");
+    }
+
+    #[test]
+    fn positions_precede_even_identical_or_misleading_titles() {
+        for (first, second, pane) in [
+            ("Reports · Drafts", "Reports", "Drafts · Files"),
+            (
+                "Quarterly documents ready for internal review A",
+                "Quarterly documents ready for internal review B",
+                "Files",
+            ),
+            ("Reports", "Reports", "Files"),
+            ("Tab 2", "Tab 1", "Tab 2"),
+        ] {
+            let view = json!({"session_id":"s", "windows":[
+                {"window_id":"a", "label":first,"layers":[{"blocks":[{"block_id":"x","label":"Files"}]}]},
+                {"window_id":"b", "label":second,"layers":[{"blocks":[{"block_id":"y","label":pane}]}]}
+            ]});
+            let label = |block: &str| {
+                AskingPane { session: "s".into(), block: block.into() }.source(Some(SessionView::of(&view))).label()
+            };
+            assert_eq!(label("x"), format!("Tab 1 · “{first}” · “Files”"));
+            assert_eq!(label("y"), format!("Tab 2 · “{second}” · “{pane}”"));
+        }
     }
 
     #[test]

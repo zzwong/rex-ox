@@ -361,7 +361,7 @@ async fn only_r74_shows_the_asking_pane_with_the_question() {
         event(&mut app, &mut peer, &mut events, "client_prompt_requested", payload).await;
         let screen = open(&mut app);
         assert!(screen.contains("Rename"));
-        assert_eq!(screen.contains("Lab Alpha · Files"), revision == 74);
+        assert_eq!(screen.contains("Tab 1 · “Lab Alpha” · “Files”"), revision == 74);
         let mut next = app.attachment.raw_view().clone();
         next["revision"] = json!(5);
         next["windows"][0]["label"] = json!("Documents");
@@ -369,7 +369,15 @@ async fn only_r74_shows_the_asking_pane_with_the_question() {
         app.on_resize(90, 25);
         let mut out = Vec::new();
         app.render_to(&mut out).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap().contains("Documents · Files"), revision == 74);
+        assert_eq!(String::from_utf8(out).unwrap().contains("Tab 1 · “Documents” · “Files”"), revision == 74);
+        let mut next = app.attachment.raw_view().clone();
+        next["revision"] = json!(6);
+        next["windows"][0]["label"] = json!("Quarterly documents ready for internal review");
+        app.on_view(1, next);
+        app.on_resize(28, 12);
+        let mut out = Vec::new();
+        app.render_to(&mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().contains("Tab 1 · “Quarterly"), revision == 74);
     }
 }
 
