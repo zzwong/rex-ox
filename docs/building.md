@@ -179,26 +179,42 @@ disposable Rex server, use the [lab kit](lab.md) (see
 
 ## Hosted checks
 
-On GitHub-hosted Ubuntu 24.04, two required jobs run the steps of
-`scripts/check.sh` on separate runners. The `checks` job runs the Rust
-checks. These cover vendored crates, scope inputs, formatting, the standalone
-`rex-tui` binary, clippy, the atlas test and the workspace tests. The
-`dependencies` job runs the lab unit tests and the release script suites,
-including the offline release proof tests with Bubblewrap and Cosign. It
-installs its own Rust toolchain, OpenSSH and C toolchain, and does not
-restore the Rust build cache.
+GitHub requires `checks` and `dependencies`. On Ubuntu 24.04, `plan`
+selects the Rust checks and runs the vendor replay when needed. `checks`
+requires a successful plan and a pass from every selected Rust job.
+Open the failing job to see its log.
 
-A pull request scoped to `crates/tui/` runs the `rex-core` and `rex-tui`
-checks. One scoped to `tools/lab/` runs the lab unit tests without Cargo.
-Changes under `docs/` and to top-level Markdown files such as
-`CHANGELOG.md` can accompany either scope. Pull requests that change only
-those documentation paths skip build checks. All three scopes check the
-release page and the packaged README, including its security policy.
+A full run splits the Rust checks across seven runners:
+
+- `lint` checks vendored crates, scope inputs, formatting, the standalone
+  `rex-tui` binary and clippy.
+- `atlas` tests the terminal benchmark hooks and atlas lifetime.
+- `gui-1` through `gui-4` split the `rex-gui` binary tests by Nextest hash.
+- `workspace` runs the other Nextest tests, the startup harness, doctests
+  and the Linux clipboard tests.
+
+The `dependencies` job runs the lab unit tests and release script suites,
+including the offline release proof tests with Bubblewrap and Cosign. It
+splits the installer tests across three processes. It installs its own Rust
+and C toolchains and OpenSSH without restoring the Rust build cache.
+
+A pull request scoped to `crates/tui/` runs `lint` and `workspace` for
+`rex-core` and `rex-tui`. One scoped to `tools/lab/` runs the lab unit
+tests without Cargo. Changes under `docs/` and to top-level Markdown
+files can accompany either scope. Changes to release headings in
+`CHANGELOG.md` run the full suite. Other documentation-only pull requests
+skip build checks. All three scopes check the release page and the
+packaged README, including its security policy.
 
 Changes to a `Cargo.toml` or `build.rs` under either scoped directory run
-the full suite, as do mixed changes, pushes to `main` and tag pushes. When
-`main` saves the build cache, it also builds the `rex-core` and `rex-tui`
-dependency selection used by scoped checks.
+the full suite, as do mixed changes, pushes to `main`, tag pushes and
+manual runs.
+
+Only `workspace` on a push to `main` saves caches. The Rust jobs share one
+`target/` entry per toolchain and set of dependency inputs. It includes
+builds for the TUI scope. Changing only the workspace version reuses the
+entry. The hosted runners also reuse Ubuntu packages for the same runner
+image and package setup script.
 
 The scope input test checks Rust includes and Cargo paths against the
 workspace's known cross-directory inputs. If a build script or test starts
@@ -210,7 +226,7 @@ advisories bans licenses sources` for changes to the dependency graph or
 policy, on pushes to `main`, and once a week. A change that skips this check
 still runs the script suites its scope needs. Both jobs report a result for
 fork and same-repository pull requests. If a change does not need a set of
-checks, the job summary says why, and the `dependencies` summary lists each
+checks, `plan` and `dependencies` explain why. `dependencies` lists each
 script suite's result and duration. Neither job needs a Rex server or
 private credentials.
 
