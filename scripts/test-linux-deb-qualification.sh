@@ -246,6 +246,22 @@ PY
 
 run record || { grep . "$work/record.log" >&2; exit 1; }
 verify_record record
+for suite in ubuntu debian; do
+    run "$suite" --suite "$suite" "$work/packages" "v$OLD" "$old_sha"
+    [[ ! -e $work/$suite/qualification.json ]]
+done
+python3 -I -B - "$work" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+record = json.loads((root / "record/qualification.json").read_bytes())
+for suite in ("ubuntu", "debian"):
+    partial = json.loads((root / suite / f"{suite}.json").read_bytes())
+    rows = [row for row in record["rows"] if row["suite"] == suite]
+    assert partial == record | dict(rows=rows, regression=record["regression"] if suite == "ubuntu" else None)
+PY
 rejects amd-fresh-only 'Usage: qualify-linux-deb.sh' --fresh-only "$work/packages"
 rejects baseline-tag 'does not peel to the baseline source commit' "$work/packages" v0.9.3 "$old_sha"
 rejects image-pin 'Pinned reference is missing from RepoDigests'

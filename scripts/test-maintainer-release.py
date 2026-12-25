@@ -43,6 +43,7 @@ RELEASE_ATTACHMENTS = 20
 spec = importlib.util.spec_from_file_location("receipt", SCRIPTS / "package-receipt.py")
 receipt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receipt)
+import package_checks as checks
 
 
 def baseline_pins(arch, *, baseline=SYNTHETIC_BASELINE):
@@ -289,7 +290,7 @@ def write_deb_qualification(directory, env, arch):
         ["bash", SCRIPTS.parent / "fetch-linux-smoke-fixture.sh", "--pins", deb_arch], env=env, text=True
     ).strip().split("\t")
     fixture = dict(rex_server_version=rex, expected_api_revision=int(revision), archive_sha256=archive_sha,
-                   elf_sha256=elf_sha, lab_grid_sha256="3" * 64)
+                   elf_sha256=elf_sha, lab_grid_sha256=hashlib.sha256(b"Synthetic grid").hexdigest())
     rows = []
     guests = receipt.ARM_DEB_GUESTS if arch == "aarch64" else receipt.DEB_GUESTS
     for (suite, (release, image)), index_digit in zip(guests.items(), "45", strict=True):
@@ -351,6 +352,100 @@ class HandoffTest(ScratchTest):
         write_deb_qualification(directory, self.env, arch)
         files = {file.name: receipt.sha256(file) for file in directory.iterdir()}
         self.env["QUALIFIED_SHA"] = receipt.qualification_digest(self.env | {"ARCH": arch}, files)
+
+
+class PackageCheckTests(HandoffTest):
+    def stage(self, arch):
+        self.env.update(ARCH=arch, INPUT_ID="4242")
+        root = self.temp / arch
+        directory = root / "handoff"
+        directory.mkdir(parents=True)
+        self.stage_handoff(directory, arch)
+        record = directory / receipt.DEB_QUALIFICATION
+        evidence = json.loads(record.read_bytes())
+        record.unlink()
+        (directory / "lab_grid").write_bytes(b"Synthetic grid")
+        output = StringIO()
+        checks.run("stage", root, self.env, output)
+        self.env["EXPECTED_INPUTS"] = output.getvalue().split("inputs=")[1].strip()
+        archive = root / "download/files.zip"
+        archive.parent.mkdir()
+        with ZipFile(archive, "x") as stream:
+            for path in directory.iterdir():
+                self.assertIn(str(path), output.getvalue().splitlines())
+                stream.write(path, path.name)
+                path.unlink()
+        self.env["INPUT_DIGEST"] = receipt.sha256(archive)
+        reports = root / "work/debian-evidence"
+        reports.mkdir(parents=True)
+        for suite in checks.SUITES:
+            output = StringIO()
+            checks.run("restore", root, self.env, output)
+            self.assertEqual(output.getvalue(), f'inputs={self.env["EXPECTED_INPUTS"]}\n')
+            if suite in receipt.DEB_GUESTS:
+                rows = [row for row in evidence["rows"] if row["suite"] == suite]
+                regression = evidence["regression"] if suite == "ubuntu" else None
+                (reports / f"{suite}.json").write_text(json.dumps(evidence | dict(rows=rows, regression=regression)))
+            output = StringIO()
+            checks.run("result", root, self.env | {"SUITE": suite}, output)
+            self.env[f"{suite.upper()}_RESULT"] = output.getvalue().removeprefix("result=").strip()
+            for path in directory.iterdir():
+                path.unlink()
+        return root
+
+    def test_both_native_archives_reconstruct_the_qualified_files_without_the_helper(self):
+        for arch in DEB_ARCHES:
+            root = self.stage(arch)
+            output = StringIO()
+            checks.run("combine", root, self.env, output)
+            self.assertFalse((root / "handoff/lab_grid").exists())
+            digest = output.getvalue().removeprefix("qualified-sha=").strip()
+            receipt.record(root / "handoff", self.env | {"QUALIFIED_SHA": digest})
+
+    def test_wrong_status_producer_attempt_or_inputs_cannot_qualify(self):
+        root = self.stage("x86_64")
+        for suite in checks.SUITES:
+            key = f"{suite.upper()}_RESULT"
+            raw = self.env[key]
+            for bad in ("", self.env["TAR_RESULT" if suite != "tar" else "RPM_RESULT"],
+                        *(raw.replace('"pass"', json.dumps(status)) for status in ("failed", "skipped", "cancelled")),
+                        raw.replace('"4242"', '"4040"'), raw.replace(self.env["EXPECTED_INPUTS"], "f" * 64)):
+                with self.subTest(suite=suite), self.assertRaises(ValueError):
+                    checks.merge_results(self.env | {key: bad}, self.env["EXPECTED_INPUTS"], hashlib.sha256(b"Synthetic grid").hexdigest())
+        for change in ({"GITHUB_RUN_ATTEMPT": "3"}, {"GITHUB_RUN_ID": "300"}, {"INPUT_DIGEST": "b" * 64}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                checks.run("combine", root, self.env | change, StringIO())
+            for path in (root / "handoff").glob("*"):
+                path.unlink()
+            (root / "handoff").mkdir(exist_ok=True)
+        checks.run("restore", root, self.env, StringIO())
+        rpm = next((root / "handoff").glob("*.rpm"))
+        self.asset(rpm.parent, rpm.name, rpm.name + ".sha256", b"different RPM")
+        with self.assertRaisesRegex(ValueError, "inputs or build attempt"):
+            checks.run("result", root, self.env | {"SUITE": "rpm"}, StringIO())
+
+    def test_wait_requires_current_successful_builder_and_unique_matching_archive(self):
+        source = receipt.build_identity(self.env | {"ARCH": "aarch64"})
+        builder = dict(name="build-aarch64", status="completed", conclusion="success", run_id=145,
+                       run_attempt=2, head_sha=source["commit"])
+        archive = dict(name=checks.artifact_name(source), id=123, digest="sha256:" + "b" * 64, expired=False,
+                       workflow_run=dict(id=145, head_sha=source["commit"]))
+
+        def wait(job, artifacts):
+            pages = [dict(total_count=1, jobs=[job]), dict(total_count=len(artifacts), artifacts=artifacts)]
+            with patch.object(checks, "api_get", side_effect=pages):
+                output = StringIO()
+                checks.wait_for_build(self.env, source, output)
+                return output.getvalue()
+
+        self.assertEqual(wait(builder, [archive]), "id=123\ndigest=" + "b" * 64 + "\n")
+        for change in ({"conclusion": "failure"}, {"conclusion": "skipped"}, {"run_attempt": 1}, {"run_id": 4}):
+            with self.assertRaises(ValueError):
+                wait(builder | change, [archive])
+        for artifacts in ([], [archive, archive], [archive | {"expired": True}], [archive | {"digest": ""}],
+                          [archive | {"name": "old"}], [archive | {"workflow_run": {"id": 7}}]):
+            with self.assertRaises(ValueError):
+                wait(builder, artifacts)
 
 
 class ReceiptTests(HandoffTest):
@@ -864,16 +959,13 @@ exec "$REAL_AWK" "$@"
             (scripts / name).write_text("#!/bin/sh\nexit 0\n")
             (scripts / name).chmod(0o755)
         (scripts / "release_payload.py").write_text("pass\n")
-        cache = scripts / "build-cache.sh"
+        cache = scripts / "release/compile.sh"
+        cache.parent.mkdir()
         cache.write_text('''#!/bin/bash
 set -eu
 [[ $ZIG == fixture-zig ]]
-if [[ $* == "run --ensure -- cargo build --release --locked -p rex-tui --example lab_grid" ]]; then
-    mkdir -p target/release/examples
-    printf 'Synthetic lab_grid\\n' > target/release/examples/lab_grid
-    exit 0
-fi
-[[ $* == "run --ensure -- scripts/package-linux.sh --tar-only --timings" ]]
+mkdir -p "$TMPDIR/grid/release/examples"
+printf 'Synthetic lab_grid\\n' > "$TMPDIR/grid/release/examples/lab_grid"
 for ((i=0; i<50; i++)); do
     [[ ! -s $TMPDIR/../memory-samples ]] || break
     sleep 0.02
@@ -915,7 +1007,51 @@ printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
                     grid = Path(self.env["RUNNER_TEMP"]) / "rex-ox-candidate/work/fixtures/lab_grid"
                     self.assertEqual(grid.read_text(), "Synthetic lab_grid\n")
 
-    def test_parallel_qualification_requires_every_child_before_checking_the_handoff(self):
+    def test_parallel_compile_waits_for_verified_vt_and_all_three_builds(self):
+        self.hosted_checkout()
+        scripts = self.cwd / "scripts"
+        (scripts / "release").mkdir(parents=True)
+        shutil.copy2(SCRIPTS / "compile.sh", scripts / "release/compile.sh")
+        cache = scripts / "build-cache.sh"
+        cache.write_text('''#!/bin/bash
+set -eu
+entry=$XDG_CACHE_HOME/rex-ox/ghostty-vt/example
+case $1 in
+    cache-info) echo "path=$entry" ;;
+    ensure)
+        while [[ ! -e $TMPDIR/clients ]]; do sleep 0.01; done
+        [[ $FAULT != library ]] || exit 7
+        mkdir -p "$entry/lib"
+        echo library > "$entry/lib/libghostty-vt.a"
+        digest=$(sha256sum < "$entry/lib/libghostty-vt.a")
+        echo "sha256=${digest%% *}" > "$entry/manifest"
+        if [[ $FAULT == digest ]]; then echo bad > "$entry/lib/libghostty-vt.a"; fi ;;
+    run)
+        [[ $* == 'run -- cargo build --release --locked -p rex-tui --example lab_grid' ]]
+        [[ $CARGO_TARGET_DIR == "$TMPDIR/grid" && $FAULT != grid ]] ;;
+    *) exit 1 ;;
+esac
+''')
+        client = scripts / "package-linux.sh"
+        client.write_text('''#!/bin/bash
+set -eu
+[[ $* == '--tar-only --timings' ]]
+CARGO_PKG_NAME=independent "$RUSTC_WRAPPER" touch "$TMPDIR/clients"
+CARGO_PKG_NAME=ghostty-vt-sys "$RUSTC_WRAPPER" touch "$TMPDIR/linked"
+[[ $FAULT != clients ]]
+''')
+        for path in cache, client:
+            path.chmod(0o755)
+        for fault in ("library", "digest", "clients", "grid", "pass"):
+            with self.subTest(fault=fault):
+                root = self.temp / fault
+                root.mkdir()
+                result = self.run_hosted_command(["scripts/release/compile.sh"], TMPDIR=str(root),
+                                                 XDG_CACHE_HOME=str(root), FAULT=fault)
+                self.assertEqual(result.returncode == 0, fault == "pass", result.stderr)
+                self.assertEqual((root / "linked").exists(), fault not in ("library", "digest"))
+
+    def test_build_and_native_smoke_failures_stop_their_respective_jobs(self):
         self.hosted_checkout()
         self.stub("mise", "echo fixture-zig\n")
         self.stub("rustc", "echo host: aarch64-unknown-linux-gnu\n")
@@ -942,15 +1078,11 @@ echo "$phase" >> "$RUNNER_TEMP/calls"
 
         stub("ci.sh", '[[ $* == "wait release-docs" ]]\n')
         stub("fetch-linux-smoke-fixture.sh", 'echo rex > "$2"\n')
-        stub("build-cache.sh", '''
-if [[ $* == *package-linux.sh* ]]; then
-    mkdir -p target/package
-    echo tar > target/package/rex-ox-1.2.3-linux-aarch64.tar.gz
-    echo 'requires: glibc 2.39 or newer'
-else
-    mkdir -p target/release/examples
-    echo grid > target/release/examples/lab_grid
-fi
+        stub("release/compile.sh", '''
+mkdir -p target/package "$TMPDIR/grid/release/examples"
+echo tar > target/package/rex-ox-1.2.3-linux-aarch64.tar.gz
+echo 'requires: glibc 2.39 or newer'
+echo grid > "$TMPDIR/grid/release/examples/lab_grid"
 ''')
         stub("test-linux-package-runtime.sh", '''
 phase=${SMOKE_API_REVISION:-prepare}
@@ -958,9 +1090,8 @@ echo "$phase" >> "$RUNNER_TEMP/calls"
 [[ $FAULT != "$phase" ]] || exit 7
 ''')
         stub("qualify-linux-deb.sh", '''
-[[ $RELEASE_PARALLEL_SUITES == true ]]
+[[ $1 == --suite && $2 == debian ]]
 echo debian >> "$RUNNER_TEMP/calls"
-echo evidence > "$7/qualification.json"
 [[ $FAULT != debian ]] || exit 7
 ''')
         (scripts / "release_payload.py").touch()
@@ -971,7 +1102,7 @@ from pathlib import Path
         (scripts / "check-linux-package-notices.py").write_text('''import os, sys
 sys.exit(7 if os.environ['FAULT'] == 'notices' else 0)
 ''')
-        (scripts / "release/package-receipt.py").write_text('''import os
+        (scripts / "release/package_checks.py").write_text('''import os
 from pathlib import Path
 (Path(os.environ['RUNNER_TEMP']) / 'checked').touch()
 ''')
@@ -982,10 +1113,19 @@ from pathlib import Path
                 runner.mkdir()
                 self.env |= {"RUNNER_TEMP": str(runner), "FAULT": fault, "HOSTED_RELEASE_DRY_RUN": "true"}
                 self.invoke("build-hosted.sh", "check")
-                (runner / "rex-ox-candidate/work/debian").mkdir()
-                result = self.invoke("build-hosted.sh", "qualify", success=fault == "pass")
+                Path(self.env["GITHUB_OUTPUT"]).unlink(missing_ok=True)
+                built = fault not in ("image", "wrap", "notices")
+                result = self.invoke("build-hosted.sh", "build", success=built)
+                self.assertEqual((runner / "checked").exists(), built)
+                if built:
+                    Path(self.env["GITHUB_OUTPUT"]).unlink()
+                    for phase, suite, failures in (("prepare", "tar", ("prepare",)), ("smoke", "tar", ("31", "20")),
+                                                   ("smoke", "rpm", ("fedora",)), ("smoke", "debian", ("debian",))):
+                        self.env["SUITE"] = suite
+                        result = self.invoke("build-hosted.sh", phase, success=fault not in failures)
+                        if result.returncode:
+                            break
                 self.assertEqual(result.returncode, 0 if fault == "pass" else 7, result.stderr)
-                self.assertEqual((runner / "checked").exists(), fault == "pass")
                 if fault == "pass":
                     self.assertCountEqual((runner / "calls").read_text().splitlines(),
                                           ["image", "prepare", "31", "20", "wrap", "fedora", "debian"])

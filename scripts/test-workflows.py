@@ -21,6 +21,8 @@ PREVIEW = PUBLIC / "release.yml"
 DISPATCH = PUBLIC / "release-linux.yml"
 PAGES = PUBLIC / "pages.yml"
 BUILD = ROOT / ".github/actions/build-release/action.yml"
+TEST = ROOT / ".github/actions/test-release/action.yml"
+QUALIFY = ROOT / ".github/actions/qualify-release/action.yml"
 VERIFY = ROOT / ".github/actions/verify-release/action.yml"
 RESTORE = ROOT / ".github/actions/restore-release/action.yml"
 MANIFEST_PREFIXES = ("x86", "arm", "deb", "arm-deb")
@@ -512,7 +514,8 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
         self.assertIn("\npermissions:\n  contents: read\n", triggers)
         read_only = "".join(job for name, job in jobs.items() if name not in ("sign", "draft"))
         policy = r"pull_request|actions/cache|secrets[.:]|environment:|:[ \t]*write\b|id-token:|continue-on-error"
-        self.assertNotRegex(triggers + read_only + BUILD.read_text() + VERIFY.read_text() + RESTORE.read_text(), policy)
+        actions = (BUILD, TEST, QUALIFY, VERIFY, RESTORE)
+        self.assertNotRegex(triggers + read_only + "".join(action.read_text() for action in actions), policy)
         admission = jobs["approved-source"]
         self.assertIn("github.ref_protected", admission)
         self.assertLess(admission.index("Require a protected tag"), admission.index("uses: actions/checkout@"))
@@ -593,15 +596,59 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
                              text=True, capture_output=True)
                 self.assertEqual(result.returncode == 0, not change, result.stderr)
 
+    def test_each_native_check_starts_at_admission_and_blocks_its_receipt(self):
+        _, jobs = self.candidate_jobs()
+        for arch, runner in (("x86_64", "ubuntu-24.04"), ("aarch64", "ubuntu-24.04-arm")):
+            join = jobs[f"package-{arch}"]
+            suites = ("tar", "rpm", "ubuntu", "debian")
+            prerequisites = ["approved-source", f"build-{arch}", *(f"{suite}-{arch}" for suite in suites)]
+            self.assertIn(f'needs: [{", ".join(prerequisites)}]', join)
+            self.assertIn("uses: ./.github/actions/qualify-release", join)
+            self.assertNotIn("if:", join)
+            for name in prerequisites[1:]:
+                self.assertIn("needs: approved-source\n", jobs[name])
+                self.assertIn(f"runs-on: {runner}\n", jobs[name])
+                self.assertNotIn("if:", jobs[name])
+            for suite in suites:
+                job = jobs[f"{suite}-{arch}"]
+                self.assertIn(f"env: {{ARCH: {arch}, SUITE: {suite}}}", job)
+                self.assertRegex(job, r"steps: [*&]test-steps")
+                self.assertRegex(job, r"outputs: [*&]test-outputs")
+                self.assertIn(f"{suite.upper()}_RESULT: ${{{{ needs.{suite}-{arch}.outputs.result }}}}", join)
+            for name, key in (("INPUT_ID", "artifact-id"), ("INPUT_DIGEST", "artifact-digest"),
+                              ("EXPECTED_INPUTS", "inputs"), ("GLIBC", "glibc")):
+                self.assertIn(f"{name}: ${{{{ needs.build-{arch}.outputs.{key} }}}}", join)
+        self.assertIn("uses: ./.github/actions/test-release", jobs["tar-x86_64"])
+        self.assertIn("actions: read", jobs["tar-x86_64"])
+
+    def test_native_checks_verify_the_archive_before_and_after_smoke(self):
+        action = TEST.read_text()
+        commands = re.findall(r"(?:build-hosted.sh|package_checks.py) (\w+)", action)
+        self.assertEqual(commands, ["check", "prepare", "wait", "restore", "smoke", "result"])
+        self.assertEqual(action.count("GH_TOKEN: ${{ github.token }}"), 1)
+        self.assertIn("EXPECTED_INPUTS: ${{ steps.restore.outputs.inputs }}", action)
+        for previous in ("prepare", "archive", "restore", "smoke"):
+            self.assertIn(f"if: success() && steps.{previous}.outcome == 'success'", action)
+        for text, identifier in ((action, "steps.archive.outputs.id"), (QUALIFY.read_text(), "env.INPUT_ID")):
+            download = text.split("uses: actions/download-artifact@", 1)[1].split("\n\n", 1)[0]
+            self.assertIn(f"artifact-ids: ${{{{ {identifier} }}}}", download)
+            self.assertIn("skip-decompress: true", download)
+            self.assertIn("digest-mismatch: error", download)
+            self.assertNotRegex(download, r"(?m)^ +(?:name|pattern|repository|run-id|github-token):")
+
     def test_upload_uses_only_explicit_receipt_paths_after_checks(self):
-        action = BUILD.read_text()
-        phases = re.findall(r"run: bash scripts/release/build-hosted.sh ([\w-]+)", action)
-        self.assertEqual(phases, ["check", "start-setup", "finish-setup", "deb-baseline", "qualify", "receipt"])
-        self.assertNotIn("continue-on-error:", action)
+        build = BUILD.read_text()
+        phases = re.findall(r"run: bash scripts/release/build-hosted.sh ([\w-]+)", build)
+        self.assertEqual(phases, ["check", "start-setup", "finish-setup", "build"])
+        self.assertIn("cache: false", build)
+        self.assertIn("path: ${{ steps.build.outputs.files }}", build)
+        self.assertIn("if: success() && steps.build.outcome == 'success'", build)
+        self.assertNotIn("receipt", build)
+        action = QUALIFY.read_text()
+        self.assertLess(action.index("package_checks.py combine"), action.index("build-hosted.sh receipt"))
         self.assertEqual(re.findall(r"(?m)^ +if: (.*)", action), [
-            f"success() && steps.{previous}.outcome == 'success'" for previous in ("baseline", "qualify", "receipt")
+            f"success() && steps.{previous}.outcome == 'success'" for previous in ("qualify", "receipt")
         ])
-        self.assertIn("cache: false", action)
         self.assertIn("QUALIFIED_SHA: ${{ steps.qualify.outputs.qualified-sha }}", action)
         upload = action.index("uses: actions/upload-artifact@")
         self.assertLess(action.index("build-hosted.sh receipt"), upload)
