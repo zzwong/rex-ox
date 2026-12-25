@@ -54,9 +54,21 @@ struct BlockCall {
 
 impl Workspace {
     /// Takes a key bound to an action of the pane's own type. False leaves it to `client.action`.
-    pub(super) fn run_block_action(&mut self, action: &str, block: &str, held: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn run_block_action(
+        &mut self,
+        action: &str,
+        args: Option<&Value>,
+        block: &str,
+        held: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.has_current_attachment() {
-            return self.refuse_block_action(action, block, cx);
+            return args.is_none() && self.refuse_block_action(action, block, cx);
+        }
+        let direct = self.client_action_holds_typing(block);
+        // Only `client.action` checks a binding's own arguments against the action.
+        if direct && args.is_some() {
+            return false;
         }
         let Some(creator) = self.own_creator(action, block) else { return false };
         let Some(list) = self.fresh_creator_list() else { return false };
@@ -69,9 +81,9 @@ impl Workspace {
             return true;
         }
         let call = BlockCall { target, action: action.to_owned(), found };
-        if !self.client_action_holds_typing(block) {
+        if !direct {
             // A direct call on another host must not let typing pass this local action.
-            self.submit_block_call(call);
+            self.submit_named_action(call, args);
         } else if self.block_calls.waiting.len() < MAX_WAITING {
             self.block_calls.waiting.push_back(call);
             self.submit_block_calls();
@@ -140,25 +152,29 @@ impl Workspace {
         }
     }
 
-    fn submit_block_call(&mut self, BlockCall { target, action, found }: BlockCall) {
+    fn submit_named_action(&mut self, BlockCall { target, action, found }: BlockCall, args: Option<&Value>) {
         let Some(ctl) = self.installed_control() else { return };
-        let mut payload = json!({"session_id": target.session, "block_id": target.block});
-        let messages = self.msg_tx.clone();
-        if !self.client_action_holds_typing(&target.block) {
-            (payload["action"], payload["origin"]) = (json!(action), json!("key"));
-            let answer = ctl.request_on_connection(target.connection, "client.action", payload);
-            // Rex keeps these in order with each other and with typing, so the next one needn't wait here.
-            let answer = self.rt.spawn(async move {
-                if let Err(error) = answer.await
-                    && let Some(text) = refusal(found.title.as_deref(), &error)
-                {
-                    let _ = messages.send(Msg::Status(text));
-                }
-            });
-            self.block_calls.named = Some((action, target.block, answer));
-            return;
+        let mut payload =
+            json!({"session_id": target.session, "block_id": target.block, "action": action, "origin": "key"});
+        if let Some(args) = args {
+            payload["args"] = args.clone();
         }
-        payload["method"] = json!(found.method);
+        let messages = self.msg_tx.clone();
+        let answer = ctl.request_on_connection(target.connection, "client.action", payload);
+        let answer = self.rt.spawn(async move {
+            if let Err(error) = answer.await
+                && let Some(text) = refusal(found.title.as_deref(), &error)
+            {
+                let _ = messages.send(Msg::Status(text));
+            }
+        });
+        self.block_calls.named = Some((action, target.block, answer));
+    }
+
+    fn submit_block_call(&mut self, BlockCall { target, found, .. }: BlockCall) {
+        let Some(ctl) = self.installed_control() else { return };
+        let messages = self.msg_tx.clone();
+        let mut payload = json!({"session_id": target.session, "block_id": target.block, "method": found.method});
         if let Some(args) = found.args {
             payload["args"] = args;
         }

@@ -173,11 +173,12 @@ fn a_pane_on_another_host_runs_the_session_servers_action_at_every_revision() {
 fn actions_the_panes_type_does_not_publish_stay_client_actions() {
     with_test_workspace(module_path!(), "actions_the_panes_type_does_not_publish_stay_client_actions", |handle, cx| {
         let cases = [
+            // From r70 this one goes out immediately, ahead of any queued requests.
+            ("com.example.lab", "com.example.lab.ten", Some(json!({"by": 4}))),
             ("com.example.lab", "com.example.other.go", None),
             ("com.example.lab", "com.example.lab.unlisted", None),
             // A method can have actions without one of its own name.
             ("com.example.lab", "com.example.lab.sort", None),
-            ("com.example.lab", "com.example.lab.ten", Some(json!({"by": 4}))),
             ("com.example.lab", "fixture.script", None),
             ("com.superlogical.terminal", "com.example.lab.ask", None),
         ];

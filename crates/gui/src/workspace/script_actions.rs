@@ -91,14 +91,12 @@ impl Workspace {
                     }
                     let settled = typing.is_some();
                     block = typing.or(block);
-                    // Only `client.action` checks a binding's own arguments against the action.
-                    if args.is_none()
-                        && let Some(pane) = &block
-                    {
+                    if let Some(pane) = &block {
                         let taken = if settled {
-                            self.run_block_action(action, pane, is_held, cx)
+                            self.run_block_action(action, args.as_ref(), pane, is_held, cx)
                         } else {
-                            (!self.has_current_attachment() || self.displayed.awaiting_view_paint())
+                            args.is_none()
+                                && (!self.has_current_attachment() || self.displayed.awaiting_view_paint())
                                 && self.refuse_block_action(action, pane, cx)
                         };
                         if taken {
@@ -162,7 +160,7 @@ impl Workspace {
             let Some(block) = self.target_block() else { return };
             let origin = match origin {
                 ActionOrigin::Key(_) => {
-                    if args.is_none() && self.run_block_action(action, &block, is_held, cx) {
+                    if self.run_block_action(action, args.as_ref(), &block, is_held, cx) {
                         return self.redraw_entered_stage(cx);
                     }
                     "key"

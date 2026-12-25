@@ -874,6 +874,23 @@ fn from_r70_typing_follows_an_action_while_another_window_is_open() {
             type_x(handle, cx);
             assert_eq!(lab.next()["method"], "client.key", "after {action}");
         }
+        handle
+            .update(cx, |ws, window, cx| {
+                ws.run_action(
+                    "com.example.lab.bump",
+                    Some(json!({"by": 4})),
+                    ActionOrigin::Key(None),
+                    false,
+                    window,
+                    cx,
+                );
+                ws.send_key(RexKey::typed('x'), cx);
+            })
+            .unwrap();
+        let rpc = lab.next();
+        assert_eq!(rpc["method"], "client.action");
+        assert_eq!(rpc["payload"]["args"], json!({"by": 4}));
+        assert_eq!(lab.next()["payload"]["key"]["text"], "x");
     });
 }
 
