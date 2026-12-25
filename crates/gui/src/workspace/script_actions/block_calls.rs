@@ -83,7 +83,7 @@ impl Workspace {
 
     /// Whether typing waits until a `client.action` on this pane ends. Without a current connection nobody knows.
     fn client_action_holds_typing(&self, block: &str) -> bool {
-        // At every revision Rex answers late for a pane that another host runs.
+        // For a pane that another host runs, Rex still answers only when the action ends.
         self.current_control_revision() < Some(ANSWERS_AT_FIELD)
             || self.snapshot().block(block).is_some_and(|pane| pane.host().is_some())
     }
@@ -172,7 +172,11 @@ fn refusal(title: Option<&str>, error: &anyhow::Error) -> Option<String> {
         }
         None => format!("{error:#}"),
     };
-    Some(title.map_or_else(|| reason.clone(), |title| format!("{title}: {reason}")))
+    match title {
+        // Some reasons already begin with the title.
+        Some(title) if !reason.starts_with(title) => Some(format!("{title}: {reason}")),
+        _ => Some(reason),
+    }
 }
 
 #[cfg(test)]

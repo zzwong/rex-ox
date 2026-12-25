@@ -907,14 +907,19 @@ fn from_r70_only_a_pane_not_yet_on_screen_refuses_an_action() {
 #[test]
 fn a_refused_client_action_of_a_block_type_starts_with_its_title() {
     with_lab_at(73, "a_refused_client_action_of_a_block_type_starts_with_its_title", |handle, cx, mut lab| {
-        run(handle, cx, "ask");
-        let rpc = lab.expect_client_action("ask", "b1");
-        let busy = "conflict: the block is waiting for an answer to its prompt";
-        lab.answer(&rpc, json!({"error": {"code": "conflict", "status": 409, "message": busy}}));
-        assert_eq!(
-            lab.ordered_notice(handle, cx).as_deref(),
-            Some("Ask For A Name: the block is waiting for an answer to its prompt")
-        );
+        let named = "Ask For A Name needs a counter.";
+        for (message, notice) in [
+            (
+                "conflict: the block is waiting for an answer to its prompt",
+                "Ask For A Name: the block is waiting for an answer to its prompt",
+            ),
+            (named, named),
+        ] {
+            run(handle, cx, "ask");
+            let rpc = lab.expect_client_action("ask", "b1");
+            lab.answer(&rpc, json!({"error": {"code": "conflict", "status": 409, "message": message}}));
+            assert_eq!(lab.ordered_notice(handle, cx).as_deref(), Some(notice));
+        }
         handle
             .update(cx, |ws, window, cx| {
                 ws.run_action("fixture.script", None, ActionOrigin::Key(None), false, window, cx)
