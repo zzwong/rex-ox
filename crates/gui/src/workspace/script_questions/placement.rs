@@ -6,7 +6,11 @@ use crate::workspace::presenters::Presenter;
 impl Workspace {
     pub(super) fn asking_surface(&self, prompt: &Prompt) -> Option<SurfaceKey> {
         let Some(pane) = &prompt.pane else { return Some(SurfaceKey::Main) };
-        if pane.session != self.shown_id() || self.was_destroyed() {
+        // A peer can switch tabs before the new layout reaches this window.
+        if pane.session != self.shown_id()
+            || self.was_destroyed()
+            || self.announced_after(&pane.session, self.snapshot().revision())
+        {
             return None;
         }
         let owners = self.presenters.presented_blocks(&self.presenter_identity(), self.snapshot(), self.main_tab_id());

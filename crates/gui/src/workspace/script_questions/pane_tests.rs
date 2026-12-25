@@ -154,6 +154,35 @@ fn a_float_asks_inline_unless_hidden_or_from_another_session() {
 }
 
 #[::core::prelude::v1::test]
+fn an_announced_view_does_not_open_a_question_on_the_departing_tab() {
+    with_test_workspace_at(
+        module_path!(),
+        "an_announced_view_does_not_open_a_question_on_the_departing_tab",
+        "/lab/question.sock",
+        |owner, cx| {
+            tests::allow_local_questions();
+            owner
+                .update(cx, |ws, window, cx| {
+                    let (_rt, _, _peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                    show_test_snapshot(ws, view());
+                    ws.displayed.announce("fixture", 3);
+                    ask(ws, "fixture", "b1", window, cx);
+                    assert!(ws.has_waiting_question());
+                    let mut next = view();
+                    next["revision"] = json!(3);
+                    next["active_window_id"] = json!("two");
+                    show_test_snapshot(ws, next);
+                    ws.settle_prompts(window, cx);
+                    assert!(ws.has_waiting_question());
+                    assert!(!ws.has_script_question_card());
+                    assert_eq!(ws.main_tab_id(), Some("two"));
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_background_pane_waits_without_changing_tabs_only_from_r74() {
     with_test_workspace_at(
         module_path!(),
