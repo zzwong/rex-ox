@@ -137,6 +137,32 @@ fn block_keys_use_typed_characters_names_and_positions() {
 }
 
 #[test]
+fn a_key_for_a_method_is_scoped_without_an_action_of_that_name() {
+    let (creator, method) = ("com.example.lab", "com.example.lab.sort");
+    let others = [
+        json!({"name":"com.example.lab.sort_any","kind":"block","title":"Sort"}),
+        json!({"name":"com.example.lab.sort_by_name","kind":"block","title":"Sort by Name"}),
+    ];
+    let listed = [json!({"name":method,"kind":"block"}), others[0].clone(), others[1].clone()];
+    for actions in [&others[..], &listed[..]] {
+        let map = ServerKeymap::parse(&json!({
+            "bindings": [
+                {"keys":["s"],"action":method,"block_type":creator},
+                {"keys":["x"],"action":method,"args":{"by":"size"},"block_type":creator}
+            ],
+            "actions": actions
+        }));
+        assert_eq!(map.block_bindings().map(|(_, row)| row.title.as_deref()).collect::<Vec<_>>(), [None, None]);
+        let mut state = KeyState::default();
+        for key in ["s", "x"] {
+            let mut press = |pane| resolve(&map, &mut state, key, Some(key), Modifiers::default(), None, pane);
+            assert_eq!(press(creator), Outcome::Scoped, "{key}");
+            assert_eq!(press("com.superlogical.terminal"), Outcome::Pass, "{key}");
+        }
+    }
+}
+
+#[test]
 fn scope_vs_split_uses_creator_order_without_reserving_the_app_key() {
     let actions = ClientActions::new();
     let map = ServerKeymap::parse(&json!({"bindings":[

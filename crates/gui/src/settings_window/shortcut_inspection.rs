@@ -170,6 +170,8 @@ mod tests {
         for (published, title) in [
             (json!({"name":action,"kind":"block","keys":[{"key":"j","title":"Step"}]}), action),
             (json!({"name":action,"kind":"block","title":"Step","no_palette":true,"keys":[{"key":"j"}]}), "Step"),
+            (json!({"name":action,"kind":"block"}), action),
+            (json!({"name":"com.example.lab.step_any","kind":"block","title":"Step"}), action),
         ] {
             let map = ServerKeymap::parse(&json!({
                 "bindings":[{"keys":["J"],"action":action,"block_type":creator,"source":"init.lua:1"}],
