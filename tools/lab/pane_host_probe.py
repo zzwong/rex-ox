@@ -31,6 +31,8 @@ BUILDS = {
     "9786dd867fad749de2e70900508a49ff1fdc1235a7f58e95362a4231bf3d8d91": ("1.0.2-snapshot.3468", 55, 47),
     "c3aed652fedbb66a292985b7e36a5cacc9cb2525688687046015ccda0439c70f": ("1.1.0-preview.1", 57, 55),
     "807815ed5f26f3657737110d781d8c6bf7b6cf9deb7e94e3fe2e5cb1889ce34e": ("1.1.0-snapshot.3518", 57, 55),
+    "8c3fb008752d76eaac2a841d5f1154bab4f2d7f4b33bfd299ff605c5c21759a9": ("1.1.0-preview.4", 69, 69),
+    "c7accc3b4a13ba368c887e48937ad37052b9fae63ef89b9b505119df431d33fa": ("1.1.0-snapshot.3811", 73, 69),
 }
 HOST_ID = "host:00000000-0000-4000-8000-00000000a1fa"
 BETA, GAMMA = "Lab Beta", "Lab Gamma"
