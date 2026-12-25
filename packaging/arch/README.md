@@ -24,9 +24,9 @@ with `release verify-asset` support. Run makepkg as an ordinary user.
 ```sh
 cd packaging/arch
 makepkg -s --verifysource
-gh release verify-asset v1.10.0 rex-ox-1.10.0-linux-x86_64.tar.gz --repo zzwong/rex-ox
+gh release verify-asset v1.11.0 rex-ox-1.11.0-linux-x86_64.tar.gz --repo zzwong/rex-ox
 makepkg -s
-sudo pacman -U ./rex-ox-bin-1.10.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./rex-ox-bin-1.11.0-1-x86_64.pkg.tar.zst
 pacman -Qkk rex-ox-bin
 pacman -Qo /usr/bin/rex-gui /usr/bin/rex-tui
 rex-gui --version
