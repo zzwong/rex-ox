@@ -383,9 +383,9 @@ impl Palette {
         let prior_focus = window.focused(cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         input.update(cx, |i, cx| i.focus(window, cx));
-        let subscription = cx.subscribe_in(&input, window, |ws, field, ev: &InputEvent, window, cx| {
+        let subscription = Workspace::subscribe_field(&input, window, cx, |ws, field, ev, window, cx| {
             ws.palette_event(window, cx, |ws, window, cx| {
-                if !ws.stage_input_in(window) && ws.palette.as_ref().is_none_or(|p| p.input != *field) {
+                if ws.palette.as_ref().is_none_or(|p| p.input != *field) {
                     return;
                 }
                 match ev {

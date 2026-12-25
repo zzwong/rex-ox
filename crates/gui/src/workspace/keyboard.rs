@@ -4,7 +4,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{
+    component::input::{InputEvent, InputState},
+    prelude::*,
+    *,
+};
 use rex_core::input::PhysicalKey;
 use serde_json::Value;
 
@@ -62,6 +66,19 @@ impl EmptyPreedit {
 }
 
 impl Workspace {
+    // A presenter can draw the shared workspace last. Subscribe through the field's own window instead.
+    pub(crate) fn subscribe_field(
+        field: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        handle: impl Fn(&mut Self, &Entity<InputState>, &InputEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Subscription {
+        let owner = cx.weak_entity();
+        window.subscribe(field, cx, move |field, event, window, cx| {
+            let _ = owner.update(cx, |ws, cx| handle(ws, &field, event, window, cx));
+        })
+    }
+
     /// Field bindings such as Enter run before key listeners, so list row keys and Shift+Delete in **Filter Tabs** go here.
     pub(super) fn intercept_list_row_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
         let id = window.window_handle().window_id();

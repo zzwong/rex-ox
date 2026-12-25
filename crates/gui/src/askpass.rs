@@ -245,7 +245,7 @@ impl Workspace {
         let focus = cx.focus_handle();
         let input = cx.new(|cx| InputState::new(window, cx).masked(true));
         input.update(cx, |i, cx| i.focus(window, cx));
-        let sub = cx.subscribe_in(&input, window, |ws, _, ev: &InputEvent, window, cx| {
+        let sub = Self::subscribe_field(&input, window, cx, |ws, _, ev, window, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 ws.answer_ssh(true, window, cx);
             }

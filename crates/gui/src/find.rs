@@ -416,7 +416,7 @@ impl Workspace {
             i.select_all(window, cx);
         });
         let key = self.surface.key;
-        let subscription = cx.subscribe_in(&input, window, move |ws, _, ev: &InputEvent, _, cx| {
+        let subscription = Self::subscribe_field(&input, window, cx, move |ws, _, ev, _, cx| {
             ws.with_surface(key, |ws| match ev {
                 InputEvent::Change => ws.find_restart(cx),
                 InputEvent::PressEnter { shift, .. }

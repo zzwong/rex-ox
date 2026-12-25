@@ -19,6 +19,93 @@ fn ask(ws: &mut Workspace, session: &str, block: &str, window: &mut Window, cx: 
 }
 
 #[::core::prelude::v1::test]
+fn the_last_window_drawn_does_not_own_another_windows_field() {
+    use crate::{
+        palette::{Action, Mode},
+        rename::Target,
+    };
+    use gpui_kit::{AppContext, component::input::InputEvent};
+    crate::workspace::tests::with_test_clipboard_workspace_at(
+        module_path!(),
+        "the_last_window_drawn_does_not_own_another_windows_field",
+        "/lab/question.sock",
+        |owner, app| {
+            tests::allow_local_questions();
+            let (_rt, _peer, presenter) = app.update(|cx| {
+                owner
+                    .update(cx, |ws, _, cx| {
+                        let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                        show_test_snapshot(ws, view());
+                        (rt, peer, ws.open_test_presenter("two", cx))
+                    })
+                    .unwrap()
+            });
+            for target in [
+                Some(Target::Tab("one".into())),
+                Some(Target::Pane("b1".into())),
+                Some(Target::Session("fixture".into())),
+                None,
+            ] {
+                let field = app.update(|cx| {
+                    owner
+                        .update(cx, |ws, window, cx| {
+                            if let Some(target) = &target {
+                                ws.open_palette(Mode::Rename(target.clone()), window, cx);
+                            } else {
+                                ask(ws, "fixture", "b1", window, cx);
+                                if ws.has_waiting_question() {
+                                    ws.open_waiting_question(window, cx);
+                                }
+                            }
+                            ws.palette.as_ref().unwrap().input.clone()
+                        })
+                        .unwrap()
+                });
+                app.update(|cx| {
+                    cx.update_window(owner.into(), |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        field.update(cx, |input, cx| input.set_value("changed", window, cx));
+                    })
+                    .unwrap();
+                });
+                app.update(|cx| {
+                    cx.update_window(presenter, |_, window, cx| {
+                        window.activate_window();
+                        window.draw(cx).clear(cx);
+                    })
+                    .unwrap()
+                });
+                app.update(|cx| {
+                    cx.update_window(owner.into(), |_, window, cx| {
+                        window.activate_window();
+                        field.update(cx, |input, cx| {
+                            input.set_value("changedz", window, cx);
+                            cx.emit(InputEvent::Change);
+                        });
+                    })
+                    .unwrap()
+                });
+                app.update(|cx| {
+                    owner
+                        .update(cx, |ws, window, cx| {
+                            let p = ws.palette.as_ref().unwrap();
+                            let value = p.query(cx);
+                            assert_eq!(value, "changedz");
+                            let expected = match target {
+                                Some(target) => Action::Rename(target, value),
+                                None => Action::Answer(Answer::Text(value)),
+                            };
+                            assert_eq!(p.chosen(), Some(expected));
+                            ws.dismiss_palette(window, cx);
+                        })
+                        .unwrap()
+                });
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_pane_question_uses_the_tab_window_and_cancels_on_restore() {
     use gpui_kit::{AppContext, Focusable};
     with_test_workspace_at(

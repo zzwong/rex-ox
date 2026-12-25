@@ -112,7 +112,7 @@ impl Workspace {
         self.refresh_sessions();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(SESSION_PLACEHOLDER));
         input.update(cx, |i, cx| i.focus(window, cx));
-        let input_subscription = cx.subscribe_in(&input, window, |ws, _, ev: &InputEvent, window, cx| match ev {
+        let input_subscription = Self::subscribe_field(&input, window, cx, |ws, _, ev, window, cx| match ev {
             InputEvent::Change => ws.switcher_refilter(window, cx),
             InputEvent::PressEnter { .. } if ws.overlay_action_takes_key("enter") => {
                 ws.switcher_accept(window, cx);
