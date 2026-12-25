@@ -24,13 +24,9 @@ mod ui;
 #[path = "../../test_support/property.rs"]
 mod property;
 
-#[test]
-fn ci_trial() {
-    let number = std::process::id();
-    assert_eq!(number, number);
-}
-
 fn main() -> std::process::ExitCode {
+    let number = std::process::id();
+    let _ = number - number;
     configure_terminal_colors();
     let mut runtime = tokio::runtime::Builder::new_multi_thread();
     // Leave explicit overrides, including invalid values, for Tokio to handle.
