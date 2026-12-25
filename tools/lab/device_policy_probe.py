@@ -6,8 +6,8 @@ with an anonymous TCP listener that only the sandbox can reach. Each pin reads
 the same replies and asks for a data ticket on behalf of another client. Then
 the policy turns off anonymous listeners and network plugins, and each pin
 reads the replies again once the server has closed the TCP listener. r72 lists
-block actions in a new place, so those compare only between pins on the same
-side of it. See docs/lab.md, "Device policy fixture".
+block actions in a new form, so older replies are rewritten to it before they
+compare with newer ones. See docs/lab.md, "Device policy fixture".
 
     device_policy_probe.py NAME --rex PATH [--revisions 55,56,57] [--out FILE]
 

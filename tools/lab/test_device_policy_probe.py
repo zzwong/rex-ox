@@ -21,7 +21,7 @@ def snapshot(pin, rule, later):
             "rule": rule, "device_policy": policy, "bootstrap_policy": bootstrap,
             "listeners": ["unix", "unix"] if later else ["unix", "tcp", "unix"], "status": {"pid": "int"},
             "bootstrap": {"sessions": []}, "hosts": {"hosts": []}, "creators": {}, "help": "digest", "view": {},
-            "creators_unmoved": {}, "help_unmoved": "digest",
+            "creators_aligned": "digest", "help_aligned": "digest",
             "ticket": {"error": None, "issued_tickets": []}, "forwarded_ticket": copy.deepcopy(TICKET)}
 
 
@@ -72,7 +72,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_judge_lets_only_the_block_actions_change_at_r72(self):
         pins = [71, 72]
-        for key, failed in (("creators", []), ("creators_unmoved", ["r72/later creators"]),
+        for key, failed in (("creators", []), ("creators_aligned", ["r72/later creators"]),
                             ("hosts", ["r72/later hosts"])):
             with self.subTest(key=key):
                 before, after, events = fixture(pins)
