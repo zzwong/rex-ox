@@ -121,6 +121,14 @@ impl PresenterWindow {
             }
             let pane = self.focus.is_focused(window).then_some(self.token);
             let Some(binding) = self.shortcuts.resolve(ws, ev, pane) else { return false };
+            if binding == PressBinding::Command(Command::OpenPalette) && ws.waiting_surface() == Some(key) {
+                if !ev.is_held {
+                    ws.with_surface_in(key, window, |ws, window| {
+                        ws.with_question_palette(cx, |ws, cx| ws.open_waiting_question(window, cx));
+                    });
+                }
+                return true;
+            }
             if let PressBinding::Command(Command::RestoreTabWindow(tab)) = &binding {
                 restore = match ws.presenters.scope(self.token) {
                     Some(super::Scope::Tab(id)) => tab.as_ref().is_none_or(|tab| tab == id),
@@ -513,7 +521,12 @@ impl Workspace {
         );
     }
 
-    pub(super) fn presenter_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn presenter_overlays(
+        &mut self,
+        window: &mut Window,
+        composing: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let theme = self.theme.clone();
         let stage = self.surface.stage_area;
         // Overlays are positioned relative to the stage below the presenter title strip.
@@ -540,7 +553,7 @@ impl Workspace {
         let overlay_theme = interface.as_ref().unwrap_or(&theme);
         let menu = self.context_menu_overlay(overlay_theme, origin, viewport, now, &mut animating, cx);
         let notice = self.pane_window_notice_overlay(window, cx);
-        let overlays = self
+        let mut overlays: Vec<_> = self
             .pane_rename_overlay(overlay_theme, origin, viewport, cx)
             .into_iter()
             .chain(self.find_overlay(overlay_theme, origin, now, &mut animating, viewport, window, cx))
@@ -548,6 +561,19 @@ impl Workspace {
             .chain(notice)
             .chain(menu)
             .collect();
+        if self.has_waiting_question() || self.surface.question_card.is_some() {
+            self.with_question_palette(cx, |ws, cx| {
+                if composing {
+                    ws.note_presenter_typing();
+                }
+                ws.settle_prompts(window, cx);
+                if ws.has_script_question_card() {
+                    overlays.extend(ws.palette_overlay_in(overlay_theme, now, &mut animating, viewport, cx));
+                } else if let Some(chip) = ws.question_chip(overlay_theme, viewport.width.as_f32(), cx) {
+                    overlays.push(chip.absolute().top(px(8.)).right(px(8.)).into_any_element());
+                }
+            });
+        }
         if animating {
             window.request_animation_frame();
         }

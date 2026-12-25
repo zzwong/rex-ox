@@ -254,7 +254,7 @@ fn a_presenter_does_not_take_a_second_script_question() {
     );
 }
 
-fn allow_local_questions() {
+pub(super) fn allow_local_questions() {
     let path = write_hosts(json!([]));
     std::fs::write(path, json!({"script_questions_version":1,"local_allow_script_questions":true}).to_string())
         .unwrap();
@@ -286,7 +286,7 @@ async fn receive_answer(peer: &mut TestPeer, text: &str) -> Value {
     receive_question_reply(peer, &Answer::Text(text.into())).await
 }
 
-async fn receive_question_reply(peer: &mut TestPeer, answer: &Answer) -> Value {
+pub(super) async fn receive_question_reply(peer: &mut TestPeer, answer: &Answer) -> Value {
     use futures::StreamExt;
     let frame = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap();
     let wire: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();

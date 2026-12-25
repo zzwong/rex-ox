@@ -155,6 +155,8 @@ pub struct Surface {
     pub(super) presenter_pane_focus: Option<super::pane_focus::PresenterPaneFocus>,
     pub(super) initial_layer_pane: Option<String>,
     pub(super) pane_window_notice: Option<&'static str>,
+    pub(super) question_card: Option<Box<crate::palette::Palette>>,
+    pub(super) last_presenter_key: Option<Instant>,
     /// The key-down whose input method commit is still pending.
     pub(super) typed_by: Option<TypedBy>,
 
@@ -255,6 +257,8 @@ impl Surface {
             presenter_pane_focus: None,
             initial_layer_pane: None,
             pane_window_notice: None,
+            question_card: None,
+            last_presenter_key: None,
             mouse_reports: Default::default(),
             last_click: None,
             last_find: String::new(),
@@ -360,6 +364,7 @@ impl Workspace {
             ws.cancel_surface_geometry_drags();
         });
         let Some(surface) = self.parked_surfaces.remove(&key) else { return };
+        self.retire_question(key);
         let owner = surface.window_handle;
         // If the window already closed, its atlas is gone too. Never release
         // these images through the window that happened to retire the surface.

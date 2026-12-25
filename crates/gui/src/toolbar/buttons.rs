@@ -60,6 +60,7 @@ impl Workspace {
 
     pub(crate) fn question_chip(&self, theme: &Theme, max_width: f32, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let label = self.waiting_question_label()?;
+        let key = self.surface.key;
         let button = div()
             .id("script-question-chip")
             .when(!self.has_script_question_card(), |d| d.role(Role::Button).aria_label(label.clone()))
@@ -77,8 +78,14 @@ impl Workspace {
             .child(div().min_w_0().truncate().child(label))
             .when(!self.has_script_question_card(), |d| {
                 d.cursor_pointer().hover(|d| d.bg(color(mix(theme.raised, theme.accent, 0.28)))).on_click(cx.listener(
-                    |ws, _, window, cx| {
-                        ws.open_waiting_question(window, cx);
+                    move |ws, _, window, cx| {
+                        ws.with_surface_in(key, window, |ws, window| {
+                            if key.allows_stage_input() {
+                                ws.open_waiting_question(window, cx);
+                            } else {
+                                ws.with_question_palette(cx, |ws, cx| ws.open_waiting_question(window, cx));
+                            }
+                        });
                     },
                 ))
             });
