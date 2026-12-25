@@ -597,6 +597,9 @@ impl EntityInputHandler for PresenterWindow {
         let (keys, prefix) = TypedBy::commit(by, text);
         let surface = SurfaceKey::Presenter(self.token);
         let _ = self.owner.update(cx, |ws, cx| {
+            if !text.is_empty() && ws.swallow_question_input(window, cx) {
+                return;
+            }
             if !pressed && ws.refuse_during_directional_hold(surface, directional_hold::TEXT_NOT_SENT, cx) {
                 return;
             }
