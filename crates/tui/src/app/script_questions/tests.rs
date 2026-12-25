@@ -12,7 +12,9 @@ use super::*;
 use crate::{
     app::{
         test_peer::Peer,
-        tests::{host_bytes, host_reader, key, no_request, prefix, received_key, recovery_fixture},
+        tests::{
+            host_bytes, host_reader, key, no_request, prefix, received_key, recovery_fixture, recovery_fixture_at,
+        },
     },
     frame::Frame,
     input::InputTarget,
@@ -342,6 +344,30 @@ async fn refused_malformed_and_concurrent_requests_get_one_decline_each() {
         peer.answer(&sent, json!({})).await;
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         no_request(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_second_question_is_reported_as_busy_only_from_r73() {
+    tokio::time::timeout(TIMEOUT, async {
+        for (revision, code) in [(72, "not_supported"), (73, "conflict")] {
+            let view = json!({"session_id":"s", "revision":4, "label":"main", "windows":[]});
+            let (mut app, _, mut peer, _, mut events) = recovery_fixture_at(revision, view).await;
+            approve(&mut app);
+            request(&mut app, &mut peer, &mut events, "first", json!({"kind": INPUT})).await;
+            for (id, kind, code) in [("future", "future", "not_supported"), ("second", INPUT, code)] {
+                request(&mut app, &mut peer, &mut events, id, json!({"kind": kind})).await;
+                let sent = peer.next().await;
+                assert_eq!(sent["method"], "client.reply");
+                let payload = &sent["payload"];
+                assert_eq!((&payload["call_id"], &payload["error"]["code"]), (&json!(id), &json!(code)), "r{revision}");
+                peer.answer(&sent, json!({})).await;
+            }
+            assert_eq!(app.script_questions.current.as_ref().unwrap().prompt.call_id, "first");
+            no_request(&mut peer).await;
+        }
     })
     .await
     .unwrap();

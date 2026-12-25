@@ -495,20 +495,22 @@ impl App {
             return;
         }
 
-        let reason = if questions.permission.label.is_none() {
+        let reply = if questions.permission.label.is_none() {
             self.status = Some(REFUSED.into());
             self.dirty = true;
-            REFUSED
-        } else if questions.current.is_some() || questions.dismissal.is_some() {
-            "another script question is pending"
+            prompt::decline(id, REFUSED)
         } else if let Some(question) = deadline.and_then(|deadline| Question::decode(payload, connection, deadline)) {
-            questions.current = Some(question);
-            self.dirty = true;
-            return;
+            if questions.current.is_none() && questions.dismissal.is_none() {
+                questions.current = Some(question);
+                self.dirty = true;
+                return;
+            }
+            let revision = self.attachment.control().connection_info().map_or(0, |info| info.revision);
+            prompt::decline_busy(id, revision, "another script question is pending")
         } else {
-            "unsupported or invalid script question"
+            prompt::decline(id, "unsupported or invalid script question")
         };
-        self.reply_to_script_question(connection, prompt::decline(id, reason), false);
+        self.reply_to_script_question(connection, reply, false);
     }
 
     pub(super) fn end_script_question(&mut self, connection: u64, payload: &Value) {

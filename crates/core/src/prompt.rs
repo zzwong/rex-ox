@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 
 use crate::event::ServerEvent;
 
+/// Older servers can tell the script `failed` for a `conflict` reply.
+const CONFLICT_REVISION: u64 = 73;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// A line of text.
@@ -141,6 +144,16 @@ pub fn decline(call_id: &str, why: &str) -> Value {
     json!({"call_id": call_id, "error": {"code": "not_supported", "message": why}})
 }
 
+/// The `client.reply` payload for a prompt this client can show but has no
+/// room for now. From r73 the script gets `busy`, unless another app shows it.
+pub fn decline_busy(call_id: &str, revision: u64, why: &str) -> Value {
+    let mut reply = decline(call_id, why);
+    if revision >= CONFLICT_REVISION {
+        reply["error"]["code"] = "conflict".into();
+    }
+    reply
+}
+
 /// The refusal a passive client can send if addressed directly.
 pub fn decline_interactive_request(event: &Value, why: &str) -> Option<Value> {
     match ServerEvent::of(event)? {
@@ -228,5 +241,16 @@ mod tests {
         assert_eq!(reply("1", &Answer::Cancelled), json!({"call_id": "1", "result": {"cancelled": true}}));
         assert_eq!(decline("1", "no"), json!({"call_id": "1", "error": {"code": "not_supported", "message": "no"}}));
         assert_eq!(ended(&json!({"call_id": "9", "reason": "answered"})), Some("9"));
+    }
+
+    #[test]
+    fn a_busy_client_says_so_only_from_r73() {
+        for (revision, code) in [(0, "not_supported"), (72, "not_supported"), (73, "conflict"), (74, "conflict")] {
+            assert_eq!(
+                decline_busy("1", revision, "full"),
+                json!({"call_id": "1", "error": {"code": code, "message": "full"}}),
+                "r{revision}"
+            );
+        }
     }
 }

@@ -750,12 +750,7 @@ fn fifteen_more_follow_the_head_and_a_seventeenth_waiting_call_is_refused() {
         add(&mut q, &s, &i.to_string(), false, now).unwrap();
     }
     let excess = add(&mut q, &s, "excess", false, now).unwrap_err();
-    assert_eq!(
-        excess.decline(FULL),
-        json!({"call_id":"excess", "error":{
-            "code":"not_supported", "message":"too many questions are waiting in this window"
-        }})
-    );
+    assert_eq!(excess.id, "excess");
     assert!(!q.contains(&s, "excess"));
     assert!(q.open(true, false, now).is_none(), "do not interrupt the displayed question");
     q.end(&s, "shown");
@@ -767,6 +762,60 @@ fn fifteen_more_follow_the_head_and_a_seventeenth_waiting_call_is_refused() {
         assert!(q.shown.take().is_none(), "close has no second reply to send");
     }
     assert!(q.open(true, false, now).is_none());
+}
+
+#[::core::prelude::v1::test]
+fn a_full_window_says_it_is_busy_only_from_r73() {
+    with_test_workspace_at(
+        module_path!(),
+        "a_full_window_says_it_is_busy_only_from_r73",
+        "/lab/question.sock",
+        |owner, cx| {
+            use crate::workspace::tests::{accept_test_peer_with_revision, install_test_terminal_control};
+            use futures::StreamExt;
+            use rex_core::control::Control;
+
+            allow_local_questions();
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            for (revision, code) in [(72, "not_supported"), (73, "conflict")] {
+                let (ctl, mut peer) = rt.block_on(async {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                    let (control, peer) = tokio::join!(
+                        Control::connect(&endpoint),
+                        accept_test_peer_with_revision(&listener, false, revision)
+                    );
+                    (control.unwrap().0, peer)
+                });
+                owner
+                    .update(cx, |ws, window, cx| {
+                        ws.drop_script_questions();
+                        install_test_terminal_control(ws, ctl, rt.handle().clone(), |error| panic!("{error}"));
+                        assert_eq!(ws.current_control_revision(), Some(revision));
+                        let mut ask = |id: &str, kind| {
+                            let request = json!({"call_id": id, "prompt": {"kind": kind, "title": "Lab question"}});
+                            ws.prompt_requested(ws.accepted_epoch(), &request, Instant::now(), window, cx);
+                        };
+                        for i in 0..WAITING_LIMIT {
+                            ask(&i.to_string(), "input");
+                        }
+                        ask("unknown", "form");
+                        ask("excess", "input");
+                        assert_eq!(ws.script_questions.queue.waiting.len(), WAITING_LIMIT);
+                    })
+                    .unwrap();
+                for (id, code) in [("unknown", "not_supported"), ("excess", code)] {
+                    let frame = rt.block_on(async {
+                        tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap()
+                    });
+                    let wire: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                    assert_eq!(wire["method"], "client.reply");
+                    let payload = &wire["payload"];
+                    assert_eq!((&payload["call_id"], &payload["error"]["code"]), (&json!(id), &json!(code)), "{wire}");
+                }
+            }
+        },
+    );
 }
 
 #[test]
