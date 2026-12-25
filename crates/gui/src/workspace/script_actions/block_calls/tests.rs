@@ -311,22 +311,7 @@ fn action_follows_click(name: &str, announced: bool) {
     });
 }
 
-#[test]
-fn an_action_after_a_relative_move_stays_with_rex() {
-    with_lab("an_action_after_a_relative_move_stays_with_rex", |handle, cx, mut lab| {
-        handle
-            .update(cx, |ws, _, _| {
-                show_two_panes(ws);
-                ws.submit_focus(FocusRequest::NextPane { wrap: true });
-            })
-            .unwrap();
-        run(handle, cx, "ask");
-        let rpc = lab.next();
-        assert_eq!(rpc["method"], "session.focus_next_pane", "{rpc}");
-        let rpc = lab.next();
-        assert_eq!((&rpc["method"], &rpc["payload"]["block_id"]), (&json!("client.action"), &json!("b1")), "{rpc}");
-    });
-}
+mod focus;
 
 #[test]
 fn an_action_during_a_session_switch_is_not_sent_to_the_old_pane_directly() {
@@ -889,6 +874,23 @@ fn from_r70_typing_follows_an_action_while_another_window_is_open() {
             type_x(handle, cx);
             assert_eq!(lab.next()["method"], "client.key", "after {action}");
         }
+        handle
+            .update(cx, |ws, window, cx| {
+                ws.run_action(
+                    "com.example.lab.bump",
+                    Some(json!({"by": 4})),
+                    ActionOrigin::Key(None),
+                    false,
+                    window,
+                    cx,
+                );
+                ws.send_key(RexKey::typed('x'), cx);
+            })
+            .unwrap();
+        let rpc = lab.next();
+        assert_eq!(rpc["method"], "client.action");
+        assert_eq!(rpc["payload"]["args"], json!({"by": 4}));
+        assert_eq!(lab.next()["payload"]["key"]["text"], "x");
     });
 }
 

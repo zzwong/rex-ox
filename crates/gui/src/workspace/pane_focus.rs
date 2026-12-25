@@ -961,7 +961,21 @@ impl Workspace {
         if !self.keeps_main_tab() {
             // Its session and pane were chosen on this connection, so it must not go out on the next one.
             let Some(connection) = self.installed_control().map(Control::connection) else { return };
-            let _ = tx.send(Ordered::RemoteCall(connection, "client.action".to_owned(), payload));
+            if payload["origin"] == "key" && self.pending_pane_focus().is_some() {
+                // The click's view may arrive before the worker submits this action. Keep later keys behind it.
+                let sent = self.focus_order.track_pane_input(connection);
+                let call = FocusCall::mutation("client.action", payload);
+                let _ = tx.send(Ordered::Focus {
+                    connection,
+                    call,
+                    sent,
+                    completed: None,
+                    ignore_missing: false,
+                    error_notice: None,
+                });
+            } else {
+                let _ = tx.send(Ordered::RemoteCall(connection, "client.action".to_owned(), payload));
+            }
             return;
         }
         let Some(connection) = self.forward_connection() else { return };

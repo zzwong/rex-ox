@@ -461,9 +461,25 @@ fn a_newer_change_stops_typing_in_a_clicked_pane() {
 }
 
 #[::core::prelude::v1::test]
-fn a_slow_refresh_stops_typing_in_a_clicked_pane() {
-    a_clicked_pane_stops_taking_keys("a_slow_refresh_stops_typing_in_a_clicked_pane", |_| {
-        std::thread::sleep(crate::workspace::displayed::REFRESH_NOTICE_DELAY);
+fn a_slow_refresh_stops_typing_after_an_unconfirmed_click() {
+    let name = "a_slow_refresh_stops_typing_after_an_unconfirmed_click";
+    with_test_clipboard_workspace(module_path!(), name, |workspace, app| {
+        let mut peer = Peer::new();
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    start_split(ws, &peer);
+                    let _pending = ws.expect_pane_focus(Some(B.into()), None);
+                    ws.displayed.announce(SESSION, 2);
+                    ws.refresh_announced_view();
+                    std::thread::sleep(crate::workspace::displayed::REFRESH_NOTICE_DELAY);
+                    ws.send_key(RexKey::typed('x'), cx);
+                    assert!(ws.toast.as_ref().unwrap().text.starts_with("Input wasn’t sent"));
+                })
+                .unwrap();
+        });
+        peer.request("session.view");
+        peer.expect_quiet();
     });
 }
 
