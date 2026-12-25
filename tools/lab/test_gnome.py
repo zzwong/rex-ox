@@ -1,5 +1,6 @@
-"""The lab's GNOME focus waits, with the shell's replies faked, and the
-headless shell's options and extension install, with no shell started."""
+"""The lab's GNOME startup and focus waits, with the shell's replies faked,
+and the headless shell's options and extension install, with no shell
+started."""
 
 import io
 import json
@@ -11,8 +12,63 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 import lab
+from core import Lab
 from gnome import Gnome, install_extension, parse_swipe, shell_setting
 from lab import parser
+
+
+class GnomeStartTests(unittest.TestCase):
+    """The shell covers the screen while it starts, and `start` leaves the
+    overview alone until that ends. The bus and the shell are faked."""
+
+    question = "Main.layoutManager._startingUp"
+
+    def setUp(self):
+        scratch = self.enterContext(tempfile.TemporaryDirectory(prefix="rex-ox-gnome-test-", dir="/var/tmp"))
+        self.enterContext(patch.dict(os.environ, {"TMPDIR": scratch}))
+        self.lab = Lab("s1")
+        self.lab.make()
+        self.gnome = Gnome(self.lab)
+        self.scripts = []
+
+    def spawn(self, role, _argv, _env, **streams):
+        """Leave the file that `start` waits for."""
+        if role == "dbus":
+            with streams["stdout"] as address:
+                address.write(b"unix:path=/nonexistent\n")
+        else:
+            (self.lab.run / "rexlab").touch()
+
+    def start(self, *answers: str):
+        """Start with these answers to the startup question, and keep every script the shell was sent."""
+        remaining = iter(answers)
+
+        def answer(js, **_options):
+            self.scripts.append(js)
+            return next(remaining) if js == self.question else "(true, '')"
+
+        with (patch.object(self.lab, "spawn", side_effect=self.spawn), patch("gnome.shell_setting"),
+              patch.object(self.gnome, "eval", side_effect=answer), patch("gnome.time.sleep")):
+            self.gnome.start("1400x900")
+
+    def test_start_hides_the_overview_only_after_the_shell_has_started(self):
+        self.start("", '(false, "TypeError: Main.layoutManager is null")', "(true, 'true')", "(true, 'false')")
+        self.assertEqual(self.scripts[:5], [self.question] * 4 + ["Main.overview.hide()"])
+        self.assertEqual(self.lab.load()["display"]["name"], "rexlab")
+
+    def test_start_refuses_a_shell_that_cannot_say_whether_it_has_started(self):
+        with self.assertRaisesRegex(SystemExit, r"can't tell when this GNOME Shell has started"):
+            self.start("(true, '')")
+        self.assertEqual(self.scripts, [self.question])
+        self.assertNotIn("display", self.lab.load())
+
+    def test_the_startup_wait_gives_up_and_shows_the_last_answer(self):
+        for reply, shown in (("(true, 'true')", r"\(true, 'true'\)"), ("", "none")):
+            with (self.subTest(reply=reply), patch.object(self.gnome, "eval", return_value=reply) as shell,
+                  patch("gnome.time.sleep"), patch("gnome.time.monotonic", side_effect=[0.0, 0.0, 31.0]),
+                  self.assertRaisesRegex(SystemExit, rf"didn't finish starting within 30 s \(last answer: {shown}\)")):
+                self.gnome.wait_until_started()
+            self.assertEqual(shell.call_count, 2)
 
 
 class GnomeFocusTests(unittest.TestCase):
