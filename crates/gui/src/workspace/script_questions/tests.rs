@@ -134,7 +134,7 @@ fn unix_question_surfaces_share_the_sidebar_label_without_sharing_grants() {
                     let connection = ctl.connection();
                     crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
                 };
-                let ask = |ws: &mut Workspace, id, window: &mut Window, cx: &mut Context<Workspace>| {
+                let ask = |ws: &mut Workspace, id, window: &Window, cx: &mut Context<Workspace>| {
                     let payload = json!({"call_id": id, "prompt": {"kind": "input", "title": "Fixture"}});
                     ws.prompt_requested(ws.accepted_epoch(), &payload, Instant::now(), window, cx);
                 };
@@ -741,13 +741,13 @@ fn a_new_unsaved_attachment_gets_its_own_grant_control() {
 
 impl Queue {
     fn open(&mut self, explicit: bool, defer: bool, now: Instant) -> Option<Prompt> {
-        self.open_on(SurfaceKey::Main, explicit, defer, now).map(|(prompt, _)| prompt)
+        self.open_on(SurfaceKey::Main, explicit, defer, now)
     }
 }
 
 fn add(q: &mut Queue, s: &Source, id: &str, overlay: bool, now: Instant) -> Result<(), Call> {
     let prompt = Prompt::parse(&json!({"call_id": id, "prompt": {"kind": "input"}})).unwrap();
-    q.enqueue(Call { source: s.clone(), id: id.into(), deadline: None }, prompt, None, overlay, now)
+    q.enqueue(Call { source: s.clone(), id: id.into(), deadline: None }, prompt, overlay, now)
 }
 
 #[test]

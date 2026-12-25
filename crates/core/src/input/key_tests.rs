@@ -360,41 +360,6 @@ async fn script_failures_report_without_replaying_the_key_or_echoing_server_deta
 }
 
 #[tokio::test]
-async fn an_editor_can_take_a_whole_press_without_blocking_another_pane() {
-    let (endpoint, peer) = serve_one(|mut ws| async move {
-        for (block, action) in [("other", "press"), ("b", "press"), ("b", "repeat"), ("b", "release")] {
-            let rpc = next_request(&mut ws).await;
-            assert_eq!(rpc["payload"]["block_id"], block);
-            assert_eq!(rpc["payload"]["key"]["action"], action);
-            assert_ne!(rpc["payload"]["key"]["key"], "q");
-            answer(&mut ws, &rpc, json!({})).await;
-        }
-        assert!(matches!(ws.next().await.unwrap().unwrap(), Message::Close(_)));
-    })
-    .await;
-    let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
-    let (input, _reports) = input(&ctl);
-    let press = |c: char| {
-        let physical = PhysicalKey { code: u32::from(c), pair_release: true };
-        let (key, hold) = input.defer_pane_key(ctl.connection(), "s", "b", typed(c), &[], Some(physical));
-        let hold = hold.unwrap();
-        let mut repeat = typed(c);
-        repeat["action"] = json!("repeat");
-        hold.repeat(repeat, &[]);
-        hold.release(released(c));
-        key
-    };
-    let taken = press('q');
-    let sent = press('a');
-    input.key_to_block("s", "other", typed('x'));
-    sent.send();
-    drop(taken);
-    settled(&input).await;
-    ctl.close();
-    peer.await.unwrap();
-}
-
-#[tokio::test]
 async fn explicitly_addressed_physical_key_keeps_the_pane_through_release() {
     let (endpoint, peer) = serve_one(|mut ws| async move {
         for action in ["press", "repeat", "release"] {

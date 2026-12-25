@@ -334,7 +334,6 @@ pub struct Palette {
     restore_name: Option<RestoreBinding>,
     rename_scope: RenameScope,
     opened: Instant,
-    pub(crate) from_pane_shortcut: bool,
     reveal: crate::popover::Reveal,
     /// The list's sideways offset as it slides in over, or back from
     /// under, another.
@@ -441,7 +440,6 @@ impl Palette {
             restore_name: None,
             rename_scope: RenameScope::default(),
             opened: Instant::now(),
-            from_pane_shortcut: false,
             reveal: crate::popover::Reveal::opening(),
             slide: Spring::pixels(0.0, Feel::Span(0.12)),
             keyboard_pointer: Some(window.mouse_position()),
@@ -1723,8 +1721,7 @@ impl Workspace {
                     && p.chosen_item()
                         .is_some_and(|item| item.action == Action::Run(Command::MoveTabToChosenSession))));
         if held_tab_session
-            || (p.prompt.is_some()
-                && !crate::workspace::script_questions::enter_allowed(p.opened, now, held, p.from_pane_shortcut))
+            || (p.prompt.is_some() && !crate::workspace::script_questions::enter_allowed(p.opened, now, held))
         {
             return;
         }

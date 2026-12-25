@@ -9,7 +9,6 @@ use std::{
 use gpui_kit::{Context, InputPreference, KeystrokeEvent, Subscription, Task, Window};
 use rex_core::{
     control::{is_outcome_unknown, rpc_error_code},
-    keys::RexKey,
     prompt::{self, Answer, Prompt},
     server::permission_endpoint,
 };
@@ -19,7 +18,6 @@ use super::{Command, Link, SurfaceKey, Workspace, shortcut_with_physical};
 use crate::settings::{RemoteHost, Settings};
 
 mod placement;
-mod typing;
 
 const WAITING_LIMIT: usize = 16;
 pub(super) const TYPING_WINDOW: Duration = Duration::from_secs(1);
@@ -70,7 +68,6 @@ impl Call {
 struct Question {
     call: Call,
     prompt: Prompt,
-    early: Option<Vec<RexKey>>,
     explicit: bool,
 }
 
@@ -105,33 +102,19 @@ impl Queue {
         self.calls().any(|call| &call.source == source && call.id == id)
     }
 
-    fn enqueue(
-        &mut self,
-        call: Call,
-        prompt: Prompt,
-        early: Option<Vec<RexKey>>,
-        defer: bool,
-        now: Instant,
-    ) -> Result<(), Call> {
+    fn enqueue(&mut self, call: Call, prompt: Prompt, defer: bool, now: Instant) -> Result<(), Call> {
         if self.waiting.len() >= WAITING_LIMIT {
             return Err(call);
         }
-        let explicit =
-            (early.is_none() && self.typing(now)) || defer || self.shown.is_some() || !self.waiting.is_empty();
-        self.waiting.push_back(Question { call, prompt, explicit, early });
+        let explicit = self.typing(now) || defer || self.shown.is_some() || !self.waiting.is_empty();
+        self.waiting.push_back(Question { call, prompt, explicit });
         Ok(())
     }
 
-    fn open_on(
-        &mut self,
-        surface: SurfaceKey,
-        explicit: bool,
-        defer: bool,
-        now: Instant,
-    ) -> Option<(Prompt, Option<Vec<RexKey>>)> {
-        let typing = self.typing(now);
+    fn open_on(&mut self, surface: SurfaceKey, explicit: bool, defer: bool, now: Instant) -> Option<Prompt> {
+        let defer = defer || self.typing(now);
         let head = self.waiting.front_mut()?;
-        head.explicit |= defer || (typing && head.early.is_none());
+        head.explicit |= defer;
         if self.shown.is_some() || (!explicit && head.explicit) {
             return None;
         }
@@ -142,7 +125,7 @@ impl Queue {
             call: Rc::new(question.call),
             reply: ReplyState::Editing,
         });
-        Some((question.prompt, question.early))
+        Some(question.prompt)
     }
 
     fn end(&mut self, source: &Source, id: &str) {
@@ -202,8 +185,8 @@ impl Queue {
     }
 }
 
-pub(crate) fn enter_allowed(opened: Instant, now: Instant, held: bool, from_shortcut: bool) -> bool {
-    !held && (from_shortcut || now.saturating_duration_since(opened) >= ENTER_GUARD)
+pub(crate) fn enter_allowed(opened: Instant, now: Instant, held: bool) -> bool {
+    !held && now.saturating_duration_since(opened) >= ENTER_GUARD
 }
 
 /// A window remembers refusals even when its workspace root is replaced.
@@ -405,7 +388,7 @@ impl Workspace {
         connection: u64,
         payload: &Value,
         received_at: Instant,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         let Some(source) = self.question_source().filter(|source| source.connection == connection) else { return };
@@ -448,18 +431,9 @@ impl Workspace {
                         Some(SurfaceKey::Presenter(_)) => false,
                         None => true,
                     };
-                    let early = (self.script_questions.queue.waiting.len() < WAITING_LIMIT)
-                        .then(|| self.take_action_keys(connection, &prompt, received_at))
-                        .flatten();
-                    let (early, ticket) = early.unzip();
-                    let defer = defer || (ticket.is_none() && !self.block_calls.typing_idle());
-                    if let Err(call) = self.script_questions.queue.enqueue(call, prompt, early, defer, now) {
+                    if let Err(call) = self.script_questions.queue.enqueue(call, prompt, defer, now) {
                         let payload = prompt::decline_busy(&call.id, revision, FULL);
                         self.send_question_reply(call, payload);
-                    } else if let Some(ticket) = ticket {
-                        // Process a buffered Enter or Esc before releasing any keys that followed it.
-                        self.settle_prompts(window, cx);
-                        self.finish_pane_action(&ticket);
                     }
                 }
                 Err(err) => self.decline_question(call, &err.why),
@@ -558,10 +532,10 @@ impl Workspace {
             Some(SurfaceKey::Main) => self.defer_question(window, cx),
             Some(SurfaceKey::Presenter(_)) => typing || self.presenter_busy(window),
         };
-        if let Some((prompt, early)) = self.script_questions.queue.open_on(self.surface.key, false, defer, now) {
+        if let Some(prompt) = self.script_questions.queue.open_on(self.surface.key, false, defer, now) {
             self.reconcile_questions(now, true);
             if self.question_on(self.surface.key) {
-                self.open_question_card(prompt, early, window, cx);
+                self.show_script_question(prompt, self.question_host_name(), window, cx);
             }
         }
         self.schedule_question_check(cx);
@@ -590,7 +564,7 @@ impl Workspace {
             }
             return true;
         }
-        let Some((prompt, early)) = self.script_questions.queue.open_on(self.surface.key, true, false, now) else {
+        let Some(prompt) = self.script_questions.queue.open_on(self.surface.key, true, false, now) else {
             return true;
         };
         self.close_find(window, cx);
@@ -604,7 +578,7 @@ impl Workspace {
         } else {
             self.close_context_menu(cx);
         }
-        self.open_question_card(prompt, early, window, cx);
+        self.show_script_question(prompt, self.question_host_name(), window, cx);
         self.schedule_question_check(cx);
         true
     }

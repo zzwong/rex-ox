@@ -112,15 +112,6 @@ impl KeyHold {
     }
 }
 
-/// Drop to consume the press in the editor. Its repeats and release cannot reach the pane alone.
-pub struct DeferredPaneKey(pub(super) DeferredFocusKey);
-
-impl DeferredPaneKey {
-    pub fn send(mut self) {
-        self.0.resolve(true, None);
-    }
-}
-
 /// A queued key still in the input lane. It may need to wait for a
 /// focus request ahead of it. Dropping the handle cancels a key still waiting
 /// for that focus request, but not a key already eligible to send.

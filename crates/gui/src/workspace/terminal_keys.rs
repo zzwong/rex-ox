@@ -368,16 +368,6 @@ impl Workspace {
         {
             return;
         }
-        if !self.block_calls.typing_idle()
-            && !self.has_presenter_windows()
-            && let Some(block) = self.typing_pane().map(str::to_owned)
-            && let Some(hold) = self.hold_action_key(&block, &key, prefix, physical)
-        {
-            if let Some((hold, physical)) = hold.zip(physical) {
-                self.hold_terminal_key(physical.code, key, hold);
-            }
-            return;
-        }
         let refreshing = self.displayed.awaiting_view_paint();
         if key.action == "press"
             && prefix.is_empty()
@@ -596,21 +586,6 @@ impl Workspace {
             None
         };
         if !target.is_current(self) {
-            return;
-        }
-        if let Some(input) = self.hold_action_key(&target.block, &key, prefix, physical) {
-            if !repeat && let Some(physical) = physical {
-                held.insert(
-                    physical.code,
-                    HeldKey {
-                        input,
-                        surface: Some(target),
-                        directional_press: None,
-                        name: key.key,
-                        unshifted: key.unshifted,
-                    },
-                );
-            }
             return;
         }
         self.prepare_addressed_terminal_input(&target, cx);
