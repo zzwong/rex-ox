@@ -65,9 +65,15 @@ impl Workspace {
         if !self.admits_block_call(&target) {
             return true;
         }
-        let repeats = held && self.block_calls.repeats(action, block);
-        if !repeats && self.block_calls.waiting.len() < MAX_WAITING {
-            self.block_calls.waiting.push_back(BlockCall { target, action: action.to_owned(), found });
+        if held && self.block_calls.repeats(action, block) {
+            return true;
+        }
+        let call = BlockCall { target, action: action.to_owned(), found };
+        if !self.client_action_holds_typing(block) {
+            // A direct call on another host must not let typing pass this local action.
+            self.submit_block_call(call);
+        } else if self.block_calls.waiting.len() < MAX_WAITING {
+            self.block_calls.waiting.push_back(call);
             self.submit_block_calls();
         }
         true

@@ -80,11 +80,15 @@ impl Workspace {
             let mut block = self.target_block();
             let origin = match origin {
                 ActionOrigin::Key(_) => {
-                    if self.undo_guards_input() {
-                        // Typing waits for the pane the undo returns to, and the one shown now is only passing.
+                    let typing = self.typing_pane().map(str::to_owned);
+                    // A focus reply can precede both the new view and the submission of keys waiting for it.
+                    if self.undo_guards_input()
+                        || self.session_input_paused()
+                        || (typing.is_none() && self.pending_pane_focus().is_some())
+                        || self.focus_key_waiting()
+                    {
                         return self.reject_refreshing_input(cx);
                     }
-                    let typing = self.typing_pane().map(str::to_owned);
                     let settled = typing.is_some();
                     block = typing.or(block);
                     // Only `client.action` checks a binding's own arguments against the action.

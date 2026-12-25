@@ -295,6 +295,13 @@ impl Workspace {
             || self.focus_order.pane_input_pending(self.accepted_epoch())
     }
 
+    /// A paste alone also holds a focus receipt, and a submitted key can still be waiting for its answer.
+    pub(super) fn focus_key_waiting(&self) -> bool {
+        let connection = self.accepted_epoch();
+        self.focus_order.pending(connection)
+            && self.input.as_ref().is_some_and(|input| input.focus_keys_pending(connection, self.shown_id()))
+    }
+
     /// Whether a grouped Undo Close holds fresh input for the pane it returns to.
     pub(super) fn undo_guards_input(&self) -> bool {
         self.ordered_tx
@@ -340,7 +347,8 @@ impl Workspace {
     /// The clicked pane that a key follows while its view or an earlier focus move is still on its way.
     fn handed_off_click(&self, pending: Option<&FocusReply>) -> Option<FocusReply> {
         let handing_off = if self.displayed.awaiting_view_paint() {
-            self.displayed.prompt_refresh()
+            // A confirmed click gives us an address even if drawing its view takes longer than the notice delay.
+            self.displayed.prompt_refresh() || (pending.is_none() && !self.displayed.refresh_stalled())
         } else {
             self.focus_order.pane_input_pending(self.accepted_epoch())
         };
