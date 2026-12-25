@@ -39,12 +39,18 @@ impl Workspace {
         let selected = self.terminals.get(block).is_some_and(|t| t.frame.selection.iter().any(Option::is_some));
         if !self.surface.key.allows_stage_input() {
             return if self.is_layer_stage() {
-                pane_window_entries(selected, self.tiled_anchor(block).is_some(), &self.keys)
+                pane_window_entries(
+                    selected,
+                    self.tiled_anchor(block).is_some(),
+                    self.made_by_terminal(block),
+                    &self.keys,
+                )
             } else {
                 Vec::new()
             };
         }
         let terminal = self.block_presentation(block).view == rex_core::block_view::View::Terminal;
+        let clears = terminal && self.made_by_terminal(block);
         let transfer = self.transfer_unavailable(Some(block));
         super::terminal_entries(
             selected,
@@ -72,14 +78,15 @@ impl Workspace {
                 if !terminal
                     && matches!(
                         item.action.as_ref(),
-                        Some(Command::Copy)
-                            | Some(Command::Paste)
-                            | Some(Command::SelectAll)
-                            | Some(Command::ClearTerminal)
-                            | Some(Command::ResetTerminal)
+                        Some(Command::Copy) | Some(Command::Paste) | Some(Command::SelectAll)
                     ) =>
             {
                 entry.enabled(false)
+            }
+            Entry::Item(ref item)
+                if matches!(item.action.as_ref(), Some(Command::ClearTerminal) | Some(Command::ResetTerminal)) =>
+            {
+                entry.enabled(clears)
             }
             _ => entry,
         })
@@ -137,7 +144,7 @@ pub fn terminal_entries(
     ]
 }
 
-fn pane_window_entries(selected: bool, can_dock: bool, keys: &crate::keybind::Keymap) -> Vec<Entry> {
+fn pane_window_entries(selected: bool, can_dock: bool, clears: bool, keys: &crate::keybind::Keymap) -> Vec<Entry> {
     let row = |title, cmd: Command, icon| {
         let hint = keys.hint(&cmd);
         Entry::item(title, cmd).hint(hint).icon(icon)
@@ -152,8 +159,8 @@ fn pane_window_entries(selected: bool, can_dock: bool, keys: &crate::keybind::Ke
                 row("Select All", Command::SelectAll, IconName::LassoSelect),
                 row("Rename Pane…", Command::RenamePane, IconName::Pencil),
                 copy_block_id_entry(keys),
-                row("Clear Terminal", Command::ClearTerminal, IconName::Eraser),
-                row("Reset Terminal", Command::ResetTerminal, IconName::RotateCcw),
+                row("Clear Terminal", Command::ClearTerminal, IconName::Eraser).enabled(clears),
+                row("Reset Terminal", Command::ResetTerminal, IconName::RotateCcw).enabled(clears),
             ],
         ),
         Entry::Separator,
