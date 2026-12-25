@@ -462,7 +462,7 @@ impl Workspace {
         self.refresh_motion(cx);
         crate::scrollbars::follow_motion(self.settings.animation_style, cx);
         crate::settings_window::kit::set_icon_style(self.settings.icon_style, cx);
-        self.keys = crate::keybind::Keymap::new(&self.settings.shortcuts);
+        self.use_recorded_shortcuts();
         self.fetch_keymap();
         self.appearance = self.settings.color_scheme.as_appearance();
 

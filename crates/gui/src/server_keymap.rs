@@ -212,9 +212,9 @@ impl ServerKeymap {
             config_path: v["config"]["path"].as_str().filter(|p| !p.is_empty()).map(str::to_owned),
         }
     }
-
-    /// Adds the keys of the commands Rex has no name for where it would rank them: recorded keys first, defaults last.
-    pub fn add_local(&mut self, shortcuts: &[ShortcutEntry]) {
+    /// Puts the keys of the commands Rex has no name for where it would rank them: recorded keys first, defaults last.
+    pub fn set_local(&mut self, shortcuts: &[ShortcutEntry]) {
+        self.bindings.retain(|b| !b.local);
         let (recorded, defaults): (Vec<_>, Vec<_>) = shortcuts
             .iter()
             .filter(|e| shortcut_action(&e.id).is_none() && command(&e.id).is_some())
