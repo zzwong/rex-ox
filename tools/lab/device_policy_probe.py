@@ -5,8 +5,9 @@ Starts a lab server in a loopback-only network under a synthetic device policy,
 with an anonymous TCP listener that only the sandbox can reach. Each pin reads
 the same replies and asks for a data ticket on behalf of another client. Then
 the policy turns off anonymous listeners and network plugins, and each pin
-reads the replies again once the server has closed the TCP listener. See
-docs/lab.md, "Device policy fixture".
+reads the replies again once the server has closed the TCP listener. r72 lists
+block actions in a new place, so those compare only between pins on the same
+side of it. See docs/lab.md, "Device policy fixture".
 
     device_policy_probe.py NAME --rex PATH [--revisions 55,56,57] [--out FILE]
 
@@ -16,7 +17,6 @@ if any check fails.
 
 import argparse
 import contextlib
-import hashlib
 import json
 import os
 import sys
@@ -28,7 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core import Lab  # noqa: E402
 from lab import DEVICE_POLICY_DIR, DEVICE_POLICY_FILE, down, server_start  # noqa: E402
-from network_plugin_probe import FORWARDED_FOR, Failed, Peer, redact, revisions, shape, without  # noqa: E402
+from network_plugin_probe import (  # noqa: E402
+    FORWARDED_FOR, Failed, Peer, action_lists, compare, redact, revisions, shape, without)
 
 # As seen on 1.1.0-preview.1 and 1.1.0-snapshot.3518.
 POLICY_RULE_REVISION = 57
@@ -76,8 +77,7 @@ def snapshot(peer, session, block):
         "status": shape(without(status, "device_policy")),
         "bootstrap": shape(without(bootstrap, "server_status", "device_policy")),
         "hosts": peer.result("hosts.list"),
-        "creators": shape(peer.result("block_creator.list")),
-        "help": hashlib.sha256(json.dumps(peer.result("help.all"), sort_keys=True).encode()).hexdigest(),
+        **action_lists(peer),
         "view": shape(peer.result("session.view", {"session_id": session})),
         "ticket": ticket(peer, session, block),
         "forwarded_ticket": ticket(peer, session, block, forwarded_for=FORWARDED_FOR),
@@ -108,8 +108,8 @@ def judge(pins, before, after, events):
                              "same as server.status" if ok else "differs"))
             for key in ("device_policy", "listeners", "status", "bootstrap", "hosts", "creators", "help", "view",
                         "welcome_shape", "features", "ticket"):
-                ok = got[key] == (before if phase == "start" else after)[base][key]
-                verdicts.append((f"r{pin}/{phase} {key}", ok, f"same as r{base}" if ok else f"differs from r{base}"))
+                snapshots = before if phase == "start" else after
+                verdicts.append((f"r{pin}/{phase} {key}", *compare(snapshots, pins, pin, key)))
             ok = got["welcome"]["api_revision"] == pin
             verdicts.append((f"r{pin}/{phase} welcome", ok, f"selected r{got['welcome']['api_revision']}"))
         anonymous = after[pin]["device_policy"].get("anonymous") or {}

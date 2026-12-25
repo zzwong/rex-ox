@@ -4,8 +4,9 @@
 Starts a lab server in a loopback-only network with two copies of one network
 plugin: rex-net-lab, which the server listens through at lab://alpha, and
 rex-net-beta, which only a dial starts. Each pin reads the same replies and
-waits for the plugin events that the dial causes. See docs/lab.md, "Network
-plugin fixture".
+waits for the plugin events that the dial causes. r72 lists block actions in a
+new place, so those compare only between pins on the same side of it. See
+docs/lab.md, "Network plugin fixture".
 
     network_plugin_probe.py NAME --rex PATH --plugin PATH [--revisions 52,53,54,55] [--out FILE]
 
@@ -32,6 +33,8 @@ from terminal_link import ControlSocket  # noqa: E402
 
 # The first revision whose peers see `network_plugins` and `network_plugins_changed`, as seen on 1.0.2-snapshot.3468.
 NETWORK_PLUGINS_REVISION = 53
+# The first revision that lists every block action in a method's `actions`, as seen on 1.1.0-snapshot.3811.
+ACTION_LISTS_REVISION = 72
 LISTEN = "lab://alpha"
 DIAL_ONLY = "beta://gamma"
 HOST_ID = "host:00000000-0000-4000-8000-00000000a1fa"
@@ -104,6 +107,39 @@ def without(value, *path):
     return copy
 
 
+def unmoved(value, inside=None):
+    """A reply without what r72 moves: each method's actions, and the titles of the keys that run them."""
+    if isinstance(value, dict):
+        moved = ("title",) if inside == "keys" else ("action", "actions")
+        return {key: unmoved(item, key) for key, item in value.items() if key not in moved}
+    if isinstance(value, list):
+        return [unmoved(item, inside) for item in value]
+    return value
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def action_lists(peer):
+    """The two replies that list block actions, in full and without what r72 moves."""
+    creators, methods = peer.result("block_creator.list"), peer.result("help.all")
+    return {"creators": shape(creators), "creators_unmoved": shape(unmoved(creators)),
+            "help": digest(methods), "help_unmoved": digest(unmoved(methods))}
+
+
+def compare(snapshots, pins, pin, key):
+    """Whether a pin's reply matches the first pin's. Block actions must match the first pin on the same side of r72."""
+    got, base = snapshots[pin], pins[0]
+    near = next(p for p in pins if (p < ACTION_LISTS_REVISION) == (pin < ACTION_LISTS_REVISION))
+    if key not in ("creators", "help") or near == base:
+        ok, like = got[key] == snapshots[base][key], f"r{base}"
+    else:
+        ok = got[key] == snapshots[near][key] and got[f"{key}_unmoved"] == snapshots[base][f"{key}_unmoved"]
+        like = f"r{base}, block actions aside"
+    return ok, f"same as {like}" if ok else f"differs from {like}"
+
+
 def redact(value):
     """Messages and links can name lab paths; keep only that they were there."""
     if isinstance(value, dict):
@@ -173,8 +209,7 @@ def snapshot(peer, session, block):
         "bootstrap_network_plugins": (bootstrap.get("server_status") or {}).get("network_plugins"),
         "bootstrap": shape(without(bootstrap, "server_status", "network_plugins")),
         "hosts": peer.result("hosts.list"),
-        "creators": shape(peer.result("block_creator.list")),
-        "help": hashlib.sha256(json.dumps(peer.result("help.all"), sort_keys=True).encode()).hexdigest(),
+        **action_lists(peer),
         "view": shape(peer.result("session.view", {"session_id": session})),
         "issued_tickets": [sorted(ticket) for ticket in upload.get("issued_tickets", [])],
         "upload_error": (upload.get("error") or {}).get("code"),
@@ -182,7 +217,6 @@ def snapshot(peer, session, block):
 
 
 def judge(pins, snapshots, events):
-    base = pins[0]
     verdicts = []
     newer = [pin for pin in pins if pin >= NETWORK_PLUGINS_REVISION]
     for pin in pins:
@@ -204,8 +238,7 @@ def judge(pins, snapshots, events):
         ok = got["upload_error"] is None and bool(got["issued_tickets"])
         verdicts.append((f"r{pin}/forwarded upload_begin", ok, f"{len(got['issued_tickets'])} issued tickets"))
         for key in ("welcome_shape", "status", "bootstrap", "hosts", "creators", "help", "view", "issued_tickets"):
-            ok = got[key] == snapshots[base][key]
-            verdicts.append((f"r{pin}/{key}", ok, f"same as r{base}" if ok else f"differs from r{base}"))
+            verdicts.append((f"r{pin}/{key}", *compare(snapshots, pins, pin, key)))
     return verdicts
 
 

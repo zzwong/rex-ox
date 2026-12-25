@@ -3,7 +3,7 @@
 import argparse
 import unittest
 
-from network_plugin_probe import judge, parse_dial_reply, plugin_events, redact, revisions, shape, without
+from network_plugin_probe import judge, parse_dial_reply, plugin_events, redact, revisions, shape, unmoved, without
 
 LAB = {"network": "lab", "addresses": ["lab://alpha"], "state": "needs_login"}
 BETA = {"network": "beta", "addresses": [], "state": "needs_login"}
@@ -13,6 +13,7 @@ def snapshot(pin, plugins):
     return {"welcome": {"api_revision": pin}, "welcome_shape": {"client": {"id": "str"}},
             "network_plugins": plugins, "status": {"pid": "int"}, "bootstrap_network_plugins": plugins,
             "bootstrap": {"sessions": []}, "hosts": {"hosts": []}, "creators": {}, "help": "digest", "view": {},
+            "creators_unmoved": {}, "help_unmoved": "digest",
             "issued_tickets": [["channel_nonce", "ticket"]], "upload_error": None}
 
 
@@ -70,6 +71,32 @@ class ProbeTests(unittest.TestCase):
         events = {52: [], 55: [changed(LAB)]}
         failed = [check for check, ok, _ in judge(pins, snapshots, events) if not ok]
         self.assertEqual(failed, ["r55/forwarded upload_begin", "r55/issued_tickets"])
+
+    def test_unmoved_drops_only_what_r72_moves(self):
+        older = {"methods": {"step": {"description": "x", "action": {"title": "Step"}}},
+                 "keys": [{"key": "j", "action": "step", "title": "Step"}]}
+        newer = {"methods": {"step": {"description": "x", "actions": [{"name": "step", "title": "Step"}]}},
+                 "keys": [{"key": "j", "action": "step"}]}
+        rest = {"methods": {"step": {"description": "x"}}, "keys": [{"key": "j", "action": "step"}]}
+        self.assertEqual(unmoved(older), rest)
+        self.assertEqual(unmoved(newer), rest)
+
+    def test_judge_lets_only_the_block_actions_change_at_r72(self):
+        pins = [70, 71, 72, 73]
+        events = {pin: [changed(LAB)] for pin in pins}
+        for pin, key, value, failed in (
+                (None, None, None, []),
+                (71, "creators", {"b": "str"}, ["r71/creators"]),
+                (73, "help", "digest", ["r73/help"]),
+                (73, "help_unmoved", "other", ["r73/help"]),
+                (72, "view", {"b": "str"}, ["r72/view"])):
+            with self.subTest(pin=pin, key=key):
+                snapshots = {p: snapshot(p, [LAB]) for p in pins}
+                for moved in (72, 73):
+                    snapshots[moved].update(creators={"actions": ["str"]}, help="moved")
+                if pin:
+                    snapshots[pin][key] = value
+                self.assertEqual([check for check, ok, _ in judge(pins, snapshots, events) if not ok], failed)
 
     def test_revisions_must_be_offered_by_the_clients(self):
         self.assertEqual(revisions("73,55,52,53"), [52, 53, 55, 73])
