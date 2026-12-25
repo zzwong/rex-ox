@@ -108,6 +108,10 @@ because GitHub does not offer a draft-only token. The reviewed workflow
 limits its use of that token to creating and auditing one draft. Do not
 run with another release writer active for the same tag.
 
+Do not merge anything to `main` from the first approval until the run
+ends. The draft job compares the reviewed commit with the live `main`
+branch. A merge can make that check fail.
+
 ## Publish a release candidate
 
 Test each release as a GitHub prerelease before publishing it. Merge the
@@ -148,8 +152,9 @@ reviewed full lowercase commit SHA.
    git push origin "refs/tags/$tag"
    ```
 
-   Wait for `checks` and `dependencies` to pass on the same current CI
-   attempt for that tag push and SHA. Both must pass before dispatch.
+   Wait until GitHub shows CI running for that tag push and SHA. You can
+   dispatch while CI runs. GitHub reports times to the second, so let at
+   least one second pass after the current CI attempt starts.
 4. Confirm release immutability is enabled. Set `ENABLE_RELEASE_SIGNING`
    and `ENABLE_BINARY_DRAFTS` to `true` if an earlier candidate has not.
    Dispatch
@@ -199,8 +204,13 @@ move or unprotect a tag.
 Use this review for candidates and releases:
 
 1. Check that `package-x86_64` and `package-aarch64` built fresh on native
-   Ubuntu 24.04 runners and finished in the same attempt. Each job tests
-   the native tarball and wraps those same clients in the RPM and `.deb`.
+   Ubuntu 24.04 runners and finished in the same attempt. Each job builds
+   the clients once. It prepares the container images during compilation
+   and tests the native tarball while it wraps the RPM and builds the lab
+   helper. The Fedora, Debian and Ubuntu checks use those same clients.
+   They run in parallel on the builder. All must pass before it records
+   the receipt.
+
    Both tarballs exercise Rex Server 1.0.1 at r31. AArch64 also tests with
    a client cap at r20. On Fedora 44, the RPM check installs the package,
    runs both clients against Rex Server 1.0.1 and removes the package.
@@ -216,7 +226,10 @@ Use this review for candidates and releases:
    and digests for each architecture. Require all four rows and the
    Ubuntu regression to pass in each record. The records bind the
    candidate tarball and `.deb` digests to the install and upgrade rows.
-2. Review **Verify packages and prepare unsigned manifests**. Check the
+2. Review **Verify packages and prepare unsigned manifests**. Before it
+   uploads the manifests, this job requires `checks` and `dependencies`
+   to have passed on the tag CI run and attempt pinned at dispatch. It
+   stops if CI is still running or a newer attempt has started. Check the
    tag, full source and workflow SHAs, tag CI and build attempts, qualifying
    jobs, artifact IDs and the four manifest SHA-256 digests. Each package
    handoff binds the source, attempts and file digests in a receipt,
@@ -230,11 +243,11 @@ Use this review for candidates and releases:
 
 If a job fails or an artifact expires, do not combine attempts or rerun
 signing alone. Start a new dispatch and review and approve again. If tag
-CI was rerun, wait for both jobs to pass on its new current attempt before
-that dispatch. If the source changes, use a new tag; for a version tag,
-choose a new version. If a Debian qualification row fails, read the job
-log. It names the failing row or evidence file and, when a guest exits
-with an error, prints that guest's log.
+CI was rerun, wait for the new attempt to start before dispatching again.
+If the source changes, use a new tag. For a version tag, choose a new
+version. If a Debian qualification row fails, read the job log. It names
+the failing row or evidence file and, when a guest exits with an error,
+prints that guest's log.
 
 If the baseline download or verification fails, the build stops. The
 workflow does not fall back to a baseline built from source.
@@ -261,14 +274,14 @@ comparison to show no changes before proceeding:
 
 ```sh
 git diff --exit-code "$candidate_sha" "$sha" -- \
-    .github/ scripts/release/
+    .github/ scripts/release/ scripts/qualify-linux-deb.sh
 ```
 
 The candidate qualifies only what it built. The final commit, installer
 and packages can differ, so the release gets its own install checks.
 
 1. Complete the privacy and redistribution reviews. Create and push the
-   tag, wait for tag CI, check that both variables are still set and
+   tag, wait for tag CI to start, check that both variables are set and
    dispatch as in steps 3 and 4 of the candidate procedure.
 
 2. Complete the [signing review](#review-the-build-and-approve-signing).
