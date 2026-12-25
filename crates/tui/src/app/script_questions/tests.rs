@@ -350,6 +350,22 @@ async fn refused_malformed_and_concurrent_requests_get_one_decline_each() {
 }
 
 #[tokio::test]
+async fn only_r74_shows_the_asking_pane_with_the_question() {
+    for revision in [73, 74] {
+        let view = json!({"session_id":"s", "revision":4, "windows":[{"window_id":"w", "label":"Lab Alpha",
+            "layers":[{"blocks":[{"block_id":"b", "label":"Files"}]}]}]});
+        let (mut app, _, mut peer, _, mut events) = recovery_fixture_at(revision, view).await;
+        approve(&mut app);
+        let payload = json!({"call_id":"one", "session_id":"s", "block_id":"b", "timeout_ms":40000,
+            "prompt":{"kind":INPUT, "title":"Rename"}});
+        event(&mut app, &mut peer, &mut events, "client_prompt_requested", payload).await;
+        let screen = open(&mut app);
+        assert!(screen.contains("Rename"));
+        assert_eq!(screen.contains("Lab Alpha · Files"), revision == 74);
+    }
+}
+
+#[tokio::test]
 async fn a_second_question_is_reported_as_busy_only_from_r73() {
     tokio::time::timeout(TIMEOUT, async {
         for (revision, code) in [(72, "not_supported"), (73, "conflict")] {
