@@ -766,7 +766,7 @@ and preview.4.
 Known limits:
 
 - With `REX_OX_API_REVISION=69` on snapshot.3811 or snapshot.3842, a
-  **Rename** sequence that worked in `rex-gui` 1.10.0 now reports a missing
+  sequence for **Rename** is refused, because the direct call lacks the new
   name. Remove the cap to use r73.
 - From r70, an action that works for a while holds back typing and focus
   changes in every pane until it asks for text or ends.
