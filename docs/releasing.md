@@ -424,15 +424,21 @@ and packages can differ, so the release gets its own install checks.
    From the updated checkout, verify both sets of pins with the new
    workspace version. Use an x86-64 or AArch64 host with system Python
    and Cosign on `PATH`. The fetch command checks the signed manifests,
-   their bundles, the archive bytes and the peeled tag.
+   their bundles, the archive bytes and the peeled tag. Run it from an
+   empty repository, as below: it fetches the tag with `--depth=1`, which
+   would cut off the history of the checkout.
 
    ```sh
    next_version=$(scripts/package-linux.sh --version)
    (
        set -eu
+       checkout=$PWD
+       git init --quiet "$scratch/repository"
+       cd "$scratch/repository"
        for deb_arch in amd64 arm64; do
            mkdir -m 700 "$scratch/$deb_arch"
-           /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch \
+           /usr/bin/python3 -I -B \
+               "$checkout/scripts/release/deb_baseline.py" fetch \
                --arch "$deb_arch" "$next_version" "$scratch/$deb_arch"
        done
    )
