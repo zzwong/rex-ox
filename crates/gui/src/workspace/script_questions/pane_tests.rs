@@ -106,6 +106,94 @@ fn the_last_window_drawn_does_not_own_another_windows_field() {
 }
 
 #[::core::prelude::v1::test]
+fn workspace_fields_still_receive_changes_and_enter_after_a_presenter_paints() {
+    use gpui_kit::{AppContext, Focusable, Keystroke};
+    crate::workspace::tests::with_test_clipboard_workspace_at(
+        module_path!(),
+        "workspace_fields_still_receive_changes_and_enter_after_a_presenter_paints",
+        "/lab/question.sock",
+        |owner, app| {
+            let (_rt, _peer, presenter) = app.update(|cx| {
+                owner
+                    .update(cx, |ws, _, cx| {
+                        let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                        show_test_snapshot(ws, view());
+                        crate::workspace::tests::install_test_mirror(ws, "b1", rex_core::pane::Pane::new(1).unwrap());
+                        (rt, peer, ws.open_test_presenter("two", cx))
+                    })
+                    .unwrap()
+            });
+            let edit = |app: &mut gpui_kit::TestApp, key: &'static str| {
+                app.update(|cx| {
+                    cx.update_window(owner.into(), |_, w, cx| w.draw(cx).clear(cx)).unwrap();
+                    cx.update_window(presenter, |_, w, cx| w.draw(cx).clear(cx)).unwrap();
+                });
+                app.update(|cx| {
+                    cx.update_window(owner.into(), |_, w, cx| {
+                        w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                    })
+                    .unwrap()
+                });
+            };
+            app.update(|cx| owner.update(cx, |ws, w, cx| ws.open_find(w, cx)).unwrap());
+            edit(app, "z");
+            app.update(|cx| {
+                owner
+                    .update(cx, |ws, w, cx| {
+                        assert_eq!(ws.active_find().unwrap().needle, "z");
+                        ws.close_find(w, cx);
+                        ws.start_rename(crate::rename::Target::Tab("one".into()), w, cx);
+                    })
+                    .unwrap()
+            });
+            edit(app, "enter");
+            app.update(|cx| {
+                owner
+                    .update(cx, |ws, w, cx| {
+                        assert!(ws.rename.is_none());
+                        ws.toggle_activity(w, cx);
+                        ws.activity_panel.as_mut().unwrap().selected = 42;
+                    })
+                    .unwrap()
+            });
+            edit(app, "z");
+            app.update(|cx| {
+                owner
+                    .update(cx, |ws, w, cx| {
+                        assert_ne!(ws.activity_panel.as_ref().unwrap().selected, 42);
+                        ws.close_activity(w, cx);
+                        ws.open_switcher(w, cx);
+                    })
+                    .unwrap()
+            });
+            edit(app, "z");
+            edit(app, "enter");
+            app.update(|cx| {
+                owner
+                    .update(cx, |ws, w, cx| {
+                        assert!(!ws.switcher_is_open());
+                        ws.show_test_ssh_ask(w, cx);
+                    })
+                    .unwrap()
+            });
+            edit(app, "enter");
+            app.update(|cx| {
+                owner
+                    .update(cx, |ws, w, cx| {
+                        assert!(ws.ssh_ask.is_none());
+                        ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
+                        ws.sidebar_open = true;
+                        ws.sidebar_filter.read(cx).focus_handle(cx).focus(w, cx);
+                    })
+                    .unwrap()
+            });
+            edit(app, "z");
+            app.update(|cx| assert_eq!(owner.read(cx).unwrap().sidebar_state.filter_query(), "z"));
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_pane_question_uses_the_tab_window_and_cancels_on_restore() {
     use gpui_kit::{AppContext, Focusable};
     with_test_workspace_at(
