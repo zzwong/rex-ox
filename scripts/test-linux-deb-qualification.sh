@@ -277,6 +277,8 @@ wrong_xml="rex-ox_${NEW}-1_amd64.deb"
 dpkg-deb --root-owner-group --build "$work/$NEW-amd64" "$work/packages/$wrong_xml" >/dev/null
 rejects appstream-mismatch "$wrong_xml: AppStream XML bytes differ from the producing commit"
 
+# Exercise the hosted two-pool path, including failures on either side of the join.
+export RELEASE_PARALLEL_SUITES=true
 export ARCH=aarch64 DEB_ARCH=arm64
 export UBUNTU=docker.io/library/ubuntu@sha256:0441d7a15b4d567b3e581c598cea45bd2f38cb2834c3b706550c8bebf075064f
 export DEBIAN=docker.io/library/debian@sha256:5f7804931eafcc35b5b18ed000c1858c88a5773ff78e1316e6bb6d10d0615fa0

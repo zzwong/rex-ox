@@ -205,8 +205,13 @@ move or unprotect a tag.
 Use this review for candidates and releases:
 
 1. Check that `package-x86_64` and `package-aarch64` built fresh on native
-   Ubuntu 24.04 runners and finished in the same attempt. Each job tests
-   the native tarball and wraps those same clients in the RPM and `.deb`.
+   Ubuntu 24.04 runners and finished in the same attempt. Each job builds
+   the clients once. It prepares the tarball and RPM images during
+   compilation and tests the tarball while it wraps the RPM and builds
+   `lab_grid`. The Fedora, Debian and Ubuntu checks run in parallel on
+   that builder. All checks must pass. The receipt step checks that the
+   package files and build attempt still match the qualification step.
+
    Both tarballs exercise Rex Server 1.0.1 at r31. AArch64 also tests with
    a client cap at r20. On Fedora 44, the RPM check installs the package,
    runs both clients against Rex Server 1.0.1 and removes the package.
@@ -270,7 +275,8 @@ comparison to show no changes before proceeding:
 
 ```sh
 git diff --exit-code "$candidate_sha" "$sha" -- \
-    .github/ scripts/release/
+    .github/ scripts/release/ scripts/qualify-linux-deb.sh \
+    scripts/smoke-linux-package.sh
 ```
 
 The candidate qualifies only what it built. The final commit, installer

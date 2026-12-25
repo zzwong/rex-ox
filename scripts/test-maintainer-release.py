@@ -349,6 +349,8 @@ class HandoffTest(ScratchTest):
         for name in (f"rex-ox-1.2.3-1.{arch}.rpm", f"rex-ox_1.2.3-1_{deb_arch}.deb"):
             self.asset(directory, name, f"{name}.sha256", f"Synthetic {name}\n".encode())
         write_deb_qualification(directory, self.env, arch)
+        files = {file.name: receipt.sha256(file) for file in directory.iterdir()}
+        self.env["QUALIFIED_SHA"] = receipt.qualification_digest(self.env | {"ARCH": arch}, files)
 
 
 class ReceiptTests(HandoffTest):
@@ -397,9 +399,11 @@ class ReceiptTests(HandoffTest):
         self.stage("aarch64")
         scripts = stage_baseline_scripts(self.temp)
         command = [sys.executable, "-I", "-B", scripts / "package-receipt.py", "check-qualification", self.package]
-        env = {key: self.env[key] for key in ("ARCH", "VERSION", "PACKAGE_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
+        env = {key: self.env[key] for key in ("ARCH", "VERSION", "PACKAGE_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
+                                              "GITHUB_OUTPUT")}
         result = subprocess.run(command, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(env["GITHUB_OUTPUT"]).read_text(), f'qualified-sha={self.env["QUALIFIED_SHA"]}\n')
         self.assertFalse((self.package / receipt.RECEIPT).exists())
         path = self.package / receipt.DEB_QUALIFICATION
         data = json.loads(path.read_bytes())
@@ -420,6 +424,22 @@ class ReceiptTests(HandoffTest):
                              ("VERSION", "1.2.4"), ("ARCH", "x86_64"), ("RECEIPT_SHA", "e" * 64)):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 receipt.verify(self.package, self.env | {field: value})
+
+    def test_record_requires_the_checked_files_and_attempt_even_with_new_checksums(self):
+        self.stage("x86_64")
+        files = {file.name: receipt.sha256(file) for file in self.package.iterdir()}
+        for change in ({"GITHUB_RUN_ID": "144"}, {"GITHUB_RUN_ATTEMPT": "1"}, {"ARCH": "aarch64"}):
+            digest = receipt.qualification_digest(self.env | change, files)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "completed checks"):
+                receipt.record(self.package, self.env | {"QUALIFIED_SHA": digest})
+        with self.assertRaisesRegex(ValueError, "completed checks"):
+            receipt.record(self.package, self.env | {"QUALIFIED_SHA": ""})
+        rpm = "rex-ox-1.2.3-1.x86_64.rpm"
+        self.asset(self.package, rpm, f"{rpm}.sha256", b"replacement after the smoke check")
+        with self.assertRaisesRegex(ValueError, "completed checks"):
+            receipt.record(self.package, self.env)
+        self.assertFalse((self.package / receipt.RECEIPT).exists())
+        self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
 
     def test_replacing_rpm_and_its_checksum_is_not_enough(self):
         for arch in ("x86_64", "aarch64"):
@@ -895,6 +915,82 @@ printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
                     grid = Path(self.env["RUNNER_TEMP"]) / "rex-ox-candidate/work/fixtures/lab_grid"
                     self.assertEqual(grid.read_text(), "Synthetic lab_grid\n")
 
+    def test_parallel_qualification_requires_every_child_before_checking_the_handoff(self):
+        self.hosted_checkout()
+        self.stub("mise", "echo fixture-zig\n")
+        self.stub("rustc", "echo host: aarch64-unknown-linux-gnu\n")
+        self.stub("docker", '''
+if [[ $1 == build ]]; then
+    echo builder
+    phase=image
+elif [[ $* == *package-rpm.sh* ]]; then
+    echo rpm > "$RUNNER_TEMP/rex-ox-candidate/work/rpms/rex-ox-1.2.3-1.aarch64.rpm"
+    phase=wrap
+else
+    phase=fedora
+fi
+echo "$phase" >> "$RUNNER_TEMP/calls"
+[[ $FAULT != "$phase" ]] || exit 7
+''')
+        scripts = self.cwd / "scripts"
+        (scripts / "release").mkdir(parents=True)
+
+        def stub(name, script):
+            path = scripts / name
+            path.write_text("#!/bin/bash\nset -eu\n" + script)
+            path.chmod(0o755)
+
+        stub("ci.sh", '[[ $* == "wait release-docs" ]]\n')
+        stub("fetch-linux-smoke-fixture.sh", 'echo rex > "$2"\n')
+        stub("build-cache.sh", '''
+if [[ $* == *package-linux.sh* ]]; then
+    mkdir -p target/package
+    echo tar > target/package/rex-ox-1.2.3-linux-aarch64.tar.gz
+    echo 'requires: glibc 2.39 or newer'
+else
+    mkdir -p target/release/examples
+    echo grid > target/release/examples/lab_grid
+fi
+''')
+        stub("test-linux-package-runtime.sh", '''
+phase=${SMOKE_API_REVISION:-prepare}
+echo "$phase" >> "$RUNNER_TEMP/calls"
+[[ $FAULT != "$phase" ]] || exit 7
+''')
+        stub("qualify-linux-deb.sh", '''
+[[ $RELEASE_PARALLEL_SUITES == true ]]
+echo debian >> "$RUNNER_TEMP/calls"
+echo evidence > "$7/qualification.json"
+[[ $FAULT != debian ]] || exit 7
+''')
+        (scripts / "release_payload.py").touch()
+        (scripts / "wrap-linux-deb-candidate.py").write_text('''import sys
+from pathlib import Path
+(Path(sys.argv[-1]) / 'rex-ox_1.2.3-1_arm64.deb').write_bytes(b'deb')
+''')
+        (scripts / "check-linux-package-notices.py").write_text('''import os, sys
+sys.exit(7 if os.environ['FAULT'] == 'notices' else 0)
+''')
+        (scripts / "release/package-receipt.py").write_text('''import os
+from pathlib import Path
+(Path(os.environ['RUNNER_TEMP']) / 'checked').touch()
+''')
+        self.detach_hosted_checkout()
+        for fault in ("prepare", "image", "31", "20", "wrap", "fedora", "debian", "notices", "pass"):
+            with self.subTest(fault=fault):
+                runner = self.temp / fault
+                runner.mkdir()
+                self.env |= {"RUNNER_TEMP": str(runner), "FAULT": fault, "HOSTED_RELEASE_DRY_RUN": "true"}
+                self.invoke("build-hosted.sh", "check")
+                (runner / "rex-ox-candidate/work/debian").mkdir()
+                result = self.invoke("build-hosted.sh", "qualify", success=fault == "pass")
+                self.assertEqual(result.returncode, 0 if fault == "pass" else 7, result.stderr)
+                self.assertEqual((runner / "checked").exists(), fault == "pass")
+                if fault == "pass":
+                    self.assertCountEqual((runner / "calls").read_text().splitlines(),
+                                          ["image", "prepare", "31", "20", "wrap", "fedora", "debian"])
+                shutil.rmtree(self.cwd / "target")
+
     def test_wrong_arch_stops_before_build_setup(self):
         self.stub("uname", 'printf "x86_64\\n"\n')
         self.env |= {"ARCH": "aarch64", "VERSION": "1.2.3", "RUNNER_TEMP": str(self.temp)}
@@ -957,7 +1053,8 @@ assert Path(fixtures).is_dir()
 shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualification.json')
 ''')
         qualify.chmod(0o755)
-        cases = ("pass", "wrong-deb", "wrong-attempt", "missing-row", "regression", "wrong-image", "skipped-upgrade")
+        cases = ("pass", "wrong-deb", "wrong-attempt", "missing-row", "regression", "wrong-image",
+                 "skipped-upgrade", "cancelled-upgrade", "failure-upgrade")
         scenarios = [(arch, case) for arch in DEB_ARCHES for case in cases]
         for arch, case in scenarios:
             with self.subTest(arch=arch, case=case):
@@ -980,13 +1077,15 @@ shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualifica
                              "PACKAGE_SHA": "a" * 40, "GITHUB_RUN_ID": "145", "GITHUB_RUN_ATTEMPT": "2",
                              "HOSTED_RELEASE_DRY_RUN": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
                              "GITHUB_REF_TYPE": "branch", "GITHUB_REF": "refs/heads/fixture", "GITHUB_SHA": "a" * 40,
-                             "TAG": "", "QUALIFICATION_FIXTURE": str(runner / receipt.DEB_QUALIFICATION),
+                             "TAG": "", "GITHUB_OUTPUT": str(runner / "step-output"),
+                             "QUALIFICATION_FIXTURE": str(runner / receipt.DEB_QUALIFICATION),
                              "EXPECTED_DEB_ARCH": deb_arch, "BASELINE_PINS": json.dumps(baseline_pins(deb_arch))}
                 self.invoke(str(hosted), "deb-baseline")
                 record = write_deb_qualification(runner, self.env, arch)
                 expected_error = {
                     "wrong-deb": "candidate packages", "wrong-attempt": "metadata", "missing-row": "four unique",
                     "regression": "Ubuntu regression", "skipped-upgrade": "debian-upgrade row",
+                    "cancelled-upgrade": "debian-upgrade row", "failure-upgrade": "debian-upgrade row",
                     "wrong-image": "ubuntu-fresh row",
                 }
                 if case == "wrong-deb":
@@ -997,8 +1096,8 @@ shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualifica
                     record["rows"].pop()
                 elif case == "regression":
                     record["regression"]["status"] = "failure"
-                elif case == "skipped-upgrade":
-                    record["rows"][-1]["status"] = "skipped"
+                elif case.endswith("-upgrade"):
+                    record["rows"][-1]["status"] = case.removesuffix("-upgrade")
                 elif case == "wrong-image":
                     record["rows"][0]["image"] = "docker.io/library/ubuntu@sha256:" + "0" * 64
                 (runner / receipt.DEB_QUALIFICATION).write_text(json.dumps(record))

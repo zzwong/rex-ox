@@ -595,14 +595,16 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
 
     def test_upload_uses_only_explicit_receipt_paths_after_checks(self):
         action = BUILD.read_text()
-        steps = [action.index(step) for step in (
-            "Verify the published Debian upgrade baseline", "Build and smoke-test the native tarball",
-            "Wrap and qualify the Fedora RPM", "Wrap the Debian package", "Check the packaged legal files",
-            "Record the qualified files", "uses: actions/upload-artifact@",
-        )]
-        self.assertEqual(steps, sorted(steps))
-        baseline, *_, notices, _, upload = steps
-        self.assertNotRegex(action[baseline:notices], r"(?m)^ +(if|continue-on-error):")
+        phases = re.findall(r"run: bash scripts/release/build-hosted.sh ([\w-]+)", action)
+        self.assertEqual(phases, ["check", "start-setup", "finish-setup", "deb-baseline", "qualify", "receipt"])
+        self.assertNotIn("continue-on-error:", action)
+        self.assertEqual(re.findall(r"(?m)^ +if: (.*)", action), [
+            f"success() && steps.{previous}.outcome == 'success'" for previous in ("baseline", "qualify", "receipt")
+        ])
+        self.assertIn("cache: false", action)
+        self.assertIn("QUALIFIED_SHA: ${{ steps.qualify.outputs.qualified-sha }}", action)
+        upload = action.index("uses: actions/upload-artifact@")
+        self.assertLess(action.index("build-hosted.sh receipt"), upload)
         self.assertIn("path: ${{ steps.receipt.outputs.files }}", action[upload:])
         self.assertIn("value: ${{ steps.upload.outputs.artifact-digest }}", action)
         self.assertIn("value: ${{ steps.receipt.outputs.receipt-sha }}", action)
