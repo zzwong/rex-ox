@@ -142,6 +142,18 @@ impl Default for FocusRoute {
     }
 }
 
+impl Ordered {
+    /// The server action this job runs, to name it if Rex refuses it.
+    fn script_action(&self) -> Option<String> {
+        let payload = match self {
+            Self::RemoteCall(_, method, payload) if method == "client.action" => payload,
+            Self::Focus { call: FocusCall::Mutation { method: "client.action", payload }, .. } => payload,
+            _ => return None,
+        };
+        payload["action"].as_str().map(str::to_owned)
+    }
+}
+
 impl FocusRoute {
     pub(super) fn is_live(&self) -> bool {
         *self.0.lock().unwrap()
@@ -595,6 +607,7 @@ pub(super) async fn run_ordered(
         })
         .await
     {
+        let action = job.script_action();
         let (method, result, report_error) = match job {
             Ordered::Call(method, payload) => {
                 let Some(answer) = FocusRoute::submit(route, || worker.request(&method, payload)) else { continue };
@@ -1009,6 +1022,10 @@ pub(super) async fn run_ordered(
             Err(e) if method == "client.action" && control::rpc_error_kind(&e) == Some(control::RpcKind::TimedOut) => {
                 stall.clear();
                 Some(Msg::Status(super::script_actions::block_calls::TIMED_OUT.into()))
+            }
+            Err(e) if action.is_some() && control::rpc_error(&e).is_some() => {
+                stall.clear();
+                action.map(|action| Msg::SubmitSurface(Box::new(move |ws| ws.show_refused_action(&action, &e))))
             }
             Err(e) if report_error => {
                 stall.clear();

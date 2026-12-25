@@ -87,7 +87,7 @@ impl Workspace {
                     let typing = self.typing_pane().map(str::to_owned);
                     let settled = typing.is_some();
                     block = typing.or(block);
-                    // Rex refuses arguments for a pane's own action, and says so through `client.action`.
+                    // Only `client.action` checks a binding's own arguments against the action.
                     if args.is_none()
                         && let Some(pane) = &block
                     {

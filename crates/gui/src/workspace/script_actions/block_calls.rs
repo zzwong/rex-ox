@@ -1,4 +1,4 @@
-//! Direct calls of a pane's own actions. They must not hold back the text typed after them.
+//! Direct calls of a pane's own actions, for panes where `client.action` would hold back the text typed after it.
 
 use std::{collections::VecDeque, time::Duration};
 
@@ -17,6 +17,9 @@ const HOLDS_NEXT: Duration = Duration::from_millis(250);
 
 /// Each waiting call can add `HOLDS_NEXT`, so eight finish within about two seconds of the last key.
 const MAX_WAITING: usize = 8;
+
+/// From this revision Rex answers `client.action` once a text field is open, so typing reaches the field.
+const ANSWERS_AT_FIELD: u64 = 70;
 
 pub(in crate::workspace) const TIMED_OUT: &str = "Rex ran out of time. Check for changes before trying again.";
 
@@ -41,6 +44,9 @@ impl Workspace {
         if !self.has_current_attachment() {
             return self.refuse_block_action(action, block, cx);
         }
+        if !self.client_action_holds_typing(block) {
+            return false;
+        }
         let Some(creator) = self.own_creator(action, block) else { return false };
         let Some(list) = self.fresh_creator_list() else { return false };
         let Some(found) = block_actions::for_key(list, creator, action) else { return false };
@@ -57,8 +63,11 @@ impl Workspace {
         true
     }
 
-    /// Refuses an action of the pane's own type, since `client.action` could hold back typing. False when Rex's list lacks it.
+    /// Refuses an action of the pane's own type that could hold back typing or reach an unseen pane. False when Rex's list lacks it.
     pub(super) fn refuse_block_action(&mut self, action: &str, block: &str, cx: &mut Context<Self>) -> bool {
+        if !self.client_action_holds_typing(block) && !self.displayed.focus_is_unseen() {
+            return false;
+        }
         let Some(creator) = self.own_creator(action, block) else { return false };
         if self.fresh_creator_list().is_some_and(|list| block_actions::for_key(list, creator, action).is_none()) {
             return false;
@@ -72,6 +81,13 @@ impl Workspace {
         self.forward_connection() == Some(self.last_direct_epoch())
     }
 
+    /// Whether typing waits until a `client.action` on this pane ends. Without a current connection nobody knows.
+    fn client_action_holds_typing(&self, block: &str) -> bool {
+        // At every revision Rex answers late for a pane that another host runs.
+        self.current_control_revision() < Some(ANSWERS_AT_FIELD)
+            || self.snapshot().block(block).is_some_and(|pane| pane.host().is_some())
+    }
+
     fn own_creator(&self, action: &str, block: &str) -> Option<&str> {
         let creator = self.snapshot().block(block)?.creator()?;
         action.strip_prefix(creator)?.starts_with('.').then_some(creator)
@@ -79,6 +95,16 @@ impl Workspace {
 
     fn fresh_creator_list(&self) -> Option<&Value> {
         self.creators.fresh_list(self.forward_connection()?)
+    }
+
+    /// Shows why Rex refused a `client.action`, in the words of a direct call if a block type owns the action.
+    pub(in crate::workspace) fn show_refused_action(&mut self, action: &str, error: &anyhow::Error) {
+        let owned = self.fresh_creator_list().and_then(|list| {
+            let creators = list["creators"].as_array()?;
+            creators.iter().find_map(|row| block_actions::for_key(list, row["name"].as_str()?, action))
+        });
+        let text = owned.and_then(|found| refusal(found.title.as_deref(), error));
+        self.toast(text.unwrap_or_else(|| format!("{error:#}")), true);
     }
 
     fn admits_block_call(&mut self, target: &SurfaceTarget) -> bool {

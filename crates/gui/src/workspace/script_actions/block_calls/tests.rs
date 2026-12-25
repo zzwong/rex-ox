@@ -10,6 +10,7 @@ use super::TIMED_OUT;
 use crate::workspace::{
     Msg, Workspace,
     creation_tests::{answer, request},
+    displayed::REFRESH_NOTICE_DELAY,
     ordered_queue,
     presenters::Scope,
     script_actions::{
@@ -17,8 +18,9 @@ use crate::workspace::{
         tests::{lab_list, show_lab_block},
     },
     tests::{
-        TestPeer, accept_test_terminal_generation, bootstrap_test_terminal_peer, install_test_mirror,
-        reconnect_test_peer, show_test_session, show_test_snapshot, start_ordered_worker, with_test_workspace,
+        TestPeer, accept_test_peer_with_revision, accept_test_terminal_generation,
+        bootstrap_test_terminal_peer_with_revision, install_test_mirror, show_test_session, show_test_snapshot,
+        start_ordered_worker, with_test_workspace,
     },
 };
 
@@ -28,19 +30,27 @@ const QUIET: Duration = Duration::from_millis(100);
 struct Lab {
     rt: Runtime,
     listener: tokio::net::TcpListener,
+    /// The newest revision the server supports.
+    revision: u64,
     peer: TestPeer,
     messages: mpsc::UnboundedReceiver<Msg>,
-    _ordered: mpsc::UnboundedReceiver<Msg>,
+    /// What the ordered queue tells the window.
+    ordered: mpsc::UnboundedReceiver<Msg>,
 }
 
+/// A lab at r69, the last revision where a direct call runs every action of a pane's own type.
 fn with_lab(name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut App, Lab) + 'static) {
+    with_lab_at(69, name, test);
+}
+
+fn with_lab_at(revision: u64, name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut App, Lab) + 'static) {
     with_test_workspace(module_path!(), name, move |handle, cx| {
         let lab = handle
             .update(cx, |ws, _, _| {
-                let (rt, listener, peer) = bootstrap_test_terminal_peer(ws);
-                let _ordered = start_ordered_worker(ws, &rt);
+                let (rt, listener, peer) = bootstrap_test_terminal_peer_with_revision(ws, revision);
+                let ordered = start_ordered_worker(ws, &rt);
                 let messages = show_lab_block(ws);
-                Lab { rt, listener, peer, messages, _ordered }
+                Lab { rt, listener, revision, peer, messages, ordered }
             })
             .unwrap();
         test(handle, cx, lab);
@@ -92,6 +102,15 @@ impl Lab {
         rpc
     }
 
+    /// Expects an action of the lab's block type to go to Rex by name.
+    fn expect_client_action(&mut self, action: &str, block: &str) -> Value {
+        let rpc = self.next();
+        let action = format!("com.example.lab.{action}");
+        let payload = json!({"action": action, "origin": "key", "session_id": "fixture", "block_id": block});
+        assert_eq!((&rpc["method"], &rpc["payload"]), (&json!("client.action"), &payload));
+        rpc
+    }
+
     fn quiet(&mut self) {
         let sent = self.next_within(QUIET);
         assert!(sent.is_none(), "unexpected request: {sent:?}");
@@ -127,6 +146,17 @@ impl Lab {
                 return Some(text);
             }
         }
+    }
+
+    /// The notice for the ordered queue's next message.
+    fn ordered_notice(&mut self, handle: WindowHandle<Workspace>, cx: &mut App) -> Option<String> {
+        let message = self.rt.block_on(async { timeout(WAIT, self.ordered.recv()).await }).unwrap().unwrap();
+        handle
+            .update(cx, |ws, _, cx| {
+                ws.on_msg(message, cx);
+                ws.toast.take().map(|toast| toast.text.to_string())
+            })
+            .unwrap()
     }
 
     /// Answers the read of the creator list that a new connection starts.
@@ -518,7 +548,8 @@ fn reconnect(handle: WindowHandle<Workspace>, cx: &mut App, lab: &mut Lab, resum
     let ctl = handle.update(cx, |ws, _, _| ws.installed_control().unwrap().clone()).unwrap();
     lab.rt.block_on(async {
         lab.peer.close(None).await.unwrap();
-        lab.peer = reconnect_test_peer(&lab.listener, &ctl, resumed).await;
+        lab.peer = accept_test_peer_with_revision(&lab.listener, resumed, lab.revision).await;
+        timeout(WAIT, ctl.wait_up()).await.unwrap();
     });
     ctl.connection()
 }
@@ -678,6 +709,13 @@ fn a_relative_move_before_the_client_is_attached_does_not_leave_the_action_to_re
     });
 }
 
+/// Draws the shown view with the focus on `block`.
+fn paint(ws: &mut Workspace, block: &str) {
+    if let Some(frame) = ws.displayed.painted(Some(block.into())) {
+        ws.displayed.finish_focus_frame(frame);
+    }
+}
+
 #[test]
 fn a_reconnect_during_an_unpainted_refresh_does_not_leave_the_action_to_rex() {
     let name = "a_reconnect_during_an_unpainted_refresh_does_not_leave_the_action_to_rex";
@@ -708,9 +746,7 @@ fn a_reconnect_during_an_unpainted_refresh_does_not_leave_the_action_to_rex() {
         handle
             .update(cx, |ws, _, _| {
                 change_view(ws, |_| {});
-                if let Some(frame) = ws.displayed.painted(Some("b1".into())) {
-                    ws.displayed.finish_focus_frame(frame);
-                }
+                paint(ws, "b1");
             })
             .unwrap();
         run(handle, cx, "ask");
@@ -774,5 +810,114 @@ fn a_block_action_cut_off_by_a_lost_connection_is_not_reported() {
         lab.release(handle, cx);
         let ended = lab.rt.block_on(async { timeout(WAIT, lab.messages.recv()).await });
         assert!(ended.expect("the call ends with its connection").is_none());
+    });
+}
+
+#[test]
+fn the_route_follows_the_revision_of_the_connection() {
+    with_lab("the_route_follows_the_revision_of_the_connection", |handle, cx, mut lab| {
+        run(handle, cx, "ten");
+        lab.expect_call("bump");
+        for revision in [70, 73, 69] {
+            lab.revision = revision;
+            come_back(handle, cx, &mut lab, false);
+            lab.answer_list(handle, cx);
+            attach_again(handle, cx);
+            run(handle, cx, "ten");
+            if revision == 69 {
+                assert_eq!(lab.expect_call("bump")["payload"]["args"], json!({"by": 10}));
+            } else {
+                let rpc = lab.expect_client_action("ten", "b1");
+                lab.answer(&rpc, json!({"payload": {"client_actions": []}}));
+            }
+            lab.quiet();
+        }
+    });
+}
+
+#[test]
+fn from_r70_typing_follows_an_action_and_the_next_action_waits_its_turn() {
+    with_lab_at(70, "from_r70_typing_follows_an_action_and_the_next_action_waits_its_turn", |handle, cx, mut lab| {
+        handle.update(cx, |ws, _, _| show_two_panes(ws)).unwrap();
+        run(handle, cx, "ask");
+        let ask = lab.expect_client_action("ask", "b1");
+        type_x(handle, cx);
+        assert_eq!(lab.next()["method"], "client.key");
+        run(handle, cx, "ten");
+        lab.quiet();
+        lab.answer(&ask, json!({"payload": {"client_actions": []}}));
+        lab.expect_client_action("ten", "b1");
+        assert_eq!(waiting(handle, cx), 0);
+    });
+}
+
+#[test]
+fn from_r70_a_resumed_client_sends_an_action_before_it_is_attached() {
+    with_lab_at(73, "from_r70_a_resumed_client_sends_an_action_before_it_is_attached", |handle, cx, mut lab| {
+        handle.update(cx, |ws, _, _| show_two_panes(ws)).unwrap();
+        let connection = reconnect(handle, cx, &mut lab, true);
+        expect_refusal(handle, cx, "before the window hears of the new connection");
+        lab.quiet();
+        handle.update(cx, |ws, _, cx| ws.on_back(connection, true, cx)).unwrap();
+        run(handle, cx, "ask");
+        assert!(handle.update(cx, |ws, _, _| ws.toast.take()).unwrap().is_none(), "no notice");
+        lab.expect_client_action("ask", "b1");
+        type_x(handle, cx);
+        assert_eq!(lab.next()["method"], "client.key");
+    });
+}
+
+#[test]
+fn from_r70_only_a_pane_not_yet_on_screen_refuses_an_action() {
+    with_lab_at(73, "from_r70_only_a_pane_not_yet_on_screen_refuses_an_action", |handle, cx, mut lab| {
+        handle
+            .update(cx, |ws, _, _| {
+                show_two_panes(ws);
+                paint(ws, "b1");
+                let session = ws.shown_id().to_owned();
+                ws.displayed.announce(&session, 3);
+                ws.refresh_announced_view();
+                std::thread::sleep(REFRESH_NOTICE_DELAY);
+                assert_eq!((ws.typing_pane(), ws.target_block().as_deref()), (None, Some("b1")), "a slow refresh");
+            })
+            .unwrap();
+        run(handle, cx, "ten");
+        let ten = lab.expect_client_action("ten", "b1");
+        lab.answer(&ten, json!({"payload": {"client_actions": []}}));
+        handle
+            .update(cx, |ws, _, _| {
+                let mut view = ws.snapshot().raw().clone();
+                (view["revision"], view["windows"][0]["focused_block_id"]) = (json!(3), json!("b2"));
+                ws.on_view(view);
+                assert_eq!((ws.typing_pane(), ws.target_block().as_deref()), (None, Some("b2")), "another client's move");
+            })
+            .unwrap();
+        expect_refusal(handle, cx, "before the move is drawn");
+        lab.quiet();
+        handle.update(cx, |ws, _, _| paint(ws, "b2")).unwrap();
+        run(handle, cx, "ask");
+        lab.expect_client_action("ask", "b2");
+    });
+}
+
+#[test]
+fn a_refused_client_action_of_a_block_type_starts_with_its_title() {
+    with_lab_at(73, "a_refused_client_action_of_a_block_type_starts_with_its_title", |handle, cx, mut lab| {
+        run(handle, cx, "ask");
+        let rpc = lab.expect_client_action("ask", "b1");
+        let busy = "conflict: the block is waiting for an answer to its prompt";
+        lab.answer(&rpc, json!({"error": {"code": "conflict", "status": 409, "message": busy}}));
+        assert_eq!(
+            lab.ordered_notice(handle, cx).as_deref(),
+            Some("Ask For A Name: the block is waiting for an answer to its prompt")
+        );
+        handle
+            .update(cx, |ws, window, cx| {
+                ws.run_action("fixture.script", None, ActionOrigin::Key(None), false, window, cx)
+            })
+            .unwrap();
+        let rpc = lab.next();
+        lab.answer(&rpc, json!({"error": {"code": "internal", "message": "The script failed."}}));
+        assert_eq!(lab.ordered_notice(handle, cx).as_deref(), Some("internal: The script failed."));
     });
 }
