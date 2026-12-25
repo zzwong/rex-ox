@@ -218,11 +218,9 @@ class Gnome:
                                   *(arg for monitor in extra_monitors for arg in ("--virtual-monitor", monitor)),
                                   "--unsafe-mode"], shell_env)
         wait_for(lab.run / WAYLAND_DISPLAY, 30, "gnome-shell's Wayland socket")
-        deadline = time.monotonic() + 30
-        while not self.eval("Main.overview.hide(); true").startswith("(true"):
-            if time.monotonic() >= deadline:
-                raise SystemExit("GNOME Shell didn't become ready; check the lab's gnome-shell and D-Bus logs")
-            time.sleep(0.5)
+        # Hiding the overview any earlier can leave an invisible cover that takes every click.
+        self.wait_until_started()
+        self.eval("Main.overview.hide()")
         # A virtual device drops the first event sent before it's ready.
         self.devices()
         time.sleep(1)
@@ -234,6 +232,19 @@ class Gnome:
         time.sleep(0.5)
         with lab.edit_state() as state:
             state["display"] = {"kind": "wayland", "name": WAYLAND_DISPLAY, "size": size}
+
+    def wait_until_started(self, timeout: float = 30):
+        """Returns once the shell has removed the cover that blocks input while it starts."""
+        deadline = time.monotonic() + timeout
+        while (reply := self.eval("Main.layoutManager._startingUp")) != "(true, 'false')":
+            # Asking too early gives no answer or an error. A missing property gives an empty answer.
+            if reply.startswith("(true,") and reply != "(true, 'true')":
+                raise SystemExit("can't tell when this GNOME Shell has started: "
+                                 "Main.layoutManager._startingUp isn't true or false")
+            if time.monotonic() >= deadline:
+                raise SystemExit(f"GNOME Shell didn't finish starting within {timeout:.0f} s"
+                                 f" (last answer: {reply or 'none'}); check the lab's gnome-shell and D-Bus logs")
+            time.sleep(0.1)
 
     def extension(self, action: str, uuid: str):
         """Turn an extension on or off in the running shell, as its own
