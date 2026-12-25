@@ -80,11 +80,7 @@ impl Workspace {
                 d.cursor_pointer().hover(|d| d.bg(color(mix(theme.raised, theme.accent, 0.28)))).on_click(cx.listener(
                     move |ws, _, window, cx| {
                         ws.with_surface_in(key, window, |ws, window| {
-                            if key.allows_stage_input() {
-                                ws.open_waiting_question(window, cx);
-                            } else {
-                                ws.with_question_palette(cx, |ws, cx| ws.open_waiting_question(window, cx));
-                            }
+                            ws.with_question_palette(cx, |ws, cx| ws.open_waiting_question(window, cx));
                         });
                     },
                 ))

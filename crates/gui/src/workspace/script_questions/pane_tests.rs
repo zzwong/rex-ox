@@ -61,6 +61,65 @@ fn a_pane_question_uses_the_tab_window_and_cancels_on_restore() {
 }
 
 #[::core::prelude::v1::test]
+fn a_presenter_waits_for_typing_and_leaves_the_main_editor_alone() {
+    use gpui_kit::{AppContext, Focusable};
+    with_test_workspace_at(
+        module_path!(),
+        "a_presenter_waits_for_typing_and_leaves_the_main_editor_alone",
+        "/lab/question.sock",
+        |owner, cx| {
+            tests::allow_local_questions();
+            let (_rt, _peer, presenter, key, main) = owner
+                .update(cx, |ws, window, cx| {
+                    let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                    show_test_snapshot(ws, view());
+                    let presenter = ws.open_test_presenter("two", cx);
+                    let key = SurfaceKey::Presenter(ws.presented_tab("two").unwrap());
+                    ws.open_palette(crate::palette::Mode::Commands, window, cx);
+                    let main = ws.palette.as_ref().unwrap().input.clone();
+                    ask(ws, "fixture", "b2", window, cx);
+                    (rt, peer, presenter, key, main)
+                })
+                .unwrap();
+            let root = owner.root(cx).unwrap();
+            cx.update_window(presenter, |_, window, cx| {
+                root.update(cx, |ws, cx| {
+                    ws.with_surface_in(key, window, |ws, window| {
+                        ws.with_question_palette(cx, |ws, cx| {
+                            ws.settle_surface_question(true, window, cx);
+                            ws.settle_surface_question(false, window, cx);
+                            assert!(ws.has_waiting_question());
+                            assert!(ws.surface.focus.is_focused(window));
+                            assert!(ws.open_waiting_question(window, cx));
+                        });
+                    });
+                });
+                window.draw(cx).clear(cx);
+                window.dispatch_keystroke(gpui_kit::Keystroke::parse("x").unwrap(), cx);
+            })
+            .unwrap();
+            owner
+                .update(cx, |ws, window, cx| {
+                    let card = ws.surface_for(key).unwrap().question_card.as_ref().unwrap();
+                    assert_eq!(card.input.read(cx).value().as_ref(), "x");
+                    assert_eq!(ws.palette.as_ref().unwrap().input, main);
+                    assert!(main.read(cx).value().is_empty());
+                    assert!(main.read(cx).focus_handle(cx).is_focused(window));
+                    ws.prompt_ended(ws.accepted_epoch(), &json!({"call_id":"question"}), cx);
+                })
+                .unwrap();
+            cx.update_window(presenter, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let surface = owner.read(cx).unwrap().surface_for(key).unwrap();
+                assert!(surface.question_card.is_none());
+                assert!(surface.focus.is_focused(window));
+            })
+            .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_float_asks_inline_unless_hidden_or_from_another_session() {
     with_test_workspace_at(
         module_path!(),
@@ -72,11 +131,9 @@ fn a_float_asks_inline_unless_hidden_or_from_another_session() {
                 .update(cx, |ws, window, cx| {
                     let (_rt, _, _peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
                     let mut view = view();
-                    view["windows"][0]["layers"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!({"kind":"floating", "layer_id":"notes", "layout":{"block_id":"b3"},
-                "blocks":[{"block_id":"b3", "label":"Notes"}]}));
+                    let layer = json!({"kind":"floating", "layer_id":"notes", "layout":{"block_id":"b3"},
+                        "blocks":[{"block_id":"b3", "label":"Notes"}]});
+                    view["windows"][0]["layers"].as_array_mut().unwrap().push(layer);
                     show_test_snapshot(ws, view.clone());
                     ask(ws, "fixture", "b3", window, cx);
                     assert!(ws.has_script_question_card());

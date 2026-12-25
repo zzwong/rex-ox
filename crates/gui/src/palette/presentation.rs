@@ -139,7 +139,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.palette.is_some() {
-            self.palette_snapshot = None;
+            if self.surface.key.allows_stage_input() {
+                self.palette_snapshot = None;
+            }
             return self.palette_card(theme, now, animating, viewport, cx);
         }
         self.palette_fade(theme, now, animating, cx)

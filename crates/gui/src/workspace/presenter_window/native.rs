@@ -74,6 +74,7 @@ pub(in crate::workspace) struct PresenterWindow {
     pub(super) suspended: bool,
     pub(super) stage: Option<SurfaceKey>,
     question_chip: bool,
+    last_pane_key: Option<Instant>,
     pub(super) held: HeldKeys,
     typed: Option<(Option<SurfaceTarget>, TypedBy)>,
     composition: Option<Option<SurfaceTarget>>,
@@ -242,6 +243,7 @@ impl PresenterWindow {
                     suspended: false,
                     stage: None,
                     question_chip: false,
+                    last_pane_key: None,
                     held: HeldKeys::new(),
                     typed: None,
                     composition: None,
@@ -347,9 +349,7 @@ impl PresenterWindow {
         if !self.focus.is_focused(window) {
             return;
         }
-        if let Some(key) = self.stage {
-            key.update(&self.owner, cx, |ws, _| ws.note_presenter_typing());
-        }
+        self.last_pane_key = Some(Instant::now());
         let starting_composition = composing && self.composition.is_none();
         let target = self.capture_input_target(starting_composition, cx);
         if starting_composition {
@@ -457,9 +457,12 @@ impl Render for PresenterWindow {
             let (overlays, edges) = owner.update(cx, |ws, cx| {
                 let edges = chrome::stage_edges(ws.settings.pane_style);
                 self.question_chip = ws.waiting_surface() == Some(key);
-                let overlays = ws.with_surface_in(key, window, |ws, window| {
-                    ws.presenter_overlays(window, self.marked.is_some() || self.composition.is_some(), cx)
-                });
+                let typing = self.marked.is_some()
+                    || self.composition.is_some()
+                    || self
+                        .last_pane_key
+                        .is_some_and(|key| key.elapsed() < crate::workspace::script_questions::TYPING_WINDOW);
+                let overlays = ws.with_surface_in(key, window, |ws, window| ws.presenter_overlays(window, typing, cx));
                 (overlays.unwrap_or_default(), edges)
             });
             self.edges = edges;
@@ -579,6 +582,7 @@ impl EntityInputHandler for PresenterWindow {
         if !window.is_window_active() || !self.focus.is_focused(window) {
             return;
         }
+        self.last_pane_key = Some(Instant::now());
         self.dismiss_title_card(text, cx);
         let (target, by) = if let Some(target) = composition {
             (target, None)

@@ -699,6 +699,12 @@ fn a_new_unsaved_attachment_gets_its_own_grant_control() {
     assert!(!refuse(&GrantTarget::Local, "local", &next));
 }
 
+impl Queue {
+    fn open(&mut self, explicit: bool, defer: bool, now: Instant) -> Option<Prompt> {
+        self.open_on(SurfaceKey::Main, explicit, defer, now)
+    }
+}
+
 fn add(q: &mut Queue, s: &Source, id: &str, overlay: bool, now: Instant) -> Result<(), Call> {
     let prompt = Prompt::parse(&json!({"call_id": id, "prompt": {"kind": "input"}})).unwrap();
     q.enqueue(Call { source: s.clone(), id: id.into(), deadline: None }, prompt, overlay, now)
