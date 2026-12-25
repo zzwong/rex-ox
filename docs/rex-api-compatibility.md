@@ -1310,11 +1310,17 @@ was listed the same way at every pin. A block created on that host failed
 with `conflict` at every pin, since the server had not reached the host.
 
 On 1.1.0-snapshot.3811 the fixture ran the plugin shipped with that build
-and passed all 65 checks at r69 through r73. The plugin's state, its five
-`network_plugins_changed` events and the dial answers matched
-1.1.0-preview.4 at r69 with the plugin from 1.1.0-snapshot.3779. r72 moves
-the block actions in `block_creator.list` and `help.all`, so the probe
-compares them only between pins on the same side of r72.
+and passed all 65 checks at r69 through r73. On 1.1.0-preview.4 with the
+plugin from 1.1.0-snapshot.3779 it passed all 13 at r69. The plugin's
+state, its five `network_plugins_changed` events and the dial answers were
+the same on both.
+
+r72 lists block actions in a new form, so the probe puts the older
+`block_creator.list` replies into it before it compares them. On
+1.1.0-snapshot.3811, r72 and r73 then listed the same actions as r69,
+apart from `no_palette`, which only they send. The action lists in
+`help.all` matched `block_creator.list` at every pin, and the rest of
+`help.all` matched r69.
 
 A plugin must suit the server. 1.1.0-snapshot.3811 refused the plugin
 from 1.1.0-snapshot.3779: it reported that it speaks plugin revisions 72
@@ -1396,8 +1402,8 @@ Apart from `network_plugins`, `device_policy` in `server.status` and
 fields apart from the revision matched r55 at the same stage.
 
 The probe also passed all 170 checks on 1.1.0-snapshot.3811 at r69 through
-r73 and all 34 on 1.1.0-preview.4 at r69. It treats the block actions that
-r72 moves as the network plugin probe does.
+r73 and all 34 on 1.1.0-preview.4 at r69. It compares block actions across
+r72 as the network plugin probe does.
 
 `ServerStatus::parse` ignores `device_policy`, and `rex-gui` reads only
 its `pairing` rule for the **Pair Device** sheet. Unit tests in rex-core

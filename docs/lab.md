@@ -1257,11 +1257,16 @@ through `rex-net-lab`, with `rex-net-beta` installed for dials only. It
 reads the same replies at each pinned revision, dials each plugin with
 `GET /api/net/dial`, and checks that `network_plugins` and
 `network_plugins_changed` appear from r53 and that nothing else differs.
-r72 moves the block actions in `block_creator.list` and `help.all`. The
-probe compares those only between pins on the same side of r72, and the
-rest of both replies at every pin. Each check prints one JSON line with
-PASS or FAIL. `--out` keeps the replies and events, with error text and
-sign-in links replaced by `<text>`.
+Each check prints one JSON line with PASS or FAIL. `--out` keeps the
+replies and events, with error text and sign-in links replaced by
+`<text>`.
+
+r72 lists block actions in a new form. To compare them with older pins,
+the probe rewrites the older `block_creator.list` replies to that form and
+leaves out `no_palette`, which only r72 and later send. Below r72
+`help.all` leaves out some actions, so the probe checks its action lists
+against `block_creator.list` at the same pin and compares the rest of it
+as sent. Pins on the same side of r72 must also match each other as sent.
 
 ```sh
 tools/lab/network_plugin_probe.py plugins --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" \
@@ -1292,8 +1297,8 @@ events it receives. It then writes a policy that turns off anonymous
 callers and network plugins, waits up to 150 seconds for the server to
 close the TCP listener, and reads everything again. It checks that the
 `network_plugins` rule appears only from r57, that the listener leaves
-`listeners`, and that nothing else differs from the lowest pin. It treats
-the block actions that r72 moves as the network plugin probe does. Each
+`listeners`, and that nothing else differs from the lowest pin. It
+compares block actions across r72 as the network plugin probe does. Each
 check prints one JSON line with PASS or FAIL, and `--out` keeps the
 replies.
 
