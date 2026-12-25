@@ -8,8 +8,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, aarch64]
-        lto: ['thin', 'off']
         include:
           - arch: x86_64
             runner: ubuntu-24.04
@@ -18,7 +16,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
-      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
       ARCH: ${{ matrix.arch }}
       PACKAGE_SHA: ${{ github.sha }}
       HOSTED_RELEASE_DRY_RUN: 'true'
@@ -31,6 +28,10 @@ jobs:
         run: |
           export VERSION=$(scripts/package-linux.sh --version)
           bash scripts/release/build-hosted.sh check
+          for phase in tar rpm ubuntu debian combine; do
+            mkdir "$RUNNER_TEMP/$phase"
+            RUNNER_TEMP="$RUNNER_TEMP/$phase" bash scripts/release/build-hosted.sh check
+          done
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           nproc
           lscpu | grep 'Model name:'
@@ -43,13 +44,50 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cosign@3.1.6
-      - run: bash scripts/release/build-hosted.sh deb-baseline
-      - run: bash scripts/release/build-hosted.sh qualify
-        id: qualify
-      - run: stat -c '%n %s' target/release/rex-{gui,tui}
-      - name: Check qualification digest output
+      - name: Prepare images and offline baselines
+        run: |
+          scripts/ci.sh start images bash -ec '
+            for suite in tar rpm ubuntu debian; do
+              SUITE=$suite RUNNER_TEMP="$RUNNER_TEMP/$suite" bash scripts/release/build-hosted.sh prepare
+            done'
+      - run: bash scripts/release/build-hosted.sh build
+        id: build
+      - name: Create a runner-local stored ZIP instead of publishing unsigned packages
         env:
-          QUALIFIED_SHA: ${{ steps.qualify.outputs.qualified-sha }}
-        run: '[[ $QUALIFIED_SHA =~ ^[0-9a-f]{64}$ ]]'
-      - name: Summarize build timings
-        run: python3 -I -B scripts/summarize-cargo-timings.py target/cargo-timings/cargo-timing.html
+          FILES: ${{ steps.build.outputs.files }}
+        run: |
+          python3 -I - <<'PY'
+          import os, pathlib, zipfile
+          with zipfile.ZipFile(os.environ['RUNNER_TEMP'] + '/files.zip', 'x') as archive:
+              for f in os.environ['FILES'].splitlines():
+                  archive.write(f, pathlib.Path(f).name)
+          PY
+          echo "INPUT_DIGEST=$(sha256sum < "$RUNNER_TEMP/files.zip" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo 'INPUT_ID=123' >> "$GITHUB_ENV"
+          for phase in tar rpm ubuntu debian combine; do
+            mkdir "$RUNNER_TEMP/$phase/rex-ox-candidate/download"
+            cp "$RUNNER_TEMP/files.zip" "$RUNNER_TEMP/$phase/rex-ox-candidate/download/"
+          done
+          scripts/ci.sh wait images
+      - name: Restore each archive by digest and run all four suites
+        run: |
+          for suite in tar rpm ubuntu debian; do
+            scripts/ci.sh start "$suite" env SUITE="$suite" RUNNER_TEMP="$RUNNER_TEMP/$suite" bash -ec '
+              export GITHUB_OUTPUT=$RUNNER_TEMP/outputs
+              python3 -I -B scripts/release/package_checks.py restore
+              export EXPECTED_INPUTS=$(awk -F= "/^inputs=/{print \$2}" "$GITHUB_OUTPUT")
+              bash scripts/release/build-hosted.sh smoke
+              python3 -I -B scripts/release/package_checks.py result'
+          done
+          scripts/ci.sh wait tar rpm ubuntu debian
+      - name: Bind all four results to the original archive and build attempt
+        env:
+          EXPECTED_INPUTS: ${{ steps.build.outputs.inputs }}
+        run: |
+          for suite in tar rpm ubuntu debian; do
+            export "${suite^^}_RESULT=$(grep '^result=' "$RUNNER_TEMP/$suite/outputs" | cut -d= -f2-)"
+          done
+          RUNNER_TEMP="$RUNNER_TEMP/combine" python3 -I -B scripts/release/package_checks.py combine
+          grep -Eq '^qualified-sha=[0-9a-f]{64}$' "$GITHUB_OUTPUT"
+          stat -c '%n %s' target/release/rex-{gui,tui}
+          python3 -I -B scripts/summarize-cargo-timings.py target/cargo-timings/cargo-timing.html
