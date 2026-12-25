@@ -15,12 +15,12 @@ use rex_core::{
 use serde_json::Value;
 
 use super::{Command, Link, SurfaceKey, Workspace, shortcut_with_physical};
-
-mod placement;
 use crate::settings::{RemoteHost, Settings};
 
+mod placement;
+
 const WAITING_LIMIT: usize = 16;
-const TYPING_WINDOW: Duration = Duration::from_secs(1);
+pub(super) const TYPING_WINDOW: Duration = Duration::from_secs(1);
 const ENTER_GUARD: Duration = Duration::from_millis(300);
 const PERMISSION_CHECK: Duration = Duration::from_millis(250);
 const REFUSED: &str = "script questions are not allowed from this host";
@@ -107,7 +107,7 @@ impl Queue {
         Ok(())
     }
 
-    fn open(&mut self, explicit: bool, defer: bool, now: Instant) -> Option<Prompt> {
+    fn open_on(&mut self, surface: SurfaceKey, explicit: bool, defer: bool, now: Instant) -> Option<Prompt> {
         let defer = defer || self.typing(now);
         let head = self.waiting.front_mut()?;
         head.explicit |= defer;
@@ -115,8 +115,7 @@ impl Queue {
             return None;
         }
         let question = self.waiting.pop_front()?;
-        self.shown =
-            Some(Shown { surface: SurfaceKey::Main, call: Rc::new(question.call), reply: ReplyState::Editing });
+        self.shown = Some(Shown { surface, call: Rc::new(question.call), reply: ReplyState::Editing });
         Some(question.prompt)
     }
 
@@ -460,31 +459,31 @@ impl Workspace {
     }
 
     pub(crate) fn settle_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_surface_question(false, window, cx);
+    }
+
+    pub(super) fn settle_surface_question(&mut self, typing: bool, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         self.reconcile_questions(now, false);
         if self.has_script_question_card() && !self.question_on(self.surface.key) {
             self.dismiss_palette(window, cx);
         }
-        if !self.has_waiting_question() {
+        let Some(head) = self.script_questions.queue.waiting.front() else {
             self.schedule_question_check(cx);
             return;
-        }
-        let defer = match self.surface.key {
-            SurfaceKey::Main => {
-                self.defer_question(window, cx)
-                    || self
-                        .script_questions
-                        .queue
-                        .waiting
-                        .front()
-                        .is_some_and(|q| self.asking_surface(&q.prompt).is_none())
-            }
-            SurfaceKey::Presenter(_) => self.presenter_busy(window),
         };
-        if let Some(prompt) = self.script_questions.queue.open(false, defer, now) {
+        let target = self.asking_surface(&head.prompt);
+        if target.unwrap_or_default() != self.surface.key {
+            return;
+        }
+        let defer = match target {
+            None => true,
+            Some(SurfaceKey::Main) => self.defer_question(window, cx),
+            Some(SurfaceKey::Presenter(_)) => typing || self.presenter_busy(window),
+        };
+        if let Some(prompt) = self.script_questions.queue.open_on(self.surface.key, false, defer, now) {
             self.reconcile_questions(now, true);
-            if let Some(shown) = &mut self.script_questions.queue.shown {
-                shown.surface = self.surface.key;
+            if self.question_on(self.surface.key) {
                 self.show_script_question(prompt, self.question_host_name(), window, cx);
             }
         }
@@ -500,16 +499,19 @@ impl Workspace {
         if !self.has_waiting_question() {
             return false;
         }
-        let Some(prompt) = self.script_questions.queue.open(true, false, now) else { return false };
-        self.script_questions.queue.shown.as_mut().unwrap().surface = self.surface.key;
+        let Some(prompt) = self.script_questions.queue.open_on(self.surface.key, true, false, now) else {
+            return false;
+        };
         self.close_find(window, cx);
-        self.close_context_menu(cx);
         if self.surface.key == SurfaceKey::Main {
             self.close_resume_card(window, cx);
             self.close_switcher(window, cx);
             self.close_activity(window, cx);
+            self.close_context_menu(cx);
             self.close_tab_menu(cx);
             self.settle_open(window, cx);
+        } else {
+            self.close_context_menu(cx);
         }
         self.show_script_question(prompt, self.question_host_name(), window, cx);
         self.schedule_question_check(cx);

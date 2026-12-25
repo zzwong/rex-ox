@@ -524,7 +524,7 @@ impl Workspace {
     pub(super) fn presenter_overlays(
         &mut self,
         window: &mut Window,
-        composing: bool,
+        typing: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = self.theme.clone();
@@ -563,10 +563,7 @@ impl Workspace {
             .collect();
         if self.has_waiting_question() || self.surface.question_card.is_some() {
             self.with_question_palette(cx, |ws, cx| {
-                if composing {
-                    ws.note_presenter_typing();
-                }
-                ws.settle_prompts(window, cx);
+                ws.settle_surface_question(typing, window, cx);
                 if ws.has_script_question_card() {
                     overlays.extend(ws.palette_overlay_in(overlay_theme, now, &mut animating, viewport, cx));
                 } else if let Some(chip) = ws.question_chip(overlay_theme, viewport.width.as_f32(), cx) {

@@ -36,12 +36,6 @@ impl Workspace {
         }
     }
 
-    pub(in crate::workspace) fn note_presenter_typing(&mut self) {
-        if self.current_control_revision().is_some_and(|r| r >= 74) {
-            self.surface.last_presenter_key = Some(Instant::now());
-        }
-    }
-
     // Only the card is local to a presenter. The queue and permission checks stay on the connection.
     pub(crate) fn with_question_palette<R>(
         &mut self,
@@ -49,6 +43,9 @@ impl Workspace {
         use_card: impl FnOnce(&mut Self, &mut Context<Self>) -> R,
     ) -> R {
         use crate::palette::{Action, PendingAction};
+        if self.surface.key == SurfaceKey::Main {
+            return use_card(self, cx);
+        }
         let main = std::mem::replace(&mut self.palette, self.surface.question_card.take().map(|p| *p));
         let pending = self.pending_action.take();
         let flash = self.palette_flash.take();
@@ -86,6 +83,5 @@ impl Workspace {
             || self.surface.copy.is_some()
             || self.pane_drag_captures_pointer()
             || window.has_active_prompt()
-            || self.surface.last_presenter_key.is_some_and(|key| key.elapsed() < TYPING_WINDOW)
     }
 }
