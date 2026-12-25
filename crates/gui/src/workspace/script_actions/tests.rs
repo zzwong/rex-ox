@@ -10,7 +10,8 @@ use crate::workspace::{
     creation_tests::{answer, request},
     tests::{
         TestPeer, bootstrap_test_terminal_peer_with_revision, focused_pane_view, install_test_terminal_peer_using,
-        pin_test_quick_tab, show_test_snapshot, start_ordered_worker, test_control_peer, with_test_workspace,
+        pin_test_quick_tab, script_question_keys::request_question, show_test_snapshot, start_ordered_worker,
+        test_control_peer, with_test_workspace, with_test_workspace_using,
     },
 };
 
@@ -85,6 +86,64 @@ fn show_pane(ws: &mut Workspace, creator: &str) {
 
 async fn next(peer: &mut TestPeer) -> Value {
     timeout(WAIT, request(peer)).await.expect("expected a request")
+}
+
+fn question_after_keys(name: &str, action: Option<&'static str>, type_after: bool, quick: bool) {
+    with_test_workspace_using(module_path!(), name, true, move |handle, cx| {
+        handle
+            .update(cx, |ws, window, cx| {
+                let (rt, _, _peer) = bootstrap_test_terminal_peer_with_revision(ws, 73);
+                let _ordered = start_ordered_worker(ws, &rt);
+                let _notices = show_lab_block(ws);
+                ws.local_server = ws.endpoint().to_owned();
+                if quick {
+                    pin_test_quick_tab(ws);
+                    assert!(window.is_window_active());
+                }
+                ws.note_pane_key();
+                if let Some(action) = action {
+                    ws.run_action(action, None, ActionOrigin::Key(None), false, window, cx);
+                }
+                if type_after {
+                    ws.note_pane_key();
+                }
+                request_question(ws, json!({"kind":"input"}), window, cx);
+                let opens = action.is_some() && !type_after;
+                assert_eq!(ws.has_script_question_card(), opens);
+                assert_eq!(ws.has_waiting_question(), !opens);
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn pane_action_key_opens_a_question_after_typing() {
+    question_after_keys("pane_action_key_opens_a_question_after_typing", Some("com.example.lab.ask"), false, false);
+}
+
+#[test]
+fn script_action_key_opens_a_question_after_typing() {
+    question_after_keys("script_action_key_opens_a_question_after_typing", Some("fixture.script"), false, false);
+}
+
+#[test]
+fn quick_terminal_action_key_opens_a_question_after_typing() {
+    question_after_keys(
+        "quick_terminal_action_key_opens_a_question_after_typing",
+        Some("com.example.lab.ask"),
+        false,
+        true,
+    );
+}
+
+#[test]
+fn typing_without_an_action_defers_a_question() {
+    question_after_keys("typing_without_an_action_defers_a_question", None, false, false);
+}
+
+#[test]
+fn typing_after_an_action_defers_a_question() {
+    question_after_keys("typing_after_an_action_defers_a_question", Some("fixture.script"), true, false);
 }
 
 #[test]
