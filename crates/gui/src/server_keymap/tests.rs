@@ -408,6 +408,7 @@ fn idle_escape_leaves_only_the_top_mode_unless_it_binds_or_blocks_escape() {
         args: None,
         mode: None,
         source: BindingSource::Other,
+        local: false,
     });
 
     st.enter("pick", false);
@@ -457,6 +458,7 @@ fn idle_escape_leaves_only_the_top_mode_unless_it_binds_or_blocks_escape() {
         args: None,
         mode: None,
         source: BindingSource::Other,
+        local: false,
     });
     let at_escape =
         |st: &KeyState| map.next_keys(st, performs).iter().filter(|k| KeyPress::bare_escape().matches(k.key)).count();

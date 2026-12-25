@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use super::{Presenter, PresenterWindow, ResolvedScope, SurfaceKey, SurfaceTarget, Token, Workspace};
 use crate::{
     find::FindDirection,
-    keybind::{KeyPress, PressBinding, effective_chords},
+    keybind::{KeyPress, PressBinding},
     keys,
     server_keymap::{KeyState, Outcome},
     workspace::{
@@ -65,24 +65,7 @@ impl Shortcuts {
             Some(Outcome::Run { action, args, .. }) => {
                 ws.actions.command(&action, args.as_ref()).map_or(PressBinding::Reserved, PressBinding::Command)
             }
-            Some(Outcome::Pass) | None => match ws.keys.lookup_press(&press) {
-                PressBinding::Unbound => {
-                    // These shortcuts stay local and are not declared to Rex.
-                    ws.settings
-                        .shortcuts
-                        .iter()
-                        .find_map(|entry| {
-                            let cmd = match entry.id.as_str() {
-                                "pane.clear_terminal" => Command::ClearTerminal,
-                                "pane.reset_terminal" => Command::ResetTerminal,
-                                _ => return None,
-                            };
-                            effective_chords(entry).iter().any(|chord| press.matches(chord)).then_some(cmd)
-                        })
-                        .map_or(PressBinding::Unbound, PressBinding::Command)
-                }
-                binding => binding,
-            },
+            Some(Outcome::Pass) | None => ws.keys.lookup_press(&press),
             _ => PressBinding::Reserved,
         };
         self.repeat = match &binding {

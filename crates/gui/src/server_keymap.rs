@@ -11,8 +11,10 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
 use crate::{
-    keybind::{Chord, KeyPress},
+    commands::shortcut_action,
+    keybind::{Chord, KeyPress, command, effective_chords},
     keys::BlockStroke,
+    settings::ShortcutEntry,
 };
 
 mod block_key;
@@ -45,6 +47,8 @@ pub struct Binding {
     pub args: Option<Value>,
     pub mode: Option<String>,
     pub source: BindingSource,
+    /// Rex has no name for the command: `action` is its shortcut ID, and the window runs it.
+    pub local: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +158,7 @@ impl ServerKeymap {
                     args: b.get("args").filter(|a| !a.is_null()).cloned(),
                     mode: b["mode"].as_str().map(str::to_owned),
                     source: BindingSource::parse(&b["source"]),
+                    local: false,
                 })
             })
             .filter(|binding| crate::commands::shortcut_available(&binding.action))
@@ -208,13 +213,37 @@ impl ServerKeymap {
         }
     }
 
+    /// Adds the keys of the commands Rex has no name for where it would rank them: recorded keys first, defaults last.
+    pub fn add_local(&mut self, shortcuts: &[ShortcutEntry]) {
+        let (recorded, defaults): (Vec<_>, Vec<_>) = shortcuts
+            .iter()
+            .filter(|e| shortcut_action(&e.id).is_none() && command(&e.id).is_some())
+            .flat_map(|e| effective_chords(e).into_iter().map(move |key| (key, e)))
+            // Rex lists the last binding of a layer first.
+            .rev()
+            .map(|(key, e)| Binding {
+                keys: vec![key],
+                action: e.id.clone(),
+                args: None,
+                mode: None,
+                source: if e.custom_keys.is_some() { BindingSource::Settings } else { BindingSource::Default },
+                local: true,
+            })
+            .partition(|b| b.source == BindingSource::Settings);
+        self.bindings.splice(..0, recorded);
+        self.bindings.extend(defaults);
+    }
+
     /// Whether this keymap is the one with `hash`, and `instance_id` when known.
     pub fn identifies(&self, hash: &str, instance_id: Option<&str>) -> bool {
         self.hash == hash && instance_id.is_none_or(|id| self.instance_id == id)
     }
 
     pub(crate) fn available(&self, binding: &Binding, performs: &impl Fn(&str) -> bool) -> bool {
-        !binding.action.contains('.') || self.block_actions.contains(&binding.action) || performs(&binding.action)
+        binding.local
+            || !binding.action.contains('.')
+            || self.block_actions.contains(&binding.action)
+            || performs(&binding.action)
     }
 
     /// The first available binding that starts with each chord outside a mode.
@@ -382,6 +411,8 @@ impl ServerKeymap {
                     pending.push(press.clone());
                     state.pending = pending;
                     Outcome::Wait { mode: owner }
+                } else if b.local {
+                    Outcome::Pass
                 } else if b.action == crate::actions::KEY_FORWARD {
                     Outcome::Forward { prefix: b.keys[..len - 1].to_vec(), key: b.keys[len - 1].clone(), mode: owner }
                 } else {
@@ -496,7 +527,7 @@ pub enum Outcome {
     Blocked,
     /// The focused block decides what to do with the key, ahead of app shortcuts.
     Scoped,
-    /// Nothing is bound: the key does what it would without a keymap.
+    /// Nothing Rex can run is bound: the window's own shortcuts decide what the key does.
     Pass,
 }
 

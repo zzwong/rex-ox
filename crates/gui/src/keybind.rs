@@ -674,6 +674,10 @@ impl Keymap {
                 keys.insert(b.keys[0].clone(), None, BindingLookup::Prefix);
                 continue;
             }
+            if b.local {
+                keys.insert(b.keys[0].clone(), command(&b.action), BindingLookup::Local(b.action.clone()));
+                continue;
+            }
             let cmd = actions.command(&b.action, b.args.as_ref());
             let lookup = match actions.entry(&b.action) {
                 Some(entry)

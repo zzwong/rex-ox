@@ -223,7 +223,8 @@ impl Workspace {
     }
 
     pub(super) fn take_keymap(&mut self, v: &Value) {
-        let map = crate::server_keymap::ServerKeymap::parse(v);
+        let mut map = crate::server_keymap::ServerKeymap::parse(v);
+        map.add_local(&self.settings.shortcuts);
         let new_problems = self.server_keymap.as_ref().is_none_or(|m| m.problems != map.problems);
         if new_problems && let Some(first) = map.problems.first() {
             let more = map.problems.len() - 1;

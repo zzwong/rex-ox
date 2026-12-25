@@ -80,11 +80,11 @@ fn setup_scoped_commands(
             for block in [TARGET, "peer-pane"] {
                 install_text(ws, block);
             }
-            ws.take_keymap(&json!({"bindings":[{"keys":["alt+f6"],"action":action}]}));
             if matches!(action, "pane.clear_terminal" | "pane.reset_terminal") {
                 ws.settings.shortcuts.iter_mut().find(|entry| entry.id == action).unwrap().custom_keys =
                     Some(vec!["alt+f6".into()]);
             }
+            ws.take_keymap(&json!({"bindings":[{"keys":["alt+f6"],"action":action}]}));
             let _ = start_ordered_worker(ws, &rt);
             let presenter = if layer_scope {
                 ws.open_test_presenter_scope(float_scope(), cx).downcast().unwrap()

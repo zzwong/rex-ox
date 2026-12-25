@@ -135,9 +135,13 @@ pub fn terminal_entries(
         Entry::item("Rename Pane…", Command::RenamePane).icon(IconName::Pencil),
         copy_block_id_entry(keys),
         Entry::item(crate::workspace::resume_card::LABEL, Command::ShowProgramResume).icon(IconName::Info),
-        Entry::item("Clear Terminal", Command::ClearTerminal).icon(IconName::Eraser),
+        Entry::item("Clear Terminal", Command::ClearTerminal)
+            .icon(IconName::Eraser)
+            .hint(keys.hint(&Command::ClearTerminal)),
         Entry::item("Close Pane", Command::ClosePane).icon(IconName::X).hint(keys.hint(&Command::ClosePane)).danger(),
-        Entry::item("Reset Terminal", Command::ResetTerminal).icon(IconName::RotateCcw),
+        Entry::item("Reset Terminal", Command::ResetTerminal)
+            .icon(IconName::RotateCcw)
+            .hint(keys.hint(&Command::ResetTerminal)),
         Entry::Separator,
         Entry::item("Upload to Pane Folder…", Command::UploadToPane).icon(IconName::ArrowUp),
         Entry::item("Download from Pane…", Command::DownloadFromPane).icon(IconName::ArrowDown),

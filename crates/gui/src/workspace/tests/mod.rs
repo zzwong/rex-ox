@@ -4,6 +4,7 @@ mod close_host_switch;
 mod connection_epoch;
 pub(super) mod drag_resize;
 mod link_status;
+mod local_shortcuts;
 mod lost_close;
 mod program_status;
 mod restart;
