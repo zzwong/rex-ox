@@ -889,7 +889,11 @@ fn from_r70_only_a_pane_not_yet_on_screen_refuses_an_action() {
                 let mut view = ws.snapshot().raw().clone();
                 (view["revision"], view["windows"][0]["focused_block_id"]) = (json!(3), json!("b2"));
                 ws.on_view(view);
-                assert_eq!((ws.typing_pane(), ws.target_block().as_deref()), (None, Some("b2")), "another client's move");
+                assert_eq!(
+                    (ws.typing_pane(), ws.target_block().as_deref()),
+                    (None, Some("b2")),
+                    "another client's move"
+                );
             })
             .unwrap();
         expect_refusal(handle, cx, "before the move is drawn");

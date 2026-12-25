@@ -1150,7 +1150,8 @@ fn quick_terminal_delivers_keys_after_a_move_out_of_zoom() {
         paint_main(app, owner);
         let mut zoomed = main_view(1, TARGET);
         zoomed["windows"][1]["tiled_zoomed_block_id"] = json!(TARGET);
-        let MainMove { rt, mut messages, mut peer, focus, .. } = main_move_from(owner, app, true, &[], zoomed, API_REVISION);
+        let MainMove { rt, mut messages, mut peer, focus, .. } =
+            main_move_from(owner, app, true, &[], zoomed, API_REVISION);
         main_key(app, owner, "f5", 71, "press");
         reply(&rt, &mut peer, &mut messages, owner, app, SurfaceKey::Main, &focus, json!({"revision": 2}));
         // Rex ends the zoom when it focuses the hidden tile.
@@ -1459,12 +1460,7 @@ fn main_move_past_alt(owner: WindowHandle<Workspace>, app: &mut TestApp, quick: 
     main_move_past_alt_at(owner, app, quick, API_REVISION)
 }
 
-fn main_move_past_alt_at(
-    owner: WindowHandle<Workspace>,
-    app: &mut TestApp,
-    quick: bool,
-    revision: u64,
-) -> MainMove {
+fn main_move_past_alt_at(owner: WindowHandle<Workspace>, app: &mut TestApp, quick: bool, revision: u64) -> MainMove {
     paint_main(app, owner);
     let main = main_move_from(owner, app, quick, &[], main_view(1, TARGET), revision);
     admit(app, owner, main_view(2, ALT));
