@@ -47,6 +47,18 @@ impl Workspace {
         Some(self.asking_surface(&head.prompt).unwrap_or(SurfaceKey::Main))
     }
 
+    pub(crate) fn highlight_asking_pane(&self, block: &str) -> bool {
+        let Some(pane) = self.script_questions.queue.shown.as_ref().and_then(|shown| shown.pane.as_ref()) else {
+            return false;
+        };
+        pane.block == block
+            && pane.session == self.shown_id()
+            && self
+                .question_view()
+                .and_then(|view| view.window_of(block))
+                .is_some_and(|tab| tab.blocks().nth(1).is_some())
+    }
+
     pub(in crate::workspace) fn question_on(&self, key: SurfaceKey) -> bool {
         self.script_questions.queue.shown.as_ref().is_some_and(|shown| shown.surface == key)
     }

@@ -71,6 +71,7 @@ struct Question {
 
 struct Shown {
     surface: SurfaceKey,
+    pane: Option<prompt::AskingPane>,
     call: Rc<Call>,
     reply: ReplyState,
 }
@@ -115,7 +116,12 @@ impl Queue {
             return None;
         }
         let question = self.waiting.pop_front()?;
-        self.shown = Some(Shown { surface, call: Rc::new(question.call), reply: ReplyState::Editing });
+        self.shown = Some(Shown {
+            surface,
+            pane: question.prompt.pane.clone(),
+            call: Rc::new(question.call),
+            reply: ReplyState::Editing,
+        });
         Some(question.prompt)
     }
 

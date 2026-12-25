@@ -160,21 +160,29 @@ fn a_visible_sibling_cannot_take_the_keyboard() {
         "/lab/question.sock",
         |owner, cx| {
             tests::allow_local_questions();
-            owner.update(cx, |ws, window, cx| {
-            let (_rt, _, _peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
-            let mut layout = view();
-            let layer = &mut layout["windows"][0]["layers"][0];
-            layer["layout"] = json!({"split":{"direction":"horizontal", "before":{"block_id":"b1"}, "after":{"block_id":"b3"}}});
-            layer["blocks"].as_array_mut().unwrap().push(json!({"block_id":"b3", "label":"Files"}));
-            show_test_snapshot(ws, layout);
-            ws.surface.window_active = true;
-            ws.surface.focus.focus(window, cx);
-            ask(ws, "fixture", "b3", window, cx);
-            assert!(!ws.has_script_question_card());
-            assert!(ws.has_waiting_question());
-            assert!(ws.open_waiting_question(window, cx));
-            assert!(ws.has_script_question_card());
-        }).unwrap();
+            owner
+                .update(cx, |ws, window, cx| {
+                    let (_rt, _, _peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                    let mut layout = view();
+                    let layer = &mut layout["windows"][0]["layers"][0];
+                    layer["layout"] = json!({"split":{
+                        "direction":"horizontal", "before":{"block_id":"b1"}, "after":{"block_id":"b3"}
+                    }});
+                    layer["blocks"].as_array_mut().unwrap().push(json!({"block_id":"b3", "label":"Files"}));
+                    show_test_snapshot(ws, layout);
+                    ws.surface.window_active = true;
+                    ws.surface.focus.focus(window, cx);
+                    ask(ws, "fixture", "b3", window, cx);
+                    assert!(!ws.has_script_question_card());
+                    assert_eq!(ws.waiting_question_label().as_deref(), Some("Question from Tab 1 · Right · Files"));
+                    assert!(!ws.highlight_asking_pane("b3"));
+                    assert!(ws.open_waiting_question(window, cx));
+                    assert!(ws.highlight_asking_pane("b3"));
+                    assert!(!ws.highlight_asking_pane("b1"));
+                    ws.dismiss_palette(window, cx);
+                    assert!(!ws.highlight_asking_pane("b3"));
+                })
+                .unwrap();
         },
     );
 }
@@ -272,7 +280,7 @@ fn an_announced_view_does_not_open_a_question_on_the_departing_tab() {
                     show_test_snapshot(ws, view());
                     ws.displayed.announce("fixture", 3);
                     ask(ws, "fixture", "b1", window, cx);
-                    assert!(ws.has_waiting_question());
+                    assert_eq!(ws.waiting_question_label().as_deref(), Some("Question from Pane b1"));
                     let mut next = view();
                     next["revision"] = json!(3);
                     next["active_window_id"] = json!("two");
