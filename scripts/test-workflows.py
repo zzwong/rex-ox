@@ -534,6 +534,15 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
         self.assertIn("run: bash scripts/release/sign-manifests.sh environment release", guard)
         self.assertLess(candidate.index("uses: ./.github/actions/verify-release"), candidate.index(guard))
 
+    def test_pending_ci_can_start_only_the_build(self):
+        _, jobs = self.candidate_jobs()
+        self.assertIn('require-tag-ci.sh --pin "$TAG" "$SOURCE_SHA"', jobs["approved-source"])
+        self.assertNotIn("--pin", VERIFY.read_text())
+        self.assertNotIn("--pin", (ROOT / "scripts/release/sign-manifests.sh").read_text())
+        self.assertIn("needs: [approved-source, package-x86_64, package-aarch64]", jobs["candidate"])
+        self.assertIn("needs: [approved-source, candidate]", jobs["sign"])
+        self.assertIn("success() && needs.candidate.result == 'success'", jobs["sign"])
+
     def test_candidate_downloads_only_the_same_run_producers_by_id(self):
         _, jobs = self.candidate_jobs()
         candidate = jobs["candidate"]
@@ -586,14 +595,15 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
 
     def test_upload_uses_only_explicit_receipt_paths_after_checks(self):
         action = BUILD.read_text()
-        steps = [action.index(step) for step in (
-            "Verify the published Debian upgrade baseline", "Build and smoke-test the native tarball",
-            "Wrap and qualify the Fedora RPM", "Wrap the Debian package", "Check the packaged legal files",
-            "Record the qualified files", "uses: actions/upload-artifact@",
-        )]
-        self.assertEqual(steps, sorted(steps))
-        baseline, *_, notices, _, upload = steps
-        self.assertNotRegex(action[baseline:notices], r"(?m)^ +(if|continue-on-error):")
+        phases = re.findall(r"run: bash scripts/release/build-hosted.sh ([\w-]+)", action)
+        self.assertEqual(phases, ["check", "start-setup", "finish-setup", "deb-baseline", "qualify", "receipt"])
+        self.assertNotIn("continue-on-error:", action)
+        self.assertEqual(re.findall(r"(?m)^ +if: (.*)", action), [
+            f"success() && steps.{previous}.outcome == 'success'" for previous in ("baseline", "qualify", "receipt")
+        ])
+        self.assertIn("cache: false", action)
+        upload = action.index("uses: actions/upload-artifact@")
+        self.assertLess(action.index("build-hosted.sh receipt"), upload)
         self.assertIn("path: ${{ steps.receipt.outputs.files }}", action[upload:])
         self.assertIn("value: ${{ steps.upload.outputs.artifact-digest }}", action)
         self.assertIn("value: ${{ steps.receipt.outputs.receipt-sha }}", action)
