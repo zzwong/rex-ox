@@ -62,7 +62,7 @@ build_tar() {
     [[ $(rustc -vV | awk '/^host: / {print $2}') == "$triple" ]] || fail "Rust must target $triple natively."
     zig=$(mise which zig)
     # The packager checks both client ELF machines and interpreters and measures their glibc floor.
-    ZIG="$zig" scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings | tee "$log"
+    ZIG="$zig" scripts/release/compile.sh | tee "$log"
     floor=$(sh "$scripts_dir/linux-glibc-floor.sh" "$log")
     printf '%s\n' "$floor" > "$log.floor"
 }
@@ -263,10 +263,7 @@ case ${1:-} in
         else
             smoke_tar "$commit"
         fi
-        zig=$(mise which zig)
-        ZIG="$zig" scripts/build-cache.sh run --ensure -- \
-            cargo build --release --locked -p rex-tui --example lab_grid
-        install -m755 -- target/release/examples/lab_grid "$work/fixtures/lab_grid"
+        install -m755 -- "$TMPDIR/grid/release/examples/lab_grid" "$work/fixtures/lab_grid"
         if [[ $1 == qualify ]]; then
             join_checks "$tar_test" "$rpm_wrap"
             smoke_rpm & rpm_test=$!

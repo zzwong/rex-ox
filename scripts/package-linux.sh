@@ -44,6 +44,12 @@ out="$here/target/package"
 name="rex-ox-$version-linux-$arch"
 stage="$out/$name"
 
+started=$(date +%s)
+cargo build --config "$here/packaging/linux/cargo-release.toml" --locked --release "$@" \
+    -p rex-gui -p rex-tui ${timings:+"$timings"}
+printf 'release build seconds: %s\n' "$(($(date +%s) - started))"
+
+# The hosted build produces this archive alongside Cargo's independent crates.
 if [ "$arch" = aarch64 ]; then
     # readelf understands foreign archives without an architecture-specific objdump.
     vt=$(readelf -h "${GHOSTTY_VT_LIB_DIR:?build ARM packages through scripts/build-cache.sh}/libghostty-vt.a")
@@ -55,10 +61,6 @@ if [ "$arch" = aarch64 ]; then
             printf "libghostty-vt.a: %d %s ELF members\n", seen, machine
         }' || { echo "package-linux: wrong architecture in libghostty-vt.a" >&2; exit 1; }
 fi
-started=$(date +%s)
-cargo build --config "$here/packaging/linux/cargo-release.toml" --locked --release "$@" \
-    -p rex-gui -p rex-tui ${timings:+"$timings"}
-printf 'release build seconds: %s\n' "$(($(date +%s) - started))"
 [ "$compile_only" -eq 0 ] || exit 0
 
 rm -rf "$stage"
