@@ -120,10 +120,10 @@ impl Workspace {
             i.select_all(window, cx);
         });
         let key = self.surface.key;
-        let subscription = cx.subscribe_in(&input, window, move |ws, input, ev: &InputEvent, window, cx| {
+        let subscription = Self::subscribe_field(&input, window, cx, move |ws, input, ev, window, cx| {
             if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 ws.with_surface_in(key, window, |ws, window| {
-                    if key.allows_stage_input() || ws.stage_rename().is_some_and(|r| r.input == *input) {
+                    if ws.stage_rename().is_some_and(|r| r.input == *input) {
                         ws.finish_rename(true, window, cx);
                     }
                 });
