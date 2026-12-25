@@ -547,12 +547,12 @@ impl Workspace {
             return None;
         }
         let n = self.script_questions.queue.waiting.len();
-        let mut host = self.question_host_name();
-        if let Some(pane) = &self.script_questions.queue.waiting.front()?.prompt.pane {
-            host.push_str(" · ");
-            host.push_str(&pane.label);
-        }
-        Some(if n == 1 { format!("Question from {host}") } else { format!("Question from {host} ({n})") })
+        // The chip is narrow. Keep the host on the card and name the waiting pane here.
+        let source = match &self.script_questions.queue.waiting.front()?.prompt.pane {
+            Some(pane) => pane.label.clone(),
+            None => self.question_host_name(),
+        };
+        Some(if n == 1 { format!("Question from {source}") } else { format!("Question from {source} ({n})") })
     }
 
     pub(crate) fn script_question_submitting(&self) -> bool {
