@@ -42,7 +42,7 @@ mod keys;
 mod mouse;
 mod ordering;
 mod paste;
-pub use keys::{DeferredFocusKey, KeyHold, PhysicalKey, QueuedKeyTarget};
+pub use keys::{DeferredFocusKey, DeferredPaneKey, KeyHold, PhysicalKey, QueuedKeyTarget};
 pub use mouse::{MouseHold, MouseRelease, MouseWrite};
 use mouse::{MouseReport, Press as MousePress};
 pub use paste::{PasteReservation, PasteWrite};
@@ -699,6 +699,32 @@ impl TerminalInput {
         let mut payload = focus_key_payload(session_id, key, prefix);
         payload["block_id"] = json!(block);
         self.ordered_key(connection, session_id, payload, physical, true)
+    }
+
+    /// Reserve a key in its pane's lane while a preceding action may open a client editor.
+    pub fn defer_pane_key(
+        &self,
+        connection: u64,
+        session: &str,
+        block: &str,
+        key: Value,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+    ) -> (DeferredPaneKey, Option<KeyHold>) {
+        let lane = LaneId::block(connection, block);
+        let mut payload = focus_key_payload(session, key, prefix);
+        payload["block_id"] = json!(block);
+        let ready = Some(Arc::new(OnceLock::new()));
+        let hold = self.submit_key(lane.clone(), session, payload, physical, ready.clone(), None);
+        let key = DeferredFocusKey {
+            input: self.clone(),
+            lane,
+            ready,
+            addressed: Some(block.to_owned()),
+            submitted: None,
+            pending: None,
+        };
+        (DeferredPaneKey(key), hold)
     }
 
     /// A forwarded binding can run server code. Its caller can wait for the reply,
