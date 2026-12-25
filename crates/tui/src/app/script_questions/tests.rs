@@ -366,6 +366,63 @@ async fn only_r74_shows_the_asking_pane_with_the_question() {
 }
 
 #[tokio::test]
+async fn a_narrow_question_only_accepts_a_visible_choice() {
+    for (host, rows, icon) in [
+        ("unix:///lab/extra-long-address.sock", 11, None),
+        ("This Computer", 12, Some("sparkle")),
+        ("unix:///lab/extra-long-address.sock", 11, Some("sparkle")),
+    ] {
+        let (mut app, _, mut peer, _, mut events) = recovery_fixture_at(74, json!({"session_id":"s"})).await;
+        app.script_questions.permission.label = Some(host.into());
+        app.on_resize(28, rows);
+        let payload = json!({"call_id":"one", "session_id":"s", "block_id":"b", "timeout_ms":40000,
+            "prompt":{"kind":"pick", "title":"Choose one of the following items for the next stage in this job",
+                "items":[{"id":"a", "title":"Amber", "icon":icon}]}});
+        event(&mut app, &mut peer, &mut events, "client_prompt_requested", payload).await;
+        let screen = open(&mut app);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        if screen.contains("Amber") {
+            expect_reply(&mut peer, prompt::reply("one", &Answer::Ids(vec!["a".into()]))).await;
+        } else {
+            assert!(app.script_questions.current.is_some(), "accepted an invisible choice");
+            assert!(screen.contains("Enlarge"));
+            key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            expect_reply(&mut peer, prompt::reply("one", &Answer::Cancelled)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_undersized_field_waits_for_a_larger_paint_and_allows_escape() {
+    let (mut app, _, mut peer, _, mut events) = recovery_fixture_at(74, json!({"session_id":"s"})).await;
+    approve(&mut app);
+    for id in ["resize", "cancel"] {
+        app.on_resize(24, 8);
+        app.render_to(&mut Vec::new()).unwrap();
+        request(&mut app, &mut peer, &mut events, id, json!({"kind": INPUT})).await;
+        assert!(open(&mut app).contains("Enlarge"));
+        app.script_question_paste("hidden");
+        key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.script_questions.current.as_ref().unwrap().text.is_empty());
+        let answer = if id == "resize" {
+            app.on_resize(80, 24);
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert!(app.script_questions.current.is_some());
+            app.render_to(&mut Vec::new()).unwrap();
+            app.script_question_paste("ok");
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            Answer::Text("ok".into())
+        } else {
+            key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            Answer::Cancelled
+        };
+        let reply = expect_reply(&mut peer, prompt::reply(id, &answer)).await;
+        peer.answer(&reply, json!({})).await;
+    }
+}
+
+#[tokio::test]
 async fn a_second_question_is_reported_as_busy_only_from_r73() {
     tokio::time::timeout(TIMEOUT, async {
         for (revision, code) in [(72, "not_supported"), (73, "conflict")] {
