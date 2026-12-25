@@ -66,17 +66,29 @@ impl AskingPane {
         Some(Self { session: id("session_id")?.into(), block: id("block_id")?.into() })
     }
 
-    fn short_id(&self) -> String {
-        let name = session::display_name(Some(&self.block)).unwrap_or_default();
-        name.chars().skip(name.chars().count().saturating_sub(8)).collect()
-    }
-
     /// Resolve against the displayed layout, never the one at request time.
     pub fn source(&self, view: Option<SessionView<'_>>) -> PaneSource {
-        view.and_then(|view| self.layout_source(view)).unwrap_or_else(|| {
-            let id = self.short_id();
-            PaneSource { location: format!("Pane {id}"), compact: format!("#{id}"), titles: String::new() }
-        })
+        self.source_among(view, std::iter::empty())
+    }
+
+    pub fn source_among<'a>(
+        &self,
+        view: Option<SessionView<'_>>,
+        others: impl Iterator<Item = &'a Self>,
+    ) -> PaneSource {
+        if let Some(source) = view.and_then(|view| self.layout_source(view)) {
+            return source;
+        }
+        // Two waiting questions can share the usual eight-character ID suffix during a layout change.
+        let shared = others
+            .filter(|other| other.block != self.block)
+            .map(|other| self.block.chars().rev().zip(other.block.chars().rev()).take_while(|(a, b)| a == b).count())
+            .max()
+            .unwrap_or_default();
+        let skip = self.block.chars().count().saturating_sub((shared + 1).max(8));
+        let suffix: String = self.block.chars().skip(skip).collect();
+        let id = session::display_name(Some(&suffix)).unwrap_or_default();
+        PaneSource { location: format!("Pane {id}"), compact: format!("#{id}"), titles: String::new() }
     }
 
     fn layout_source(&self, view: SessionView<'_>) -> Option<PaneSource> {
@@ -277,6 +289,14 @@ mod tests {
         assert_eq!(pane(&payload, 74).unwrap().source(view).label(), "Tab 1 · “Lab Alpha” · “Files”");
         let other = json!({"session_id":"other", "block_id":"block:abcd1234"});
         assert_eq!(pane(&other, 74).unwrap().source(view).label(), "Pane abcd1234");
+    }
+
+    #[test]
+    fn unresolved_panes_extend_a_shared_id_suffix() {
+        let panes =
+            ["block:a01234567", "block:b01234567"].map(|block| AskingPane { session: "s".into(), block: block.into() });
+        assert_eq!(panes[0].source_among(None, panes.iter()).location, "Pane a01234567");
+        assert_eq!(panes[1].source_among(None, panes.iter()).location, "Pane b01234567");
     }
 
     #[test]

@@ -607,6 +607,13 @@ impl Workspace {
         !self.pane_drag_captures_pointer() && self.has_waiting_question()
     }
 
+    pub(crate) fn pane_question_source(&self, pane: &prompt::AskingPane) -> prompt::PaneSource {
+        let queue = &self.script_questions.queue;
+        let shown = queue.shown.iter().filter_map(|q| q.pane.as_ref());
+        let waiting = queue.waiting.iter().filter_map(|q| q.prompt.pane.as_ref());
+        pane.source_among(self.question_view(), shown.chain(waiting))
+    }
+
     pub(crate) fn waiting_question_label(&self, mut fits: impl FnMut(&str) -> bool) -> Option<String> {
         if !self.show_waiting_question() {
             return None;
@@ -616,7 +623,7 @@ impl Workspace {
         let Some(pane) = &self.script_questions.queue.waiting.front()?.prompt.pane else {
             return Some(format!("Question from {}{count}", self.question_host_name()));
         };
-        let source = pane.source(self.question_view());
+        let source = self.pane_question_source(pane);
         let full = format!("Question from {}{count}", source.location);
         // Leave space for the ellipsis before adding titles. Never ellipsize the position.
         if fits(&format!("{full}…")) {
