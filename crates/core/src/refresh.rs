@@ -82,8 +82,7 @@ impl CreatorCache {
         }
         let notice = Notice { generation: Some(generation), seq };
         if self.in_flight.is_some() {
-            // Newest notice wins; the reply decides whether it still needs a follow-up.
-            self.pending = Some(notice);
+            self.defer(notice);
             return None;
         }
         if !self.stale
@@ -104,7 +103,7 @@ impl CreatorCache {
         }
         let notice = Notice { generation: None, seq };
         if self.in_flight.is_some() {
-            self.pending = Some(notice);
+            self.defer(notice);
             return None;
         }
         Some(self.start_fetch(Some(notice)))
@@ -115,17 +114,7 @@ impl CreatorCache {
         self.connection?;
         let notice = Notice { generation: None, seq };
         if self.in_flight.is_some() {
-            let merged = match self.pending {
-                Some(previous) => Notice {
-                    generation: previous.generation,
-                    seq: match (previous.seq, seq) {
-                        (Some(a), Some(b)) => Some(a.max(b)),
-                        (a, b) => a.or(b),
-                    },
-                },
-                None => notice,
-            };
-            self.pending = Some(merged);
+            self.defer(notice);
             return None;
         }
         Some(self.start_fetch(Some(notice)))
@@ -194,6 +183,15 @@ impl CreatorCache {
 
     pub fn is_fetching(&self) -> bool {
         self.in_flight.is_some()
+    }
+
+    /// Keeps a notice for the reply, which decides whether another read is needed.
+    fn defer(&mut self, notice: Notice) {
+        self.pending = Some(match self.pending {
+            // A change without a generation can only be covered by sequence, whatever generation comes with it.
+            Some(last) => Notice { generation: last.generation.and(notice.generation), seq: last.seq.max(notice.seq) },
+            None => notice,
+        });
     }
 
     fn start_fetch(&mut self, notice: Option<Notice>) -> CreatorFetch {
@@ -397,5 +395,30 @@ mod tests {
         let finished = cache.finish(fetch, Some(5), Ok(list(Some(1), "example.lab.pane")));
         assert!(finished.applied);
         assert!(finished.follow_up.is_some(), "the gap came after the reply's sequence");
+    }
+
+    #[test]
+    fn a_matching_generation_does_not_cover_a_gap_after_the_reply() {
+        for gap_first in [false, true] {
+            let mut cache = applied_cache(1);
+            let read = cache.ensure_fetch(1, 48).expect("a read with no notice behind it");
+            let gap = |cache: &mut CreatorCache| assert!(cache.invalidate_gap(Some(6)).is_none());
+            let changed = |cache: &mut CreatorCache, seq| {
+                assert!(cache.note_block_creators_changed(1, 48, 2, Some(seq)).is_none());
+            };
+            if gap_first {
+                gap(&mut cache);
+                changed(&mut cache, 7);
+            } else {
+                changed(&mut cache, 4);
+                gap(&mut cache);
+            }
+            let finished = cache.finish(read, Some(5), Ok(list(Some(2), "example.lab.pane")));
+            let retry = finished.follow_up.expect("the gap can hide a change after sequence 5");
+            assert!(cache.fresh_list(1).is_none(), "gap first: {gap_first}");
+            let finished = cache.finish(retry, Some(8), Ok(list(Some(2), "example.lab.pane")));
+            assert!(finished.applied && finished.follow_up.is_none());
+            assert!(cache.fresh_list(1).is_some());
+        }
     }
 }
