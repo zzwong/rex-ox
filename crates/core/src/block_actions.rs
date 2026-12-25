@@ -24,7 +24,7 @@ fn published(list: &Value, creator: &str, name: &str) -> Option<BlockAction> {
 pub fn for_key(list: &Value, creator: &str, name: &str) -> Option<BlockAction> {
     published(list, creator, name).or_else(|| {
         let (action, methods) = lookup(list, creator, name)?;
-        // From r69 a method describes its own action here, under the method's name.
+        // From r69 to r71 a method describes its own action here, under the method's name.
         let own = methods.get(action)?.get("action").filter(|own| own.is_object())?;
         Some(BlockAction::new(action, own))
     })
@@ -116,6 +116,34 @@ mod tests {
         assert_eq!(hush, BlockAction { title: Some("Ask Quietly".into()), method: "hush".into(), args: None });
         assert_eq!(bound("com.example.lab.fixed").unwrap().args, Some(json!({"by": 5})));
         assert_eq!(bound("com.example.lab.blank"), None);
+    }
+
+    #[test]
+    fn a_key_finds_the_same_action_in_the_r69_and_r72_lists() {
+        let list = |methods: Value| json!({"creators": [{"name": "com.example.lab", "api": {"methods": methods}}]});
+        let bump = json!([
+            {"name": "bump", "title": "Add One"},
+            {"name": "ten", "title": "Add Ten", "args": {"by": 10}},
+        ]);
+        let r69 = list(json!({
+            "ask": {"action": {"title": "Ask"}},
+            "step": {"action": {"title": "Step", "repeats": true}},
+            "bump": {"action": {"title": "Add One"}, "actions": bump},
+        }));
+        let r72 = list(json!({
+            "ask": {"actions": [{"name": "ask", "title": "Ask"}]},
+            "step": {"actions": [{"name": "step", "title": "Step", "no_palette": true, "repeats": true}]},
+            "bump": {"actions": bump},
+        }));
+        for (name, title, method) in
+            [("ask", "Ask", "ask"), ("step", "Step", "step"), ("bump", "Add One", "bump"), ("ten", "Add Ten", "bump")]
+        {
+            let name = format!("com.example.lab.{name}");
+            let found = for_key(&r72, "com.example.lab", &name).unwrap();
+            assert_eq!((found.title.as_deref(), found.method.as_str()), (Some(title), method), "{name}");
+            assert_eq!(for_key(&r69, "com.example.lab", &name), Some(found), "{name}");
+        }
+        assert_eq!(for_key(&r72, "com.example.lab", "com.example.lab.nope"), None);
     }
 
     #[test]

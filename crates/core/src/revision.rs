@@ -28,14 +28,14 @@ impl Qualified {
 /// **Undo Close** sends the boolean `undoable` argument.
 pub const UNDO_CLOSE_BOOLEAN: Qualified = Qualified::new(&[20..=32]);
 /// **Undo Close** sends `undoable_for_secs`; from r33 the server ignores the boolean.
-pub const UNDO_CLOSE_TIMED: Qualified = Qualified::new(&[33..=69]);
+pub const UNDO_CLOSE_TIMED: Qualified = Qualified::new(&[33..=73]);
 /// An empty session label resets the session to its generated name.
-pub const GENERATED_SESSION_NAME: Qualified = Qualified::new(&[20..=69]);
+pub const GENERATED_SESSION_NAME: Qualified = Qualified::new(&[20..=73]);
 /// **Show Pane in Its Own Window** needs keys addressed to the shown pane.
-pub const PANE_WINDOW: Qualified = Qualified::new(&[20..=20, 24..=24, 30..=69]);
+pub const PANE_WINDOW: Qualified = Qualified::new(&[20..=20, 24..=24, 30..=73]);
 
 /// The server copies dropped files and folders to a terminal's machine and types their paths.
-pub const TERMINAL_DROP: Qualified = Qualified::new(&[51..=69]);
+pub const TERMINAL_DROP: Qualified = Qualified::new(&[51..=73]);
 
 #[cfg(test)]
 mod tests {

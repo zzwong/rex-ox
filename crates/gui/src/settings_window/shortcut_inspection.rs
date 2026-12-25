@@ -165,6 +165,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn block_rows_take_their_title_from_the_action() {
+        let (creator, action) = ("com.example.lab", "com.example.lab.step");
+        for (published, title) in [
+            (json!({"name":action,"kind":"block","keys":[{"key":"j","title":"Step"}]}), action),
+            (json!({"name":action,"kind":"block","title":"Step","no_palette":true,"keys":[{"key":"j"}]}), "Step"),
+        ] {
+            let map = ServerKeymap::parse(&json!({
+                "bindings":[{"keys":["J"],"action":action,"block_type":creator,"source":"init.lua:1"}],
+                "actions":[published]
+            }));
+            let rows = rows(&map, &ClientActions::new());
+            let row = rows.iter().find(|row| row.is_scoped()).unwrap();
+            assert_eq!((row.title.as_str(), row.note.as_str()), (title, "J · com.example.lab · init.lua:1"));
+        }
+    }
+
+    #[test]
     fn active_modes_match_blocked_exclusive_and_stacked_key_dispatch() {
         let actions = ClientActions::new();
         let map = ServerKeymap::parse(&json!({

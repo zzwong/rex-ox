@@ -72,8 +72,8 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(failed, ["r55/forwarded upload_begin", "r55/issued_tickets"])
 
     def test_revisions_must_be_offered_by_the_clients(self):
-        self.assertEqual(revisions("69,55,52,53"), [52, 53, 55, 69])
-        for value in ("19", "70", "52,", ""):
+        self.assertEqual(revisions("73,55,52,53"), [52, 53, 55, 73])
+        for value in ("19", "74", "52,", ""):
             with self.subTest(value=value), self.assertRaises((argparse.ArgumentTypeError, ValueError)):
                 revisions(value)
 

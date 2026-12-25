@@ -25,7 +25,7 @@ while [[ ${1:-} == -* ]]; do
     case $1 in
         -h|--help) usage; exit 0 ;;
         --api-revision)
-            [[ ${2:-} =~ ^[2-6][0-9]$ ]] || fail 'Choose an API revision from 20 to 69.'
+            [[ ${2:-} =~ ^([2-6][0-9]|7[0-3])$ ]] || fail 'Choose an API revision from 20 to 73.'
             prompt_options+=(--api-revision "$2"); revision_env=("REX_OX_API_REVISION=$2"); shift ;;
         --fresh) fresh=true ;;
         --record) record=true; prompt_options+=(--record) ;;
