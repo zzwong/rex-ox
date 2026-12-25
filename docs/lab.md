@@ -118,9 +118,9 @@ For **exact-pin qualification**, use stable 1.0.1 (r28 through r31),
 through r47), 1.0.2-snapshot.3468 (r48 through r55), 1.1.0-preview.1 and
 1.1.0-snapshot.3518 and 1.1.0-snapshot.3555 (r56 and r57),
 1.1.0-preview.3 (r65), 1.1.0-snapshot.3750 (r57 through r67),
-1.1.0-snapshot.3779 (r67 through r69), 1.1.0-preview.4 (r69), preview.25
-(r24), snapshot.2683 (r25 and the r20 floor), and snapshot.2742 (r26 and
-r27). Run
+1.1.0-snapshot.3779 (r67 through r69), 1.1.0-preview.4 (r69),
+1.1.0-snapshot.3811 (r69 through r73), preview.25 (r24), snapshot.2683 (r25
+and the r20 floor), and snapshot.2742 (r26 and r27). Run
 stable without a cap to check the default r31 selection, snapshot.3126
 without a cap to check its r40 selection, preview.3 and snapshot.3133
 without a cap to check their r41 selection, snapshot.3317 without a cap to
@@ -130,16 +130,17 @@ selection, and snapshot.2742 without a cap to check its r27 selection.
 the clients select r55. 1.1.0-preview.1, 1.1.0-snapshot.3518 and
 1.1.0-snapshot.3555 advertise r0–r57; run them without a cap to check that
 the clients select r57. Run 1.1.0-preview.3 and 1.1.0-snapshot.3750
-without a cap to check their r65 and r67 selections, and
-1.1.0-snapshot.3779 and 1.1.0-preview.4 to check r69. Use explicit caps
-for lower pins, including r30 on stable.
+without a cap to check their r65 and r67 selections,
+1.1.0-snapshot.3779 and 1.1.0-preview.4 to check r69, and
+1.1.0-snapshot.3811 to check r73. Use explicit caps for lower pins,
+including r30 on stable.
 See [Rex API compatibility](rex-api-compatibility.md) for what those checks
 cover.
 The channel lists are not a historical index. The stable 1.0.1 Linux x86-64
 GNU executable SHA-256 is
 `302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f`.
 The table below records the Linux x86-64 GNU executables for the r40, r41,
-r47, r50, r55, r57, r65, r67, r68 and r69 pins, and the
+r47, r50, r55, r57, r65 and r67 through r73 pins, and the
 [startup qualification fixture table](#qualify-persistent-local-server-startup)
 records the other pins. If you cannot obtain and verify an exact build, skip
 and report the pinned checks that need it. Do not substitute a current channel
@@ -160,6 +161,7 @@ build and report it as qualification.
 | `1.1.0-snapshot.3750` | `031732d5` | 67 | `4541ad6a79e865f6351466e2f016b552616a659b4d77361394bef2fdc8c4fae0` |
 | `1.1.0-snapshot.3779` | `7d21151e` | 69 | `5cc2177116232113e7ba316f8ccccc72391ffb94c155b916d76aff3e4a0929a1` |
 | `1.1.0-preview.4` | `7d21151e` | 69 | `8c3fb008752d76eaac2a841d5f1154bab4f2d7f4b33bfd299ff605c5c21759a9` |
+| `1.1.0-snapshot.3811` | `60f353c2` | 73 | `c7accc3b4a13ba368c887e48937ad37052b9fae63ef89b9b505119df431d33fa` |
 
 The drop probe also uses `1.1.0-snapshot.3555` (`93207f86`) at r57.
 Its Linux x86-64 GNU executable SHA-256 is
@@ -194,6 +196,7 @@ $REX_FIXTURES/
   1.1.0-snapshot.3750/rex
   1.1.0-snapshot.3779/rex
   1.1.0-preview.4/rex
+  1.1.0-snapshot.3811/rex
 ```
 
 Some checks below also use snapshot.2819 (r30) with the client pinned to r20,
@@ -250,7 +253,7 @@ window opens; to change one later, `gui stop` and start it again.
 
 Pass `--api-revision 20` to `gui start` or `tui` to exercise the floor on a
 newer server. The kit sets `REX_OX_API_REVISION` only for that client launch;
-the kit rejects values outside r20–r69, and the client ignores caps outside
+the kit rejects values outside r20–r73, and the client ignores caps outside
 that range.
 A single-client lab can drive a private build that supports a different
 maximum. Confirm the selected revision before counting a pinned run.
@@ -833,6 +836,7 @@ tools/lab/addressed_key_probe.py keys-r55 --rex "$REX_FIXTURES/1.0.2-snapshot.34
 tools/lab/addressed_key_probe.py keys-r57 --rex "$REX_FIXTURES/1.1.0-preview.1/rex" --revision 57
 tools/lab/addressed_key_probe.py keys-r68 --rex "$REX_FIXTURES/1.1.0-snapshot.3779/rex" --revision 68
 tools/lab/addressed_key_probe.py keys-r69 --rex "$REX_FIXTURES/1.1.0-snapshot.3779/rex" --revision 69
+tools/lab/addressed_key_probe.py keys-r73 --rex "$REX_FIXTURES/1.1.0-snapshot.3811/rex" --revision 73
 ```
 
 With tab D active and tiled pane A focused, the writer sends `client.key`
