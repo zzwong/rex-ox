@@ -3,44 +3,63 @@ on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  trial:
+  qualify:
     if: github.ref == 'refs/heads/faster-release-build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    env:
-      ARCH: ${{ matrix.arch }}
-      PACKAGE_SHA: ${{ github.sha }}
-      HOSTED_RELEASE_DRY_RUN: 'true'
+        fault: [failure, skipped, cancelled, missing, attempt, file]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Check native hosted runner and clean checkout
+      - name: Require the valid control to pass, then reject the defective record
+        id: qualify
+        env:
+          FAULT: ${{ matrix.fault }}
         run: |
-          export VERSION=$(scripts/package-linux.sh --version)
-          bash scripts/release/build-hosted.sh check
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          nproc
-          lscpu | grep 'Model name:'
-      - run: bash scripts/release/build-hosted.sh start-setup
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
-        with:
-          version: 2026.11.12
-          cache: false
-      - run: bash scripts/release/build-hosted.sh finish-setup
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: cosign@3.1.6
-      - run: bash scripts/release/build-hosted.sh deb-baseline
-      - run: bash scripts/release/build-hosted.sh qualify
-      - name: Summarize build timings
-        run: python3 -I -B scripts/summarize-cargo-timings.py target/cargo-timings/cargo-timing.html
+          python3 -I -B - <<'PY'
+          import json, os, runpy, subprocess, sys
+          tests = runpy.run_path('scripts/test-maintainer-release.py')
+          case = tests['ReceiptTests']()
+          case.setUp()
+          try:
+              case.stage('x86_64')
+              scripts = tests['stage_baseline_scripts'](case.temp)
+              check = [sys.executable, '-I', '-B', scripts / 'package-receipt.py', 'check-qualification', case.package]
+              subprocess.run(check, env=case.env, check=True)
+              path = case.package / 'qualification.json'
+              record = json.loads(path.read_bytes())
+              fault = os.environ['FAULT']
+              if fault == 'missing':
+                  record['rows'].pop()
+              elif fault == 'attempt':
+                  record['github_run_attempt'] -= 1
+              elif fault == 'file':
+                  deb = record['candidate']['deb']
+                  case.asset(case.package, deb, deb + '.sha256', b'different package')
+              else:
+                  record['rows'][-1]['status'] = fault
+              path.write_text(json.dumps(record))
+              sys.exit(subprocess.run(check, env=case.env).returncode)
+          finally:
+              case.doCleanups()
+          PY
+      - name: Unexpected receipt eligibility
+        if: success() && steps.qualify.outcome == 'success'
+        run: exit 99
+  candidate:
+    needs: qualify
+    runs-on: ubuntu-24.04
+    steps:
+      - run: exit 99
+  approval-sentinel:
+    needs: candidate
+    if: success() && needs.candidate.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: exit 99
