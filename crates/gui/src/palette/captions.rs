@@ -34,7 +34,8 @@ impl Palette {
         if let Some(asking) = &self.prompt
             && let Some(pane) = &asking.prompt.pane
         {
-            return Some(format!("From {} · {}", asking.host, pane.label(ws.question_view())).into());
+            let source = pane.source(ws.question_view());
+            return Some(format!("From {} · {}{}", source.location, asking.host, source.titles).into());
         }
         self.section()
     }

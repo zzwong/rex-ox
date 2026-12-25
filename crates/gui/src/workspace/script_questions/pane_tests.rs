@@ -222,17 +222,17 @@ fn a_waiting_and_open_question_tracks_its_original_block() {
                     layout["windows"][1]["label"] = Value::Null;
                     show_test_snapshot(ws, layout.clone());
                     ask(ws, "fixture", "b2", window, cx);
-                    assert_eq!(ws.waiting_question_label().unwrap(), "Question from Tab 2 · Notes");
+                    assert_eq!(ws.waiting_question_label(|_| true).unwrap(), "Question from Tab 2 · “Notes”");
                     layout["revision"] = json!(3);
                     layout["windows"].as_array_mut().unwrap().reverse();
                     show_test_snapshot(ws, layout.clone());
-                    assert_eq!(ws.waiting_question_label().unwrap(), "Question from Tab 1 · Notes");
+                    assert_eq!(ws.waiting_question_label(|_| true).unwrap(), "Question from Tab 1 · “Notes”");
                     assert!(ws.open_waiting_question(window, cx));
                     layout["revision"] = json!(4);
                     layout["windows"][0]["label"] = json!("Drafts");
                     show_test_snapshot(ws, layout);
                     ws.settle_prompts(window, cx);
-                    assert!(ws.palette.as_ref().unwrap().section_in(ws).unwrap().ends_with("Drafts · Notes"));
+                    assert!(ws.palette.as_ref().unwrap().section_in(ws).unwrap().ends_with("“Drafts” · “Notes”"));
                 })
                 .unwrap();
         },
@@ -261,7 +261,11 @@ fn a_visible_sibling_cannot_take_the_keyboard() {
                     ws.surface.focus.focus(window, cx);
                     ask(ws, "fixture", "b3", window, cx);
                     assert!(!ws.has_script_question_card());
-                    assert_eq!(ws.waiting_question_label().as_deref(), Some("Question from Tab 1 · Right · Files"));
+                    assert_eq!(
+                        ws.waiting_question_label(|_| true).as_deref(),
+                        Some("Question from Tab 1 · Right · “Files”")
+                    );
+                    assert_eq!(ws.waiting_question_label(|_| false).as_deref(), Some("? 1.2"));
                     assert!(!ws.highlight_asking_pane("b3"));
                     assert!(ws.open_waiting_question(window, cx));
                     assert!(ws.highlight_asking_pane("b3"));
@@ -339,7 +343,7 @@ fn a_float_asks_inline_unless_hidden_or_from_another_session() {
                     assert!(ws.has_script_question_card());
                     ws.dismiss_palette(window, cx);
                     ask(ws, "other", "b3", window, cx);
-                    assert!(ws.waiting_question_label().unwrap().ends_with("Pane b3"));
+                    assert!(ws.waiting_question_label(|_| true).unwrap().ends_with("Pane b3"));
                     ws.prompt_ended(ws.accepted_epoch(), &json!({"call_id":"question"}), cx);
                     view["revision"] = json!(3);
                     view["windows"][0]["layers"][1]["state"] = json!("minimized");
@@ -367,7 +371,7 @@ fn an_announced_view_does_not_open_a_question_on_the_departing_tab() {
                     show_test_snapshot(ws, view());
                     ws.displayed.announce("fixture", 3);
                     ask(ws, "fixture", "b1", window, cx);
-                    assert_eq!(ws.waiting_question_label().as_deref(), Some("Question from Pane b1"));
+                    assert_eq!(ws.waiting_question_label(|_| true).as_deref(), Some("Question from Pane b1"));
                     let mut next = view();
                     next["revision"] = json!(3);
                     next["active_window_id"] = json!("two");
@@ -399,7 +403,10 @@ fn a_background_pane_waits_without_changing_tabs_only_from_r74() {
                         assert_eq!(ws.main_tab_id(), Some("one"));
                         assert_eq!(ws.has_script_question_card(), revision == 73);
                         if revision == 74 {
-                            assert_eq!(ws.waiting_question_label().unwrap(), "Question from Lab Beta · Notes");
+                            assert_eq!(
+                                ws.waiting_question_label(|_| true).unwrap(),
+                                "Question from Tab 2 · “Lab Beta” · “Notes”"
+                            );
                             assert!(ws.open_waiting_question(window, cx));
                         }
                         ws.dismiss_palette(window, cx);

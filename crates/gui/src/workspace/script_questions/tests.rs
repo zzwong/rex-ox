@@ -175,7 +175,7 @@ fn unix_question_surfaces_share_the_sidebar_label_without_sharing_grants() {
                         ask(ws, "later", window, cx);
                         ws.settle_prompts(window, cx);
                         assert!(!ws.has_script_question_card());
-                        assert_eq!(ws.waiting_question_label().unwrap(), format!("Question from {}", row.name));
+                        assert_eq!(ws.waiting_question_label(|_| true).unwrap(), format!("Question from {}", row.name));
                         assert!(ws.open_waiting_question(window, cx));
                         assert_eq!(
                             ws.palette.as_ref().unwrap().test_section().unwrap().as_ref(),

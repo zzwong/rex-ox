@@ -554,8 +554,10 @@ impl Render for Workspace {
             crate::header::HEADER + 2.0 * self.gap()
         });
         let question_width = (viewport.width.as_f32() - trailing - leading).clamp(0.0, 250.0);
-        let question =
-            floating_question.then(|| self.question_chip(&interface, question_width, cx)).flatten().map(|chip| {
+        let question = floating_question
+            .then(|| self.question_chip(&interface, question_width, window, cx))
+            .flatten()
+            .map(|chip| {
                 div()
                     .absolute()
                     .right(px(question_right))

@@ -567,17 +567,25 @@ impl Workspace {
         !self.pane_drag_captures_pointer() && self.has_waiting_question()
     }
 
-    pub(crate) fn waiting_question_label(&self) -> Option<String> {
+    pub(crate) fn waiting_question_label(&self, mut fits: impl FnMut(&str) -> bool) -> Option<String> {
         if !self.show_waiting_question() {
             return None;
         }
         let n = self.script_questions.queue.waiting.len();
-        // The chip is narrow. Keep the host on the card and name the waiting pane here.
-        let source = match &self.script_questions.queue.waiting.front()?.prompt.pane {
-            Some(pane) => pane.label(self.question_view()),
-            None => self.question_host_name(),
+        let count = if n == 1 { String::new() } else { format!(" ({n})") };
+        let Some(pane) = &self.script_questions.queue.waiting.front()?.prompt.pane else {
+            return Some(format!("Question from {}{count}", self.question_host_name()));
         };
-        Some(if n == 1 { format!("Question from {source}") } else { format!("Question from {source} ({n})") })
+        let source = pane.source(self.question_view());
+        let full = format!("Question from {}{count}", source.location);
+        // Leave space for the ellipsis before adding titles. Never ellipsize the position.
+        if fits(&format!("{full}…")) {
+            Some(format!("{full}{}", source.titles))
+        } else if fits(&format!("? {}", source.location)) {
+            Some(format!("? {}", source.location))
+        } else {
+            Some(format!("? {}", source.compact))
+        }
     }
 
     pub(crate) fn script_question_submitting(&self) -> bool {

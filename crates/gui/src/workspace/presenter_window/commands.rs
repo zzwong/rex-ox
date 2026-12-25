@@ -566,7 +566,7 @@ impl Workspace {
                 ws.settle_surface_question(typing, window, cx);
                 if ws.has_script_question_card() {
                     overlays.extend(ws.palette_overlay_in(overlay_theme, now, &mut animating, viewport, cx));
-                } else if let Some(chip) = ws.question_chip(overlay_theme, viewport.width.as_f32(), cx) {
+                } else if let Some(chip) = ws.question_chip(overlay_theme, viewport.width.as_f32(), window, cx) {
                     overlays.push(chip.absolute().top(px(8.)).right(px(8.)).into_any_element());
                 }
             });
