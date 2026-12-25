@@ -10,7 +10,8 @@ use crate::workspace::{
     creation_tests::{answer, request},
     tests::{
         TestPeer, bootstrap_test_terminal_peer_with_revision, focused_pane_view, install_test_terminal_peer_using,
-        pin_test_quick_tab, show_test_snapshot, start_ordered_worker, test_control_peer, with_test_workspace,
+        pin_test_quick_tab, script_question_keys::request_question, show_test_snapshot, start_ordered_worker,
+        test_control_peer, with_test_workspace, with_test_workspace_using,
     },
 };
 
@@ -88,7 +89,7 @@ async fn next(peer: &mut TestPeer) -> Value {
 }
 
 fn question_after_keys(name: &str, action: Option<&'static str>, type_after: bool, quick: bool) {
-    with_test_workspace(module_path!(), name, move |handle, cx| {
+    with_test_workspace_using(module_path!(), name, true, move |handle, cx| {
         handle
             .update(cx, |ws, window, cx| {
                 let (rt, _, _peer) = bootstrap_test_terminal_peer_with_revision(ws, 73);
@@ -97,7 +98,7 @@ fn question_after_keys(name: &str, action: Option<&'static str>, type_after: boo
                 ws.local_server = ws.endpoint().to_owned();
                 if quick {
                     pin_test_quick_tab(ws);
-                    window.activate_window();
+                    assert!(window.is_window_active());
                 }
                 ws.note_pane_key();
                 if let Some(action) = action {
@@ -106,12 +107,7 @@ fn question_after_keys(name: &str, action: Option<&'static str>, type_after: boo
                 if type_after {
                     ws.note_pane_key();
                 }
-                crate::workspace::tests::script_question_keys::request_question(
-                    ws,
-                    json!({"kind":"input"}),
-                    window,
-                    cx,
-                );
+                request_question(ws, json!({"kind":"input"}), window, cx);
                 let opens = action.is_some() && !type_after;
                 assert_eq!(ws.has_script_question_card(), opens);
                 assert_eq!(ws.has_waiting_question(), !opens);
