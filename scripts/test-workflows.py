@@ -602,6 +602,7 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
             f"success() && steps.{previous}.outcome == 'success'" for previous in ("baseline", "qualify", "receipt")
         ])
         self.assertIn("cache: false", action)
+        self.assertIn("QUALIFIED_SHA: ${{ steps.qualify.outputs.qualified-sha }}", action)
         upload = action.index("uses: actions/upload-artifact@")
         self.assertLess(action.index("build-hosted.sh receipt"), upload)
         self.assertIn("path: ${{ steps.receipt.outputs.files }}", action[upload:])

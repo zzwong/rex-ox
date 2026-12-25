@@ -349,6 +349,8 @@ class HandoffTest(ScratchTest):
         for name in (f"rex-ox-1.2.3-1.{arch}.rpm", f"rex-ox_1.2.3-1_{deb_arch}.deb"):
             self.asset(directory, name, f"{name}.sha256", f"Synthetic {name}\n".encode())
         write_deb_qualification(directory, self.env, arch)
+        files = {file.name: receipt.sha256(file) for file in directory.iterdir()}
+        self.env["QUALIFIED_SHA"] = receipt.qualification_digest(self.env | {"ARCH": arch}, files)
 
 
 class ReceiptTests(HandoffTest):
@@ -397,9 +399,11 @@ class ReceiptTests(HandoffTest):
         self.stage("aarch64")
         scripts = stage_baseline_scripts(self.temp)
         command = [sys.executable, "-I", "-B", scripts / "package-receipt.py", "check-qualification", self.package]
-        env = {key: self.env[key] for key in ("ARCH", "VERSION", "PACKAGE_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
+        env = {key: self.env[key] for key in ("ARCH", "VERSION", "PACKAGE_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
+                                              "GITHUB_OUTPUT")}
         result = subprocess.run(command, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(env["GITHUB_OUTPUT"]).read_text(), f'qualified-sha={self.env["QUALIFIED_SHA"]}\n')
         self.assertFalse((self.package / receipt.RECEIPT).exists())
         path = self.package / receipt.DEB_QUALIFICATION
         data = json.loads(path.read_bytes())
@@ -420,6 +424,22 @@ class ReceiptTests(HandoffTest):
                              ("VERSION", "1.2.4"), ("ARCH", "x86_64"), ("RECEIPT_SHA", "e" * 64)):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 receipt.verify(self.package, self.env | {field: value})
+
+    def test_record_requires_the_checked_files_and_attempt_even_with_new_checksums(self):
+        self.stage("x86_64")
+        files = {file.name: receipt.sha256(file) for file in self.package.iterdir()}
+        for change in ({"GITHUB_RUN_ID": "144"}, {"GITHUB_RUN_ATTEMPT": "1"}, {"ARCH": "aarch64"}):
+            digest = receipt.qualification_digest(self.env | change, files)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "completed checks"):
+                receipt.record(self.package, self.env | {"QUALIFIED_SHA": digest})
+        with self.assertRaisesRegex(ValueError, "completed checks"):
+            receipt.record(self.package, self.env | {"QUALIFIED_SHA": ""})
+        rpm = "rex-ox-1.2.3-1.x86_64.rpm"
+        self.asset(self.package, rpm, f"{rpm}.sha256", b"replacement after the smoke check")
+        with self.assertRaisesRegex(ValueError, "completed checks"):
+            receipt.record(self.package, self.env)
+        self.assertFalse((self.package / receipt.RECEIPT).exists())
+        self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
 
     def test_replacing_rpm_and_its_checksum_is_not_enough(self):
         for arch in ("x86_64", "aarch64"):

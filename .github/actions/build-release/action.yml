@@ -102,6 +102,7 @@ runs:
         PACKAGE_SHA: ${{ inputs.sha }}
         CI_RUN: ${{ inputs.ci-run }}
         CI_ATTEMPT: ${{ inputs.ci-attempt }}
+        QUALIFIED_SHA: ${{ steps.qualify.outputs.qualified-sha }}
       run: bash scripts/release/build-hosted.sh receipt
 
     - name: Upload the qualified files for this target
