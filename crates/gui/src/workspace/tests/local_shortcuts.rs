@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     commands::shortcut_action,
-    keybind::{Chord, Keymap, LookupWinner, command, lookup_chord},
+    keybind::{Chord, LookupWinner, command, lookup_chord},
     settings::{ShortcutEntry, default_shortcuts},
 };
 
@@ -37,7 +37,7 @@ impl Keys {
                 let entry = ws.settings.shortcuts.iter_mut().find(|e| e.id == *id).unwrap();
                 entry.custom_keys.get_or_insert_default().push((*key).to_owned());
             }
-            ws.keys = Keymap::new(&ws.settings.shortcuts);
+            ws.use_recorded_shortcuts();
         });
     }
 
@@ -161,10 +161,11 @@ fn a_recorded_key_outlives_a_reload_and_follows_a_change() {
         }
 
         k.record(app, &[(CLEAR, "F7")]);
+        assert_eq!(k.tap(app, "f6", 72), host, "the old key is the host's before the map without it");
         assert_eq!(k.tap(app, "f7", 73), clears, "before the map for the new key");
         k.answer(app, &init_lua, &no_modes);
         assert_eq!(k.tap(app, "f7", 73), clears, "after it");
-        assert_eq!(k.tap(app, "f6", 72), host, "the old key is the host's again");
+        assert_eq!(k.tap(app, "f6", 72), host, "the old key is still the host's");
 
         k.record(app, &[]);
         assert_eq!(k.tap(app, "f7", 73), terminal, "before the map without the key");

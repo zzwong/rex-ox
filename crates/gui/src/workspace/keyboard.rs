@@ -222,9 +222,17 @@ impl Workspace {
         req
     }
 
+    /// Puts changed shortcuts to use before Rex answers. A key given up here is at once free for what the host binds to it.
+    pub(super) fn use_recorded_shortcuts(&mut self) {
+        self.keys = crate::keybind::Keymap::new(&self.settings.shortcuts);
+        if let Some(map) = &mut self.server_keymap {
+            map.set_local(&self.settings.shortcuts);
+        }
+    }
+
     pub(super) fn take_keymap(&mut self, v: &Value) {
         let mut map = crate::server_keymap::ServerKeymap::parse(v);
-        map.add_local(&self.settings.shortcuts);
+        map.set_local(&self.settings.shortcuts);
         let new_problems = self.server_keymap.as_ref().is_none_or(|m| m.problems != map.problems);
         if new_problems && let Some(first) = map.problems.first() {
             let more = map.problems.len() - 1;
