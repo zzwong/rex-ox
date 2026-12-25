@@ -1710,7 +1710,20 @@ name. Click it, use your **Command Palette** shortcut, or press the leader
 then `p` to open the oldest question. Enter and Ctrl+Enter can't answer
 during the first 300 ms or on a held repeat. Switching hosts drops the old
 questions without replying. Switching sessions on the same host keeps the
-open question.
+open question in the main window.
+
+From Rex API r74, when a pane asks a question in the app, **From** also
+names the tab and pane. An unnamed pane shows the end of its ID. The
+question opens in the window showing the pane, including a tab window, a
+pane's own window or the Quick Terminal. Restoring the tab or pane closes
+its window and cancels an open question there. If the pane isn't visible
+or the app is waiting for a newer layout, the question waits in
+**Question from** without switching tabs. The chip names the source pane
+instead of the host. Open it to see both.
+
+Wait for the question to open before typing an answer. Keys you press
+before the question arrives or while it waits can still run commands in
+the pane. For example, `q` can close a file browser.
 
 When you run a server action with a shortcut, only pane input after the
 shortcut counts as recent.
