@@ -35,7 +35,7 @@ fn question(prompt: Value) -> Question {
 
 fn grid(question: &Question, (cols, rows): (u16, u16)) -> Vec<String> {
     let mut frame = Frame::new(cols, rows);
-    question.draw(&mut frame, "This Computer");
+    question.draw(&mut frame, "This Computer", None);
     (0..rows).map(|y| (0..cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect()).collect()
 }
 
@@ -362,6 +362,14 @@ async fn only_r74_shows_the_asking_pane_with_the_question() {
         let screen = open(&mut app);
         assert!(screen.contains("Rename"));
         assert_eq!(screen.contains("Lab Alpha · Files"), revision == 74);
+        let mut next = app.attachment.raw_view().clone();
+        next["revision"] = json!(5);
+        next["windows"][0]["label"] = json!("Documents");
+        app.on_view(1, next);
+        app.on_resize(90, 25);
+        let mut out = Vec::new();
+        app.render_to(&mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().contains("Documents · Files"), revision == 74);
     }
 }
 

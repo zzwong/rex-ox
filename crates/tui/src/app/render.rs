@@ -119,7 +119,9 @@ impl App {
         if let Some(picker) = &self.host_picker {
             picker.draw(&mut f, area, self.attachment.endpoint(), self.attachment.control().resolved_fallback());
         }
-        self.script_questions.draw(&mut f);
+        let question_view = (!self.attachment.is_closed() && !self.attachment.shown_has_newer_announcement())
+            .then(|| self.attachment.view());
+        self.script_questions.draw(&mut f, question_view);
         f.draw(self.prev.as_ref(), out, rich_output, synchronized)?;
         if let Some(picker) = &mut self.host_picker {
             picker.mark_painted(w >= 10 && area.h >= 3);

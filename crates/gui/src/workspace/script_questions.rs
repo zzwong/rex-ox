@@ -375,9 +375,13 @@ impl Workspace {
             match Prompt::parse(payload) {
                 Ok(mut prompt) => {
                     let revision = self.current_control_revision().unwrap_or_default();
-                    prompt.pane = prompt::AskingPane::from_event(payload, revision, self.snapshot());
+                    prompt.pane = prompt::AskingPane::from_event(payload, revision);
                     let defer = match self.asking_surface(&prompt) {
-                        Some(SurfaceKey::Main) => self.defer_question(window, cx),
+                        Some(key) if self.asking_pane_unfocused(&prompt, key) => true,
+                        Some(SurfaceKey::Main) => {
+                            self.defer_question(window, cx)
+                                || (prompt.pane.is_some() && !self.surface.focus.is_focused(window))
+                        }
                         Some(SurfaceKey::Presenter(_)) => false,
                         None => true,
                     };
@@ -478,6 +482,7 @@ impl Workspace {
         }
         let defer = match target {
             None => true,
+            Some(key) if self.asking_pane_unfocused(&head.prompt, key) => true,
             Some(SurfaceKey::Main) => self.defer_question(window, cx),
             Some(SurfaceKey::Presenter(_)) => typing || self.presenter_busy(window),
         };
@@ -491,16 +496,30 @@ impl Workspace {
     }
 
     pub(crate) fn open_waiting_question(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let waiting = self.has_waiting_question();
         let now = Instant::now();
         self.reconcile_questions(now, true);
         if self.blocks_palette_toggle(window) {
             return true;
         }
         if !self.has_waiting_question() {
-            return false;
+            return waiting;
+        }
+        if let Some(shown) = &self.script_questions.queue.shown {
+            let owner = match shown.surface {
+                SurfaceKey::Main => Some(self.main_surface()),
+                key => self.surface_for(key),
+            };
+            if let Some(surface) = owner.filter(|surface| surface.key != self.surface.key) {
+                let handle = surface.window_handle;
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| super::raise_window(window, None, cx));
+                });
+            }
+            return true;
         }
         let Some(prompt) = self.script_questions.queue.open_on(self.surface.key, true, false, now) else {
-            return false;
+            return true;
         };
         self.close_find(window, cx);
         if self.surface.key == SurfaceKey::Main {
@@ -549,7 +568,7 @@ impl Workspace {
         let n = self.script_questions.queue.waiting.len();
         // The chip is narrow. Keep the host on the card and name the waiting pane here.
         let source = match &self.script_questions.queue.waiting.front()?.prompt.pane {
-            Some(pane) => pane.label.clone(),
+            Some(pane) => pane.label(self.question_view()),
             None => self.question_host_name(),
         };
         Some(if n == 1 { format!("Question from {source}") } else { format!("Question from {source} ({n})") })

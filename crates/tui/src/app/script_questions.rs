@@ -16,6 +16,7 @@ use crossterm::{
 use rex_core::{
     prompt::{self, Answer, Kind, Prompt},
     server,
+    view::SessionView,
 };
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
@@ -227,7 +228,7 @@ impl Question {
         None
     }
 
-    fn draw(&self, f: &mut Frame, host: &str) -> bool {
+    fn draw(&self, f: &mut Frame, host: &str, view: Option<SessionView<'_>>) -> bool {
         f.cursor = None;
         if !fits((f.cols, f.rows)) {
             return too_small(f);
@@ -237,7 +238,8 @@ impl Question {
         let width = w - 4;
         let mut host = wrapped(&format!("From {host}"), width, 2);
         if let Some(pane) = &self.prompt.pane {
-            host.extend(wrapped(&label(&pane.label), width, 1));
+            let source = label(&pane.label(view));
+            host.push(if source.width() <= usize::from(width) { source } else { label(&pane.short_id()) });
         }
         let fallback = if self.prompt.kind == Kind::Input { "Enter an answer" } else { "Choose an answer" };
         let title = if self.prompt.title.is_empty() { fallback } else { &self.prompt.title };
@@ -470,7 +472,7 @@ impl ScriptQuestions {
         self.current.as_ref().and_then(|question| question.open).or(self.dismissal.map(|(stamp, _)| stamp))
     }
 
-    pub(super) fn draw(&mut self, f: &mut Frame) {
+    pub(super) fn draw(&mut self, f: &mut Frame, view: Option<SessionView<'_>>) {
         if let Some((_, reason)) = self.dismissal {
             f.cursor = None;
             let bg = Color::Rgb { r: 0x20, g: 0x20, b: 0x28 };
@@ -481,7 +483,7 @@ impl ScriptQuestions {
         } else if let Some(question) = self.current.as_mut().filter(|q| q.open.is_some())
             && let Some(host) = &self.permission.label
         {
-            question.painted_at = question.draw(f, host).then_some((f.cols, f.rows));
+            question.painted_at = question.draw(f, host, view).then_some((f.cols, f.rows));
         }
     }
 }
@@ -518,7 +520,7 @@ impl App {
         {
             let revision = self.attachment.control().connection_info().map_or(0, |info| info.revision);
             if questions.current.is_none() && questions.dismissal.is_none() {
-                question.prompt.pane = prompt::AskingPane::from_event(payload, revision, self.attachment.view());
+                question.prompt.pane = prompt::AskingPane::from_event(payload, revision);
                 questions.current = Some(question);
                 self.dirty = true;
                 return;

@@ -42,38 +42,68 @@ pub struct Choice {
 pub struct AskingPane {
     pub session: String,
     pub block: String,
-    pub label: String,
 }
 
 impl AskingPane {
-    pub fn from_event(payload: &Value, revision: u64, view: SessionView<'_>) -> Option<Self> {
+    pub fn from_event(payload: &Value, revision: u64) -> Option<Self> {
         if revision < 74 {
             return None;
         }
         let id = |key: &str| payload[key].as_str().filter(|s| !s.trim().is_empty());
-        let session = id("session_id")?;
-        let block = id("block_id")?;
-        let tab = view
-            .windows()
-            .enumerate()
-            .find(|(_, tab)| view.session_id() == Some(session) && tab.block(block).is_some());
-        let fallback = || {
-            let name = session::display_name(Some(block)).unwrap_or_default();
-            let suffix = name.chars().skip(name.chars().count().saturating_sub(8)).collect::<String>();
-            format!("Pane {suffix}")
-        };
-        let label = if let Some((index, tab)) = tab {
-            let title = (!session::has_default_label(tab.raw()))
-                .then(|| session::display_name(tab.raw()["label"].as_str()))
-                .flatten()
-                .unwrap_or_else(|| format!("Tab {}", index + 1));
-            let pane = session::display_name(tab.block(block).and_then(session::block_label)).unwrap_or_else(fallback);
-            format!("{title} · {pane}")
-        } else {
-            fallback()
-        };
-        Some(Self { session: session.into(), block: block.into(), label })
+        Some(Self { session: id("session_id")?.into(), block: id("block_id")?.into() })
     }
+
+    pub fn short_id(&self) -> String {
+        let name = session::display_name(Some(&self.block)).unwrap_or_default();
+        let suffix: String = name.chars().skip(name.chars().count().saturating_sub(8)).collect();
+        format!("Pane {suffix}")
+    }
+
+    /// Resolve against the displayed layout, never the one at request time.
+    pub fn label(&self, view: Option<SessionView<'_>>) -> String {
+        view.and_then(|view| self.layout_label(view)).unwrap_or_else(|| self.short_id())
+    }
+
+    fn layout_label(&self, view: SessionView<'_>) -> Option<String> {
+        if view.session_id()? != self.session {
+            return None;
+        }
+        let mut matches = view.windows().enumerate().filter(|(_, tab)| tab.block(&self.block).is_some());
+        let (index, tab) = matches.next()?;
+        if matches.next().is_some() || tab.blocks().filter(|b| b.id() == Some(&self.block)).count() != 1 {
+            return None;
+        }
+        let name = session::display_name(session::block_label(tab.block(&self.block)?))?;
+        let number = format!("Tab {}", index + 1);
+        let title = tab_title(tab)
+            .filter(|title| {
+                !view.windows().any(|other| other.id() != tab.id() && tab_title(other).as_ref() == Some(title))
+            })
+            .unwrap_or(number);
+        let duplicate = tab.blocks().any(|b| {
+            b.id() != Some(&self.block) && session::display_name(session::block_label(b)).as_ref() == Some(&name)
+        });
+        if !duplicate {
+            return Some(format!("{title} · {name}"));
+        }
+        let order = crate::focus_direction::pane_order(tab);
+        let at = order.iter().position(|&id| id == self.block)?;
+        let split = tab.tiled_layer().map(|layer| &layer["layout"]["split"]);
+        let place = match (order.len(), split.and_then(|s| s["direction"].as_str())) {
+            (2, Some("horizontal")) => ["Left", "Right"][at].to_owned(),
+            (2, Some("vertical")) => ["Top", "Bottom"][at].to_owned(),
+            _ => format!("Pane {}", at + 1),
+        };
+        Some(format!("{title} · {place} · {name}"))
+    }
+}
+
+fn tab_title(tab: crate::view::Window<'_>) -> Option<String> {
+    if session::has_default_label(tab.raw()) {
+        return None;
+    }
+    let title = session::display_name(tab.raw()["label"].as_str())?;
+    if title.strip_prefix("Tab ").is_some_and(|n| n.parse::<usize>().is_ok()) { None } else { Some(title) }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,13 +251,27 @@ mod tests {
         let payload = json!({"session_id":"s", "block_id":"block:abcd1234"});
         let view = json!({"session_id":"s", "windows":[{"window_id":"w", "label":"Lab Alpha",
             "layers":[{"blocks":[{"block_id":"block:abcd1234", "label":"Files\n\u{202e}"}]}]}]});
-        let pane = |event: &Value, revision| AskingPane::from_event(event, revision, SessionView::of(&view));
+        let pane = AskingPane::from_event;
+        let view = Some(SessionView::of(&view));
         assert_eq!(pane(&payload, 73), None);
         assert_eq!(pane(&json!({"session_id":"s"}), 74), None);
         assert_eq!(pane(&json!({"session_id":"", "block_id":"b"}), 74), None);
-        assert_eq!(pane(&payload, 74).unwrap().label, "Lab Alpha · Files");
+        assert_eq!(pane(&payload, 74).unwrap().label(view), "Lab Alpha · Files");
         let other = json!({"session_id":"other", "block_id":"block:abcd1234"});
-        assert_eq!(pane(&other, 74).unwrap().label, "Pane abcd1234");
+        assert_eq!(pane(&other, 74).unwrap().label(view), "Pane abcd1234");
+    }
+
+    #[test]
+    fn identical_pane_titles_use_layout_order_not_block_list_order() {
+        let view = json!({"session_id":"s", "windows":[{"window_id":"w", "layers":[{"kind":"tiled",
+            "layout":{"split":{"direction":"horizontal", "before":{"block_id":"left"}, "after":{"block_id":"right"}}},
+            "blocks":[{"block_id":"right", "label":"Files"},{"block_id":"left", "label":"Files"}]}]}]});
+        let label = |block| {
+            let event = json!({"session_id":"s", "block_id":block});
+            AskingPane::from_event(&event, 74).unwrap().label(Some(SessionView::of(&view)))
+        };
+        assert_eq!(label("right"), "Tab 1 · Right · Files");
+        assert_eq!(label("left"), "Tab 1 · Left · Files");
     }
 
     #[test]
