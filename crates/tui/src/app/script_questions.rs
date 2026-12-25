@@ -97,12 +97,18 @@ pub(super) struct ScriptQuestions {
     dismissal: Option<(u64, &'static str)>,
 }
 
+struct PaintedQuestion {
+    size: (u16, u16),
+    rows: std::ops::Range<usize>,
+    field: bool,
+}
+
 struct Question {
     prompt: Prompt,
     connection: u64,
     deadline: Instant,
     open: Option<u64>,
-    painted_at: Option<(u16, u16)>,
+    painted: Option<PaintedQuestion>,
     text: String,
     selected: usize,
     /// The warning for items naming an icon Rex doesn't know, read once when
@@ -160,7 +166,7 @@ impl Question {
             connection,
             deadline,
             open: None,
-            painted_at: None,
+            painted: None,
         };
         if let Some(value) = question.prompt.value.take().filter(|_| question.prompt.kind == Kind::Input) {
             question.append_text(&value);
@@ -170,6 +176,21 @@ impl Question {
 
     fn editing(&self) -> bool {
         self.prompt.kind == Kind::Input || (self.prompt.allow_other && self.selected == self.prompt.choices.len())
+    }
+
+    fn can_answer(&self, size: (u16, u16), navigating: bool) -> bool {
+        let Some(paint) = &self.painted else { return false };
+        if paint.size != size {
+            return false;
+        }
+        // A burst of arrow keys can scroll past the last painted item before the next frame.
+        if navigating {
+            true
+        } else if self.editing() {
+            paint.field
+        } else {
+            self.prompt.choices.is_empty() || paint.rows.contains(&self.selected)
+        }
     }
 
     fn append_text(&mut self, text: &str) {
@@ -228,7 +249,7 @@ impl Question {
         None
     }
 
-    fn draw(&self, f: &mut Frame, host: &str, view: Option<SessionView<'_>>) -> bool {
+    fn draw(&self, f: &mut Frame, host: &str, view: Option<SessionView<'_>>) -> Option<PaintedQuestion> {
         f.cursor = None;
         if !fits((f.cols, f.rows)) {
             return too_small(f);
@@ -271,35 +292,34 @@ impl Question {
                 y += 1;
             }
         }
-        if visible > 0 {
-            let first = self.selected.saturating_sub(visible / 2).min(choices - visible);
-            for i in first..first + visible {
-                let line = match self.prompt.choices.get(i) {
-                    Some(c) => {
-                        let mark = if self.prompt.multiple {
-                            if c.selected { "[x] " } else { "[ ] " }
-                        } else if i == self.selected {
-                            "› "
-                        } else {
-                            "  "
-                        };
-                        let mut line = icon_column(c.icon.as_deref());
-                        line.push_str(mark);
-                        line.push_str(&c.title);
-                        for detail in [&c.subtitle, &c.detail].into_iter().flatten() {
-                            line.push_str(" · ");
-                            line.push_str(detail);
-                        }
-                        line
+        let first = self.selected.saturating_sub(visible / 2).min(choices - visible);
+        let rows = first..first + visible;
+        for i in rows.clone() {
+            let line = match self.prompt.choices.get(i) {
+                Some(c) => {
+                    let mark = if self.prompt.multiple {
+                        if c.selected { "[x] " } else { "[ ] " }
+                    } else if i == self.selected {
+                        "› "
+                    } else {
+                        "  "
+                    };
+                    let mut line = icon_column(c.icon.as_deref());
+                    line.push_str(mark);
+                    line.push_str(&c.title);
+                    for detail in [&c.subtitle, &c.detail].into_iter().flatten() {
+                        line.push_str(" · ");
+                        line.push_str(detail);
                     }
-                    None => format!("{EMPTY_ICON}› Other answer"),
-                };
-                if i == self.selected {
-                    ui::fill(f, Rect { x, y, w: width, h: 1 }, selected.bg);
+                    line
                 }
-                f.put_clipped(x, y, width, &line, if i == self.selected { &selected } else { &normal });
-                y += 1;
+                None => format!("{EMPTY_ICON}› Other answer"),
+            };
+            if i == self.selected {
+                ui::fill(f, Rect { x, y, w: width, h: 1 }, selected.bg);
             }
+            f.put_clipped(x, y, width, &line, if i == self.selected { &selected } else { &normal });
+            y += 1;
         }
         if self.editing() {
             self.draw_field(f, x, y, width, &normal, &subdued);
@@ -317,7 +337,7 @@ impl Question {
             footer.push_str(&self.confirm_label(width.saturating_sub(19).max(1)));
         }
         f.put_clipped(x, y + 1, width, &footer, &border);
-        true
+        Some(PaintedQuestion { size: (f.cols, f.rows), rows, field: self.editing() })
     }
 
     /// The label of the control that submits, cut to `width`, with how many rows are ticked kept whole.
@@ -353,14 +373,14 @@ impl Question {
     }
 }
 
-fn too_small(f: &mut Frame) -> bool {
+fn too_small(f: &mut Frame) -> Option<PaintedQuestion> {
     if f.rows > 0 {
         let bg = Color::DarkGrey;
         let style = Cell { fg: Color::White, bg, ..Cell::default() };
         ui::fill(f, Rect { x: 0, y: 0, w: f.cols, h: 1 }, bg);
-        f.put_clipped(0, 0, f.cols, "Enlarge · Esc cancel", &style);
+        f.put_clipped(0, 0, f.cols, "Enlarge window · Esc cancel", &style);
     }
-    false
+    None
 }
 
 fn fits((w, h): (u16, u16)) -> bool {
@@ -483,7 +503,7 @@ impl ScriptQuestions {
         } else if let Some(question) = self.current.as_mut().filter(|q| q.open.is_some())
             && let Some(host) = &self.permission.label
         {
-            question.painted_at = question.draw(f, host, view).then_some((f.cols, f.rows));
+            question.painted = question.draw(f, host, view);
         }
     }
 }
@@ -591,7 +611,8 @@ impl App {
             return;
         }
         let Some(question) = self.script_questions.current.as_mut() else { return };
-        if let Some(answer) = question.key(key, text, question.painted_at == Some(self.size)) {
+        let navigating = matches!(key.code, KeyCode::Up | KeyCode::Down);
+        if let Some(answer) = question.key(key, text, question.can_answer(self.size, navigating)) {
             self.finish_script_question(answer, None);
         }
         self.dirty = true;
@@ -600,7 +621,7 @@ impl App {
     pub(super) fn script_question_paste(&mut self, text: &str) {
         if let Some(question) = self.script_questions.current.as_mut()
             && question.editing()
-            && question.painted_at == Some(self.size)
+            && question.can_answer(self.size, false)
         {
             question.append_text(text);
             self.dirty = true;
