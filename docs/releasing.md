@@ -84,8 +84,10 @@ them.
 | `ENABLE_RELEASE_SIGNING` | Signing in `release-sign`. |
 | `ENABLE_BINARY_DRAFTS` | One draft in `release-draft`. |
 
-Actions artifact uploads count as distribution. A passing build or a
-package's licence metadata does not grant redistribution rights.
+Actions artifact uploads count as distribution. Include the unsigned test
+archives and their `lab_grid` helper in the review. These archives can be
+available before the tests or tag CI finish. A passing build or a package's
+licence metadata does not grant redistribution rights.
 
 ### What approval protects
 
@@ -203,24 +205,35 @@ move or unprotect a tag.
 
 Use this review for candidates and releases:
 
-1. Check that `package-x86_64` and `package-aarch64` built fresh on native
-   Ubuntu 24.04 runners and finished in the same attempt. Each job builds
-   the clients once. It prepares the container images during compilation
-   and tests the native tarball while it wraps the RPM and builds the lab
-   helper. The Fedora, Debian and Ubuntu checks use those same clients.
-   They run in parallel on the builder. All must pass before it records
-   the receipt.
+1. Check that `build-x86_64` and `build-aarch64` built fresh on native
+   Ubuntu 24.04 runners in the same attempt. Each builds the clients
+   once. Cargo compiles independent crates while Zig builds
+   `libghostty-vt`. A separate Cargo target keeps the lab helper's test
+   features out of the clients. The builder wraps the tarball as an RPM
+   and a `.deb` and checks the notices.
+
+   For each architecture, check that the `tar`, `rpm`, `ubuntu` and
+   `debian` jobs all passed. These jobs prepare their images on separate
+   native runners during compilation. They wait for the matching builder
+   to pass on this attempt. Each downloads the unsigned archive by ID,
+   checks its SHA-256 and the package checksums, runs its tests and
+   checks the inputs again. Debian dependency pools need the candidate
+   `.deb`, so the guests prepare those after download.
 
    Both tarballs exercise Rex Server 1.0.1 at r31. AArch64 also tests with
    a client cap at r20. On Fedora 44, the RPM check installs the package,
    runs both clients against Rex Server 1.0.1 and removes the package.
    On each architecture, the Debian gate requires a fresh install and an
    upgrade on Ubuntu 24.04 and Debian 13, plus an Ubuntu regression check.
-   Each package job fetches its baseline tarball and `.deb` and verifies
-   their signed manifests offline with native Cosign and the committed
-   Sigstore root.
+   Each Ubuntu and Debian job fetches its baseline tarball and `.deb` and
+   verifies their signed manifests offline with native Cosign and the
+   committed Sigstore root.
 
-   Check both `qualification.json` records against
+   `package-x86_64` and `package-aarch64` match all four results against
+   their builder's archive ID, digest, file hashes, source and attempt.
+   They combine the guest evidence and issue a receipt. The qualified
+   archives exclude the lab helper. Check both `qualification.json`
+   records against
    `scripts/release/deb-baseline-v2.json`. Require the same pinned tag and
    full commit in both baselines and the pinned `.deb` and tarball names
    and digests for each architecture. Require all four rows and the
@@ -241,6 +254,7 @@ Use this review for candidates and releases:
    attests build provenance for the six package digests from the verified
    manifests. It does not download or rebuild the packages.
 
+The test archives expire after one day. They are not release assets.
 If a job fails or an artifact expires, do not combine attempts or rerun
 signing alone. Start a new dispatch and review and approve again. If tag
 CI was rerun, wait for the new attempt to start before dispatching again.
