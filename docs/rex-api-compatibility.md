@@ -459,7 +459,7 @@ compare the behavior with preview.4.
 | r71 | According to the notes, only terminal blocks have `clear` and `reset`. In the lab, calling either on a file browser, a viewer or a Lua block returned `{}` at r69 and r70 and `method_not_found` from r71. An accepted call did nothing on snapshot.3811 and redrew the pane on preview.4. Snapshot.3811 left both methods out of the descriptions of those blocks at every pin, and preview.4 listed them. Terminal blocks didn't change. `rex-gui` offers **Clear Terminal** and **Reset Terminal** only on terminal panes, at every revision. `rex-tui` has neither command. |
 | r72 | According to the notes, the description of a block type gives each method one list of `actions`, and the method's `action` is gone. `no_palette` marks an action that is only useful as a key. An entry in `keys` names an action and has no `title` or `args`. In the lab, the built-in types had 53 actions. The lists held 30 of them at r69 through r71 and all 53 from r72, 18 with `no_palette`. Of the 84 built-in entries in `client.keymap`, those with a `title` rose from 30 to 53, with `args` from 54 to 84 and with `repeats` from 2 to 14. `rex-gui` finds a key's action in `actions`, and in `action` below r72. It takes the titles of single keys in **Settings > Shortcuts** and the repeats of held key sequences from `client.keymap`. That page lists a key sequence by the action's internal name. Neither client lists these actions in a palette, so neither reads `no_palette`. `rex-tui` reads none of these members. |
 | r73 | According to the notes, an action without fixed arguments accepts `args` even if its name isn't its method's, and `client.keymap` lists their schema. A key for a method that has actions gets a `block_type`. A single key that gives `args` to an action with fixed ones is left out, with a diagnostic. In the lab, r72 and r73 didn't differ. Snapshot.3811 accepted such `args` and left out such a key at r69 through r73, and preview.4 did neither. The schema appeared from r72. The `block_type` was there at every pin and on preview.4. No built-in action has another name than its method, so only Lua blocks and plugins are affected. A key that is left out runs nothing in any client until `init.lua` is corrected. `rex-gui` shows the diagnostic, and the key goes to the pane as typing. On preview.4 the same key ran the action with its fixed arguments. `rex-tui` doesn't read `client.keymap`. |
-| r74 | When a pane asks a question in the app, Rex sends `session_id` and `block_id` in the `client_prompt_requested` payload. On snapshot.3842 the file browser's **Rename** sent both at r74 and neither at r73. Both clients identify the pane. `rex-gui` opens the card in the window showing that pane. A hidden pane's question waits without changing focus. At lower revisions or without both IDs the clients keep the host-only question. The answer still goes to `client.reply` with the original `call_id`. |
+| r74 | When a pane asks a question in the app, Rex sends `session_id` and `block_id` in the `client_prompt_requested` payload. On snapshot.3842 the file browser's **Rename** sent both at r74 and neither at r73. Both clients look up the tab and pane in the current layout or show a short pane ID. In `rex-gui`, a pane without keyboard focus waits in **Question from**, even if it is visible. At lower revisions or without both IDs the clients keep the host-only question. The answer still goes to `client.reply` with the original `call_id`. |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -519,10 +519,13 @@ replied with `error.code: "not_supported"` caused the action to return
 `why: "unsupported"` in 70 ms. `rex-gui`
 shows an allowed question in the palette with a **From** label separate from
 the script title. Recent pane input or another focused overlay, including
-the sidebar Activity list, leaves it in a **Question from &lt;host&gt;**
-toolbar chip. Click the chip, use the **Command Palette** shortcut, or press
-Leader then `p` to open it. Enter and Ctrl+Enter cannot answer in the first
-300 ms, and held repeats cannot answer.
+the sidebar **Activity** list, leaves it in a **Question from** toolbar
+chip. The chip names the host for a script question or the asking pane
+for a pane question at r74. Click it, use the **Command Palette** shortcut,
+or press the leader then `p` to open it. If another window already has an
+open question, the app asks the desktop to activate that window first.
+Enter and Ctrl+Enter cannot answer in the first 300 ms, and held repeats
+cannot answer.
 
 **Allow script questions** in **Settings > Remote Hosts** applies on this
 desktop. This Computer allows questions by default; eligible hosts saved
@@ -559,7 +562,8 @@ from r73 and `not_supported` below it. No revision covers this use of
 the two older builds turned it into `failed`. So the clients send it only
 at a revision that those builds can't select. In the lab, a second question
 to `rex-tui` and the eighteenth to `rex-gui` returned `busy` on
-snapshot.3811 at r73 and `unsupported` at r72.
+snapshot.3811 at r73 and `unsupported` at r72. Snapshot.3842 returned
+`busy` at r74 and r73 and `unsupported` at r72.
 
 Revisions 18 and 19 add nothing to those calls and events besides
 `focus_history.reverse` (see the
@@ -3147,8 +3151,24 @@ window, a tab window and a pane's own window. The lab delayed the request
 and reply to move the pane to another window before the question arrived.
 Typing and Enter renamed the file. When a peer switched to a shell tab
 before the question arrived, the question waited in **Question from**.
-At r73 the main window showed the host without the pane. These checks did
-not cover live pairing, guest access, TLS, SSH or package builds.
+At r73 the main window showed the host without the pane.
+
+On X11 at r74, a peer reordered the tabs and moved the asking pane to a
+split while **Rename** waited and while it was open. The chip and card
+followed the new positions. Two **Files** panes asked about `alpha.txt`.
+The right pane asked first. The first answer renamed only its file, and
+the second renamed only the left pane's file. During a delayed Lua
+question from a visible split or float, typing stayed in the focused
+shell. With a question open in a tab window and another waiting in the
+main window, Ctrl+Shift+P requested the tab window by ID. Xvfb had no
+window manager, so the lab checked the X11 activation request directly.
+
+In a PTY on snapshot.3842, a test relay added pane IDs and an unknown icon
+to script questions. At r74 the label followed a tab move. At 28×11 and
+28×12, Enter could not submit a hidden choice and Esc cancelled. At 24×8
+`rex-tui` ignored typing and paste until the terminal grew. These were
+synthetic pane events, not questions initiated by a pane in `rex-tui`.
+The checks did not cover live pairing, guest access, TLS, SSH or packages.
 
 On snapshot.3811, `rex-gui` passed all 32 smoke steps at r73 on X11 and
 headless GNOME Wayland, and capped at r69, r70, r71 and r72 on X11.

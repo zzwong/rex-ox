@@ -11,7 +11,11 @@ releases, see [stable recipe pins][pins].
 
 ### Changed
 
-- Both clients now offer Rex API r74. When a pane asks a question, both clients identify it. `rex-gui` shows the question in the window showing the pane. A question from a hidden pane waits without switching tabs.
+- Both clients now offer Rex API r74. Questions from panes show the current tab and pane, or a short pane ID if the name is uncertain. `rex-gui` opens the question in the window showing the focused pane. Questions from other panes wait in **Question from** without taking the keyboard. An outline marks the asking pane in a split.
+
+### Fixed
+
+- If a question does not fit in `rex-tui`, you can enlarge the terminal or press Esc to cancel. Before, Enter could submit a choice that the terminal did not show.
 
 ## [1.11.0] - 2026-12-25
 
