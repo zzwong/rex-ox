@@ -8,6 +8,8 @@ mod directional_focus;
 mod directional_hold;
 #[path = "lent_close.rs"]
 mod lent_close;
+#[path = "terminal_only.rs"]
+mod terminal_only;
 
 // TestApp provides native-window activation and a clipboard without contacting a desktop.
 fn with_presenter_test(name: &str, run: impl FnOnce(WindowHandle<Workspace>, &mut App) + 'static) {

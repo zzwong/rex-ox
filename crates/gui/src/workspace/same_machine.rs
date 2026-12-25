@@ -23,7 +23,7 @@ pub(super) struct Claim {
 }
 
 impl Workspace {
-    pub(super) fn made_by_terminal(&self, block: &str) -> bool {
+    pub(crate) fn made_by_terminal(&self, block: &str) -> bool {
         self.snapshot().block(block).and_then(|row| row.creator()) == Some(CREATOR)
     }
 

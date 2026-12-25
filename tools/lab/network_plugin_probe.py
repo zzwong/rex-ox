@@ -4,8 +4,9 @@
 Starts a lab server in a loopback-only network with two copies of one network
 plugin: rex-net-lab, which the server listens through at lab://alpha, and
 rex-net-beta, which only a dial starts. Each pin reads the same replies and
-waits for the plugin events that the dial causes. See docs/lab.md, "Network
-plugin fixture".
+waits for the plugin events that the dial causes. r72 lists block actions in a
+new form, so older replies are rewritten to it before they compare with newer
+ones. See docs/lab.md, "Network plugin fixture".
 
     network_plugin_probe.py NAME --rex PATH --plugin PATH [--revisions 52,53,54,55] [--out FILE]
 
@@ -32,6 +33,8 @@ from terminal_link import ControlSocket  # noqa: E402
 
 # The first revision whose peers see `network_plugins` and `network_plugins_changed`, as seen on 1.0.2-snapshot.3468.
 NETWORK_PLUGINS_REVISION = 53
+# The first revision that lists every block action in a method's `actions`, as seen on 1.1.0-snapshot.3811.
+ACTION_LISTS_REVISION = 72
 LISTEN = "lab://alpha"
 DIAL_ONLY = "beta://gamma"
 HOST_ID = "host:00000000-0000-4000-8000-00000000a1fa"
@@ -104,6 +107,67 @@ def without(value, *path):
     return copy
 
 
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def align_method(name, method, older):
+    """A block method with its actions as r72 lists them. Older pins keep a method's own action apart, in `action`."""
+    actions = method.get("actions") or []
+    if not older:
+        # Older pins don't say which actions the command palette leaves out.
+        actions = [without(action, "no_palette") for action in actions]
+    elif "action" in method:
+        own = {"name": name, **method["action"]}
+        actions = actions if own in actions else [*actions, own]
+        method = without(method, "action")
+    return {**method, "actions": sorted(actions, key=digest)}
+
+
+def align_creators(creators, older):
+    """block_creator.list with actions in one form. Older pins repeat an action's title on the keys that run it."""
+    rows = []
+    for creator in creators["creators"]:
+        api = dict(creator["api"])
+        api["methods"] = {name: align_method(name, method, older) for name, method in api["methods"].items()}
+        if older and "keys" in api:
+            api["keys"] = [without(key, "title") for key in api["keys"]]
+        rows.append({**creator, "api": api})
+    return {**creators, "creators": rows}
+
+
+def align_help(methods, creators):
+    """help.all with each block method's actions replaced by whether block_creator.list has the same at this pin."""
+    listed = {(creator["name"], name): method.get("actions")
+              for creator in creators["creators"] for name, method in creator["api"]["methods"].items()}
+    # Below r72 help.all leaves out the actions that are only in `action`, so its own lists can't match a newer pin's.
+    types = [{**block, "methods": [
+        {**method, "actions": method.get("actions") == listed.get((block["creator"], method["name"]))}
+        for method in block["methods"]]} for block in methods["block_types"]]
+    return {**methods, "block_types": types}
+
+
+def action_lists(peer):
+    """The two replies that list block actions, as sent and aligned so that they compare across r72."""
+    creators, methods = peer.result("block_creator.list"), peer.result("help.all")
+    older = peer.revision < ACTION_LISTS_REVISION
+    return {"creators": shape(creators), "creators_aligned": digest(align_creators(creators, older)),
+            "help": digest(methods), "help_aligned": digest(align_help(methods, creators))}
+
+
+def compare(snapshots, pins, pin, key):
+    """Whether a pin's reply matches the first pin's. Block actions must also match, as sent, on each side of r72."""
+    got, base, near = snapshots[pin], pins[0], pins[0]
+    if key in ("creators", "help"):
+        near = next(p for p in pins if (p < ACTION_LISTS_REVISION) == (pin < ACTION_LISTS_REVISION))
+    if got[key] != snapshots[near][key]:
+        return False, f"differs from r{near}"
+    if near == base:
+        return True, f"same as r{base}"
+    ok = got[f"{key}_aligned"] == snapshots[base][f"{key}_aligned"]
+    return ok, f"{'same as' if ok else 'differs from'} r{base} with block actions in one form"
+
+
 def redact(value):
     """Messages and links can name lab paths; keep only that they were there."""
     if isinstance(value, dict):
@@ -173,8 +237,7 @@ def snapshot(peer, session, block):
         "bootstrap_network_plugins": (bootstrap.get("server_status") or {}).get("network_plugins"),
         "bootstrap": shape(without(bootstrap, "server_status", "network_plugins")),
         "hosts": peer.result("hosts.list"),
-        "creators": shape(peer.result("block_creator.list")),
-        "help": hashlib.sha256(json.dumps(peer.result("help.all"), sort_keys=True).encode()).hexdigest(),
+        **action_lists(peer),
         "view": shape(peer.result("session.view", {"session_id": session})),
         "issued_tickets": [sorted(ticket) for ticket in upload.get("issued_tickets", [])],
         "upload_error": (upload.get("error") or {}).get("code"),
@@ -182,7 +245,6 @@ def snapshot(peer, session, block):
 
 
 def judge(pins, snapshots, events):
-    base = pins[0]
     verdicts = []
     newer = [pin for pin in pins if pin >= NETWORK_PLUGINS_REVISION]
     for pin in pins:
@@ -204,8 +266,7 @@ def judge(pins, snapshots, events):
         ok = got["upload_error"] is None and bool(got["issued_tickets"])
         verdicts.append((f"r{pin}/forwarded upload_begin", ok, f"{len(got['issued_tickets'])} issued tickets"))
         for key in ("welcome_shape", "status", "bootstrap", "hosts", "creators", "help", "view", "issued_tickets"):
-            ok = got[key] == snapshots[base][key]
-            verdicts.append((f"r{pin}/{key}", ok, f"same as r{base}" if ok else f"differs from r{base}"))
+            verdicts.append((f"r{pin}/{key}", *compare(snapshots, pins, pin, key)))
     return verdicts
 
 

@@ -368,7 +368,9 @@ impl Workspace {
                 Ok(prompt) => {
                     let defer = self.defer_question(window, cx);
                     if let Err(call) = self.script_questions.queue.enqueue(call, prompt, defer, now) {
-                        self.decline_question(call, FULL);
+                        let revision = self.current_control_revision().unwrap_or_default();
+                        let payload = prompt::decline_busy(&call.id, revision, FULL);
+                        self.send_question_reply(call, payload);
                     }
                 }
                 Err(err) => self.decline_question(call, &err.why),

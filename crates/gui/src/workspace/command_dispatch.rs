@@ -306,6 +306,16 @@ impl Workspace {
         self.command_in_with_intent(cmd, SwitchIntent::Chosen, window, cx);
     }
 
+    /// The method to call, or why not: panes such as the file browser look like terminals but can't be cleared.
+    pub(super) fn terminal_method(&self, clear: bool, block: &str) -> Result<&'static str, &'static str> {
+        match (clear, self.made_by_terminal(block)) {
+            (true, true) => Ok("clear"),
+            (false, true) => Ok("reset"),
+            (true, false) => Err("Only a terminal pane can be cleared"),
+            (false, false) => Err("Only a terminal pane can be reset"),
+        }
+    }
+
     pub(crate) fn quick_switcher_enabled(&self) -> bool {
         self.settings.developer_mode && self.settings.new_quick_switcher
     }
@@ -1011,8 +1021,15 @@ impl Workspace {
             }
             Command::ClearTerminal | Command::ResetTerminal => {
                 let Some(block) = self.target_block() else { return };
+                let method = match self.terminal_method(cmd == Command::ClearTerminal, &block) {
+                    Ok(method) => method,
+                    Err(why) => {
+                        self.toast(why, false);
+                        cx.notify();
+                        return;
+                    }
+                };
                 let Some(mut t) = self.terminals.present(&block) else { return };
-                let method = if cmd == Command::ClearTerminal { "clear" } else { "reset" };
                 t.clear_selection();
                 ("block.method", json!({"session_id": s, "block_id": block, "method": method, "args": {}}))
             }

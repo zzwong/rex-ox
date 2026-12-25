@@ -32,6 +32,41 @@ fn scope_vs_split() {
     assert_eq!(Keymap::from_server(&map, &actions).hint_chord(&Command::NextTab), parse_key("ctrl+pagedown").as_ref());
 }
 
+#[test]
+fn a_block_action_brings_its_title_and_repeat_from_r72() {
+    let step = "com.superlogical.fs.select_next";
+    let parse = |actions: serde_json::Value| {
+        ServerKeymap::parse(&json!({
+            "bindings": [
+                {"keys":["n"],"action":RENAME,"block_type":FS},
+                {"keys":["G"],"action":step,"block_type":FS},
+                {"keys":["ctrl+k","j"],"action":step}
+            ],
+            "actions": actions
+        }))
+    };
+    let r69 = parse(json!([
+        {"name":RENAME,"kind":"block","keys":[{"key":"r","title":"Rename"}]},
+        {"name":step,"kind":"block","keys":[{"key":"j","title":"Select Next Item"}]}
+    ]));
+    let r72 = parse(json!([
+        {"name":RENAME,"kind":"block","title":"Rename","keys":[{"key":"r"}]},
+        {"name":step,"kind":"block","title":"Select Next Item","repeats":true,"no_palette":true,"keys":[{"key":"j"}]}
+    ]));
+    let run = Outcome::Run { action: step.into(), args: None, mode: None };
+    for (map, titles, held) in
+        [(&r69, [None, None], Outcome::Swallow), (&r72, [Some("Rename"), Some("Select Next Item")], run.clone())]
+    {
+        assert_eq!(map.block_bindings().map(|(_, row)| row.title.as_deref()).collect::<Vec<_>>(), titles);
+        assert!(map.actions.is_empty(), "the palette lists only the actions init.lua adds");
+        let mut state = KeyState::default();
+        let mut press = |key| map.resolve(&mut state, &KeyPress::exact(parse_key(key).unwrap()), |_| false);
+        assert_eq!(press("ctrl+k"), Outcome::Wait { mode: None });
+        assert_eq!(press("j"), run);
+        assert_eq!(map.held(&state, |_| false), held);
+    }
+}
+
 fn scoped_map() -> ServerKeymap {
     let mut bindings = ["future-key", "G", "?", "é", "enter", "super+[KeyJ]", "ctrl+n", "+"]
         .map(|key| json!({"keys":[key],"action":RENAME,"block_type":FS}))
@@ -99,6 +134,32 @@ fn block_keys_use_typed_characters_names_and_positions() {
         resolve(&map, &mut state, "enter", None, plain, None, "com.superlogical.fs.browser"),
         Outcome::Run { action: "client.tab.next".into(), args: None, mode: None }
     );
+}
+
+#[test]
+fn a_key_for_a_method_is_scoped_without_an_action_of_that_name() {
+    let (creator, method) = ("com.example.lab", "com.example.lab.sort");
+    let others = [
+        json!({"name":"com.example.lab.sort_any","kind":"block","title":"Sort"}),
+        json!({"name":"com.example.lab.sort_by_name","kind":"block","title":"Sort by Name"}),
+    ];
+    let listed = [json!({"name":method,"kind":"block"}), others[0].clone(), others[1].clone()];
+    for actions in [&others[..], &listed[..]] {
+        let map = ServerKeymap::parse(&json!({
+            "bindings": [
+                {"keys":["s"],"action":method,"block_type":creator},
+                {"keys":["x"],"action":method,"args":{"by":"size"},"block_type":creator}
+            ],
+            "actions": actions
+        }));
+        assert_eq!(map.block_bindings().map(|(_, row)| row.title.as_deref()).collect::<Vec<_>>(), [None, None]);
+        let mut state = KeyState::default();
+        for key in ["s", "x"] {
+            let mut press = |pane| resolve(&map, &mut state, key, Some(key), Modifiers::default(), None, pane);
+            assert_eq!(press(creator), Outcome::Scoped, "{key}");
+            assert_eq!(press("com.superlogical.terminal"), Outcome::Pass, "{key}");
+        }
+    }
 }
 
 #[test]

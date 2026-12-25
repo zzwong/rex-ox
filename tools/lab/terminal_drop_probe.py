@@ -353,8 +353,9 @@ def capabilities(peer, lab, local, *, pre_copy):
     methods = {row["invoke"]["method"] for block_type in catalog["block_types"] for row in block_type["methods"]}
     offered = {method: method in methods for method in (DROP, FS_DROP, FS_DRAG)}
     require(offered[DROP] == (peer.revision != 31), "unexpected terminal drop catalog entry")
-    require(row.get("drop") == (["file", "directory"] if peer.revision >= 49 else None),
-            "unexpected drop list on the terminal row")
+    # Builds from 1.1.0-snapshot.3750 also accept dragged text.
+    kinds = ["file", "directory", "text/plain"] if peer.maximum >= 67 else ["file", "directory"]
+    require(row.get("drop") == (kinds if peer.revision >= 49 else None), "unexpected drop list on the terminal row")
     before = pane.fs()
     reply = pane.drop([local])
     if peer.revision == 31:
@@ -404,7 +405,7 @@ def run(peer, lab, build):
         successful_drop(peer, lab, "three-files", three)
         successful_drop(peer, lab, "directory", [folder])
         successful_drop(peer, lab, "seventeen-files", many)
-    if peer.revision in (55, 57):
+    if peer.revision >= 55:
         shell_prompt_drop(peer, lab, three[0])
         shell_prompt_drop(peer, lab, three[0], mixed_hints=True)
 
@@ -413,7 +414,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("name", help="fresh lab name")
     p.add_argument("--rex", type=Path, required=True)
-    p.add_argument("--revision", type=int, choices=(31, 48, 49, 50, 51, 52, 55, 57), required=True)
+    p.add_argument("--revision", type=int, choices=(31, 48, 49, 50, 51, 52, 55, 57, *range(69, 74)), required=True)
     args = p.parse_args()
     interrupt = Interrupt()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -429,7 +430,7 @@ def main():
         with start_lab(lab, rex, interrupt), Peer(lab, args.revision, "drop", interrupt) as peer:
             emit("welcome", build=build, revision=peer.selected_revision, server_max=peer.maximum)
             run(peer, lab, build)
-        compare_upload = args.revision in (31, 55, 57)
+        compare_upload = args.revision == 31 or args.revision >= 55
         if compare_upload:
             legacy = FixtureLab(args.name + "-up")
             with start_lab(legacy, rex, interrupt), Peer(legacy, args.revision, "upload", interrupt) as peer:

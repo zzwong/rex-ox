@@ -36,6 +36,10 @@ tools/lab/focus_report_probe.py focus-r20 --rex "$REX_FIXTURES/0.1.0-snapshot.26
 tools/lab/focus_report_probe.py focus-r31 --rex "$REX_FIXTURES/1.0.1/rex" --revision 31
 tools/lab/focus_report_probe.py focus-r55 --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" --revision 55
 tools/lab/focus_report_probe.py focus-r57 --rex "$REX_FIXTURES/1.1.0-preview.1/rex" --revision 57
+tools/lab/focus_report_probe.py focus-r69 --rex "$REX_FIXTURES/1.1.0-preview.4/rex" --revision 69
+for pin in 69 70 71 72 73; do
+    tools/lab/focus_report_probe.py "focus-new-r$pin" --rex "$REX_FIXTURES/1.1.0-snapshot.3811/rex" --revision "$pin"
+done
 python3 -I -B -m unittest discover -s tools/lab -p test_focus_report_probe.py
 ```
 
@@ -48,7 +52,7 @@ the lab directory only after checking that no processes remain.
 
 ## Server results
 
-Each build ran once at the pin shown. All 44 checkpoints in each run agreed
+Each build ran once at each pin shown. All 44 checkpoints in each run agreed
 with the expected focus markers. Each checkpoint sample contained one
 status reply and no unrelated input. Both peers read the same view revision,
 selection and owners throughout the two addressed peer orders.
@@ -59,10 +63,12 @@ selection and owners throughout the two addressed peer orders.
 | `1.0.1` | r31 | 44/44 | 116 |
 | `1.0.2-snapshot.3468` | r55 | 44/44 | 116 |
 | `1.1.0-preview.1` | r57 | 44/44 | 116 |
+| `1.1.0-preview.4` | r69 | 44/44 | 116 |
+| `1.1.0-snapshot.3811` | r69–r73 | 44/44 at each pin | 116 at each pin |
 
 `I` means `ESC [ I`, `O` means `ESC [ O` and `-` means no focus bytes.
-Panes not named in the result were silent. These results matched on all
-four pins.
+Panes not named in the result were silent. These results matched at every
+pin in the table.
 
 | Action | PTY result |
 | --- | --- |
@@ -123,8 +129,7 @@ The lab did not run Neovim, two live frontends, or physical host focus on
 X11 or Wayland. It did not exercise every overlay, concurrent request
 arrivals, lost replies, or resume and fresh reconnect. The two wire peers
 show why forwarding to an editor is unreliable without those frontend
-checks. Four sampled pins do not qualify intermediate revisions or other
-builds.
+checks. The sampled pins do not qualify other revisions or builds.
 
 Revisit in a minor release only if Rex defines who participates in keyboard
 focus, including silent or older clients and overlays. The contract needs

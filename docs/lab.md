@@ -118,9 +118,9 @@ For **exact-pin qualification**, use stable 1.0.1 (r28 through r31),
 through r47), 1.0.2-snapshot.3468 (r48 through r55), 1.1.0-preview.1 and
 1.1.0-snapshot.3518 and 1.1.0-snapshot.3555 (r56 and r57),
 1.1.0-preview.3 (r65), 1.1.0-snapshot.3750 (r57 through r67),
-1.1.0-snapshot.3779 (r67 through r69), 1.1.0-preview.4 (r69), preview.25
-(r24), snapshot.2683 (r25 and the r20 floor), and snapshot.2742 (r26 and
-r27). Run
+1.1.0-snapshot.3779 (r67 through r69), 1.1.0-preview.4 (r69),
+1.1.0-snapshot.3811 (r69 through r73), preview.25 (r24), snapshot.2683 (r25
+and the r20 floor), and snapshot.2742 (r26 and r27). Run
 stable without a cap to check the default r31 selection, snapshot.3126
 without a cap to check its r40 selection, preview.3 and snapshot.3133
 without a cap to check their r41 selection, snapshot.3317 without a cap to
@@ -130,16 +130,17 @@ selection, and snapshot.2742 without a cap to check its r27 selection.
 the clients select r55. 1.1.0-preview.1, 1.1.0-snapshot.3518 and
 1.1.0-snapshot.3555 advertise r0–r57; run them without a cap to check that
 the clients select r57. Run 1.1.0-preview.3 and 1.1.0-snapshot.3750
-without a cap to check their r65 and r67 selections, and
-1.1.0-snapshot.3779 and 1.1.0-preview.4 to check r69. Use explicit caps
-for lower pins, including r30 on stable.
+without a cap to check their r65 and r67 selections,
+1.1.0-snapshot.3779 and 1.1.0-preview.4 to check r69, and
+1.1.0-snapshot.3811 to check r73. Use explicit caps for lower pins,
+including r30 on stable.
 See [Rex API compatibility](rex-api-compatibility.md) for what those checks
 cover.
 The channel lists are not a historical index. The stable 1.0.1 Linux x86-64
 GNU executable SHA-256 is
 `302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f`.
 The table below records the Linux x86-64 GNU executables for the r40, r41,
-r47, r50, r55, r57, r65, r67, r68 and r69 pins, and the
+r47, r50, r55, r57, r65 and r67 through r73 pins, and the
 [startup qualification fixture table](#qualify-persistent-local-server-startup)
 records the other pins. If you cannot obtain and verify an exact build, skip
 and report the pinned checks that need it. Do not substitute a current channel
@@ -160,6 +161,7 @@ build and report it as qualification.
 | `1.1.0-snapshot.3750` | `031732d5` | 67 | `4541ad6a79e865f6351466e2f016b552616a659b4d77361394bef2fdc8c4fae0` |
 | `1.1.0-snapshot.3779` | `7d21151e` | 69 | `5cc2177116232113e7ba316f8ccccc72391ffb94c155b916d76aff3e4a0929a1` |
 | `1.1.0-preview.4` | `7d21151e` | 69 | `8c3fb008752d76eaac2a841d5f1154bab4f2d7f4b33bfd299ff605c5c21759a9` |
+| `1.1.0-snapshot.3811` | `60f353c2` | 73 | `c7accc3b4a13ba368c887e48937ad37052b9fae63ef89b9b505119df431d33fa` |
 
 The drop probe also uses `1.1.0-snapshot.3555` (`93207f86`) at r57.
 Its Linux x86-64 GNU executable SHA-256 is
@@ -194,6 +196,7 @@ $REX_FIXTURES/
   1.1.0-snapshot.3750/rex
   1.1.0-snapshot.3779/rex
   1.1.0-preview.4/rex
+  1.1.0-snapshot.3811/rex
 ```
 
 Some checks below also use snapshot.2819 (r30) with the client pinned to r20,
@@ -250,7 +253,7 @@ window opens; to change one later, `gui stop` and start it again.
 
 Pass `--api-revision 20` to `gui start` or `tui` to exercise the floor on a
 newer server. The kit sets `REX_OX_API_REVISION` only for that client launch;
-the kit rejects values outside r20–r69, and the client ignores caps outside
+the kit rejects values outside r20–r73, and the client ignores caps outside
 that range.
 A single-client lab can drive a private build that supports a different
 maximum. Confirm the selected revision before counting a pinned run.
@@ -747,7 +750,8 @@ Run the matrix from the repository root with Bash and `REX_FIXTURES` set:
 ```bash
 export TMPDIR=$(mktemp -d /var/tmp/rex-pane.XXXXXXXX)
 for row in '1.0.1 30 31' '1.0.2-snapshot.3468 47 55' \
-           '1.1.0-preview.1 55 57' '1.1.0-snapshot.3518 55 57'; do
+           '1.1.0-preview.1 55 57' '1.1.0-snapshot.3518 55 57' \
+           '1.1.0-preview.4 69 69' '1.1.0-snapshot.3811 69 73'; do
     read -r build first last <<< "$row"
     for ((pin=first; pin<=last; pin++)); do
         tools/lab/pane_host_probe.py "x-pane-$build-r$pin" \
@@ -833,6 +837,7 @@ tools/lab/addressed_key_probe.py keys-r55 --rex "$REX_FIXTURES/1.0.2-snapshot.34
 tools/lab/addressed_key_probe.py keys-r57 --rex "$REX_FIXTURES/1.1.0-preview.1/rex" --revision 57
 tools/lab/addressed_key_probe.py keys-r68 --rex "$REX_FIXTURES/1.1.0-snapshot.3779/rex" --revision 68
 tools/lab/addressed_key_probe.py keys-r69 --rex "$REX_FIXTURES/1.1.0-snapshot.3779/rex" --revision 69
+tools/lab/addressed_key_probe.py keys-r73 --rex "$REX_FIXTURES/1.1.0-snapshot.3811/rex" --revision 73
 ```
 
 With tab D active and tiled pane A focused, the writer sends `client.key`
@@ -1241,6 +1246,12 @@ beside that fixture's `rex` as
 `$REX_FIXTURES/1.0.2-snapshot.3416/rex-net-tailscale` and check its
 SHA-256 before use.
 
+A newer server can refuse an older plugin. For 1.1.0-snapshot.3811, use
+the `rex-net-tailscale` from the same archive, SHA-256
+`485dd4248a29012617d04832b9605357c5dadc387709a48d384c355697b93cc6`. The
+probe below doesn't fail when a plugin does, so check that its last INFO
+line says `needs_login`.
+
 `network_plugin_probe.py` starts a lab server listening at `lab://alpha`
 through `rex-net-lab`, with `rex-net-beta` installed for dials only. It
 reads the same replies at each pinned revision, dials each plugin with
@@ -1249,6 +1260,13 @@ reads the same replies at each pinned revision, dials each plugin with
 Each check prints one JSON line with PASS or FAIL. `--out` keeps the
 replies and events, with error text and sign-in links replaced by
 `<text>`.
+
+r72 lists block actions in a new form. To compare them with older pins,
+the probe rewrites the older `block_creator.list` replies to that form and
+leaves out `no_palette`, which only r72 and later send. Below r72
+`help.all` leaves out some actions, so the probe checks its action lists
+against `block_creator.list` at the same pin and compares the rest of it
+as sent. Pins on the same side of r72 must also match each other as sent.
 
 ```sh
 tools/lab/network_plugin_probe.py plugins --rex "$REX_FIXTURES/1.0.2-snapshot.3468/rex" \
@@ -1279,8 +1297,10 @@ events it receives. It then writes a policy that turns off anonymous
 callers and network plugins, waits up to 150 seconds for the server to
 close the TCP listener, and reads everything again. It checks that the
 `network_plugins` rule appears only from r57, that the listener leaves
-`listeners`, and that nothing else differs from the lowest pin. Each check
-prints one JSON line with PASS or FAIL, and `--out` keeps the replies.
+`listeners`, and that nothing else differs from the lowest pin. It
+compares block actions across r72 as the network plugin probe does. Each
+check prints one JSON line with PASS or FAIL, and `--out` keeps the
+replies.
 
 ```sh
 tools/lab/device_policy_probe.py policy --rex "$REX_FIXTURES/1.1.0-preview.1/rex" \
@@ -3415,14 +3435,15 @@ stop at teardown; review captured images and clips before sharing.
 Use the verified Linux x86-64 fixtures above. The probe confirms the exact
 control revision and drives the terminal method and its byte streams
 without a display. It starts a fresh lab for each run and a separate
-`NAME-up` lab for the legacy interruption comparison at r31, r55 and r57.
+`NAME-up` lab for the legacy interruption comparison at r31 and from r55.
 Use a fresh name and keep `TMPDIR` short and private:
 
 ```bash
 export TMPDIR=$(mktemp -d /var/tmp/rex-drop.XXXXXXXX)
 for row in '1.0.1 31' '1.0.2-snapshot.3416 49 50' \
            '1.0.2-snapshot.3468 48 49 50 51 52 55' \
-           '1.1.0-snapshot.3518 57' '1.1.0-snapshot.3555 57'; do
+           '1.1.0-snapshot.3518 57' '1.1.0-snapshot.3555 57' \
+           '1.1.0-preview.4 69' '1.1.0-snapshot.3811 69 70 71 72 73'; do
     read -r build pins <<< "$row"
     for pin in $pins; do
         tools/lab/terminal_drop_probe.py "x-drop-${build##*.}-$pin" \
@@ -3439,9 +3460,9 @@ row without `drop`. From r51 it sends three files, a nested folder and
 For cancellation, each method runs first in its own lab. The probe
 records the server lock entries before the transfer, interrupts the
 second stream and checks both PTYs and the directory tree at one and
-65 seconds. At r55 and r57, it also drops a file at a Bash prompt and
-checks whether a drop with mixed path hints creates a directory before
-any stream opens.
+65 seconds. From r55, it also drops a file at a Bash prompt and checks
+whether a drop with mixed path hints creates a directory before any
+stream opens.
 
 The JSON lines record copy locations, byte and PTY checks, close codes
 and directory counts. The probe checks for remaining processes and

@@ -7,6 +7,7 @@ use rex_core::session::FocusRequest;
 use serde_json::json;
 
 mod quick_submission;
+mod terminal_only;
 
 fn quick_view() -> serde_json::Value {
     json!({"revision":1, "active_window_id":"main", "windows":[

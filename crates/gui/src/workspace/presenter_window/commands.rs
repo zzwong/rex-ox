@@ -346,18 +346,22 @@ impl Workspace {
                 }
             }
             Command::ClearTerminal | Command::ResetTerminal => {
-                let Some(mut term) = self.terminals.present(block) else { return };
-                term.clear_selection();
-                let method = if cmd == Command::ClearTerminal { "clear" } else { "reset" };
-                self.presenter_mutation(
-                    token,
-                    &target,
-                    "block.method",
-                    json!({
-                        "session_id": session, "block_id": block, "method": method, "args": {},
-                    }),
-                    false,
-                );
+                match self.terminal_method(cmd == Command::ClearTerminal, block) {
+                    Ok(method) => {
+                        let Some(mut term) = self.terminals.present(block) else { return };
+                        term.clear_selection();
+                        self.presenter_mutation(
+                            token,
+                            &target,
+                            "block.method",
+                            json!({
+                                "session_id": session, "block_id": block, "method": method, "args": {},
+                            }),
+                            false,
+                        );
+                    }
+                    Err(why) => self.pane_window_notice(token, why, false),
+                }
             }
             Command::SplitRight | Command::SplitDown => {
                 let vertical = cmd == Command::SplitDown;

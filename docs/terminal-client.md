@@ -518,7 +518,8 @@ answer** the field still takes a typed answer.
 A question stays available until its deadline or until the server withdraws
 it. Switching sessions cancels it. If an open question ends on its own or
 the connection changes, press Escape to return to the pane. `rex-tui` handles
-one waiting or open question at a time.
+one waiting or open question at a time. A script that asks meanwhile gets
+`busy`, unless another app takes the question.
 
 This Computer's socket can ask by default. To grant permission to a different
 endpoint, add its `-S` address to

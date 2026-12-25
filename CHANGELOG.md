@@ -9,8 +9,14 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Changed
+
+- Both clients now offer Rex API revisions r20 to r73. They use r73 with Rex 1.1.0-snapshot.3811 and r69 with 1.1.0-preview.4, and stable Rex Server 1.0.1 still uses r31. From r72, **Settings > Shortcuts** in `rex-gui` shows titles instead of internal names for more file browser and viewer actions that you bind to a single key in `init.lua`, and holding a key sequence that moves the file browser's selection repeats the move.
+- At Rex API r73, a script that asks a question while `rex-gui` or `rex-tui` has no room for it gets `busy`, as it does from older servers. With Rex 1.1.0-snapshot.3811, it got `unsupported` before.
+
 ### Fixed
 
+- `rex-gui` offers **Clear Terminal** and **Reset Terminal** only on terminal panes. On other panes, such as Rex's file browser, the pane menu shows them disabled, and the command or its shortcut shows a short notice. Before, the menu offered them there too, but they cleared nothing.
 - In `rex-gui`, when a key sequence in `init.lua` runs an action of the pane's own type, Rex no longer holds back what you type until the action ends. This matters most for an action that opens a text field in a Lua block. It applies when `rex-gui` finds the action in its current copy of Rex's list for that type of block. Right after a reconnect, `rex-gui` can refuse such an action with a notice until the session is attached again.
 
 ## [1.10.0] - 2026-12-24

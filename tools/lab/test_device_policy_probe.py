@@ -21,6 +21,7 @@ def snapshot(pin, rule, later):
             "rule": rule, "device_policy": policy, "bootstrap_policy": bootstrap,
             "listeners": ["unix", "unix"] if later else ["unix", "tcp", "unix"], "status": {"pid": "int"},
             "bootstrap": {"sessions": []}, "hosts": {"hosts": []}, "creators": {}, "help": "digest", "view": {},
+            "creators_aligned": "digest", "help_aligned": "digest",
             "ticket": {"error": None, "issued_tickets": []}, "forwarded_ticket": copy.deepcopy(TICKET)}
 
 
@@ -68,6 +69,15 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(failed, ["r57/events during the policy change", "r57/forwarded data.connect",
                                   "r57/later device_policy", "r57/later restart_required and disabled",
                                   "r57/later session.bootstrap device_policy"])
+
+    def test_judge_lets_only_the_block_actions_change_at_r72(self):
+        pins = [71, 72]
+        for key, failed in (("creators", []), ("creators_aligned", ["r72/later creators"]),
+                            ("hosts", ["r72/later hosts"])):
+            with self.subTest(key=key):
+                before, after, events = fixture(pins)
+                after[72][key] = {"b": "str"}
+                self.assertEqual([check for check, ok, _ in judge(pins, before, after, events) if not ok], failed)
 
     def test_event_types_drop_process_samples_and_repeats(self):
         events = [{"type": "event", "payload": {"type": name}} for name in ("session_event", "process_changed",

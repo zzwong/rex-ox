@@ -1712,6 +1712,11 @@ during the first 300 ms or on a held repeat. Switching hosts drops the old
 questions without replying. Switching sessions on the same host keeps the
 open question.
 
+`rex-gui` shows one question at a time and keeps up to 16 more waiting. A
+script that asks when there is no room gets `busy`, unless another app
+takes the question. Stable Rex 1.0.1 and 1.1.0-preview.4 send an app one
+question at a time and answer `busy` themselves.
+
 Use **Allow script questions** in **Settings > Remote Hosts** to decide which
 hosts can ask. This Computer and eligible hosts saved before this setting
 was introduced start with permission; new remote hosts do not. A Unix socket
