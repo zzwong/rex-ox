@@ -383,25 +383,32 @@ impl Palette {
         let prior_focus = window.focused(cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         input.update(cx, |i, cx| i.focus(window, cx));
-        let subscription = cx.subscribe_in(&input, window, |ws, _, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Change if ws.palette_input(cx).is_some() => {
-                ws.refresh_anything_items(cx);
-                if let Some(p) = ws.palette.as_mut() {
-                    if matches!(p.host_save, HostSave::Failed(_)) {
-                        p.host_save = HostSave::Ready;
-                    }
-                    p.refilter(cx);
-                    p.keyboard_pointer = Some(window.mouse_position());
+        let subscription = cx.subscribe_in(&input, window, |ws, field, ev: &InputEvent, window, cx| {
+            ws.palette_event(window, cx, |ws, window, cx| {
+                if !ws.stage_input_in(window) && ws.palette.as_ref().is_none_or(|p| p.input != *field) {
+                    return;
                 }
-                ws.refresh_palette_sessions(cx);
-                ws.browse_list(cx);
-                ws.preview_selected(cx);
-                ws.redraw_entered_stage(cx);
-            }
-            InputEvent::PressEnter { secondary, .. } if ws.overlay_action_takes_key("enter") => {
-                ws.palette_enter(*secondary, window, cx);
-            }
-            _ => {}
+                match ev {
+                    InputEvent::Change if ws.palette_input(cx).is_some() => {
+                        ws.refresh_anything_items(cx);
+                        if let Some(p) = ws.palette.as_mut() {
+                            if matches!(p.host_save, HostSave::Failed(_)) {
+                                p.host_save = HostSave::Ready;
+                            }
+                            p.refilter(cx);
+                            p.keyboard_pointer = Some(window.mouse_position());
+                        }
+                        ws.refresh_palette_sessions(cx);
+                        ws.browse_list(cx);
+                        ws.preview_selected(cx);
+                        ws.redraw_entered_stage(cx);
+                    }
+                    InputEvent::PressEnter { secondary, .. } if ws.overlay_action_takes_key("enter") => {
+                        ws.palette_enter(*secondary, window, cx);
+                    }
+                    _ => {}
+                }
+            });
         });
         let ticks = ticked(&items);
         let mut p = Self {
@@ -633,8 +640,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.pending_action = None;
-        self.preview_theme(None, cx);
-        self.leave_palette_sessions();
+        if self.stage_input_in(window) {
+            self.preview_theme(None, cx);
+            self.leave_palette_sessions();
+        }
         let viewport = crate::chrome::frame_viewport(window);
         let mut palette = Palette::ask(Asking::new(prompt, host), viewport, window, cx);
         if let Some(previous) = &self.palette {
@@ -910,6 +919,15 @@ impl Workspace {
 
     /// Dismisses the palette without opening another surface or dispatching an action.
     pub(crate) fn dismiss_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.surface.key.allows_stage_input() && self.stage_pointer_in(window) && self.has_script_question_card() {
+            if !self.script_question_submitting() {
+                self.cancel_prompt(cx);
+                self.palette = None;
+                self.surface.focus.focus(window, cx);
+                cx.notify();
+            }
+            return;
+        }
         self.after_palette_closed(window, cx, |_, _, _| {});
     }
 
@@ -1486,6 +1504,9 @@ impl Workspace {
 
     /// In the theme picker, the selected theme shows at once.
     pub fn preview_selected(&mut self, cx: &mut Context<Self>) {
+        if !self.surface.key.allows_stage_input() {
+            return;
+        }
         let theme =
             self.palette.as_ref().filter(|p| p.mode == Mode::Themes).and_then(|p| match &p.chosen_item()?.action {
                 Action::Theme(name) => crate::themes::load(name),
@@ -1526,7 +1547,7 @@ impl Workspace {
             | Command::ViewActivity),
         ) = cmd
         {
-            if !ev.is_held || crate::commands::repeats(&cmd) {
+            if self.stage_input_in(window) && (!ev.is_held || crate::commands::repeats(&cmd)) {
                 self.command_in(cmd, window, cx);
             }
             cx.stop_propagation();

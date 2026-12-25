@@ -14,7 +14,9 @@ use rex_core::{
 };
 use serde_json::Value;
 
-use super::{Command, Link, Workspace, shortcut_with_physical};
+use super::{Command, Link, SurfaceKey, Workspace, shortcut_with_physical};
+
+mod placement;
 use crate::settings::{RemoteHost, Settings};
 
 const WAITING_LIMIT: usize = 16;
@@ -68,6 +70,7 @@ struct Question {
 }
 
 struct Shown {
+    surface: SurfaceKey,
     call: Rc<Call>,
     reply: ReplyState,
 }
@@ -112,7 +115,8 @@ impl Queue {
             return None;
         }
         let question = self.waiting.pop_front()?;
-        self.shown = Some(Shown { call: Rc::new(question.call), reply: ReplyState::Editing });
+        self.shown =
+            Some(Shown { surface: SurfaceKey::Main, call: Rc::new(question.call), reply: ReplyState::Editing });
         Some(question.prompt)
     }
 
@@ -370,10 +374,15 @@ impl Workspace {
             }
         } else {
             match Prompt::parse(payload) {
-                Ok(prompt) => {
-                    let defer = self.defer_question(window, cx);
+                Ok(mut prompt) => {
+                    let revision = self.current_control_revision().unwrap_or_default();
+                    prompt.pane = prompt::AskingPane::from_event(payload, revision, self.snapshot());
+                    let defer = match self.asking_surface(&prompt) {
+                        Some(SurfaceKey::Main) => self.defer_question(window, cx),
+                        Some(SurfaceKey::Presenter(_)) => false,
+                        None => true,
+                    };
                     if let Err(call) = self.script_questions.queue.enqueue(call, prompt, defer, now) {
-                        let revision = self.current_control_revision().unwrap_or_default();
                         let payload = prompt::decline_busy(&call.id, revision, FULL);
                         self.send_question_reply(call, payload);
                     }
@@ -453,13 +462,29 @@ impl Workspace {
     pub(crate) fn settle_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         self.reconcile_questions(now, false);
-        if self.has_script_question_card() && self.script_questions.queue.shown.is_none() {
+        if self.has_script_question_card() && !self.question_on(self.surface.key) {
             self.dismiss_palette(window, cx);
         }
-        let defer = !self.script_questions.queue.waiting.is_empty() && self.defer_question(window, cx);
+        if !self.has_waiting_question() {
+            self.schedule_question_check(cx);
+            return;
+        }
+        let defer = match self.surface.key {
+            SurfaceKey::Main => {
+                self.defer_question(window, cx)
+                    || self
+                        .script_questions
+                        .queue
+                        .waiting
+                        .front()
+                        .is_some_and(|q| self.asking_surface(&q.prompt).is_none())
+            }
+            SurfaceKey::Presenter(_) => self.presenter_busy(window),
+        };
         if let Some(prompt) = self.script_questions.queue.open(false, defer, now) {
             self.reconcile_questions(now, true);
-            if self.script_questions.queue.shown.is_some() {
+            if let Some(shown) = &mut self.script_questions.queue.shown {
+                shown.surface = self.surface.key;
                 self.show_script_question(prompt, self.question_host_name(), window, cx);
             }
         }
@@ -472,14 +497,20 @@ impl Workspace {
         if self.blocks_palette_toggle(window) {
             return true;
         }
+        if !self.has_waiting_question() {
+            return false;
+        }
         let Some(prompt) = self.script_questions.queue.open(true, false, now) else { return false };
+        self.script_questions.queue.shown.as_mut().unwrap().surface = self.surface.key;
         self.close_find(window, cx);
-        self.close_resume_card(window, cx);
-        self.close_switcher(window, cx);
-        self.close_activity(window, cx);
         self.close_context_menu(cx);
-        self.close_tab_menu(cx);
-        self.settle_open(window, cx);
+        if self.surface.key == SurfaceKey::Main {
+            self.close_resume_card(window, cx);
+            self.close_switcher(window, cx);
+            self.close_activity(window, cx);
+            self.close_tab_menu(cx);
+            self.settle_open(window, cx);
+        }
         self.show_script_question(prompt, self.question_host_name(), window, cx);
         self.schedule_question_check(cx);
         true
@@ -501,7 +532,7 @@ impl Workspace {
     }
 
     pub(crate) fn has_waiting_question(&self) -> bool {
-        !self.script_questions.queue.waiting.is_empty()
+        self.waiting_surface() == Some(self.surface.key)
     }
 
     pub(crate) fn show_waiting_question(&self) -> bool {
@@ -514,16 +545,24 @@ impl Workspace {
             return None;
         }
         let n = self.script_questions.queue.waiting.len();
-        let host = self.question_host_name();
+        let mut host = self.question_host_name();
+        if let Some(pane) = &self.script_questions.queue.waiting.front()?.prompt.pane {
+            host.push_str(" · ");
+            host.push_str(&pane.label);
+        }
         Some(if n == 1 { format!("Question from {host}") } else { format!("Question from {host} ({n})") })
     }
 
     pub(crate) fn script_question_submitting(&self) -> bool {
-        self.script_questions.queue.shown.as_ref().is_some_and(|shown| shown.reply == ReplyState::Submitting)
+        self.script_questions
+            .queue
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.surface == self.surface.key && shown.reply == ReplyState::Submitting)
     }
 
     pub(crate) fn script_question_reply_notice(&self) -> Option<(&'static str, bool)> {
-        match self.script_questions.queue.shown.as_ref()?.reply {
+        match self.script_questions.queue.shown.as_ref().filter(|shown| shown.surface == self.surface.key)?.reply {
             ReplyState::Editing => None,
             ReplyState::Submitting => Some(("Sending your answer…", false)),
             ReplyState::Rejected => Some(("Rex rejected your answer. Change it and submit again.", true)),
@@ -533,8 +572,12 @@ impl Workspace {
     pub(crate) fn answer_prompt(&mut self, answer: &Answer, cx: &mut Context<Self>) {
         self.reconcile_questions(Instant::now(), true);
         let ctl = self.installed_control().cloned();
-        let Some(shown) =
-            self.script_questions.queue.shown.as_mut().filter(|shown| shown.reply != ReplyState::Submitting)
+        let Some(shown) = self
+            .script_questions
+            .queue
+            .shown
+            .as_mut()
+            .filter(|shown| shown.surface == self.surface.key && shown.reply != ReplyState::Submitting)
         else {
             cx.notify();
             return;
@@ -571,7 +614,14 @@ impl Workspace {
                 Some("bad_request") => {
                     if let Some(shown) = shown.as_mut().filter(|_| same) {
                         shown.reply = ReplyState::Rejected;
-                        if let Some(p) = &self.palette {
+                        let surface = shown.surface;
+                        let card = match surface {
+                            SurfaceKey::Main => self.palette.as_ref(),
+                            SurfaceKey::Presenter(_) => {
+                                self.surface_for(surface).and_then(|s| s.question_card.as_deref())
+                            }
+                        };
+                        if let Some(p) = card {
                             p.input.update(cx, |input, cx| input.set_disabled(false, cx));
                         }
                         cx.notify();
@@ -595,6 +645,9 @@ impl Workspace {
     }
 
     pub(crate) fn cancel_shown_question(&mut self, cx: &mut Context<Self>) {
+        if !self.question_on(self.surface.key) {
+            return;
+        }
         self.answer_prompt(&Answer::Cancelled, cx);
         self.script_questions.queue.shown = None;
         self.schedule_question_check(cx);
@@ -653,5 +706,7 @@ impl Workspace {
     }
 }
 
+#[cfg(test)]
+mod pane_tests;
 #[cfg(test)]
 mod tests;

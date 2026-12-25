@@ -1,0 +1,125 @@
+use super::*;
+use crate::workspace::tests::{bootstrap_test_terminal_peer_with_revision, show_test_snapshot, with_test_workspace_at};
+use serde_json::json;
+
+fn view() -> Value {
+    json!({"session_id":"fixture", "revision":2, "active_window_id":"one", "windows":[
+        {"window_id":"one", "focused_block_id":"b1", "layers":[{"kind":"tiled", "layout":{"block_id":"b1"},
+            "blocks":[{"block_id":"b1", "label":"Files"}]}]},
+        {"window_id":"two", "label":"Lab Beta", "focused_block_id":"b2", "layers":[{"kind":"tiled",
+            "layout":{"block_id":"b2"}, "blocks":[{"block_id":"b2", "label":"Notes"}]}]}
+    ]})
+}
+
+fn ask(ws: &mut Workspace, session: &str, block: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    let request = json!({"call_id":"question", "prompt":{"kind":"input", "title":"Rename"},
+        "session_id":session, "block_id":block});
+    ws.prompt_requested(ws.accepted_epoch(), &request, Instant::now(), window, cx);
+    ws.settle_prompts(window, cx);
+}
+
+#[::core::prelude::v1::test]
+fn a_pane_question_uses_the_tab_window_and_cancels_on_restore() {
+    use gpui_kit::{AppContext, Focusable};
+    with_test_workspace_at(
+        module_path!(),
+        "a_pane_question_uses_the_tab_window_and_cancels_on_restore",
+        "/lab/question.sock",
+        |owner, cx| {
+            tests::allow_local_questions();
+            let (rt, mut peer, presenter, token) = owner
+                .update(cx, |ws, window, cx| {
+                    let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                    show_test_snapshot(ws, view());
+                    let presenter = ws.open_test_presenter("two", cx);
+                    let token = ws.presented_tab("two").unwrap();
+                    ask(ws, "fixture", "b2", window, cx);
+                    assert!(!ws.has_waiting_question());
+                    assert!(!ws.has_script_question_card());
+                    (rt, peer, presenter, token)
+                })
+                .unwrap();
+            let key = SurfaceKey::Presenter(token);
+            cx.update_window(presenter, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let ws = owner.read(cx).unwrap();
+                assert!(ws.question_on(key));
+                let card = ws.surface_for(key).unwrap().question_card.as_ref().unwrap();
+                assert!(card.input.read(cx).focus_handle(cx).is_focused(window));
+                assert_eq!(card.prompt.as_ref().unwrap().prompt.pane.as_ref().unwrap().block, "b2");
+            })
+            .unwrap();
+            owner
+                .update(cx, |ws, _, cx| {
+                    ws.restore_presenter(token, cx);
+                    assert!(ws.script_questions.queue.is_empty());
+                })
+                .unwrap();
+            rt.block_on(tests::receive_question_reply(&mut peer, &Answer::Cancelled));
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_float_asks_inline_unless_hidden_or_from_another_session() {
+    with_test_workspace_at(
+        module_path!(),
+        "a_float_asks_inline_unless_hidden_or_from_another_session",
+        "/lab/question.sock",
+        |owner, cx| {
+            tests::allow_local_questions();
+            owner
+                .update(cx, |ws, window, cx| {
+                    let (_rt, _, _peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                    let mut view = view();
+                    view["windows"][0]["layers"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"kind":"floating", "layer_id":"notes", "layout":{"block_id":"b3"},
+                "blocks":[{"block_id":"b3", "label":"Notes"}]}));
+                    show_test_snapshot(ws, view.clone());
+                    ask(ws, "fixture", "b3", window, cx);
+                    assert!(ws.has_script_question_card());
+                    ws.dismiss_palette(window, cx);
+                    ask(ws, "other", "b3", window, cx);
+                    assert!(ws.waiting_question_label().unwrap().ends_with("Pane b3"));
+                    ws.prompt_ended(ws.accepted_epoch(), &json!({"call_id":"question"}), cx);
+                    view["revision"] = json!(3);
+                    view["windows"][0]["layers"][1]["state"] = json!("minimized");
+                    show_test_snapshot(ws, view);
+                    ask(ws, "fixture", "b3", window, cx);
+                    assert!(ws.has_waiting_question());
+                    assert!(!ws.has_script_question_card());
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_background_pane_waits_without_changing_tabs_only_from_r74() {
+    with_test_workspace_at(
+        module_path!(),
+        "a_background_pane_waits_without_changing_tabs_only_from_r74",
+        "/lab/question.sock",
+        |owner, cx| {
+            tests::allow_local_questions();
+            owner
+                .update(cx, |ws, window, cx| {
+                    for revision in [73, 74] {
+                        let (_rt, _, _peer) = bootstrap_test_terminal_peer_with_revision(ws, revision);
+                        show_test_snapshot(ws, view());
+                        ask(ws, "fixture", "b2", window, cx);
+                        assert_eq!(ws.main_tab_id(), Some("one"));
+                        assert_eq!(ws.has_script_question_card(), revision == 73);
+                        if revision == 74 {
+                            assert!(ws.waiting_question_label().unwrap().ends_with("Lab Beta · Notes"));
+                            assert!(ws.open_waiting_question(window, cx));
+                        }
+                        ws.dismiss_palette(window, cx);
+                    }
+                })
+                .unwrap();
+        },
+    );
+}

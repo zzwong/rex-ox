@@ -73,6 +73,7 @@ pub(in crate::workspace) struct PresenterWindow {
     pub(super) focus: FocusHandle,
     pub(super) suspended: bool,
     pub(super) stage: Option<SurfaceKey>,
+    question_chip: bool,
     pub(super) held: HeldKeys,
     typed: Option<(Option<SurfaceTarget>, TypedBy)>,
     composition: Option<Option<SurfaceTarget>>,
@@ -158,6 +159,20 @@ impl PresenterWindow {
                     });
                 })
                 .detach();
+                if let Some(workspace) = owner.upgrade() {
+                    cx.observe(&workspace, move |this: &mut Self, workspace, cx| {
+                        let ws = workspace.read(cx);
+                        let key = SurfaceKey::Presenter(token);
+                        if ws.waiting_surface() == Some(key)
+                            || ws.question_on(key)
+                            || ws.surface_for(key).is_some_and(|s| s.question_card.is_some())
+                            || this.question_chip
+                        {
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                }
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
@@ -226,6 +241,7 @@ impl PresenterWindow {
                     focus,
                     suspended: false,
                     stage: None,
+                    question_chip: false,
                     held: HeldKeys::new(),
                     typed: None,
                     composition: None,
@@ -308,6 +324,9 @@ impl PresenterWindow {
             }
             return;
         }
+        if self.owner.upgrade().is_some_and(|owner| owner.read(cx).question_on(SurfaceKey::Presenter(self.token))) {
+            return;
+        }
         let code = terminal_keys::down_code();
         let scoped_repeat = code.is_some_and(|code| {
             if event.is_held {
@@ -327,6 +346,9 @@ impl PresenterWindow {
         }
         if !self.focus.is_focused(window) {
             return;
+        }
+        if let Some(key) = self.stage {
+            key.update(&self.owner, cx, |ws, _| ws.note_presenter_typing());
         }
         let starting_composition = composing && self.composition.is_none();
         let target = self.capture_input_target(starting_composition, cx);
@@ -434,7 +456,10 @@ impl Render for PresenterWindow {
         {
             let (overlays, edges) = owner.update(cx, |ws, cx| {
                 let edges = chrome::stage_edges(ws.settings.pane_style);
-                let overlays = ws.with_surface_in(key, window, |ws, window| ws.presenter_overlays(window, cx));
+                self.question_chip = ws.waiting_surface() == Some(key);
+                let overlays = ws.with_surface_in(key, window, |ws, window| {
+                    ws.presenter_overlays(window, self.marked.is_some() || self.composition.is_some(), cx)
+                });
                 (overlays.unwrap_or_default(), edges)
             });
             self.edges = edges;
