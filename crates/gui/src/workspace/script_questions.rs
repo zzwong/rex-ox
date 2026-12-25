@@ -1,12 +1,12 @@
 //! Script questions belong to the host and control connection that delivered them.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashSet, VecDeque},
     rc::Rc,
     time::{Duration, Instant},
 };
 
-use gpui_kit::{Context, InputPreference, KeystrokeEvent, Subscription, Task, Window};
+use gpui_kit::{Context, Focusable, InputPreference, KeystrokeEvent, Subscription, Task, Window};
 use rex_core::{
     control::{is_outcome_unknown, rpc_error_code},
     prompt::{self, Answer, Prompt},
@@ -15,14 +15,18 @@ use rex_core::{
 use serde_json::Value;
 
 use super::{Command, Link, SurfaceKey, Workspace, shortcut_with_physical};
-use crate::settings::{RemoteHost, Settings};
+use crate::{
+    history::Location,
+    settings::{RemoteHost, Settings},
+};
 
 mod placement;
 
 const WAITING_LIMIT: usize = 16;
 pub(super) const TYPING_WINDOW: Duration = Duration::from_secs(1);
 const QUESTION_PAUSE: Duration = Duration::from_millis(500);
-const ENDED: &str = "The question ended. Keys weren’t sent to the pane. Pause for half a second to resume typing.";
+const ENDED: &str =
+    "The question ended. Keys weren’t sent to the pane. Click or pause for half a second to resume typing.";
 const ENTER_GUARD: Duration = Duration::from_millis(300);
 const PERMISSION_CHECK: Duration = Duration::from_millis(250);
 const REFUSED: &str = "script questions are not allowed from this host";
@@ -90,7 +94,7 @@ struct Queue {
     waiting: VecDeque<Question>,
     shown: Option<Shown>,
     last_key: Option<Instant>,
-    interrupted: HashMap<SurfaceKey, Instant>,
+    withdrawn: Option<SurfaceKey>,
 }
 
 impl Queue {
@@ -119,6 +123,7 @@ impl Queue {
             return None;
         }
         let question = self.waiting.pop_front()?;
+        self.withdrawn = None;
         self.shown = Some(Shown {
             surface,
             pane: question.prompt.pane.clone(),
@@ -132,38 +137,27 @@ impl Queue {
         let matches = |c: &Call| &c.source == source && c.id == id;
         self.waiting.retain(|q| !matches(&q.call));
         if self.shown.as_ref().is_some_and(|shown| matches(&shown.call)) {
-            self.withdraw(Instant::now());
+            self.withdraw();
         }
     }
 
     // Only an external dismissal can surprise someone still typing an answer.
-    fn withdraw(&mut self, now: Instant) -> Option<Call> {
+    fn withdraw(&mut self) -> Option<Call> {
         let shown = self.shown.take().filter(|shown| shown.reply != ReplyState::Submitting)?;
-        self.interrupted.retain(|_, last| now.saturating_duration_since(*last) < QUESTION_PAUSE);
-        self.interrupted.insert(shown.surface, now);
+        self.withdrawn = Some(shown.surface);
         Some(Rc::unwrap_or_clone(shown.call))
-    }
-
-    fn swallow(&mut self, key: SurfaceKey, now: Instant) -> bool {
-        let Some(last) = self.interrupted.get_mut(&key) else { return false };
-        if now.saturating_duration_since(*last) >= QUESTION_PAUSE {
-            self.interrupted.remove(&key);
-            return false;
-        }
-        *last = now;
-        true
     }
 
     fn reconcile(&mut self, source: Option<&Source>, allowed: bool, now: Instant) -> Vec<Call> {
         self.waiting.retain(|q| q.call.live(source, now));
         if self.shown.as_ref().is_some_and(|shown| !shown.call.live(source, now)) {
-            self.withdraw(now);
+            self.withdraw();
         }
         if allowed {
             Vec::new()
         } else {
             // Revoking permission removes the question, but can't take back an answer already sent.
-            self.withdraw(now).into_iter().chain(self.waiting.drain(..).map(|q| q.call)).collect()
+            self.withdraw().into_iter().chain(self.waiting.drain(..).map(|q| q.call)).collect()
         }
     }
 
@@ -173,7 +167,7 @@ impl Queue {
 
     fn clear(&mut self) {
         self.waiting.clear();
-        self.withdraw(Instant::now());
+        self.withdraw();
     }
 
     fn calls(&self) -> impl Iterator<Item = &Call> {
@@ -224,12 +218,11 @@ impl ScriptQuestions {
         // A focused field can bind the same chord as Open Palette. Give the chip's
         // shortcut a chance before the field's action, but let panes resolve key modes first.
         let listener = cx.listener(move |ws, event: &KeystrokeEvent, window, cx| {
-            if ws.swallow_question_input(window, cx)
-                || (window.window_handle().window_id() == window_id
-                    && !ws.surface.focus.is_focused(window)
-                    && event.input_preference == InputPreference::KeyBindings
-                    && window.root::<Workspace>().flatten().is_some_and(|root| root.entity_id() == workspace)
-                    && ws.question_shortcut(event, window, cx))
+            if window.window_handle().window_id() == window_id
+                && !ws.surface.focus.is_focused(window)
+                && event.input_preference == InputPreference::KeyBindings
+                && window.root::<Workspace>().flatten().is_some_and(|root| root.entity_id() == workspace)
+                && ws.question_shortcut(event, window, cx)
             {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -245,22 +238,54 @@ impl ScriptQuestions {
     }
 }
 
+pub(super) struct QuestionPause {
+    target: Location,
+    last: Instant,
+}
+
 impl Workspace {
-    pub(super) fn swallow_question_input(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        let key = self
-            .script_questions
-            .queue
-            .interrupted
-            .keys()
-            .copied()
-            .find(|&key| self.surface_for(key).is_some_and(|s| s.window_handle == window.window_handle()));
-        let Some(key) = key else { return false };
-        if !self.script_questions.queue.swallow(key, Instant::now()) {
-            return false;
+    fn question_fallback(&self) -> Option<Location> {
+        let block = match self.surface.key {
+            SurfaceKey::Main => self.chosen_pane()?,
+            SurfaceKey::Presenter(token) => self.presenter_input_block(token)?,
+        };
+        Some(Location::new(self.shown_id(), self.stage_tab()?.id()?, block))
+    }
+
+    pub(crate) fn end_question_pause(&mut self) {
+        self.script_questions.queue.withdrawn.take_if(|key| *key == self.surface.key);
+        self.surface.question_pause = None;
+    }
+
+    fn paused_pane(&mut self, window: &Window, now: Instant) -> Option<&mut QuestionPause> {
+        let mut pause = self.surface.question_pause.take()?;
+        if now.saturating_duration_since(pause.last) >= QUESTION_PAUSE
+            || !window.is_window_active()
+            || !self.surface.focus.is_focused(window)
+            || self.shown_id() != pause.target.session
+        {
+            return None;
         }
-        match key {
-            SurfaceKey::Main => self.toast_wrapped(ENDED, false),
-            SurfaceKey::Presenter(token) => self.pane_window_notice(token, ENDED, false),
+        let target = self.question_fallback()?;
+        // Rex can withdraw the question before the view that removes its pane arrives.
+        if target != pause.target && self.snapshot().block(&pause.target.pane).is_some() {
+            return None;
+        }
+        pause.target = target;
+        Some(self.surface.question_pause.insert(pause))
+    }
+
+    pub(super) fn swallow_question_input(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let now = Instant::now();
+        let Some(pause) = self.paused_pane(window, now) else { return false };
+        pause.last = now;
+        match self.surface.key {
+            SurfaceKey::Main => {
+                // The first repeat of a discarded press can arrive after the pause expires.
+                self.clear_key_repeat();
+                self.toast_wrapped(ENDED, false);
+            }
+            SurfaceKey::Presenter(_) => self.surface.pane_window_notice = Some(ENDED),
         }
         cx.notify();
         true
@@ -516,8 +541,18 @@ impl Workspace {
         let now = Instant::now();
         self.reconcile_questions(now, false);
         if self.has_script_question_card() && !self.question_on(self.surface.key) {
+            let withdrawn = self.script_questions.queue.withdrawn.take_if(|key| *key == self.surface.key);
+            let editing = self.palette.as_ref().is_some_and(|p| p.input.read(cx).focus_handle(cx).is_focused(window));
             self.dismiss_palette(window, cx);
+            if withdrawn.is_some()
+                && editing
+                && let Some(target) = self.question_fallback()
+            {
+                self.surface.question_pause = Some(QuestionPause { target, last: now });
+            }
         }
+        // A change of target ends the pause even if the user returns before typing again.
+        self.paused_pane(window, now);
         let Some(head) = self.script_questions.queue.waiting.front() else {
             self.schedule_question_check(cx);
             return;

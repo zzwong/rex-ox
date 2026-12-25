@@ -175,7 +175,7 @@ impl Workspace {
             return;
         }
         let dispatch = self.handle_shortcut_ordinary(ev, physical, composing, window, cx);
-        if dispatch == KeyDispatch::Taken {
+        if dispatch == KeyDispatch::Taken || self.pause_pane_key(ev, window, cx) {
             return;
         }
         if !composing

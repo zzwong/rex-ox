@@ -334,6 +334,10 @@ impl Workspace {
             Outcome::Scoped | Outcome::Blocked => ServerKey::Terminal,
             Outcome::Wait { .. } | Outcome::Swallow => ServerKey::Taken,
             Outcome::Run { action, args, mode } => {
+                if action == "pane.send_key" && self.pause_pane_key(ev, window, cx) {
+                    self.key_state.finish_binding(mode);
+                    return ServerKey::Taken;
+                }
                 // The hints are for the sequence and the one-shot mode the key
                 // is bound in, so both go on waiting for a key they list.
                 if action == crate::hints::SHOW_KEY_HINTS {
@@ -345,6 +349,7 @@ impl Workspace {
                 self.key_state.finish_binding(mode);
                 ServerKey::Taken
             }
+            Outcome::Forward { .. } if self.pause_pane_key(ev, window, cx) => ServerKey::Taken,
             Outcome::Forward { prefix, key, .. } => ServerKey::forward(ev, physical, &key, &prefix, composing),
         }
     }
@@ -803,7 +808,7 @@ impl Workspace {
             return;
         }
         let dispatch = self.handle_presenter_shortcut(ev, physical, composing, window, cx);
-        if dispatch == KeyDispatch::Taken {
+        if dispatch == KeyDispatch::Taken || self.pause_pane_key(ev, window, cx) {
             return;
         }
         if !composing
@@ -872,6 +877,15 @@ impl Workspace {
             }
             Route::Ignore => {}
         }
+    }
+
+    pub(super) fn pause_pane_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if is_modifier(&ev.keystroke.key) || !self.swallow_question_input(window, cx) {
+            return false;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        true
     }
 
     fn remember_presenter_typed_key(
@@ -1259,6 +1273,9 @@ impl Workspace {
         if !self.overlay_has_keys(window, cx)
             && (self.onboarding_tab(back, window, cx) || self.presented_stage_tab_key(window, cx))
         {
+            return;
+        }
+        if self.swallow_question_input(window, cx) {
             return;
         }
         let key = rex_core::keys::RexKey {

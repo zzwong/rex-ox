@@ -35,6 +35,13 @@ impl Shortcuts {
         *self = Self { scoped_keys, ..Self::default() };
     }
 
+    pub(super) fn reserve_repeats(&mut self, event: &KeyDownEvent) {
+        if let Some(code) = terminal_keys::down_code() {
+            self.scoped_keys.remove(&code);
+        }
+        self.repeat = Some((event.keystroke.key.clone(), None));
+    }
+
     /// None skips fallback shortcuts and goes straight to native pane input.
     fn resolve(&mut self, ws: &Workspace, ev: &KeyDownEvent, pane: Option<Token>) -> Option<PressBinding> {
         let key = &ev.keystroke.key;
@@ -561,7 +568,8 @@ impl Workspace {
             .chain(notice)
             .chain(menu)
             .collect();
-        if self.has_waiting_question() || self.surface.question_card.is_some() {
+        if self.has_waiting_question() || self.surface.question_card.is_some() || self.surface.question_pause.is_some()
+        {
             self.with_question_palette(cx, |ws, cx| {
                 ws.settle_surface_question(typing, window, cx);
                 if ws.has_script_question_card() {

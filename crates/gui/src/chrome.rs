@@ -452,6 +452,7 @@ impl Render for Workspace {
             }))
             // A child may stop the press before it bubbles here.
             .capture_any_mouse_down(cx.listener(|ws, _: &MouseDownEvent, _, cx| {
+                ws.end_question_pause();
                 if ws.key_hints.take().is_some() {
                     cx.notify();
                 }

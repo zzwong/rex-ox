@@ -237,6 +237,59 @@ fn a_pane_question_uses_the_tab_window_and_cancels_on_restore() {
 }
 
 #[::core::prelude::v1::test]
+fn a_tab_window_protects_its_pane_but_not_the_next_question() {
+    use gpui_kit::{AppContext, Keystroke};
+    crate::workspace::tests::with_test_clipboard_workspace_at(
+        module_path!(),
+        "a_tab_window_protects_its_pane_but_not_the_next_question",
+        "/lab/question.sock",
+        |owner, app| {
+            tests::allow_local_questions();
+            let (_rt, _peer, presenter, key) = app.update(|cx| {
+                owner
+                    .update(cx, |ws, _, cx| {
+                        let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                        show_test_snapshot(ws, view());
+                        let presenter = ws.open_test_presenter("two", cx);
+                        (rt, peer, presenter, SurfaceKey::Presenter(ws.presented_tab("two").unwrap()))
+                    })
+                    .unwrap()
+            });
+            app.update(|cx| cx.update_window(presenter, |_, window, _| window.activate_window()).unwrap());
+            app.run_until_parked();
+            let type_key = |app: &mut gpui_kit::TestApp, text| {
+                app.update(|cx| {
+                    cx.update_window(presenter, |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        window.dispatch_keystroke(Keystroke::parse(text).unwrap(), cx);
+                    })
+                    .unwrap();
+                })
+            };
+            for text in ["d", "z"] {
+                app.update(|cx| owner.update(cx, |ws, window, cx| ask(ws, "fixture", "b2", window, cx)).unwrap());
+                type_key(app, text);
+                app.update(|cx| {
+                    owner
+                        .update(cx, |ws, _, cx| {
+                            let card = ws.surface_for(key).unwrap().question_card.as_ref().unwrap();
+                            assert_eq!(card.query(cx), text);
+                            ws.prompt_ended(ws.accepted_epoch(), &json!({"call_id":"question"}), cx);
+                        })
+                        .unwrap()
+                });
+                type_key(app, "q");
+                app.update(|cx| {
+                    let ws = owner.read(cx).unwrap();
+                    assert_eq!(ws.surface_for(key).unwrap().pane_window_notice, Some(ENDED));
+                    assert!(ws.surface.question_pause.is_none());
+                });
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_presenter_waits_for_typing_and_leaves_the_main_editor_alone() {
     use gpui_kit::{AppContext, Focusable};
     with_test_workspace_at(

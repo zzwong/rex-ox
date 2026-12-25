@@ -216,6 +216,7 @@ impl PresenterWindow {
                                     ws.surface.window_active = active;
                                     ws.reset_cursor_blink_at(Instant::now());
                                     if !active {
+                                        ws.end_question_pause();
                                         ws.surface.link_ctrl = false;
                                         ws.cancel_geometry_capture();
                                     }
@@ -347,6 +348,11 @@ impl PresenterWindow {
             return;
         }
         if !self.focus.is_focused(window) {
+            return;
+        }
+        let surface = SurfaceKey::Presenter(self.token);
+        if surface.update(&self.owner, cx, |ws, cx| ws.pause_pane_key(event, window, cx)) == Some(true) {
+            self.shortcuts.reserve_repeats(event);
             return;
         }
         self.last_pane_key = Some(Instant::now());
@@ -496,6 +502,11 @@ impl Render for PresenterWindow {
             .bg(color(theme.bg))
             .text_color(color(theme.text))
             .key_context("RawTab")
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if let Some(key) = this.stage {
+                    key.update(&this.owner, cx, |ws, _| ws.end_question_pause());
+                }
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .capture_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
@@ -597,7 +608,7 @@ impl EntityInputHandler for PresenterWindow {
         let (keys, prefix) = TypedBy::commit(by, text);
         let surface = SurfaceKey::Presenter(self.token);
         let _ = self.owner.update(cx, |ws, cx| {
-            if !text.is_empty() && ws.swallow_question_input(window, cx) {
+            if !text.is_empty() && ws.with_surface(surface, |ws| ws.swallow_question_input(window, cx)) == Some(true) {
                 return;
             }
             if !pressed && ws.refuse_during_directional_hold(surface, directional_hold::TEXT_NOT_SENT, cx) {

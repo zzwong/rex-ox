@@ -6,6 +6,8 @@ use crate::workspace::tests::{
     TestPeer, test_workspace_root_at, with_test_clipboard_workspace_at, with_test_workspace, with_test_workspace_at,
 };
 
+mod pause;
+
 #[::core::prelude::v1::test]
 fn reply_prepared_before_reconnect_is_not_written_on_the_new_socket() {
     use futures::StreamExt;
@@ -586,7 +588,7 @@ fn a_withdrawn_question_keeps_the_next_keys_out_of_the_pane() {
                     })
                     .unwrap()
             });
-            type_keys(owner, app, &["q", "enter", "ctrl-shift-p"]);
+            type_keys(owner, app, &["q", "enter", "tab"]);
             app.update(|cx| {
                 let ws = owner.read(cx).unwrap();
                 assert!(ws.palette.is_none());
@@ -751,7 +753,7 @@ fn add(q: &mut Queue, s: &Source, id: &str, overlay: bool, now: Instant) -> Resu
 }
 
 #[test]
-fn only_an_interrupted_editor_waits_for_a_half_second_pause() {
+fn only_an_interrupted_editor_marks_its_surface_for_a_pause() {
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
     let key = SurfaceKey::Main;
@@ -761,16 +763,14 @@ fn only_an_interrupted_editor_waits_for_a_half_second_pause() {
     add(&mut q, &s, "waiting", false, start).unwrap();
     q.open(true, false, start).unwrap();
     q.end(&s, "waiting");
-    assert!(!q.swallow(key, start));
+    assert_eq!(q.withdrawn, None);
     q.reconcile(None, false, start);
-    assert!(q.swallow(key, at(80)));
-    assert!(q.swallow(key, at(579)));
-    assert!(!q.swallow(key, at(1079)));
+    assert_eq!(q.withdrawn, Some(key));
     add(&mut q, &s, "sending", false, at(1100)).unwrap();
     q.open(true, false, at(1100)).unwrap();
     q.shown.as_mut().unwrap().reply = ReplyState::Submitting;
     q.end(&s, "sending");
-    assert!(!q.swallow(key, at(1101)));
+    assert_eq!(q.withdrawn, None);
 }
 
 #[test]

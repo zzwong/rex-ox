@@ -156,6 +156,7 @@ pub struct Surface {
     pub(super) initial_layer_pane: Option<String>,
     pub(super) pane_window_notice: Option<&'static str>,
     pub(super) question_card: Option<Box<crate::palette::Palette>>,
+    pub(super) question_pause: Option<super::script_questions::QuestionPause>,
     /// The key-down whose input method commit is still pending.
     pub(super) typed_by: Option<TypedBy>,
 
@@ -257,6 +258,7 @@ impl Surface {
             initial_layer_pane: None,
             pane_window_notice: None,
             question_card: None,
+            question_pause: None,
             mouse_reports: Default::default(),
             last_click: None,
             last_find: String::new(),
