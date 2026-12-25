@@ -86,9 +86,8 @@ it.
 ## Repeat the comparison
 
 Apply the [lab patch](lab-scroll-momentum.patch) in a disposable checkout
-that contains this record, using the [lab prerequisites](lab.md), and build
-a release `rex-gui` with `terminal-bench` and the pinned Zig version from
-`mise.toml`:
+of `d7aa604e`. Use the [lab prerequisites](lab.md) and build a release
+`rex-gui` with `terminal-bench` and the Zig version pinned in `mise.toml`:
 
 ```sh
 git apply /path/to/lab-scroll-momentum.patch

@@ -14,16 +14,16 @@ releases, see [stable recipe pins][pins].
 ### Changed
 
 - Both clients now offer Rex API revisions r20 to r73. They use r73 with Rex 1.1.0-snapshot.3811 and 1.1.0-snapshot.3842, r69 with 1.1.0-preview.4, and r31 with stable Rex Server 1.0.1. From r72, **Settings > Shortcuts** in `rex-gui` shows titles instead of internal names for more file browser and viewer actions that you bind to a single key in `init.lua`, and holding a key sequence that moves the file browser's selection repeats the move.
-- At Rex API r73, a script that asks a question while `rex-gui` or `rex-tui` has no room for it gets `busy`, as on older servers. With Rex 1.1.0-snapshot.3811, it got `unsupported` before.
+- At Rex API r73, if `rex-gui` or `rex-tui` has no room for a question, the script gets `busy` unless another app takes the question. With Rex 1.1.0-snapshot.3811, it got `unsupported` before.
 
 ### Fixed
 
 - In `rex-gui`, a shortcut you record in **Settings > Shortcuts** for **Clear Terminal**, **Reset Terminal**, **More Opaque Window** or **More Translucent Window** works in the main window, and the pane menu shows the keys of the first two. Before, the key went to the program in the pane.
 - `rex-gui` offers **Clear Terminal** and **Reset Terminal** only on terminal panes. On other panes, such as Rex's file browser, the pane menu shows them disabled, and the command or its shortcut shows a short notice. Before, the menu offered them there too, but they cleared nothing.
-- In `rex-gui`, what you type right after a key sequence from `init.lua` reaches the text field that the sequence opens in the pane, such as one in a Lua block. This also works while another action is still running, and while a tab or pane has its own window. Before, Rex held the text back, or some of it was lost. Through Rex API r69, and in a pane that another host runs, `rex-gui` can refuse such a sequence with a notice right after a reconnect, until the session is attached again.
+- In `rex-gui`, what you type right after a key sequence from `init.lua` reaches the text field that the sequence opens in the pane, such as one in a Lua block. This also works while another action is still running, and while a tab or pane has its own window. Before, Rex held the text back, or some of it was lost. Rex 1.1.0-snapshot.3842 asks some of these questions in the app instead, such as the new name for **Rename**. Wait until the question opens before you type. Through Rex API r69, and in a pane that another host runs, `rex-gui` can refuse such a sequence with a notice right after a reconnect, until the session is attached again.
 - In `rex-gui`, a key sequence after a click no longer runs a pane action in the pane you left or ahead of keys still waiting for the click. If the destination is unclear or the action would run out of order, `rex-gui` shows a notice instead.
-- In `rex-gui`, an action that repeats while you hold its key stops when you let go, also on a slow connection. Before, the repeats piled up and kept running.
-- When Rex refuses an action of the file browser, the viewer or a Lua block, `rex-gui` shows the action's title and Rex's reason, such as "Show View: No view was given." Before, the notice began with an error code.
+- In `rex-gui`, an action that repeats while you hold its key no longer piles up on a slow connection and runs on after you let go. A repeat that was already sent can still take effect.
+- When Rex refuses a file browser, viewer or Lua block action, `rex-gui` shows its title, if any, with Rex's reason, such as "Show View: No view was given." Before, the notice began with an error code.
 
 ## [1.10.0] - 2026-12-24
 

@@ -12,8 +12,9 @@ the client range and says when the server did not report its range. If
 panel](desktop-app.md#startup-recovery) shows the server's range when it
 reports one below the client floor. Stable Rex Server
 1.0.1 advertises r0–r31 and selects r31 with both clients. A client capped
-at r30 selects r30. Rex 1.1.0-snapshot.3811 advertises r0–r73 and selects
-r73. Rex 1.1.0-snapshot.3779 and 1.1.0-preview.4 advertise r0–r69 and
+at r30 selects r30. Rex 1.1.0-snapshot.3842 offers r0–r74 and
+1.1.0-snapshot.3811 offers r0–r73. Both clients use r73 with either build.
+Rex 1.1.0-snapshot.3779 and 1.1.0-preview.4 advertise r0–r69 and
 select r69. Rex 1.1.0-snapshot.3750 selects r67, and 1.1.0-preview.3
 selects r65.
 Rex 1.1.0-preview.1, 1.1.0-snapshot.3518 and
@@ -388,7 +389,7 @@ compare the behavior with preview.4.
 | --- | --- |
 | r10 | Optional Tailscale `control_url`. Ignored; no new calls or capability gates are needed. |
 | r11 | The terminal's `upload_begin` stops failing with `revision_too_low`. |
-| r12 | `server.status` and `session.bootstrap` gain `listeners`. Server Details and Add Remote Host's Test show `server.status` listeners; `session.bootstrap` listeners are ignored. |
+| r12 | `server.status` and `session.bootstrap` gain `listeners`. **Settings > Server > Details** and **Test** in **Add Remote Host** show `server.status` listeners; `session.bootstrap` listeners are ignored. |
 | r13 | The terminal's `download_begin` becomes available. |
 | r14 | Nothing in those calls and events. |
 | r15 | The terminal's `ports` becomes available. |
@@ -433,7 +434,7 @@ compare the behavior with preview.4.
 | r54 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the server's notes, r54 adds `GET /api/net/dial`, a local HTTP route that connects a client through a network plugin. The route is outside the control connection, so a pinned control peer cannot show the revision. Neither client dials. |
 | r55 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the server's notes, a response to a request with `forwarded_for` lists the data tickets the method issued in `issued_tickets`, and each ticket belongs to the named client. On snapshot.3468 a forwarded terminal `upload_begin` issued tickets with the same members at r52 through r55. Neither client sends `forwarded_for`. |
 | r56 | Nothing in those calls and events. According to the server's notes, a `data.connect` with `forwarded_for` lists its ticket in `issued_tickets`, and the server chooses the stream's channel nonce when it issues the ticket. The 1.1.0 builds list that ticket with the same members at r55, r56 and r57; snapshot.3468 lists none at r54 or r55. A `data.connect` without `forwarded_for` lists no tickets at any pin. Neither client sends `forwarded_for`. |
-| r57 | `device_policy` in `server.status` and in the `server_status` of `session.bootstrap` adds the rule `network_plugins`, and the description of `listeners` says the list can shrink while the server runs. Neither client reads `device_policy` apart from `pairing`, and **Server Details** reads `listeners` again each time it loads. The 1.1.0 servers also close an extra listener that the device policy turns off, at every pin. See [Device policy on 1.1.0 servers](#device-policy-on-110-servers). |
+| r57 | `device_policy` in `server.status` and in the `server_status` of `session.bootstrap` adds the rule `network_plugins`, and the description of `listeners` says the list can shrink while the server runs. Neither client reads `device_policy` apart from `pairing`, and **Settings > Server > Details** reads `listeners` again each time it loads. The 1.1.0 servers also close an extra listener that the device policy turns off, at every pin. See [Device policy on 1.1.0 servers](#device-policy-on-110-servers). |
 | r58 | `block_creator.list` adds `open` claims; observed from r58 on snapshot.3750. Neither client reads them. |
 | r59 | `session.open_items` places a block beside the opener. On snapshot.3750 it returns `revision_too_low` through r58 and opens a viewer from r59. Neither client calls it. |
 | r60 | The notes add the built-in viewer as a fallback; snapshot.3750 already lists the flavor at r57 and opens it at r59. Both clients use its terminal UI. |
@@ -446,7 +447,7 @@ compare the behavior with preview.4.
 | r67 | According to the notes, two local HTTP routes let a server open the guest connection on behalf of a client. Neither client uses guest access. The lab did not open a guest connection. |
 | r68 | `server.focus_history.reverse` is the new name for `focus_history.reverse`. **Navigate Back** and drag focus restoration in `rex-gui` use the new name from r68. `rex-tui` still uses the alias. |
 | r69 | `client.keymap` marks a binding that belongs to a block type with `block_type`. `rex-gui` leaves that key to a pane of that type and skips the binding elsewhere. `rex-tui` does not read `client.keymap`. For a key the user bound, `rex-gui` also reads the `action` metadata of block methods. Neither client uses their `keys`. See [Block keys from r69](#block-keys-from-r69). |
-| r70 | According to the notes, `client.action` can run a block action without an argument it needs. The block then asks for it in the pane, and the reply doesn't wait for the answer. `client.keymap` stops warning about a key sequence or mode key bound without that argument. The `shortcuts` action also opens the block's help view. While a Lua block waits for an answer, another `client.action` fails with `conflict`. In the lab, r69 and r70 didn't differ. Snapshot.3811 did all of this at r69 through r73, and preview.4 did none of it at r69. `block.method` refused a missing argument on both builds at every pin. `rex-gui` relies on this from r70. See [Block keys from r69](#block-keys-from-r69). `rex-tui` doesn't send `client.action`. |
+| r70 | According to the notes, `client.action` can run a block action without an argument it needs. The block then asks for it, and the reply doesn't wait for the answer. `client.keymap` stops warning about a key sequence or mode key bound without that argument. The `shortcuts` action also opens the block's help view. While a Lua block waits for an answer, another `client.action` fails with `conflict`. In the lab, r69 and r70 didn't differ. Snapshot.3811 did all of this at r69 through r73, and preview.4 did none of it at r69. `block.method` refused a missing argument on both builds at every pin. `rex-gui` relies on this from r70. See [Block keys from r69](#block-keys-from-r69). `rex-tui` doesn't send `client.action`. |
 | r71 | According to the notes, only terminal blocks have `clear` and `reset`. In the lab, calling either on a file browser, a viewer or a Lua block returned `{}` at r69 and r70 and `method_not_found` from r71. An accepted call did nothing on snapshot.3811 and redrew the pane on preview.4. Snapshot.3811 left both methods out of the descriptions of those blocks at every pin, and preview.4 listed them. Terminal blocks didn't change. `rex-gui` offers **Clear Terminal** and **Reset Terminal** only on terminal panes, at every revision. `rex-tui` has neither command. |
 | r72 | According to the notes, the description of a block type gives each method one list of `actions`, and the method's `action` is gone. `no_palette` marks an action that is only useful as a key. An entry in `keys` names an action and has no `title` or `args`. In the lab, the built-in types had 53 actions. The lists held 30 of them at r69 through r71 and all 53 from r72, 18 with `no_palette`. Of the 84 built-in entries in `client.keymap`, those with a `title` rose from 30 to 53, with `args` from 54 to 84 and with `repeats` from 2 to 14. `rex-gui` finds a key's action in `actions`, and in `action` below r72. It takes the titles of single keys in **Settings > Shortcuts** and the repeats of held key sequences from `client.keymap`. That page lists a key sequence by the action's internal name. Neither client lists these actions in a palette, so neither reads `no_palette`. `rex-tui` reads none of these members. |
 | r73 | According to the notes, an action without fixed arguments accepts `args` even if its name isn't its method's, and `client.keymap` lists their schema. A key for a method that has actions gets a `block_type`. A single key that gives `args` to an action with fixed ones is left out, with a diagnostic. In the lab, r72 and r73 didn't differ. Snapshot.3811 accepted such `args` and left out such a key at r69 through r73, and preview.4 did neither. The schema appeared from r72. The `block_type` was there at every pin and on preview.4. No built-in action has another name than its method, so only Lua blocks and plugins are affected. A key that is left out runs nothing in any client until `init.lua` is corrected. `rex-gui` shows the diagnostic, and the key goes to the pane as typing. On preview.4 the same key ran the action with its fixed arguments. `rex-tui` doesn't read `client.keymap`. |
@@ -626,16 +627,14 @@ pressed:
   once, even if the binding supplies arguments or a direct call on another
   host is still running. Rex keeps it in order with typing. Other server
   actions use the queue for ordered requests.
-- Through r69, and at every revision on a pane that another host runs, an
-  action of the pane's own type goes out as a direct `block.method` call.
-  `rex-gui` makes the call when the binding has no arguments and the
-  `actions` that `block_creator.list` gives for the pane's type include the
-  action. It adds any arguments Rex fixed for the action. The call goes out
-  once, outside the queue for ordered requests. All other server actions go
-  out as `client.action`.
+- Through r69, and at any revision on a pane another host runs, `rex-gui`
+  can call a listed action of the focused pane directly if the binding has
+  no arguments. It checks `actions` and the method's `action` in
+  `block_creator.list`. It sends `block.method` once with any arguments Rex
+  fixed for the action. Other server actions use `client.action`.
 
-Every action chosen from the command palette goes out as `client.action`. On
-an attached session, so does a pane's own action while the list isn't fresh,
+Server actions chosen from the command palette use `client.action`. On an
+attached session, so does a pane's own action while the list isn't fresh,
 because a plugin reload can change what the action runs. A `client.action`
 request goes out on the connection it was chosen on or not at all. If that
 connection is replaced first, the user gets a notice.
@@ -652,12 +651,16 @@ try. When another server ran the pane, the same build at r73 gave no answer
 and held the key while the field was open.
 
 From r70 a key can also run an action without an argument that the action
-needs. The block then asks for it. On snapshot.3811 at r73, sequences opened
-the field of **Rename** and **Filter This Folder** in the file browser, of
-**Filter List** in a viewer on a folder, and of a Lua method that asks for
-its missing argument, and the text typed next went into it. An action that
-doesn't ask shows Rex's reason, such as "Go to Folder needs the path of a
-folder." Rex refuses a direct call without the argument.
+needs. The block then asks for it. On snapshot.3842, **Rename** and a Lua
+block's `self:input` can ask in the app even at r73. The question can wait
+in **Question from**. Wait for the field before typing.
+
+On snapshot.3811 at r73, sequences opened fields in the file browser
+(**Rename** and **Filter This Folder**), a folder viewer (**Filter List**)
+and a Lua method that asks for its missing argument. The text typed next
+went into the field. An action that doesn't ask shows Rex's reason, such as
+"Go to Folder needs the path of a folder." Rex refuses a direct call without
+the argument.
 
 While a Lua block waits for an answer to its own question, Rex refuses
 another `client.action` on that block with `conflict`, and the notice says
@@ -701,16 +704,17 @@ From r70 an action pressed right after a reconnect goes out at once. If
 Rex resumed the client, the action runs. If not, Rex refuses it until the
 session is attached again, as it does for every other server action.
 
-A refusal shows the action's title and Rex's reason. If Rex reports a
-timeout, the notice asks the user to check for changes before trying again.
+A refusal shows the action's title, if any, and Rex's reason. On a timeout,
+the notice asks the user to check for changes before trying again.
 
 A held key runs its action again when Rex marks the action with `repeats`.
 `rex-gui` skips a repeat while the same `client.action` request waits for
-its turn or its answer, so that repeats can't pile up on a slow connection
-and run on after the key is released. A new press always goes out. In an X11
-lab on snapshot.3811 at r73, with 300 ms of delay each way, a sequence held
-for two seconds moved a viewer to the fourth file of a folder and the file
-browser's selection to the fifth. Both stayed there after the release.
+its turn or its answer. A repeat already sent can still take effect after
+release. The repeat filter lets a new press through, but a full direct-call
+queue can drop it. In an X11 lab on snapshot.3811 at r73, with 300 ms of
+delay each way, a sequence held for two seconds moved a viewer to the fourth
+file of a folder and the file browser's selection to the fifth. Both stayed
+there after the release.
 
 ### Direct calls
 
@@ -761,10 +765,9 @@ and preview.4.
 
 Known limits:
 
-- Snapshot.3811 answers `client.action` early at r69 too, but a client can't
-  tell it from a server that doesn't. With `rex-gui` capped at r69, a
-  sequence for **Rename** is refused there, because the direct call lacks
-  the new name.
+- With `REX_OX_API_REVISION=69` on snapshot.3811 or snapshot.3842, a
+  sequence for **Rename** is refused, because the direct call lacks the new
+  name. Remove the cap to use r73.
 - From r70, an action that works for a while holds back typing and focus
   changes in every pane until it asks for text or ends.
 - Below r69, a sequence bound to an action that is not in `actions` uses
@@ -1483,8 +1486,8 @@ r72 as the network plugin probe does.
 its `pairing` rule for the **Pair Device** sheet. Unit tests in rex-core
 and rex-gui add `network_plugins` rules in several shapes, one of them
 unknown, and check that the parsed status and the pairing policy don't
-change. **Server Details** reads `listeners` again each time it loads, so
-a reload drops a closed listener.
+change. **Settings > Server > Details** reads `listeners` each time it
+loads, so a reload drops a closed listener.
 
 ## Undo Close arguments
 
@@ -2641,9 +2644,9 @@ the clipboard only through **Copy Link** and is cleared when the sheet ends
 if unchanged. The API Console still refuses `server.pairing.*`, strips the
 `pairing` member from manual status and bootstrap replies, and points to
 **Settings > Server**.
-Bootstrap, Server Details, host Test and the Tailscale alert reader keep
-projecting their existing fields even when a synthetic reply contains a
-pending request or known or unknown pairing state. A synthetic
+Bootstrap, **Settings > Server > Details**, host **Test** and the Tailscale
+alert reader keep projecting their existing fields even when a synthetic
+reply contains a pending request or known or unknown pairing state. A synthetic
 `paired_device` principal with transport `pairing` does not pass the
 `peer`/`unix` check for `rex open`, even if it claims CLI origin. Ordinary
 GUI Remote Control still uses the configured grant for the server
