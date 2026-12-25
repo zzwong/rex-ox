@@ -35,7 +35,8 @@ impl Fixture {
                     json!({"split":{"direction":"horizontal","before":{"block_id":"b1"},"after":{"block_id":"b2"}}});
                 layer["blocks"][0]["creator_name"] = json!(FS);
                 layer["blocks"].as_array_mut().unwrap().push(json!({
-                    "block_id":"b2", "flavor":session::SHELL_FLAVOR, "ui":["terminal"],
+                    "block_id":"b2", "creator_name":"com.superlogical.terminal", "flavor":session::SHELL_FLAVOR,
+                    "ui":["terminal"],
                 }));
                 show_test_snapshot(ws, view);
                 for id in ["b1", "b2"] {
