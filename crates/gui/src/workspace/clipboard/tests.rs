@@ -100,12 +100,11 @@ impl Peer {
     }
 
     fn expect_no_subscription(&mut self) {
-        if let Some(req) =
+        while let Some(req) =
             self.rt.block_on(async { tokio::time::timeout(Duration::from_millis(50), self.socket.next()).await.ok() })
         {
             let req: Value = serde_json::from_str(req.unwrap().unwrap().into_text().unwrap().as_str()).unwrap();
-            assert_eq!(req["method"], "help.all");
-            self.expect_quiet();
+            assert_reconnect_read(req["method"].as_str().unwrap());
         }
     }
 
@@ -115,6 +114,11 @@ impl Peer {
                 .block_on(async { tokio::time::timeout(Duration::from_millis(50), self.socket.next()).await.is_err() })
         );
     }
+}
+
+/// A reconnect sends these reads whatever the clipboard waits for.
+fn assert_reconnect_read(method: &str) {
+    assert!(matches!(method, "help.all" | "block_creator.list"), "unexpected request: {method}");
 }
 
 fn open_fixture(handle: WindowHandle<Workspace>, peer: &Peer, cx: &mut App) -> Entity<Workspace> {
@@ -899,7 +903,7 @@ fn clipboard_recovery_waits_for_proof_only_without_continuity() {
                     match req["method"].as_str().unwrap() {
                         "client.keymap" => break (req, subscribed),
                         "session.attach_all" if resumes == [true] => subscribed = true,
-                        method => assert_eq!(method, "help.all"),
+                        method => assert_reconnect_read(method),
                     }
                 }
             };
@@ -908,7 +912,7 @@ fn clipboard_recovery_waits_for_proof_only_without_continuity() {
                 if req["method"] == "session.attach_all" {
                     break;
                 }
-                assert_eq!(req["method"], "help.all");
+                assert_reconnect_read(req["method"].as_str().unwrap());
             };
             let (keymap, subscribed) = recover(app, &mut peer, &[true]);
             if !subscribed {
@@ -1035,7 +1039,7 @@ fn clipboard_recovery_reply_order(name: &str, newer_first: bool) {
             let request = peer.next_request();
             match request["method"].as_str().unwrap() {
                 "client.keymap" => break request,
-                method => assert_eq!(method, "help.all"),
+                method => assert_reconnect_read(method),
             }
         };
         let recovery = next_keymap(&mut peer);
@@ -1066,7 +1070,7 @@ fn clipboard_recovery_reply_order(name: &str, newer_first: bool) {
             let request = peer.next_request();
             match request["method"].as_str().unwrap() {
                 "session.attach_all" => break,
-                method => assert_eq!(method, "help.all"),
+                method => assert_reconnect_read(method),
             }
         }
         if !newer_first {
