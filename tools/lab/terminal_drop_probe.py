@@ -353,7 +353,7 @@ def capabilities(peer, lab, local, *, pre_copy):
     methods = {row["invoke"]["method"] for block_type in catalog["block_types"] for row in block_type["methods"]}
     offered = {method: method in methods for method in (DROP, FS_DROP, FS_DRAG)}
     require(offered[DROP] == (peer.revision != 31), "unexpected terminal drop catalog entry")
-    # Builds from 1.1.0-snapshot.3750 also accept dragged text, at every pin from r49.
+    # Builds from 1.1.0-snapshot.3750 also accept dragged text.
     kinds = ["file", "directory", "text/plain"] if peer.maximum >= 67 else ["file", "directory"]
     require(row.get("drop") == (kinds if peer.revision >= 49 else None), "unexpected drop list on the terminal row")
     before = pane.fs()
