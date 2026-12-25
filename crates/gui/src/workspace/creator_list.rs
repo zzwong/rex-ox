@@ -83,8 +83,7 @@ impl Workspace {
     }
 
     pub(crate) fn on_creator_changed(&mut self, seq: u64, connection: u64) {
-        let Some(revision) = self.current_control_revision() else { return };
-        if let Some(fetch) = self.creators.note_creator_changed(connection, revision, Some(seq)) {
+        if let Some(fetch) = self.creators.note_creator_changed(connection, Some(seq)) {
             self.launch_creator_fetch(fetch);
         }
     }

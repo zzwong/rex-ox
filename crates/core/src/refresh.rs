@@ -97,9 +97,9 @@ impl CreatorCache {
         Some(self.start_fetch(Some(notice)))
     }
 
-    /// Handles `creator_changed` below r43, where the list has no generation to compare.
-    pub fn note_creator_changed(&mut self, connection: u64, revision: u64, seq: Option<u64>) -> Option<CreatorFetch> {
-        if revision >= CREATOR_GENERATION_REVISION || self.connection != Some(connection) {
+    /// Handles `creator_changed`, the only notice below r43. From r43 it comes about 250 ms before the new generation.
+    pub fn note_creator_changed(&mut self, connection: u64, seq: Option<u64>) -> Option<CreatorFetch> {
+        if self.connection != Some(connection) {
             return None;
         }
         let notice = Notice { generation: None, seq };
@@ -354,10 +354,22 @@ mod tests {
         let fetch = cache.ensure_fetch(1, 42).expect("first read");
         cache.finish(fetch, Some(1), Ok(list(None, "example.lab.pane")));
         assert!(cache.note_block_creators_changed(1, 42, 2, Some(2)).is_none());
-        let fetch = cache.note_creator_changed(1, 42, Some(3)).expect("reload refreshes below r43");
+        let fetch = cache.note_creator_changed(1, Some(3)).expect("reload refreshes below r43");
         let finished = cache.finish(fetch, Some(4), Ok(list(None, "example.lab.other")));
         assert!(finished.applied && finished.follow_up.is_none());
-        assert!(cache.note_creator_changed(1, 47, Some(5)).is_none());
+    }
+
+    #[test]
+    fn a_reload_event_puts_the_list_in_doubt_before_its_generation_changes() {
+        let mut cache = applied_cache(1);
+        assert!(cache.note_creator_changed(2, Some(2)).is_none(), "another connection");
+        let read = cache.note_creator_changed(1, Some(2)).expect("a plugin reloaded");
+        assert!(cache.fresh_list(1).is_none());
+        assert!(cache.note_creator_changed(1, Some(3)).is_none(), "a second session's event shares the read");
+        let finished = cache.finish(read, Some(3), Ok(list(Some(1), "example.lab.other")));
+        assert!(finished.applied && finished.follow_up.is_none());
+        assert_eq!(cache.fresh_list(1), Some(&list(Some(1), "example.lab.other")));
+        assert!(cache.note_block_creators_changed(1, 47, 2, Some(4)).is_some());
     }
 
     #[test]

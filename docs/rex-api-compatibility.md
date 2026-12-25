@@ -1044,19 +1044,21 @@ SHA-256. This is a change of the build, not of a revision.
 At r43 and newer `rex-gui` compares the `generation` in
 `block_creators_changed` and in `block_creator.list` replies with the
 applied one. The first attachment, every reconnect, a different generation
-and an `event_dropped` gap each start a `block_creator.list` read. So does a
-feature that needs the list when there is no fresh one. Switching sessions
-on the same connection doesn't. Several notices in a burst share one read,
-and a notice during a read causes at most one follow-up. A reply from
-another connection or an older request is dropped. A list is fresh until a
-notice, a gap or a reconnect starts a read, and again once that read
-succeeds. If the read and any follow-up fail, the list stays stale until the
-next read. Only block actions need a fresh list; other features keep using
-the last one read on the connection. Below r43 it refreshes the list
-on the per-session `creator_changed` event and ignores
-`block_creators_changed`. `rex-tui` keeps no creator list; it checks the
-list before each transfer or forward that needs a creator and reports when
-the creator is missing. Neither client polls.
+and an `event_dropped` gap each start a `block_creator.list` read. So does
+the per-session `creator_changed` event. After a plugin reload in a lab on
+1.1.0-snapshot.3788 and 1.1.0-preview.4, it came within 25 ms and the list
+was already new, while `block_creators_changed` came about 250 ms after the
+reload. A feature that needs the list also reads it when there is no fresh
+one. Switching sessions on the same connection doesn't. Several notices in a
+burst share one read, and a notice during a read causes at most one
+follow-up. A reply from another connection or an older request is dropped. A
+list is fresh until a notice, a gap or a reconnect starts a read, and again
+once that read succeeds. If the read and any follow-up fail, the list stays
+stale until the next read. Only block actions need a fresh list; other
+features keep using the last one read on the connection. Below r43 it
+ignores `block_creators_changed`. `rex-tui` keeps no creator list; it checks
+the list before each transfer or forward that needs a creator and reports
+when the creator is missing. Neither client polls.
 
 `rex-gui` identifies its `client.keymap` by `config.hash` and, when an
 event carries it, `config.instance_id`. A `keymap_changed` event with the
