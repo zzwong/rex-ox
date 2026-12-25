@@ -6,18 +6,18 @@ use tokio_tungstenite::tungstenite::Message;
 use super::*;
 use crate::workspace::presenters::Scope;
 
-const FS: &str = "com.superlogical.fs";
+pub(super) const FS: &str = "com.superlogical.fs";
 const ACTION: &str = "com.superlogical.fs.rename";
 
-fn scoped(key: &str, creator: &str) -> Value {
+pub(super) fn scoped(key: &str, creator: &str) -> Value {
     json!({"keys":[key], "action":ACTION, "block_type":creator})
 }
 
-struct Fixture {
-    owner: WindowHandle<Workspace>,
+pub(super) struct Fixture {
+    pub owner: WindowHandle<Workspace>,
     input: AnyWindowHandle,
     peer: TestPeer,
-    rt: Runtime,
+    pub rt: Runtime,
 }
 
 impl Fixture {
@@ -68,7 +68,7 @@ impl Fixture {
         self.owner.update(app, |ws, _, _| ws.take_keymap(&json!({"bindings": bindings}))).unwrap();
     }
 
-    fn focus(&self, app: &mut App, pane: &str) {
+    pub fn focus(&self, app: &mut App, pane: &str) {
         self.owner
             .update(app, |ws, _, _| {
                 let mut view = ws.snapshot().raw().clone();
@@ -86,7 +86,14 @@ impl Fixture {
         .unwrap();
     }
 
-    fn key(&self, app: &mut App, name: &'static str, code: u32, action: &str, commit: Option<&str>) -> (bool, bool) {
+    pub fn key(
+        &self,
+        app: &mut App,
+        name: &'static str,
+        code: u32,
+        action: &str,
+        commit: Option<&str>,
+    ) -> (bool, bool) {
         let mut keystroke = Keystroke::parse(name).unwrap();
         keystroke.key_char = name.chars().next().filter(|_| name.len() == 1).map(|c| c.to_string());
         if action == "release" {
@@ -122,22 +129,20 @@ impl Fixture {
     }
 
     fn receive(&mut self, method: &str) -> Value {
-        self.rt.block_on(async {
-            let request = timeout(Duration::from_secs(2), self.peer.next())
-                .await
-                .unwrap_or_else(|_| panic!("missing {method} request"));
-            let request: Value = serde_json::from_str(&request.unwrap().unwrap().into_text().unwrap()).unwrap();
-            assert_eq!(request["method"], method, "{request}");
-            self.peer
-                .send(Message::text(
-                    json!({"type":"response", "id":request["id"], "seq":0,
-                "payload":{"handled":false}})
-                    .to_string(),
-                ))
-                .await
-                .unwrap();
-            request["payload"].clone()
-        })
+        let request = self.next_request(Duration::from_secs(2)).unwrap_or_else(|| panic!("missing {method} request"));
+        assert_eq!(request["method"], method, "{request}");
+        self.reply(&request, json!({"handled":false}));
+        request["payload"].clone()
+    }
+
+    pub fn next_request(&mut self, within: Duration) -> Option<Value> {
+        let request = self.rt.block_on(async { timeout(within, self.peer.next()).await }).ok()?;
+        Some(serde_json::from_str(&request.unwrap().unwrap().into_text().unwrap()).unwrap())
+    }
+
+    pub fn reply(&mut self, request: &Value, payload: Value) {
+        let reply = json!({"type":"response", "id":request["id"], "seq":0, "payload":payload});
+        self.rt.block_on(self.peer.send(Message::text(reply.to_string()))).unwrap();
     }
 
     fn keys(&mut self, want: &[(&str, &str)]) -> Vec<Value> {
@@ -158,7 +163,11 @@ impl Fixture {
 }
 
 fn with_fixture(name: &str, pane: bool, run: impl FnOnce(Fixture, &mut App) + 'static) {
-    with_test_clipboard_workspace(module_path!(), name, move |owner, app| {
+    with_fixture_in(module_path!(), name, pane, run);
+}
+
+pub(super) fn with_fixture_in(module: &str, name: &str, pane: bool, run: impl FnOnce(Fixture, &mut App) + 'static) {
+    with_test_clipboard_workspace(module, name, move |owner, app| {
         let f = app.update(|cx| Fixture::new(owner, cx, pane));
         app.run_until_parked();
         app.update(|cx| run(f, cx));
@@ -235,18 +244,14 @@ fn scoped_presenter_keys_win_before_app_and_host_shortcuts() {
 
 fn compare_shortcuts(name: &str, pane_window: bool) {
     with_fixture(name, pane_window, move |mut f, app| {
-        let owner = f.owner;
-        f.keymap(app, vec![scoped("f5", FS), scoped("f6", FS), json!({"keys":["f5"], "action":"pane.zoom"})]);
-        owner
+        f.owner
             .update(app, |ws, _, _| {
                 start_ordered_worker(ws, &f.rt);
-                let mut shortcuts = ws.settings.shortcuts.clone();
-                shortcuts.iter_mut().find(|e| e.id == "pane.clear_terminal").unwrap().custom_keys =
-                    Some(vec!["F6".into()]);
-                ws.settings.shortcuts.clone_from(&shortcuts);
-                ws.keys = crate::keybind::Keymap::new(&shortcuts);
+                let clear = ws.settings.shortcuts.iter_mut().find(|e| e.id == "pane.clear_terminal").unwrap();
+                clear.custom_keys = Some(vec!["F6".into()]);
             })
             .unwrap();
+        f.keymap(app, vec![scoped("f5", FS), scoped("f6", FS), json!({"keys":["f5"], "action":"pane.zoom"})]);
         for (key, code) in [("f5", 71), ("f6", 72)] {
             f.key(app, key, code, "press", None);
             f.keys(&[("press", "")]);
