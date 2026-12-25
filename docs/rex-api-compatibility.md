@@ -459,7 +459,7 @@ compare the behavior with preview.4.
 | r71 | According to the notes, only terminal blocks have `clear` and `reset`. In the lab, calling either on a file browser, a viewer or a Lua block returned `{}` at r69 and r70 and `method_not_found` from r71. An accepted call did nothing on snapshot.3811 and redrew the pane on preview.4. Snapshot.3811 left both methods out of the descriptions of those blocks at every pin, and preview.4 listed them. Terminal blocks didn't change. `rex-gui` offers **Clear Terminal** and **Reset Terminal** only on terminal panes, at every revision. `rex-tui` has neither command. |
 | r72 | According to the notes, the description of a block type gives each method one list of `actions`, and the method's `action` is gone. `no_palette` marks an action that is only useful as a key. An entry in `keys` names an action and has no `title` or `args`. In the lab, the built-in types had 53 actions. The lists held 30 of them at r69 through r71 and all 53 from r72, 18 with `no_palette`. Of the 84 built-in entries in `client.keymap`, those with a `title` rose from 30 to 53, with `args` from 54 to 84 and with `repeats` from 2 to 14. `rex-gui` finds a key's action in `actions`, and in `action` below r72. It takes the titles of single keys in **Settings > Shortcuts** and the repeats of held key sequences from `client.keymap`. That page lists a key sequence by the action's internal name. Neither client lists these actions in a palette, so neither reads `no_palette`. `rex-tui` reads none of these members. |
 | r73 | According to the notes, an action without fixed arguments accepts `args` even if its name isn't its method's, and `client.keymap` lists their schema. A key for a method that has actions gets a `block_type`. A single key that gives `args` to an action with fixed ones is left out, with a diagnostic. In the lab, r72 and r73 didn't differ. Snapshot.3811 accepted such `args` and left out such a key at r69 through r73, and preview.4 did neither. The schema appeared from r72. The `block_type` was there at every pin and on preview.4. No built-in action has another name than its method, so only Lua blocks and plugins are affected. A key that is left out runs nothing in any client until `init.lua` is corrected. `rex-gui` shows the diagnostic, and the key goes to the pane as typing. On preview.4 the same key ran the action with its fixed arguments. `rex-tui` doesn't read `client.keymap`. |
-| r74 | When a pane asks a question in the app, Rex sends `session_id` and `block_id` in the `client_prompt_requested` payload. On snapshot.3842 the file browser's **Rename** sent both at r74 and neither at r73. Both clients look up the tab and pane in the current layout or show a short pane ID. In `rex-gui`, a pane without keyboard focus waits in **Question from**, even if it is visible. At lower revisions or without both IDs the clients keep the host-only question. The answer still goes to `client.reply` with the original `call_id`. |
+| r74 | When a pane asks a question in the app, Rex sends `session_id` and `block_id` in the `client_prompt_requested` payload. On snapshot.3842 the file browser's **Rename** sent both at r74 and neither at r73. Both clients show the current tab number and pane position before any quoted titles. If the location is uncertain, they show a short pane ID. In `rex-gui`, a pane without keyboard focus waits in **Question from**, even if it is visible. At lower revisions or without both IDs the clients keep the host-only question. The answer still goes to `client.reply` with the original `call_id`. |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -525,7 +525,9 @@ for a pane question at r74. Click it, use the **Command Palette** shortcut,
 or press the leader then `p` to open it. If another window already has an
 open question, the app asks the desktop to activate that window first.
 Enter and Ctrl+Enter cannot answer in the first 300 ms, and held repeats
-cannot answer.
+cannot answer. If Rex ends the question while you edit it, `rex-gui`
+discards further keys in that window until you pause for 500 ms. This
+does not apply when you submit or cancel the question yourself.
 
 **Allow script questions** in **Settings > Remote Hosts** applies on this
 desktop. This Computer allows questions by default; eligible hosts saved
@@ -3163,11 +3165,29 @@ shell. With a question open in a tab window and another waiting in the
 main window, Ctrl+Shift+P requested the tab window by ID. Xvfb had no
 window manager, so the lab checked the X11 activation request directly.
 
+On X11 at r74 and capped r73, the final character typed after switching
+windows appeared in the file name, tab label and script reply. At r74,
+two tabs with long titles and two with identical text across tab and pane
+titles showed distinct numbers. Each answer renamed only the intended
+file. After a reorder, the card showed **Tab 1** for the first tab even
+when the second tab had the title “Tab 1”. The chip and open card kept
+distinct tab numbers at window widths of 720, 460, 220 and 162 pixels.
+
+With `rex-gui` and `rex-tui` on the same session at r74, `rex-tui` answered
+while the desktop field held a draft. The first `q` 80 ms later and two
+more in quick succession did not close the file browser. The desktop
+showed a notice. After a pause, `j` selected the next file. Closing the
+asking pane and letting a question expire also protected the next keys.
+At 40×11, a multiple-select question in `rex-tui` showed **Submit 2** and
+returned both checked choices, including one outside the visible rows.
+
 In a PTY on snapshot.3842, a test relay added pane IDs and an unknown icon
-to script questions. At r74 the label followed a tab move. At 28×11 and
-28×12, Enter could not submit a hidden choice and Esc cancelled. At 24×8
-`rex-tui` ignored typing and paste until the terminal grew. These were
-synthetic pane events, not questions initiated by a pane in `rex-tui`.
+to script questions. At r74 the label followed a tab move. Two sources
+with matching titles kept distinct tab numbers at 80×24 and 28×12.
+At 28×11 and 28×12, Enter did not submit the highlighted row when it was
+out of view. Esc cancelled. At 24×8 `rex-tui` ignored typing and paste
+until the terminal grew. These were synthetic pane events, not questions
+initiated by a pane in `rex-tui`.
 The checks did not cover live pairing, guest access, TLS, SSH or packages.
 
 On snapshot.3811, `rex-gui` passed all 32 smoke steps at r73 on X11 and

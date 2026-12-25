@@ -1712,12 +1712,13 @@ during the first 300 ms or on a held repeat. Switching hosts drops the old
 questions without replying. Switching sessions on the same host keeps the
 open question in the main window.
 
-From Rex API r74, **From** also names the tab and pane when a pane asks a
-question. The chip names the pane instead of the host. Both labels follow
-moves and renames. In a split with two **Files** panes, for example, the
-label says **Left** or **Right**. An outline marks the asking pane while
-the question is open. If Rex Ox can't tell which name to show, it uses the
-end of the pane ID. Your answer still goes to the original question.
+From Rex API r74, a pane question shows the current tab number and, if
+the tab has several panes, the pane's position. **From** also shows the
+host. Titles appear in quotes, so a tab named “Tab 1” can still show
+**Tab 2**. Both the chip and the open question follow moves and renames.
+A narrow chip can shorten **Tab 1 · Right** to **? 1.2**. An outline marks
+the asking pane in a visible split. If Rex Ox can't locate the pane, it
+shows the end of its ID. Your answer goes to the original question.
 
 A pane's question can open in the main window, a tab or pane window, or
 the Quick Terminal. If the pane doesn't have keyboard focus, even in a
@@ -1735,6 +1736,11 @@ when the sequence doesn't work there.
 Wait for the question to open before typing an answer. Keys you press
 before the question arrives or while it waits can still run commands in
 the pane. For example, `q` can close a file browser.
+
+If another client answers, the pane closes or Rex withdraws the question
+while you type, `rex-gui` stops the following keys from reaching the pane.
+A notice tells you when it discards keys. Pause for half a second to resume
+typing. You don't need to pause after you submit or cancel an answer.
 
 When you run a server action with a shortcut, only pane input after the
 shortcut counts as recent.

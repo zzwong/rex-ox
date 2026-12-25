@@ -497,14 +497,15 @@ removes the last character and Ctrl+U clears the field, including any initial
 value. Keys and pastes are local while the question is open.
 
 If the question doesn't fit, `rex-tui` asks you to enlarge the terminal.
-It ignores answers and pastes until it can show the field or choice.
-You can still press Esc to cancel.
+It ignores answers and pastes until it can show the field or highlighted
+choice. You can still press Esc to cancel. In a multi-select list, Enter
+submits all ticked choices, including those outside the visible rows.
 
-From Rex API r74, a question from a pane shows its current tab and pane
-below the host. The label follows moves and renames. If two panes have the
-same name, their positions distinguish them. If `rex-tui` can't identify
-the pane in the current layout or fit the label on one line, it shows the
-end of the pane ID instead.
+From Rex API r74, a question from a pane shows its current tab number below
+the host. If the tab has several panes, the pane's position follows the
+number. Titles appear in quotes and can be cut short. The label follows
+moves and renames. If `rex-tui` can't locate the pane in the current
+layout, it shows the end of the pane ID instead.
 
 A pick lists up to 2,000 items and scrolls ten rows at a time. Use a known icon
 name, such as `folder`, to draw a one-cell symbol beside the item's title.
