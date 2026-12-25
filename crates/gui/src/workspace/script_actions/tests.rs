@@ -52,7 +52,14 @@ pub(super) fn show_lab_block(ws: &mut Workspace) -> mpsc::UnboundedReceiver<Msg>
     let connection = ws.accepted_epoch();
     let revision = ws.current_control_revision().unwrap();
     let fetch = ws.creators.ensure_fetch(connection, revision).unwrap();
-    let list = json!({"creators": [
+    assert!(ws.creators.finish(fetch, Some(1), Ok(lab_list())).applied);
+    let (tx, rx) = mpsc::unbounded_channel();
+    ws.msg_tx = tx;
+    rx
+}
+
+pub(super) fn lab_list() -> Value {
+    json!({"creators": [
         {"name": "com.example.lab", "host_id": "host-a", "api": {"methods": {
             "ask": {"actions": [{"name": "ask", "title": "Ask For A Name"}]},
             "zero": {"actions": [{"name": "zero", "title": "Reset Count"}]},
@@ -61,11 +68,7 @@ pub(super) fn show_lab_block(ws: &mut Workspace) -> mpsc::UnboundedReceiver<Msg>
             "hush": {"action": {"title": "Ask Quietly"}},
         }}},
         {"name": "com.example.other", "api": {"methods": {"go": {"actions": [{"name": "go", "title": "Go"}]}}}},
-    ]});
-    assert!(ws.creators.finish(fetch, Some(1), Ok(list)).applied);
-    let (tx, rx) = mpsc::unbounded_channel();
-    ws.msg_tx = tx;
-    rx
+    ]})
 }
 
 fn show_pane(ws: &mut Workspace, creator: &str) {
@@ -93,6 +96,7 @@ fn a_block_action_runs_as_one_method_call_on_its_pane() {
                 .update(cx, |ws, window, cx| {
                     let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
                     ws.creators = Default::default();
+                    ws.block_calls = Default::default();
                     let notices = show_lab_block(ws);
                     let name = format!("com.example.lab.{action}");
                     ws.run_action(&name, None, ActionOrigin::Key(None), false, window, cx);
@@ -111,15 +115,15 @@ fn a_block_action_runs_as_one_method_call_on_its_pane() {
 }
 
 #[test]
-fn only_a_key_runs_an_action_kept_out_of_palettes_as_a_method() {
-    with_test_workspace(module_path!(), "only_a_key_runs_an_action_kept_out_of_palettes_as_a_method", |handle, cx| {
+fn only_a_key_runs_an_action_as_a_method() {
+    with_test_workspace(module_path!(), "only_a_key_runs_an_action_as_a_method", |handle, cx| {
         let (rt, mut peer, _ordered) = handle
             .update(cx, |ws, window, cx| {
                 let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
                 let ordered = start_ordered_worker(ws, &rt);
                 let _notices = show_lab_block(ws);
                 ws.run_action("com.example.lab.hush", None, ActionOrigin::Key(None), false, window, cx);
-                ws.run_action("com.example.lab.hush", None, ActionOrigin::Palette, false, window, cx);
+                ws.run_action("com.example.lab.ask", None, ActionOrigin::Palette, false, window, cx);
                 (rt, peer, ordered)
             })
             .unwrap();
@@ -215,6 +219,7 @@ fn a_refused_block_action_shows_rexs_own_sentence() {
             let rpc = next(&mut peer).await;
             let refusal = json!({"code": "conflict", "status": 409, "message": "conflict: The count is already zero."});
             answer(&mut peer, &rpc, json!({"error": refusal})).await;
+            assert!(matches!(timeout(WAIT, notices.recv()).await.unwrap(), Some(Msg::SubmitSurface(_))));
             let Some(Msg::Status(text)) = timeout(WAIT, notices.recv()).await.unwrap() else { panic!("no notice") };
             assert_eq!(text, "Reset Count: The count is already zero.");
         });
@@ -239,6 +244,7 @@ fn a_block_action_past_its_deadline_is_neither_reported_nor_repeated() {
                 .unwrap();
             rt.block_on(async {
                 assert_eq!(next(&mut peer).await["method"], "block.method");
+                assert!(matches!(timeout(WAIT, notices.recv()).await.unwrap(), Some(Msg::SubmitSurface(_))));
                 assert!(timeout(WAIT, notices.recv()).await.expect("the call ends at its deadline").is_none());
                 assert!(timeout(Duration::from_millis(150), request(&mut peer)).await.is_err());
             });

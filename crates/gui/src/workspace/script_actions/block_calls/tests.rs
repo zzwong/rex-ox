@@ -1,18 +1,24 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::{App, WindowHandle};
 use rex_core::{keys::RexKey, session::FocusRequest};
 use serde_json::{Value, json};
 use tokio::{runtime::Runtime, sync::mpsc, time::timeout};
 
-use super::{HOLDS_NEXT, TIMED_OUT};
+use super::TIMED_OUT;
 use crate::workspace::{
     Msg, Workspace,
     creation_tests::{answer, request},
-    script_actions::{ActionOrigin, tests::show_lab_block},
+    ordered_queue,
+    presenters::Scope,
+    script_actions::{
+        ActionOrigin,
+        tests::{lab_list, show_lab_block},
+    },
     tests::{
         TestPeer, accept_test_terminal_generation, bootstrap_test_terminal_peer, install_test_mirror,
-        reconnect_test_peer, show_test_snapshot, start_ordered_worker, with_test_workspace,
+        reconnect_test_peer, show_test_session, show_test_snapshot, start_ordered_worker, with_test_workspace,
     },
 };
 
@@ -42,13 +48,42 @@ fn with_lab(name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut App, Lab
 }
 
 fn run(handle: WindowHandle<Workspace>, cx: &mut App, action: &str) {
+    press(handle, cx, action, false);
+}
+
+fn press(handle: WindowHandle<Workspace>, cx: &mut App, action: &str, is_held: bool) {
     let name = format!("com.example.lab.{action}");
-    handle.update(cx, |ws, window, cx| ws.run_action(&name, None, ActionOrigin::Key(None), false, window, cx)).unwrap();
+    handle
+        .update(cx, |ws, window, cx| ws.run_action(&name, None, ActionOrigin::Key(None), is_held, window, cx))
+        .unwrap();
+}
+
+fn waiting(handle: WindowHandle<Workspace>, cx: &mut App) -> usize {
+    handle.update(cx, |ws, _, _| ws.block_calls.waiting.len()).unwrap()
+}
+
+/// Whether a request carries what the user pressed. A reconnect also sends reads of its own.
+fn is_input(rpc: &Value) -> bool {
+    let method = rpc["method"].as_str().unwrap();
+    ["block.method", "client.action", "client.key"].contains(&method)
+        || ["session.focus_", "fixture."].iter().any(|prefix| method.starts_with(prefix))
 }
 
 impl Lab {
+    fn next_within(&mut self, wait: Duration) -> Option<Value> {
+        let input = async {
+            loop {
+                let rpc = request(&mut self.peer).await;
+                if is_input(&rpc) {
+                    return rpc;
+                }
+            }
+        };
+        self.rt.block_on(async { timeout(wait, input).await.ok() })
+    }
+
     fn next(&mut self) -> Value {
-        self.rt.block_on(async { timeout(WAIT, request(&mut self.peer)).await.expect("expected a request") })
+        self.next_within(WAIT).expect("expected a request")
     }
 
     fn expect_call(&mut self, method: &str) -> Value {
@@ -58,28 +93,82 @@ impl Lab {
     }
 
     fn quiet(&mut self) {
-        let sent = self.rt.block_on(async { timeout(QUIET, request(&mut self.peer)).await });
-        assert!(sent.is_err(), "unexpected request: {sent:?}");
+        let sent = self.next_within(QUIET);
+        assert!(sent.is_none(), "unexpected request: {sent:?}");
     }
 
     fn answer(&mut self, rpc: &Value, result: Value) {
         self.rt.block_on(answer(&mut self.peer, rpc, result));
     }
 
-    /// Hands the window the message that sends a waiting call.
-    fn release(&mut self, handle: WindowHandle<Workspace>, cx: &mut App) {
-        let message = self.rt.block_on(async { timeout(WAIT, self.messages.recv()).await }).expect("a waiting call");
-        let message = message.unwrap();
-        assert!(matches!(message, Msg::SubmitSurface(_)));
+    /// Takes the window's next message, handing it over when it isn't for the test to read.
+    fn deliver(&mut self, handle: WindowHandle<Workspace>, cx: &mut App, wait: Duration) -> Option<Msg> {
+        let message = self.rt.block_on(async { timeout(wait, self.messages.recv()).await }).ok()??;
+        if !matches!(message, Msg::SubmitSurface(_) | Msg::Creators { .. }) {
+            return Some(message);
+        }
+        let kind = match &message {
+            Msg::SubmitSurface(_) => Msg::SubmitSurface(Box::new(|_| {})),
+            _ => Msg::DirectionalHold,
+        };
         handle.update(cx, |ws, _, cx| ws.on_msg(message, cx)).unwrap();
+        Some(kind)
     }
 
-    /// The next notice, or none when the window hears nothing.
-    fn notice(&mut self, wait: Duration) -> Option<String> {
-        match self.rt.block_on(async { timeout(wait, self.messages.recv()).await }).ok()?? {
-            Msg::Status(text) => Some(text),
-            _ => panic!("expected a notice"),
+    /// Lets the window learn that a call no longer holds back the next one.
+    fn release(&mut self, handle: WindowHandle<Workspace>, cx: &mut App) {
+        while !matches!(self.deliver(handle, cx, WAIT).expect("a finished call"), Msg::SubmitSurface(_)) {}
+    }
+
+    /// The next notice, or none when the window hears of none.
+    fn notice(&mut self, handle: WindowHandle<Workspace>, cx: &mut App, wait: Duration) -> Option<String> {
+        loop {
+            if let Msg::Status(text) = self.deliver(handle, cx, wait)? {
+                return Some(text);
+            }
         }
+    }
+
+    /// Answers the read of the creator list that a new connection starts.
+    fn answer_list(&mut self, handle: WindowHandle<Workspace>, cx: &mut App) {
+        let rpc = self.rt.block_on(async {
+            loop {
+                let rpc = timeout(WAIT, request(&mut self.peer)).await.expect("a read of the list");
+                if rpc["method"] == "block_creator.list" {
+                    return rpc;
+                }
+            }
+        });
+        self.answer(&rpc, json!({"payload": lab_list()}));
+        while handle.update(cx, |ws, _, _| ws.creators.fresh_list(ws.accepted_epoch()).is_none()).unwrap() {
+            self.deliver(handle, cx, WAIT).expect("the list");
+        }
+    }
+
+    /// Lets time pass on a paused clock, then runs whatever came due.
+    fn advance(&mut self, by: Duration) {
+        self.rt.block_on(async {
+            tokio::time::advance(by).await;
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        });
+    }
+
+    /// Hands over what is ready now, without letting a paused clock move. Returns the calls sent.
+    fn settle(&mut self, handle: WindowHandle<Workspace>, cx: &mut App) -> usize {
+        while let Ok(message) = self.messages.try_recv() {
+            handle.update(cx, |ws, _, cx| ws.on_msg(message, cx)).unwrap();
+        }
+        self.advance(Duration::ZERO);
+        let _runtime = self.rt.enter();
+        let mut calls = 0;
+        while let Some(Some(frame)) = self.peer.next().now_or_never() {
+            if let Ok(text) = frame.unwrap().into_text() {
+                calls += usize::from(text.as_str().contains("block.method"));
+            }
+        }
+        calls
     }
 }
 
@@ -169,9 +258,6 @@ fn action_follows_click(name: &str, announced: bool) {
         let mut seen = Vec::new();
         while seen.len() < 3 {
             let rpc = lab.next();
-            if rpc["method"] == "session.view" {
-                continue;
-            }
             seen.push((rpc["method"].as_str().unwrap().to_owned(), rpc["payload"]["block_id"].clone()));
             // The field stays open, so only the click gets an answer.
             if rpc["method"] == "session.focus_block" {
@@ -213,7 +299,7 @@ fn an_action_during_a_session_switch_is_not_sent_to_the_old_pane_directly() {
             })
             .unwrap();
         run(handle, cx, "ask");
-        while let Ok(rpc) = lab.rt.block_on(async { timeout(QUIET, request(&mut lab.peer)).await }) {
+        while let Some(rpc) = lab.next_within(QUIET) {
             assert_ne!(rpc["method"], "block.method", "{rpc}");
         }
     });
@@ -234,10 +320,11 @@ fn a_block_action_waits_for_the_answer_to_the_one_before_it() {
         assert_eq!(second["payload"]["args"], json!({"by": 10}));
         lab.quiet();
         lab.answer(&second, json!({"error": {"code": "conflict", "status": 409, "message": "No."}}));
-        assert_eq!(lab.notice(WAIT).as_deref(), Some("Add Ten: No."));
         lab.release(handle, cx);
+        assert_eq!(lab.notice(handle, cx, WAIT).as_deref(), Some("Add Ten: No."));
         let third = lab.expect_call("zero");
         lab.answer(&third, json!({"payload": {}}));
+        lab.release(handle, cx);
         lab.quiet();
         run(handle, cx, "ask");
         lab.expect_call("ask");
@@ -245,9 +332,8 @@ fn a_block_action_waits_for_the_answer_to_the_one_before_it() {
 }
 
 #[test]
-fn an_open_field_holds_the_next_block_action_briefly_and_nothing_else() {
-    with_lab("an_open_field_holds_the_next_block_action_briefly_and_nothing_else", |handle, cx, mut lab| {
-        let begun = Instant::now();
+fn an_open_field_holds_the_next_block_action_and_nothing_else() {
+    with_lab("an_open_field_holds_the_next_block_action_and_nothing_else", |handle, cx, mut lab| {
         run(handle, cx, "ask");
         run(handle, cx, "ten");
         handle
@@ -258,48 +344,192 @@ fn an_open_field_holds_the_next_block_action_briefly_and_nothing_else() {
             })
             .unwrap();
         let mut seen = [0; 3].map(|_| lab.next()["method"].as_str().unwrap().to_owned());
-        assert!(begun.elapsed() < HOLDS_NEXT, "typing and the ordered queue waited");
+        assert_eq!(waiting(handle, cx), 1);
         seen.sort();
         assert_eq!(seen, ["block.method", "client.key", "fixture.after"]);
         lab.release(handle, cx);
-        let waited = begun.elapsed();
-        assert!(waited >= HOLDS_NEXT && waited < HOLDS_NEXT * 6, "{waited:?}");
         assert_eq!(lab.expect_call("bump")["payload"]["args"], json!({"by": 10}));
     });
 }
 
 #[test]
-fn a_waiting_block_action_uses_the_list_as_it_is_when_sent() {
-    with_lab("a_waiting_block_action_uses_the_list_as_it_is_when_sent", |handle, cx, mut lab| {
-        run(handle, cx, "bump");
+fn an_unanswered_call_holds_the_next_one_for_250_ms_from_when_it_is_sent() {
+    with_lab("an_unanswered_call_holds_the_next_one_for_250_ms_from_when_it_is_sent", |handle, cx, mut lab| {
+        let clock = lab.rt.handle().clone();
+        let _clock = clock.enter();
+        lab.rt.block_on(async { tokio::time::pause() });
+        run(handle, cx, "ask");
         run(handle, cx, "ten");
-        let first = lab.expect_call("bump");
-        handle
-            .update(cx, |ws, _, _| {
-                let (connection, revision) = (ws.accepted_epoch(), ws.current_control_revision().unwrap());
-                assert!(ws.creators.note_block_creators_changed(connection, revision, 9, Some(20)).is_some());
-            })
-            .unwrap();
-        lab.answer(&first, json!({"payload": {}}));
-        lab.release(handle, cx);
-        let rpc = lab.next();
-        assert_eq!((&rpc["method"], &rpc["payload"]["origin"]), (&json!("client.action"), &json!("key")), "{rpc}");
-        assert_eq!(rpc["payload"]["action"], "com.example.lab.ten");
+        // The call's own task first runs after this time has passed.
+        lab.advance(Duration::from_millis(249));
+        assert_eq!((lab.settle(handle, cx), waiting(handle, cx)), (1, 1));
+        // Tokio's timers can fire up to a millisecond late.
+        lab.advance(Duration::from_millis(2));
+        assert_eq!((lab.settle(handle, cx), waiting(handle, cx)), (1, 0));
     });
 }
 
+#[test]
+fn holding_a_key_on_a_slow_action_leaves_no_backlog() {
+    with_lab("holding_a_key_on_a_slow_action_leaves_no_backlog", |handle, cx, mut lab| {
+        let clock = lab.rt.handle().clone();
+        let _clock = clock.enter();
+        lab.rt.block_on(async { tokio::time::pause() });
+        let mut calls = 0;
+        for tick in 0..100 {
+            press(handle, cx, "bump", tick > 0);
+            assert!(waiting(handle, cx) <= 1, "tick {tick}");
+            for _ in 0..10 {
+                lab.advance(Duration::from_millis(5));
+                calls += lab.settle(handle, cx);
+            }
+        }
+        // Rex never answers, so five seconds fit one call every 250 ms.
+        assert!((18..=21).contains(&calls), "{calls}");
+        let mut after = 0;
+        for _ in 0..20 {
+            lab.advance(Duration::from_millis(50));
+            after += lab.settle(handle, cx);
+        }
+        assert!(after <= 1, "{after} calls after the key was released");
+        assert_eq!(waiting(handle, cx), 0);
+    });
+}
+
+#[test]
+fn only_a_held_repeat_of_a_waiting_action_is_dropped() {
+    with_lab("only_a_held_repeat_of_a_waiting_action_is_dropped", |handle, cx, mut lab| {
+        run(handle, cx, "ask");
+        lab.expect_call("ask");
+        for (action, is_held, len) in
+            [("bump", false, 1), ("bump", true, 1), ("bump", false, 2), ("ten", true, 3), ("ten", true, 3)]
+        {
+            press(handle, cx, action, is_held);
+            assert_eq!(waiting(handle, cx), len, "{action} {is_held}");
+        }
+    });
+}
+
+#[test]
+fn a_ninth_waiting_action_is_dropped_and_the_rest_keep_their_order() {
+    with_lab("a_ninth_waiting_action_is_dropped_and_the_rest_keep_their_order", |handle, cx, mut lab| {
+        run(handle, cx, "ask");
+        let mut running = lab.expect_call("ask");
+        for action in ["bump", "ten", "bump", "ten", "bump", "ten", "bump", "ten", "zero"] {
+            run(handle, cx, action);
+        }
+        for by in [Value::Null, json!(10)].into_iter().cycle().take(8) {
+            lab.answer(&running, json!({"payload": {}}));
+            lab.release(handle, cx);
+            running = lab.expect_call("bump");
+            assert_eq!(running["payload"]["args"]["by"], by, "{running}");
+        }
+        lab.answer(&running, json!({"payload": {}}));
+        lab.release(handle, cx);
+        lab.quiet();
+    });
+}
+
+/// Changes what the window shows while an action waits for the one before it.
+fn while_an_action_waits(name: &str, change: fn(&mut Workspace), sent: bool) {
+    with_lab(name, move |handle, cx, mut lab| {
+        handle.update(cx, |ws, _, _| show_two_panes(ws)).unwrap();
+        run(handle, cx, "bump");
+        run(handle, cx, "ten");
+        let first = lab.expect_call("bump");
+        handle.update(cx, |ws, _, _| change(ws)).unwrap();
+        lab.answer(&first, json!({"payload": {}}));
+        lab.release(handle, cx);
+        if sent {
+            let call = lab.expect_call("bump");
+            assert_eq!((&call["payload"]["block_id"], &call["payload"]["args"]), (&json!("b1"), &json!({"by": 10})));
+        }
+        lab.quiet();
+        assert_eq!(waiting(handle, cx), 0);
+    });
+}
+
+fn change_view(ws: &mut Workspace, change: impl FnOnce(&mut Value)) {
+    let mut view = ws.snapshot().raw().clone();
+    view["revision"] = json!(3);
+    change(&mut view);
+    show_test_snapshot(ws, view);
+}
+
+#[test]
+fn a_waiting_action_is_dropped_when_the_session_changes() {
+    let switch = |ws: &mut Workspace| {
+        show_test_session(ws, "elsewhere");
+        // Only the session tells this pane from the one the key was for.
+        change_view(ws, |view| view["session_id"] = json!("elsewhere"));
+    };
+    while_an_action_waits("a_waiting_action_is_dropped_when_the_session_changes", switch, false);
+}
+
+#[test]
+fn a_waiting_action_is_dropped_when_its_pane_closes() {
+    let close = |ws: &mut Workspace| {
+        change_view(ws, |view| {
+            let tab = &mut view["windows"][0];
+            tab["focused_block_id"] = json!("b2");
+            tab["layers"][0]["blocks"].as_array_mut().unwrap().remove(0);
+            tab["layers"][0]["layout"] = json!({"block_id": "b2"});
+        })
+    };
+    while_an_action_waits("a_waiting_action_is_dropped_when_its_pane_closes", close, false);
+}
+
+#[test]
+fn a_waiting_action_is_dropped_when_another_pane_is_zoomed() {
+    let zoom = |ws: &mut Workspace| {
+        change_view(ws, |view| view["windows"][0]["tiled_zoomed_block_id"] = json!("b2"));
+    };
+    while_an_action_waits("a_waiting_action_is_dropped_when_another_pane_is_zoomed", zoom, false);
+}
+
+#[test]
+fn a_waiting_action_is_dropped_when_its_pane_moves_to_another_window() {
+    let lend = |ws: &mut Workspace| {
+        let identity = ws.presenter_identity();
+        assert!(ws.presenters.assign(Scope::Tab("w1".into()), identity, ws.displayed.snapshot()).is_some());
+    };
+    while_an_action_waits("a_waiting_action_is_dropped_when_its_pane_moves_to_another_window", lend, false);
+}
+
+#[test]
+fn a_waiting_action_stays_on_its_pane_when_focus_moves() {
+    let focus = |ws: &mut Workspace| {
+        change_view(ws, |view| view["windows"][0]["focused_block_id"] = json!("b2"));
+    };
+    while_an_action_waits("a_waiting_action_stays_on_its_pane_when_focus_moves", focus, true);
+}
+
+#[test]
+fn a_waiting_action_never_turns_into_a_client_action() {
+    let reload = |ws: &mut Workspace| {
+        let (connection, revision) = (ws.accepted_epoch(), ws.current_control_revision().unwrap());
+        assert!(ws.creators.note_block_creators_changed(connection, revision, 9, Some(20)).is_some());
+    };
+    while_an_action_waits("a_waiting_action_never_turns_into_a_client_action", reload, true);
+}
+
 /// Reconnects the client's socket, and returns its number before the window hears of it.
-fn reconnect(handle: WindowHandle<Workspace>, cx: &mut App, lab: &mut Lab) -> u64 {
+fn reconnect(handle: WindowHandle<Workspace>, cx: &mut App, lab: &mut Lab, resumed: bool) -> u64 {
     let ctl = handle.update(cx, |ws, _, _| ws.installed_control().unwrap().clone()).unwrap();
     lab.rt.block_on(async {
         lab.peer.close(None).await.unwrap();
-        lab.peer = reconnect_test_peer(&lab.listener, &ctl, true).await;
+        lab.peer = reconnect_test_peer(&lab.listener, &ctl, resumed).await;
     });
     ctl.connection()
 }
 
-fn reconnected(handle: WindowHandle<Workspace>, cx: &mut App, lab: &mut Lab) {
-    reconnect(handle, cx, lab);
+/// Reconnects as far as the window's own handling, which comes before the session is attached again.
+fn come_back(handle: WindowHandle<Workspace>, cx: &mut App, lab: &mut Lab, resumed: bool) {
+    let connection = reconnect(handle, cx, lab, resumed);
+    handle.update(cx, |ws, _, cx| ws.on_back(connection, resumed, cx)).unwrap();
+}
+
+fn attach_again(handle: WindowHandle<Workspace>, cx: &mut App) {
     handle.update(cx, |ws, _, _| accept_test_terminal_generation(ws, true)).unwrap();
 }
 
@@ -307,39 +537,133 @@ fn reconnected(handle: WindowHandle<Workspace>, cx: &mut App, lab: &mut Lab) {
 fn a_reconnect_reads_the_list_even_when_none_was_read_before() {
     with_lab("a_reconnect_reads_the_list_even_when_none_was_read_before", |handle, cx, mut lab| {
         handle.update(cx, |ws, _, _| ws.creators = Default::default()).unwrap();
-        let connection = reconnect(handle, cx, &mut lab);
-        handle.update(cx, |ws, _, cx| ws.on_back(connection, true, cx)).unwrap();
-        while lab.next()["method"] != "block_creator.list" {}
+        come_back(handle, cx, &mut lab, true);
+        lab.answer_list(handle, cx);
     });
 }
 
 #[test]
-fn a_reconnect_drops_the_waiting_block_action() {
-    with_lab("a_reconnect_drops_the_waiting_block_action", |handle, cx, mut lab| {
+fn a_reconnect_empties_the_queue_and_the_next_action_waits_for_nothing() {
+    with_lab("a_reconnect_empties_the_queue_and_the_next_action_waits_for_nothing", |handle, cx, mut lab| {
         run(handle, cx, "ask");
         run(handle, cx, "ten");
         lab.expect_call("ask");
-        reconnected(handle, cx, &mut lab);
-        // Nothing has been read on this connection, so a leftover call would go out as `client.action`.
-        lab.release(handle, cx);
-        lab.quiet();
-        assert_eq!(lab.notice(QUIET), None);
-    });
-}
-
-#[test]
-fn the_first_block_action_after_a_reconnect_waits_for_nothing() {
-    with_lab("the_first_block_action_after_a_reconnect_waits_for_nothing", |handle, cx, mut lab| {
-        run(handle, cx, "ask");
-        run(handle, cx, "ten");
-        lab.expect_call("ask");
-        reconnected(handle, cx, &mut lab);
-        let mut old = std::mem::replace(&mut lab.messages, handle.update(cx, |ws, _, _| show_lab_block(ws)).unwrap());
+        let connection = reconnect(handle, cx, &mut lab, true);
+        // Keep the old call's end for later.
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut old = std::mem::replace(&mut lab.messages, rx);
+        handle
+            .update(cx, |ws, _, cx| {
+                ws.msg_tx = tx;
+                ws.on_back(connection, true, cx);
+            })
+            .unwrap();
+        assert_eq!(waiting(handle, cx), 0);
+        lab.answer_list(handle, cx);
+        attach_again(handle, cx);
         run(handle, cx, "zero");
-        lab.expect_call("zero");
+        run(handle, cx, "bump");
         std::mem::swap(&mut old, &mut lab.messages);
         lab.release(handle, cx);
+        assert_eq!(waiting(handle, cx), 1, "the old call released the new one");
+        std::mem::swap(&mut old, &mut lab.messages);
+        let first = lab.expect_call("zero");
+        lab.answer(&first, json!({"payload": {}}));
+        lab.release(handle, cx);
+        lab.expect_call("bump");
+    });
+}
+
+#[test]
+fn a_waiting_action_is_dropped_when_its_connection_is_replaced() {
+    with_lab("a_waiting_action_is_dropped_when_its_connection_is_replaced", |handle, cx, mut lab| {
+        run(handle, cx, "ask");
+        run(handle, cx, "ten");
+        lab.expect_call("ask");
+        // The window hears that the call ended before it hears of the new connection.
+        reconnect(handle, cx, &mut lab, true);
+        lab.release(handle, cx);
+        assert_eq!(waiting(handle, cx), 0);
         lab.quiet();
+        assert_eq!(lab.notice(handle, cx, QUIET), None);
+    });
+}
+
+#[test]
+fn closing_the_connection_empties_the_queue() {
+    with_lab("closing_the_connection_empties_the_queue", |handle, cx, mut lab| {
+        run(handle, cx, "ask");
+        run(handle, cx, "ten");
+        lab.expect_call("ask");
+        handle.update(cx, |ws, window, cx| ws.drop_connection(window, cx)).unwrap();
+        assert_eq!(waiting(handle, cx), 0);
+        lab.release(handle, cx);
+        assert_eq!(lab.notice(handle, cx, QUIET), None);
+    });
+}
+
+#[test]
+fn a_new_client_gets_no_action_before_it_is_attached() {
+    with_lab("a_new_client_gets_no_action_before_it_is_attached", |handle, cx, mut lab| {
+        handle.update(cx, |ws, _, _| show_two_panes(ws)).unwrap();
+        come_back(handle, cx, &mut lab, false);
+        lab.answer_list(handle, cx);
+        run(handle, cx, "bump");
+        let toast = handle.update(cx, |ws, _, _| ws.toast.take()).unwrap().expect("a notice");
+        assert!(toast.text.starts_with("Input wasn’t sent"), "{}", toast.text);
+        lab.quiet();
+        // The session's own scripts don't depend on the pane, so they still run.
+        handle
+            .update(cx, |ws, window, cx| {
+                ws.run_action("fixture.script", None, ActionOrigin::Key(None), false, window, cx)
+            })
+            .unwrap();
+        assert_eq!(lab.next()["method"], "client.action");
+        attach_again(handle, cx);
+        run(handle, cx, "bump");
+        lab.expect_call("bump");
+    });
+}
+
+#[test]
+fn a_resumed_client_leaves_the_action_to_rex_until_it_is_attached() {
+    with_lab("a_resumed_client_leaves_the_action_to_rex_until_it_is_attached", |handle, cx, mut lab| {
+        handle.update(cx, |ws, _, _| show_two_panes(ws)).unwrap();
+        come_back(handle, cx, &mut lab, true);
+        lab.answer_list(handle, cx);
+        handle.update(cx, |ws, _, cx| ws.send_key(RexKey::typed('x'), cx)).unwrap();
+        assert_eq!(lab.next()["method"], "client.key");
+        run(handle, cx, "bump");
+        let rpc = lab.next();
+        assert_eq!((&rpc["method"], &rpc["payload"]["block_id"]), (&json!("client.action"), &json!("b1")), "{rpc}");
+    });
+}
+
+#[test]
+fn a_client_action_queued_before_a_reconnect_is_not_sent_after_it() {
+    with_lab("a_client_action_queued_before_a_reconnect_is_not_sent_after_it", |handle, cx, mut lab| {
+        // A worker that starts later stands in for one still waiting for an earlier answer.
+        let (tx, rx) = ordered_queue::channel();
+        handle
+            .update(cx, |ws, _, _| {
+                ws.ordered_tx = Some(tx);
+                ws.creators = Default::default();
+            })
+            .unwrap();
+        run(handle, cx, "ten");
+        handle.update(cx, |ws, _, _| ws.call_ordered("fixture.after", json!({}))).unwrap();
+        reconnect(handle, cx, &mut lab, true);
+        let (replies, mut notices) = mpsc::unbounded_channel();
+        handle
+            .update(cx, |ws, _, _| {
+                let (ctl, attachments) = (ws.installed_control().unwrap().clone(), ws.attachments.clone().unwrap());
+                ws.rt.spawn(ordered_queue::run_ordered(rx, ctl, attachments, replies, ws.incarnation()));
+            })
+            .unwrap();
+        assert_eq!(lab.next()["method"], "fixture.after", "an ordinary call still uses the new connection");
+        lab.quiet();
+        let Some(Msg::Status(text)) = notices.try_recv().ok() else { panic!("no notice") };
+        assert_eq!(text, "client.action: connection changed");
     });
 }
 
@@ -353,7 +677,7 @@ fn a_timeout_rex_reports_asks_the_user_to_check_first() {
             run(handle, cx, "zero");
             let rpc = lab.expect_call("zero");
             lab.answer(&rpc, json!({"error": error}));
-            assert_eq!(lab.notice(WAIT).as_deref(), Some(TIMED_OUT));
+            assert_eq!(lab.notice(handle, cx, WAIT).as_deref(), Some(TIMED_OUT));
         }
     });
 }
@@ -366,6 +690,7 @@ fn a_block_action_cut_off_by_a_lost_connection_is_not_reported() {
         // Only the running call can still send a notice.
         handle.update(cx, |ws, _, _| ws.msg_tx = mpsc::unbounded_channel().0).unwrap();
         lab.rt.block_on(async { lab.peer.close(None).await.unwrap() });
+        lab.release(handle, cx);
         let ended = lab.rt.block_on(async { timeout(WAIT, lab.messages.recv()).await });
         assert!(ended.expect("the call ends with its connection").is_none());
     });

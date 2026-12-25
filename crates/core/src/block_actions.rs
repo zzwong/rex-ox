@@ -12,7 +12,7 @@ pub struct BlockAction {
 }
 
 /// Finds an action the block type publishes, such as `com.example.lab.ten` for blocks `com.example.lab` made.
-pub fn published(list: &Value, creator: &str, name: &str) -> Option<BlockAction> {
+fn published(list: &Value, creator: &str, name: &str) -> Option<BlockAction> {
     let (action, methods) = lookup(list, creator, name)?;
     methods.iter().find_map(|(method, spec)| {
         let found = spec["actions"].as_array()?.iter().find(|a| a["name"] == action)?;
@@ -20,7 +20,7 @@ pub fn published(list: &Value, creator: &str, name: &str) -> Option<BlockAction>
     })
 }
 
-/// Finds the action the user bound to a key. It may be one the block type keeps out of palettes, so list only [`published`] ones.
+/// Finds the action the user bound to a key. It may be one the block type keeps out of palettes.
 pub fn for_key(list: &Value, creator: &str, name: &str) -> Option<BlockAction> {
     published(list, creator, name).or_else(|| {
         let (action, methods) = lookup(list, creator, name)?;

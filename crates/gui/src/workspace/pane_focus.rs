@@ -953,11 +953,13 @@ impl Workspace {
     }
 
     pub(super) fn queue_script_action(&mut self, payload: Value, target: Option<SurfaceTarget>) {
+        let Some(tx) = self.ordered_tx.clone() else { return };
         if !self.keeps_main_tab() {
-            self.call_ordered("client.action", payload);
+            // Its session and pane were chosen on this connection, so it must not go out on the next one.
+            let Some(connection) = self.installed_control().map(Control::connection) else { return };
+            let _ = tx.send(Ordered::RemoteCall(connection, "client.action".to_owned(), payload));
             return;
         }
-        let Some(tx) = self.ordered_tx.clone() else { return };
         let Some(connection) = self.forward_connection() else { return };
         let mut completed = self.expect_binding_focus();
         completed.surface = target;

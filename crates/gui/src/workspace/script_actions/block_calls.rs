@@ -1,126 +1,106 @@
 //! Direct calls of a pane's own actions. They must not hold back the text typed after them.
 
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
+use gpui_kit::Context;
 use rex_core::{
     block_actions::{self, BlockAction},
-    control::{self, RpcKind},
+    control::{self, Control, RpcKind},
 };
-use serde_json::{Value, json};
-use tokio::{
-    sync::oneshot::{self, error::TryRecvError},
-    time::timeout,
-};
+use serde_json::json;
+use tokio::time::{Instant, timeout_at};
 
-use super::super::{Msg, SurfaceKey, SurfaceTarget, Workspace, directional_hold::KEYS_NOT_SENT};
+use super::super::{Msg, SurfaceKey, SurfaceTarget, Workspace, directional_hold::KEYS_NOT_SENT, presenters::Presenter};
 
 /// How long a call holds back the next one. A method that opens a text field doesn't answer until the field closes.
 const HOLDS_NEXT: Duration = Duration::from_millis(250);
 
+/// Each waiting call can add `HOLDS_NEXT`, so eight finish within about two seconds of the last key.
+const MAX_WAITING: usize = 8;
+
 pub(in crate::workspace) const TIMED_OUT: &str = "Rex ran out of time. Check for changes before trying again.";
 
-/// The newest call. Rex can run two `block.method` requests out of order, so each call waits for the one before it.
+/// The connection's direct calls in key order. Rex can run two `block.method` requests out of order, so one runs at a time.
 #[derive(Default)]
-pub(in crate::workspace) struct BlockCalls(Option<LastCall>);
-
-struct LastCall {
-    link: (u64, u64),
-    released: oneshot::Receiver<()>,
+pub(in crate::workspace) struct BlockCalls {
+    /// The incarnation and connection of the call that holds back the rest.
+    running: Option<(u64, u64)>,
+    waiting: VecDeque<BlockCall>,
 }
 
-impl BlockCalls {
-    /// Returns what this call waits for, if anything, and what releases the next one.
-    fn join(&mut self, link: (u64, u64)) -> (Option<oneshot::Receiver<()>>, oneshot::Sender<()>) {
-        let (release, released) = oneshot::channel();
-        // A call on an earlier connection holds nothing back.
-        let last = self.0.replace(LastCall { link, released }).filter(|last| last.link == link);
-        let before = last
-            .and_then(|mut last| matches!(last.released.try_recv(), Err(TryRecvError::Empty)).then_some(last.released));
-        (before, release)
-    }
-}
-
-/// An action to run on a pane, as the user asked for it.
-pub(super) struct ActionCall {
-    pub action: String,
-    pub block: String,
-    pub from_key: bool,
-    /// The address to check again before sending from the Quick Terminal.
-    pub target: Option<SurfaceTarget>,
-}
-
-impl ActionCall {
-    pub fn client_action(&self, session: &str) -> Value {
-        let origin = if self.from_key { "key" } else { "palette" };
-        json!({"action": self.action, "origin": origin, "session_id": session, "block_id": self.block})
-    }
+/// A call as the key chose it: later changes can drop it but never redirect it.
+struct BlockCall {
+    target: SurfaceTarget,
+    action: String,
+    found: BlockAction,
 }
 
 impl Workspace {
-    /// Runs an action of the pane's type through `block.method`. False leaves it to `client.action`.
-    pub(super) fn call_block_action(&mut self, call: ActionCall) -> bool {
-        let Some(connection) = self.forward_connection() else { return false };
-        let Some(found) = self.find_block_action(&call) else { return false };
-        if !self.admits_block_call(&call) {
+    /// Takes a key bound to an action of the pane's own type. False leaves it to `client.action`.
+    pub(super) fn run_block_action(&mut self, action: &str, block: &str, held: bool, cx: &mut Context<Self>) -> bool {
+        let Some(creator) = self.snapshot().block(block).and_then(|block| block.creator()) else { return false };
+        if !action.strip_prefix(creator).is_some_and(|name| name.starts_with('.')) {
+            return false;
+        }
+        let attached = self.last_direct_epoch();
+        let is_new_client = |ctl: &Control| ctl.is_up() && !ctl.same_client_on_connection(attached, ctl.connection());
+        if self.installed_control().is_some_and(is_new_client) {
+            // Typing isn't sent either until this client is attached to the session again.
+            self.reject_refreshing_input(cx);
             return true;
         }
-        let link = (self.incarnation(), connection);
-        let (before, release) = self.block_calls.join(link);
-        let session = self.shown_id().to_owned();
-        let Some(before) = before else {
-            self.submit_block_call(connection, &session, &call, found, release);
+        let list = self.forward_connection().and_then(|connection| self.creators.fresh_list(connection));
+        let Some(found) = list.and_then(|list| block_actions::for_key(list, creator, action)) else { return false };
+        let Some(target) = self.presented_block_target(Presenter::Main, block) else { return false };
+        if !self.admits_block_call(&target) {
             return true;
-        };
-        let messages = self.msg_tx.clone();
-        self.rt.spawn(async move {
-            let _ = before.await;
-            let _ = messages.send(Msg::SubmitSurface(Box::new(move |ws| {
-                if (ws.incarnation(), ws.forward_connection()) != (link.0, Some(connection))
-                    || !ws.admits_block_call(&call)
-                {
-                    return;
-                }
-                match ws.find_block_action(&call) {
-                    Some(found) => ws.submit_block_call(connection, &session, &call, found, release),
-                    None => ws.queue_script_action(call.client_action(&session), call.target),
-                }
-            })));
-        });
+        }
+        let waiting = &mut self.block_calls.waiting;
+        let repeats = held && waiting.iter().any(|call| call.action == action && call.target.block == block);
+        if !repeats && waiting.len() < MAX_WAITING {
+            waiting.push_back(BlockCall { target, action: action.to_owned(), found });
+            self.submit_block_calls();
+        }
         true
     }
 
-    fn find_block_action(&self, call: &ActionCall) -> Option<BlockAction> {
-        let list = self.creators.fresh_list(self.forward_connection()?)?;
-        let creator = self.snapshot().block(&call.block)?.creator()?;
-        let find = if call.from_key { block_actions::for_key } else { block_actions::published };
-        find(list, creator, &call.action)
+    fn admits_block_call(&mut self, target: &SurfaceTarget) -> bool {
+        if target.quick_tab.is_some() {
+            return target.admits_binding(self, None);
+        }
+        target.is_current(self) && !self.refuse_below_directional_floor(SurfaceKey::Main, KEYS_NOT_SENT)
     }
 
-    fn admits_block_call(&mut self, call: &ActionCall) -> bool {
-        match &call.target {
-            Some(target) => target.admits_binding(self, None),
-            None => !self.refuse_below_directional_floor(SurfaceKey::Main, KEYS_NOT_SENT),
+    fn submit_block_calls(&mut self) {
+        while self.block_calls.running.is_none()
+            && let Some(call) = self.block_calls.waiting.pop_front()
+        {
+            if self.admits_block_call(&call.target) {
+                self.submit_block_call(call);
+            }
         }
     }
 
-    fn submit_block_call(
-        &self,
-        connection: u64,
-        session: &str,
-        call: &ActionCall,
-        found: BlockAction,
-        release: oneshot::Sender<()>,
-    ) {
+    fn submit_block_call(&mut self, BlockCall { target, found, .. }: BlockCall) {
         let Some(ctl) = self.installed_control() else { return };
-        let mut payload = json!({"session_id": session, "block_id": call.block, "method": found.method});
+        let mut payload = json!({"session_id": target.session, "block_id": target.block, "method": found.method});
         if let Some(args) = found.args {
             payload["args"] = args;
         }
-        let (answer, messages) = (ctl.request_on_connection(connection, "block.method", payload), self.msg_tx.clone());
+        let answer = ctl.request_on_connection(target.connection, "block.method", payload);
+        let held_until = Instant::now() + HOLDS_NEXT;
+        let link = (self.incarnation(), target.connection);
+        self.block_calls.running = Some(link);
+        let messages = self.msg_tx.clone();
         self.rt.spawn(async move {
             tokio::pin!(answer);
-            let early = timeout(HOLDS_NEXT, &mut answer).await;
-            drop(release);
+            let early = timeout_at(held_until, &mut answer).await;
+            let _ = messages.send(Msg::SubmitSurface(Box::new(move |ws| {
+                // A call on an earlier connection holds nothing back.
+                if ws.block_calls.running.take_if(|running| *running == link).is_some() {
+                    ws.submit_block_calls();
+                }
+            })));
             let result = match early {
                 Ok(result) => result,
                 Err(_) => answer.await,

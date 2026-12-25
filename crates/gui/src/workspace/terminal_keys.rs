@@ -295,14 +295,16 @@ impl Workspace {
             || self.focus_order.pane_input_pending(self.accepted_epoch())
     }
 
+    /// Whether a grouped Undo Close holds fresh input for the pane it returns to.
+    pub(super) fn undo_guards_input(&self) -> bool {
+        self.ordered_tx
+            .as_ref()
+            .is_some_and(|tx| tx.undo_input.admit(|run| run.is_some_and(|run| run.guards_input(self))))
+    }
+
     /// The pane a fresh key goes to now. None while a relative move, a switch or an unpainted view leaves that open.
     pub(super) fn typing_pane(&self) -> Option<&str> {
-        let undoing = self
-            .ordered_tx
-            .as_ref()
-            .is_some_and(|tx| tx.undo_input.admit(|run| run.is_some_and(|run| run.guards_input(self))));
-        if !undoing
-            && let Some(click) = &self.local_pane_focus
+        if let Some(click) = &self.local_pane_focus
             && self.handed_off_click(click.pending_reply().as_ref()).is_some()
         {
             return click.block.as_deref();
@@ -313,7 +315,7 @@ impl Workspace {
         } else {
             !self.session_input_paused() && !self.switch_input_waiting() && !self.input_pane_unnamed()
         };
-        (settled && !undoing).then_some(block)
+        settled.then_some(block)
     }
 
     // Confirmation can precede both the last queued key and the first paint of the chosen pane.

@@ -577,9 +577,14 @@ action, `rex-gui` looks for it in the `actions` that `block_creator.list`
 gives for the pane's type. If the action is there and the binding has no
 arguments, `rex-gui` calls its method with `block.method` and any arguments
 Rex fixed for it. It sends the call once, outside the queue for ordered
-requests. All other server actions go through `client.action`. So does a
-pane action while the list isn't fresh, because a plugin reload can change
-what the action runs and Rex looks it up in its current list.
+requests. All other server actions go through `client.action`, and so does
+every action chosen from the command palette. A pane action also uses
+`client.action` while the list isn't fresh, because a plugin reload can
+change what the action runs and Rex looks it up in its current list.
+`rex-gui` chooses the route, the method and its arguments when the key is
+pressed. A `client.action` request goes out on the connection it was chosen
+on or not at all. If that connection is replaced first, the user gets a
+notice.
 
 The action goes to the pane that typing would go to. After a click that is
 the clicked pane, even before Rex's new view arrives. After a relative move
@@ -587,6 +592,13 @@ such as **Focus Next Pane**, or during a session switch, the pane isn't
 known yet, and the action goes through `client.action`. In the Quick
 Terminal, an action is dropped with the same notice as a key while a late
 focus move leaves the pane in doubt.
+
+Two other moments drop the action with the notice **Input wasn’t sent while
+refreshing the session.** After a reconnect that Rex didn't resume, a pane's
+own action is dropped until the session is attached again, as typing is.
+While **Undo Close** restores several tabs or panes, every server action
+from a key is dropped. Typing waits for the pane the undo returns to, and
+the pane on screen can be one that was just restored.
 
 A refusal shows the action's title and Rex's reason. If Rex reports a
 timeout, the notice asks the user to check for changes before trying again.
@@ -604,11 +616,18 @@ Rex can also run two `block.method` calls out of order. With **Select Next
 Item** and **Open** sent to the file browser with no gap on a local socket,
 **Open** ran first in 27 of 40 tries on 1.1.0-snapshot.3788 and 23 of 40 on
 1.1.0-preview.4. `client.action` kept the order every time. `rex-gui`
-therefore holds each of these calls until the one before it on the
-connection is answered, for at most 250 ms after that one was sent. A text
-field gives no answer while it is open, so the limit keeps the next action
-from waiting for it. Typing and the queue for ordered requests don't wait. A
-reconnect drops the calls that were still waiting.
+therefore runs these calls one at a time, in key order. The next one goes
+out when the one before it is answered, or 250 ms after that one was sent. A
+text field gives no answer while it is open, so the limit keeps the next
+action from waiting for it. Typing and the queue for ordered requests don't
+wait.
+
+Up to eight calls can wait. A ninth is dropped, and so is a repeat from a
+held key when the same action is already waiting for that pane. Before a
+waiting call goes out, `rex-gui` checks that the connection, the attachment
+and the session are the same, and that the main window still shows the pane.
+Otherwise it drops the call. A reconnect or a closed connection empties the
+queue. None of these drops shows a notice.
 
 A block type can keep an action out of `actions`, as a Lua method with
 `palette = false` does on 1.1.0-snapshot.3788. From r69 the list still
@@ -1045,20 +1064,29 @@ At r43 and newer `rex-gui` compares the `generation` in
 `block_creators_changed` and in `block_creator.list` replies with the
 applied one. The first attachment, every reconnect, a different generation
 and an `event_dropped` gap each start a `block_creator.list` read. So does
-the per-session `creator_changed` event. After a plugin reload in a lab on
-1.1.0-snapshot.3788 and 1.1.0-preview.4, it came within 25 ms and the list
-was already new, while `block_creators_changed` came about 250 ms after the
-reload. A feature that needs the list also reads it when there is no fresh
-one. Switching sessions on the same connection doesn't. Several notices in a
-burst share one read, and a notice during a read causes at most one
-follow-up. A reply from another connection or an older request is dropped. A
+the per-session `creator_changed` event. In ten plugin reloads on each
+build, it came 15 to 26 ms after the request on 1.1.0-preview.4 and 16 to 22
+ms on 1.1.0-snapshot.3788, and the reads after it returned the new list.
+`block_creators_changed` came about 250 ms after the request. File transfer
+and other features that need the list also read it when there is no fresh
+one. Running an action and switching sessions on the same connection don't.
+Several notices in a burst share one read, and a notice during a read causes
+at most one follow-up. A reply from another connection or an older request
+is dropped. So that a gap can't hide a change, a reply counts only if its
+sequence number is at or past the gap, even when its generation matches. A
 list is fresh until a notice, a gap or a reconnect starts a read, and again
 once that read succeeds. If the read and any follow-up fail, the list stays
-stale until the next read. Only block actions need a fresh list; other
-features keep using the last one read on the connection. Below r43 it
-ignores `block_creators_changed`. `rex-tui` keeps no creator list; it checks
-the list before each transfer or forward that needs a creator and reports
-when the creator is missing. Neither client polls.
+stale until something else starts a read, and pane actions use
+`client.action` until then. Only block actions need a fresh list; other
+features keep using the last one read on the connection. A fresh list
+doesn't mean that the pane is ready. In a lab on 1.1.0-snapshot.3788, a
+sequence pressed as soon as Rex answered a reload had no effect in any of 20
+tries. A screenshot of one shows Rex's refusal that the plugin is
+restarting. With the sequence 0 to 343 ms after the answer, 16 of 50 tries
+had no effect. Below r43 `rex-gui` ignores `block_creators_changed`.
+`rex-tui` keeps no creator list; it checks the list before each transfer or
+forward that needs a creator and reports when the creator is missing.
+Neither client polls.
 
 `rex-gui` identifies its `client.keymap` by `config.hash` and, when an
 event carries it, `config.instance_id`. A `keymap_changed` event with the

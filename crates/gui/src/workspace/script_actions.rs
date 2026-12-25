@@ -3,7 +3,6 @@ use serde_json::{Value, json};
 
 use super::{Command, SwitchIntent, Workspace, link_consent};
 use crate::{commands::Scope, keybind::KeyPress};
-use block_calls::ActionCall;
 
 pub(super) mod block_calls;
 
@@ -78,23 +77,22 @@ impl Workspace {
                 ActionOrigin::Palette => self.command_from_action(cmd, intent, window, cx),
             }
         } else if !self.mode_action(action, args.as_ref()) {
-            let named = self.surface.target.clone().or_else(|| self.typing_pane().map(str::to_owned));
-            // Rex refuses arguments for a pane's own action, and says so through `client.action`.
-            if args.is_none()
-                && let Some(block) = &named
-                && self.call_block_action(ActionCall {
-                    action: action.to_owned(),
-                    block: block.clone(),
-                    from_key: matches!(origin, ActionOrigin::Key(_)),
-                    target: None,
-                })
-            {
-                cx.notify();
-                return;
-            }
-            let block = named.or_else(|| self.target_block());
+            let mut block = self.target_block();
             let origin = match origin {
-                ActionOrigin::Key(_) => "key",
+                ActionOrigin::Key(_) => {
+                    if self.undo_guards_input() {
+                        // Typing waits for the pane the undo returns to, and the one shown now is only passing.
+                        return self.reject_refreshing_input(cx);
+                    }
+                    if let Some(pane) = self.typing_pane().map(str::to_owned) {
+                        // Rex refuses arguments for a pane's own action, and says so through `client.action`.
+                        if args.is_none() && self.run_block_action(action, &pane, is_held, cx) {
+                            return cx.notify();
+                        }
+                        block = Some(pane);
+                    }
+                    "key"
+                }
                 ActionOrigin::Palette => "palette",
             };
             let mut payload = json!({"action": action, "origin": origin, "session_id": self.shown_id()});
@@ -104,7 +102,7 @@ impl Workspace {
             if let Some(args) = args {
                 payload["args"] = args;
             }
-            self.call_ordered("client.action", payload);
+            self.queue_script_action(payload, None);
         }
         cx.notify();
     }
@@ -148,6 +146,15 @@ impl Workspace {
                 return;
             }
             let Some(block) = self.target_block() else { return };
+            let origin = match origin {
+                ActionOrigin::Key(_) => {
+                    if args.is_none() && self.run_block_action(action, &block, is_held, cx) {
+                        return self.redraw_entered_stage(cx);
+                    }
+                    "key"
+                }
+                ActionOrigin::Palette => "palette",
+            };
             let target = if self.is_quick_terminal() {
                 let Some(target) = self.quick_pane_target(&block) else { return };
                 Some(target)
@@ -157,19 +164,12 @@ impl Workspace {
                 }
                 None
             };
-            let call = ActionCall {
-                action: action.to_owned(),
-                block,
-                from_key: matches!(origin, ActionOrigin::Key(_)),
-                target: target.clone(),
-            };
-            let mut payload = call.client_action(self.shown_id());
-            if args.is_some() || !self.call_block_action(call) {
-                if let Some(args) = args {
-                    payload["args"] = args;
-                }
-                self.queue_script_action(payload, target);
+            let mut payload =
+                json!({"action": action, "origin": origin, "session_id": self.shown_id(), "block_id": block});
+            if let Some(args) = args {
+                payload["args"] = args;
             }
+            self.queue_script_action(payload, target);
         }
         self.redraw_entered_stage(cx);
     }
