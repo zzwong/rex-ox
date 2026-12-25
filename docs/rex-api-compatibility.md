@@ -578,13 +578,13 @@ gives for the pane's type. If the action is there and the binding has no
 arguments, `rex-gui` calls its method with `block.method` and any arguments
 Rex fixed for it. It sends the call once, outside the queue for ordered
 requests. All other server actions go through `client.action`, and so does
-every action chosen from the command palette. A pane action also uses
-`client.action` while the list isn't fresh, because a plugin reload can
-change what the action runs and Rex looks it up in its current list.
-`rex-gui` chooses the route, the method and its arguments when the key is
-pressed. A `client.action` request goes out on the connection it was chosen
-on or not at all. If that connection is replaced first, the user gets a
-notice.
+every action chosen from the command palette. On an attached session, a pane
+action also uses `client.action` while the list isn't fresh, because a
+plugin reload can change what the action runs and Rex looks it up in its
+current list. `rex-gui` chooses the route, the method and its arguments when
+the key is pressed. A `client.action` request goes out on the connection it
+was chosen on or not at all. If that connection is replaced first, the user
+gets a notice.
 
 The action goes to the pane that typing would go to. After a click that is
 the clicked pane, even before Rex's new view arrives. After a relative move
@@ -593,12 +593,22 @@ known yet, and the action goes through `client.action`. In the Quick
 Terminal, an action is dropped with the same notice as a key while a late
 focus move leaves the pane in doubt.
 
-Two other moments drop the action with the notice **Input wasn’t sent while
-refreshing the session.** After a reconnect that Rex didn't resume, a pane's
-own action is dropped until the session is attached again, as typing is.
+Three other moments drop the action with the notice **Input wasn’t sent
+while refreshing the session.** While the connection is down and after every
+reconnect, a pane's own action is dropped until `rex-gui` has read the
+session's view on the new connection or attached to the session again. This
+is stricter than typing: when Rex resumes the client, typing continues at
+once. `rex-gui` doesn't use `client.action` in that time, because an action
+that opens a text field would hold back typing. While a refreshed view
+hasn't been drawn and typing has no pane to go to, a pane's own action is
+dropped too. In both cases an action that isn't in a fresh list still goes
+through `client.action`, and so do actions that don't belong to the pane's
+type.
+
 While **Undo Close** restores several tabs or panes, every server action
 from a key is dropped. Typing waits for the pane the undo returns to, and
-the pane on screen can be one that was just restored.
+the pane on screen can be one that was just restored. The refusal lasts
+until the returned view is drawn.
 
 A refusal shows the action's title and Rex's reason. If Rex reports a
 timeout, the notice asks the user to check for changes before trying again.

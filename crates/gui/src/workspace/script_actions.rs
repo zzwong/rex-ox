@@ -84,12 +84,22 @@ impl Workspace {
                         // Typing waits for the pane the undo returns to, and the one shown now is only passing.
                         return self.reject_refreshing_input(cx);
                     }
-                    if let Some(pane) = self.typing_pane().map(str::to_owned) {
-                        // Rex refuses arguments for a pane's own action, and says so through `client.action`.
-                        if args.is_none() && self.run_block_action(action, &pane, is_held, cx) {
+                    let typing = self.typing_pane().map(str::to_owned);
+                    let settled = typing.is_some();
+                    block = typing.or(block);
+                    // Rex refuses arguments for a pane's own action, and says so through `client.action`.
+                    if args.is_none()
+                        && let Some(pane) = &block
+                    {
+                        let taken = if settled {
+                            self.run_block_action(action, pane, is_held, cx)
+                        } else {
+                            (!self.has_current_attachment() || self.displayed.awaiting_view_paint())
+                                && self.refuse_block_action(action, pane, cx)
+                        };
+                        if taken {
                             return cx.notify();
                         }
-                        block = Some(pane);
                     }
                     "key"
                 }

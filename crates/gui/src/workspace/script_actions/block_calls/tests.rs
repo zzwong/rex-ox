@@ -625,17 +625,98 @@ fn a_new_client_gets_no_action_before_it_is_attached() {
     });
 }
 
+/// Presses the sequence for an action that opens a field, and checks that a notice refuses it.
+fn expect_refusal(handle: WindowHandle<Workspace>, cx: &mut App, when: &str) {
+    run(handle, cx, "ask");
+    let toast = handle.update(cx, |ws, _, _| ws.toast.take()).unwrap();
+    let text = toast.unwrap_or_else(|| panic!("{when}: no notice")).text;
+    assert_eq!(text, "Input wasn’t sent while refreshing the session.", "{when}");
+}
+
+fn type_x(handle: WindowHandle<Workspace>, cx: &mut App) {
+    handle.update(cx, |ws, _, cx| ws.send_key(RexKey::typed('x'), cx)).unwrap();
+}
+
 #[test]
-fn a_resumed_client_leaves_the_action_to_rex_until_it_is_attached() {
-    with_lab("a_resumed_client_leaves_the_action_to_rex_until_it_is_attached", |handle, cx, mut lab| {
+fn a_resumed_client_gets_no_action_before_it_is_attached() {
+    with_lab("a_resumed_client_gets_no_action_before_it_is_attached", |handle, cx, mut lab| {
+        handle.update(cx, |ws, _, _| show_two_panes(ws)).unwrap();
+        come_back(handle, cx, &mut lab, true);
+        expect_refusal(handle, cx, "before the list is read");
+        lab.answer_list(handle, cx);
+        expect_refusal(handle, cx, "with the list read");
+        // Typing resumes with the client, so an action left to Rex would hold this key.
+        type_x(handle, cx);
+        assert_eq!(lab.next()["method"], "client.key");
+        lab.quiet();
+        run(handle, cx, "unlisted");
+        assert_eq!(lab.next()["method"], "client.action", "the list has no such action");
+        attach_again(handle, cx);
+        run(handle, cx, "ask");
+        lab.expect_call("ask");
+        type_x(handle, cx);
+        assert_eq!(lab.next()["method"], "client.key");
+    });
+}
+
+#[test]
+fn a_relative_move_before_the_client_is_attached_does_not_leave_the_action_to_rex() {
+    let name = "a_relative_move_before_the_client_is_attached_does_not_leave_the_action_to_rex";
+    with_lab(name, |handle, cx, mut lab| {
         handle.update(cx, |ws, _, _| show_two_panes(ws)).unwrap();
         come_back(handle, cx, &mut lab, true);
         lab.answer_list(handle, cx);
-        handle.update(cx, |ws, _, cx| ws.send_key(RexKey::typed('x'), cx)).unwrap();
+        handle
+            .update(cx, |ws, _, _| {
+                ws.submit_focus(FocusRequest::NextPane { wrap: true });
+                assert_eq!((ws.typing_pane(), ws.displayed.awaiting_view_paint()), (None, false));
+            })
+            .unwrap();
+        expect_refusal(handle, cx, "after the move");
+        assert_eq!(lab.next()["method"], "session.focus_next_pane");
+        lab.quiet();
+    });
+}
+
+#[test]
+fn a_reconnect_during_an_unpainted_refresh_does_not_leave_the_action_to_rex() {
+    let name = "a_reconnect_during_an_unpainted_refresh_does_not_leave_the_action_to_rex";
+    with_lab(name, |handle, cx, mut lab| {
+        handle
+            .update(cx, |ws, _, _| {
+                show_two_panes(ws);
+                let session = ws.shown_id().to_owned();
+                ws.displayed.announce(&session, 3);
+                ws.refresh_announced_view();
+            })
+            .unwrap();
+        come_back(handle, cx, &mut lab, false);
+        lab.answer_list(handle, cx);
+        for attached in [false, true] {
+            if attached {
+                attach_again(handle, cx);
+            }
+            handle
+                .update(cx, |ws, _, _| {
+                    assert_eq!((ws.typing_pane(), ws.target_block().as_deref()), (None, Some("b1")));
+                })
+                .unwrap();
+            expect_refusal(handle, cx, if attached { "attached" } else { "not attached" });
+            type_x(handle, cx);
+            lab.quiet();
+        }
+        handle
+            .update(cx, |ws, _, _| {
+                change_view(ws, |_| {});
+                if let Some(frame) = ws.displayed.painted(Some("b1".into())) {
+                    ws.displayed.finish_focus_frame(frame);
+                }
+            })
+            .unwrap();
+        run(handle, cx, "ask");
+        lab.expect_call("ask");
+        type_x(handle, cx);
         assert_eq!(lab.next()["method"], "client.key");
-        run(handle, cx, "bump");
-        let rpc = lab.next();
-        assert_eq!((&rpc["method"], &rpc["payload"]["block_id"]), (&json!("client.action"), &json!("b1")), "{rpc}");
     });
 }
 

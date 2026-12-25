@@ -11,7 +11,7 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
-- In `rex-gui`, when a key sequence in `init.lua` runs an action of the pane's own type, Rex no longer holds back what you type until the action ends. This matters most for an action that opens a text field in a Lua block. It applies when `rex-gui` finds the action in its current copy of Rex's list for that type of block.
+- In `rex-gui`, when a key sequence in `init.lua` runs an action of the pane's own type, Rex no longer holds back what you type until the action ends. This matters most for an action that opens a text field in a Lua block. It applies when `rex-gui` finds the action in its current copy of Rex's list for that type of block. Right after a reconnect, `rex-gui` can refuse such an action with a notice until the session is attached again.
 
 ## [1.10.0] - 2026-12-24
 

@@ -5,9 +5,9 @@ use std::{collections::VecDeque, time::Duration};
 use gpui_kit::Context;
 use rex_core::{
     block_actions::{self, BlockAction},
-    control::{self, Control, RpcKind},
+    control::{self, RpcKind},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
 use super::super::{Msg, SurfaceKey, SurfaceTarget, Workspace, directional_hold::KEYS_NOT_SENT, presenters::Presenter};
@@ -38,19 +38,12 @@ struct BlockCall {
 impl Workspace {
     /// Takes a key bound to an action of the pane's own type. False leaves it to `client.action`.
     pub(super) fn run_block_action(&mut self, action: &str, block: &str, held: bool, cx: &mut Context<Self>) -> bool {
-        let Some(creator) = self.snapshot().block(block).and_then(|block| block.creator()) else { return false };
-        if !action.strip_prefix(creator).is_some_and(|name| name.starts_with('.')) {
-            return false;
+        if !self.has_current_attachment() {
+            return self.refuse_block_action(action, block, cx);
         }
-        let attached = self.last_direct_epoch();
-        let is_new_client = |ctl: &Control| ctl.is_up() && !ctl.same_client_on_connection(attached, ctl.connection());
-        if self.installed_control().is_some_and(is_new_client) {
-            // Typing isn't sent either until this client is attached to the session again.
-            self.reject_refreshing_input(cx);
-            return true;
-        }
-        let list = self.forward_connection().and_then(|connection| self.creators.fresh_list(connection));
-        let Some(found) = list.and_then(|list| block_actions::for_key(list, creator, action)) else { return false };
+        let Some(creator) = self.own_creator(action, block) else { return false };
+        let Some(list) = self.fresh_creator_list() else { return false };
+        let Some(found) = block_actions::for_key(list, creator, action) else { return false };
         let Some(target) = self.presented_block_target(Presenter::Main, block) else { return false };
         if !self.admits_block_call(&target) {
             return true;
@@ -62,6 +55,30 @@ impl Workspace {
             self.submit_block_calls();
         }
         true
+    }
+
+    /// Refuses an action of the pane's own type, since `client.action` could hold back typing. False when Rex's list lacks it.
+    pub(super) fn refuse_block_action(&mut self, action: &str, block: &str, cx: &mut Context<Self>) -> bool {
+        let Some(creator) = self.own_creator(action, block) else { return false };
+        if self.fresh_creator_list().is_some_and(|list| block_actions::for_key(list, creator, action).is_none()) {
+            return false;
+        }
+        self.reject_refreshing_input(cx);
+        true
+    }
+
+    /// Whether this connection, and not only an earlier one of the same client, is attached to the session.
+    pub(super) fn has_current_attachment(&self) -> bool {
+        self.forward_connection() == Some(self.last_direct_epoch())
+    }
+
+    fn own_creator(&self, action: &str, block: &str) -> Option<&str> {
+        let creator = self.snapshot().block(block)?.creator()?;
+        action.strip_prefix(creator)?.starts_with('.').then_some(creator)
+    }
+
+    fn fresh_creator_list(&self) -> Option<&Value> {
+        self.creators.fresh_list(self.forward_connection()?)
     }
 
     fn admits_block_call(&mut self, target: &SurfaceTarget) -> bool {
