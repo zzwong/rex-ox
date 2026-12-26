@@ -1856,7 +1856,7 @@ fn live_session_refresh_clears_touch_scroll_and_flick() {
                             is_local: true,
                             disconnected: false,
                             settings_index: None,
-                            current_session: Some("s0".into()),
+                            current_session: Some("s0"),
                             state: HostState::Loaded { sessions: &sessions, refreshing: false },
                         }];
                         SessionStep::rows(build_entries(&hosts, ""), "")
