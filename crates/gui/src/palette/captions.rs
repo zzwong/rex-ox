@@ -30,6 +30,23 @@ impl Palette {
         }
     }
 
+    pub(crate) fn section_in(
+        &self,
+        ws: &crate::workspace::Workspace,
+        mut fits: impl FnMut(&str) -> bool,
+    ) -> Option<SharedString> {
+        if let Some(asking) = &self.prompt
+            && let Some(pane) = &asking.prompt.pane
+        {
+            let source = ws.pane_question_source(pane);
+            let prefix = format!("From {}", source.location);
+            // A small floating window may have less room than the normal minimum card width.
+            let place = if fits(&format!("{prefix}…")) { prefix } else { source.compact };
+            return Some(format!("{place} · {}{}", asking.host, source.titles).into());
+        }
+        self.section()
+    }
+
     pub(super) fn section(&self) -> Option<SharedString> {
         match self.mode {
             Mode::Prompt(_) => self.prompt.as_ref().map(|asking| format!("From {}", asking.host).into()),

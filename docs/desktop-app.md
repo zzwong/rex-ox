@@ -1710,15 +1710,47 @@ name. Click it, use your **Command Palette** shortcut, or press the leader
 then `p` to open the oldest question. Enter and Ctrl+Enter can't answer
 during the first 300 ms or on a held repeat. Switching hosts drops the old
 questions without replying. Switching sessions on the same host keeps the
-open question.
+open question in the main window.
+
+From Rex API r74, a pane question shows the current tab number and, if
+the tab has several panes, the pane's position. **From** also shows the
+host. Titles appear in quotes, so a tab named “Tab 1” can still show
+**Tab 2**. Both the chip and the open question follow moves and renames.
+A narrow chip can shorten **Tab 1 · Right** to **? 1.2**. An outline marks
+the asking pane in a visible split. If Rex Ox can't locate the pane, it
+shows the end of its ID. Your answer goes to the original question.
+
+A pane's question can open in the main window, a tab or pane window, or
+the Quick Terminal. If the pane doesn't have keyboard focus, even in a
+visible split or float, the question waits in **Question from**. It also
+waits while the app expects a newer layout. Opening the question doesn't
+switch tabs. If another window already has a question open, the chip and
+its shortcut ask the desktop to bring that window forward first. Answer or
+cancel there, then open the next question.
+
+An open question stays in its window. Restoring a tab or pane closes its
+window and cancels an open question there. Start server key sequences in
+the main window. A question can follow a pane into its own window even
+when the sequence doesn't work there.
+
+Wait for the question to open before typing an answer. Keys you press
+before the question arrives or while it waits can still run commands in
+the pane. For example, `q` can close a file browser.
+
+If another client answers, the pane closes or Rex withdraws the question,
+focus can return to a pane while you're still typing. `rex-gui` discards
+keys that would go to that pane and shows a notice. Click or pause for
+half a second to resume typing. Changing focus, tabs, sessions or windows
+also ends the pause. A new question or field accepts typing right away.
+You don't need to pause after you submit or cancel an answer.
 
 When you run a server action with a shortcut, only pane input after the
 shortcut counts as recent.
 
 `rex-gui` shows one question and queues up to 16 more. Stable 1.0.1 and
-preview.4 send only one at a time. On those servers and at r73, extra
-questions get `busy` unless another app takes them. On snapshot.3811 and
-snapshot.3842 capped below r73, they can get `unsupported`.
+preview.4 send only one at a time. On those servers and from r73, extra
+questions get `busy` unless another app takes them. With the client capped
+at r72 on snapshot.3811 or snapshot.3842, they get `unsupported` instead.
 
 Use **Allow script questions** in **Settings > Remote Hosts** to decide which
 hosts can ask. This Computer and eligible hosts saved before this setting

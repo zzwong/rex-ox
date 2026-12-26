@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::event::ServerEvent;
+use crate::{event::ServerEvent, session, view::SessionView};
 
 /// No revision covers a `conflict` reply. Servers known to stop below r73 turn it into `failed`.
 const CONFLICT_REVISION: u64 = 73;
@@ -37,8 +37,108 @@ pub struct Choice {
     pub selected: bool,
 }
 
+/// Presentation context only. A reply always uses the call ID on the original connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskingPane {
+    pub session: String,
+    pub block: String,
+}
+
+/// Keep the location intact even when the titles do not fit.
+pub struct PaneSource {
+    pub location: String,
+    pub compact: String,
+    pub titles: String,
+}
+
+impl PaneSource {
+    pub fn label(&self) -> String {
+        format!("{}{}", self.location, self.titles)
+    }
+}
+
+impl AskingPane {
+    pub fn from_event(payload: &Value, revision: u64) -> Option<Self> {
+        if revision < 74 {
+            return None;
+        }
+        let id = |key: &str| payload[key].as_str().filter(|s| !s.trim().is_empty());
+        Some(Self { session: id("session_id")?.into(), block: id("block_id")?.into() })
+    }
+
+    /// Resolve against the displayed layout, never the one at request time.
+    pub fn source(&self, view: Option<SessionView<'_>>) -> PaneSource {
+        self.source_among(view, std::iter::empty())
+    }
+
+    pub fn source_among<'a>(
+        &self,
+        view: Option<SessionView<'_>>,
+        others: impl Iterator<Item = &'a Self>,
+    ) -> PaneSource {
+        if let Some(source) = view.and_then(|view| self.layout_source(view)) {
+            return source;
+        }
+        // Two waiting questions can share the usual eight-character ID suffix during a layout change.
+        let shared = others
+            .filter(|other| other.block != self.block)
+            .map(|other| self.block.chars().rev().zip(other.block.chars().rev()).take_while(|(a, b)| a == b).count())
+            .max()
+            .unwrap_or_default();
+        let skip = self.block.chars().count().saturating_sub((shared + 1).max(8));
+        let suffix: String = self.block.chars().skip(skip).collect();
+        let id = session::display_name(Some(&suffix)).unwrap_or_default();
+        PaneSource { location: format!("Pane {id}"), compact: format!("#{id}"), titles: String::new() }
+    }
+
+    fn layout_source(&self, view: SessionView<'_>) -> Option<PaneSource> {
+        if view.session_id()? != self.session {
+            return None;
+        }
+        let mut matches = view.windows().enumerate().filter(|(_, tab)| tab.block(&self.block).is_some());
+        let (index, tab) = matches.next()?;
+        if matches.next().is_some() || tab.blocks().filter(|b| b.id() == Some(&self.block)).count() != 1 {
+            return None;
+        }
+        let number = index + 1;
+        let mut location = format!("Tab {number}");
+        let mut compact = number.to_string();
+        if tab.blocks().nth(1).is_some() {
+            let order = crate::focus_direction::pane_order(tab);
+            // Minimized floats still belong to the tab, after the panes Rex steps through.
+            let minimized = tab.raw()["layers"]
+                .as_array()?
+                .iter()
+                .filter(|l| l["state"] == "minimized")
+                .flat_map(|l| l["blocks"].as_array().into_iter().flatten())
+                .filter_map(|b| b["block_id"].as_str());
+            let at = order.iter().copied().chain(minimized).position(|id| id == self.block)?;
+            let count = tab.blocks().count();
+            if at >= count {
+                return None;
+            }
+            let direction = tab.tiled_layer().and_then(|layer| layer["layout"]["split"]["direction"].as_str());
+            let place = match (count, direction) {
+                (2, Some("horizontal")) => ["Left", "Right"][at].to_owned(),
+                (2, Some("vertical")) => ["Top", "Bottom"][at].to_owned(),
+                _ => format!("Pane {}", at + 1),
+            };
+            location = format!("{location} · {place}");
+            compact = format!("{number}.{}", at + 1);
+        }
+        let tab_title = tab.raw()["label"].as_str().filter(|_| !session::has_default_label(tab.raw()));
+        let pane_title = session::block_label(tab.block(&self.block)?);
+        let mut titles = String::new();
+        for title in [tab_title, pane_title].into_iter().filter_map(session::display_name) {
+            titles.push_str(&format!(" · “{title}”"));
+        }
+        Some(PaneSource { location, compact, titles })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prompt {
+    pub pane: Option<AskingPane>,
     pub call_id: String,
     /// The `rex.action` name that asks.
     pub action: Option<String>,
@@ -113,6 +213,7 @@ impl Prompt {
             .unwrap_or_default();
         let multiple = kind == Kind::Pick && p["multiple"].as_bool().unwrap_or(false);
         Ok(Self {
+            pane: None,
             call_id: id,
             action: text(&payload["action"]),
             kind,
@@ -174,6 +275,66 @@ pub fn ended(payload: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pane_questions_need_both_ids_and_a_matching_view_for_names() {
+        let payload = json!({"session_id":"s", "block_id":"block:abcd1234"});
+        let view = json!({"session_id":"s", "windows":[{"window_id":"w", "label":"Lab Alpha",
+            "layers":[{"blocks":[{"block_id":"block:abcd1234", "label":"Files\n\u{202e}"}]}]}]});
+        let pane = AskingPane::from_event;
+        let view = Some(SessionView::of(&view));
+        assert_eq!(pane(&payload, 73), None);
+        assert_eq!(pane(&json!({"session_id":"s"}), 74), None);
+        assert_eq!(pane(&json!({"session_id":"", "block_id":"b"}), 74), None);
+        assert_eq!(pane(&payload, 74).unwrap().source(view).label(), "Tab 1 · “Lab Alpha” · “Files”");
+        let other = json!({"session_id":"other", "block_id":"block:abcd1234"});
+        assert_eq!(pane(&other, 74).unwrap().source(view).label(), "Pane abcd1234");
+    }
+
+    #[test]
+    fn unresolved_panes_extend_a_shared_id_suffix() {
+        let panes =
+            ["block:a01234567", "block:b01234567"].map(|block| AskingPane { session: "s".into(), block: block.into() });
+        assert_eq!(panes[0].source_among(None, panes.iter()).location, "Pane a01234567");
+        assert_eq!(panes[1].source_among(None, panes.iter()).location, "Pane b01234567");
+    }
+
+    #[test]
+    fn identical_pane_titles_use_layout_order_not_block_list_order() {
+        let view = json!({"session_id":"s", "windows":[{"window_id":"w", "layers":[{"kind":"tiled",
+            "layout":{"split":{"direction":"horizontal", "before":{"block_id":"left"}, "after":{"block_id":"right"}}},
+            "blocks":[{"block_id":"right", "label":"Files"},{"block_id":"left", "label":"Files"}]}]}]});
+        let label = |block| {
+            let event = json!({"session_id":"s", "block_id":block});
+            AskingPane::from_event(&event, 74).unwrap().source(Some(SessionView::of(&view))).label()
+        };
+        assert_eq!(label("right"), "Tab 1 · Right · “Files”");
+        assert_eq!(label("left"), "Tab 1 · Left · “Files”");
+    }
+
+    #[test]
+    fn positions_precede_even_identical_or_misleading_titles() {
+        for (first, second, pane) in [
+            ("Reports · Drafts", "Reports", "Drafts · Files"),
+            (
+                "Quarterly documents ready for internal review A",
+                "Quarterly documents ready for internal review B",
+                "Files",
+            ),
+            ("Reports", "Reports", "Files"),
+            ("Tab 2", "Tab 1", "Tab 2"),
+        ] {
+            let view = json!({"session_id":"s", "windows":[
+                {"window_id":"a", "label":first,"layers":[{"blocks":[{"block_id":"x","label":"Files"}]}]},
+                {"window_id":"b", "label":second,"layers":[{"blocks":[{"block_id":"y","label":pane}]}]}
+            ]});
+            let label = |block: &str| {
+                AskingPane { session: "s".into(), block: block.into() }.source(Some(SessionView::of(&view))).label()
+            };
+            assert_eq!(label("x"), format!("Tab 1 · “{first}” · “Files”"));
+            assert_eq!(label("y"), format!("Tab 2 · “{second}” · “{pane}”"));
+        }
+    }
 
     #[test]
     fn an_input_prompt_reads_its_field_and_timeout() {

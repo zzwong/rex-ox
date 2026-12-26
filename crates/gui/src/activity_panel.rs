@@ -297,7 +297,7 @@ impl Workspace {
         let selected = front_line(&self.activity_groups(cx));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         filter.update(cx, |i, cx| i.focus(window, cx));
-        let subscription = cx.subscribe_in(&filter, window, |ws, _, ev: &InputEvent, window, cx| match ev {
+        let subscription = Self::subscribe_field(&filter, window, cx, |ws, _, ev, window, cx| match ev {
             InputEvent::Change => {
                 let front = front_line(&ws.activity_groups(cx));
                 if let Some(p) = ws.activity_panel.as_mut() {

@@ -119,6 +119,15 @@ impl super::Palette {
     }
 }
 
+fn palette_listener<E: 'static>(
+    cx: &Context<Workspace>,
+    handle: impl Fn(&mut Workspace, &E, &mut Window, &mut Context<Workspace>) + 'static,
+) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+    cx.listener(move |ws, event, window, cx| {
+        ws.palette_event(window, cx, |ws, window, cx| handle(ws, event, window, cx));
+    })
+}
+
 impl Workspace {
     /// Draws the palette, sized to fit `viewport` down to the smallest window.
     pub fn palette_overlay_in(
@@ -127,11 +136,14 @@ impl Workspace {
         now: Instant,
         animating: &mut bool,
         viewport: Size<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.palette.is_some() {
-            self.palette_snapshot = None;
-            return self.palette_card(theme, now, animating, viewport, cx);
+            if self.surface.key.allows_stage_input() {
+                self.palette_snapshot = None;
+            }
+            return self.palette_card(theme, now, animating, viewport, window, cx);
         }
         self.palette_fade(theme, now, animating, cx)
     }
@@ -238,6 +250,7 @@ impl Workspace {
         now: Instant,
         animating: &mut bool,
         viewport: Size<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.refresh_palette_sessions(cx);
@@ -249,6 +262,10 @@ impl Workspace {
         self.refresh_anything_items(cx);
         let mut look = crate::anything::Look::of(self, now);
         let availability = self.palette_availability();
+        let heading = self.palette.as_ref()?.section_in(self, |prefix| {
+            crate::toolbar::text_width(window, prefix, 11.0, FontWeight::SEMIBOLD) + 2.0 * (SECTION_INSET + 1.0)
+                <= card_width(viewport)
+        });
         let reply_notice = self.script_question_reply_notice();
         let submitting = self.script_question_submitting();
         let context_ids: Vec<_> = self
@@ -377,7 +394,7 @@ impl Workspace {
                     .when(flashing, |d| d.opacity(0.85))
                     .when(submitting, |d| d.cursor(CursorStyle::Arrow))
                     .when(!submitting, |d| {
-                        d.on_mouse_move(cx.listener(move |ws, ev: &MouseMoveEvent, _, cx| {
+                        d.on_mouse_move(palette_listener(cx, move |ws, ev: &MouseMoveEvent, _, cx| {
                             if let Some(p) = ws.palette_input(cx)
                                 && p.keyboard_pointer != Some(ev.position)
                                 && p.matches_rendered_row(&hovered, cx)
@@ -392,13 +409,13 @@ impl Workspace {
                         }))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |ws, _, _, cx| {
+                            palette_listener(cx, move |ws, _, _, cx| {
                                 if let Some(p) = ws.palette_input(cx) {
                                     p.pressed_row = p.matches_rendered_row(&pressed, cx).then(|| pressed.clone());
                                 }
                             }),
                         )
-                        .on_click(cx.listener(move |ws, _, window, cx| {
+                        .on_click(palette_listener(cx, move |ws, _, window, cx| {
                             let pressed = ws.palette_input(cx).and_then(|p| p.pressed_row.take());
                             if pressed.is_some_and(|row| {
                                 row.input == rendered.input
@@ -559,7 +576,7 @@ impl Workspace {
                 let list_top = Rc::clone(&list_top);
                 move |bounds, _, _| list_top.set(bounds.origin.y)
             })
-            .on_scroll(cx.listener(move |ws, ev: &ScrollEvent, _, cx| {
+            .on_scroll(palette_listener(cx, move |ws, ev: &ScrollEvent, _, cx| {
                 let dy = ev.delta.pixel_delta(px(ROW_H)).y.as_f32();
                 let y = (ev.position.y - list_top.get()).as_f32();
                 if let Some(p) = ws.palette_input(cx)
@@ -587,7 +604,7 @@ impl Workspace {
             .opacity(body_opacity)
             .pt(px(FIELD_GAP))
             .pb(px(LIST_PAD))
-            .children(p.section().map(|s| section(s, theme)))
+            .children(heading.map(|s| section(s, theme)))
             .children(p.browse_hint.map(|hint| section(hint.into(), theme)))
             .when_some(
                 match &p.mode {
@@ -642,7 +659,7 @@ impl Workspace {
                 .size_full()
                 .id("palette-dismiss-layer")
                 .occlude()
-                .on_any_mouse_down(cx.listener(|ws, _, window, cx| {
+                .on_any_mouse_down(palette_listener(cx, |ws, _, window, cx| {
                     cx.stop_propagation();
                     ws.dismiss_palette(window, cx);
                 }))
@@ -661,7 +678,7 @@ impl Workspace {
                                 .id(card_id)
                                 .when_some(dialog_title, |d, title| d.role(AccessibleRole::Dialog).aria_label(title))
                                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                                .capture_key_down(cx.listener(Self::palette_key))
+                                .capture_key_down(palette_listener(cx, Self::palette_key))
                                 .when(startup_command, |card| {
                                     card.capture_action(cx.listener(|ws, _: &Paste, window, cx| {
                                         // Paste exactly the text checked here, not a second read of
@@ -680,13 +697,13 @@ impl Workspace {
                                         }
                                     }))
                                 })
-                                .capture_action(cx.listener(|ws, _: &Backspace, window, cx| {
+                                .capture_action(palette_listener(cx, |ws, _: &Backspace, window, cx| {
                                     ws.palette_edit("backspace", window, cx);
                                 }))
-                                .capture_action(cx.listener(|ws, _: &MoveLeft, window, cx| {
+                                .capture_action(palette_listener(cx, |ws, _: &MoveLeft, window, cx| {
                                     ws.palette_edit("left", window, cx);
                                 }))
-                                .capture_action(cx.listener(|ws, _: &MoveRight, window, cx| {
+                                .capture_action(palette_listener(cx, |ws, _: &MoveRight, window, cx| {
                                     ws.palette_edit("right", window, cx);
                                 }))
                                 .child(div().p(px(CARD_PAD)).pb_0().child(field))
@@ -800,10 +817,12 @@ fn card(theme: &Theme, width: f32) -> Div {
         .shadow(crate::popover::shadow(theme, 1.0))
 }
 
+const SECTION_INSET: f32 = INSET + 10.0;
+
 fn section(title: SharedString, theme: &Theme) -> impl IntoElement {
     div()
         .h(px(SECTION_H))
-        .px(px(INSET + 10.0))
+        .px(px(SECTION_INSET))
         .flex()
         .items_center()
         .text_size(px(11.0))

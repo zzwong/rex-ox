@@ -915,6 +915,7 @@ impl Workspace {
     }
 
     pub(crate) fn choose_switch_target(&mut self) -> u64 {
+        self.end_question_pause();
         if self.session_input_paused()
             || self.ordered_tx.as_ref().is_some_and(|tx| {
                 tx.undo_input.admit(|run| run.is_some_and(|run| run.guards_input(self) && run.owns_input(self)))

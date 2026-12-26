@@ -94,7 +94,7 @@ async fn reverse_uses_the_method_for_the_transactions_revision() {
     use crate::workspace::tests::accept_test_peer_with_revision;
 
     for (revision, method) in
-        [(67, "focus_history.reverse"), (68, "server.focus_history.reverse"), (73, "server.focus_history.reverse")]
+        [(67, "focus_history.reverse"), (68, "server.focus_history.reverse"), (74, "server.focus_history.reverse")]
     {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());

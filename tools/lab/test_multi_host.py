@@ -31,16 +31,16 @@ class MultiHostCliTests(unittest.TestCase):
                     pair.validate_options(parser, parser.parse_args([*base, "--case", case]))
                 error.assert_called_with("--expect-path-wake requires an outage case")
 
-    def test_multi_host_cap_accepts_r73_but_not_r74(self):
+    def test_multi_host_cap_accepts_r74_but_not_r75(self):
         parser = lab.parser()
         base = ["pair", "multi-host", "--bin", "gui", "--local-rex", "a", "--remote-rex", "b",
                 "--out", "evidence", "--expect-revisions", "31,27", "--api-revision"]
-        for revision in (28, 29, 30, 31, 33, 39, 40, 41, 47, 52, 55, 57, 65, 67, 68, 69, 70, 71, 72, 73):
+        for revision in (28, 29, 30, 31, 33, 39, 40, 41, 47, 52, 55, 57, 65, 67, 68, 69, 70, 71, 72, 73, 74):
             with self.subTest(revision=revision):
                 pair.validate_options(parser, parser.parse_args([*base, str(revision)]))
         with patch.object(parser, "error", side_effect=ValueError) as error, self.assertRaises(ValueError):
-            pair.validate_options(parser, parser.parse_args([*base, "74"]))
-        error.assert_called_once_with("--api-revision must be between 20 and 73")
+            pair.validate_options(parser, parser.parse_args([*base, "75"]))
+        error.assert_called_once_with("--api-revision must be between 20 and 74")
 
     def test_baseline_is_available_through_the_lab_cli(self):
         args = lab.parser().parse_args([

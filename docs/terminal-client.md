@@ -496,6 +496,17 @@ when the script allows free text. Typed and pasted text is masked. Backspace
 removes the last character and Ctrl+U clears the field, including any initial
 value. Keys and pastes are local while the question is open.
 
+If the question doesn't fit, `rex-tui` asks you to enlarge the terminal.
+It ignores answers and pastes until it can show the field or highlighted
+choice. You can still press Esc to cancel. In a multi-select list, Enter
+submits all ticked choices, including those outside the visible rows.
+
+From Rex API r74, a question from a pane shows its current tab number below
+the host. If the tab has several panes, the pane's position follows the
+number. Titles appear in quotes and can be cut short. The label follows
+moves and renames. If `rex-tui` can't locate the pane in the current
+layout, it shows the end of the pane ID instead.
+
 A pick lists up to 2,000 items and scrolls ten rows at a time. Use a known icon
 name, such as `folder`, to draw a one-cell symbol beside the item's title.
 The icon column stays one cell wide even where the terminal treats
@@ -518,9 +529,10 @@ answer** the field still takes a typed answer.
 A question stays available until its deadline or until the server withdraws
 it. Switching sessions cancels it. If an open question ends on its own or
 the connection changes, press Escape to return to the pane. `rex-tui` handles
-one waiting or open question at a time. On stable 1.0.1, preview.4 and at
-r73, extra questions get `busy` unless another app takes them. On
-snapshot.3811 and snapshot.3842 capped below r73, they can get `unsupported`.
+one waiting or open question at a time. On stable 1.0.1, preview.4 and from
+r73, extra questions get `busy` unless another app takes them. With the
+client capped at r72 on snapshot.3811 or snapshot.3842, they get
+`unsupported` instead.
 
 This Computer's socket can ask by default. To grant permission to a different
 endpoint, add its `-S` address to

@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{Context, InputPreference, KeystrokeEvent, Subscription, Task, Window};
+use gpui_kit::{Context, Focusable, InputPreference, KeystrokeEvent, Subscription, Task, Window};
 use rex_core::{
     control::{is_outcome_unknown, rpc_error_code},
     prompt::{self, Answer, Prompt},
@@ -14,11 +14,19 @@ use rex_core::{
 };
 use serde_json::Value;
 
-use super::{Command, Link, Workspace, shortcut_with_physical};
-use crate::settings::{RemoteHost, Settings};
+use super::{Command, Link, SurfaceKey, Workspace, shortcut_with_physical};
+use crate::{
+    history::Location,
+    settings::{RemoteHost, Settings},
+};
+
+mod placement;
 
 const WAITING_LIMIT: usize = 16;
-const TYPING_WINDOW: Duration = Duration::from_secs(1);
+pub(super) const TYPING_WINDOW: Duration = Duration::from_secs(1);
+const QUESTION_PAUSE: Duration = Duration::from_millis(500);
+const ENDED: &str =
+    "The question ended. Keys weren’t sent to the pane. Click or pause for half a second to resume typing.";
 const ENTER_GUARD: Duration = Duration::from_millis(300);
 const PERMISSION_CHECK: Duration = Duration::from_millis(250);
 const REFUSED: &str = "script questions are not allowed from this host";
@@ -68,6 +76,8 @@ struct Question {
 }
 
 struct Shown {
+    surface: SurfaceKey,
+    pane: Option<prompt::AskingPane>,
     call: Rc<Call>,
     reply: ReplyState,
 }
@@ -84,6 +94,7 @@ struct Queue {
     waiting: VecDeque<Question>,
     shown: Option<Shown>,
     last_key: Option<Instant>,
+    withdrawn: Option<SurfaceKey>,
 }
 
 impl Queue {
@@ -104,7 +115,7 @@ impl Queue {
         Ok(())
     }
 
-    fn open(&mut self, explicit: bool, defer: bool, now: Instant) -> Option<Prompt> {
+    fn open_on(&mut self, surface: SurfaceKey, explicit: bool, defer: bool, now: Instant) -> Option<Prompt> {
         let defer = defer || self.typing(now);
         let head = self.waiting.front_mut()?;
         head.explicit |= defer;
@@ -112,30 +123,41 @@ impl Queue {
             return None;
         }
         let question = self.waiting.pop_front()?;
-        self.shown = Some(Shown { call: Rc::new(question.call), reply: ReplyState::Editing });
+        self.withdrawn = None;
+        self.shown = Some(Shown {
+            surface,
+            pane: question.prompt.pane.clone(),
+            call: Rc::new(question.call),
+            reply: ReplyState::Editing,
+        });
         Some(question.prompt)
     }
 
     fn end(&mut self, source: &Source, id: &str) {
         let matches = |c: &Call| &c.source == source && c.id == id;
         self.waiting.retain(|q| !matches(&q.call));
-        self.shown.take_if(|shown| matches(&shown.call));
+        if self.shown.as_ref().is_some_and(|shown| matches(&shown.call)) {
+            self.withdraw();
+        }
+    }
+
+    // Only an external dismissal can surprise someone still typing an answer.
+    fn withdraw(&mut self) -> Option<Call> {
+        let shown = self.shown.take().filter(|shown| shown.reply != ReplyState::Submitting)?;
+        self.withdrawn = Some(shown.surface);
+        Some(Rc::unwrap_or_clone(shown.call))
     }
 
     fn reconcile(&mut self, source: Option<&Source>, allowed: bool, now: Instant) -> Vec<Call> {
         self.waiting.retain(|q| q.call.live(source, now));
-        self.shown.take_if(|shown| !shown.call.live(source, now));
+        if self.shown.as_ref().is_some_and(|shown| !shown.call.live(source, now)) {
+            self.withdraw();
+        }
         if allowed {
             Vec::new()
         } else {
             // Revoking permission removes the question, but can't take back an answer already sent.
-            self.shown
-                .take()
-                .filter(|shown| shown.reply != ReplyState::Submitting)
-                .map(|shown| Rc::unwrap_or_clone(shown.call))
-                .into_iter()
-                .chain(self.waiting.drain(..).map(|q| q.call))
-                .collect()
+            self.withdraw().into_iter().chain(self.waiting.drain(..).map(|q| q.call)).collect()
         }
     }
 
@@ -145,7 +167,7 @@ impl Queue {
 
     fn clear(&mut self) {
         self.waiting.clear();
-        self.shown = None;
+        self.withdraw();
     }
 
     fn calls(&self) -> impl Iterator<Item = &Call> {
@@ -216,7 +238,59 @@ impl ScriptQuestions {
     }
 }
 
+pub(super) struct QuestionPause {
+    target: Location,
+    last: Instant,
+}
+
 impl Workspace {
+    fn question_fallback(&self) -> Option<Location> {
+        let block = match self.surface.key {
+            SurfaceKey::Main => self.chosen_pane()?,
+            SurfaceKey::Presenter(token) => self.presenter_input_block(token)?,
+        };
+        Some(Location::new(self.shown_id(), self.stage_tab()?.id()?, block))
+    }
+
+    pub(crate) fn end_question_pause(&mut self) {
+        self.script_questions.queue.withdrawn.take_if(|key| *key == self.surface.key);
+        self.surface.question_pause = None;
+    }
+
+    fn paused_pane(&mut self, window: &Window, now: Instant) -> Option<&mut QuestionPause> {
+        let mut pause = self.surface.question_pause.take()?;
+        if now.saturating_duration_since(pause.last) >= QUESTION_PAUSE
+            || !window.is_window_active()
+            || !self.surface.focus.is_focused(window)
+            || self.shown_id() != pause.target.session
+        {
+            return None;
+        }
+        let target = self.question_fallback()?;
+        // Rex can withdraw the question before the view that removes its pane arrives.
+        if target != pause.target && self.snapshot().block(&pause.target.pane).is_some() {
+            return None;
+        }
+        pause.target = target;
+        Some(self.surface.question_pause.insert(pause))
+    }
+
+    pub(super) fn swallow_question_input(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let now = Instant::now();
+        let Some(pause) = self.paused_pane(window, now) else { return false };
+        pause.last = now;
+        match self.surface.key {
+            SurfaceKey::Main => {
+                // The first repeat of a discarded press can arrive after the pause expires.
+                self.clear_key_repeat();
+                self.toast_wrapped(ENDED, false);
+            }
+            SurfaceKey::Presenter(_) => self.surface.pane_window_notice = Some(ENDED),
+        }
+        cx.notify();
+        true
+    }
+
     fn question_attachment(&self) -> Source {
         Source {
             workspace: self.script_questions.workspace,
@@ -370,10 +444,19 @@ impl Workspace {
             }
         } else {
             match Prompt::parse(payload) {
-                Ok(prompt) => {
-                    let defer = self.defer_question(window, cx);
+                Ok(mut prompt) => {
+                    let revision = self.current_control_revision().unwrap_or_default();
+                    prompt.pane = prompt::AskingPane::from_event(payload, revision);
+                    let defer = match self.asking_surface(&prompt) {
+                        Some(key) if self.asking_pane_unfocused(&prompt, key) => true,
+                        Some(SurfaceKey::Main) => {
+                            self.defer_question(window, cx)
+                                || (prompt.pane.is_some() && !self.surface.focus.is_focused(window))
+                        }
+                        Some(SurfaceKey::Presenter(_)) => false,
+                        None => true,
+                    };
                     if let Err(call) = self.script_questions.queue.enqueue(call, prompt, defer, now) {
-                        let revision = self.current_control_revision().unwrap_or_default();
                         let payload = prompt::decline_busy(&call.id, revision, FULL);
                         self.send_question_reply(call, payload);
                     }
@@ -451,15 +534,42 @@ impl Workspace {
     }
 
     pub(crate) fn settle_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_surface_question(false, window, cx);
+    }
+
+    pub(super) fn settle_surface_question(&mut self, typing: bool, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         self.reconcile_questions(now, false);
-        if self.has_script_question_card() && self.script_questions.queue.shown.is_none() {
+        if self.has_script_question_card() && !self.question_on(self.surface.key) {
+            let withdrawn = self.script_questions.queue.withdrawn.take_if(|key| *key == self.surface.key);
+            let editing = self.palette.as_ref().is_some_and(|p| p.input.read(cx).focus_handle(cx).is_focused(window));
             self.dismiss_palette(window, cx);
+            if withdrawn.is_some()
+                && editing
+                && let Some(target) = self.question_fallback()
+            {
+                self.surface.question_pause = Some(QuestionPause { target, last: now });
+            }
         }
-        let defer = !self.script_questions.queue.waiting.is_empty() && self.defer_question(window, cx);
-        if let Some(prompt) = self.script_questions.queue.open(false, defer, now) {
+        // A change of target ends the pause even if the user returns before typing again.
+        self.paused_pane(window, now);
+        let Some(head) = self.script_questions.queue.waiting.front() else {
+            self.schedule_question_check(cx);
+            return;
+        };
+        let target = self.asking_surface(&head.prompt);
+        if target.unwrap_or_default() != self.surface.key {
+            return;
+        }
+        let defer = match target {
+            None => true,
+            Some(key) if self.asking_pane_unfocused(&head.prompt, key) => true,
+            Some(SurfaceKey::Main) => self.defer_question(window, cx),
+            Some(SurfaceKey::Presenter(_)) => typing || self.presenter_busy(window),
+        };
+        if let Some(prompt) = self.script_questions.queue.open_on(self.surface.key, false, defer, now) {
             self.reconcile_questions(now, true);
-            if self.script_questions.queue.shown.is_some() {
+            if self.question_on(self.surface.key) {
                 self.show_script_question(prompt, self.question_host_name(), window, cx);
             }
         }
@@ -467,19 +577,42 @@ impl Workspace {
     }
 
     pub(crate) fn open_waiting_question(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let waiting = self.has_waiting_question();
         let now = Instant::now();
         self.reconcile_questions(now, true);
         if self.blocks_palette_toggle(window) {
             return true;
         }
-        let Some(prompt) = self.script_questions.queue.open(true, false, now) else { return false };
+        if !self.has_waiting_question() {
+            return waiting;
+        }
+        if let Some(shown) = &self.script_questions.queue.shown {
+            let owner = match shown.surface {
+                SurfaceKey::Main => Some(self.main_surface()),
+                key => self.surface_for(key),
+            };
+            if let Some(surface) = owner.filter(|surface| surface.key != self.surface.key) {
+                let handle = surface.window_handle;
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| super::raise_window(window, None, cx));
+                });
+            }
+            return true;
+        }
+        let Some(prompt) = self.script_questions.queue.open_on(self.surface.key, true, false, now) else {
+            return true;
+        };
         self.close_find(window, cx);
-        self.close_resume_card(window, cx);
-        self.close_switcher(window, cx);
-        self.close_activity(window, cx);
-        self.close_context_menu(cx);
-        self.close_tab_menu(cx);
-        self.settle_open(window, cx);
+        if self.surface.key == SurfaceKey::Main {
+            self.close_resume_card(window, cx);
+            self.close_switcher(window, cx);
+            self.close_activity(window, cx);
+            self.close_context_menu(cx);
+            self.close_tab_menu(cx);
+            self.settle_open(window, cx);
+        } else {
+            self.close_context_menu(cx);
+        }
         self.show_script_question(prompt, self.question_host_name(), window, cx);
         self.schedule_question_check(cx);
         true
@@ -501,7 +634,7 @@ impl Workspace {
     }
 
     pub(crate) fn has_waiting_question(&self) -> bool {
-        !self.script_questions.queue.waiting.is_empty()
+        self.waiting_surface() == Some(self.surface.key)
     }
 
     pub(crate) fn show_waiting_question(&self) -> bool {
@@ -509,21 +642,44 @@ impl Workspace {
         !self.pane_drag_captures_pointer() && self.has_waiting_question()
     }
 
-    pub(crate) fn waiting_question_label(&self) -> Option<String> {
+    pub(crate) fn pane_question_source(&self, pane: &prompt::AskingPane) -> prompt::PaneSource {
+        let queue = &self.script_questions.queue;
+        let shown = queue.shown.iter().filter_map(|q| q.pane.as_ref());
+        let waiting = queue.waiting.iter().filter_map(|q| q.prompt.pane.as_ref());
+        pane.source_among(self.question_view(), shown.chain(waiting))
+    }
+
+    pub(crate) fn waiting_question_label(&self, mut fits: impl FnMut(&str) -> bool) -> Option<String> {
         if !self.show_waiting_question() {
             return None;
         }
         let n = self.script_questions.queue.waiting.len();
-        let host = self.question_host_name();
-        Some(if n == 1 { format!("Question from {host}") } else { format!("Question from {host} ({n})") })
+        let count = if n == 1 { String::new() } else { format!(" ({n})") };
+        let Some(pane) = &self.script_questions.queue.waiting.front()?.prompt.pane else {
+            return Some(format!("Question from {}{count}", self.question_host_name()));
+        };
+        let source = self.pane_question_source(pane);
+        let full = format!("Question from {}{count}", source.location);
+        // Leave space for the ellipsis before adding titles. Never ellipsize the position.
+        if fits(&format!("{full}…")) {
+            Some(format!("{full}{}", source.titles))
+        } else if fits(&format!("? {}", source.location)) {
+            Some(format!("? {}", source.location))
+        } else {
+            Some(format!("? {}", source.compact))
+        }
     }
 
     pub(crate) fn script_question_submitting(&self) -> bool {
-        self.script_questions.queue.shown.as_ref().is_some_and(|shown| shown.reply == ReplyState::Submitting)
+        self.script_questions
+            .queue
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.surface == self.surface.key && shown.reply == ReplyState::Submitting)
     }
 
     pub(crate) fn script_question_reply_notice(&self) -> Option<(&'static str, bool)> {
-        match self.script_questions.queue.shown.as_ref()?.reply {
+        match self.script_questions.queue.shown.as_ref().filter(|shown| shown.surface == self.surface.key)?.reply {
             ReplyState::Editing => None,
             ReplyState::Submitting => Some(("Sending your answer…", false)),
             ReplyState::Rejected => Some(("Rex rejected your answer. Change it and submit again.", true)),
@@ -533,8 +689,12 @@ impl Workspace {
     pub(crate) fn answer_prompt(&mut self, answer: &Answer, cx: &mut Context<Self>) {
         self.reconcile_questions(Instant::now(), true);
         let ctl = self.installed_control().cloned();
-        let Some(shown) =
-            self.script_questions.queue.shown.as_mut().filter(|shown| shown.reply != ReplyState::Submitting)
+        let Some(shown) = self
+            .script_questions
+            .queue
+            .shown
+            .as_mut()
+            .filter(|shown| shown.surface == self.surface.key && shown.reply != ReplyState::Submitting)
         else {
             cx.notify();
             return;
@@ -571,7 +731,14 @@ impl Workspace {
                 Some("bad_request") => {
                     if let Some(shown) = shown.as_mut().filter(|_| same) {
                         shown.reply = ReplyState::Rejected;
-                        if let Some(p) = &self.palette {
+                        let surface = shown.surface;
+                        let card = match surface {
+                            SurfaceKey::Main => self.palette.as_ref(),
+                            SurfaceKey::Presenter(_) => {
+                                self.surface_for(surface).and_then(|s| s.question_card.as_deref())
+                            }
+                        };
+                        if let Some(p) = card {
                             p.input.update(cx, |input, cx| input.set_disabled(false, cx));
                         }
                         cx.notify();
@@ -595,6 +762,9 @@ impl Workspace {
     }
 
     pub(crate) fn cancel_shown_question(&mut self, cx: &mut Context<Self>) {
+        if !self.question_on(self.surface.key) {
+            return;
+        }
         self.answer_prompt(&Answer::Cancelled, cx);
         self.script_questions.queue.shown = None;
         self.schedule_question_check(cx);
@@ -653,5 +823,7 @@ impl Workspace {
     }
 }
 
+#[cfg(test)]
+mod pane_tests;
 #[cfg(test)]
 mod tests;

@@ -35,7 +35,7 @@ fn question(prompt: Value) -> Question {
 
 fn grid(question: &Question, (cols, rows): (u16, u16)) -> Vec<String> {
     let mut frame = Frame::new(cols, rows);
-    question.draw(&mut frame, "This Computer");
+    question.draw(&mut frame, "This Computer", None);
     (0..rows).map(|y| (0..cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect()).collect()
 }
 
@@ -350,6 +350,112 @@ async fn refused_malformed_and_concurrent_requests_get_one_decline_each() {
 }
 
 #[tokio::test]
+async fn only_r74_shows_the_asking_pane_with_the_question() {
+    for revision in [73, 74] {
+        let view = json!({"session_id":"s", "revision":4, "windows":[{"window_id":"w", "label":"Lab Alpha",
+            "layers":[{"blocks":[{"block_id":"b", "label":"Files"}]}]}]});
+        let (mut app, _, mut peer, _, mut events) = recovery_fixture_at(revision, view).await;
+        approve(&mut app);
+        let payload = json!({"call_id":"one", "session_id":"s", "block_id":"b", "timeout_ms":40000,
+            "prompt":{"kind":INPUT, "title":"Rename"}});
+        event(&mut app, &mut peer, &mut events, "client_prompt_requested", payload).await;
+        let screen = open(&mut app);
+        assert!(screen.contains("Rename"));
+        assert_eq!(screen.contains("Tab 1 · “Lab Alpha” · “Files”"), revision == 74);
+        let mut next = app.attachment.raw_view().clone();
+        next["revision"] = json!(5);
+        next["windows"][0]["label"] = json!("Documents");
+        app.on_view(1, next);
+        app.on_resize(90, 25);
+        let mut out = Vec::new();
+        app.render_to(&mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().contains("Tab 1 · “Documents” · “Files”"), revision == 74);
+        let mut next = app.attachment.raw_view().clone();
+        next["revision"] = json!(6);
+        next["windows"][0]["label"] = json!("Quarterly documents ready for internal review");
+        app.on_view(1, next);
+        app.on_resize(28, 12);
+        let mut out = Vec::new();
+        app.render_to(&mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().contains("Tab 1 · “Quarterly"), revision == 74);
+    }
+}
+
+#[tokio::test]
+async fn a_narrow_question_only_accepts_a_visible_choice() {
+    for (host, rows, icon) in [
+        ("unix:///lab/extra-long-address.sock", 11, None),
+        ("This Computer", 12, Some("sparkle")),
+        ("unix:///lab/extra-long-address.sock", 11, Some("sparkle")),
+    ] {
+        let (mut app, _, mut peer, _, mut events) = recovery_fixture_at(74, json!({"session_id":"s"})).await;
+        app.script_questions.permission.label = Some(host.into());
+        app.on_resize(28, rows);
+        let payload = json!({"call_id":"one", "session_id":"s", "block_id":"b", "timeout_ms":40000,
+            "prompt":{"kind":"pick", "title":"Choose one of the following items for the next stage in this job",
+                "items":[{"id":"a", "title":"Amber", "icon":icon}]}});
+        event(&mut app, &mut peer, &mut events, "client_prompt_requested", payload).await;
+        let screen = open(&mut app);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        if screen.contains("Amber") {
+            expect_reply(&mut peer, prompt::reply("one", &Answer::Ids(vec!["a".into()]))).await;
+        } else {
+            assert!(app.script_questions.current.is_some(), "accepted an invisible choice");
+            assert!(screen.contains("Enlarge"));
+            key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            expect_reply(&mut peer, prompt::reply("one", &Answer::Cancelled)).await;
+        }
+    }
+}
+
+#[test]
+fn a_pane_pick_never_paints_outside_a_small_frame() {
+    let mut q = question(json!({"kind":"pick", "title":"Choose a project for the next step in this job",
+        "items":[{"id":"a", "title":"Amber", "icon":"sparkle"}]}));
+    q.prompt.pane = prompt::AskingPane::from_event(&json!({"session_id":"s", "block_id":"b"}), 74);
+    for cols in 0..=32 {
+        for rows in 0..=16 {
+            let mut frame = Frame::new(cols, rows);
+            q.painted = q.draw(&mut frame, "unix:///lab/extra-long-address.sock", None);
+            let visible = (0..rows).any(|y| {
+                (0..cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>().contains("Amber")
+            });
+            assert_eq!(q.can_answer((cols, rows), false), visible, "{cols}×{rows}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_undersized_field_waits_for_a_larger_paint_and_allows_escape() {
+    let (mut app, _, mut peer, _, mut events) = recovery_fixture_at(74, json!({"session_id":"s"})).await;
+    approve(&mut app);
+    for id in ["resize", "cancel"] {
+        app.on_resize(24, 8);
+        app.render_to(&mut Vec::new()).unwrap();
+        request(&mut app, &mut peer, &mut events, id, json!({"kind": INPUT})).await;
+        assert!(open(&mut app).contains("Enlarge"));
+        app.script_question_paste("hidden");
+        key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.script_questions.current.as_ref().unwrap().text.is_empty());
+        let answer = if id == "resize" {
+            app.on_resize(80, 24);
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert!(app.script_questions.current.is_some());
+            app.render_to(&mut Vec::new()).unwrap();
+            app.script_question_paste("ok");
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            Answer::Text("ok".into())
+        } else {
+            key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            Answer::Cancelled
+        };
+        let reply = expect_reply(&mut peer, prompt::reply(id, &answer)).await;
+        peer.answer(&reply, json!({})).await;
+    }
+}
+
+#[tokio::test]
 async fn a_second_question_is_reported_as_busy_only_from_r73() {
     tokio::time::timeout(TIMEOUT, async {
         for (revision, code) in [(72, "not_supported"), (73, "conflict")] {
@@ -622,6 +728,8 @@ async fn a_two_thousand_item_pick_scrolls_to_the_last_row() {
         for _ in 1..MAX_CHOICES {
             key(&mut app, KeyCode::Down, KeyModifiers::NONE);
         }
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.script_questions.current.is_some(), "the last row has not been painted yet");
         let mut ticked = Vec::new();
         app.render_to(&mut ticked).unwrap();
         assert!(String::from_utf8(ticked).unwrap().contains("Item 2000"));

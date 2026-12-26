@@ -452,6 +452,7 @@ impl Render for Workspace {
             }))
             // A child may stop the press before it bubbles here.
             .capture_any_mouse_down(cx.listener(|ws, _: &MouseDownEvent, _, cx| {
+                ws.end_question_pause();
                 if ws.key_hints.take().is_some() {
                     cx.notify();
                 }
@@ -529,7 +530,7 @@ impl Render for Workspace {
         let root = root.children(above_bottom_bar(hints, bottom_bar));
         let root =
             root.when(presented.is_none(), |d| d.children(above_bottom_bar(self.mode_chip(&interface), bottom_bar)));
-        let root = root.children(self.palette_overlay_in(&interface, now, &mut animating, viewport, cx));
+        let root = root.children(self.palette_overlay_in(&interface, now, &mut animating, viewport, window, cx));
         let floating_question = !navigation
             || self.palette.is_some()
             || self.popover_has_keys()
@@ -554,8 +555,10 @@ impl Render for Workspace {
             crate::header::HEADER + 2.0 * self.gap()
         });
         let question_width = (viewport.width.as_f32() - trailing - leading).clamp(0.0, 250.0);
-        let question =
-            floating_question.then(|| self.question_chip(&interface, question_width, cx)).flatten().map(|chip| {
+        let question = floating_question
+            .then(|| self.question_chip(&interface, question_width, window, cx))
+            .flatten()
+            .map(|chip| {
                 div()
                     .absolute()
                     .right(px(question_right))

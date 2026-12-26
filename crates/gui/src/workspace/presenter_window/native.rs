@@ -73,6 +73,8 @@ pub(in crate::workspace) struct PresenterWindow {
     pub(super) focus: FocusHandle,
     pub(super) suspended: bool,
     pub(super) stage: Option<SurfaceKey>,
+    question_chip: bool,
+    last_pane_key: Option<Instant>,
     pub(super) held: HeldKeys,
     typed: Option<(Option<SurfaceTarget>, TypedBy)>,
     composition: Option<Option<SurfaceTarget>>,
@@ -158,6 +160,20 @@ impl PresenterWindow {
                     });
                 })
                 .detach();
+                if let Some(workspace) = owner.upgrade() {
+                    cx.observe(&workspace, move |this: &mut Self, workspace, cx| {
+                        let ws = workspace.read(cx);
+                        let key = SurfaceKey::Presenter(token);
+                        if ws.waiting_surface() == Some(key)
+                            || ws.question_on(key)
+                            || ws.surface_for(key).is_some_and(|s| s.question_card.is_some())
+                            || this.question_chip
+                        {
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                }
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
@@ -200,6 +216,7 @@ impl PresenterWindow {
                                     ws.surface.window_active = active;
                                     ws.reset_cursor_blink_at(Instant::now());
                                     if !active {
+                                        ws.end_question_pause();
                                         ws.surface.link_ctrl = false;
                                         ws.cancel_geometry_capture();
                                     }
@@ -226,6 +243,8 @@ impl PresenterWindow {
                     focus,
                     suspended: false,
                     stage: None,
+                    question_chip: false,
+                    last_pane_key: None,
                     held: HeldKeys::new(),
                     typed: None,
                     composition: None,
@@ -308,6 +327,9 @@ impl PresenterWindow {
             }
             return;
         }
+        if self.owner.upgrade().is_some_and(|owner| owner.read(cx).question_on(SurfaceKey::Presenter(self.token))) {
+            return;
+        }
         let code = terminal_keys::down_code();
         let scoped_repeat = code.is_some_and(|code| {
             if event.is_held {
@@ -328,6 +350,12 @@ impl PresenterWindow {
         if !self.focus.is_focused(window) {
             return;
         }
+        let surface = SurfaceKey::Presenter(self.token);
+        if surface.update(&self.owner, cx, |ws, cx| ws.pause_pane_key(event, window, cx)) == Some(true) {
+            self.shortcuts.reserve_repeats(event);
+            return;
+        }
+        self.last_pane_key = Some(Instant::now());
         let starting_composition = composing && self.composition.is_none();
         let target = self.capture_input_target(starting_composition, cx);
         if starting_composition {
@@ -434,7 +462,13 @@ impl Render for PresenterWindow {
         {
             let (overlays, edges) = owner.update(cx, |ws, cx| {
                 let edges = chrome::stage_edges(ws.settings.pane_style);
-                let overlays = ws.with_surface_in(key, window, |ws, window| ws.presenter_overlays(window, cx));
+                self.question_chip = ws.waiting_surface() == Some(key);
+                let typing = self.marked.is_some()
+                    || self.composition.is_some()
+                    || self
+                        .last_pane_key
+                        .is_some_and(|key| key.elapsed() < crate::workspace::script_questions::TYPING_WINDOW);
+                let overlays = ws.with_surface_in(key, window, |ws, window| ws.presenter_overlays(window, typing, cx));
                 (overlays.unwrap_or_default(), edges)
             });
             self.edges = edges;
@@ -468,6 +502,11 @@ impl Render for PresenterWindow {
             .bg(color(theme.bg))
             .text_color(color(theme.text))
             .key_context("RawTab")
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if let Some(key) = this.stage {
+                    key.update(&this.owner, cx, |ws, _| ws.end_question_pause());
+                }
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .capture_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
@@ -554,6 +593,7 @@ impl EntityInputHandler for PresenterWindow {
         if !window.is_window_active() || !self.focus.is_focused(window) {
             return;
         }
+        self.last_pane_key = Some(Instant::now());
         self.dismiss_title_card(text, cx);
         let (target, by) = if let Some(target) = composition {
             (target, None)
@@ -568,6 +608,9 @@ impl EntityInputHandler for PresenterWindow {
         let (keys, prefix) = TypedBy::commit(by, text);
         let surface = SurfaceKey::Presenter(self.token);
         let _ = self.owner.update(cx, |ws, cx| {
+            if !text.is_empty() && ws.with_surface(surface, |ws| ws.swallow_question_input(window, cx)) == Some(true) {
+                return;
+            }
             if !pressed && ws.refuse_during_directional_hold(surface, directional_hold::TEXT_NOT_SENT, cx) {
                 return;
             }

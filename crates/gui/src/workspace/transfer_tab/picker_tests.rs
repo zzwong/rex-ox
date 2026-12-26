@@ -57,7 +57,7 @@ fn destination(ws: &Workspace) -> Option<(String, String)> {
 
 fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let theme = ws.saved_theme.clone();
-    let _ = ws.palette_overlay_in(&theme, Instant::now(), &mut false, window.viewport_size(), cx);
+    let _ = ws.palette_overlay_in(&theme, Instant::now(), &mut false, window.viewport_size(), window, cx);
 }
 
 #[::core::prelude::v1::test]

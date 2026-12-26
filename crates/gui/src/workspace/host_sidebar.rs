@@ -1062,7 +1062,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Subscription {
-        cx.subscribe_in(input, window, |ws, entity, ev: &InputEvent, window, cx| match ev {
+        Self::subscribe_field(input, window, cx, |ws, entity, ev, window, cx| match ev {
             InputEvent::Focus | InputEvent::Blur => {
                 ws.sidebar_state.filter_focused = matches!(ev, InputEvent::Focus);
                 cx.notify();

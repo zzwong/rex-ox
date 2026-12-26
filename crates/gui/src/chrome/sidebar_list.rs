@@ -1292,7 +1292,7 @@ impl Workspace {
             .children(
                 (in_sidebar && self.sidebar_open && self.palette.is_none() && !self.popover_has_keys())
                     .then(|| {
-                        self.question_chip(theme, (content_width - left - right).as_f32().max(1.0), cx)
+                        self.question_chip(theme, (content_width - left - right).as_f32().max(1.0), window, cx)
                             .map(|chip| div().flex_shrink_0().pl(left).pr(right).py(px(3.0)).child(chip))
                     })
                     .flatten(),

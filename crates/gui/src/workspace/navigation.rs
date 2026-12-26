@@ -354,6 +354,7 @@ impl Workspace {
     }
 
     pub(super) fn expect_focus_change(&mut self) {
+        self.end_question_pause();
         self.end_directional_hold(self.surface.key);
         self.focus_navigation.needs_origin = true;
     }

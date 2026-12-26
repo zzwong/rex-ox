@@ -58,6 +58,7 @@ impl Workspace {
         }
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.on_blur(&focus, window, |ws, _, _| {
+            ws.end_question_pause();
             ws.surface.typed_by = None;
             ws.surface.empty_preedit = EmptyPreedit::Idle;
         }));
@@ -113,6 +114,7 @@ impl Workspace {
                 }
             }
             if !ws.surface.window_active {
+                ws.end_question_pause();
                 ws.onboarding_motion.release(cx.background_executor().now());
                 // Ctrl can be released while another window has the keyboard.
                 ws.surface.link_ctrl = false;

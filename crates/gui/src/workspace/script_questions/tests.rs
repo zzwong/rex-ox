@@ -6,6 +6,8 @@ use crate::workspace::tests::{
     TestPeer, test_workspace_root_at, with_test_clipboard_workspace_at, with_test_workspace, with_test_workspace_at,
 };
 
+mod pause;
+
 #[::core::prelude::v1::test]
 fn reply_prepared_before_reconnect_is_not_written_on_the_new_socket() {
     use futures::StreamExt;
@@ -175,7 +177,7 @@ fn unix_question_surfaces_share_the_sidebar_label_without_sharing_grants() {
                         ask(ws, "later", window, cx);
                         ws.settle_prompts(window, cx);
                         assert!(!ws.has_script_question_card());
-                        assert_eq!(ws.waiting_question_label().unwrap(), format!("Question from {}", row.name));
+                        assert_eq!(ws.waiting_question_label(|_| true).unwrap(), format!("Question from {}", row.name));
                         assert!(ws.open_waiting_question(window, cx));
                         assert_eq!(
                             ws.palette.as_ref().unwrap().test_section().unwrap().as_ref(),
@@ -254,7 +256,7 @@ fn a_presenter_does_not_take_a_second_script_question() {
     );
 }
 
-fn allow_local_questions() {
+pub(super) fn allow_local_questions() {
     let path = write_hosts(json!([]));
     std::fs::write(path, json!({"script_questions_version":1,"local_allow_script_questions":true}).to_string())
         .unwrap();
@@ -286,7 +288,7 @@ async fn receive_answer(peer: &mut TestPeer, text: &str) -> Value {
     receive_question_reply(peer, &Answer::Text(text.into())).await
 }
 
-async fn receive_question_reply(peer: &mut TestPeer, answer: &Answer) -> Value {
+pub(super) async fn receive_question_reply(peer: &mut TestPeer, answer: &Answer) -> Value {
     use futures::StreamExt;
     let frame = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap();
     let wire: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
@@ -558,6 +560,46 @@ fn find_does_not_take_focus_from_a_sending_question() {
 }
 
 #[::core::prelude::v1::test]
+fn a_withdrawn_question_keeps_the_next_keys_out_of_the_pane() {
+    with_test_clipboard_workspace_at(
+        module_path!(),
+        "a_withdrawn_question_keeps_the_next_keys_out_of_the_pane",
+        "/lab/question.sock",
+        |owner, app| {
+            use futures::StreamExt;
+            allow_local_questions();
+            let (rt, mut peer) = app.update(|cx| {
+                owner
+                    .update(cx, |ws, window, cx| {
+                        let (rt, _, peer) = crate::workspace::tests::bootstrap_test_terminal_peer(ws);
+                        show_question(ws, window, cx);
+                        (rt, peer)
+                    })
+                    .unwrap()
+            });
+            type_keys(owner, app, &["d", "r", "a", "f", "t"]);
+            app.update(|cx| {
+                owner
+                    .update(cx, |ws, window, cx| {
+                        assert_eq!(ws.palette.as_ref().unwrap().query(cx), "draft");
+                        ws.prompt_ended(ws.accepted_epoch(), &json!({"call_id":"question", "reason":"answered"}), cx);
+                        ws.settle_prompts(window, cx);
+                        assert!(!ws.has_script_question_card());
+                    })
+                    .unwrap()
+            });
+            type_keys(owner, app, &["q", "enter", "tab"]);
+            app.update(|cx| {
+                let ws = owner.read(cx).unwrap();
+                assert!(ws.palette.is_none());
+                assert!(ws.toast.as_ref().is_some_and(|t| t.text.contains("question ended")));
+            });
+            assert!(rt.block_on(async { tokio::time::timeout(Duration::from_millis(50), peer.next()).await }).is_err());
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn late_answer_cannot_close_a_replacement_question() {
     with_test_clipboard_workspace_at(
         module_path!(),
@@ -699,9 +741,36 @@ fn a_new_unsaved_attachment_gets_its_own_grant_control() {
     assert!(!refuse(&GrantTarget::Local, "local", &next));
 }
 
+impl Queue {
+    fn open(&mut self, explicit: bool, defer: bool, now: Instant) -> Option<Prompt> {
+        self.open_on(SurfaceKey::Main, explicit, defer, now)
+    }
+}
+
 fn add(q: &mut Queue, s: &Source, id: &str, overlay: bool, now: Instant) -> Result<(), Call> {
     let prompt = Prompt::parse(&json!({"call_id": id, "prompt": {"kind": "input"}})).unwrap();
     q.enqueue(Call { source: s.clone(), id: id.into(), deadline: None }, prompt, overlay, now)
+}
+
+#[test]
+fn only_an_interrupted_editor_marks_its_surface_for_a_pause() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let key = SurfaceKey::Main;
+    let s = source(1, 1);
+    let mut q = Queue::default();
+    add(&mut q, &s, "ask", false, start).unwrap();
+    add(&mut q, &s, "waiting", false, start).unwrap();
+    q.open(true, false, start).unwrap();
+    q.end(&s, "waiting");
+    assert_eq!(q.withdrawn, None);
+    q.reconcile(None, false, start);
+    assert_eq!(q.withdrawn, Some(key));
+    add(&mut q, &s, "sending", false, at(1100)).unwrap();
+    q.open(true, false, at(1100)).unwrap();
+    q.shown.as_mut().unwrap().reply = ReplyState::Submitting;
+    q.end(&s, "sending");
+    assert_eq!(q.withdrawn, None);
 }
 
 #[test]

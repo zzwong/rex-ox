@@ -4,7 +4,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{
+    component::input::{InputEvent, InputState},
+    prelude::*,
+    *,
+};
 use rex_core::input::PhysicalKey;
 use serde_json::Value;
 
@@ -62,6 +66,19 @@ impl EmptyPreedit {
 }
 
 impl Workspace {
+    // A presenter can draw the shared workspace last. Subscribe through the field's own window instead.
+    pub(crate) fn subscribe_field(
+        field: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        handle: impl Fn(&mut Self, &Entity<InputState>, &InputEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Subscription {
+        let owner = cx.weak_entity();
+        window.subscribe(field, cx, move |field, event, window, cx| {
+            let _ = owner.update(cx, |ws, cx| handle(ws, &field, event, window, cx));
+        })
+    }
+
     /// Field bindings such as Enter run before key listeners, so list row keys and Shift+Delete in **Filter Tabs** go here.
     pub(super) fn intercept_list_row_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
         let id = window.window_handle().window_id();
@@ -317,6 +334,10 @@ impl Workspace {
             Outcome::Scoped | Outcome::Blocked => ServerKey::Terminal,
             Outcome::Wait { .. } | Outcome::Swallow => ServerKey::Taken,
             Outcome::Run { action, args, mode } => {
+                if action == "pane.send_key" && self.pause_pane_key(ev, window, cx) {
+                    self.key_state.finish_binding(mode);
+                    return ServerKey::Taken;
+                }
                 // The hints are for the sequence and the one-shot mode the key
                 // is bound in, so both go on waiting for a key they list.
                 if action == crate::hints::SHOW_KEY_HINTS {
@@ -328,6 +349,7 @@ impl Workspace {
                 self.key_state.finish_binding(mode);
                 ServerKey::Taken
             }
+            Outcome::Forward { .. } if self.pause_pane_key(ev, window, cx) => ServerKey::Taken,
             Outcome::Forward { prefix, key, .. } => ServerKey::forward(ev, physical, &key, &prefix, composing),
         }
     }
@@ -786,7 +808,7 @@ impl Workspace {
             return;
         }
         let dispatch = self.handle_presenter_shortcut(ev, physical, composing, window, cx);
-        if dispatch == KeyDispatch::Taken {
+        if dispatch == KeyDispatch::Taken || self.pause_pane_key(ev, window, cx) {
             return;
         }
         if !composing
@@ -855,6 +877,15 @@ impl Workspace {
             }
             Route::Ignore => {}
         }
+    }
+
+    pub(super) fn pause_pane_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if is_modifier(&ev.keystroke.key) || !self.swallow_question_input(window, cx) {
+            return false;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        true
     }
 
     fn remember_presenter_typed_key(
@@ -1244,6 +1275,9 @@ impl Workspace {
         {
             return;
         }
+        if self.swallow_question_input(window, cx) {
+            return;
+        }
         let key = rex_core::keys::RexKey {
             text: if back { String::new() } else { "\t".into() },
             unshifted: 9,
@@ -1303,6 +1337,10 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !text.is_empty() && self.swallow_question_input(window, cx) {
+            self.unmark_text(window, cx);
+            return;
+        }
         if !text.is_empty() && self.accepts_text_input(window, cx) && self.input_during_file_drag(false, cx) {
             self.surface.typed_by = None;
             // XIM can send the empty preedit update after the commit.

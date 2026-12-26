@@ -468,6 +468,16 @@ impl Workspace {
                 paint_veil(window, fade.veil);
             }
         }
+        if self.highlight_asking_pane(block) {
+            window.paint_quad(quad(
+                r,
+                px(RADIUS),
+                transparent_black(),
+                px(2.0),
+                color(theme.accent),
+                BorderStyle::Solid,
+            ));
+        }
         // Keep the artwork on this pane's layer so later panes can still cover it.
         if let Some(artwork) = artwork {
             artwork.paint(window, cx);
