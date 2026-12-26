@@ -12,6 +12,8 @@ sys.path[:0] = [str(LAB), str(LAB / "hardware")]
 
 from close_gate import undo_note  # noqa: E402
 from lab import API_MAX_REVISION, API_MIN_REVISION, undo_close_args  # noqa: E402
+from osc52_probe import FIXTURES as OSC52_FIXTURES  # noqa: E402
+from pane_host_probe import BUILDS as PANE_HOST_BUILDS  # noqa: E402
 
 FRONTENDS = ("tui_redraw", "renderer_startup", "ownership_gui", "ownership_probe", "ownership_close", "run")
 
@@ -38,6 +40,13 @@ class RevisionChoiceTests(unittest.TestCase):
                 self.assertIn(73, action.choices)
                 self.assertIn(74, action.choices)
                 self.assertNotIn(75, action.choices)
+
+    def test_r74_probes_agree_on_each_snapshot_and_its_pins(self):
+        for build in ("1.1.0-snapshot.3842", "1.1.0-snapshot.3872"):
+            with self.subTest(build=build):
+                cap, selected, digest = OSC52_FIXTURES[build]
+                self.assertEqual((cap, selected), (API_MAX_REVISION, 74))
+                self.assertEqual(PANE_HOST_BUILDS[digest], (build, 74, 73))
 
     def test_hardware_help_shows_the_qualified_range(self):
         self.assertEqual(self.revision_action("run").metavar, f"{API_MIN_REVISION}..{API_MAX_REVISION}")

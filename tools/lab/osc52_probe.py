@@ -43,6 +43,7 @@ FIXTURES = {
     "1.1.0-preview.4": (API_MAX_REVISION, 69, "8c3fb008752d76eaac2a841d5f1154bab4f2d7f4b33bfd299ff605c5c21759a9"),
     "1.1.0-snapshot.3811": (API_MAX_REVISION, 73, "c7accc3b4a13ba368c887e48937ad37052b9fae63ef89b9b505119df431d33fa"),
     "1.1.0-snapshot.3842": (API_MAX_REVISION, 74, "3ab5f73853bee5d1d8c5005abfe9a950a56aacdb01a6d4d2ba6c20dee40ee9e2"),
+    "1.1.0-snapshot.3872": (API_MAX_REVISION, 74, "b81f4cfede77ddd8ce2ef080253af35e0e5b87e2699c51db653bf06e9cb42828"),
 }
 OSC52 = b"\x1b]52;"
 BEL_QUERY = OSC52 + b"c;?\x07"

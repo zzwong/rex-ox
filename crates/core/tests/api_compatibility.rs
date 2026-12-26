@@ -48,7 +48,7 @@ async fn local_pairing_wire_contract() {
     );
     assert!(matches!(
         (version.rex_version.as_str(), info.server_max_revision, expected),
-        ("1.1.0-snapshot.3842", 74, 73..=74)
+        ("1.1.0-snapshot.3842" | "1.1.0-snapshot.3872", 74, 73..=74)
             | ("1.1.0-snapshot.3811", 73, 69..=73)
             | ("1.1.0-snapshot.3779", 69, 67..=69)
             | ("1.1.0-preview.4", 69, 69)
@@ -141,7 +141,18 @@ async fn live_control_terminal_and_reconnect() {
         observer.close();
         println!("Independent observer selected r{} with the same server range and message limit", info.revision);
         session::server_status(&ctl).await.unwrap();
-        ctl.call("client.keymap", json!({})).await.unwrap();
+        let keymap = ctl.call("client.keymap", json!({})).await.unwrap();
+        // The file browser gained a method without a new API revision or a palette action.
+        if matches!(version.rex_version.as_str(), "1.1.0-snapshot.3842" | "1.1.0-snapshot.3872") && expected >= 73 {
+            let name = "com.superlogical.fs.menu";
+            let menu = keymap["actions"].as_array().unwrap().iter().find(|row| row["name"] == name);
+            assert_eq!(menu.is_some(), version.rex_version == "1.1.0-snapshot.3872");
+            if let Some(row) = menu {
+                assert_eq!(row["kind"], "block");
+                assert!(row.get("title").is_none());
+                assert!(row["args"]["properties"]["at"].is_object());
+            }
+        }
         let entries = session::list_sessions(&ctl).await.unwrap();
         let entry = entries.iter().find(|s| s.label == "api-compat-fixture").expect("disposable fixture session");
         assert!(bootstrapped.iter().any(|s| s.id == entry.id));
