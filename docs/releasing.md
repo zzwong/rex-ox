@@ -13,15 +13,19 @@ The workspace shares one version across `rex-gui`, `rex-tui` and
   CLI behavior or the install layout, or for dropping support for an
   existing Rex API revision range.
 - Bump the minor version for new features, backward-compatible behavior
-  changes, new settings, added Rex API support that keeps existing support,
-  or additions to what a package installs.
-- Bump the patch version for bug fixes with nothing new to learn.
+  changes, new settings or additions to what a package installs.
+- Bump the patch version for bug fixes with nothing new to learn. You can
+  also raise the maximum Rex API revision in a patch if both clients keep
+  supporting all previously supported revisions and the higher revision
+  adds no user-facing features or changes in behavior. [Qualify each new
+  revision](rex-api-compatibility.md) before offering it.
 
 Use the numeric `X.Y.Z` in `Cargo.toml` and `Cargo.lock` and the exact tag
-`vX.Y.Z`, or `vX.Y.Z-rc.N` for a release candidate. If `Unreleased` in
-`CHANGELOG.md` has an `Added` or `Changed` entry, bump at least the minor
-version. Check for additions even when they accompany a fix. A new
-keyboard shortcut or installer option still requires a minor release.
+`vX.Y.Z`, or `vX.Y.Z-rc.N` for a release candidate. Check `Unreleased` in
+`CHANGELOG.md`. Any `Added` entry requires at least a minor release. The
+same goes for `Changed` entries unless they only describe a higher Rex API
+maximum that meets the patch criteria above. A new keyboard shortcut or
+installer option still requires a minor release, even alongside a fix.
 
 When the Arch and Nix recipes only move to a published stable tarball,
 record the refresh under [Stable recipe pins](#stable-recipe-pins).
