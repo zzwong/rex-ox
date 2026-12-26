@@ -623,6 +623,7 @@ impl Workspace {
             }
             Command::Leader => {
                 let at = Instant::now();
+                self.start_shortcut_prefix();
                 self.leader = Some(at);
                 self.key_hints = None;
                 cx.spawn(async move |this, cx| {

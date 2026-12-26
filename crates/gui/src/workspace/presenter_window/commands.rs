@@ -63,9 +63,11 @@ impl Shortcuts {
             self.keymap.reload(map);
             self.target = None;
             self.repeat = None;
-        } else if self.target.as_ref().is_some_and(|target| {
-            !target.same_connection(ws) || pane.and_then(|t| ws.presenter_input_block(t)) != Some(&target.block)
-        }) {
+        } else if self
+            .target
+            .as_ref()
+            .is_some_and(|target| !target.receives_shortcut(ws, pane.and_then(|t| ws.presenter_input_block(t))))
+        {
             self.clear();
         }
     }

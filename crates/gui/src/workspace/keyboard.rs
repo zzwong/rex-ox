@@ -334,7 +334,13 @@ impl Workspace {
                 ServerKey::Taken
             }
             Outcome::Scoped | Outcome::Blocked => ServerKey::Terminal,
-            Outcome::Wait { .. } | Outcome::Swallow => ServerKey::Taken,
+            Outcome::Wait { .. } => {
+                if typed.is_empty() {
+                    self.start_shortcut_prefix();
+                }
+                ServerKey::Taken
+            }
+            Outcome::Swallow => ServerKey::Taken,
             Outcome::Run { action, args, mode } => {
                 if action == "pane.send_key" && self.pause_pane_key(ev, window, cx) {
                     self.key_state.finish_binding(mode);
@@ -413,6 +419,7 @@ impl Workspace {
     }
 
     fn clear_shortcut_prefix(&mut self) {
+        self.sequence_target = None;
         self.leader = None;
         self.key_hints = None;
         self.key_state.pending.clear();
@@ -1474,5 +1481,6 @@ impl Workspace {
 }
 
 mod ordinary;
+pub(super) mod sequence;
 #[cfg(test)]
 mod tests;

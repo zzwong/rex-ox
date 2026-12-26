@@ -464,6 +464,7 @@ pub struct Workspace {
     creators: rex_core::refresh::CreatorCache,
     block_calls: script_actions::block_calls::BlockCalls,
     pub key_state: crate::server_keymap::KeyState,
+    sequence_target: Option<keyboard::sequence::SequenceTarget>,
     key_repeat: Option<(RepeatKey, KeyRepeat)>,
     key_press_generation: u64,
     /// Commands a script's action asked for. They run at the next frame,

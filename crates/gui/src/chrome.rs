@@ -82,6 +82,7 @@ impl Render for Workspace {
         if self.sidebar_swipe.in_progress() && (!navigation || self.sidebar_swipe_obscured(window, cx)) {
             self.sidebar_swipe.reset();
         }
+        self.sync_shortcut_prefix();
         // A leader left waiting gives up rather than eating a later key.
         if self.leader.is_some_and(|at| at.elapsed() > LEADER_WAIT) {
             self.leader = None;
@@ -396,6 +397,9 @@ impl Render for Workspace {
             .track_focus(&self.surface.focus)
             .capture_key_down(cx.listener(move |ws, ev: &KeyDownEvent, window, cx| {
                 // Child fields and overlays may take the press before the workspace sees it.
+                if ws.sync_shortcut_prefix() {
+                    cx.notify();
+                }
                 ws.dismiss_key_hints(ev, cx);
                 if !ev.is_held {
                     ws.forget_held_terminal_key();

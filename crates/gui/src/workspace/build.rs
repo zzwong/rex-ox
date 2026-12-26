@@ -398,6 +398,7 @@ impl Workspace {
             creators: rex_core::refresh::CreatorCache::new(),
             block_calls: Default::default(),
             key_state: Default::default(),
+            sequence_target: None,
             key_repeat: None,
             key_press_generation: 0,
             queued: Vec::new(),

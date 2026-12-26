@@ -6,6 +6,7 @@ pub(super) mod drag_resize;
 mod link_status;
 mod local_shortcuts;
 mod lost_close;
+mod main_sequences;
 mod program_status;
 mod restart;
 mod script_question_routing;

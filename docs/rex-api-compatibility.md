@@ -644,10 +644,12 @@ ID, so these windows consume its shortcut without running it. If the list
 is stale or a binding supplies arguments that require a general server
 call, the window shows a notice instead.
 
-An unfinished sequence belongs to the pane, connection and keymap that
-received its first key. A change to any of them or the start of text
-composition cancels it. Another client selecting a different tab doesn't
-change the pane in a separate tab window.
+In every window, an unfinished sequence belongs to the tab, pane,
+connection and keymap that received its first key. A change to any of
+them or the start of text composition cancels it. If another client moves
+focus, the sequence ends only if typing moves too. For example, selecting
+a different tab doesn't change the pane in a separate tab window. A pane
+change doesn't exit a key mode.
 
 When a sequence, a mode key or a binding without `block_type` names a server
 action, `rex-gui` sends one of two requests. `client.action` names the

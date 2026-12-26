@@ -1705,10 +1705,15 @@ r70 or later and a file browser on the connected host:
 rex.bind("ctrl+b>r", "com.superlogical.fs.rename")
 ```
 
-Finish the sequence in the same pane. In a separate window, switching
-panes, reconnecting, reloading the keymap or starting to compose text
-cancels the sequence. The next key works on its own. A key held in
-another window can't start a shortcut here.
+Finish a key sequence in the same pane. Switching panes, tabs, sessions
+or hosts cancels the sequence and closes its hint card. The next key
+works on its own. Another client's focus change cancels the sequence only
+if it changes where you type in this window. Switching panes leaves modes
+from `init.lua` active.
+
+Reconnecting, reloading the keymap or starting to compose text also
+cancels a sequence. A key you hold in another window can't start a
+shortcut in a separate tab or pane window.
 
 A single key that Rex assigns to a type of pane still goes to that pane
 as input. A matching sequence takes priority over the last key on its own.

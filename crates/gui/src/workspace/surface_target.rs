@@ -131,6 +131,10 @@ impl SurfaceTarget {
         }
     }
 
+    pub(in crate::workspace) fn receives_shortcut(&self, ws: &Workspace, pane: Option<&str>) -> bool {
+        self.same_connection(ws) && pane == Some(&self.block)
+    }
+
     pub(in crate::workspace) fn same_attachment(&self, ws: &Workspace) -> bool {
         self.incarnation == ws.incarnation() && self.session == ws.shown_id() && !ws.was_destroyed()
     }
