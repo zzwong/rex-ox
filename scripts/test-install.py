@@ -2755,8 +2755,22 @@ exec "$STAT" "$@"
         fixture.doCleanups()
 
 
+class InstallerShard(unittest.TestLoader):
+    def __init__(self, shard):
+        super().__init__()
+        self.index, self.count = map(int, shard.split('/'))
+        if not 1 <= self.index <= self.count:
+            raise ValueError('Choose an installer test shard from 1 through the shard count.')
+
+    def getTestCaseNames(self, testCaseClass):
+        names = super().getTestCaseNames(testCaseClass)
+        return names[self.index - 1::self.count]
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ['--coordinator']:
         run_coordinator(*sys.argv[2:])
+    elif sys.argv[1:2] == ['--shard']:
+        unittest.main(testLoader=InstallerShard(sys.argv[2]), argv=[sys.argv[0], *sys.argv[3:]])
     else:
         unittest.main()

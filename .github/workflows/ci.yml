@@ -26,18 +26,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  checks:
+  plan:
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
-    timeout-minutes: 60
-    # Profile changes need a new target cache key, below.
-    env:
-      TMPDIR: /var/tmp
-      CARGO_BUILD_JOBS: 2
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_TERM_COLOR: always
-      RUST_BACKTRACE: short
-      CARGO_BUILD_WARNINGS: deny
+    timeout-minutes: 10
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,11 +60,45 @@ jobs:
         if: steps.scope.outputs.replay == 'true'
         run: sh scripts/verify-vendor-replay.sh --fetch
 
+  rust:
+    needs: plan
+    if: needs.plan.outputs.scope == 'full' || needs.plan.outputs.scope == 'tui'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.scope == 'tui' && '["lint","workspace"]' || '["lint","atlas","workspace","gui-1","gui-2","gui-3","gui-4"]') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
+    timeout-minutes: 60
+    # Each matrix leg writes just its own output. A skipped leg cannot certify another.
+    outputs:
+      lint: ${{ steps.done.outputs.lint }}
+      atlas: ${{ steps.done.outputs.atlas }}
+      workspace: ${{ steps.done.outputs.workspace }}
+      gui-1: ${{ steps.done.outputs.gui-1 }}
+      gui-2: ${{ steps.done.outputs.gui-2 }}
+      gui-3: ${{ steps.done.outputs.gui-3 }}
+      gui-4: ${{ steps.done.outputs.gui-4 }}
+    env:
+      PART: ${{ matrix.part }}
+      CHECK_SCOPE: ${{ needs.plan.outputs.scope }}
+      TMPDIR: /var/tmp
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: short
+      CARGO_BUILD_WARNINGS: deny
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
       # The rex-gui test crate peaks near 3.9 GB in one rustc, more than a
       # 4 GiB guest holds beside the runner, whose OOM handling then drops
       # the job. Swap absorbs the peak; hosted runners already have swap.
       - name: Add swap on repository runners
-        if: steps.scope.outputs.scope == 'full' && runner.environment != 'github-hosted'
+        if: env.CHECK_SCOPE == 'full' && runner.environment != 'github-hosted'
         run: |
           df -h / | tail -n 1
           sudo fallocate -l 4G /ci-swapfile || sudo dd if=/dev/zero of=/ci-swapfile bs=1M count=4096 status=none
@@ -82,10 +109,12 @@ jobs:
 
       # Overlap the setup with cache restores.
       - name: start setup in the background
-        if: steps.scope.outputs.code != 'false'
         run: |
           printf 'Guest capacity: %s CPUs, ' "$(nproc)"
           awk '/^MemTotal:/ { print $2, $3, "RAM" }' /proc/meminfo
+          if [[ $RUNNER_ENVIRONMENT == github-hosted ]]; then
+            echo 'CARGO_BUILD_JOBS=4' >> "$GITHUB_ENV"
+          fi
           scripts/ci.sh start packages scripts/ci.sh packages
           scripts/ci.sh start rust scripts/ci.sh rust
           echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
@@ -100,12 +129,10 @@ jobs:
       # installed yet, so name the target.
       - name: Locate the libghostty-vt cache entry
         id: vt
-        if: steps.scope.outputs.code != 'false'
         run: CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-cache.sh cache-info | tee -a "$GITHUB_OUTPUT"
 
       - name: Restore libghostty-vt
         id: restore-vt
-        if: steps.scope.outputs.code != 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: rex-ox-${{ runner.environment }}-vt-v1-ubuntu24-x64-${{ steps.vt.outputs.key }}
@@ -118,7 +145,6 @@ jobs:
       # above it.
       - name: Restore target/
         id: restore-target
-        if: steps.scope.outputs.code != 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # v2 also contains the core + TUI feature resolution.
@@ -135,34 +161,31 @@ jobs:
 
       - name: Set Cargo build jobs
         id: target-jobs
-        if: steps.scope.outputs.code != 'false'
         env:
           MATCHED_KEY: ${{ steps.restore-target.outputs.cache-matched-key }}
         run: scripts/ci.sh target-build-jobs "$MATCHED_KEY" >> "$GITHUB_OUTPUT"
 
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
-        if: steps.scope.outputs.code != 'false' && steps.restore-vt.outputs.cache-hit != 'true'
+        if: steps.restore-vt.outputs.cache-hit != 'true'
         with:
           version: 2026.11.12
           cache: false
 
       - name: Rust toolchain
-        if: steps.scope.outputs.code != 'false'
         timeout-minutes: 10
         run: scripts/ci.sh wait rust
 
       - name: Build and test dependencies
-        if: steps.scope.outputs.code != 'false'
         timeout-minutes: 25
         run: scripts/ci.sh wait packages
 
       - name: Build libghostty-vt
-        if: steps.scope.outputs.code != 'false' && steps.restore-vt.outputs.cache-hit != 'true'
+        if: steps.restore-vt.outputs.cache-hit != 'true'
         run: scripts/build-cache.sh ensure >/dev/null
 
       - name: Save libghostty-vt
         if: >-
-          steps.scope.outputs.code != 'false' && steps.restore-vt.outputs.cache-hit != 'true' &&
+          matrix.part == 'workspace' && steps.restore-vt.outputs.cache-hit != 'true' &&
           github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -170,92 +193,67 @@ jobs:
           path: ${{ steps.vt.outputs.path }}
 
       - name: Link the stored libghostty-vt
-        if: steps.scope.outputs.code != 'false'
         run: scripts/ci.sh vt-env | tee -a "$GITHUB_ENV"
 
       - name: Reuse cached vendored builds
-        if: steps.scope.outputs.scope == 'full'
+        if: env.CHECK_SCOPE == 'full'
         run: scripts/ci.sh vendor-mtimes
 
-      - name: vendored GPUI is the one built
-        if: steps.scope.outputs.scope == 'full'
-        run: scripts/check.sh vendored
-
-      - name: Check scope inputs
-        if: steps.scope.outputs.code != 'false'
-        run: scripts/check.sh scope-inputs
-
-      - name: fmt
-        if: steps.scope.outputs.code != 'false'
-        env:
-          CHECK_SCOPE: ${{ steps.scope.outputs.scope }}
-        run: scripts/check.sh fmt "$CHECK_SCOPE"
-
       - name: Install nextest
-        if: steps.scope.outputs.code != 'false'
+        if: matrix.part != 'atlas' && matrix.part != 'lint'
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.152
 
-      # A workspace build can enable GUI-only features on shared dependencies.
-      - name: Check rex-tui on its own
-        if: steps.scope.outputs.code != 'false'
-        run: scripts/check.sh tui-check
-
-      - name: clippy
-        if: steps.scope.outputs.code != 'false'
+      - name: Run the selected checks
+        id: run
         env:
-          CHECK_SCOPE: ${{ steps.scope.outputs.scope }}
-        run: scripts/check.sh clippy "$CHECK_SCOPE"
-
-      - name: terminal benchmark hooks and atlas lifetime
-        if: steps.scope.outputs.scope == 'full'
-        env:
-          CARGO_BUILD_JOBS: ${{ steps.target-jobs.outputs.test || '1' }}
-        run: scripts/check.sh atlas
-
-      - name: test
-        id: workspace-test
-        if: steps.scope.outputs.code != 'false'
-        env:
-          CHECK_SCOPE: ${{ steps.scope.outputs.scope }}
-          CARGO_BUILD_JOBS: ${{ steps.target-jobs.outputs.test || '1' }}
-          # Applies to the remaining cargo test runs: clipboard tests and doctests.
+          TEST_JOBS: ${{ steps.target-jobs.outputs.test }}
           RUST_TEST_THREADS: 12
-        run: scripts/check.sh test "$CHECK_SCOPE"
+        run: |
+          if [[ $PART == lint ]]; then
+            if [[ $CHECK_SCOPE == full ]]; then scripts/check.sh vendored; fi
+            scripts/check.sh scope-inputs
+            scripts/check.sh fmt "$CHECK_SCOPE"
+            # A workspace build can enable GUI-only features on shared dependencies.
+            scripts/check.sh tui-check
+            scripts/check.sh clippy "$CHECK_SCOPE"
+          else
+            export CARGO_BUILD_JOBS="$TEST_JOBS"
+            case "$PART:$CHECK_SCOPE" in
+              workspace:tui) scripts/check.sh test tui ;;
+              workspace:full) scripts/check.sh test-other ;;
+              atlas:full|gui-[1-4]:full) scripts/check.sh "$PART" ;;
+              *) exit 1 ;;
+            esac
+          fi
 
       - name: Report memory after tests
-        if: >-
-          !cancelled() &&
-          (steps.workspace-test.outcome == 'success' || steps.workspace-test.outcome == 'failure')
+        if: ${{ !cancelled() && matrix.part != 'lint' && steps.run.outcome != 'skipped' }}
         run: free -m
 
-      # Even with the same lockfile, selecting fewer workspace members changes
-      # dependency features. Build that selection before publishing a new cache.
-      - name: Warm target/ for TUI checks
+      # One writer primes the dependency selections used on the other runners.
+      - name: Warm target/ for lint, atlas and TUI checks
+        id: warm
         if: >-
-          steps.restore-target.outputs.cache-hit != 'true' &&
+          matrix.part == 'workspace' && steps.restore-target.outputs.cache-hit != 'true' &&
           github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           CARGO_BUILD_JOBS: ${{ steps.target-jobs.outputs.test || '1' }}
         run: |
+          cargo check --locked --workspace --all-targets
+          cargo test --config .github/ci-test.toml --locked -p rex-gui --features terminal-bench-atlas --test atlas_stats --no-run
+          scripts/check.sh tui-check
           scripts/check.sh clippy tui
           scripts/check.sh test-build tui
 
-      # Only main saves, so pull requests share one entry per lockfile, and
-      # only after every Rust check passed, because the vendor trees prune-target
-      # records must be the ones that built target/.
       - name: Prune target/
-        if: >-
-          steps.scope.outputs.code != 'false' && steps.restore-target.outputs.cache-hit != 'true' &&
-          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.warm.outcome == 'success'
         run: scripts/ci.sh prune-target
 
       - name: Save target/
         id: save-target
-        if: >-
-          steps.scope.outputs.code != 'false' && steps.restore-target.outputs.cache-hit != 'true' &&
-          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.warm.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: ${{ steps.restore-target.outputs.cache-primary-key }}
@@ -288,9 +286,38 @@ jobs:
           CACHE_HIT: ${{ steps.lookup-target.outputs.cache-hit }}
         run: scripts/ci.sh verify-target-cache "$CACHE_HIT"
 
-      # No `lab.py ... smoke` step: it clicks through rex-gui, which needs a
-      # Rex server binary. This runner has none, and the lab kit does not
-      # download one or take a secret for it. See docs/lab.md.
+      - name: Record the completed part
+        id: done
+        if: steps.run.outcome == 'success'
+        run: echo "$PART=success" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: [plan, rust]
+    if: always()
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
+    timeout-minutes: 5
+    steps:
+      - name: Require all checks for this scope
+        env:
+          PLAN: ${{ needs.plan.result }}
+          CHECK_SCOPE: ${{ needs.plan.outputs.scope }}
+          RUST: ${{ needs.rust.result }}
+          PARTS: ${{ toJSON(needs.rust.outputs) }}
+        run: |
+          [[ $PLAN == success ]]
+          case "$CHECK_SCOPE" in
+            docs|lab|advisories) [[ $RUST == skipped ]]; exit ;;
+            tui) expected='lint workspace' ;;
+            full) expected='lint atlas workspace gui-1 gui-2 gui-3 gui-4' ;;
+            *) exit 1 ;;
+          esac
+          [[ $RUST == success ]]
+          for part in $expected; do
+            jq -e --arg part "$part" '.[$part] == "success"' <<< "$PARTS" || {
+              echo "Missing successful check: $part" >&2
+              exit 1
+            }
+          done
 
   # Also runs the script suites, on their own CPUs beside the Rust checks.
   # It keeps its name because branch protection and tag admission require
@@ -354,7 +381,9 @@ jobs:
           scripts/ci.sh start build-cache-test scripts/check.sh build-cache-test
           scripts/ci.sh start ci-script-test scripts/check.sh ci-script-test
           scripts/ci.sh start release-core scripts/check.sh release-script-test:core
-          scripts/ci.sh start release-install scripts/check.sh release-script-test:install
+          for shard in 1 2 3; do
+            scripts/ci.sh start "install-$shard" python3 -I -B scripts/test-install.py --shard "$shard/3"
+          done
 
       # Install OpenSSH, a C toolchain and Bubblewrap while the offline
       # suites run.
@@ -473,7 +502,7 @@ jobs:
       - name: Release script tests
         if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}
         timeout-minutes: 15
-        run: scripts/ci.sh wait release-core release-install
+        run: scripts/ci.sh wait release-core install-1 install-2 install-3
 
       - name: Wait for release script tests
         if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}

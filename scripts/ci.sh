@@ -386,7 +386,7 @@ cmd_verify_target_cache() {
 cmd_target_build_jobs() {
     # A fallback key also means dependencies were restored. Limit cold test
     # builds conservatively on 4 GiB lab guests.
-    if [ -n "$1" ]; then
+    if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || [ -n "$1" ]; then
         printf 'test=4\n'
     else
         printf 'test=1\n'
