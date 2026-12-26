@@ -299,9 +299,7 @@ jobs:
       # One writer primes the dependency selections used on the other runners.
       - name: Warm target/ for lint, atlas and TUI checks
         id: warm
-        if: >-
-          matrix.part == 'workspace' && steps.restore-target.outputs.cache-hit != 'true' &&
-          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.budget.outputs.target == 'true' && steps.restore-target.outputs.cache-hit != 'true'
         env:
           CARGO_BUILD_JOBS: ${{ steps.target-jobs.outputs.test || '1' }}
         run: |
@@ -317,7 +315,7 @@ jobs:
 
       - name: Check compressed target size
         id: size
-        if: steps.warm.outcome == 'success' && steps.budget.outputs.target == 'true'
+        if: steps.warm.outcome == 'success'
         run: |
           paths=(target)
           for path in ~/.cargo/registry/{index,cache,src} ~/.cargo/git/db; do
@@ -366,7 +364,7 @@ jobs:
       - name: Record the completed part
         id: done
         if: steps.run.outcome == 'success'
-        run: echo "$PART=success" >> "$GITHUB_OUTPUT"
+        run: echo "$PART=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   checks:
     needs: [plan, rust]
@@ -389,9 +387,12 @@ jobs:
             *) exit 1 ;;
           esac
           [[ $RUST == success ]]
+          # A release must not combine attempts. Elsewhere, rerunning the failed parts is enough.
+          attempt='[1-9][0-9]*'
+          if [[ $GITHUB_REF == refs/tags/* ]]; then attempt=$GITHUB_RUN_ATTEMPT; fi
           for part in $expected; do
-            jq -e --arg part "$part" '.[$part] == "success"' <<< "$PARTS" || {
-              echo "Missing successful check: $part" >&2
+            jq -e --arg part "$part" --arg attempt "^$attempt\$" '.[$part] // "" | test($attempt)' <<< "$PARTS" >/dev/null || {
+              echo "Missing successful check: $part. On a tag, rerun all jobs." >&2
               exit 1
             }
           done

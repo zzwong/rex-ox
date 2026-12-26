@@ -405,6 +405,7 @@ fi
         text = CI.read_text()
         checks, dependencies = text.split("\n  checks:\n", 1)[1].split("\n  dependencies:\n", 1)
         self.assertIn("    needs: [plan, rust]\n    if: always()\n", checks)
+        self.assertIn('        run: echo "$PART=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"\n', text)
         self.assertNotRegex(dependencies, r"(?m)^    if:")
         self.assertIn("    strategy:\n      fail-fast: false\n", text)
         self.assertIn("permissions:\n  contents: read\n", text)
@@ -428,8 +429,9 @@ fi
         checks = CI.read_text().split("\n  checks:\n", 1)[1].split("\n  dependencies:\n", 1)[0]
         script = textwrap.dedent(checks.split("        run: |\n", 1)[1])
 
-        def gate(scope, rust, parts, plan="success"):
-            env = dict(PLAN=plan, CHECK_SCOPE=scope, RUST=rust, PARTS=json.dumps(parts))
+        def gate(scope, rust, parts, plan="success", ref="refs/heads/main", attempt="1"):
+            env = dict(PLAN=plan, CHECK_SCOPE=scope, RUST=rust, PARTS=json.dumps(parts),
+                       GITHUB_REF=ref, GITHUB_RUN_ATTEMPT=attempt)
             return run(["bash", "-eo", "pipefail", "-c", script], env, capture_output=True).returncode
 
         for scope in ("docs", "lab", "advisories"):
@@ -437,9 +439,9 @@ fi
             self.assertNotEqual(gate(scope, "failure", {}), 0)
         self.assertNotEqual(gate("", "skipped", {}), 0)
         for scope in ("tui", "full"):
-            parts = dict.fromkeys(["lint", "workspace"], "success")
+            parts = dict.fromkeys(["lint", "workspace"], "1")
             if scope == "full":
-                parts.update(dict.fromkeys(["atlas", "gui-1", "gui-2", "gui-3", "gui-4"], "success"))
+                parts.update(dict.fromkeys(["atlas", "gui-1", "gui-2", "gui-3", "gui-4"], "1"))
             self.assertEqual(gate(scope, "success", parts), 0)
             for result in ("failure", "cancelled", "skipped"):
                 self.assertNotEqual(gate(scope, result, parts), 0)
@@ -448,6 +450,14 @@ fi
                 incomplete = parts.copy()
                 del incomplete[part]
                 self.assertNotEqual(gate(scope, "success", incomplete), 0)
+                self.assertNotEqual(gate(scope, "success", parts | {part: ""}), 0)
+                # Rerunning one part is enough on a branch, but a tag needs one complete attempt.
+                rerun = parts | {part: "2"}
+                self.assertEqual(gate(scope, "success", rerun, attempt="2"), 0)
+                self.assertNotEqual(gate(scope, "success", rerun, ref="refs/tags/v1.2.3", attempt="2"), 0)
+            complete = dict.fromkeys(parts, "12")
+            self.assertEqual(gate(scope, "success", complete, ref="refs/tags/v1.2.3", attempt="12"), 0)
+            self.assertNotEqual(gate(scope, "success", complete, ref="refs/tags/v1.2.3", attempt="2"), 0)
 
     def test_rust_steps_and_failures(self):
         step = CI.read_text().split("      - name: Run the selected checks\n", 1)[1].split("\n      - ", 1)[0]

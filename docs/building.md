@@ -182,7 +182,8 @@ disposable Rex server, use the [lab kit](lab.md) (see
 GitHub requires `checks` and `dependencies`. On Ubuntu 24.04, `plan`
 selects the Rust checks and decides whether to replay the vendor patches.
 `checks` requires a successful plan and a pass from every selected Rust job.
-Open the failing job to see its log.
+Open the failing job to see its log. You can rerun only the failed jobs,
+except on a tag, where every Rust job must pass in the same attempt.
 
 A full run uses ten jobs, including `plan`, `checks`, `dependencies` and
 seven Rust jobs:
