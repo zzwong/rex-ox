@@ -1,6 +1,9 @@
 use std::future::Future;
 
-use ashpd::{zbus::message::Header, zvariant::Value};
+use ashpd::{
+    zbus::{self, message::Header},
+    zvariant::Value,
+};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     sync::{mpsc, oneshot},
