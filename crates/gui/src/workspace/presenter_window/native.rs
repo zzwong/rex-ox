@@ -273,7 +273,7 @@ impl PresenterWindow {
         self.composition = None;
         self.marked = None;
         self.empty_preedit = EmptyPreedit::Idle;
-        self.shortcuts.clear();
+        self.shortcuts = commands::Shortcuts::default();
     }
 
     pub(in crate::workspace) fn input_target(&self, cx: &App) -> Option<SurfaceTarget> {
@@ -293,6 +293,9 @@ impl PresenterWindow {
     }
 
     fn capture_input_target(&mut self, composing: bool, cx: &mut Context<Self>) -> Option<SurfaceTarget> {
+        if composing {
+            self.shortcuts.clear();
+        }
         let surface = SurfaceKey::Presenter(self.token);
         let below_floor = self
             .owner
@@ -331,11 +334,15 @@ impl PresenterWindow {
             return;
         }
         let code = terminal_keys::down_code();
-        let pane_repeat = code.is_some_and(|code| self.shortcuts.pane_repeat(code, event));
+        if !event.is_held
+            && let Some(code) = code
+        {
+            self.shortcuts.release(code);
+        }
         let k = &event.keystroke;
         self.typed = None;
         let composing = self.empty_preedit.owns_key(k, self.marked.is_some());
-        if !composing && self.shortcut(event, pane_repeat, window, cx) {
+        if !composing && self.shortcut(event, window, cx) {
             window.prevent_default();
             cx.stop_propagation();
             return;
@@ -345,7 +352,9 @@ impl PresenterWindow {
         }
         let surface = SurfaceKey::Presenter(self.token);
         if surface.update(&self.owner, cx, |ws, cx| ws.pause_pane_key(event, window, cx)) == Some(true) {
-            self.shortcuts.reserve_repeats(event);
+            if let Some(code) = code {
+                self.shortcuts.release(code);
+            }
             return;
         }
         if !event.is_held
@@ -459,6 +468,7 @@ impl Render for PresenterWindow {
             && let Some(owner) = self.owner.upgrade()
         {
             let (overlays, edges) = owner.update(cx, |ws, cx| {
+                self.shortcuts.sync(ws, self.focus.is_focused(window).then_some(self.token));
                 let edges = chrome::stage_edges(ws.settings.pane_style);
                 self.question_chip = ws.waiting_surface() == Some(key);
                 let typing = self.marked.is_some()

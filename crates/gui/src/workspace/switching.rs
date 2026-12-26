@@ -22,6 +22,8 @@ use super::connection_receipt::AttemptKind;
 use super::displayed::{Displayed, REFRESH_NOTICE_DELAY};
 use super::{Command, ExactOpening, ExactSwitch, RestoreFallback, SurfaceKey, Workspace};
 
+pub(super) const REFRESHING_INPUT: &str = "Input wasn’t sent while refreshing the session.";
+
 pub(super) struct SwitchReply<'a> {
     pub(super) seq: u64,
     pub(super) connection: u64,
@@ -439,7 +441,7 @@ impl Workspace {
 
     pub(super) fn reject_refreshing_input(&mut self, cx: &mut Context<Self>) {
         self.clear_key_repeat();
-        self.toast_wrapped("Input wasn’t sent while refreshing the session.", true);
+        self.toast_wrapped(REFRESHING_INPUT, true);
         cx.notify();
     }
 

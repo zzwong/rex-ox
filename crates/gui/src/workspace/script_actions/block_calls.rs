@@ -77,14 +77,24 @@ impl Workspace {
                 BlockKey::Unhandled
             };
         }
-        let direct = self.client_action_holds_typing(block);
-        // Only `client.action` checks a binding's own arguments against the action.
-        if direct && args.is_some() {
-            return BlockKey::Unhandled;
-        }
         let Some(creator) = self.own_creator(action, block) else { return BlockKey::Unhandled };
-        let Some(list) = self.fresh_creator_list() else { return BlockKey::Unhandled };
-        let Some(found) = block_actions::for_key(list, creator, action) else { return BlockKey::Unhandled };
+        let direct = self.client_action_holds_typing(block);
+        let found = self.fresh_creator_list().and_then(|list| block_actions::for_key(list, creator, action));
+        // Only `client.action` checks a binding's own arguments against the action.
+        let found = match (found, surface) {
+            (Some(found), _) if !direct || args.is_none() => found,
+            (_, Presenter::Main) => return BlockKey::Unhandled,
+            (found, Presenter::Window(token)) => {
+                let notice = if found.is_none() {
+                    super::super::switching::REFRESHING_INPUT
+                } else {
+                    self.remote_browser_hint(block, action)
+                        .unwrap_or("Use the main window for this shortcut with arguments.")
+                };
+                self.pane_window_notice(token, notice, false);
+                return BlockKey::Consumed;
+            }
+        };
         let Some(target) = self.presented_block_target(surface, block) else { return BlockKey::Unhandled };
         if !self.admits_block_call(&target) {
             return BlockKey::Consumed;

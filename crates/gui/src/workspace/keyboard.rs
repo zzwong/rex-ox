@@ -241,6 +241,7 @@ impl Workspace {
 
     /// Puts changed shortcuts to use before Rex answers. A key given up here is at once free for what the host binds to it.
     pub(super) fn use_recorded_shortcuts(&mut self) {
+        self.presenter_windows.keymap_generation += 1;
         self.keys = crate::keybind::Keymap::new(&self.settings.shortcuts);
         if let Some(map) = &mut self.server_keymap {
             map.set_local(&self.settings.shortcuts);
@@ -257,6 +258,7 @@ impl Workspace {
             self.toast(text, true);
         }
         self.keys = crate::keybind::Keymap::from_server(&map, &self.actions);
+        self.presenter_windows.keymap_generation += 1;
         self.key_state.reload(&map);
         // Its rows came from the keymap being replaced.
         self.key_hints = None;

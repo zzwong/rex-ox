@@ -1705,10 +1705,16 @@ r70 or later and a file browser on the connected host:
 rex.bind("ctrl+b>r", "com.superlogical.fs.rename")
 ```
 
+Finish the sequence in the same pane. In a separate window, switching
+panes, reconnecting, reloading the keymap or starting to compose text
+cancels the sequence. The next key works on its own. A key held in
+another window can't start a shortcut here.
+
 A single key that Rex assigns to a type of pane still goes to that pane
 as input. A matching sequence takes priority over the last key on its own.
-Use the main window for general script actions. They can act on a different
-pane from the one you're looking at in a separate window.
+If Rex Ox can't check the pane's list of actions, it shows a notice in
+that window. Use the main window for general script actions. They can act
+on a different pane from the one you're looking at in a separate window.
 
 Rex Ox uses each host's own keymap.
 Importing bindings from **This Computer** could replace a shortcut or start

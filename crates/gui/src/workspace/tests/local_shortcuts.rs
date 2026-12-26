@@ -66,6 +66,8 @@ fn modifiers_on_a_held_pane_key_do_not_start_a_presenter_shortcut() {
     with_keys(name, true, |mut k, app| {
         k.record(app, &[(CLEAR, "Ctrl+Alt+K")]);
         k.answer(app, &[host_binding(&["ctrl+alt+k"])], &json!([]));
+        k.0.key(app, "ctrl-alt-k", 45, "repeat", None);
+        k.0.quiet();
         k.0.key(app, "k", 45, "press", Some("k"));
         k.0.key(app, "f5", 71, "press", None);
         k.0.key(app, "f5", 71, "release", None);

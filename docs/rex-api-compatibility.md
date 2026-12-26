@@ -640,8 +640,14 @@ In a separate tab or pane window, `rex-gui` only runs a server action if
 lists it in a fresh `block_creator.list`. The request names the same pane
 that receives typing. A sequence takes priority over a `block_type` binding
 on its last key. A general script can act on shared focus even with a pane
-ID, so these windows consume its shortcut without running it. They also
-skip actions that would need the fallback to a general server call below.
+ID, so these windows consume its shortcut without running it. If the list
+is stale or a binding supplies arguments that require a general server
+call, the window shows a notice instead.
+
+An unfinished sequence belongs to the pane, connection and keymap that
+received its first key. A change to any of them or the start of text
+composition cancels it. Another client selecting a different tab doesn't
+change the pane in a separate tab window.
 
 When a sequence, a mode key or a binding without `block_type` names a server
 action, `rex-gui` sends one of two requests. `client.action` names the
@@ -662,11 +668,12 @@ pressed:
   arguments in a file browser on another host, it shows a notice instead.
   Other server actions use `client.action`.
 
-Server actions chosen from the command palette use `client.action`. On an
-attached session, so does a pane's own action while the list isn't fresh,
-because a plugin reload can change what the action runs. A `client.action`
-request goes out on the connection it was chosen on or not at all. If that
-connection is replaced first, the user gets a notice.
+Server actions chosen from the command palette use `client.action`. In
+the main window on an attached session, so does a pane's own action while
+the list isn't fresh, because a plugin reload can change what the action
+runs. A `client.action` request goes out on the connection it was chosen
+on or not at all. If that connection is replaced first, the user gets a
+notice.
 
 The difference matters for an action that opens a text field in its pane, as
 a Lua block can. Rex holds later `client.key` requests on the connection

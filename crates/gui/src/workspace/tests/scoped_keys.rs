@@ -15,7 +15,7 @@ pub(super) fn scoped(key: &str, creator: &str) -> Value {
 
 pub(super) struct Fixture {
     pub owner: WindowHandle<Workspace>,
-    input: AnyWindowHandle,
+    pub(super) input: AnyWindowHandle,
     peer: TestPeer,
     pub rt: Runtime,
 }
