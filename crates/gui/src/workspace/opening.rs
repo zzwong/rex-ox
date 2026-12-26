@@ -149,7 +149,7 @@ pub(crate) fn open_quick_workspace(
     local_server: String,
     server: String,
     source: Option<crate::quick_terminal::placement::Source>,
-    settings: &Settings,
+    settings: &crate::settings::Settings,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Workspace>> {
     let options = crate::quick_terminal::placement::ordinary_options(source, settings, cx);
