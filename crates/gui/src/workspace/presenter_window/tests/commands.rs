@@ -536,26 +536,26 @@ fn a_named_local_pane_in_the_pinned_main_window_needs_no_extra_frame() {
     });
 }
 
+// Both windows may resize panes as their new frames settle.
+async fn next_input(peer: &mut super::super::super::tests::TestPeer) -> Value {
+    loop {
+        let req = next_routing_request(peer).await;
+        match req["method"].as_str() {
+            Some("session.own_block") => assert_eq!(req["payload"]["mode"], "take"),
+            Some("block.method") if req["payload"]["method"] == "resize" => {}
+            _ => return req,
+        }
+        answer_request(peer, &req, json!({})).await;
+    }
+}
+
+async fn expect_no_input(peer: &mut super::super::super::tests::TestPeer) {
+    let result = tokio::time::timeout(std::time::Duration::from_millis(100), next_input(peer)).await;
+    assert!(result.is_err(), "unexpected input: {result:?}");
+}
+
 #[::core::prelude::v1::test]
 fn presenter_keys_and_paste_wait_for_its_own_paint_after_peer_focus_moves() {
-    // Both windows may resize panes as their new frames settle.
-    async fn next_input(peer: &mut super::super::super::tests::TestPeer) -> Value {
-        loop {
-            let req = next_routing_request(peer).await;
-            match req["method"].as_str() {
-                Some("session.own_block") => assert_eq!(req["payload"]["mode"], "take"),
-                Some("block.method") if req["payload"]["method"] == "resize" => {}
-                _ => return req,
-            }
-            answer_request(peer, &req, json!({})).await;
-        }
-    }
-
-    async fn expect_no_input(peer: &mut super::super::super::tests::TestPeer) {
-        let result = tokio::time::timeout(std::time::Duration::from_millis(100), next_input(peer)).await;
-        assert!(result.is_err(), "unexpected input: {result:?}");
-    }
-
     let name = "presenter_keys_and_paste_wait_for_its_own_paint_after_peer_focus_moves";
     with_test_clipboard_workspace(module_path!(), name, |owner, app| {
         let (rt, mut peer, presenter) = app.update(|cx| {
@@ -1356,7 +1356,7 @@ fn touchpad_coast_only_moves_the_presented_history() {
             view.executor().advance_clock(std::time::Duration::from_millis(80));
             view.update(|window, cx| window.simulate_next_frame(cx));
             assert!(view.read(offset) < lift);
-            rt.block_on(no_input(&mut peer));
+            rt.block_on(expect_no_input(&mut peer));
         },
     );
 }
