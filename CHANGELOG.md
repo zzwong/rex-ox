@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Changed
+
+- In `rex-gui`, vertical touchpad gestures scroll the sidebar’s session and tab list 50% farther. Mouse wheel and terminal scrolling are unchanged.
+
 ## [1.13.0] - 2026-12-26
 
 ### Added
