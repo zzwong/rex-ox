@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -89,43 +89,87 @@ fn remember(path: Option<&Path>, on: bool) {
     }
 }
 
-struct Slot {
+pub(super) struct Preference {
     path: Option<PathBuf>,
+    disabled_at: Mutex<Option<u64>>,
+}
+
+impl Preference {
+    fn new(path: Option<PathBuf>) -> Self {
+        Self { path, disabled_at: Mutex::new(None) }
+    }
+
+    pub(super) fn disable(&self, revision: u64) {
+        let mut disabled_at = self.disabled_at.lock().unwrap();
+        if disabled_at.is_none_or(|previous| previous < revision) {
+            *disabled_at = Some(revision);
+            remember(self.path.as_deref(), false);
+        }
+    }
+
+    fn grant(&self, revision: u64) -> bool {
+        // Serialize marker writes with opt-out, including grants that finish before the worker sees Disable.
+        let disabled_at = self.disabled_at.lock().unwrap();
+        if disabled_at.is_some_and(|previous| previous >= revision) {
+            return false;
+        }
+        remember(self.path.as_deref(), true);
+        true
+    }
+}
+
+pub(super) type Preferences = [Arc<Preference>; 2];
+
+pub(super) fn preferences() -> Preferences {
+    let dir = crate::last_session::state_dir();
+    Action::ALL.map(|a| Arc::new(Preference::new(dir.as_ref().map(|d| d.join(a.marker())))))
+}
+
+struct Slot {
+    preference: Arc<Preference>,
     revision: u64,
     wanted: bool,
     committed: bool,
+    active: bool,
 }
 
 type Slots = [Slot; 2];
 
 impl Slot {
-    fn new(path: Option<PathBuf>) -> Self {
-        let committed = path.as_ref().is_some_and(|p| p.is_file());
-        Self { path, revision: 0, wanted: committed, committed }
+    fn new(preference: Arc<Preference>) -> Self {
+        let committed = preference.path.as_ref().is_some_and(|p| p.is_file());
+        Self { preference, revision: 0, wanted: committed, committed, active: false }
     }
 
-    fn report(&self, action: Action, status: Status, events: &UnboundedSender<Event>) {
+    fn report(&mut self, action: Action, status: Status, events: &UnboundedSender<Event>) {
+        self.active = matches!(status, Status::On(_));
         let _ = events.send(Event::Status(action, self.revision, status));
     }
 
-    fn revoke(&mut self, action: Action, reason: &str, events: &UnboundedSender<Event>) {
+    fn off(&mut self, action: Action, reason: &str, events: &UnboundedSender<Event>) {
         self.wanted = false;
-        self.committed = false;
-        remember(self.path.as_deref(), false);
         self.report(action, Status::Off(reason.into()), events);
+    }
+
+    fn revoke(&mut self, action: Action, reason: &str, events: &UnboundedSender<Event>) {
+        self.preference.disable(self.revision);
+        self.committed = false;
+        self.off(action, reason, events);
     }
 }
 
-pub(super) async fn run(requests: UnboundedReceiver<Request>, events: UnboundedSender<Event>) {
+pub(super) async fn run(
+    requests: UnboundedReceiver<Request>,
+    events: UnboundedSender<Event>,
+    preferences: Preferences,
+) {
     if let Err(e) = checked_portal().await {
         for action in Action::ALL {
             let _ = events.send(Event::Status(action, 0, Status::Unavailable(e.to_string())));
         }
         return;
     }
-    let dir = crate::last_session::state_dir();
-    let slots = Action::ALL.map(|a| Slot::new(dir.as_ref().map(|d| d.join(a.marker()))));
-    run_ready(requests, events, slots, checked_portal).await;
+    run_ready(requests, events, preferences.map(Slot::new), checked_portal).await;
 }
 
 fn apply(
@@ -143,7 +187,8 @@ fn apply(
             Some(parent)
         }
         Change::Disable(reason) => {
-            slot.revoke(action, reason, events);
+            slot.committed = false;
+            slot.off(action, reason, events);
             None
         }
     }
@@ -156,7 +201,7 @@ async fn run_ready<F: Future<Output = Result<GlobalShortcuts>> + Send>(
     open: impl Fn() -> F,
 ) {
     for action in Action::ALL {
-        let slot = &slots[action as usize];
+        let slot = &mut slots[action as usize];
         slot.report(action, if slot.wanted { Status::Waiting } else { Status::Off(action.purpose().into()) }, &events);
     }
     // GNOME rebinds one session per app ID, and the portal binds only once per session.
@@ -200,13 +245,23 @@ async fn run_ready<F: Future<Output = Result<GlobalShortcuts>> + Send>(
             Ok(Err(e)) => {
                 // Reject a new offer without throwing away the sibling's existing opt-in.
                 let adding = slots.iter().any(|s| s.wanted && !s.committed);
+                let reason = e.to_string();
                 for action in Action::ALL {
                     let slot = &mut slots[action as usize];
                     if slot.wanted && (!adding || !slot.committed) {
-                        slot.wanted = false;
-                        slot.report(action, Status::Off(e.to_string()), &events);
+                        if e.is::<Rejected>() {
+                            slot.revoke(action, &reason, &events);
+                        } else {
+                            slot.off(action, &reason, &events);
+                        }
                     }
                 }
+            }
+        }
+        for action in Action::ALL {
+            let slot = &mut slots[action as usize];
+            if slot.active {
+                slot.report(action, Status::Waiting, &events);
             }
         }
         attempt.close().await;
@@ -236,6 +291,17 @@ impl Attempt {
     }
 }
 
+#[derive(Debug)]
+struct Rejected(&'static str);
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Rejected {}
+
 // GNOME omits trigger_description on rows without a key, including in BindShortcuts replies.
 async fn bind(
     p: &GlobalShortcuts,
@@ -259,7 +325,9 @@ async fn bind(
     let response = responses.next().await.context("Lost the desktop shortcut request.")?;
     *pending = None;
     let (status, mut data): (u32, Properties) = response.body().deserialize()?;
-    ensure!(status == 0, "The desktop did not approve the shortcut.");
+    if status != 0 {
+        return Err(Rejected("The desktop did not approve the shortcut.").into());
+    }
     match data.remove("shortcuts") {
         Some(value) => Ok(Bindings::try_from(value)?),
         None => Ok(Vec::new()),
@@ -307,14 +375,14 @@ async fn listen(
     let mut closed = session.receive_closed().await?;
     let handle = serde_json::to_value(&session)?;
     let handle = handle.as_str().context("Invalid portal session handle")?;
-    // A custom portals.conf can route GlobalShortcuts elsewhere even when GNOME is running.
-    let backend_session =
-        zbus::Proxy::new(p.connection(), GNOME, handle, "org.freedesktop.impl.portal.Session").await?;
-    backend_session
-        .get_property::<u32>("version")
-        .await
-        .context("The desktop did not select the GNOME shortcut backend.")?;
     let monitor = async {
+        // A custom portals.conf can route GlobalShortcuts elsewhere even when GNOME is running.
+        let backend_session =
+            zbus::Proxy::new(p.connection(), GNOME, handle, "org.freedesktop.impl.portal.Session").await?;
+        backend_session
+            .get_property::<u32>("version")
+            .await
+            .context("The desktop did not select the GNOME shortcut backend.")?;
         let mut signals = p.receive_all_signals().await?;
         let offers: Vec<_> = Action::ALL.into_iter().filter(|a| slots[*a as usize].wanted).map(Action::offer).collect();
         let bindings = bind(p, session, &mut attempt.request, &offers, parent).await?;
@@ -325,9 +393,11 @@ async fn listen(
                 continue;
             }
             if let Some(key) = trigger(&bindings, action) {
+                if !slot.preference.grant(slot.revision) {
+                    return Ok(());
+                }
                 keys[action as usize].set(key);
                 slot.committed = true;
-                remember(slot.path.as_deref(), true);
                 slot.report(action, Status::On(key.into()), events);
             } else {
                 slot.revoke(action, "No key was granted. Choose an unused shortcut in GNOME Settings.", events);
@@ -396,7 +466,10 @@ async fn listen(
     };
     tokio::select! {
         biased;
-        _ = closed.next() => bail!("The desktop closed the shortcut session."),
+        signal = closed.next() => match signal {
+            Some(_) => Err(Rejected("The desktop closed the shortcut session.").into()),
+            None => Err(anyhow::anyhow!("Lost the desktop shortcut session.")),
+        },
         _ = owner.next() => bail!("The desktop shortcut portal restarted."),
         r = monitor => r,
     }

@@ -154,7 +154,8 @@ impl Lab {
     fn worker(&self) -> Worker {
         let (send, requests) = mpsc::unbounded_channel();
         let (events, received) = mpsc::unbounded_channel();
-        let slots = self.paths.each_ref().map(|path| Slot::new(Some(path.clone())));
+        let preferences = self.paths.each_ref().map(|path| Arc::new(Preference::new(Some(path.clone()))));
+        let slots = preferences.clone().map(Slot::new);
         let address = self.address.clone();
         let task = tokio::spawn(async move {
             run_ready(requests, events, slots, move || {
@@ -166,7 +167,7 @@ impl Lab {
             })
             .await;
         });
-        Worker { send, received, task }
+        Worker { send, received, task, preferences }
     }
 
     async fn bind(&mut self, actions: &[Action]) -> BindCall {
@@ -229,6 +230,7 @@ struct Worker {
     send: UnboundedSender<Request>,
     received: UnboundedReceiver<Event>,
     task: tokio::task::JoinHandle<()>,
+    preferences: Preferences,
 }
 
 impl Worker {
@@ -239,7 +241,12 @@ impl Worker {
     }
 
     fn disable(&self, action: Action, revision: u64) {
-        self.send.send(Request(action, revision, Change::Disable(action.purpose()))).ok().unwrap();
+        let request = Request::new(action, revision, Change::Disable(action.purpose()), Some(&self.preferences));
+        self.send.send(request).ok().unwrap();
+    }
+
+    async fn waiting(&mut self, action: Action, revision: u64) {
+        self.status(action, revision, |s| s == Status::Waiting).await;
     }
 
     async fn status(&mut self, action: Action, revision: u64, check: impl FnOnce(Status) -> bool) {
@@ -286,7 +293,7 @@ async fn shared_grant_routes_both_actions_and_rebinding_revokes_only_the_changed
     }
     let mut worker = lab.worker();
     for action in Action::ALL {
-        worker.status(action, 0, |s| s == Status::Waiting).await;
+        worker.waiting(action, 0).await;
     }
     let call = lab.bind(&[VIS, QUICK]).await;
     lab.reply(&call, 0, &[(VIS, Some("Alt+F8")), (QUICK, Some("Alt+F9"))]).await;
@@ -322,7 +329,7 @@ async fn cancelled_or_denied_offer_recovers_visibility_and_rejects_late_events()
     let mut lab = Lab::start().await;
     remember(Some(&lab.paths[VIS as usize]), true);
     let mut worker = lab.worker();
-    worker.status(VIS, 0, |s| s == Status::Waiting).await;
+    worker.waiting(VIS, 0).await;
     worker.off(QUICK, 0, QUICK.purpose()).await;
     let initial = lab.bind(&[VIS]).await;
     lab.reply(&initial, 0, &[(VIS, Some("Alt+F8"))]).await;
@@ -331,11 +338,13 @@ async fn cancelled_or_denied_offer_recovers_visibility_and_rejects_late_events()
     let old = worker.activation(VIS, "initial").await;
 
     worker.enable(QUICK, 1);
+    worker.waiting(VIS, 0).await;
     let mut pending = lab.bind(&[VIS, QUICK]).await;
     assert!(old.grant.upgrade().is_none());
     worker.disable(QUICK, 2);
     step("pending request is closed", &mut pending.closed).await.unwrap();
     worker.off(QUICK, 2, QUICK.purpose()).await;
+    assert!(lab.opted_in(VIS));
     let restored = lab.bind(&[VIS]).await;
     lab.reply(&pending, 0, &[(VIS, Some("Alt+F8")), (QUICK, Some("Alt+F9"))]).await;
     lab.reply(&restored, 0, &[(VIS, Some("Alt+F8"))]).await;
@@ -346,14 +355,17 @@ async fn cancelled_or_denied_offer_recovers_visibility_and_rejects_late_events()
     worker.activation(VIS, "restored").await;
 
     worker.enable(QUICK, 3);
+    worker.waiting(VIS, 0).await;
     let denied = lab.bind(&[VIS, QUICK]).await;
     lab.reply(&denied, 1, &[]).await;
     worker.off(QUICK, 3, "did not approve").await;
+    assert!(lab.opted_in(VIS));
     let restored = lab.bind(&[VIS]).await;
     lab.reply(&restored, 0, &[(VIS, Some("Alt+F8"))]).await;
     worker.on(VIS, 0, "Alt+F8").await;
 
     worker.enable(QUICK, 4);
+    worker.waiting(VIS, 0).await;
     let partial = lab.bind(&[VIS, QUICK]).await;
     lab.reply(&partial, 0, &[(VIS, Some("Alt+F8")), (QUICK, None)]).await;
     worker.on(VIS, 0, "Alt+F8").await;
@@ -362,12 +374,14 @@ async fn cancelled_or_denied_offer_recovers_visibility_and_rejects_late_events()
     assert!(lab.opted_in(VIS));
 
     worker.enable(QUICK, 5);
+    worker.waiting(VIS, 0).await;
     let both = lab.bind(&[VIS, QUICK]).await;
     lab.reply(&both, 0, &[(VIS, Some("Alt+F8")), (QUICK, Some("Alt+F9"))]).await;
     worker.on(VIS, 0, "Alt+F8").await;
     worker.on(QUICK, 5, "Alt+F9").await;
     worker.disable(QUICK, 6);
     worker.off(QUICK, 6, QUICK.purpose()).await;
+    worker.waiting(VIS, 0).await;
     let restored = lab.bind(&[VIS]).await;
     lab.reply(&restored, 0, &[(VIS, Some("Alt+F8"))]).await;
     worker.on(VIS, 0, "Alt+F8").await;
@@ -375,7 +389,7 @@ async fn cancelled_or_denied_offer_recovers_visibility_and_rejects_late_events()
     assert!(lab.opted_in(VIS));
 
     let mut other = lab.worker();
-    other.status(VIS, 0, |s| s == Status::Waiting).await;
+    other.waiting(VIS, 0).await;
     other.off(QUICK, 0, QUICK.purpose()).await;
     other.off(VIS, 0, "Another instance").await;
     drop(other);
@@ -392,7 +406,7 @@ async fn unauthorised_and_disabled_keys_do_not_stop_the_other_action() {
     }
     let mut worker = lab.worker();
     for action in Action::ALL {
-        worker.status(action, 0, |s| s == Status::Waiting).await;
+        worker.waiting(action, 0).await;
     }
     let call = lab.bind(&[VIS, QUICK]).await;
     lab.reply(&call, 0, &[(VIS, Some("Alt+F8")), (QUICK, Some("Alt+F9"))]).await;
@@ -400,6 +414,7 @@ async fn unauthorised_and_disabled_keys_do_not_stop_the_other_action() {
     worker.on(QUICK, 0, "Alt+F9").await;
     lab.key(&call, VIS, "Activated", 1, None).await;
     worker.off(VIS, 0, "did not authorize").await;
+    worker.waiting(QUICK, 0).await;
     let call = lab.bind(&[QUICK]).await;
     lab.reply(&call, 0, &[(QUICK, Some("Alt+F9"))]).await;
     worker.on(QUICK, 0, "Alt+F9").await;
@@ -411,4 +426,69 @@ async fn unauthorised_and_disabled_keys_do_not_stop_the_other_action() {
     assert!(!lab.opted_in(QUICK));
     assert!(!lab.opted_in(VIS));
     lab.released().await;
+}
+
+#[tokio::test]
+async fn startup_rejection_and_close_clear_saved_opt_ins_but_portal_restart_does_not() {
+    for (reason, keep) in [("did not approve", false), ("closed the shortcut session", false), ("restarted", true)] {
+        let mut lab = Lab::start().await;
+        for path in &lab.paths {
+            remember(Some(path), true);
+        }
+        let mut worker = lab.worker();
+        for action in Action::ALL {
+            worker.waiting(action, 0).await;
+        }
+        let pending = lab.bind(&[VIS, QUICK]).await;
+        match reason {
+            "did not approve" => lab.reply(&pending, 1, &[]).await,
+            "closed the shortcut session" => step(
+                "session closed",
+                lab.service.emit_signal(
+                    None::<&str>,
+                    &pending.session,
+                    "org.freedesktop.portal.Session",
+                    "Closed",
+                    &(Properties::new(),),
+                ),
+            )
+            .await
+            .unwrap(),
+            _ => assert!(step("portal restart", lab.service.release_name(SERVICE)).await.unwrap()),
+        }
+        for action in Action::ALL {
+            worker.off(action, 0, reason).await;
+            assert_eq!(lab.opted_in(action), keep, "{action:?}: {reason}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn quit_before_disable_is_processed_keeps_the_opt_out_and_rejects_late_grants() {
+    for rebinding in [false, true] {
+        let mut lab = Lab::start().await;
+        remember(Some(&lab.paths[VIS as usize]), true);
+        let mut worker = lab.worker();
+        worker.waiting(VIS, 0).await;
+        worker.off(QUICK, 0, QUICK.purpose()).await;
+        let initial = lab.bind(&[VIS]).await;
+        lab.reply(&initial, 0, &[(VIS, Some("Alt+F8"))]).await;
+        worker.on(VIS, 0, "Alt+F8").await;
+
+        let _pending = if rebinding {
+            worker.enable(QUICK, 1);
+            worker.waiting(VIS, 0).await;
+            Some(lab.bind(&[VIS, QUICK]).await)
+        } else {
+            None
+        };
+        worker.disable(VIS, 1);
+        let preference = &worker.preferences[VIS as usize];
+        assert!(!lab.opted_in(VIS));
+        assert!(!preference.grant(0), "a late grant must not recreate the marker");
+        worker.task.abort();
+        assert!(step("quit", &mut worker.task).await.unwrap_err().is_cancelled());
+        lab.released().await;
+        assert!(!lab.opted_in(VIS));
+    }
 }

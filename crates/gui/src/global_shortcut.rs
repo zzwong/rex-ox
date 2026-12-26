@@ -48,6 +48,18 @@ enum Event {
 
 struct Request(Action, u64, Change);
 
+impl Request {
+    fn new(action: Action, revision: u64, change: Change, preferences: Option<&portal::Preferences>) -> Self {
+        if matches!(change, Change::Disable(_))
+            && let Some(preferences) = preferences
+        {
+            // Quit can abort the portal worker before it reads this request.
+            preferences[action as usize].disable(revision);
+        }
+        Self(action, revision, change)
+    }
+}
+
 enum Change {
     Enable(oneshot::Receiver<Option<WindowIdentifier>>),
     Disable(&'static str),
@@ -71,6 +83,9 @@ struct DesktopShortcut {
     recent: Vec<WindowHandle<Workspace>>,
 }
 impl Global for DesktopShortcut {}
+
+struct ShortcutPreferences(portal::Preferences);
+impl Global for ShortcutPreferences {}
 
 // Both the UI request and the portal grant must still be current when a window uses the token.
 #[derive(Clone)]
@@ -111,7 +126,9 @@ pub fn install(rt: &tokio::runtime::Handle, cx: &mut App) {
         return;
     }
     let (events, mut updates) = mpsc::unbounded_channel();
-    let worker = rt.spawn(portal::run(rx, events));
+    let preferences = portal::preferences();
+    cx.set_global(ShortcutPreferences(preferences.clone()));
+    let worker = rt.spawn(portal::run(rx, events, preferences));
     let abort = worker.abort_handle();
     // Dropping the dedicated D-Bus peer releases the session, even while a
     // consent dialog is open. Don't wait for the user in the quit handler.
@@ -302,15 +319,17 @@ pub fn row(action: Action, cx: &App) -> Row {
 }
 
 fn change(action: Action, change: Change, cx: &mut App) {
+    let revision = cx.global::<DesktopShortcut>().controls[action as usize].revision + 1;
+    let request = Request::new(action, revision, change, cx.try_global::<ShortcutPreferences>().map(|p| &p.0));
     let controller = cx.global_mut::<DesktopShortcut>();
     let control = &mut controller.controls[action as usize];
-    control.revision += 1;
+    control.revision = revision;
     control.awaiting_focus = None;
-    control.status = match change {
+    control.status = match request.2 {
         Change::Enable(_) => Status::Waiting,
         Change::Disable(reason) => Status::Off(reason.into()),
     };
-    if controller.requests.send(Request(action, control.revision, change)).is_err() {
+    if controller.requests.send(request).is_err() {
         control.status = Status::Unavailable("The desktop shortcut portal is unavailable.".into());
     }
     cx.refresh_windows();
