@@ -679,10 +679,20 @@ impl SettingsWindow {
                 theme,
             )
             .into_any_element(),
-            self.disabled_row(
+            self.row(
                 "Toolbar",
-                Some("Pane controls follow Pane header behavior."),
-                kit::disabled_popup("if-quick-toolbar", "Toolbar", "Always show", theme),
+                Some("Show a drag area and buttons for commands and hiding the window."),
+                self.toggle_switch(
+                    "if-quick-toolbar",
+                    "Toolbar",
+                    self.data.quick_terminal_toolbar,
+                    theme,
+                    cx,
+                    cx.listener(|sw, _, _, cx| {
+                        sw.data.quick_terminal_toolbar = !sw.data.quick_terminal_toolbar;
+                        sw.save_and_notify(cx);
+                    }),
+                ),
                 theme,
             )
             .into_any_element(),

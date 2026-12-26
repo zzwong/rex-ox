@@ -125,6 +125,47 @@ impl Workspace {
         .into_any_element()
     }
 
+    pub(crate) fn quick_toolbar(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let button = |id, label, glyph, command: Command| {
+            let action = command.clone();
+            let button = toolbar_focus_style(tool_button(id, label, theme, false).tab_index(0), theme)
+                .on_mouse_down(MouseButton::Left, cx.listener(|ws, _, _, _| ws.toolbar.claim = Some(Claim::Other)))
+                .on_click(cx.listener(move |ws, _, window, cx| ws.command_in(action.clone(), window, cx)))
+                .child(icon(glyph));
+            chrome::command_tip(button, id, label, &command, &self.keys, false, theme)
+        };
+        let title = div()
+            .id("quick-title")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                if ev.click_count == 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .on_mouse_down(MouseButton::Right, |ev, window, _| chrome::window_menu(window, ev))
+            .child(div().truncate().child("Quick Terminal"));
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .h(px(chrome::TITLE_H))
+            .pl(px(12.0))
+            .pr(px(4.0))
+            .text_color(color(theme.text))
+            .when(theme.high_contrast, |bar| bar.bg(color(theme.chrome)))
+            .child(title)
+            .child(button("quick-commands", COMMAND_PALETTE, IconName::Command, Command::OpenPalette))
+            .child(button("quick-hide", "Hide Quick Terminal", IconName::X, Command::ToggleQuickTerminal))
+            .into_any_element()
+    }
+
     fn commands_button(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let button = self
             .focusable_toolbar_button(tool_button("toolbar-commands", COMMAND_PALETTE, theme, false), theme)

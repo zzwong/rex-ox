@@ -184,7 +184,7 @@ pub const ROWS: &[Row] = &[
     row(INTERFACE, Some("Quick Terminal"), "Host", "This Computer or a remote host on the next open"),
     row(INTERFACE, Some("Quick Terminal"), "Close when focus is lost", "Hide the window without closing the session"),
     row(INTERFACE, Some("Quick Terminal Window"), "Open on", "Display containing mouse · Not on Linux yet"),
-    row(INTERFACE, Some("Quick Terminal Window"), "Toolbar", "Always show · Not on Linux yet"),
+    row(INTERFACE, Some("Quick Terminal Window"), "Toolbar", "Drag the window, open commands or hide it"),
     row(INTERFACE, Some("Quick Terminal Window"), "Pin to", "Off · Not on Linux yet"),
     row(INTERFACE, Some("Quick Terminal Window"), "Hide during screen sharing", "Off · Not on Linux yet"),
     row(INTERFACE, Some("Quick Terminal Window"), "Style", "Inherit · Not on Linux yet"),
@@ -1271,7 +1271,7 @@ mod tests {
         let disabled: Vec<_> = body.split(".disabled_row(").skip(1).filter_map(first_literal).collect();
         let labels = labels_on(INTERFACE);
         for hit in &hits {
-            let unavailable = !matches!(hit.title.as_str(), "Host" | "Close when focus is lost");
+            let unavailable = !matches!(hit.title.as_str(), "Host" | "Close when focus is lost" | "Toolbar");
             assert_eq!(disabled.contains(&hit.mark), unavailable, "{}", hit.title);
             assert_eq!(hit.detail.contains("Not on Linux yet"), unavailable, "{}", hit.title);
             assert_eq!(labels.iter().filter(|label| **label == hit.mark).count(), 1);

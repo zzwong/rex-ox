@@ -299,6 +299,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "preserve_sidebar_width",
     "quick_terminal_close_on_blur",
     "quick_terminal_host",
+    "quick_terminal_toolbar",
     "recent_paths",
     "remote_control",
     "remote_hosts",
@@ -423,6 +424,7 @@ pub struct Settings {
     pub color_scheme: ColorScheme,
     pub tint_with_theme: bool,
     pub toolbar_behavior: ToolbarBehavior,
+    pub quick_terminal_toolbar: bool,
     pub pane_style: PaneStyle,
     pub quick_terminal_host: QuickTerminalHost,
     pub quick_terminal_close_on_blur: bool,
@@ -590,6 +592,7 @@ impl Default for Settings {
             color_scheme: ColorScheme::default(),
             tint_with_theme: true,
             toolbar_behavior: ToolbarBehavior::default(),
+            quick_terminal_toolbar: false,
             pane_style: PaneStyle::default(),
             quick_terminal_host: QuickTerminalHost::Local,
             quick_terminal_close_on_blur: true,
@@ -757,6 +760,7 @@ impl Settings {
         s.color_scheme = v["color_scheme"].as_str().and_then(ColorScheme::parse).unwrap_or_default();
         s.tint_with_theme = v["tint_with_theme"].as_bool().unwrap_or(s.tint_with_theme);
         s.toolbar_behavior = v["toolbar_behavior"].as_str().and_then(ToolbarBehavior::parse).unwrap_or_default();
+        s.quick_terminal_toolbar = v["quick_terminal_toolbar"].as_bool().unwrap_or_default();
         s.pane_style = v["pane_style"].as_str().and_then(PaneStyle::parse).unwrap_or_default();
         if let Some(host) = v.get("quick_terminal_host") {
             s.quick_terminal_host = serde_json::from_value(host.clone()).unwrap_or(QuickTerminalHost::Invalid);

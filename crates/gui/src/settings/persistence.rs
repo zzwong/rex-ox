@@ -465,6 +465,7 @@ impl Settings {
             self.toolbar_behavior != def.toolbar_behavior,
             json!(self.toolbar_behavior.key()),
         );
+        set_or_remove(map, "quick_terminal_toolbar", self.quick_terminal_toolbar, json!(true));
         set_or_remove(map, "pane_style", self.pane_style != def.pane_style, json!(self.pane_style.key()));
         set_or_remove(
             map,

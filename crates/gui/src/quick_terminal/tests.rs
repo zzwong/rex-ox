@@ -131,6 +131,36 @@ fn quick_stage_has_equal_gutters_without_a_toolbar() {
 }
 
 #[test]
+fn quick_toolbar_reserves_one_top_row_only_in_the_quick_window() {
+    fixture("quick_toolbar_reserves_one_top_row_only_in_the_quick_window", |main, app| {
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        let area = |view: Handle, app: &mut TestApp| app.update(|cx| view.read(cx).unwrap().surface.stage_area);
+        let normal = area(main, app);
+        let compact = area(quick, app);
+        for enabled in [true, false] {
+            app.update(|cx| {
+                for view in [main, quick] {
+                    view.update(cx, |ws, _, cx| {
+                        ws.settings.quick_terminal_toolbar = enabled;
+                        cx.notify();
+                    })
+                    .unwrap();
+                }
+            });
+            app.run_until_parked();
+            let mut expected = compact;
+            if enabled {
+                expected.origin.y += px(crate::chrome::TITLE_H);
+                expected.size.height -= px(crate::chrome::TITLE_H);
+            }
+            assert_eq!(area(quick, app), expected);
+            assert_eq!(area(main, app), normal);
+        }
+    });
+}
+
+#[test]
 fn denied_initial_focus_never_arms_blur() {
     fixture("denied_initial_focus_never_arms_blur", |_, app| {
         app.update(|cx| {
