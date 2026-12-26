@@ -9,15 +9,17 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-26
+
 ### Added
 
-- In `rex-gui`, a two-finger flick keeps scrolling terminal history, the sidebar, tabs, Settings and pickers. Faster flicks travel farther. Scroll again, click or press a key to stop. **Touchpad momentum** and **Smooth scrolling** are on by default in **Settings > Terminal > Scrolling**. Momentum respects **Reduced Motion** and never sends input to terminal programs.
+- In `rex-gui`, a two-finger flick keeps scrolling terminal history, the sidebar, tabs, **Settings** and pickers. Faster flicks travel farther. Scroll again, click or press a key to stop. **Touchpad momentum** and **Smooth scrolling** are on by default in **Settings > Terminal > Scrolling**. Momentum respects **Reduced Motion**, never starts from a mouse wheel and never sends input to terminal programs.
 - In **Settings > Interface > Quick Terminal Window**, set **Width** and **Height** for the next open. Set **Toolbar** to **Show on hover** to reveal it at the top edge without resizing the panes.
 
 ### Changed
 
-- Vertical touchpad gestures move the sidebar’s session and tab list 50% farther. Mouse wheels do not start momentum.
-- Scrollbars are easier to see and grab. **New Session**, **New Tab**, **New Window** and **New Floating Pane** have distinct icons. Tab and pane icons are smaller, with the same button targets.
+- In `rex-gui`, vertical touchpad gestures move the sidebar’s session and tab list 50% farther. Mouse wheels are unchanged.
+- In `rex-gui`, scrollbars are easier to see and grab. **New Session**, **New Tab**, **New Window** and **New Floating Pane** have distinct icons. Tab and pane icons are smaller, with the same button targets.
 
 ### Fixed
 
