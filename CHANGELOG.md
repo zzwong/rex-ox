@@ -9,6 +9,8 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-26
+
 ### Added
 
 - On GNOME Wayland with global shortcut support, use **Settings > Interface > Quick Terminal > Shortcut** to open or hide Quick Terminal from another app while `rex-gui` is running. This shortcut is separate from **Toggle Visibility** and the in-app key.
