@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Added
+
+- In `rex-gui`, turn on **Settings > Interface > Quick Terminal Window > Toolbar** to drag the window, open the **Command Palette** or hide Quick Terminal without ending the session.
+
 ### Changed
 
 - Both clients now negotiate Rex API r75 with Rex 1.1.0-snapshot.3905. This compatibility update adds no new commands. Stable Rex Server 1.0.1 still uses r31.

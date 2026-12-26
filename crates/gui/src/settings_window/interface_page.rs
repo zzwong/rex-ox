@@ -700,7 +700,7 @@ impl SettingsWindow {
                 .into_any_element(),
             self.disabled_row(
                 "Hide during screen sharing",
-                Some("Screen sharing can capture this window."),
+                Some("Other apps can capture this window. Hide it before sharing your screen."),
                 kit::disabled_switch("if-quick-sharing", "Hide during screen sharing", false, theme),
                 theme,
             )

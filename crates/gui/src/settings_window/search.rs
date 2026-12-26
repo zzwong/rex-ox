@@ -186,7 +186,12 @@ pub const ROWS: &[Row] = &[
     row(INTERFACE, Some("Quick Terminal Window"), "Open on", "Display containing mouse · Not on Linux yet"),
     row(INTERFACE, Some("Quick Terminal Window"), "Toolbar", "Drag the window, open commands or hide it"),
     row(INTERFACE, Some("Quick Terminal Window"), "Pin to", "Off · Not on Linux yet"),
-    row(INTERFACE, Some("Quick Terminal Window"), "Hide during screen sharing", "Off · Not on Linux yet"),
+    row(
+        INTERFACE,
+        Some("Quick Terminal Window"),
+        "Hide during screen sharing",
+        "Window may be captured · Not on Linux yet",
+    ),
     row(INTERFACE, Some("Quick Terminal Window"), "Style", "Inherit · Not on Linux yet"),
     row(INTERFACE, Some("Quick Terminal Window"), "Pane style", "Inherit pane spacing · Not on Linux yet"),
     row(INTERFACE, Some("Quick Terminal Window"), "Transparency", "Inherit window opacity · Not on Linux yet"),

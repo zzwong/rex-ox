@@ -771,6 +771,16 @@ still exists. If the session or tab changed, Rex Ox discards keys you typed
 while the window opened and shows a notice. Selection, scroll position and
 **Find** don't carry over. Closing the last window quits Rex Ox.
 
+Turn on **Settings > Interface > Quick Terminal Window > Toolbar** to
+show a drag area, **Command Palette** and **Hide Quick Terminal** above
+the panes. The toolbar is off by default. It does not change your ordinary
+workspace toolbar.
+
+Hide Quick Terminal before sharing your screen. Other apps can capture
+this window. Rex Ox cannot reliably detect when another app starts sharing,
+so **Hide during screen sharing** is unavailable. **Close when focus is
+lost** does not protect a window that still has focus.
+
 Set an in-app key under **Settings > Shortcuts > App**. There's no default
 key. **Toggle Visibility** still targets ordinary workspaces only.
 
