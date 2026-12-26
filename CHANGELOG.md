@@ -11,6 +11,7 @@ releases, see [stable recipe pins][pins].
 
 ### Changed
 
+- When another host runs the pane, `rex-gui` points you to the file browser’s own keys for **Rename** and **Filter This Folder** instead of showing a missing argument error.
 - Both clients now offer Rex API r74. At r74, questions from panes show the current tab number and, for tabs with several panes, the pane's position before any titles. If the location is uncertain, they show a short pane ID. `rex-gui` opens the question in the window showing the focused pane. Questions from other panes wait in **Question from** without taking the keyboard. An outline marks the asking pane in a visible split.
 
 ### Fixed

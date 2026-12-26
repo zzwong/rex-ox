@@ -70,6 +70,10 @@ pub(super) fn lab_list() -> Value {
             "sort": {"actions": [{"name": "sort_any", "title": "Sort"}]},
         }}},
         {"name": "com.example.other", "api": {"methods": {"go": {"actions": [{"name": "go", "title": "Go"}]}}}},
+        {"name": "com.superlogical.fs", "api": {"methods": {
+            "rename": {"actions": [{"name": "rename", "title": "Rename"}]},
+            "filter": {"actions": [{"name": "filter", "title": "Filter This Folder"}]},
+        }}},
     ]})
 }
 
@@ -225,6 +229,58 @@ fn a_pane_on_another_host_runs_the_session_servers_action_at_every_revision() {
                 assert_eq!((&rpc["payload"]["method"], &rpc["payload"]["args"]), (&json!("bump"), &json!({"by": 10})));
             });
         }
+    });
+}
+
+#[test]
+fn only_a_browser_on_another_host_needs_its_own_keys_for_missing_arguments() {
+    let name = "only_a_browser_on_another_host_needs_its_own_keys_for_missing_arguments";
+    with_test_workspace(module_path!(), name, |handle, cx| {
+        let (rt, mut peer, _notices, _ordered) = handle
+            .update(cx, |ws, window, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                let ordered = start_ordered_worker(ws, &rt);
+                let notices = show_lab_block(ws);
+                for remote in [true, false] {
+                    let mut view = ws.snapshot().raw().clone();
+                    view["revision"] = json!(if remote { 2 } else { 3 });
+                    let row = &mut view["windows"][0]["layers"][0]["blocks"][0];
+                    row["creator_name"] = json!("com.superlogical.fs");
+                    row["flavor"] = json!(crate::block_view::FILE_BROWSER);
+                    row["host"] = json!(remote.then_some("host:lab-beta"));
+                    show_test_snapshot(ws, view);
+                    for (method, key) in [("rename", "r"), ("filter", "/")] {
+                        let action = format!("com.superlogical.fs.{method}");
+                        ws.run_action(&action, None, ActionOrigin::Key(None), false, window, cx);
+                        let notice = ws.toast.take().map(|t| t.text);
+                        if remote {
+                            assert!(notice.unwrap().contains(&format!("default: {key}")));
+                        } else {
+                            assert!(notice.is_none());
+                        }
+                    }
+                    if remote {
+                        let args = Some(json!({"name": "beta.txt"}));
+                        ws.run_action("com.superlogical.fs.rename", args, ActionOrigin::Key(None), false, window, cx);
+                    }
+                }
+                (rt, peer, notices, ordered)
+            })
+            .unwrap();
+        rt.block_on(async {
+            let mut calls = Vec::new();
+            for _ in 0..3 {
+                let rpc = next(&mut peer).await;
+                assert_eq!(rpc["method"], "client.action", "{rpc}");
+                calls.push((rpc["payload"]["action"].clone(), rpc["payload"]["args"].clone()));
+                answer(&mut peer, &rpc, json!({"payload": {"client_actions": []}})).await;
+            }
+            assert!(calls.contains(&(json!("com.superlogical.fs.rename"), json!({"name": "beta.txt"}))));
+            for action in ["com.superlogical.fs.rename", "com.superlogical.fs.filter"] {
+                assert!(calls.contains(&(json!(action), Value::Null)));
+            }
+            assert!(timeout(Duration::from_millis(100), request(&mut peer)).await.is_err());
+        });
     });
 }
 

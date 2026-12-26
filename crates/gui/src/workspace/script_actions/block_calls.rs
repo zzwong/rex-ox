@@ -77,6 +77,14 @@ impl Workspace {
         if !self.admits_block_call(&target) {
             return true;
         }
+        // Neither call can open these fields across hosts. Sending a default key could run a different binding.
+        if direct
+            && found.args.is_none()
+            && let Some(notice) = self.remote_browser_hint(block, action)
+        {
+            self.toast_wrapped(notice, true);
+            return true;
+        }
         if held && self.block_calls.repeats(action, block) {
             return true;
         }
@@ -119,6 +127,22 @@ impl Workspace {
         // For a pane that another host runs, Rex still answers only when the action ends.
         self.current_control_revision() < Some(ANSWERS_AT_FIELD)
             || self.snapshot().block(block).is_some_and(|pane| pane.host().is_some())
+    }
+
+    fn remote_browser_hint(&self, block: &str, action: &str) -> Option<&'static str> {
+        let pane = self.snapshot().block(block)?;
+        if pane.host().is_none() || pane.flavor() != Some(crate::block_view::FILE_BROWSER) {
+            return None;
+        }
+        match action {
+            "com.superlogical.fs.rename" => {
+                Some("Rename on another host: use the file browser’s rename key (default: r).")
+            }
+            "com.superlogical.fs.filter" => {
+                Some("Filter This Folder on another host: use the file browser’s filter key (default: /).")
+            }
+            _ => None,
+        }
     }
 
     fn own_creator(&self, action: &str, block: &str) -> Option<&str> {
