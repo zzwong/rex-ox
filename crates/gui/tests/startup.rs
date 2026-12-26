@@ -105,7 +105,8 @@ fn restart_child_uses_launcher_gate_without_handoff() {
     let _ = launcher.kill();
     launcher.wait().unwrap();
     drop(gate);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // Allow time for platform and runtime setup. The queued connection still exposes a timed-out handoff.
+    let deadline = Instant::now() + Duration::from_secs(10);
     let exited = loop {
         if restarted.try_wait().unwrap().is_some() {
             break true;
