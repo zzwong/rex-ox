@@ -1,6 +1,6 @@
 //! Server-reported block availability from Rex API r42, settled by the session view.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -173,10 +173,17 @@ impl Reported {
 
     /// Every block in `view` that is unavailable now.
     pub fn unavailable(&self, connection: u64, session: &str, view: SessionView<'_>) -> BTreeSet<String> {
+        let reports = self.scoped(connection, session).then_some(&self.blocks);
+        let mut seen = HashSet::new();
         view.blocks()
-            .filter_map(|b| b.id())
-            .filter(|id| self.current(connection, session, view, id).is_some())
-            .map(str::to_owned)
+            .filter_map(|row| {
+                let id = row.id()?;
+                if let Some((reported, _)) = reports.and_then(|blocks| blocks.get(id)) {
+                    return reported.as_ref().map(|_| id.to_owned());
+                }
+                // Match SessionView::block, which uses the first row for a repeated ID.
+                (seen.insert(id) && row.availability().is_some()).then(|| id.to_owned())
+            })
             .collect()
     }
 }
@@ -310,6 +317,26 @@ mod tests {
         r.note(3, "s", SessionView::of(&held), &event("p", Some(crashed())), 47);
         r.clear();
         assert_eq!(r.note(3, "s", SessionView::of(&held), &event("p", Some(crashed())), 47), None);
+    }
+
+    #[test]
+    fn unavailable_matches_individual_lookups_across_scopes_and_repeated_ids() {
+        let rows = json!([shell(), {"block_id": "t", "availability": {}}, plugin(Some(crashed())),
+            plugin(None), {"availability": {}}, {"block_id": "other"}]);
+        let v = view(3, rows);
+        let view = SessionView::of(&v);
+        let mut r = Reported::default();
+        r.settle(1, "s", view, 42);
+        r.note(1, "s", view, &event("p", None), 42).unwrap();
+        r.note(1, "s", view, &event("other", Some(crashed())), 42).unwrap();
+        for (connection, session) in [(1, "s"), (2, "s"), (1, "elsewhere")] {
+            let expected = ["t", "p", "other"]
+                .into_iter()
+                .filter(|id| r.current(connection, session, view, id).is_some())
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(r.unavailable(connection, session, view), expected);
+        }
     }
 
     #[test]
