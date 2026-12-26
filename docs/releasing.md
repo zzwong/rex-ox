@@ -145,8 +145,9 @@ reviewed full lowercase commit SHA.
    placeholder-only sections, so review them: use only `### Added`,
    `### Changed`, `### Fixed`, `### Removed`, `### Deprecated` or
    `### Security`, each with at least one entry.
-3. Create and push the tag, without force. With `origin` pointing to
-   `zzwong/rex-ox`, run:
+3. Wait until CI for that commit has passed on `main`. The package jobs
+   can upload packages before tag CI finishes. Create and push the tag,
+   without force. With `origin` pointing to `zzwong/rex-ox`, run:
 
    ```sh
    git tag -a "$tag" -m "$tag" "$sha"
