@@ -37,6 +37,41 @@ fn handoff_title_is_used_only_until_the_pane_is_ready() {
 }
 
 #[::core::prelude::v1::test]
+fn a_plugin_pane_and_its_tab_use_the_flavor_title_until_renamed() {
+    use crate::workspace::tests::{
+        bootstrap_test_terminal_peer_with_revision, focused_pane_view, show_test_snapshot, with_test_workspace,
+    };
+
+    let name = "a_plugin_pane_and_its_tab_use_the_flavor_title_until_renamed";
+    with_test_workspace(module_path!(), name, |handle, cx| {
+        handle
+            .update(cx, |ws, _, _| {
+                let (_rt, _, _peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                let mut view = focused_pane_view("org.example.notes");
+                let pane = &mut view["windows"][0]["layers"][0]["blocks"][0];
+                pane["creator_name"] = json!("org.example");
+                pane["ui"] = json!(["terminal"]);
+                pane["client_api_revision"] = json!(74);
+                pane["label"] = json!("notes");
+                show_test_snapshot(ws, view.clone());
+                let fetch = ws.creators.ensure_fetch(ws.accepted_epoch(), 74).unwrap();
+                let list = json!({"creators":[{"name":"org.example", "plugin":"lab", "flavors":[
+                    {"flavor":"org.example.timer", "title":"Timer"},
+                    {"flavor":"org.example.notes", "title":"Lab Notes"}
+                ]}]});
+                assert!(ws.creators.finish(fetch, Some(1), Ok(list)).applied);
+                assert_eq!(ws.block_presentation("b1").title, "Lab Notes");
+                assert_eq!(ws.tab_title_by_id("w1"), "Lab Notes");
+                view["windows"][0]["layers"][0]["blocks"][0]["label"] = json!("Draft");
+                show_test_snapshot(ws, view);
+                assert_eq!(ws.block_presentation("b1").title, "Draft");
+                assert_eq!(ws.tab_title_by_id("w1"), "Draft");
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn resolved_title_uses_the_handoff_cache_until_the_mirror_is_ready() {
     use crate::workspace::tests::{feed_test_terminal, install_test_mirror, with_test_workspace};
 

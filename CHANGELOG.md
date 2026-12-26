@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Changed
+
+- `rex-gui` shows a custom Lua pane’s title in the pane header and tab when the pane has no other title.
+
 ## [1.12.0] - 2026-12-26
 
 ### Changed

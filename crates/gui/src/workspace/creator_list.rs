@@ -7,6 +7,20 @@ use serde_json::{Value, json};
 use super::{Msg, Workspace};
 
 impl Workspace {
+    pub(super) fn plugin_flavor(&self, block: &str) -> Option<(&Value, &Value)> {
+        let pane = self.snapshot().block(block)?;
+        // A plugin on another host can publish a different type under the same name.
+        if pane.host().is_some() || !session::is_terminal(pane.raw()) {
+            return None;
+        }
+        let (name, flavor) = (pane.creator()?, pane.flavor()?);
+        let list = self.creators.fresh_list(self.forward_connection()?)?;
+        let creator = list["creators"].as_array()?.iter().find(|row| row["name"] == name)?;
+        creator["plugin"].as_str()?;
+        let kind = creator["flavors"].as_array()?.iter().find(|row| row["flavor"] == flavor)?;
+        Some((creator, kind))
+    }
+
     /// Requests the shared creator list when the current connection has no fresh one.
     pub(crate) fn ensure_creator_list(&mut self) {
         let (connection, revision) = (self.accepted_epoch(), self.current_control_revision());

@@ -228,6 +228,10 @@ impl Workspace {
             tab_terminal_title(self.terminals.get(block).map(|t| &t.pane), || titles.and_then(|t| t.mirror.as_deref()))
                 .or_else(|| view.map(str::to_owned))
         })
+        .or_else(|| {
+            let (_, flavor) = self.plugin_flavor(block)?;
+            crate::activity::clean_title_text(flavor["title"].as_str()?)
+        })
     }
 
     pub(super) fn apply_session_activity(
