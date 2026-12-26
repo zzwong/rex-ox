@@ -9,6 +9,8 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.12.1] - 2026-12-26
+
 ### Changed
 
 - Both clients now negotiate Rex API r75 with Rex 1.1.0-snapshot.3905. This compatibility update adds no new commands. Stable Rex Server 1.0.1 still uses r31.
