@@ -55,7 +55,7 @@ jobs:
           INPUT_SHA: ${{ inputs.sha }}
         run: bash scripts/release/approved-source.sh "$INPUT_SHA"
 
-      - name: Require both CI jobs on the current tag-push attempt
+      - name: Pin the current tag-push CI attempt for the build
         id: ci
         shell: bash
         env:
@@ -63,7 +63,7 @@ jobs:
           TAG: ${{ steps.source.outputs.tag }}
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: |
-          bash scripts/release/require-tag-ci.sh "$TAG" "$SOURCE_SHA"
+          bash scripts/release/require-tag-ci.sh --pin "$TAG" "$SOURCE_SHA"
           printf 'build-attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   package-x86_64:

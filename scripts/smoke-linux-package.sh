@@ -237,7 +237,8 @@ session=$("${rex_cli[@]}" new --json release-smoke -- /bin/sh -c '
     draw "$3" "$2" "$1"
     IFS= read -r unused
 ' rex-smoke "${colors[@]}" | jq -er '.session_id')
-"${lab[@]}" Xvfb -screen 0 1280x800x24 -nolisten tcp -displayfd 3 3>"$root/display" >"$root/xvfb.log" 2>&1 &
+# A window probe can disconnect before the client opens its first X connection.
+"${lab[@]}" Xvfb -screen 0 1280x800x24 -nolisten tcp -noreset -displayfd 3 3>"$root/display" >"$root/xvfb.log" 2>&1 &
 xvfb_pid=$!
 pids+=("$xvfb_pid")
 for ((i = 0; i < 100; i++)); do

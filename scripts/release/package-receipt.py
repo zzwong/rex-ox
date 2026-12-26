@@ -309,8 +309,15 @@ def receipt_data(directory, env, *, receipt_sha=None):
     return source | {"glibc": glibc, "qualification": qualification(source["arch"]), "files": digests}, raw
 
 
+def qualification_digest(env, digests):
+    result = build_identity(env) | {"files": digests, "qualification": qualification(env["ARCH"])}
+    return hashlib.sha256(encode(result)).hexdigest()
+
+
 def record(directory, env):
     data, _ = receipt_data(directory, env)
+    if qualification_digest(env, data["files"]) != env.get("QUALIFIED_SHA"):
+        raise ValueError("The package files or build attempt differ from the completed checks.")
     raw = encode(data)
     path = directory / RECEIPT
     # upload-artifact accepts a path list. It must not pick up incidental files in the directory.
@@ -362,7 +369,10 @@ if __name__ == "__main__":
     try:
         if args.command == "check-qualification":
             # A branch preview can check the same files but cannot issue a tag-bound receipt.
-            package_digests(args.directory, build_identity(os.environ), receipt_sha=None)
+            digests, _ = package_digests(args.directory, build_identity(os.environ), receipt_sha=None)
+            if "GITHUB_OUTPUT" in os.environ:
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+                    print(f"qualified-sha={qualification_digest(os.environ, digests)}", file=stream)
             print("Verified the package checksums and Debian qualification for this build attempt.")
         else:
             command = {"record": record, "verify": verify}[args.command]
