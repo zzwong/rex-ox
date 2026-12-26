@@ -9,16 +9,19 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-26
+
 ### Changed
 
+- Both clients now offer Rex API revisions r20 to r74. They use r74 with Rex 1.1.0-snapshot.3842, r73 with 1.1.0-snapshot.3811, r69 with 1.1.0-preview.4, and r31 with stable Rex Server 1.0.1. At r74, questions from panes show the current tab number and, for tabs with several panes, the pane's position before any titles. If the location is uncertain, they show a short pane ID. `rex-gui` opens the question in the window showing the focused pane. Questions from other panes wait in **Question from** without taking the keyboard. An outline marks the asking pane in a visible split.
 - When another host runs the pane, `rex-gui` points you to the file browser’s own keys for **Rename** and **Filter This Folder** instead of showing a missing argument error.
-- Both clients now offer Rex API r74. At r74, questions from panes show the current tab number and, for tabs with several panes, the pane's position before any titles. If the location is uncertain, they show a short pane ID. `rex-gui` opens the question in the window showing the focused pane. Questions from other panes wait in **Question from** without taking the keyboard. An outline marks the asking pane in a visible split.
 
 ### Fixed
 
-- In `rex-gui`, clicking outside the key hint card cancels an unfinished sequence in any window. Before, clicking another pane between keys could run **Clear Terminal** there. You can type ahead while an earlier command changes focus or switches sessions on the same connection.
-- In separate tab and pane windows, key sequences in `init.lua` now run the focused pane's listed actions, such as **Rename** in the file browser. The main window still asks Rex to run unlisted actions. In all windows, pane shortcuts need an attached session and a visible pane that receives typing. Composing text, reconnecting or loading a new keymap cancels an unfinished sequence.
+- In `rex-gui`, a click between the keys of a key sequence now cancels the sequence, and the next key works on its own. Before, the rest of the sequence could run in the pane you clicked, for example **Clear Terminal**. You can still type the next sequence before the last command has finished, now also while you switch sessions on the same host.
+- In separate tab and pane windows of `rex-gui`, key sequences from `init.lua` now run the focused pane's own actions, such as **Rename** in the file browser. Before, the keys did nothing. For an action that Rex doesn't list, such as a Lua method without a title, use the main window.
 - In a separate tab or pane window on X11, adding Ctrl and Alt to a held letter no longer runs a shortcut such as **Clear Terminal**, even if you pressed the letter in another window.
+- In **Quick Terminal**, if another client selected a different tab in the same session, a shortcut for a pane action such as **Clear Terminal** now shows a notice. Before, nothing happened.
 - In `rex-gui`, when you double-click a tab title to rename it, Enter now saves the name even if a separate tab or pane window redrew while you were editing. Before, the field could stay open.
 - If a question ends on its own while you type in `rex-gui`, the next keys no longer run commands in the pane that regains focus. Pause for half a second, click or change focus to resume. You can type in a new field right away.
 - In `rex-tui`, Enter no longer submits a highlighted choice that is still out of view after you scroll or that does not fit in the terminal. If the question does not fit, enlarge the terminal or press Esc to cancel.
