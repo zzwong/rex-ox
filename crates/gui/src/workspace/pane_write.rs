@@ -270,6 +270,7 @@ impl Workspace {
     }
 
     pub(crate) fn reset_pane_scroll(&mut self, block: &str) -> bool {
+        self.surface.momentum.stop();
         self.surface.scroll_rows.remove(block);
         let mut changed = self.clear_scroll_overlays(block);
         if self.surface.key.allows_stage_input()
@@ -282,6 +283,7 @@ impl Workspace {
     }
 
     pub(crate) fn reset_scrolling(&mut self) {
+        self.surface.momentum.stop();
         self.surface.scroll_rows.clear();
         self.surface.opened_link = None;
         if self.surface.key.allows_stage_input() {

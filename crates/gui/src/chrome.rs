@@ -404,6 +404,7 @@ impl Render for Workspace {
             .track_focus(&self.surface.focus)
             .capture_key_down(cx.listener(move |ws, ev: &KeyDownEvent, window, cx| {
                 // Child fields and overlays may take the press before the workspace sees it.
+                ws.surface.momentum.stop();
                 ws.dismiss_key_hints(ev, cx);
                 if !ev.is_held {
                     ws.forget_held_terminal_key();

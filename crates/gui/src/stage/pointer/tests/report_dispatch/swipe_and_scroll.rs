@@ -1,3 +1,5 @@
+mod momentum;
+
 mod cases {
     use super::super::*;
 
@@ -234,7 +236,13 @@ mod cases {
         );
     }
 
-    fn pixel_scroll(cx: &mut VisualTestContext, position: Point<Pixels>, phase: TouchPhase, dy: f32, finger: bool) {
+    pub(super) fn pixel_scroll(
+        cx: &mut VisualTestContext,
+        position: Point<Pixels>,
+        phase: TouchPhase,
+        dy: f32,
+        finger: bool,
+    ) {
         let event = ScrollEvent {
             position,
             delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
@@ -251,7 +259,10 @@ mod cases {
 
     /// The scrollback offset and held fraction of "b1", and every byte the
     /// pane's program has been sent.
-    fn view_and_bytes(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> ((u64, u32), Vec<u8>) {
+    pub(super) fn view_and_bytes(
+        workspace: WindowHandle<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> ((u64, u32), Vec<u8>) {
         cx.read(|app| {
             let ws = workspace.read(app).unwrap();
             let term = ws.terminals.get("b1").unwrap();
@@ -274,11 +285,18 @@ mod cases {
         assert!(view_and_bytes(workspace, cx) == before, "a finger lift must not move the view or reach the program");
     }
 
-    fn lift_workspace(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext, content: &[u8]) -> Point<Pixels> {
+    pub(super) fn lift_workspace(
+        workspace: WindowHandle<Workspace>,
+        cx: &mut VisualTestContext,
+        content: &[u8],
+    ) -> Point<Pixels> {
         workspace
             .update(cx, |ws, _, _| {
                 tracking_panes(ws, content, false);
                 ws.settings.smooth_scrolling = true;
+                ws.settings.scroll_momentum = true;
+                ws.motion = crate::motion::Style::Natural;
+                ws.surface.window_active = true;
                 ws.settings.smooth_terminal_resizing = false;
             })
             .unwrap();
@@ -293,6 +311,7 @@ mod cases {
             "a_finger_lift_on_the_primary_screen_ends_the_scroll_where_the_finger_left_it",
             |workspace, cx| {
                 let position = lift_workspace(workspace, cx, &b"Lab line\r\n".repeat(400));
+                workspace.update(cx, |ws, _, _| ws.settings.scroll_momentum = false).unwrap();
                 assert!(
                     cx.read(|app| workspace.read(app).unwrap().scroll_route_for("b1")) == Some(ScrollRoute::Precise)
                 );
@@ -372,6 +391,7 @@ mod cases {
                 workspace
                     .update(cx, |ws, _, _| {
                         ws.settings.toolbar_layout = ToolbarLayout::Left;
+                        ws.toolbar.layout_changed = true;
                         ws.settings.sidebar_swipe = SidebarSwipeMode::Swipe;
                         ws.settings.trackpad_gestures = true;
                         ws.sidebar_open = true;

@@ -1401,8 +1401,14 @@ pub static DECLS: &[Decl] = &[
     )
     .with_search_metadata(
         "Settings",
-        "smooth pixel precise fluid momentum inertia trackpad line by line scroll history setting preference",
+        "smooth pixel precise fluid trackpad line by line scroll history setting preference",
     ),
+    switch(
+        toggle!("client.setting.terminal.scrolling.momentum", "Touchpad Momentum", scroll_momentum),
+        "Enable Touchpad Momentum",
+        "Disable Touchpad Momentum",
+    )
+    .with_search_metadata("Settings", "inertia trackpad flick coast scroll history wayland setting preference"),
     switch(
         toggle!("client.setting.terminal.resizing.smooth", "Smooth Terminal Resizing", smooth_terminal_resizing),
         "Enable Smooth Terminal Resizing",

@@ -14,6 +14,7 @@ use crate::{
 
 mod geometry;
 mod hitboxes;
+mod momentum;
 pub(crate) mod note;
 mod paint;
 mod pinch;
@@ -29,6 +30,7 @@ pub use crate::workspace::Surface;
 pub use geometry::{GAP, GAP_COMPACT, GridView, Metrics, cursor_bounds, text_origin, usable_family};
 pub(crate) use geometry::{pane_area_insets, paper_mask};
 use hitboxes::StageCursor;
+pub(crate) use momentum::Momentum;
 pub use paint::Trail;
 pub(crate) use paint::{PaneFade, Paper, program_header_bg, ready_terminal_frame, set_span};
 pub(crate) use pinch::PinchZoom;

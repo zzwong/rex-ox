@@ -652,6 +652,7 @@ impl Settings {
             self.smooth_scrolling != def.smooth_scrolling,
             json!(self.smooth_scrolling),
         );
+        set_or_remove(map, "scroll_momentum", self.scroll_momentum != def.scroll_momentum, json!(self.scroll_momentum));
         set_or_remove(
             map,
             "smooth_terminal_resizing",

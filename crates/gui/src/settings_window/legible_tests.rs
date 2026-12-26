@@ -29,7 +29,9 @@ impl Pages {
         let theme = faint_tones(dark);
         let mut probe = ToneProbe::new();
         let shown = theme.clone();
-        let window = probe.open([1000.0, 2600.0], |window, cx| {
+        // Keep the startup command and default folder errors in view with taller fallback fonts.
+        let height = if section == Section::Terminal { 3200.0 } else { 2600.0 };
+        let window = probe.open([1000.0, height], |window, cx| {
             let socket = Settings::settings_path().unwrap().with_file_name("local.sock");
             let local = format!("unix://{}", socket.display());
             let report = crate::diagnostics::local(&local, false, true);

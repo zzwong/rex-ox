@@ -366,6 +366,7 @@ const MAC: &[(&str, &str)] = &[
 /// Settings only this client has, or that the Mac app gives no action,
 /// under names of its own in the Mac's scheme.
 const OWN: &[&str] = &[
+    "client.setting.terminal.scrolling.momentum",
     "client.setting.interface.tabs.numbers",
     "client.setting.terminal.typography.weight",
     "client.setting.terminal.advanced_fonts.bold_weight",

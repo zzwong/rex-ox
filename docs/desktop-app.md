@@ -1341,6 +1341,22 @@ frame, with the focused pane first. A click, a program's mouse report or the
 wheel over a reflowed pane ends the reflow first. Turn it off under
 **Settings > Terminal > Resizing** (**Smooth terminal resizing**).
 
+### Scrolling terminal history
+
+In **Settings > Terminal > Scrolling**, turn on **Smooth scrolling** to
+scroll terminal history by pixels in the main window. By default, the
+view stops when you lift your fingers.
+
+On Wayland, turn on **Touchpad momentum** as well to coast after a fast
+two-finger flick. The view moves less than five extra rows over at most a
+quarter of a second. Scroll again, click or press a key to stop it. If your
+desktop already adds momentum, leave this switch off.
+
+**Reduced Motion** or **Animation style** set to **Off** prevents the
+coast. Mouse wheels, alternate screens and programs that handle scrolling
+themselves never start one. The coast moves only the local view and sends
+no input to the program.
+
 ### Dragging a path from the file browser
 
 In Rex's file browser, drag a file or folder onto a shell in the same tab.
