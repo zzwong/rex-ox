@@ -186,6 +186,8 @@ pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=64.0;
 /// Points one step of the terminal font size stepper moves.
 pub const FONT_SIZE_STEP: f32 = 1.0;
 pub const OPACITY: std::ops::RangeInclusive<f32> = 0.3..=1.0;
+
+pub const QUICK_TERMINAL_SIZES: &[u8] = &[20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100];
 /// The maximum value of the tab icon count setting.
 pub const TAB_ICON_LIMIT: u8 = 5;
 const VERTICAL_TAB_ICON_LIMIT: u8 = 3;
@@ -298,6 +300,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "prefer_generated",
     "preserve_sidebar_width",
     "quick_terminal_close_on_blur",
+    "quick_terminal_height",
     "quick_terminal_host",
     "quick_terminal_opacity",
     "quick_terminal_open_on",
@@ -305,6 +308,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "quick_terminal_pin_to",
     "quick_terminal_style",
     "quick_terminal_toolbar",
+    "quick_terminal_width",
     "recent_paths",
     "remote_control",
     "remote_hosts",
@@ -430,7 +434,9 @@ pub struct Settings {
     pub color_scheme: ColorScheme,
     pub tint_with_theme: bool,
     pub toolbar_behavior: ToolbarBehavior,
-    pub quick_terminal_toolbar: bool,
+    pub quick_terminal_toolbar: ToolbarBehavior,
+    pub quick_terminal_width: u8,
+    pub quick_terminal_height: u8,
     pub pane_style: PaneStyle,
     pub quick_terminal_host: QuickTerminalHost,
     pub quick_terminal_close_on_blur: bool,
@@ -604,7 +610,9 @@ impl Default for Settings {
             color_scheme: ColorScheme::default(),
             tint_with_theme: true,
             toolbar_behavior: ToolbarBehavior::default(),
-            quick_terminal_toolbar: false,
+            quick_terminal_toolbar: ToolbarBehavior::Hidden,
+            quick_terminal_width: 50,
+            quick_terminal_height: 50,
             pane_style: PaneStyle::default(),
             quick_terminal_host: QuickTerminalHost::Local,
             quick_terminal_close_on_blur: true,
@@ -778,7 +786,20 @@ impl Settings {
         s.color_scheme = v["color_scheme"].as_str().and_then(ColorScheme::parse).unwrap_or_default();
         s.tint_with_theme = v["tint_with_theme"].as_bool().unwrap_or(s.tint_with_theme);
         s.toolbar_behavior = v["toolbar_behavior"].as_str().and_then(ToolbarBehavior::parse).unwrap_or_default();
-        s.quick_terminal_toolbar = v["quick_terminal_toolbar"].as_bool().unwrap_or_default();
+        s.quick_terminal_toolbar = match &v["quick_terminal_toolbar"] {
+            Value::Bool(true) => ToolbarBehavior::AlwaysShow,
+            Value::String(key) => ToolbarBehavior::parse(key).unwrap_or(ToolbarBehavior::Hidden),
+            _ => ToolbarBehavior::Hidden,
+        };
+        let quick_size = |key: &str, default| {
+            v[key]
+                .as_u64()
+                .and_then(|n| u8::try_from(n).ok())
+                .filter(|n| QUICK_TERMINAL_SIZES.contains(n))
+                .unwrap_or(default)
+        };
+        s.quick_terminal_width = quick_size("quick_terminal_width", s.quick_terminal_width);
+        s.quick_terminal_height = quick_size("quick_terminal_height", s.quick_terminal_height);
         s.pane_style = v["pane_style"].as_str().and_then(PaneStyle::parse).unwrap_or_default();
         if let Some(host) = v.get("quick_terminal_host") {
             s.quick_terminal_host = serde_json::from_value(host.clone()).unwrap_or(QuickTerminalHost::Invalid);
@@ -972,16 +993,30 @@ impl Settings {
         *self == previous
     }
 
-    pub(crate) fn changes_only_quick_appearance_from(&self, previous: &Self) -> bool {
-        let choices = (self.quick_terminal_style, self.quick_terminal_pane_style, self.quick_terminal_opacity);
-        if choices
-            == (previous.quick_terminal_style, previous.quick_terminal_pane_style, previous.quick_terminal_opacity)
-        {
+    pub(crate) fn changes_only_quick_window_from(&self, previous: &Self) -> bool {
+        let choices = |s: &Self| {
+            (
+                s.quick_terminal_style,
+                s.quick_terminal_pane_style,
+                s.quick_terminal_opacity,
+                s.quick_terminal_toolbar,
+                s.quick_terminal_width,
+                s.quick_terminal_height,
+            )
+        };
+        if choices(self) == choices(previous) {
             return false;
         }
-        let mut previous = previous.clone();
-        (previous.quick_terminal_style, previous.quick_terminal_pane_style, previous.quick_terminal_opacity) = choices;
-        *self == previous
+        let mut before = previous.clone();
+        (
+            before.quick_terminal_style,
+            before.quick_terminal_pane_style,
+            before.quick_terminal_opacity,
+            before.quick_terminal_toolbar,
+            before.quick_terminal_width,
+            before.quick_terminal_height,
+        ) = choices(self);
+        *self == before
     }
 
     pub fn effective_dark(&self, system_dark: bool) -> bool {

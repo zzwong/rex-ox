@@ -9,6 +9,22 @@ use crate::{
     workspace::{Workspace, window_state::x11},
 };
 
+#[derive(Clone, Copy)]
+struct Dimensions {
+    width: u8,
+    height: u8,
+}
+
+impl Dimensions {
+    fn from_settings(settings: &Settings) -> Self {
+        Self { width: settings.quick_terminal_width, height: settings.quick_terminal_height }
+    }
+
+    fn visible(self, work: Size<Pixels>) -> Size<Pixels> {
+        size(work.width * f32::from(self.width) / 100., work.height * f32::from(self.height) / 100.)
+    }
+}
+
 pub(crate) struct Source {
     pub display: Option<DisplayId>,
     pub scale: f32,
@@ -21,13 +37,19 @@ impl Source {
         area.map(|n| px(n as f32 / self.scale))
     }
 
-    fn x11_bounds(&self, area: Bounds<i32>, shadow: Pixels, pin: QuickTerminalPin) -> Option<Bounds<Pixels>> {
+    fn x11_bounds(
+        &self,
+        area: Bounds<i32>,
+        shadow: Pixels,
+        pin: QuickTerminalPin,
+        dimensions: Dimensions,
+    ) -> Option<Bounds<Pixels>> {
         if !self.scale.is_finite() || self.scale <= 0. {
             return None;
         }
-        let mut bounds = place_half(self.logical_work_area(area), shadow, pin);
+        let mut bounds = place(self.logical_work_area(area), shadow, pin, dimensions);
         // GPUI adds two device pixels to X11 CreateWindow's x coordinate.
-        if matches!(pin, QuickTerminalPin::Left | QuickTerminalPin::Right) {
+        if dimensions.width == 100 || matches!(pin, QuickTerminalPin::Left | QuickTerminalPin::Right) {
             bounds.origin.x -= px(2. / self.scale);
         }
         let device = bounds.to_device_pixels(self.scale);
@@ -64,14 +86,16 @@ pub(crate) fn ordinary_options(source: Option<Source>, settings: &Settings, cx: 
     } else {
         px(crate::chrome::WINDOW_SHADOW)
     };
+    let dimensions = Dimensions::from_settings(settings);
     let requested = source.filter(|_| is_x11).and_then(|source| {
         let follow_mouse = settings.quick_terminal_open_on == QuickTerminalDisplay::Mouse;
         let (id, area) = x11::quick_work_area(follow_mouse)?;
         cx.find_display(id)?;
-        let bounds = source.x11_bounds(area, shadow, settings.quick_terminal_pin_to)?;
+        let bounds = source.x11_bounds(area, shadow, settings.quick_terminal_pin_to, dimensions)?;
         Some((Some(id), bounds))
     });
-    let (display_id, bounds) = requested.unwrap_or_else(|| (display_id, fallback_bounds(fallback, shadow, is_x11)));
+    let (display_id, bounds) =
+        requested.unwrap_or_else(|| (display_id, fallback_bounds(fallback, shadow, is_x11, dimensions)));
     options.window_bounds = Some(WindowBounds::Windowed(bounds));
     options.window_min_size = Some(smaller_minimum(bounds.size, shadow));
     options.kind = WindowKind::Normal;
@@ -81,19 +105,19 @@ pub(crate) fn ordinary_options(source: Option<Source>, settings: &Settings, cx: 
 
 /// Call once when building the window. Wayland names the actual output only
 /// after mapping on multi-output desktops; later moves and resizes stay local.
-pub(crate) fn correct_initial_size(window: &mut Window, cx: &mut Context<Workspace>) {
+pub(crate) fn correct_initial_size(window: &mut Window, settings: &Settings, cx: &mut Context<Workspace>) {
     if cx.compositor_name() != "Wayland" {
         return;
     }
-    let mut initial = InitialOutput::default();
+    let mut initial = InitialOutput { seen: false, dimensions: Dimensions::from_settings(settings) };
     correct_on_output(window, cx, &mut initial);
     if !initial.seen {
         window.observe_window_display(move |window, cx| correct_on_output(window, cx, &mut initial)).detach();
     }
 }
 
-fn fallback_bounds(work_area: Bounds<Pixels>, shadow: Pixels, is_x11: bool) -> Bounds<Pixels> {
-    let mut bounds = place_half(work_area, shadow, QuickTerminalPin::Off);
+fn fallback_bounds(work_area: Bounds<Pixels>, shadow: Pixels, is_x11: bool, dimensions: Dimensions) -> Bounds<Pixels> {
+    let mut bounds = place(work_area, shadow, QuickTerminalPin::Off, dimensions);
     if !is_x11 {
         // A Wayland toplevel has no client-selected global position.
         bounds.origin = Point::default();
@@ -101,8 +125,8 @@ fn fallback_bounds(work_area: Bounds<Pixels>, shadow: Pixels, is_x11: bool) -> B
     bounds
 }
 
-fn place_half(work_area: Bounds<Pixels>, shadow: Pixels, pin: QuickTerminalPin) -> Bounds<Pixels> {
-    let mut frame = Bounds::centered_at(work_area.center(), work_area.size / 2.);
+fn place(work_area: Bounds<Pixels>, shadow: Pixels, pin: QuickTerminalPin, dimensions: Dimensions) -> Bounds<Pixels> {
+    let mut frame = Bounds::centered_at(work_area.center(), dimensions.visible(work_area.size));
     match pin {
         QuickTerminalPin::Off => {}
         QuickTerminalPin::Top => frame.origin.y = work_area.top(),
@@ -113,19 +137,13 @@ fn place_half(work_area: Bounds<Pixels>, shadow: Pixels, pin: QuickTerminalPin) 
     frame.inset(-shadow)
 }
 
-// The Wayland resize request also includes the untiled shadow.
-fn half_buffer(output: Size<Pixels>, shadow: Pixels) -> Size<Pixels> {
-    let visible = output / 2.;
-    size(visible.width + shadow * 2., visible.height + shadow * 2.)
-}
-
 fn smaller_minimum(initial: Size<Pixels>, shadow: Pixels) -> Size<Pixels> {
     size(initial.width.min(px(460.) + shadow * 2.), initial.height.min(px(crate::chrome::TITLE_H + 60.) + shadow * 2.))
 }
 
-#[derive(Default)]
 struct InitialOutput {
     seen: bool,
+    dimensions: Dimensions,
 }
 
 impl InitialOutput {
@@ -135,7 +153,8 @@ impl InitialOutput {
         }
         let output = output?;
         self.seen = true;
-        Some(half_buffer(output, px(crate::chrome::WINDOW_SHADOW)))
+        let work = Bounds::new(Point::default(), output);
+        Some(fallback_bounds(work, px(crate::chrome::WINDOW_SHADOW), false, self.dimensions).size)
     }
 }
 
@@ -155,12 +174,14 @@ mod tests {
     use super::*;
     use gpui_kit::point;
 
+    const HALF: Dimensions = Dimensions { width: 50, height: 50 };
+
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
     }
 
     fn centered_half(work: Bounds<Pixels>, shadow: Pixels) -> Bounds<Pixels> {
-        fallback_bounds(work, shadow, true)
+        fallback_bounds(work, shadow, true, HALF)
     }
 
     #[test]
@@ -190,7 +211,7 @@ mod tests {
         let startup_width = 1920;
         let root_width = 3840;
         let right = Bounds::new(point(startup_width, 0), size(root_width - startup_width, 1080));
-        let visible = source.x11_bounds(right, px(20.), QuickTerminalPin::Off).unwrap().inset(px(20.));
+        let visible = source.x11_bounds(right, px(20.), QuickTerminalPin::Off, HALF).unwrap().inset(px(20.));
         assert_eq!(visible, rect(2400., 270., 960., 540.));
     }
 
@@ -198,7 +219,7 @@ mod tests {
     fn scales_the_work_area_before_adding_one_logical_shadow_per_edge() {
         let device = Bounds::new(point(-2400, 72), size(2100, 1350));
         let buffer = Source { display: None, scale: 1.5, client_frame: true }
-            .x11_bounds(device, px(20.), QuickTerminalPin::Off)
+            .x11_bounds(device, px(20.), QuickTerminalPin::Off, HALF)
             .unwrap();
         assert_eq!(buffer, rect(-1270., 253., 740., 490.));
         assert_eq!(buffer.inset(px(20.)), rect(-1250., 273., 700., 450.));
@@ -216,7 +237,7 @@ mod tests {
             (QuickTerminalPin::Left, -1600., 273.),
             (QuickTerminalPin::Right, -900., 273.),
         ] {
-            let buffer = source.x11_bounds(area, shadow, pin).unwrap();
+            let buffer = source.x11_bounds(area, shadow, pin, HALF).unwrap();
             let mut visible = buffer.inset(shadow);
             if matches!(pin, QuickTerminalPin::Left | QuickTerminalPin::Right) {
                 visible.origin.x += px(2. / source.scale);
@@ -230,10 +251,33 @@ mod tests {
     fn declines_unusable_native_geometry_instead_of_wrapping_coordinates() {
         let wide = Bounds::new(point(32000, 0), size(4000, 1080));
         let source = Source { display: None, scale: 1., client_frame: true };
-        assert!(source.x11_bounds(wide, px(20.), QuickTerminalPin::Left).is_some());
-        assert!(source.x11_bounds(wide, px(20.), QuickTerminalPin::Right).is_none());
+        assert!(source.x11_bounds(wide, px(20.), QuickTerminalPin::Left, HALF).is_some());
+        assert!(source.x11_bounds(wide, px(20.), QuickTerminalPin::Right, HALF).is_none());
         let invalid = Source { display: None, scale: f32::NAN, client_frame: true };
-        assert!(invalid.x11_bounds(wide, px(20.), QuickTerminalPin::Left).is_none());
+        assert!(invalid.x11_bounds(wide, px(20.), QuickTerminalPin::Left, HALF).is_none());
+    }
+
+    #[test]
+    fn percentages_follow_the_scaled_visible_area_and_the_first_wayland_output() {
+        let source = Source { display: None, scale: 1.5, client_frame: true };
+        let area = Bounds::new(point(-2400, 72), size(2100, 1350));
+        let dimensions = Dimensions { width: 75, height: 30 };
+        let frame = source.x11_bounds(area, px(20.), QuickTerminalPin::Bottom, dimensions).unwrap().inset(px(20.));
+        assert_eq!(frame, rect(-1425., 678., 1050., 270.));
+        let mut initial = InitialOutput { seen: false, dimensions };
+        assert_eq!(initial.target(None), None);
+        assert_eq!(initial.target(Some(size(px(1600.), px(1000.)))), Some(size(px(1240.), px(340.))));
+        assert_eq!(initial.target(Some(size(px(1920.), px(1080.)))), None);
+    }
+
+    #[test]
+    fn full_width_accounts_for_the_native_x11_offset_even_when_pinned_above() {
+        let source = Source { display: None, scale: 1., client_frame: true };
+        let area = Bounds::new(point(1600, 40), size(1400, 900));
+        let dimensions = Dimensions { width: 100, height: 20 };
+        let buffer = source.x11_bounds(area, px(20.), QuickTerminalPin::Top, dimensions).unwrap();
+        let visible = buffer.inset(px(20.)) + point(px(2.), px(0.));
+        assert_eq!(visible, rect(1600., 40., 1400., 180.));
     }
 
     #[test]
@@ -271,16 +315,16 @@ mod tests {
     #[test]
     fn quick_wayland_half_size_is_the_visible_untiled_frame() {
         let screen = rect(-1600., 48., 1400., 900.);
-        assert_eq!(fallback_bounds(screen, px(20.), false), rect(0., 0., 740., 490.));
+        assert_eq!(fallback_bounds(screen, px(20.), false, HALF), rect(0., 0., 740., 490.));
         let output = screen.size;
         let insets = crate::chrome::client_frame_insets(gpui_kit::Decorations::Client { tiling: Default::default() });
-        let buffer = InitialOutput::default().target(Some(output)).unwrap();
+        let buffer = InitialOutput { seen: false, dimensions: HALF }.target(Some(output)).unwrap();
         assert_eq!(crate::chrome::inset_frame(buffer, insets).size, size(px(700.), px(450.)));
     }
 
     #[test]
     fn waits_for_initial_output_and_never_corrects_later_resizes_or_output_changes() {
-        let mut initial = InitialOutput::default();
+        let mut initial = InitialOutput { seen: false, dimensions: HALF };
         assert_eq!(initial.target(None), None);
         assert!(!initial.seen);
         let first = size(px(1400.), px(900.));

@@ -280,8 +280,8 @@ impl Workspace {
                 }
             }
         });
-        // Every pointer motion reaches these window-level listeners, whatever
-        // element is under it, so the toolbar follows the pointer from here.
+        // Quick Terminal tracks its top edge independently of the stage.
+        let track_toolbar = main && !self.is_quick_terminal();
         window.on_mouse_event({
             let this = this.clone();
             move |_: &MouseExitEvent, phase, window, cx| {
@@ -296,7 +296,7 @@ impl Workspace {
                         let drag_changed =
                             ws.leave_cancelled_pane_drag() | ws.tiled_pointer_left() | ws.cancel_file_drag();
                         ws.hover_link(None, false, cx);
-                        if main {
+                        if track_toolbar {
                             ws.toolbar_pointer(None, window, cx);
                         }
                         ws.dismiss_title_card(cx);
@@ -316,7 +316,7 @@ impl Workspace {
                     if cx.has_active_drag() {
                         return;
                     }
-                    if main {
+                    if track_toolbar {
                         let _ = key.update(&this, cx, |ws, cx| ws.toolbar_pointer_at(ev.position, window, cx));
                     }
                     let stage_hovered = stage.is_hovered(window);

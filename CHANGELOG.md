@@ -12,6 +12,7 @@ releases, see [stable recipe pins][pins].
 ### Added
 
 - In `rex-gui`, a two-finger flick keeps scrolling terminal history, the sidebar, tabs, Settings and pickers. Faster flicks travel farther. Scroll again, click or press a key to stop. **Touchpad momentum** and **Smooth scrolling** are on by default in **Settings > Terminal > Scrolling**. Momentum respects **Reduced Motion** and never sends input to terminal programs.
+- In **Settings > Interface > Quick Terminal Window**, set **Width** and **Height** for the next open. Set **Toolbar** to **Show on hover** to reveal it at the top edge without resizing the panes.
 
 ### Changed
 

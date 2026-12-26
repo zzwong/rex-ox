@@ -774,10 +774,16 @@ while the window opened and shows a notice. Selection, scroll position and
 Under **Settings > Interface > Quick Terminal Window**, you can change
 Quick Terminal without changing your ordinary workspaces:
 
-- Turn on **Toolbar** to show a drag area, **Command Palette** and **Hide
-  Quick Terminal** above the panes. It is off by default. Choose **Focus
-  Toolbar Tabs** from the palette to focus the first button. Tab and
-  Shift+Tab move between buttons. Escape returns focus to the pane.
+- **Width** and **Height** each request 20% to 100% of the available
+  display size in 5% steps. Both default to 50%. Changes apply the next
+  time you open the window. You can still resize it by hand.
+- **Toolbar** defaults to **Hidden**. Choose **Always show** for a drag
+  area, **Command Palette** and **Hide Quick Terminal** above the panes.
+  With **Show on hover**, move the pointer to the top edge. The toolbar
+  slides over the panes without resizing them.
+- In either visible mode, choose **Focus Toolbar Tabs** from the palette
+  to reveal the toolbar and focus the first button. Tab and Shift+Tab move
+  between buttons. Escape returns focus to the pane.
 - **Style** selects **Auto**, **Light** or **Dark**. **Pane style** selects
   **Comfortable** or **Compact** spacing. **Transparency** sets window
   opacity from 30% to 100%. Choose **Inherit** to follow the corresponding
@@ -805,11 +811,10 @@ ask you to approve both. The other shortcut pauses during that request.
 **Turn Off** disables just the shortcut you chose. Neither shortcut starts
 Rex Ox after you quit.
 
-Rex Ox requests a window about half the available width and height. On
-X11 it defaults to the center of the display under the pointer. On Wayland
-the compositor chooses the display and position. The desktop can tile,
-move, cover or animate the window, or deny focus. Rex Ox doesn't animate
-the window opening.
+On X11, the window defaults to the center of the display under the
+pointer. On Wayland, the compositor chooses the display and position.
+The desktop can resize, tile, move, cover or animate the window, or deny
+focus. Rex Ox doesn't animate the window opening.
 
 ### Show or hide a workspace from another app
 

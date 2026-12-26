@@ -465,7 +465,28 @@ impl Settings {
             self.toolbar_behavior != def.toolbar_behavior,
             json!(self.toolbar_behavior.key()),
         );
-        set_or_remove(map, "quick_terminal_toolbar", self.quick_terminal_toolbar, json!(true));
+        // Keep writing the original boolean for Always so older clients still show it.
+        set_or_remove(
+            map,
+            "quick_terminal_toolbar",
+            self.quick_terminal_toolbar != ToolbarBehavior::Hidden,
+            match self.quick_terminal_toolbar {
+                ToolbarBehavior::ShowOnHover => json!(ToolbarBehavior::ShowOnHover.key()),
+                _ => json!(true),
+            },
+        );
+        set_or_remove(
+            map,
+            "quick_terminal_width",
+            self.quick_terminal_width != def.quick_terminal_width,
+            json!(self.quick_terminal_width),
+        );
+        set_or_remove(
+            map,
+            "quick_terminal_height",
+            self.quick_terminal_height != def.quick_terminal_height,
+            json!(self.quick_terminal_height),
+        );
         set_or_remove(map, "pane_style", self.pane_style != def.pane_style, json!(self.pane_style.key()));
         set_or_remove(
             map,

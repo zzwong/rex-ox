@@ -643,6 +643,28 @@ impl SettingsWindow {
         kit::dropdown(self.popup_trigger(id, label, &current, menu_id, theme, cx), menu)
     }
 
+    fn quick_size_dropdown(
+        &self,
+        (id, menu_id): (&'static str, &'static str),
+        label: &str,
+        value: u8,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+        set: fn(&mut Self, u8),
+    ) -> Div {
+        use crate::settings::QUICK_TERMINAL_SIZES;
+        let menu = self.menu_is_open(menu_id).then(|| {
+            let labels: Vec<_> = QUICK_TERMINAL_SIZES.iter().map(|v| format!("{v}%")).collect();
+            let items: Vec<_> =
+                labels.iter().zip(QUICK_TERMINAL_SIZES).map(|(name, &v)| (name.as_str(), v == value)).collect();
+            self.render_option_menu(menu_id, &items, theme, cx, move |sw, index, _, cx| {
+                set(sw, QUICK_TERMINAL_SIZES[index]);
+                sw.save_and_notify(cx);
+            })
+        });
+        kit::dropdown(self.popup_trigger(id, label, &format!("{value}%"), menu_id, theme, cx), menu)
+    }
+
     fn quick_terminal_sections(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let choice = &self.data.quick_terminal_host;
         let options = quick_host_options(&self.data);
@@ -767,27 +789,65 @@ impl SettingsWindow {
                 kit::disabled_subtitle(Some("Wayland chooses the window position.")),
             )
         };
+        let toolbar = self.data.quick_terminal_toolbar;
+        let toolbar_menu = self.menu_is_open("if-quick-toolbar-menu").then(|| {
+            enum_dropdown(self, "if-quick-toolbar-menu", ToolbarBehavior::ALL, toolbar, theme, cx, |sw, value| {
+                sw.data.quick_terminal_toolbar = value;
+            })
+        });
         let min_opacity_tenths = (*OPACITY.start() * 10.0).round() as i32;
         let window_rows = vec![
             self.row("Open on", Some(&display_help), display, theme).into_any_element(),
             self.row(
                 "Toolbar",
-                Some("Show a drag area and buttons for commands and hiding the window."),
-                self.toggle_switch(
-                    "if-quick-toolbar",
-                    "Toolbar",
-                    self.data.quick_terminal_toolbar,
-                    theme,
-                    cx,
-                    cx.listener(|sw, _, _, cx| {
-                        sw.data.quick_terminal_toolbar = !sw.data.quick_terminal_toolbar;
-                        sw.save_and_notify(cx);
-                    }),
+                Some(if toolbar == ToolbarBehavior::ShowOnHover {
+                    "Move the pointer to the top edge to show the toolbar."
+                } else {
+                    "Show a drag area and buttons for commands and hiding the window."
+                }),
+                kit::dropdown(
+                    self.popup_trigger(
+                        "if-quick-toolbar",
+                        "Toolbar",
+                        toolbar.label(),
+                        "if-quick-toolbar-menu",
+                        theme,
+                        cx,
+                    ),
+                    toolbar_menu,
                 ),
                 theme,
             )
             .into_any_element(),
             self.row("Pin to", Some(&pin_help), pin, theme).into_any_element(),
+            self.row(
+                "Width",
+                Some("How much of the display width to use next time you open the window."),
+                self.quick_size_dropdown(
+                    ("if-quick-width", "if-quick-width-menu"),
+                    "Width",
+                    self.data.quick_terminal_width,
+                    theme,
+                    cx,
+                    |sw, v| sw.data.quick_terminal_width = v,
+                ),
+                theme,
+            )
+            .into_any_element(),
+            self.row(
+                "Height",
+                Some("How much of the display height to use next time you open the window."),
+                self.quick_size_dropdown(
+                    ("if-quick-height", "if-quick-height-menu"),
+                    "Height",
+                    self.data.quick_terminal_height,
+                    theme,
+                    cx,
+                    |sw, v| sw.data.quick_terminal_height = v,
+                ),
+                theme,
+            )
+            .into_any_element(),
             self.disabled_row(
                 "Hide during screen sharing",
                 Some("Other apps can capture this window. Hide it before sharing your screen."),

@@ -1592,6 +1592,8 @@ pub static DECLS: &[Decl] = &[
 pub const NO_ACTION: &[(&str, &str)] = &[
     ("shortcuts", "Settings > Shortcuts binds them one by one"),
     ("quick_terminal_toolbar", "a local window preference for showing the Quick Terminal toolbar"),
+    ("quick_terminal_width", "a local width preference for the next Quick Terminal window"),
+    ("quick_terminal_height", "a local height preference for the next Quick Terminal window"),
     ("quick_terminal_host", "a local window preference for where the next Quick Terminal connects"),
     ("quick_terminal_close_on_blur", "a local window preference for hiding Quick Terminal on focus loss"),
     ("quick_terminal_open_on", "a local display preference for the next Quick Terminal window"),

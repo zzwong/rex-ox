@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings::ToolbarBehavior;
 use crate::workspace::{
     last_window_quits,
     tests::{test_workspace_child, with_test_clipboard_workspace},
@@ -146,11 +147,11 @@ fn quick_toolbar_reserves_one_top_row_only_in_the_quick_window() {
         let area = |view: Handle, app: &mut TestApp| app.update(|cx| view.read(cx).unwrap().surface.stage_area);
         let normal = area(main, app);
         let compact = area(quick, app);
-        for enabled in [true, false] {
+        for behavior in [ToolbarBehavior::AlwaysShow, ToolbarBehavior::ShowOnHover, ToolbarBehavior::Hidden] {
             app.update(|cx| {
                 for view in [main, quick] {
                     view.update(cx, |ws, _, cx| {
-                        ws.settings.quick_terminal_toolbar = enabled;
+                        ws.settings.quick_terminal_toolbar = behavior;
                         cx.notify();
                     })
                     .unwrap();
@@ -158,13 +159,95 @@ fn quick_toolbar_reserves_one_top_row_only_in_the_quick_window() {
             });
             app.run_until_parked();
             let mut expected = compact;
-            if enabled {
+            if behavior == ToolbarBehavior::AlwaysShow {
                 expected.origin.y += px(crate::chrome::TITLE_H);
                 expected.size.height -= px(crate::chrome::TITLE_H);
             }
             assert_eq!(area(quick, app), expected);
             assert_eq!(area(main, app), normal);
         }
+    });
+}
+
+#[test]
+fn quick_toolbar_tracks_the_top_edge_without_reflow_and_lingers_after_exit() {
+    use crate::{settings::ToolbarLayout, toolbar::TOOLBAR_LINGER};
+    use gpui_kit::{AppContext as _, MouseExitEvent, MouseMoveEvent, PlatformInput, point};
+
+    fixture("quick_toolbar_tracks_the_top_edge_without_reflow_and_lingers_after_exit", |main, app| {
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        focus(quick, app);
+        let area = app.update(|cx| {
+            quick
+                .update(cx, |ws, window, cx| {
+                    let mut next = ws.settings.clone();
+                    next.toolbar_layout = ToolbarLayout::Below;
+                    next.toolbar_behavior = ToolbarBehavior::Hidden;
+                    next.quick_terminal_toolbar = ToolbarBehavior::ShowOnHover;
+                    ws.apply_settings_from_window(next, window, cx);
+                    ws.motion = crate::motion::Style::Off;
+                    ws.surface.stage_area
+                })
+                .unwrap()
+        });
+        app.run_until_parked();
+        let pointer = |app: &mut TestApp, y: Option<f32>| {
+            app.update(|cx| {
+                cx.update_window(quick.into(), |_, window, cx| {
+                    let frame = crate::chrome::visible_frame(window);
+                    let position = point(frame.center().x, frame.top() + px(y.unwrap_or(-1.)));
+                    let event = match y {
+                        Some(_) => PlatformInput::MouseMove(MouseMoveEvent {
+                            position,
+                            pressed_button: None,
+                            modifiers: Default::default(),
+                        }),
+                        None => PlatformInput::MouseExited(MouseExitEvent {
+                            position,
+                            pressed_button: None,
+                            modifiers: Default::default(),
+                        }),
+                    };
+                    window.dispatch_event(event, cx);
+                })
+                .unwrap()
+            });
+            app.run_until_parked();
+        };
+        let check = |app: &mut TestApp, shown: bool| {
+            app.update(|cx| {
+                quick
+                    .update(cx, |ws, window, _| {
+                        let frame = crate::chrome::visible_frame(window);
+                        let inside = point(frame.center().x, frame.top() + px(20.));
+                        assert_eq!(ws.over_folding_toolbar(inside, window), shown);
+                        assert!(!ws.over_folding_toolbar(inside + point(px(0.), px(24.)), window));
+                        assert_eq!(ws.surface.stage_area, area);
+                    })
+                    .unwrap()
+            });
+        };
+        pointer(app, Some(80.));
+        check(app, false);
+        pointer(app, Some(8.));
+        check(app, true);
+        pointer(app, Some(28.));
+        app.advance_clock(TOOLBAR_LINGER * 2);
+        check(app, true);
+        pointer(app, None);
+        app.advance_clock(TOOLBAR_LINGER / 2);
+        check(app, true);
+        pointer(app, Some(21.));
+        app.advance_clock(TOOLBAR_LINGER);
+        check(app, true);
+        pointer(app, Some(80.));
+        app.advance_clock(TOOLBAR_LINGER * 2);
+        check(app, false);
+        pointer(app, Some(8.));
+        pointer(app, None);
+        app.advance_clock(TOOLBAR_LINGER * 2);
+        check(app, false);
     });
 }
 
@@ -180,7 +263,7 @@ fn quick_toolbar_keyboard_navigation_activates_both_buttons() {
             crate::workspace::bind_keys(cx);
             quick
                 .update(cx, |ws, _, cx| {
-                    ws.settings.quick_terminal_toolbar = true;
+                    ws.settings.quick_terminal_toolbar = ToolbarBehavior::ShowOnHover;
                     ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
                     cx.notify();
                 })
@@ -227,6 +310,8 @@ fn quick_toolbar_keyboard_navigation_activates_both_buttons() {
                 })
                 .unwrap();
         });
+        app.advance_clock(crate::toolbar::TOOLBAR_LINGER * 2);
+        assert_eq!(app.update(|cx| quick.read(cx).unwrap().toolbar.reveal.value()), 1.0);
         let commands = focused_button(app);
         key(app, "tab", true);
         let hide = focused_button(app);

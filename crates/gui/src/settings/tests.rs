@@ -930,11 +930,36 @@ fn links_that_open_apps_defaults_to_ask_first_and_round_trips() {
 #[test]
 fn quick_toolbar_is_opt_in_and_independent_of_the_workspace_toolbar() {
     let mut settings = Settings::parse(r#"{"toolbar_behavior":"hidden","quick_terminal_toolbar":true}"#);
-    assert!(Settings::parse(&settings.to_json().to_string()).quick_terminal_toolbar);
+    assert_eq!(settings.quick_terminal_toolbar, ToolbarBehavior::AlwaysShow);
+    assert_eq!(settings.to_json()["quick_terminal_toolbar"], true);
     assert_eq!(settings.toolbar_behavior, ToolbarBehavior::Hidden);
-    settings.quick_terminal_toolbar = false;
+    settings.quick_terminal_toolbar = ToolbarBehavior::ShowOnHover;
+    assert_eq!(settings.to_json()["quick_terminal_toolbar"], "hover");
+    assert_eq!(Settings::parse_json(&settings.to_json()), settings);
+    settings.quick_terminal_toolbar = ToolbarBehavior::Hidden;
     assert!(settings.to_json().get("quick_terminal_toolbar").is_none());
-    assert!(!Settings::parse(r#"{"quick_terminal_toolbar":"false"}"#).quick_terminal_toolbar);
+    for raw in [json!(false), json!("false"), json!(1), Value::Null] {
+        assert_eq!(
+            Settings::parse_json(&json!({"quick_terminal_toolbar":raw})).quick_terminal_toolbar,
+            ToolbarBehavior::Hidden
+        );
+    }
+}
+
+#[test]
+fn quick_terminal_size_defaults_and_invalid_values_are_independent() {
+    let defaults = Settings::default().to_json();
+    for field in ["quick_terminal_width", "quick_terminal_height"] {
+        assert!(defaults.get(field).is_none());
+    }
+    for &width in QUICK_TERMINAL_SIZES {
+        let s = Settings { quick_terminal_width: width, quick_terminal_height: 75, ..Settings::default() };
+        assert_eq!(Settings::parse_json(&s.to_json()), s);
+    }
+    for invalid in [json!(-5), json!(0), json!(37), json!(101), json!(300), json!("80")] {
+        let s = Settings::parse_json(&json!({"quick_terminal_width": invalid,"quick_terminal_height": 80}));
+        assert_eq!((s.quick_terminal_width, s.quick_terminal_height), (50, 80));
+    }
 }
 
 #[test]

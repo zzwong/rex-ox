@@ -228,6 +228,29 @@ fn presenter_title_row(
         .children(right)
 }
 
+// Track the edge even when a connection message replaces the terminal stage.
+pub(super) fn quick_hover_input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
+    let this = cx.entity().downgrade();
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let moved = this.clone();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && !cx.has_active_drag() {
+                    let _ = moved.update(cx, |ws, cx| ws.toolbar_pointer_at(ev.position, window, cx));
+                }
+            });
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    let _ = this.update(cx, |ws, cx| ws.toolbar_pointer(None, window, cx));
+                }
+            });
+        },
+    )
+    .absolute()
+    .size(px(0.0))
+}
+
 pub(super) fn window_drag_input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
     let this = cx.entity().downgrade();
     canvas(
@@ -350,10 +373,13 @@ impl Workspace {
 
     pub(crate) fn over_folding_toolbar(&self, p: Point<Pixels>, window: &Window) -> bool {
         let layout = self.settings.toolbar_layout;
-        if self.is_quick_terminal()
-            || layout.has_sidebar()
-            || self.settings.toolbar_behavior == ToolbarBehavior::AlwaysShow
-        {
+        if self.is_quick_terminal() {
+            let y = p.y - super::frame::content_frame(window).top();
+            return self.settings.quick_terminal_toolbar == ToolbarBehavior::ShowOnHover
+                && y >= px(0.)
+                && y < px(TITLE_H * self.toolbar.reveal.value().clamp(0., 1.));
+        }
+        if layout.has_sidebar() || self.settings.toolbar_behavior == ToolbarBehavior::AlwaysShow {
             // No toolbar overlaps the stage.
             return false;
         }

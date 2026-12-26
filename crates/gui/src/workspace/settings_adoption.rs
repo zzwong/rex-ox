@@ -429,7 +429,7 @@ impl Workspace {
             return;
         }
         let old_opacity = self.window_opacity();
-        if next.changes_only_quick_appearance_from(&self.settings) {
+        if next.changes_only_quick_window_from(&self.settings) {
             let style_changed = self.settings.quick_terminal_style != next.quick_terminal_style;
             self.settings = next;
             if self.is_quick_terminal() {
