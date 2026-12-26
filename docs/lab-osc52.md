@@ -81,11 +81,12 @@ in the relay's welcome record.
 ## Results
 
 The wire runs used one fresh headless lab per pin on Linux x86-64 with
-Python 3.14.8, and 3.14.10 for the last three rows. The clients in this table
-are the two raw control peers, not the shipped frontends. Each count pair
-is A / B. The command above runs each build at one pin. For r69 through r72
-on 1.1.0-snapshot.3811 and r73 on 1.1.0-snapshot.3842, the probe used a
-lower pin in its `FIXTURES` table.
+Python 3.14.8, 3.14.10 for preview.4 through snapshot.3842 and 3.12 for
+snapshot.3905. The clients in this table are the two raw control peers,
+not the shipped frontends. Each count pair is A / B. The command above
+runs each build at one pin. For r69 through r72 on snapshot.3811 and r73
+on snapshot.3842, the probe used a lower pin in its `FIXTURES` table.
+On snapshot.3905, `wire_trial` ran directly at both pins.
 
 | Rex Server | Selected revision | Focused BEL | Background ST | BEL after data resume¹ | `clipboard_written` on write | Markers before `exec` | Markers after `exec` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -96,6 +97,7 @@ lower pin in its `FIXTURES` table.
 | `1.1.0-preview.4` | r69, default | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
 | `1.1.0-snapshot.3811` | r69–r72, capped; r73, default | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
 | `1.1.0-snapshot.3842` | r73, capped; r74, default | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
+| `1.1.0-snapshot.3905` | r74, capped; r75, default | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
 
 ¹ A saw the query live. Only B resumed. B received the query once after
 reconnect and kept its original stream nonce.

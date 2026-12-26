@@ -299,7 +299,7 @@ fn stable_server_selects_only_the_highest_qualified_revision() {
         let w = welcome(selected, 0, 31, "fixture", false);
         assert_eq!(parse_welcome(&w.to_string(), offer).unwrap().info.revision, selected, "cap {cap:?}");
     }
-    for cap in ["32", "39", "41", "47", "52", "55", "57", "65", "67", "68", "69", "70", "71", "72", "73", "74"] {
+    for cap in ["32", "39", "41", "47", "52", "55", "57", "65", "67", "68", "69", "70", "71", "72", "73", "74", "75"] {
         let stable = welcome(31, 0, 31, "fixture", false);
         assert_eq!(parse_welcome(&stable.to_string(), offered_revision(Some(cap))).unwrap().info.revision, 31);
     }
@@ -312,7 +312,9 @@ fn stable_server_selects_only_the_highest_qualified_revision() {
 #[test]
 fn newer_servers_select_the_highest_qualified_revision() {
     for (server_max, cap, selected) in [
-        (75, None, 74),
+        (76, None, 75),
+        (75, None, 75),
+        (75, Some("74"), 74),
         (74, None, 74),
         (74, Some("73"), 73),
         (73, None, 73),
@@ -365,12 +367,12 @@ fn newer_servers_select_the_highest_qualified_revision() {
         let w = welcome(selected, 0, server_max, "fixture", false);
         assert_eq!(parse_welcome(&w.to_string(), offer).unwrap().info.revision, selected, "cap {cap:?}");
     }
-    for cap in ["19", "75", "1000", "invalid"] {
-        assert_eq!(offered_revision(Some(cap)), 74);
+    for cap in ["19", "76", "1000", "invalid"] {
+        assert_eq!(offered_revision(Some(cap)), 75);
     }
-    let wrong = welcome(75, 0, 75, "fixture", false);
+    let wrong = welcome(76, 0, 76, "fixture", false);
     assert!(parse_welcome(&wrong.to_string(), offered_revision(None)).err().unwrap().is::<CompatibilityError>());
-    let below = welcome(73, 0, 74, "fixture", false);
+    let below = welcome(74, 0, 75, "fixture", false);
     assert!(parse_welcome(&below.to_string(), offered_revision(None)).err().unwrap().is::<CompatibilityError>());
 }
 
@@ -414,7 +416,7 @@ fn r19_only_welcome_reports_a_server_below_the_floor() {
     assert_eq!(unqualified_server_revision(&err), Some(19));
     let message = err.to_string();
     assert!(message.contains("server advertises r19–r19 and selected r19"));
-    assert!(message.contains("supports r20–r74"));
+    assert!(message.contains("supports r20–r75"));
     assert!(message.contains("Use a compatible Rex client or server build"));
 }
 
