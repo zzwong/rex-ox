@@ -328,18 +328,19 @@ check_target_build_jobs rex-ox-lab-target-v1-fallback 4
 
 # Count the old key format and fallback restores against the same budget.
 allowed=$(scripts/ci.sh cache-budget <<'JSON'
-{"total_count":5,"actions_caches":[
+{"total_count":4,"actions_caches":[
     {"key":"rex-ox-github-hosted-target-v2-one","size_in_bytes":1700000000},
     {"key":"rex-ox-github-hosted-target-v3-two","size_in_bytes":1700000000},
-    {"key":"rex-ox-debs-image","size_in_bytes":40000000},
-    {"key":"rex-ox-github-hosted-vt-v1-one","size_in_bytes":50000001},
+    {"key":"rex-ox-github-hosted-vt-v1-one","size_in_bytes":5000000},
     {"key":"other-cache","size_in_bytes":1000}]}
 JSON
 )
-[ "$allowed" = 'debs=true' ]
+[ "$allowed" = 'vt=true' ]
+allowed=$(echo '{"total_count":1,"actions_caches":[{"key":"rex-ox-x-vt-v1-one","size_in_bytes":50000001}]}' |
+    scripts/ci.sh cache-budget)
+[ "$allowed" = 'target=true' ]
 allowed=$(echo '{"total_count":0,"actions_caches":[]}' | scripts/ci.sh cache-budget)
 [ "$allowed" = 'target=true
-debs=true
 vt=true' ]
 [ -z "$(echo '{"total_count":101,"actions_caches":[]}' | scripts/ci.sh cache-budget)" ]
 echo 'ok   cache budget limits size and generation count and rejects a partial inventory'
@@ -386,7 +387,7 @@ export MISSING_PACKAGE=cmake
 export APT_LOG="$scratch/apt.log"
 cat >"$scratch/bin/dpkg-query" <<'EOF'
 #!/bin/sh
-case $* in *"$MISSING_PACKAGE") grep -qx local-install "$APT_LOG" || exit 1 ;; esac
+case $* in *"$MISSING_PACKAGE") exit 1 ;; esac
 printf 'install ok installed\n'
 EOF
 cat >"$scratch/bin/sudo" <<'EOF'
@@ -471,9 +472,6 @@ case $1 in
             *" --download-only $MISSING_PACKAGE ")
                 [ "$limit" = 8m ] || exit 2
                 echo download >>"$APT_LOG"
-                if [ -n "${CI_DEB_DIR:-}" ]; then
-                    echo fixture >"$CI_DEB_DIR/$MISSING_PACKAGE.deb"
-                fi
                 [ "${STALL:-}" != always ] || exit 124
                 [ "${STALL:-}" != once ] || [ "$(grep -c '^download$' "$APT_LOG")" -gt 1 ] || exit 124
                 ;;
@@ -484,13 +482,8 @@ case $1 in
         esac
         ;;
     apt-get)
-        case "$*" in
-            "apt-get -o Dir::Cache::archives=${CI_DEB_DIR:-/var/cache/apt/archives} install -y --no-install-recommends --no-download $MISSING_PACKAGE")
-                echo install >>"$APT_LOG" ;;
-            "apt-get install -y --no-install-recommends --no-download ${CI_DEB_DIR:-}/$MISSING_PACKAGE.deb")
-                echo local-install >>"$APT_LOG" ;;
-            *) exit 2 ;;
-        esac
+        [ "$*" = "apt-get install -y --no-install-recommends --no-download $MISSING_PACKAGE" ] || exit 2
+        echo install >>"$APT_LOG"
         ;;
     *) exit 2 ;;
 esac
@@ -513,12 +506,6 @@ check_packages() {
 ubuntu_fetch='update:archive.ubuntu.com+azure.archive.ubuntu.com+security.ubuntu.com'
 retried_fetch='update:us.archive.ubuntu.com'
 check_packages never 0 "$ubuntu_fetch download install"
-export CI_DEB_DIR="$scratch/debs"
-check_packages cold 0 "$ubuntu_fetch download install"
-check_packages warm 0 local-install
-echo damaged >>"$CI_DEB_DIR/$MISSING_PACKAGE.deb"
-check_packages corrupt 1 ''
-unset CI_DEB_DIR
 MISSING_PACKAGE=bubblewrap check_packages never 0 "$ubuntu_fetch download install" scripts
 check_packages once 0 "$ubuntu_fetch download rewrite $retried_fetch download install"
 check_packages always 124 "$ubuntu_fetch download rewrite $retried_fetch download"

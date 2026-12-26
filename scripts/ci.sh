@@ -232,7 +232,7 @@ fetch_packages() {
             -o Dir::Etc::sourceparts="$dir/parts" update || status=$?
     fi
     if [ "$status" -eq 0 ]; then
-        apt_fetch 8m -o "Dir::Cache::archives=$archives" install -y --no-install-recommends --download-only "$@" || status=$?
+        apt_fetch 8m install -y --no-install-recommends --download-only "$@" || status=$?
     fi
     rm -rf "$dir"
     return "$status"
@@ -257,18 +257,6 @@ cmd_packages() {
         return 0
     fi
     echo "installing:$missing"
-    archives=${CI_DEB_DIR:-/var/cache/apt/archives}
-    if [ -n "${CI_DEB_DIR:-}" ]; then
-        mkdir -p "$archives"
-        if [ -f "$archives/SHA256SUMS" ]; then
-            (cd "$archives" && sha256sum -- *.deb | cmp - SHA256SUMS)
-            sudo apt-get install -y --no-install-recommends --no-download "$archives"/*.deb
-            for package in $missing; do
-                [ "$(dpkg-query -W -f='${Status}' "$package")" = 'install ok installed' ] || return 1
-            done
-            return 0
-        fi
-    fi
     # shellcheck disable=SC2086
     set -- $missing
     if ! fetch_packages "$@"; then
@@ -284,10 +272,7 @@ cmd_packages() {
         done
         fetch_packages "$@"
     fi
-    if [ -n "${CI_DEB_DIR:-}" ]; then
-        (cd "$archives" && sha256sum -- *.deb >SHA256SUMS)
-    fi
-    sudo apt-get -o "Dir::Cache::archives=$archives" install -y --no-install-recommends --no-download "$@"
+    sudo apt-get install -y --no-install-recommends --no-download "$@"
 }
 
 # Installs what rust-toolchain.toml pins, with the minimal profile: its
@@ -410,7 +395,7 @@ entries = page["actions_caches"]
 if len(entries) != page["total_count"]:
     print("::warning::Incomplete cache inventory; skipping saves.", file=sys.stderr)
     sys.exit(0)
-for kind, limit in (("target", 2250), ("debs", 150), ("vt", 50)):
+for kind, limit in (("target", 2250), ("vt", 50)):
     pattern = rf"rex-ox-(?:.+-)?{kind}-"
     sizes = [row["size_in_bytes"] for row in entries if re.match(pattern, row["key"])]
     if len(sizes) < 2 and sum(sizes) <= limit * 1_000_000:
