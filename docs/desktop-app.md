@@ -775,7 +775,9 @@ Under **Settings > Interface > Quick Terminal Window**, you can change
 Quick Terminal without changing your ordinary workspaces:
 
 - Turn on **Toolbar** to show a drag area, **Command Palette** and **Hide
-  Quick Terminal** above the panes. It is off by default.
+  Quick Terminal** above the panes. It is off by default. Choose **Focus
+  Toolbar Tabs** from the palette to focus the first button. Tab and
+  Shift+Tab move between buttons. Escape returns focus to the pane.
 - **Style** selects **Auto**, **Light** or **Dark**. **Pane style** selects
   **Comfortable** or **Compact** spacing. **Transparency** sets window
   opacity from 30% to 100%. Choose **Inherit** to follow the corresponding
