@@ -232,9 +232,17 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn pane_style(&self) -> crate::settings::PaneStyle {
+        if self.is_quick_terminal() {
+            self.settings.quick_terminal_pane_style.unwrap_or(self.settings.pane_style)
+        } else {
+            self.settings.pane_style
+        }
+    }
+
     /// Space between the panes, around them and inside a float's edge.
     pub fn gap(&self) -> f32 {
-        match self.settings.pane_style {
+        match self.pane_style() {
             crate::settings::PaneStyle::Comfortable => crate::stage::GAP,
             crate::settings::PaneStyle::Compact => crate::stage::GAP_COMPACT,
         }

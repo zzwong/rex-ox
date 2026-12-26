@@ -161,6 +161,110 @@ fn quick_toolbar_reserves_one_top_row_only_in_the_quick_window() {
 }
 
 #[test]
+fn quick_terminal_appearance_changes_only_quick_rendering_and_inherits_live() {
+    use crate::{
+        settings::{AnimationStyle, ColorScheme, PaneStyle},
+        theme::alpha,
+        workspace::tests::{install_test_switch, mark_test_attached, pin_test_quick_tab},
+    };
+    use gpui_kit::AppContext as _;
+    use serde_json::json;
+
+    fixture("quick_terminal_appearance_changes_only_quick_rendering_and_inherits_live", |main, app| {
+        let initial = Settings::update_committed(|s| {
+            s.color_scheme = ColorScheme::Light;
+            s.theme_light = Some("Paper".into());
+            s.theme_dark = Some("Kiln".into());
+            s.tint_with_theme = false;
+            s.opacity = 0.8;
+            s.animation_style = AnimationStyle::Off;
+            s.inactive_surface_opacity = 100;
+            s.fade_inactive_windows = false;
+            s.quick_terminal_style = Some(ColorScheme::Dark);
+            s.quick_terminal_pane_style = Some(PaneStyle::Compact);
+            s.quick_terminal_opacity = Some(0.6);
+        })
+        .unwrap();
+        app.update(|cx| {
+            main.update(cx, |ws, window, cx| ws.apply_settings_from_window(initial.clone(), window, cx)).unwrap();
+        });
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        app.update(|cx| {
+            for handle in [main, quick] {
+                handle.update(cx, |ws, _, cx| {
+                    mark_test_attached(ws);
+                    let view = json!({"session_id":"lab", "revision":1, "active_window_id":"w", "windows":[{
+                        "window_id":"w", "focused_block_id":"a", "layers":[{
+                            "layer_id":"base", "kind":"tiled", "blocks":[{"block_id":"a"}], "layout":{"block_id":"a"}
+                        }]
+                    }]});
+                    assert!(install_test_switch(ws, "lab", view, cx));
+                    if ws.is_quick_terminal() {
+                        pin_test_quick_tab(ws);
+                    }
+                }).unwrap();
+            }
+        });
+        let check = |app: &mut TestApp, handle: Handle, dark, gap, opacity| {
+            app.update(|cx| {
+                let (frame, quads) = cx
+                    .update_window(handle.into(), |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        (crate::chrome::visible_frame(window), window.painted_quads())
+                    })
+                    .unwrap();
+                let ws = handle.read(cx).unwrap();
+                assert_eq!(ws.theme.dark, dark);
+                assert_eq!(ws.base_interface_theme().dark, dark);
+                assert_eq!(ws.pane_style(), gap);
+                if ws.is_quick_terminal() {
+                    assert_eq!(ws.surface.stage_area, frame.inset(px(ws.gap())));
+                }
+                let has_fill = |ink| quads.iter().any(|quad| quad.background.as_solid() == Some(ink));
+                assert!(has_fill(alpha(ws.base_interface_theme().chrome, opacity)), "window chrome opacity");
+                assert!(has_fill(alpha(ws.theme.bg, opacity)), "pane paper opacity");
+            });
+        };
+        check(app, main, false, PaneStyle::Comfortable, 0.8);
+        check(app, quick, true, PaneStyle::Compact, 0.6);
+
+        let apply = |app: &mut TestApp, next: Settings| {
+            app.update(|cx| {
+                for handle in [main, quick] {
+                    handle
+                        .update(cx, |ws, window, cx| ws.apply_settings_from_window(next.clone(), window, cx))
+                        .unwrap();
+                }
+            });
+        };
+        let changed = Settings::update_committed(|s| s.opacity = 0.9).unwrap();
+        apply(app, changed);
+        check(app, main, false, PaneStyle::Comfortable, 0.9);
+        check(app, quick, true, PaneStyle::Compact, 0.6);
+
+        let inherited = Settings::update_committed(|s| {
+            s.quick_terminal_style = None;
+            s.quick_terminal_pane_style = None;
+            s.quick_terminal_opacity = None;
+        })
+        .unwrap();
+        apply(app, inherited);
+        check(app, quick, false, PaneStyle::Comfortable, 0.9);
+
+        let changed = Settings::update_committed(|s| {
+            s.color_scheme = ColorScheme::Dark;
+            s.pane_style = PaneStyle::Compact;
+            s.opacity = 0.7;
+        })
+        .unwrap();
+        apply(app, changed);
+        check(app, main, true, PaneStyle::Compact, 0.7);
+        check(app, quick, true, PaneStyle::Compact, 0.7);
+    });
+}
+
+#[test]
 fn denied_initial_focus_never_arms_blur() {
     fixture("denied_initial_focus_never_arms_blur", |_, app| {
         app.update(|cx| {

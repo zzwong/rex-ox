@@ -488,6 +488,24 @@ impl Settings {
         );
         set_or_remove(
             map,
+            "quick_terminal_style",
+            self.quick_terminal_style.is_some(),
+            json!(self.quick_terminal_style.map(ColorScheme::key)),
+        );
+        set_or_remove(
+            map,
+            "quick_terminal_pane_style",
+            self.quick_terminal_pane_style.is_some(),
+            json!(self.quick_terminal_pane_style.map(PaneStyle::key)),
+        );
+        set_or_remove(
+            map,
+            "quick_terminal_opacity",
+            self.quick_terminal_opacity.is_some(),
+            json!(self.quick_terminal_opacity.map(|o| (f64::from(o) * 100.0).round() / 100.0)),
+        );
+        set_or_remove(
+            map,
             "animation_style",
             self.animation_style != def.animation_style,
             json!(self.animation_style.key()),

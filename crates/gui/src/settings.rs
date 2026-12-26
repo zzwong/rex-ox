@@ -299,8 +299,11 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "preserve_sidebar_width",
     "quick_terminal_close_on_blur",
     "quick_terminal_host",
+    "quick_terminal_opacity",
     "quick_terminal_open_on",
+    "quick_terminal_pane_style",
     "quick_terminal_pin_to",
+    "quick_terminal_style",
     "quick_terminal_toolbar",
     "recent_paths",
     "remote_control",
@@ -432,6 +435,9 @@ pub struct Settings {
     pub quick_terminal_close_on_blur: bool,
     pub quick_terminal_open_on: QuickTerminalDisplay,
     pub quick_terminal_pin_to: QuickTerminalPin,
+    pub quick_terminal_style: Option<ColorScheme>,
+    pub quick_terminal_pane_style: Option<PaneStyle>,
+    pub quick_terminal_opacity: Option<f32>,
     pub animation_style: AnimationStyle,
     pub icon_style: IconStyle,
     pub tabs_fill_space: bool,
@@ -602,6 +608,9 @@ impl Default for Settings {
             quick_terminal_close_on_blur: true,
             quick_terminal_open_on: QuickTerminalDisplay::default(),
             quick_terminal_pin_to: QuickTerminalPin::default(),
+            quick_terminal_style: None,
+            quick_terminal_pane_style: None,
+            quick_terminal_opacity: None,
             animation_style: AnimationStyle::default(),
             icon_style: IconStyle::default(),
             tabs_fill_space: false,
@@ -777,6 +786,10 @@ impl Settings {
             v["quick_terminal_open_on"].as_str().and_then(QuickTerminalDisplay::parse).unwrap_or_default();
         s.quick_terminal_pin_to =
             v["quick_terminal_pin_to"].as_str().and_then(QuickTerminalPin::parse).unwrap_or_default();
+        s.quick_terminal_style = v["quick_terminal_style"].as_str().and_then(ColorScheme::parse);
+        s.quick_terminal_pane_style = v["quick_terminal_pane_style"].as_str().and_then(PaneStyle::parse);
+        s.quick_terminal_opacity =
+            v["quick_terminal_opacity"].as_f64().map(|o| (o as f32).clamp(*OPACITY.start(), *OPACITY.end()));
         s.animation_style = v["animation_style"].as_str().and_then(AnimationStyle::parse).unwrap_or_default();
         s.icon_style = v["icon_style"].as_str().and_then(IconStyle::parse).unwrap_or_default();
         s.tabs_fill_space = v["tabs_fill_space"].as_bool().unwrap_or(s.tabs_fill_space);
@@ -952,6 +965,18 @@ impl Settings {
         }
         let mut previous = previous.clone();
         previous.tint_with_theme = self.tint_with_theme;
+        *self == previous
+    }
+
+    pub(crate) fn changes_only_quick_appearance_from(&self, previous: &Self) -> bool {
+        let choices = (self.quick_terminal_style, self.quick_terminal_pane_style, self.quick_terminal_opacity);
+        if choices
+            == (previous.quick_terminal_style, previous.quick_terminal_pane_style, previous.quick_terminal_opacity)
+        {
+            return false;
+        }
+        let mut previous = previous.clone();
+        (previous.quick_terminal_style, previous.quick_terminal_pane_style, previous.quick_terminal_opacity) = choices;
         *self == previous
     }
 

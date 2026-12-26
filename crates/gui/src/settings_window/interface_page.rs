@@ -12,8 +12,8 @@ use crate::icons::{IconName, compact};
 
 use crate::{
     settings::{
-        ClosePolicy, IconStyle, LastTabClosing, QuickTerminalDisplay, QuickTerminalHost, QuickTerminalPin, Settings,
-        SidebarSwipeMode, SidebarTextSize, ToolbarBehavior, ToolbarLayout,
+        ClosePolicy, IconStyle, LastTabClosing, OPACITY, QuickTerminalDisplay, QuickTerminalHost, QuickTerminalPin,
+        Settings, SidebarSwipeMode, SidebarTextSize, ToolbarBehavior, ToolbarLayout,
     },
     theme::{Theme, color},
 };
@@ -617,6 +617,32 @@ impl SettingsWindow {
         col.child(self.quick_terminal_sections(theme, cx)).into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn quick_appearance_dropdown<T: Copy + PartialEq + 'static>(
+        &self,
+        (id, menu_id): (&'static str, &'static str),
+        label: &str,
+        selected: Option<T>,
+        values: impl Iterator<Item = T>,
+        value_label: impl Fn(T) -> String,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+        set: impl Fn(&mut Self, Option<T>) + 'static,
+    ) -> Div {
+        let menu = self.menu_is_open(menu_id).then(|| {
+            let values: Vec<_> = std::iter::once(None).chain(values.map(Some)).collect();
+            let labels: Vec<_> = values.iter().map(|v| v.map_or_else(|| "Inherit".into(), &value_label)).collect();
+            let items: Vec<_> =
+                labels.iter().zip(&values).map(|(name, value)| (name.as_str(), *value == selected)).collect();
+            self.render_option_menu(menu_id, &items, theme, cx, move |sw, index, _, cx| {
+                set(sw, values[index]);
+                sw.save_and_notify(cx);
+            })
+        });
+        let current = selected.map_or_else(|| "Inherit".into(), value_label);
+        kit::dropdown(self.popup_trigger(id, label, &current, menu_id, theme, cx), menu)
+    }
+
     fn quick_terminal_sections(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let choice = &self.data.quick_terminal_host;
         let options = quick_host_options(&self.data);
@@ -720,7 +746,7 @@ impl SettingsWindow {
                 kit::disabled_subtitle(Some("Wayland chooses the window position.")),
             )
         };
-        let opacity = format!("{:.0}% opacity", self.data.opacity * 100.0);
+        let min_opacity_tenths = (*OPACITY.start() * 10.0).round() as i32;
         let window_rows = vec![
             self.row("Open on", Some(&display_help), display, theme).into_any_element(),
             self.row(
@@ -748,19 +774,51 @@ impl SettingsWindow {
                 theme,
             )
             .into_any_element(),
-            self.disabled_row("Style", None, kit::disabled_popup("if-quick-style", "Style", "Inherit", theme), theme)
-                .into_any_element(),
-            self.disabled_row(
-                "Pane style",
-                None,
-                kit::disabled_popup("if-quick-pane", "Pane style", self.data.pane_style.label(), theme),
+            self.row(
+                "Style",
+                Some("Use Color scheme or choose a different appearance for Quick Terminal."),
+                self.quick_appearance_dropdown(
+                    ("if-quick-style", "if-quick-style-menu"),
+                    "Style",
+                    self.data.quick_terminal_style,
+                    ColorScheme::ALL.iter().copied(),
+                    |value| value.label().to_owned(),
+                    theme,
+                    cx,
+                    |sw, value| sw.data.quick_terminal_style = value,
+                ),
                 theme,
             )
             .into_any_element(),
-            self.disabled_row(
+            self.row(
+                "Pane style",
+                Some("Use the spacing set under Panes or choose different spacing for Quick Terminal."),
+                self.quick_appearance_dropdown(
+                    ("if-quick-pane", "if-quick-pane-menu"),
+                    "Pane style",
+                    self.data.quick_terminal_pane_style,
+                    PaneStyle::ALL.iter().copied(),
+                    |value| value.label().to_owned(),
+                    theme,
+                    cx,
+                    |sw, value| sw.data.quick_terminal_pane_style = value,
+                ),
+                theme,
+            )
+            .into_any_element(),
+            self.row(
                 "Transparency",
-                None,
-                kit::disabled_popup("if-quick-opacity", "Transparency", &opacity, theme),
+                Some("Use Window opacity or choose how much of the desktop shows through Quick Terminal."),
+                self.quick_appearance_dropdown(
+                    ("if-quick-opacity", "if-quick-opacity-menu"),
+                    "Transparency",
+                    self.data.quick_terminal_opacity,
+                    (min_opacity_tenths..=10).rev().map(|n| n as f32 / 10.0),
+                    |value| format!("{:.0}% opacity", value * 100.0),
+                    theme,
+                    cx,
+                    |sw, value| sw.data.quick_terminal_opacity = value,
+                ),
                 theme,
             )
             .into_any_element(),

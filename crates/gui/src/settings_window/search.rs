@@ -194,9 +194,19 @@ pub const ROWS: &[Row] = &[
         "Hide during screen sharing",
         "Window may be captured · Not on Linux yet",
     ),
-    row(INTERFACE, Some("Quick Terminal Window"), "Style", "Inherit · Not on Linux yet"),
-    row(INTERFACE, Some("Quick Terminal Window"), "Pane style", "Inherit pane spacing · Not on Linux yet"),
-    row(INTERFACE, Some("Quick Terminal Window"), "Transparency", "Inherit window opacity · Not on Linux yet"),
+    row(INTERFACE, Some("Quick Terminal Window"), "Style", "Inherit Color scheme, or choose Auto, Light or Dark"),
+    row(
+        INTERFACE,
+        Some("Quick Terminal Window"),
+        "Pane style",
+        "Inherit pane spacing, or choose Comfortable or Compact",
+    ),
+    row(
+        INTERFACE,
+        Some("Quick Terminal Window"),
+        "Transparency",
+        "Inherit Window opacity, or choose 30% to 100% opacity",
+    ),
     row(
         Page::Tabs,
         Some("Tab behavior"),
@@ -1278,8 +1288,7 @@ mod tests {
         let disabled: Vec<_> = body.split(".disabled_row(").skip(1).filter_map(first_literal).collect();
         let labels = labels_on(INTERFACE);
         for hit in &hits {
-            let unavailable =
-                !matches!(hit.title.as_str(), "Host" | "Close when focus is lost" | "Open on" | "Toolbar" | "Pin to");
+            let unavailable = matches!(hit.title.as_str(), "Shortcut" | "Hide during screen sharing");
             assert_eq!(disabled.contains(&hit.mark), unavailable, "{}", hit.title);
             assert_eq!(hit.detail.contains("Not on Linux yet"), unavailable, "{}", hit.title);
             assert_eq!(labels.iter().filter(|label| **label == hit.mark).count(), 1);

@@ -5,12 +5,13 @@ use rex_core::session;
 use serde_json::{Value, json};
 
 use super::{
-    Msg, Workspace,
+    Msg, Workspace, WorkspaceRole,
     ordered_queue::{Ordered, OrderedTx},
 };
 use crate::{
     attachments::ShownLease,
     desktop_a11y::SystemContrast,
+    settings::Settings,
     theme::{Theme, alpha, color},
 };
 
@@ -109,9 +110,37 @@ impl ThemeDelivery {
     }
 }
 
+impl WorkspaceRole {
+    pub(super) fn display_dark(self, settings: &Settings, system_dark: bool) -> bool {
+        let scheme = if self == Self::Quick {
+            settings.quick_terminal_style.unwrap_or(settings.color_scheme)
+        } else {
+            settings.color_scheme
+        };
+        scheme.as_appearance().unwrap_or(system_dark)
+    }
+
+    pub(super) fn display_theme_override(self, settings: &Settings, system_dark: bool) -> Option<Theme> {
+        let dark = self.display_dark(settings, system_dark);
+        // Only the display changes; server defaults and shared component colors stay general.
+        (dark != settings.effective_dark(system_dark)).then(|| settings.themes().theme(dark))
+    }
+}
+
 impl Workspace {
-    /// Gives each terminal the app's colors, so programs that ask for the
-    /// background get the one they're drawn on.
+    fn display_dark(&self) -> bool {
+        self.role.display_dark(&self.settings, self.system_dark)
+    }
+
+    pub(crate) fn window_opacity(&self) -> f32 {
+        if self.is_quick_terminal() {
+            self.settings.quick_terminal_opacity.unwrap_or(self.settings.opacity)
+        } else {
+            self.settings.opacity
+        }
+    }
+
+    /// Gives programs the shared terminal defaults when they query colors.
     pub(super) fn send_theme(&mut self) {
         let Some(tx) = &self.ordered_tx else { return };
         let connection = self.accepted_epoch();
@@ -148,11 +177,15 @@ impl Workspace {
     }
 
     pub(crate) fn system_appearance_changed(&mut self, dark: bool, cx: &mut Context<Self>) {
+        let old_display_dark = self.display_dark();
         self.system_dark = dark;
         if self.appearance.is_none() {
             let theme = self.settings.active_theme(dark);
             self.set_theme(theme, cx);
             self.refresh_theme_picker(cx);
+        } else if old_display_dark != self.display_dark() {
+            self.refresh_display_theme(cx);
+            cx.notify();
         }
     }
 
@@ -161,6 +194,8 @@ impl Workspace {
         let theme = self.settings.active_theme(self.system_dark);
         if theme != self.saved_theme {
             self.set_theme(theme, cx);
+        } else if self.display_dark() != self.settings.effective_dark(self.system_dark) {
+            self.refresh_display_theme(cx);
         }
     }
 
@@ -171,6 +206,8 @@ impl Workspace {
             && !self.saved_theme.same_colors(&slot.theme, self.settings.extended_palette_enabled(dark))
         {
             self.set_theme(slot.theme.clone(), cx);
+        } else if self.display_dark() != dark {
+            self.refresh_display_theme(cx);
         }
         self.refresh_theme_picker(cx);
     }
@@ -198,20 +235,16 @@ impl Workspace {
     }
 
     pub(crate) fn base_interface_theme(&self) -> Theme {
-        self.theme.for_interface(self.settings.tint_with_theme, self.settings.effective_dark(self.system_dark))
+        self.theme.for_interface(self.settings.tint_with_theme, self.display_dark())
     }
 
     pub(crate) fn interface_theme(&self) -> Theme {
-        self.theme.for_interface_with_contrast(
-            self.settings.tint_with_theme,
-            self.settings.effective_dark(self.system_dark),
-            self.high_contrast,
-        )
+        self.theme.for_interface_with_contrast(self.settings.tint_with_theme, self.display_dark(), self.high_contrast)
     }
 
     /// Whether bold text in this window's terminals uses bright colors now.
     pub(super) fn bold_bright(&self) -> bool {
-        self.settings.bold_bright.applies(self.settings.effective_dark(self.system_dark))
+        self.settings.bold_bright.applies(self.display_dark())
     }
 
     pub(super) fn refresh_display_theme(&mut self, cx: &mut Context<Self>) {
@@ -220,8 +253,17 @@ impl Workspace {
         for (_, mut t) in self.terminals.present_each() {
             rebold |= t.set_bold_bright(bold_bright);
         }
-        let theme = display_theme(&self.saved_theme, self.picker_theme.as_ref(), EditorThemePreview::get(cx));
-        let slot = self.saved_defaults.extended_slot_enabled;
+        let local_theme = self.role.display_theme_override(&self.settings, self.system_dark);
+        let theme = display_theme(
+            local_theme.as_ref().unwrap_or(&self.saved_theme),
+            self.picker_theme.as_ref(),
+            EditorThemePreview::get(cx),
+        );
+        let slot = if local_theme.is_some() {
+            self.settings.extended_palette_enabled(self.display_dark())
+        } else {
+            self.saved_defaults.extended_slot_enabled
+        };
         if *theme == self.theme && slot == self.display_defaults.extended_slot_enabled {
             if rebold {
                 self.refresh_parked_frames();

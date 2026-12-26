@@ -275,7 +275,7 @@ impl Render for Workspace {
             (stage::pane_area_insets(layout, self.settings.pane_style).top, crate::header::HEADER, 1.0)
         };
         self.toolbar.header_buttons = [None; 2];
-        let edges = frame::stage_edges(self.settings.pane_style);
+        let edges = frame::stage_edges(self.pane_style());
         let content = frame::content_frame(window);
         let mut overlays = Vec::new();
         let controls = if transient_buttons { &interface } else { normal };
@@ -386,7 +386,7 @@ impl Render for Workspace {
 
         // The chrome gives way to the desktop when the window is translucent;
         // overlays on top of it stay solid so their text stays readable.
-        let opacity = self.settings.opacity;
+        let opacity = self.window_opacity();
         let terminal_tab = self.surface.focus.is_focused(window)
             && self.ssh_ask.is_none()
             && self.surface.menu.is_none()

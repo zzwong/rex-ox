@@ -68,6 +68,47 @@ fn last_tab_closing_defaults_to_close_and_saves_only_the_edit() {
 }
 
 #[test]
+fn quick_terminal_appearance_overrides_merge_and_reset_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let base = Settings::parse(r#"{"color_scheme":"dark","pane_style":"compact","opacity":0.8}"#);
+    base.save_changes_to_path(&Settings::default(), &path).unwrap();
+    let quick = Settings {
+        quick_terminal_style: Some(ColorScheme::Auto),
+        quick_terminal_pane_style: Some(PaneStyle::Comfortable),
+        quick_terminal_opacity: Some(1.0),
+        ..base.clone()
+    };
+    let ordinary = Settings { color_scheme: ColorScheme::Light, opacity: 0.9, ..base.clone() };
+    ordinary.save_changes_to_path(&base, &path).unwrap();
+    let merged = quick.save_changes_to_path(&base, &path).unwrap();
+    assert_eq!(merged, Settings { color_scheme: ColorScheme::Light, opacity: 0.9, ..quick.clone() });
+    let raw = raw_settings(&path);
+    assert_eq!(raw["quick_terminal_style"], "auto");
+    assert_eq!(raw["quick_terminal_pane_style"], "comfortable");
+    assert_eq!(raw["quick_terminal_opacity"], 1.0);
+
+    assert_eq!(base.save_changes_to_path(&quick, &path).unwrap(), ordinary);
+    let raw = raw_settings(&path);
+    for key in ["quick_terminal_style", "quick_terminal_pane_style", "quick_terminal_opacity"] {
+        assert!(raw.get(key).is_none(), "{key} must be absent when inherited");
+    }
+}
+
+#[test]
+fn quick_terminal_appearance_uses_inheritance_for_unset_or_invalid_values() {
+    for raw in [
+        "{}",
+        r#"{"quick_terminal_style":null,"quick_terminal_pane_style":null,"quick_terminal_opacity":null}"#,
+        r#"{"quick_terminal_style":"unknown","quick_terminal_pane_style":false,"quick_terminal_opacity":"opaque"}"#,
+    ] {
+        assert_eq!(Settings::parse(raw), Settings::default());
+    }
+    assert_eq!(Settings::parse(r#"{"quick_terminal_opacity":0.1}"#).quick_terminal_opacity, Some(0.3));
+    assert_eq!(Settings::parse(r#"{"quick_terminal_opacity":2}"#).quick_terminal_opacity, Some(1.0));
+}
+
+#[test]
 fn new_quick_switcher_round_trips_separately_from_the_retired_key() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
