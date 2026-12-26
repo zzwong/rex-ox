@@ -62,22 +62,23 @@ select_run() {
                ((.status == "completed" and .conclusion == "success") or
                 ($pin and (.status == "queued" or .status == "in_progress") and .conclusion == null)) and
                (.run_started_at | fromdateiso8601) < $dispatched) |
-        [.id, .run_attempt, .run_number] | @tsv'
+        [.id, .run_attempt, .run_started_at, .run_number] | @tsv'
 }
 
 latest() {
     api --paginate --slurp "$actions/workflows/ci.yml/runs?per_page=100&event=push&head_sha=$sha" | select_run
 }
 binding=$(latest) || refuse 'Check the latest CI push run for this tag and commit. Its attempt must start before dispatch and pass before signing.'
-IFS=$'\t' read -r run attempt _ <<< "$binding"
+IFS=$'\t' read -r run attempt started _ <<< "$binding"
 if [[ $# == 4 && ($run != "$admitted_run" || $attempt != "$admitted_attempt") ]]; then
     refuse 'Tag CI changed after admission. Dispatch a new candidate.'
 fi
 
 # Pinning lets native compilation start, but only the full check can authorize manifests.
 if ! $pin; then
+    # GitHub gives a job that did not run again the new attempt number, but keeps its old start time.
     api --paginate --slurp "$actions/runs/$run/attempts/$attempt/jobs?per_page=100" |
-    jq -es --argjson run "$run" --argjson attempt "$attempt" --arg sha "$sha" '
+    jq -es --argjson run "$run" --argjson attempt "$attempt" --arg started "$started" --arg sha "$sha" '
         if length != 1 then error("Expected one API response") else .[0] end |
         .[0].total_count as $count |
         if type != "array" or length == 0 or
@@ -87,6 +88,7 @@ if ! $pin; then
             select((map(.name) | sort) == ["checks", "dependencies"] and
                 all(.[]; .run_id == $run and .head_sha == $sha and
                     ((has("run_attempt") | not) or .run_attempt == $attempt) and
+                    (.started_at | fromdateiso8601) >= ($started | fromdateiso8601) and
                     .status == "completed" and .conclusion == "success" and (.completed_at | fromdateiso8601 > 0)))
         end' >/dev/null || refuse 'The CI attempt must pass both checks and dependencies. A success carried over from an earlier attempt does not count.'
 fi

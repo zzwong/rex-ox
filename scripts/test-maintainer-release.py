@@ -1477,7 +1477,7 @@ class TagCITests(ScratchTest):
     def setUp(self):
         super().setUp()
         self.jobs = [dict(name=name, run_id=123, run_attempt=2, head_sha=self.sha, status="completed",
-                          conclusion="success", completed_at="2026-01-01T00:00:01Z")
+                          conclusion="success", started_at="2026-01-01T00:00:00Z", completed_at="2026-01-01T00:00:01Z")
                      for name in ("checks", "dependencies")]
         dispatch = {"id": 321, "head_sha": self.sha, "event": "workflow_dispatch", "created_at": "2026-01-01T00:00:02Z",
                     "run_started_at": "2026-01-01T00:00:04Z", "run_attempt": 2}
@@ -1558,7 +1558,7 @@ esac
 
     def test_requires_both_successful_jobs_from_that_attempt(self):
         for job in ({"status": "queued", "conclusion": None}, {"conclusion": "failure"}, {"conclusion": "skipped"},
-                    {"conclusion": "cancelled"}, {"completed_at": None}, {"run_attempt": 3}, {"run_attempt": None},
+                    {"conclusion": "cancelled"}, {"completed_at": None}, {"started_at": None}, {"run_attempt": 3}, {"run_attempt": None},
                     {"run_id": 124}, {"head_sha": "b" * 40}):
             with self.subTest(job=job):
                 self.env["CI_JOBS"] = self.pages("jobs", [self.jobs[0], self.jobs[1] | job])
@@ -1568,9 +1568,11 @@ esac
             self.assertIn("pass both checks and dependencies", self.check_ci(success=False).stderr)
 
     def test_refuses_a_successful_job_carried_over_from_an_earlier_attempt(self):
-        self.env["CI_JOBS"] = self.pages("jobs", [self.jobs[0], self.jobs[1] | {"run_attempt": 1}])
-        result = self.check_ci(success=False)
-        self.assertIn("A success carried over from an earlier attempt does not count.", result.stderr)
+        for job in ({"run_attempt": 1}, {"started_at": "2025-12-31T23:59:59Z"}):
+            with self.subTest(job=job):
+                self.env["CI_JOBS"] = self.pages("jobs", [self.jobs[0], self.jobs[1] | job])
+                result = self.check_ci(success=False)
+                self.assertIn("A success carried over from an earlier attempt does not count.", result.stderr)
 
     def test_reconfirms_latest_run_and_attempt_before_emitting(self):
         for update in ({"run_attempt": 3}, {"run_attempt": 3, "status": "queued", "conclusion": None},
@@ -1695,6 +1697,7 @@ class SigningTests(ScratchTest):
                      "CI_CURRENT": json.dumps(ci), "CI_LIST": TagCITests.pages("workflow_runs", [ci]),
                      "CI_JOBS": TagCITests.pages("jobs", [dict(name=name, run_id=123, run_attempt=2, head_sha=self.sha,
                                                               status="completed", conclusion="success",
+                                                              started_at="2026-01-01T00:00:00Z",
                                                               completed_at="2026-01-01T00:00:01Z")
                                                          for name in ("checks", "dependencies")])}
         self.make_archive()
@@ -2107,7 +2110,8 @@ PY
         self.responses[query] = [dict(total_count=1, workflow_runs=[ci])]
         self.responses[self.ci] = ci
         ci_jobs = [dict(name=name, run_id=123, run_attempt=4, head_sha=self.approved, status="completed", conclusion="success",
-                        completed_at="2026-01-01T00:00:01Z") for name in ("checks", "dependencies")]
+                        started_at="2026-01-01T00:00:00Z", completed_at="2026-01-01T00:00:01Z")
+                   for name in ("checks", "dependencies")]
         self.responses[f"--paginate --slurp {self.ci}/attempts/4/jobs?per_page=100"] = [dict(total_count=2, jobs=ci_jobs)]
         self.save_responses()
 
