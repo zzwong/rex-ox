@@ -331,18 +331,11 @@ impl PresenterWindow {
             return;
         }
         let code = terminal_keys::down_code();
-        let scoped_repeat = code.is_some_and(|code| {
-            if event.is_held {
-                self.shortcuts.scoped_keys.contains(&code)
-            } else {
-                self.shortcuts.scoped_keys.remove(&code);
-                false
-            }
-        });
+        let pane_repeat = code.is_some_and(|code| self.shortcuts.pane_repeat(code, event));
         let k = &event.keystroke;
         self.typed = None;
         let composing = self.empty_preedit.owns_key(k, self.marked.is_some());
-        if !composing && self.shortcut(event, scoped_repeat, window, cx) {
+        if !composing && self.shortcut(event, pane_repeat, window, cx) {
             window.prevent_default();
             cx.stop_propagation();
             return;
@@ -354,6 +347,11 @@ impl PresenterWindow {
         if surface.update(&self.owner, cx, |ws, cx| ws.pause_pane_key(event, window, cx)) == Some(true) {
             self.shortcuts.reserve_repeats(event);
             return;
+        }
+        if !event.is_held
+            && let Some(code) = code
+        {
+            self.shortcuts.pane_press(code, event);
         }
         self.last_pane_key = Some(Instant::now());
         let starting_composition = composing && self.composition.is_none();
@@ -409,7 +407,7 @@ impl PresenterWindow {
 
     pub(super) fn key_up(&mut self, _: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some((code, mods)) = terminal_keys::up_info() else { return };
-        self.shortcuts.scoped_keys.remove(&code);
+        self.shortcuts.release(code);
         let Some(owner) = self.owner.upgrade() else { return };
         let surface = SurfaceKey::Presenter(self.token);
         if !owner.update(cx, |ws, _| ws.hold_directional_release(surface, code, mods))

@@ -1,8 +1,8 @@
 //! Shortcuts in a presenter may only use addresses from that surface.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
-use gpui_kit::{AnyElement, Context, KeyDownEvent, Window, div, prelude::*};
+use gpui_kit::{AnyElement, Context, KeyDownEvent, Modifiers, Window, div, prelude::*};
 use rex_core::session::create::Direction;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -25,19 +25,45 @@ use crate::{
 pub(super) struct Shortcuts {
     keymap: KeyState,
     repeat: Option<(String, Option<Command>)>,
-    pub(super) scoped_keys: HashSet<u32>,
+    pane_keys: HashMap<u32, PanePress>,
+}
+
+enum PanePress {
+    Scoped,
+    Ordinary(Modifiers),
 }
 
 impl Shortcuts {
-    /// A key can stay down while the window is inactive, so a scoped press keeps its repeats.
+    /// A key can stay down while the window is inactive.
     pub(super) fn clear(&mut self) {
-        let scoped_keys = std::mem::take(&mut self.scoped_keys);
-        *self = Self { scoped_keys, ..Self::default() };
+        self.keymap = KeyState::default();
+        self.repeat = None;
+    }
+
+    pub(super) fn release(&mut self, code: u32) {
+        self.pane_keys.remove(&code);
+    }
+
+    pub(super) fn pane_repeat(&mut self, code: u32, event: &KeyDownEvent) -> bool {
+        if !event.is_held {
+            self.release(code);
+            return false;
+        }
+        match self.pane_keys.get(&code) {
+            Some(PanePress::Scoped) => true,
+            // An unchanged ordinary repeat can finish a sequence, but never start a shortcut.
+            Some(PanePress::Ordinary(mods)) => self.keymap.pending.is_empty() || *mods != event.keystroke.modifiers,
+            None => false,
+        }
+    }
+
+    pub(super) fn pane_press(&mut self, code: u32, event: &KeyDownEvent) {
+        self.pane_keys.entry(code).or_insert(PanePress::Ordinary(event.keystroke.modifiers));
     }
 
     pub(super) fn reserve_repeats(&mut self, event: &KeyDownEvent) {
         if let Some(code) = terminal_keys::down_code() {
-            self.scoped_keys.remove(&code);
+            self.release(code);
         }
         self.repeat = Some((event.keystroke.key.clone(), None));
     }
@@ -66,7 +92,9 @@ impl Shortcuts {
         }) {
             Some(Outcome::Scoped) => {
                 self.repeat = None;
-                self.scoped_keys.extend(terminal_keys::down_code());
+                if let Some(code) = terminal_keys::down_code() {
+                    self.pane_keys.insert(code, PanePress::Scoped);
+                }
                 return None;
             }
             Some(Outcome::Run { action, args, .. }) => {
@@ -104,7 +132,7 @@ impl PresenterWindow {
     pub(super) fn shortcut(
         &mut self,
         ev: &KeyDownEvent,
-        scoped_repeat: bool,
+        pane_repeat: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -123,7 +151,7 @@ impl PresenterWindow {
                 }
                 return true;
             }
-            if scoped_repeat {
+            if pane_repeat {
                 return false;
             }
             let pane = self.focus.is_focused(window).then_some(self.token);

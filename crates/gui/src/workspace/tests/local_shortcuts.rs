@@ -60,6 +60,28 @@ impl Keys {
     }
 }
 
+#[::core::prelude::v1::test]
+fn modifiers_on_a_held_pane_key_do_not_start_a_presenter_shortcut() {
+    let name = "modifiers_on_a_held_pane_key_do_not_start_a_presenter_shortcut";
+    with_keys(name, true, |mut k, app| {
+        k.record(app, &[(CLEAR, "Ctrl+Alt+K")]);
+        k.answer(app, &[host_binding(&["ctrl+alt+k"])], &json!([]));
+        k.0.key(app, "k", 45, "press", Some("k"));
+        k.0.key(app, "f5", 71, "press", None);
+        k.0.key(app, "f5", 71, "release", None);
+        k.0.key(app, "ctrl-alt-k", 45, "repeat", None);
+        k.0.key(app, "ctrl-alt-k", 45, "release", None);
+        for action in ["press", "press", "release", "repeat", "release"] {
+            let request = k.0.next_request(Duration::from_secs(2)).unwrap();
+            assert_eq!(request["method"], "client.key", "{request}");
+            assert_eq!(request["payload"]["block_id"], "b2");
+            assert_eq!(request["payload"]["key"]["action"], action);
+            k.0.reply(&request, json!({"handled":false}));
+        }
+        assert_eq!(k.tap(app, "ctrl-alt-k", 45), ["block.method"]);
+    });
+}
+
 fn host_binding(keys: &[&str]) -> Value {
     json!({"keys":keys, "action":"lab", "source":"init.lua:1"})
 }
