@@ -320,6 +320,7 @@ impl Workspace {
                         })
                         .child(
                             Input::new(&r.input)
+                                .text_color(color(theme.text))
                                 .appearance(false)
                                 .bordered(false)
                                 .h(px(28.0))

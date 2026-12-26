@@ -81,16 +81,23 @@ pub(in crate::workspace) fn drop_bounds(
 }
 
 pub(crate) fn quick_work_area(follow_mouse: bool) -> Option<(DisplayId, Bounds<i32>)> {
-    let (connection, index) = x11rb::connect(None).ok()?;
-    // GPUI opens on the configured X screen, even when the mouse is on a different X screen.
-    let root = connection.setup().roots.get(index)?.root;
+    let (connection, default_screen) = x11rb::connect(None).ok()?;
+    let screens = &connection.setup().roots;
+    // GPUI selects the X screen by display ID. RandR selects a monitor on that screen.
+    let mut index = default_screen;
+    let mut pointer = None;
+    if follow_mouse {
+        for (i, screen) in screens.iter().enumerate() {
+            let reply = connection.query_pointer(screen.root).ok()?.reply().ok()?;
+            if reply.same_screen {
+                index = i;
+                pointer = Some([i32::from(reply.root_x), i32::from(reply.root_y)]);
+                break;
+            }
+        }
+    }
+    let root = screens.get(index)?.root;
     let monitors = connection.randr_get_monitors(root, true).ok().and_then(|request| request.reply().ok());
-    let pointer = follow_mouse
-        .then(|| {
-            let reply = connection.query_pointer(root).ok()?.reply().ok()?;
-            reply.same_screen.then(|| [i32::from(reply.root_x), i32::from(reply.root_y)])
-        })
-        .flatten();
     let monitor = monitors.as_ref().and_then(|reply| quick_monitor(&reply.monitors, pointer));
     let rect = if let Some(m) = monitor {
         [i32::from(m.x), i32::from(m.y), i32::from(m.width), i32::from(m.height)]

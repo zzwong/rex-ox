@@ -67,6 +67,7 @@ pub(crate) fn ordinary_options(source: Option<Source>, settings: &Settings, cx: 
     let requested = source.filter(|_| is_x11).and_then(|source| {
         let follow_mouse = settings.quick_terminal_open_on == QuickTerminalDisplay::Mouse;
         let (id, area) = x11::quick_work_area(follow_mouse)?;
+        cx.find_display(id)?;
         let bounds = source.x11_bounds(area, shadow, settings.quick_terminal_pin_to)?;
         Some((Some(id), bounds))
     });
