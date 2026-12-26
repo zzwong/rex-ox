@@ -429,7 +429,7 @@ impl Workspace {
             let finger = ev.source == ScrollSource::Pointer && gpui_linux::current_scroll_is_finger();
             if phase == DispatchPhase::Capture {
                 let _ = key.update(&this, cx, |ws, cx| {
-                    ws.surface.momentum.interrupt(ev, finger);
+                    ws.surface.momentum.interrupt(ev, finger, cx.background_executor().now());
                     ws.scroll_during_file_drag(cx);
                     ws.surface.title_hover.armed &= ev.delta.pixel_delta(px(1.0)) == Point::default();
                     ws.follow_title(&stage, window, cx);
@@ -469,7 +469,12 @@ impl Workspace {
                             Outcome::Pass
                         };
                         match outcome {
-                            Outcome::Pass => ws.scroll(ev, cx),
+                            Outcome::Pass => {
+                                ws.scroll(ev, cx);
+                                if !main && ev.touch_phase == TouchPhase::Ended {
+                                    ws.schedule_presenter_scroll(window, cx);
+                                }
+                            }
                             Outcome::Consume => cx.stop_propagation(),
                             Outcome::Toggle => {
                                 ws.command_in(Command::ToggleSidebar, window, cx);
@@ -1259,17 +1264,18 @@ impl Workspace {
             }
             return;
         }
+        let track =
+            self.settings.scroll_momentum && crate::kinetic::finger(ev) && self.local_momentum_route(&block, route);
         let Some(mut t) = self.terminals.present(&block) else { return };
         let Some(effect) = scroll_in_pane(&mut t, &mut self.surface.scroll_rows, &block, route, ev, line_h) else {
             return;
         };
-        if self.settings.scroll_momentum
-            && route == ScrollRoute::Precise
-            && gpui_linux::current_scroll_is_finger()
+        if track
             && matches!(ev.touch_phase, TouchPhase::Started | TouchPhase::Moved)
-            && matches!(ev.delta, ScrollDelta::Pixels(p) if p.y.abs() > p.x.abs())
+            && let delta = ev.delta.pixel_delta(line_h)
+            && delta.y.abs() > delta.x.abs()
         {
-            self.surface.momentum.observe(&block, wheel_delta(ev.delta, line_h), cx.background_executor().now());
+            self.surface.momentum.observe(&block, delta.y, cx.background_executor().now());
         }
         if effect.repaint && !self.surface.key.allows_stage_input() {
             t.refresh();

@@ -97,7 +97,7 @@ const PILL_PAD_L: f32 = 6.0;
 const PILL_PAD_R: f32 = 4.0;
 const PILL_PAD_REST: f32 = 10.0;
 const PILL_INNER_GAP: f32 = 5.0;
-pub(crate) const TAB_ICON_HEIGHT: f32 = 20.0;
+pub(crate) const TAB_ICON_HEIGHT: f32 = 18.0;
 pub(crate) const TAB_ICON: f32 = (TAB_ICON_HEIGHT * tile_paint::ASPECT + 0.5) as u32 as f32;
 /// How far each tile in a stack sits right and up from the one in front, so
 /// only a hair of every rear tile shows.
@@ -242,6 +242,7 @@ pub struct Toolbar {
     /// Whose tabs are drawn. Another session's arrive without motion.
     session: String,
     scroll: Spring,
+    flick: crate::kinetic::Flick,
     /// The tab last brought into view and whether it had keyboard focus.
     kept_in_view: Option<(String, bool)>,
     /// Window button widths, visible strip width and space for each tab number.
@@ -271,6 +272,7 @@ impl Toolbar {
             drawn: Vec::new(),
             session: String::new(),
             scroll: Spring::pixels(0.0, Feel::Move),
+            flick: Default::default(),
             kept_in_view: None,
             tab_view: Default::default(),
             tabs_reframed: false,
@@ -289,6 +291,7 @@ impl Toolbar {
         self.leaving.clear();
         self.drawn.clear();
         self.scroll.snap(0.0);
+        self.flick.stop();
         self.kept_in_view = None;
     }
 }
@@ -470,7 +473,11 @@ impl Workspace {
         let focused_at = pills
             .iter()
             .position(|p| self.toolbar.tab_focus.get(&p.id).is_some_and(|focus| focus.contains_focused(window, cx)));
-        let mut target = old_scroll;
+        if !window.is_window_active() || reframed {
+            self.toolbar.flick.stop();
+        }
+        let travel = self.toolbar.flick.step(cx);
+        let mut target = old_scroll + travel;
         if let Some(i) = focused_at.or_else(|| pills.iter().position(|p| p.active)) {
             let id = &pills[i].id;
             let focused = focused_at.is_some();
@@ -489,7 +496,11 @@ impl Workspace {
         }
         let fresh = self.toolbar.pills.is_empty();
         let target = target.clamp(0.0, max_scroll);
-        if fresh {
+        if travel != 0. && (target == 0. || target == max_scroll) {
+            self.toolbar.flick.stop();
+        }
+        *animating |= self.toolbar.flick.running();
+        if fresh || travel != 0. {
             self.toolbar.scroll.snap(target);
         } else {
             self.toolbar.scroll.set(target);
@@ -735,7 +746,12 @@ impl Workspace {
                 // A wheel moves the strip sideways; so does a sideways swipe.
                 let by = if d.x.as_f32().abs() > d.y.as_f32().abs() { -d.x.as_f32() } else { -d.y.as_f32() };
                 let to = (ws.toolbar.scroll.target() + by).clamp(0.0, max_scroll);
-                ws.toolbar.scroll.set(to);
+                ws.toolbar.flick.input(ev, by, cx);
+                if crate::kinetic::finger(ev) {
+                    ws.toolbar.scroll.snap(to);
+                } else {
+                    ws.toolbar.scroll.set(to);
+                }
                 cx.notify();
             }))
             .when(track_w > 0.0, |d| {

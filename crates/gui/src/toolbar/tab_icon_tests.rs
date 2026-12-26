@@ -307,7 +307,7 @@ fn tab_icon_colour_paints_one_plate_and_dims_the_presented_stack() {
     assert!(ready.glyphs.is_empty());
     let [logo] = ready.artwork.as_slice() else { panic!("expected a painted Lua logo") };
     assert_eq!(logo.opacity, 0.55);
-    assert_eq!(logo.bounds.size, size(px(9.0), px(9.0)).scale(1.0));
+    assert_eq!(logo.bounds.size, size(px(8.0), px(8.0)).scale(1.0));
     let plate = ready.quads.iter().position(|plate| plate.background == dim).unwrap();
     let plate_batch =
         ready.batches.iter().position(|batch| matches!(batch, PrimitiveBatch::Quads(range) if range.contains(&plate)));

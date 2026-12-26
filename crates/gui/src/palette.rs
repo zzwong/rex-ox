@@ -322,7 +322,7 @@ pub struct Palette {
     /// The thumb shows while `first` moves, and `thumb_first` is the value
     /// it last showed for.
     thumb: crate::scrollbar_style::Reveal,
-    thumb_first: usize,
+    thumb_first: f32,
     /// The rows a setting's step opened with ticked. Typing replaces the
     /// rows, so the tick is kept here rather than read off them.
     ticks: Vec<String>,
@@ -345,6 +345,10 @@ pub struct Palette {
     /// Wheel movement short of a whole row, kept so slow trackpad scrolls
     /// eventually move the list.
     scroll_rest: f32,
+    clip_top: f32,
+    list_height: f32,
+    flick: crate::kinetic::Flick,
+    flick_y: f32,
     /// The settings the step reads, such as the unit a bare Character
     /// Spacing number takes.
     settings: Settings,
@@ -433,7 +437,7 @@ impl Palette {
             stale: false,
             first: 0,
             thumb: Default::default(),
-            thumb_first: 0,
+            thumb_first: 0.,
             ticks,
             viewport,
             availability: CommandAvailability::default(),
@@ -445,6 +449,10 @@ impl Palette {
             keyboard_pointer: Some(window.mouse_position()),
             pressed_row: None,
             scroll_rest: 0.0,
+            clip_top: 0.,
+            list_height: 0.,
+            flick: Default::default(),
+            flick_y: 0.,
             settings: Settings::default(),
             _subscription: subscription,
         };

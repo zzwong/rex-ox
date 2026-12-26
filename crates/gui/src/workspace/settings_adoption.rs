@@ -473,6 +473,7 @@ impl Workspace {
         use_ssh_agent(&self.settings);
         self.refresh_motion(cx);
         crate::scrollbars::follow_motion(self.settings.animation_style, cx);
+        crate::kinetic::configure(self.settings.scroll_momentum, cx);
         crate::settings_window::kit::set_icon_style(self.settings.icon_style, cx);
         self.use_recorded_shortcuts();
         self.fetch_keymap();

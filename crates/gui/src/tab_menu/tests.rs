@@ -305,7 +305,8 @@ fn every_row_says_what_it_does_with_an_icon() {
     assert_eq!(icon(Place::Sidebar, Item::Mute, true), IconName::Bell, "its row unmutes, so it rings");
     assert_eq!(icon(Place::Toolbar, Item::Close, false), IconName::X);
     let session = |item| session_row(item).icon;
-    assert_eq!(session(Item::NewTab), IconName::Plus);
+    assert_eq!(session(Item::NewTab), crate::icons::NEW_TAB);
+    assert_ne!(session(Item::NewTab), crate::icons::NEW_SESSION);
     assert_eq!(session(Item::RenameSession), IconName::Pencil);
     assert_eq!(session(Item::MoveSessionUp), IconName::SquareArrowUp);
     assert_eq!(session(Item::MoveSessionDown), IconName::SquareArrowDown);

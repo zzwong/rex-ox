@@ -932,8 +932,8 @@ fn smooth_scrolling_action_toggles_or_takes_only_a_boolean_value() {
 
     let mut settings = Settings::default();
     for (args, expected_value, on) in [
-        (None, None, true),
-        (Some(json!({})), None, false),
+        (None, None, false),
+        (Some(json!({})), None, true),
         (Some(json!({"value": true})), Some(true), true),
         (Some(json!({"value": true})), Some(true), true),
         (Some(json!({"value": false})), Some(false), false),

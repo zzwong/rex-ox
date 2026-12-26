@@ -216,6 +216,7 @@ impl PresenterWindow {
                                     ws.surface.window_active = active;
                                     ws.reset_cursor_blink_at(Instant::now());
                                     if !active {
+                                        ws.surface.momentum.stop();
                                         ws.end_question_pause();
                                         ws.surface.link_ctrl = false;
                                         ws.cancel_geometry_capture();
@@ -518,6 +519,11 @@ impl Render for PresenterWindow {
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 if let Some(key) = this.stage {
                     key.update(&this.owner, cx, |ws, _| ws.end_question_pause());
+                }
+            }))
+            .capture_key_down(cx.listener(|this, _, _, cx| {
+                if let Some(key) = this.stage {
+                    key.update(&this.owner, cx, |ws, _| ws.surface.momentum.stop());
                 }
             }))
             .on_key_down(cx.listener(Self::key_down))

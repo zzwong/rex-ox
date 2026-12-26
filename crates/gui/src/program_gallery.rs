@@ -181,7 +181,8 @@ impl Render for Gallery {
                                 d.child(div().py(px(14.0)).text_color(color(theme.muted)).child("No matching marks."))
                             })
                             .children(programs)
-                            .children(shells),
+                            .children(shells)
+                            .map(|d| crate::kinetic::list(d, &self.scroll)),
                     )
                     .child(scrollbars::vertical(&self.scroll, &theme)),
             );

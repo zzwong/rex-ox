@@ -363,7 +363,8 @@ impl RenderOnce for PageContent {
                     .pr(scrollbars::TRACK_WIDTH)
                     .overflow_y_scroll()
                     .track_scroll(scroll)
-                    .child(div().w_full().max_w(px(PAGE_WIDTH)).mx_auto().child(self.head)),
+                    .child(div().w_full().max_w(px(PAGE_WIDTH)).mx_auto().child(self.head))
+                    .map(|d| crate::kinetic::list(d, scroll)),
             )
             .child(scrollbars::vertical_with_colors(scroll, self.thumb_colors).id("onboarding-scroll-thumb"))
     }
@@ -959,6 +960,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .child(content)
+            .child(crate::kinetic::interruptions())
             .child(div().flex_none().mt(px(18.0)).child(page.footer))
             .children(at.carrier());
         (page.title, drawn)

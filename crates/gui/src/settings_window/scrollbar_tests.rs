@@ -261,7 +261,7 @@ fn a_hidden_bar_lets_a_press_through_and_the_pointer_at_its_edge_reveals_it() {
     assert!(thumbs(&sample(&mut app, &window), ink).is_empty(), "an overflowing region hides its bar at rest");
 
     // Below the thumb, which rests at the top.
-    let track = point(px(98.0), px(30.0));
+    let track = point(px(98.0), px(37.0));
     assert_eq!(press(&mut app, &mut window, track), (false, true), "a hidden bar must not take the press");
     assert!(thumbs(&sample(&mut app, &window), ink).is_empty(), "a press alone does not reveal the bar");
 

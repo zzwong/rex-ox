@@ -207,7 +207,7 @@ impl Workspace {
             .focusable_toolbar_button(tool_button("toolbar-new-tab", NEW_TAB, theme, false), theme)
             .on_mouse_down(MouseButton::Left, cx.listener(|ws, _, _, _| ws.toolbar.claim = Some(Claim::Other)))
             .on_click(cx.listener(|ws, _, _, cx| ws.command(Command::NewTab, cx)))
-            .child(icon(IconName::Plus));
+            .child(icon(crate::icons::NEW_TAB));
         chrome::command_tip(
             new_tab,
             "toolbar-new-tab",

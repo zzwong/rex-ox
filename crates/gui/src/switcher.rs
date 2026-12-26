@@ -65,6 +65,7 @@ pub struct Switcher {
     speech: PickerSpeech,
     shortcuts: SessionShortcuts,
     scroll_y: f32,
+    flick: crate::kinetic::Flick,
     view_h: f32,
     content_h: f32,
     /// The thumb shows while `scroll_y` moves, and `thumb_y` is the offset it
@@ -141,6 +142,7 @@ impl Workspace {
             speech: PickerSpeech::default(),
             shortcuts: SessionShortcuts::default(),
             scroll_y: 0.0,
+            flick: Default::default(),
             view_h: MAX_LIST_H,
             content_h: 0.0,
             thumb: Default::default(),

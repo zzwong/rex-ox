@@ -1,9 +1,10 @@
 # Touchpad momentum in terminal scrollback
 
-**Smooth scrolling** stops at finger lift by default. On Wayland,
-[**Touchpad momentum**](desktop-app.md#scrolling-terminal-history) lets you
-opt into a short coast. The client advances the view on animation frames
-and drops earlier samples when the finger reverses direction.
+[**Touchpad momentum**](desktop-app.md#scrolling-terminal-history) is on by
+default. The client samples recent finger movement, drops earlier samples
+on reversal and integrates velocity over elapsed time on each frame. A
+second flick in the same direction can build speed. The sidebar, tab
+strip, scrollable lists and terminal history use the same decay curve.
 
 The measurements below compare direct scrolling with a separate lab
 prototype on one headless GNOME Wayland display and a virtual pointer.
@@ -272,9 +273,9 @@ Motion**, horizontal sidebar swipe, a discrete wheel, an alternate screen
 and a mouse-reporting program. Review the physical feel and any compositor
 kinetic behaviour before changing the default.
 
-## Decision
+## Limits of this study
 
-Keep direct scrolling as the default. The virtual-pointer run shows the
+The virtual-pointer run shows the
 prototype is bounded and interruptible and writes nothing to the PTY. It
 does not show whether a coast feels better on a physical touchpad. Wayland
 offers no way to distinguish compositor-supplied finger motion before the

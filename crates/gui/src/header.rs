@@ -29,7 +29,7 @@ pub(crate) const BTN_INSET: f32 = 4.0;
 pub(crate) const BTN_RADIUS: f32 = 6.0;
 /// The bar is slimmer than the toolbar, so its icons are a size down from
 /// the toolbar's.
-const ICON: f32 = crate::icons::COMPACT;
+const ICON: f32 = 14.0;
 /// How far below the bar a pointer still reveals a bar shown on hover, so
 /// it can be reached from the text without a precise aim.
 const HOVER_SLACK: f32 = 10.0;
@@ -37,11 +37,10 @@ const HOVER_SLACK: f32 = 10.0;
 /// isn't on it.
 const REVEAL: Duration = Duration::from_millis(2600);
 const TITLE_SIZE: f32 = 12.5;
-const TITLE_TILE_HEIGHT: f32 = 16.0;
+const TITLE_TILE_HEIGHT: f32 = 14.0;
 const TITLE_ICON_PAD: f32 = 8.0;
-/// The icon slot's width, in whole even logical pixels, so the tile's centre
-/// and the drag handle over it land on a whole pixel at 1x.
-const TITLE_TILE_WIDTH: f32 = (TITLE_TILE_HEIGHT * tile_paint::ASPECT / 2.0).ceil() * 2.0;
+/// Keep the drag handle and title hit area independent of the artwork size.
+const TITLE_TILE_WIDTH: f32 = 22.0;
 const TITLE_START: f32 = TITLE_ICON_PAD + TITLE_TILE_WIDTH + 3.0;
 const TITLE_MIN: f32 = TITLE_TILE_WIDTH + 2.0;
 /// Where the pill that drags a pane starts, from the title's left edge.

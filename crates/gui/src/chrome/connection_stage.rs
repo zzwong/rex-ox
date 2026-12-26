@@ -385,7 +385,8 @@ impl Workspace {
                             .child(div().flex_1())
                             .child(card)
                             .child(div().flex_1()),
-                    ),
+                    )
+                    .map(crate::kinetic::untracked),
             )
             .into_any_element()
     }

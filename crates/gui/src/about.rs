@@ -1665,7 +1665,8 @@ impl Render for AboutWindow {
                                             .text_size(px(11.0))
                                             .text_color(muted),
                                     ),
-                            ),
+                            )
+                            .map(|d| crate::kinetic::list(d, &self.scroll)),
                     )
                     .child(scrollbars::vertical(&self.scroll, &theme)),
             );

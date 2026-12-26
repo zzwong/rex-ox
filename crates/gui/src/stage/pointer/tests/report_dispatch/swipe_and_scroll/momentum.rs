@@ -27,10 +27,10 @@ fn settled(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) {
 }
 
 #[test]
-fn a_flick_moves_only_the_local_view_and_stops_within_five_rows() {
+fn a_flick_moves_only_the_local_view_and_decelerates_until_rest() {
     with_test_native_input_workspace(
         module_path!(),
-        "a_flick_moves_only_the_local_view_and_stops_within_five_rows",
+        "a_flick_moves_only_the_local_view_and_decelerates_until_rest",
         |workspace, cx| {
             let position = lift_workspace(workspace, cx, &b"Lab line\r\n".repeat(400));
             let offset = |cx: &mut VisualTestContext| {
@@ -43,9 +43,12 @@ fn a_flick_moves_only_the_local_view_and_stops_within_five_rows() {
             frame(cx, 32);
             let moving = offset(cx);
             frame(cx, 218);
+            let coasting = offset(cx);
+            assert!(running(workspace, cx));
+            frame(cx, 1200);
             let stopped = offset(cx);
-            assert!(lift > moving && moving > stopped);
-            assert!((4.5..4.7).contains(&(lift - stopped)));
+            assert!(lift > moving && moving > coasting && coasting > stopped);
+            assert!(lift - stopped > 15.);
             assert!(!running(workspace, cx));
             settled(workspace, cx);
 

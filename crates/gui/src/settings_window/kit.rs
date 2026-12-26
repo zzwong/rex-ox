@@ -682,6 +682,7 @@ pub(super) fn popup_menu(
             .role(Role::Menu)
             .track_focus(focus)
             .when(entries.len() > 10, |d| d.max_h(px(288.0)).overflow_y_scroll().track_scroll(scroll))
+            .map(|d| crate::kinetic::list(d, scroll))
             .into_any_element()
     } else {
         inner.into_any_element()

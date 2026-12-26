@@ -4125,8 +4125,8 @@ comparison.
 
 ### Finger lift and scrollback
 
-**Smooth scrolling** stops at finger lift unless you enable **Touchpad
-momentum**. In this experiment, a bounded coast moved a fast flick another
+**Touchpad momentum** is on by default. Turn it off to check that the
+view stops at finger lift. In the prototype below, a fast flick moved another
 47.5 logical pixels. It also kept moving after the return stroke of a
 reversal. A finger event alone cannot rule out momentum supplied by the
 compositor.

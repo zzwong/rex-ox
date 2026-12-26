@@ -4,9 +4,10 @@ use gpui_kit::{Context, Hsla, Pixels, Task, px};
 
 use crate::theme::{Theme, alpha};
 
-pub(crate) const WIDTH: Pixels = px(3.0);
-pub(crate) const RADIUS: Pixels = px(2.0);
-pub(crate) const MIN_LENGTH: f32 = 18.0;
+pub(crate) const WIDTH: Pixels = px(5.0);
+pub(crate) const HOVER_WIDTH: Pixels = px(8.0);
+pub(crate) const RADIUS: Pixels = px(4.0);
+pub(crate) const MIN_LENGTH: f32 = 32.0;
 pub(crate) const OVERFLOW_TOLERANCE: f32 = 0.5;
 /// How long a thumb stays after the list last moved or the pointer left it.
 pub(crate) const IDLE: Duration = Duration::from_secs(1);

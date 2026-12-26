@@ -391,6 +391,8 @@ const NOT_LISTED: &[(&str, &str)] = &[
 fn as_captured() -> crate::settings::Settings {
     crate::settings::Settings {
         highlight_active_pane: false,
+        smooth_scrolling: false,
+        scroll_momentum: false,
         autobalance_splits: true,
         ligatures: true,
         include_idle_processes: true,
@@ -1023,6 +1025,8 @@ fn palette_rows_are_unchanged() {
         cursor_trail: true,
         autobalance_splits: false,
         highlight_active_pane: true,
+        smooth_scrolling: false,
+        scroll_momentum: false,
         include_idle_processes: false,
         ..crate::settings::Settings::default()
     };

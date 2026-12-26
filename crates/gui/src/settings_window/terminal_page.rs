@@ -564,7 +564,7 @@ impl SettingsWindow {
             .into_any_element(),
             self.row(
                 "Touchpad momentum",
-                Some("Keep scrolling briefly after a two-finger flick on Wayland. Requires Smooth scrolling and animations."),
+                Some("Flick to glide through lists and terminal history. Faster flicks travel farther. Terminal history also needs Smooth scrolling. Reduced Motion stops the glide."),
                 self.toggle_switch(
                     "term-scroll-momentum",
                     "Touchpad momentum",
@@ -573,6 +573,7 @@ impl SettingsWindow {
                     cx,
                     cx.listener(|sw, _, _, cx| {
                         sw.data.scroll_momentum = !sw.data.scroll_momentum;
+                        crate::kinetic::configure(sw.data.scroll_momentum, cx);
                         sw.save_and_notify(cx);
                     }),
                 ),

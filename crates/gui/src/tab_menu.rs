@@ -296,7 +296,7 @@ fn tab_row(place: Place, item: Item, muted: bool) -> RowText {
 /// A session row's label and icon.
 fn session_row(item: Item) -> RowText {
     let (label, icon) = match item {
-        Item::NewTab => ("New Tab in Session".to_owned(), IconName::Plus),
+        Item::NewTab => ("New Tab in Session".to_owned(), crate::icons::NEW_TAB),
         Item::RenameSession => ("Rename Session…".to_owned(), IconName::Pencil),
         Item::MoveSessionUp => ("Move Session Up".to_owned(), IconName::SquareArrowUp),
         Item::MoveSessionDown => ("Move Session Down".to_owned(), IconName::SquareArrowDown),

@@ -654,6 +654,7 @@ impl Workspace {
                         .track_scroll(&card.arguments_scroll)
                         .max_h(px(extra_h))
                         .child(div().flex().flex_col().self_start().flex_shrink_0().children(groups))
+                        .map(|d| crate::kinetic::both(d, &card.arguments_scroll))
                         .into_any_element(),
                 );
             } else {
@@ -746,7 +747,8 @@ impl Workspace {
                                     .flex_shrink_0()
                                     .child(status)
                             }))
-                            .children(extra),
+                            .children(extra)
+                            .map(crate::kinetic::untracked),
                     ),
                 "program-resume-card",
             )

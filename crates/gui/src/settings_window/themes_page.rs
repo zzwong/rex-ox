@@ -160,7 +160,7 @@ impl SettingsWindow {
             }
             div()
                 .relative()
-                .child(strip)
+                .child(crate::kinetic::horizontal(strip, handle))
                 .child(
                     super::scrollbars::horizontal(handle, theme)
                         .id((ElementId::from(strip_id), "thumb"))

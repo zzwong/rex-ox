@@ -2,6 +2,18 @@ use super::*;
 use crate::{fuzzy, palette::model::wrap_step};
 
 #[::core::prelude::v1::test]
+fn fractional_travel_uses_actual_row_heights_in_both_directions() {
+    let layout = ListLayout { len: 50, room: 5. * ROW_H, height: |i| if i == 1 { SUB_ROW_H } else { ROW_H } };
+    let (first, top) = layout.move_pixels(0, 0., ROW_H + 1.25);
+    assert_eq!((first, top), (1, 1.25));
+    assert_eq!(layout.move_pixels(first, top, -2.), (0, ROW_H - 0.75));
+    assert_eq!(layout.move_pixels(first, top, SUB_ROW_H), (2, 1.25));
+    assert_eq!(layout.move_pixels(first, top, -9999.), (0, 0.));
+    assert_eq!(layout.move_pixels(first, top, 9999.), (45, 0.));
+    assert_eq!(layout.intersecting(3, 0.5, 5. * ROW_H), 6);
+}
+
+#[::core::prelude::v1::test]
 fn arrows_wrap_and_keep_the_filtered_selection_in_view() {
     let matches = fuzzy::rank("sw", ["Show Next Tab", "Show Previous Tab", "Split Pane Down", "New Tab"]);
     assert_eq!(matches.len(), 3);
@@ -116,7 +128,7 @@ fn mixed_height_results_fit_and_scroll_to_the_last_row() {
     }
     let last = layout.scroll(0, len as isize);
     assert_eq!(last + layout.visible(last), len);
-    let (top, h) = thumb_geometry(len, last, layout.visible(last), layout.max_first(), viewport).unwrap();
+    let (top, h) = thumb_geometry(len, last as f32, layout.visible(last), layout.max_first(), viewport).unwrap();
     assert_eq!(top + h, viewport);
     for selected in 0..len {
         let first = layout.keep_in_view(selected, 0);
@@ -171,17 +183,17 @@ fn wheel_hits_use_painted_heights_and_ignore_lines_outside_the_view() {
 #[::core::prelude::v1::test]
 fn the_scrollbar_thumb_reports_the_visible_window() {
     let track = VISIBLE as f32 * ROW_H;
-    assert_eq!(thumb_geometry(4, 0, 4, 0, 4.0 * ROW_H), None);
+    assert_eq!(thumb_geometry(4, 0., 4, 0, 4.0 * ROW_H), None);
 
-    let (top, h) = thumb_geometry(30, 0, VISIBLE, 15, track).expect("a long list scrolls");
+    let (top, h) = thumb_geometry(30, 0., VISIBLE, 15, track).expect("a long list scrolls");
     assert_eq!(top, 0.0);
     assert!((h - track * 15.0 / 30.0).abs() < 0.01);
 
-    let (top, h) = thumb_geometry(30, 15, VISIBLE, 15, track).expect("a long list scrolls");
+    let (top, h) = thumb_geometry(30, 15., VISIBLE, 15, track).expect("a long list scrolls");
     assert!((top + h - track).abs() < 0.01, "thumb {top}+{h} misses the track end {track}");
 
     // A very long list keeps a thumb big enough to see and grab.
-    let (top, h) = thumb_geometry(1000, 985, VISIBLE, 985, track).expect("a long list scrolls");
+    let (top, h) = thumb_geometry(1000, 985., VISIBLE, 985, track).expect("a long list scrolls");
     assert_eq!(h, MIN_LENGTH);
     assert!(top >= 0.0 && top + h <= track);
 }

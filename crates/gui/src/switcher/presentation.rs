@@ -245,7 +245,15 @@ impl Workspace {
         s.view_h = view_h;
         s.content_h = content_h;
         let max_scroll = (content_h - view_h).max(0.0);
-        s.scroll_y = s.scroll_y.clamp(0.0, max_scroll);
+        if s.reveal.closing || !self.surface.window_active {
+            s.flick.stop();
+        }
+        let delta = s.flick.step(cx);
+        s.scroll_y = (s.scroll_y - delta).clamp(0.0, max_scroll);
+        if delta != 0. && (s.scroll_y == 0. || s.scroll_y == max_scroll) {
+            s.flick.stop();
+        }
+        *animating |= s.flick.running();
         let scroll_y = s.scroll_y;
         let card_w = (viewport.width.as_f32() - 2.0 * PAD_X).clamp(MIN_WIDTH, WIDTH);
         let layout = self.settings.toolbar_layout;
@@ -367,6 +375,7 @@ impl Workspace {
                                     if let Some(s) = ws.switcher.as_mut() {
                                         let max = (s.content_h - s.view_h).max(0.0);
                                         s.scroll_y = (s.scroll_y - dy).clamp(0.0, max);
+                                        s.flick.input(ev, dy, cx);
                                     }
                                     cx.notify();
                                 }))
@@ -425,7 +434,7 @@ impl PickerRow<'_> {
                     .items_center()
                     .justify_center()
                     .rounded(px(5.0))
-                    .child(compact(IconName::Plus).text_color(if *online { ink } else { ink.opacity(0.4) }));
+                    .child(compact(crate::icons::NEW_SESSION).text_color(if *online { ink } else { ink.opacity(0.4) }));
                 let action = if *online {
                     interactive_target(button, entry, lit, label, surface, cx, |button| {
                         button
@@ -589,7 +598,7 @@ impl PickerRow<'_> {
                     format!("Create “{typed}”")
                 };
                 interactive_row(entry, ink, lit, label, surface, cx, |row| {
-                    row.child(compact(IconName::Plus))
+                    row.child(compact(crate::icons::NEW_SESSION))
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(text))
                 })
             }
@@ -603,7 +612,7 @@ impl PickerRow<'_> {
                 };
                 let keys = new_keys.filter(|_| *is_current_host);
                 interactive_row(entry, ink, lit, label, surface, cx, |row| {
-                    row.child(compact(IconName::Plus))
+                    row.child(compact(crate::icons::NEW_SESSION))
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(text))
                         .when_some(keys, |d, k| d.aria_description(k.to_owned()))
                         .children(keys.map(|k| {

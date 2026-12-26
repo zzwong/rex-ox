@@ -67,7 +67,7 @@ impl Render for HeaderScene {
                 .h(clip.size.height)
                 .overflow_hidden()
                 // Crop through the Lua icon without letting the clip change pane layout.
-                .child(div().absolute().left(px(-18.0)).top(px(0.0)).w(px(440.0)).h_full().child(stage)),
+                .child(div().absolute().left(px(-20.0)).top(px(0.0)).w(px(440.0)).h_full().child(stage)),
         )
     }
 }

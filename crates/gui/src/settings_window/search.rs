@@ -356,8 +356,13 @@ pub const ROWS: &[Row] = &[
         "Smooth scrolling",
         "Scroll terminal history by pixels on a trackpad or other precise scrolling device",
     ),
-    row(TERMINAL, Some("Scrolling"), "Touchpad momentum", "Coast briefly after a two-finger flick on Wayland")
-        .with_keywords(&["inertia", "trackpad"]),
+    row(
+        TERMINAL,
+        Some("Scrolling"),
+        "Touchpad momentum",
+        "Coast after a two-finger flick in lists, the sidebar and terminal history",
+    )
+    .with_keywords(&["inertia", "trackpad"]),
     row(
         TERMINAL,
         Some("Resizing"),

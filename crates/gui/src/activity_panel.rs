@@ -33,7 +33,7 @@ use crate::{
 
 const WIDTH: f32 = 320.0;
 const PAD: f32 = 5.0;
-pub(crate) const ROW_PAD_X: f32 = 9.0;
+pub(crate) const ROW_PAD_X: f32 = crate::scrollbars::TRACK_WIDTH_PX;
 const ROW_COLUMN_GAP: f32 = 9.0;
 const TITLE_ITEM_GAP: f32 = 6.0;
 /// The size a row's name is drawn at in the popover, which is the interface's.
@@ -1050,7 +1050,8 @@ impl Workspace {
                                         .when(count > 0, |d| {
                                             d.child(popover::highlight(theme, hy, hh).left(row_left).right(row_right))
                                         })
-                                        .children(rows),
+                                        .children(rows)
+                                        .map(|d| crate::kinetic::list(d, &scroll)),
                                 )
                                 .child(crate::scrollbars::vertical(&scroll, theme)),
                         )

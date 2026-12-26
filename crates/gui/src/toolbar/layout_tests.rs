@@ -323,7 +323,7 @@ fn tabs_that_dont_fit_all_shrink_alike_before_the_strip_scrolls() {
 
 #[::core::prelude::v1::test]
 fn a_squeezed_tab_leaves_room_for_marks_and_close_before_showing_more_icons() {
-    assert_eq!(PILL_MIN, 75.0);
+    assert_eq!(PILL_MIN, 72.0);
     let (floor, close) = (PILL_MIN, CLOSE);
     let lead = PILL_EDGES + PILL_PAD_L + TAB_ICON + PILL_INNER_GAP;
     // At the floor the close button keeps its whole target beside a letter.

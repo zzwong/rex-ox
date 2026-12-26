@@ -1361,12 +1361,16 @@ fn command_icon(entry: &Entry) -> IconName {
     match &entry.run {
         Run::ChangeTheme | Run::ImportTheme => IconName::Palette,
         Run::Setting => IconName::SlidersHorizontal,
+        Run::Host(HostVerb::NewSession) => crate::icons::NEW_SESSION,
         Run::Host(_) => IconName::Globe,
         Run::Command(command) => match command {
             RenameSession | RenameTab | RenamePane => IconName::Pencil,
             AddRemoteHost => IconName::Server,
             ForwardPort => IconName::Plug,
-            NewSession | NewTab | NewWindow => IconName::SquarePlus,
+            NewSession => crate::icons::NEW_SESSION,
+            NewTab => crate::icons::NEW_TAB,
+            NewWindow => crate::icons::NEW_WINDOW,
+            NewFloat => crate::icons::NEW_PANE,
             GoToDirectory => IconName::FolderOpen,
             OpenAnything => IconName::Search,
             MoveTabToNewWindow | MoveTabToSession(_) | MoveTabToChosenSession => IconName::Move,

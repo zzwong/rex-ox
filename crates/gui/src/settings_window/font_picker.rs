@@ -266,7 +266,7 @@ impl SettingsWindow {
             .track_scroll(&self.font_picker_scroll);
             div()
                 .relative()
-                .child(list)
+                .child(crate::kinetic::list(list, &self.font_picker_scroll))
                 .child(super::scrollbars::vertical(&self.font_picker_scroll, theme))
                 .into_any_element()
         };

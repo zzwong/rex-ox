@@ -284,9 +284,22 @@ impl Workspace {
         let p = self.palette.as_mut()?;
         p.stale = false;
         p.fit_view(viewport, availability);
+        if submitting || !window.is_window_active() {
+            p.flick.stop();
+        }
+        let delta = p.flick.step(cx);
+        let selected = p.selected;
+        p.scroll_pixels(-delta, p.flick_y);
+        *animating |= p.flick.running();
+        if selected != p.selected {
+            self.preview_selected(cx);
+        }
+        let p = self.palette.as_mut()?;
         let layout = p.list_layout();
+        let list_viewport_h = p.list_height;
+        let clip = p.clip_top;
         let (visible, max_first) = (layout.visible(p.first), layout.max_first());
-        let list_viewport_h = layout.viewport_height();
+        let painted = p.visible();
         let top = card_top_for(viewport.height.as_f32());
         let enter = p.reveal.step(style, now, animating);
         let first = p.first;
@@ -326,7 +339,7 @@ impl Workspace {
         let new_session_keys = sessions.then(|| self.keys.hint(&Command::NewSession)).flatten();
         let mut status_moving = false;
         let query = p.input.read(cx).value();
-        let visible_lines = p.lines.iter().skip(first).take(visible);
+        let visible_lines = p.lines.iter().skip(first).take(painted);
         let rows: Vec<AnyElement> = visible_lines
             .map(|line| {
                 let n = match line {
@@ -492,9 +505,10 @@ impl Workspace {
             Some((text, error)) => (Some(crate::keycaps::Message::plain(text.into())), error),
             None => (p.list_message(cx), p.message_is_error()),
         };
-        let thumb = thumb_geometry(p.lines.len(), first, visible, max_first, list_viewport_h);
-        if p.thumb_first != first {
-            p.thumb_first = first;
+        let position = first as f32 + p.lines.get(first).map_or(0., |line| clip / p.line_height(line));
+        let thumb = thumb_geometry(p.lines.len(), position, visible, max_first, list_viewport_h);
+        if p.thumb_first != position {
+            p.thumb_first = position;
             p.thumb.moved(now);
         }
         let thumb_opacity = p.thumb.step(now, style == crate::motion::Style::Off, animating, cx);
@@ -579,14 +593,23 @@ impl Workspace {
             .on_scroll(palette_listener(cx, move |ws, ev: &ScrollEvent, _, cx| {
                 let dy = ev.delta.pixel_delta(px(ROW_H)).y.as_f32();
                 let y = (ev.position.y - list_top.get()).as_f32();
-                if let Some(p) = ws.palette_input(cx)
-                    && p.wheel(-dy / ROW_H, y)
-                {
+                let Some(p) = ws.palette_input(cx) else { return };
+                let moved = if crate::kinetic::finger(ev) {
+                    p.flick_y = y;
+                    let launched = p.flick.input(ev, dy, cx);
+                    if launched {
+                        cx.notify();
+                    }
+                    p.scroll_pixels(-dy, y)
+                } else {
+                    p.wheel(-dy / ROW_H, y)
+                };
+                if moved {
                     ws.preview_selected(cx);
                     cx.notify();
                 }
             }))
-            .children(rows)
+            .child(div().absolute().top(px(-clip)).left_0().right_0().children(rows))
             .children(thumb.filter(|_| thumb_opacity > 0.0).map(|(y, h)| {
                 div()
                     .absolute()

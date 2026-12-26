@@ -390,6 +390,7 @@ pub(super) fn window_frame_with_top_resize(
     window: &mut Window,
     on_resize: Option<WindowSizeIntent>,
 ) -> AnyElement {
+    let content = content.child(crate::kinetic::interruptions());
     let Decorations::Client { tiling } = decorations else {
         return content.into_any_element();
     };

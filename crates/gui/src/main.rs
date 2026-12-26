@@ -51,6 +51,7 @@ mod keybind;
 mod keycaps;
 mod keymap;
 mod keys;
+mod kinetic;
 mod known_agents;
 mod last_session;
 mod launch_request;
@@ -324,6 +325,8 @@ fn main() -> Result<ExitCode> {
         }
         rex_core::ssh::set_no_server_hint("Start it from Settings > Server");
         let initial_settings = settings::Settings::load();
+        kinetic::configure(initial_settings.scroll_momentum, cx);
+        cx.intercept_keystrokes(|_, _, cx| kinetic::interrupt(cx)).detach();
         if let Some(section) = settings_section {
             scrollbars::follow_motion(initial_settings.animation_style, cx);
             cx.on_window_closed(|cx, _| {

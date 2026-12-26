@@ -385,7 +385,8 @@ impl Workspace {
                                 .text_color(color(crate::popover::secondary_text(theme)))
                                 .child(header),
                         )
-                        .child(body),
+                        .child(body)
+                        .map(crate::kinetic::untracked),
                 )
                 .into_any_element(),
         )
