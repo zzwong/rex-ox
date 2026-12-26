@@ -533,3 +533,90 @@ fn links_errors_and_back_read_in_every_step() {
         probe.sweep(window, footer, px(20.0), theme.bg);
     }
 }
+
+#[::core::prelude::v1::test]
+fn touchpad_flick_coasts_while_onboarding_is_visible() {
+    use crate::{
+        motion::Style,
+        workspace::tests::{
+            focused_pane_view, mark_test_attached, show_test_session, show_test_snapshot,
+            with_test_native_input_workspace,
+        },
+    };
+    use rex_core::session::SessionEntry;
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "touchpad_flick_coasts_while_onboarding_is_visible",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            let scroll = workspace
+                .update(cx, |ws, _, cx| {
+                    ws.motion = Style::Off;
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    ws.sidebar_open = true;
+                    show_test_session(ws, "lab-steps");
+                    let mut snapshot = focused_pane_view(FLAVOR);
+                    let layer = &mut snapshot["windows"][0]["layers"][0];
+                    layer["kind"] = json!("tiled");
+                    layer["layout"] = json!({"block_id": "b1"});
+                    let windows = snapshot["windows"].as_array_mut().unwrap();
+                    for i in 1..48 {
+                        windows.push(json!({"window_id": format!("tab-{i}"), "label": format!("Tab {i}")}));
+                    }
+                    show_test_snapshot(ws, snapshot);
+                    mark_test_attached(ws);
+                    ws.onboarding_steps.insert("b1".into(), String::new());
+                    ws.sessions.load(
+                        vec![SessionEntry { id: "lab-steps".into(), label: "Onboarding".into() }],
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                    cx.notify();
+                    ws.sidebar_scroll.clone()
+                })
+                .unwrap();
+            cx.update(|window, cx| {
+                window.activate_window();
+                cx.set_reduce_motion(false);
+                crate::kinetic::configure(true, cx);
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            workspace
+                .update(cx, |ws, _, _| {
+                    assert!(ws.painted_bounds("b1").is_some());
+                    assert!(ws.onboarding_motion.parts.borrow().drawn.iter().all(Option::is_some));
+                })
+                .unwrap();
+            assert!(scroll.bounds().size.width > px(100.0) && scroll.max_offset().y > px(0.0));
+            let at = scroll.bounds().center();
+            let send = |cx: &mut gpui_kit::VisualTestContext, phase, y| {
+                gpui_kit::with_finger_pointer_scroll(|| {
+                    cx.simulate_event(ScrollEvent {
+                        position: at,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+                        modifiers: Default::default(),
+                        touch_phase: phase,
+                        source: ScrollSource::Pointer,
+                    })
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            };
+            let frame = |cx: &mut gpui_kit::VisualTestContext| {
+                cx.executor().advance_clock(std::time::Duration::from_millis(40));
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                scroll.offset().y
+            };
+            send(cx, TouchPhase::Started, -12.);
+            send(cx, TouchPhase::Moved, -16.);
+            send(cx, TouchPhase::Ended, 0.);
+            let lift = scroll.offset().y;
+            assert!(frame(cx) < lift - px(20.), "onboarding must not break touchpad momentum");
+            cx.simulate_click(point(px(1.), px(1.)), Default::default());
+            let held = scroll.offset().y;
+            assert_eq!(frame(cx), held, "the window frame still interrupts coasting on click");
+        },
+    );
+}

@@ -960,7 +960,6 @@ impl Workspace {
             .items_center()
             .justify_center()
             .child(content)
-            .child(crate::kinetic::interruptions())
             .child(div().flex_none().mt(px(18.0)).child(page.footer))
             .children(at.carrier());
         (page.title, drawn)

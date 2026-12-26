@@ -452,7 +452,7 @@ impl Workspace {
         for (host, session) in groups.iter_mut().flat_map(|group| group.rows(multi_host)) {
             let Some(s) = session else {
                 gaps.push_before(SidebarRowKind::HostHeader, &mut rows, &mut y, scale, insets, theme);
-                rows.push(self.sidebar_host_header(host, theme, now, animating, width > 1.0, cx));
+                rows.push(self.sidebar_host_header(host, theme, now, animating, row_visible(y, row_h), cx));
                 #[cfg(feature = "terminal-bench")]
                 {
                     tab_ordinal = 0;

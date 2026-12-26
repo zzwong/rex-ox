@@ -923,6 +923,7 @@ impl Palette {
         if query_changed {
             self.first = 0;
         }
+        self.reset_touch_scroll();
         if selected.is_some() {
             self.keep_selected_in_view();
         }

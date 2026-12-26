@@ -75,6 +75,17 @@ pub(in crate::workspace) fn seed_test_observed_view(
     );
 }
 
+pub(crate) fn seed_reconnecting_host(ws: &mut super::Workspace, id: &str, address: &str) {
+    ws.settings.remote_hosts = vec![remote(id, address)];
+    ws.host_sidebar.listed = super::ordered_hosts(&ws.local_server, ws.endpoint(), &ws.settings.remote_hosts);
+    ws.host_sidebar.cache.seed(
+        &rex_core::server::canonical_address(address),
+        HostSnapshot { status: HostStatus::Reconnecting(control::ProbeError::TimedOut), ..HostSnapshot::default() },
+    );
+    let shown = ws.sidebar_watched_canonicals();
+    ws.host_sidebar.configuration = Some((ws.sidebar_observers_eligible(), ws.settings.remote_hosts.clone(), shown));
+}
+
 fn with_fold_workspace(
     name: &str,
     test: impl FnOnce(&mut super::Workspace, &mut gpui_kit::Window, &mut gpui_kit::Context<super::Workspace>) + 'static,

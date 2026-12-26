@@ -1830,3 +1830,60 @@ fn bold_weight_refreshes_on_axis_arrival_and_family_changes_without_settings_ope
         },
     );
 }
+
+#[::core::prelude::v1::test]
+fn live_session_refresh_clears_touch_scroll_and_flick() {
+    use crate::switcher::{HostSnapshot, HostState, build_entries};
+    use rex_core::session::SessionEntry;
+
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "live_session_refresh_clears_touch_scroll_and_flick",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.open_palette(Mode::Sessions, window, cx);
+                    let make_step = |count: usize| {
+                        let sessions: Vec<_> = (0..count)
+                            .map(|i| SessionEntry { id: format!("s{i}"), label: format!("Session {i}") })
+                            .collect();
+                        let hosts = [HostSnapshot {
+                            canonical: "local".into(),
+                            address: "local".into(),
+                            name: "This Computer".into(),
+                            icon: IconName::Monitor,
+                            is_current: true,
+                            is_local: true,
+                            disconnected: false,
+                            settings_index: None,
+                            current_session: Some("s0"),
+                            state: HostState::Loaded { sessions: &sessions, refreshing: false },
+                        }];
+                        SessionStep::rows(build_entries(&hosts, ""), "")
+                    };
+                    let p = ws.palette.as_mut().unwrap();
+                    p.replace_sessions(make_step(20));
+                    p.fit_view(size(px(800.), px(600.)), CommandAvailability::default());
+                    assert!(p.scroll_pixels(18.0, 20.0));
+                    assert!(p.clip_top > 0.);
+                    let now = Instant::now();
+                    for i in 0..4 {
+                        p.flick.sample(40.0, TouchPhase::Moved, now + Duration::from_millis(i * 10));
+                    }
+                    assert!(p.flick.lift(now + Duration::from_millis(35), ScrollDelta::Pixels(Default::default())));
+                    assert!(p.flick.running());
+
+                    // Identical entries keep the current touch scroll and coast intact.
+                    p.replace_sessions(make_step(20));
+                    assert!(p.clip_top > 0.);
+                    assert!(p.flick.running());
+
+                    // A live list change resets stale clip offset and stops the active coast.
+                    p.replace_sessions(make_step(21));
+                    assert_eq!(p.clip_top, 0.);
+                    assert!(!p.flick.running());
+                })
+                .unwrap();
+        },
+    );
+}

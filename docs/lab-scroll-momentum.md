@@ -31,7 +31,7 @@ consumes its tail. Scrolling then picks a route:
   wheel button reports.
 - Programs using arrow-key scrolling, including the alternate screen with
   mode 1007, use `Wheel::Arrows` and receive arrow keys.
-- **Smooth Scrolling** on the primary screen with a ready fractional mirror
+- **Smooth scrolling** on the primary screen with a ready fractional mirror
   and no Find, Copy, marked text or selection drag uses `ScrollRoute::Precise`
   and calls `smooth_scroll` on the local view.
 - Everything else uses `ScrollRoute::History`, which scrolls whole rows.
@@ -271,7 +271,7 @@ the pane program received. Also check a reversal, a key immediately after a
 lift, focus loss, a tab or pane change, the scrollback limit, **Reduced
 Motion**, horizontal sidebar swipe, a discrete wheel, an alternate screen
 and a mouse-reporting program. Review the physical feel and any compositor
-kinetic behaviour before changing the default.
+kinetic behaviour on real hardware.
 
 ## Limits of this study
 

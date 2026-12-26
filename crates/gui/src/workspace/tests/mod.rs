@@ -25,6 +25,8 @@ use serde_json::json;
 use super::{switching::SessionTarget, *};
 use crate::settings::ToolbarLayout;
 
+pub(crate) use super::host_sidebar::tests::seed_reconnecting_host as seed_test_reconnecting_host;
+
 pub(crate) fn seed_test_terminal_follower(ws: &mut Workspace, block: &str) {
     ws.terminals.install_test_follower(block);
 }

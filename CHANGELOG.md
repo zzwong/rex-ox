@@ -19,6 +19,10 @@ releases, see [stable recipe pins][pins].
 - Vertical touchpad gestures move the sidebar’s session and tab list 50% farther. Mouse wheels do not start momentum.
 - Scrollbars are easier to see and grab. **New Session**, **New Tab**, **New Window** and **New Floating Pane** have distinct icons. Tab and pane icons are smaller, with the same button targets.
 
+### Fixed
+
+- In `rex-gui`, a pane showing a terminal error message and a reconnecting host scrolled out of view in the sidebar no longer keep waking the app to redraw.
+
 ## [1.13.0] - 2026-12-26
 
 ### Added
