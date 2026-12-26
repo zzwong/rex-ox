@@ -2,7 +2,7 @@
 
 use std::{collections::VecDeque, time::Duration};
 
-use gpui_kit::Context;
+use gpui_kit::{Context, Window};
 use rex_core::{
     block_actions::{self, BlockAction},
     control::{self, RpcKind},
@@ -13,7 +13,9 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-use super::super::{Msg, SurfaceKey, SurfaceTarget, Workspace, directional_hold::KEYS_NOT_SENT, presenters::Presenter};
+use super::super::{
+    Msg, SurfaceTarget, Workspace, directional_hold::KEYS_NOT_SENT, presenters::Presenter, switching::REFRESHING_INPUT,
+};
 
 /// How long a call holds back the next one. A method that opens a text field doesn't answer until the field closes.
 const HOLDS_NEXT: Duration = Duration::from_millis(250);
@@ -53,6 +55,63 @@ struct BlockCall {
 }
 
 impl Workspace {
+    // A prefix belongs to the window. Only the final press chooses a pane; repeats cannot choose again.
+    pub(in crate::workspace) fn run_pane_shortcut(
+        &mut self,
+        action: &str,
+        args: Option<&Value>,
+        held: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !held {
+            self.surface.repeat_block = None;
+        }
+        let surface = self.entered_presenter();
+        let focused = self.surface.focus.is_focused(window)
+            || (surface == Presenter::Main && self.activity_sidebar && self.activity_focus.is_focused(window));
+        let pane = match surface {
+            Presenter::Main
+                if self.main_window_input_pending() || self.undo_guards_input() || self.focus_key_waiting() =>
+            {
+                None
+            }
+            Presenter::Main => self.typing_pane(),
+            Presenter::Window(token) if self.reject_unpainted_presenter_input(token, cx) => return false,
+            Presenter::Window(token) => self.presenter_input_block(token),
+        }
+        .map(str::to_owned);
+        if held && self.surface.repeat_block != pane {
+            self.surface.repeat_block = None;
+            return false;
+        }
+        let Some(block) = pane.filter(|_| {
+            focused && self.has_current_attachment() && !self.directional_hold_pending(self.surface.key, cx)
+        }) else {
+            self.shortcut_notice(REFRESHING_INPUT);
+            return false;
+        };
+        if !self.run_block_action(action, args, &block, held, cx) {
+            self.shortcut_notice(if self.fresh_creator_list().is_none() {
+                REFRESHING_INPUT
+            } else if surface == Presenter::Main {
+                "That command isn’t available in this pane."
+            } else if self.is_layer_stage() {
+                "That command isn’t available in the pane window."
+            } else {
+                "That command isn’t available in the tab window."
+            });
+        }
+        self.surface.repeat_block.is_some()
+    }
+
+    fn shortcut_notice(&mut self, notice: &'static str) {
+        match self.entered_presenter() {
+            Presenter::Main => self.toast_wrapped(notice, true),
+            Presenter::Window(_) => self.surface.pane_window_notice = Some(notice),
+        }
+    }
+
     /// Takes a key bound to an action of the pane's own type. False leaves it to `client.action`.
     pub(super) fn run_block_action(
         &mut self,
@@ -66,15 +125,27 @@ impl Workspace {
             return args.is_none() && self.refuse_block_action(action, block, cx);
         }
         let direct = self.client_action_holds_typing(block);
-        // Only `client.action` checks a binding's own arguments against the action.
-        if direct && args.is_some() {
-            return false;
-        }
         let Some(creator) = self.own_creator(action, block) else { return false };
         let Some(list) = self.fresh_creator_list() else { return false };
         let Some(found) = block_actions::for_key(list, creator, action) else { return false };
-        let Some(target) = self.presented_block_target(Presenter::Main, block) else { return false };
+        let surface = self.entered_presenter();
+        let Some(target) = self.presented_block_target(surface, block) else { return false };
         if !self.admits_block_call(&target) {
+            return true;
+        }
+        // Only `client.action` checks a binding's own arguments against the action.
+        if direct && let Some(args) = args {
+            if surface == Presenter::Main {
+                let payload =
+                    json!({"action":action,"origin":"key","session_id":target.session,"block_id":block,"args":args});
+                self.queue_script_action(payload, target.quick_tab.is_some().then_some(target), held);
+                self.surface.repeat_block = Some(block.into());
+            } else {
+                self.shortcut_notice(
+                    self.remote_browser_hint(block, action)
+                        .unwrap_or("Use the main window for this shortcut with arguments."),
+                );
+            }
             return true;
         }
         // Neither call can open these fields across hosts. Sending a default key could run a different binding.
@@ -82,7 +153,7 @@ impl Workspace {
             && found.args.is_none()
             && let Some(notice) = self.remote_browser_hint(block, action)
         {
-            self.toast_wrapped(notice, true);
+            self.shortcut_notice(notice);
             return true;
         }
         if held && self.block_calls.repeats(action, block) {
@@ -93,14 +164,21 @@ impl Workspace {
             // A direct call on another host must not let typing pass this local action.
             self.note_server_action_key();
             self.submit_named_action(call, args);
-        } else if self.block_calls.running.is_some() && self.pending_pane_focus().is_some() {
+        } else if surface == Presenter::Main
+            && self.block_calls.running.is_some()
+            && self.pending_pane_focus().is_some()
+        {
             // Typing after the click would reach the pane before this call opened its field.
             self.reject_refreshing_input(cx);
+            return true;
         } else if self.block_calls.waiting.len() < MAX_WAITING {
             self.note_server_action_key();
             self.block_calls.waiting.push_back(call);
             self.submit_block_calls();
+        } else {
+            return true;
         }
+        self.surface.repeat_block = Some(block.to_owned());
         true
     }
 
@@ -168,7 +246,7 @@ impl Workspace {
         if target.quick_tab.is_some() {
             return target.admits_binding(self, None);
         }
-        target.is_current(self) && !self.refuse_below_directional_floor(SurfaceKey::Main, KEYS_NOT_SENT)
+        target.is_current(self) && !self.refuse_below_directional_floor(target.surface_key(), KEYS_NOT_SENT)
     }
 
     fn submit_block_calls(&mut self) {

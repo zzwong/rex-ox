@@ -16,7 +16,9 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
-- In a separate tab or pane window on X11, pressing Ctrl and Alt while a letter repeats no longer runs a `rex-gui` shortcut such as **Clear Terminal**.
+- In `rex-gui`, clicking outside the key hint card cancels an unfinished sequence in any window. Before, clicking another pane between keys could run **Clear Terminal** there. You can still type ahead while an earlier command changes focus.
+- In separate tab and pane windows, key sequences in `init.lua` now run the focused pane's own actions, such as **Rename** in the file browser. Composing text, reconnecting or loading a new keymap cancels an unfinished sequence.
+- In a separate tab or pane window on X11, adding Ctrl and Alt to a held letter no longer runs a shortcut such as **Clear Terminal**, even if you pressed the letter in another window.
 - In `rex-gui`, when you double-click a tab title to rename it, Enter now saves the name even if a separate tab or pane window redrew while you were editing. Before, the field could stay open.
 - If a question ends on its own while you type in `rex-gui`, the next keys no longer run commands in the pane that regains focus. Pause for half a second, click or change focus to resume. You can type in a new field right away.
 - In `rex-tui`, Enter no longer submits a highlighted choice that is still out of view after you scroll or that does not fit in the terminal. If the question does not fit, enlarge the terminal or press Esc to cancel.

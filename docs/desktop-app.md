@@ -1696,6 +1696,34 @@ terminal. Before the first host keymap arrives, the page shows local
 shortcuts. During a refresh, the last host keymap still gets first choice.
 Switching hosts drops unfinished sequences and the old host's modes.
 
+You can run a pane action from a key sequence in the main window or a
+separate tab or pane window. For example, with this binding in `init.lua`,
+press Ctrl+B then R to open **Rename** in the file browser. This example
+needs Rex API r70 or later and a file browser on the connected host:
+
+```lua
+rex.bind("ctrl+b>r", "com.superlogical.fs.rename")
+```
+
+You can start the next sequence before the previous command finishes.
+A change of focus alone doesn't cancel it, even if another client moves
+focus. The last key chooses the pane where you'd type. If that pane isn't
+on screen yet, the window shows a notice instead of running the action or
+typing the key. App commands such as **Restore to This Window** can still
+work without a pane or a connection.
+
+Clicking outside the key hint card, leaving the window, composing text,
+reconnecting or loading a new keymap cancels an unfinished sequence. The
+next key works on its own. This also applies to the leader key. Scrolling
+doesn't cancel a sequence. A key held in another window can't start a
+shortcut here.
+
+A single key that Rex assigns to a type of pane still goes to that pane
+as input. A matching sequence takes priority over the last key on its own.
+If Rex Ox can't check the pane's list of actions, it shows a notice in
+that window. Use the main window for general script actions. They can act
+on a different pane from the one you're looking at in a separate window.
+
 Rex Ox uses each host's own keymap.
 Importing bindings from **This Computer** could replace a shortcut or start
 a sequence that has another meaning on the active host.
@@ -1742,9 +1770,7 @@ its shortcut ask the desktop to bring that window forward first. Answer or
 cancel there, then open the next question.
 
 An open question stays in its window. Restoring a tab or pane closes its
-window and cancels an open question there. Start server key sequences in
-the main window. A question can follow a pane into its own window even
-when the sequence doesn't work there.
+window and cancels an open question there.
 
 Wait for the question to open before typing an answer. Keys you press
 before the question arrives or while it waits can still run commands in

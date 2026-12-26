@@ -36,6 +36,7 @@ struct PresenterStart<'a> {
 }
 
 pub(super) struct Windows {
+    pub(super) keymap_generation: u64,
     handles: BTreeMap<Token, WindowHandle<PresenterWindow>>,
     hinted: bool,
     pending_focus: BTreeMap<Token, commands::PendingFocus>,
@@ -48,6 +49,7 @@ pub(super) struct Windows {
 impl Windows {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
+            keymap_generation: 0,
             handles: BTreeMap::new(),
             hinted: false,
             pending_focus: BTreeMap::new(),
@@ -109,9 +111,7 @@ impl Windows {
                 }
                 if presenter.suspended != suspended {
                     presenter.suspended = suspended;
-                    if suspended {
-                        presenter.clear_input();
-                    }
+                    presenter.clear_input();
                 }
                 let label = presenter.label();
                 if previous != label {
@@ -564,7 +564,7 @@ impl Workspace {
         });
     }
 
-    fn reject_unpainted_presenter_input(&mut self, token: Token, cx: &mut Context<Self>) -> bool {
+    pub(super) fn reject_unpainted_presenter_input(&mut self, token: Token, cx: &mut Context<Self>) -> bool {
         if !self.presenter_awaits_focus_paint(token) {
             return false;
         }

@@ -630,9 +630,27 @@ Bind a file browser action in `init.lua` with a single key to keep that
 key in the file browser. For example, with
 `rex.bind("n", "com.superlogical.fs.rename")`, **Rename** opens on n in
 the browser and n types in a shell. The browser can treat the key as text
-in its filename field. Sequences and mode keys can still run from any pane.
+in its filename field.
 
 ### Sequences and mode keys
+
+An unfinished sequence belongs to its window. A focus change alone doesn't
+cancel it. A mouse press outside the key hint card, leaving the window,
+composing text (even a commit without preedit), a new connection or a new
+keymap cancels it. The same rules apply to the leader key. Scrolling
+doesn't cancel a sequence.
+
+The last key decides what runs. App commands have the same requirements
+as when you press a single shortcut. A sequence takes priority over a
+`block_type` binding on its last key. For a block action in `client.keymap`,
+`rex-gui` checks the pane that receives typing in that window. If the pane
+isn't visible yet or its type doesn't list the action in a fresh
+`block_creator.list`, the window shows a notice and consumes the key.
+Repeats stay with the original pane.
+
+A general script can act on shared focus even with a pane ID. Only the
+main window runs it. A separate window consumes its shortcut and shows a
+notice if a pane action needs a general call to pass arguments.
 
 When a sequence, a mode key or a binding without `block_type` names a server
 action, `rex-gui` sends one of two requests. `client.action` names the
@@ -653,11 +671,9 @@ pressed:
   arguments in a file browser on another host, it shows a notice instead.
   Other server actions use `client.action`.
 
-Server actions chosen from the command palette use `client.action`. On an
-attached session, so does a pane's own action while the list isn't fresh,
-because a plugin reload can change what the action runs. A `client.action`
-request goes out on the connection it was chosen on or not at all. If that
-connection is replaced first, the user gets a notice.
+Server actions chosen from the command palette use `client.action`.
+A `client.action` request goes out on the connection it was chosen on or
+not at all. If that connection is replaced first, the user gets a notice.
 
 The difference matters for an action that opens a text field in its pane, as
 a Lua block can. Rex holds later `client.key` requests on the connection

@@ -24,8 +24,20 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Shortcuts {
     keymap: KeyState,
-    repeat: Option<(String, Option<Command>)>,
+    generation: u64,
+    repeat: Option<(u32, Repeat)>,
     pane_keys: HashMap<u32, PanePress>,
+}
+
+enum Repeat {
+    Command(Command),
+    Block,
+}
+
+enum Shortcut {
+    Pane,
+    App(PressBinding),
+    Block { action: String, args: Option<Value> },
 }
 
 enum PanePress {
@@ -34,81 +46,94 @@ enum PanePress {
 }
 
 impl Shortcuts {
-    /// A key can stay down while the window is inactive.
     pub(super) fn clear(&mut self) {
-        self.keymap = KeyState::default();
+        self.keymap.pending.clear();
+        self.keymap.clear_repeat();
         self.repeat = None;
     }
 
     pub(super) fn release(&mut self, code: u32) {
         self.pane_keys.remove(&code);
-    }
-
-    pub(super) fn pane_repeat(&mut self, code: u32, event: &KeyDownEvent) -> bool {
-        if !event.is_held {
-            self.release(code);
-            return false;
-        }
-        match self.pane_keys.get(&code) {
-            Some(PanePress::Scoped) => true,
-            // An unchanged ordinary repeat can finish a sequence, but never start a shortcut.
-            Some(PanePress::Ordinary(mods)) => self.keymap.pending.is_empty() || *mods != event.keystroke.modifiers,
-            None => false,
-        }
+        self.repeat.take_if(|(pressed, _)| *pressed == code);
     }
 
     pub(super) fn pane_press(&mut self, code: u32, event: &KeyDownEvent) {
         self.pane_keys.entry(code).or_insert(PanePress::Ordinary(event.keystroke.modifiers));
     }
 
-    pub(super) fn reserve_repeats(&mut self, event: &KeyDownEvent) {
-        if let Some(code) = terminal_keys::down_code() {
-            self.release(code);
+    fn held(&self, ws: &Workspace, code: Option<u32>, mods: Modifiers) -> Option<Shortcut> {
+        if let Some(press) = code.and_then(|code| self.pane_keys.get(&code)) {
+            // Only an unchanged, locally pressed ordinary key can finish a pending sequence.
+            if matches!(press, PanePress::Ordinary(original) if *original == mods) && !self.keymap.pending.is_empty() {
+                return None;
+            }
+            return Some(Shortcut::Pane);
         }
-        self.repeat = Some((event.keystroke.key.clone(), None));
+        let pressed = self.repeat.as_ref().filter(|(pressed, _)| Some(*pressed) == code);
+        Some(match pressed {
+            Some((_, Repeat::Command(cmd))) => Shortcut::App(PressBinding::Command(cmd.clone())),
+            Some((_, Repeat::Block))
+                if let Some(map) = &ws.server_keymap
+                    && let Outcome::Run { action, args, .. } = map.held(&self.keymap, |_| false) =>
+            {
+                Shortcut::Block { action, args }
+            }
+            _ => Shortcut::App(PressBinding::Reserved),
+        })
     }
 
-    /// None skips fallback shortcuts and goes straight to native pane input.
-    fn resolve(&mut self, ws: &Workspace, ev: &KeyDownEvent, pane: Option<Token>) -> Option<PressBinding> {
-        let key = &ev.keystroke.key;
-        if ev.is_held
-            && let Some((pressed, cmd)) = &self.repeat
-            && pressed == key
-        {
-            return Some(cmd.clone().map_or(PressBinding::Reserved, PressBinding::Command));
+    fn resolve(&mut self, ws: &Workspace, ev: &KeyDownEvent, pane: Option<Token>) -> Shortcut {
+        if self.generation != ws.presenter_windows.keymap_generation {
+            self.generation = ws.presenter_windows.keymap_generation;
+            self.clear();
         }
+        let code = terminal_keys::down_code();
+        if ev.is_held
+            && let Some(held) = self.held(ws, code, ev.keystroke.modifiers)
+        {
+            return held;
+        }
+        self.repeat = None;
         let physical = keys::current_physical();
         let Some(press) = KeyPress::new(&ev.keystroke, physical) else {
-            return Some(PressBinding::Unbound);
+            return Shortcut::App(PressBinding::Unbound);
         };
         // Even a binding that the presenter won't run must not leak to the PTY.
-        let binding = match ws.server_keymap.as_ref().map(|map| {
+        let outcome = ws.server_keymap.as_ref().map(|map| {
             let scoped = !ev.is_held
                 && ws.matches_focused_block(map, ev, physical, || {
                     let token = pane?;
                     ws.named_directional_block(SurfaceKey::Presenter(token)).or_else(|| ws.presenter_input_block(token))
                 });
             map.resolve_with_scope(&mut self.keymap, &press, scoped, |name| ws.actions.performs(name))
-        }) {
+        });
+        let binding = match outcome {
             Some(Outcome::Scoped) => {
-                self.repeat = None;
-                if let Some(code) = terminal_keys::down_code() {
+                if let Some(code) = code {
                     self.pane_keys.insert(code, PanePress::Scoped);
                 }
-                return None;
+                return Shortcut::Pane;
             }
             Some(Outcome::Run { action, args, .. }) => {
-                ws.actions.command(&action, args.as_ref()).map_or(PressBinding::Reserved, PressBinding::Command)
+                if let Some(cmd) = ws.actions.command(&action, args.as_ref()) {
+                    PressBinding::Command(cmd)
+                } else if !ev.is_held
+                    && ws.server_keymap.as_ref().is_some_and(|map| map.block_actions.contains(&action))
+                {
+                    return Shortcut::Block { action, args };
+                } else {
+                    PressBinding::Reserved
+                }
             }
             Some(Outcome::Pass) | None => ws.keys.lookup_press(&press),
             _ => PressBinding::Reserved,
         };
-        self.repeat = match &binding {
-            PressBinding::Command(cmd) => Some((key.clone(), crate::commands::repeats(cmd).then(|| cmd.clone()))),
-            PressBinding::Reserved => Some((key.clone(), None)),
-            PressBinding::Unbound => None,
-        };
-        Some(binding)
+        if let PressBinding::Command(cmd) = &binding
+            && crate::commands::repeats(cmd)
+        {
+            self.repeat = code.map(|code| (code, Repeat::Command(cmd.clone())));
+        }
+        Shortcut::App(binding)
     }
 }
 
@@ -129,33 +154,32 @@ impl PendingFocus {
 
 impl PresenterWindow {
     /// A recognized shortcut is consumed even if it is disallowed or its target disappeared.
-    pub(super) fn shortcut(
-        &mut self,
-        ev: &KeyDownEvent,
-        pane_repeat: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(owner) = self.owner.upgrade() else { return true };
         let key = SurfaceKey::Presenter(self.token);
         let mut restore = false;
         let used = owner.update(cx, |ws, cx| {
-            // Resolving a menu key could restore the window or start a sequence
-            // that would take the next key after the menu closes.
+            // A menu key must not start a sequence that outlives the menu.
             if ws.surface_for(key).is_some_and(|surface| surface.menu.is_some())
                 && ws.with_surface_in(key, window, |ws, window| ws.context_menu_key(ev, window, cx)).unwrap_or(true)
             {
-                // A held activation key still belongs to the menu after it closes.
-                if !ev.is_held {
-                    self.shortcuts.repeat = Some((ev.keystroke.key.clone(), None));
-                }
+                self.shortcuts.clear();
                 return true;
             }
-            if pane_repeat {
-                return false;
-            }
             let pane = self.focus.is_focused(window).then_some(self.token);
-            let Some(binding) = self.shortcuts.resolve(ws, ev, pane) else { return false };
+            let binding = match self.shortcuts.resolve(ws, ev, pane) {
+                Shortcut::Pane => return false,
+                Shortcut::App(binding) => binding,
+                Shortcut::Block { action, args } => {
+                    ws.with_surface_in(key, window, |ws, window| {
+                        if ws.run_pane_shortcut(&action, args.as_ref(), ev.is_held, window, cx) && !ev.is_held {
+                            self.last_pane_key = None;
+                            self.shortcuts.repeat = terminal_keys::down_code().map(|code| (code, Repeat::Block));
+                        }
+                    });
+                    return true;
+                }
+            };
             if binding == PressBinding::Command(Command::OpenPalette) && ws.waiting_surface() == Some(key) {
                 if !ev.is_held {
                     ws.with_surface_in(key, window, |ws, window| {
@@ -613,7 +637,7 @@ impl Workspace {
         overlays
     }
 
-    fn pane_window_notice_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn pane_window_notice_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::theme::color;
         use gpui_kit::{InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px};
 
