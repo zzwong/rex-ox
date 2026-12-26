@@ -1700,6 +1700,19 @@ Rex Ox uses each host's own keymap.
 Importing bindings from **This Computer** could replace a shortcut or start
 a sequence that has another meaning on the active host.
 
+### Shortcuts in panes on another host
+
+When the pane header names another host, use the file browser's own keys
+for **Rename** (`r` by default) and **Filter This Folder** (`/` by default).
+A key sequence that doesn't supply the name or filter text can't open those
+fields. Rex Ox points you to the browser keys instead.
+
+For a Lua pane action that calls `self:input`, bind a sequence such as
+`rex.bind("ctrl+b>i", "com.example.lab.ask")` instead of a single key.
+With a single key, Rex can hold your answer and even Esc until the field
+closes. Those keys can then run commands in the pane. If the field stops
+responding, stop typing and press Esc in the same pane from another client.
+
 ### Script questions
 
 A `rex.ui.input` or `rex.ui.pick` question opens in the palette with a

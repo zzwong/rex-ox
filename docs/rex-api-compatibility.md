@@ -649,7 +649,9 @@ pressed:
   can call a listed action of the focused pane directly if the binding has
   no arguments. It checks `actions` and the method's `action` in
   `block_creator.list`. It sends `block.method` once with any arguments Rex
-  fixed for the action. Other server actions use `client.action`.
+  fixed for the action. For **Rename** and **Filter This Folder** without
+  arguments in a file browser on another host, it shows a notice instead.
+  Other server actions use `client.action`.
 
 Server actions chosen from the command palette use `client.action`. On an
 attached session, so does a pane's own action while the list isn't fresh,
@@ -777,9 +779,18 @@ row. Rex uses the same list for `client.action`: with two private servers on
 from the session server's plugin and ran them in the other server's pane. An
 action that only the other server's plugin has is refused.
 
-An action that needs an argument is refused on such a pane through either
-request, at r73 too. The pairs tried were every combination of snapshot.3811
-and preview.4.
+On a pane that another host runs, both requests failed when an action
+lacked a required argument. The pairs tried were every combination of
+snapshot.3811 and preview.4, and two snapshot.3842 servers at r73 and r74.
+On the latter pair, `client.action` and `block.method` both returned
+`bad_request` for **Rename** without `name` and **Filter This Folder**
+without `text`. Neither sent `client_prompt_requested`.
+
+Instead of making those direct calls, `rex-gui` shows the browser's default
+keys, `r` and `/`. It doesn't send them. They can type into an open field
+or run a different action. With `client.keymap` overrides in the r74 lab,
+they moved the selection down and up. A binding that supplies arguments
+still goes to Rex.
 
 Known limits:
 
@@ -796,9 +807,10 @@ Known limits:
   it opens gets no keys from this client, on snapshot.3811 at r73 as at r69.
 - From r69, `rex-gui` sends a single key bound to a pane action as pane
   input. When another host runs the pane, Rex 1.1.0-snapshot.3788 and
-  1.1.0-preview.4 at r69 and 1.1.0-snapshot.3811 at r73 hold later keys on
-  the connection until a text field opened that way closes. A key the block
-  type defines itself doesn't hold them, and neither does a sequence.
+  1.1.0-preview.4 at r69, 1.1.0-snapshot.3811 at r73 and 1.1.0-snapshot.3842
+  at r73 and r74 hold later keys on the connection until a Lua field opened
+  that way closes. A key the block type defines itself doesn't hold them,
+  and neither does a sequence that uses a direct call.
 - If a direct call gets no answer in 15 seconds, or the connection is lost
   first, `rex-gui` shows nothing. A text field in the pane can stay open
   longer than that. If Rex refuses the action or it fails after that, the
@@ -818,6 +830,18 @@ running an app shortcut or later binding. Rex decides what the key does.
 A different pane skips the binding. Local fields, copy-mode controls,
 modes and pending sequences keep their precedence. Copy mode ignores a
 remaining block binding instead of passing it to the pane.
+
+On two snapshot.3842 servers at r74, a single key bound to a Lua method
+that calls `self:input` opened an inline field. Neither the `client.key`
+request nor the next key got a reply until another client pressed Esc.
+The next key then reached the pane outside the field. `block.event` and
+`client.action` also held the next key. With `block.method` the next key
+reached the field. `client.keymap` requires clients to send `block_type`
+keys as input. Neither the binding nor the action says whether the method
+will ask a question. The client can't safely substitute a direct call.
+
+For a Lua action that calls `self:input` on another host, bind a sequence
+instead of a single key so `rex-gui` can use the direct call.
 
 On a non-Latin layout, write Ctrl and Super bindings with the Latin letter
 or a position such as `super+[KeyA]`. Letters without Ctrl or Super match
