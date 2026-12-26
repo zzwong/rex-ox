@@ -681,8 +681,12 @@ impl SettingsWindow {
                     .aria_value(hint)
             }))
             .child(button);
+        let mut detail = shortcut.detail;
+        if !shortcut.enabled {
+            detail.push_str(" Set an in-app key in Shortcuts > App.");
+        }
         let rows = vec![
-            self.row("Shortcut", Some(&shortcut.detail), control, theme).into_any_element(),
+            self.row("Shortcut", Some(&detail), control, theme).into_any_element(),
             self.row(
                 "Host",
                 Some("Falls back to This Computer when offline."),

@@ -791,7 +791,17 @@ so **Hide during screen sharing** is unavailable. **Close when focus is
 lost** does not protect a window that still has focus.
 
 Set an in-app key under **Settings > Shortcuts > App**. There's no default
-key. **Toggle Visibility** still targets ordinary workspaces only.
+key. On GNOME Wayland with global shortcut support, you can also choose
+**Settings > Interface > Quick Terminal > Shortcut > Set Shortcut…**.
+Approve the key in GNOME to use it from another app while Rex Ox is
+running. It opens Quick Terminal, raises it if it's behind another window,
+or hides it if it already has focus.
+
+**Toggle Visibility** still targets ordinary workspaces only. The two
+global shortcuts share a desktop session. When you add one, GNOME may
+ask you to approve both. The other shortcut pauses during that request.
+**Turn Off** disables just the shortcut you chose. Neither shortcut starts
+Rex Ox after you quit.
 
 Rex Ox requests a window about half the available width and height. On
 X11 it defaults to the center of the display under the pointer. On Wayland
