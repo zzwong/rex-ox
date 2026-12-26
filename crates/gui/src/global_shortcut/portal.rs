@@ -1,28 +1,57 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
 use ashpd::{
     WindowIdentifier,
-    desktop::global_shortcuts::{Activated, Deactivated, GlobalShortcuts, NewShortcut, Shortcut},
+    desktop::{
+        Session,
+        global_shortcuts::{Activated, Deactivated, GlobalShortcuts, NewShortcut},
+    },
     zbus::{self, Connection, fdo},
-    zvariant::{OwnedObjectPath, OwnedValue},
+    zvariant::{OwnedObjectPath, OwnedValue, Value},
 };
 use futures::StreamExt;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use super::{Event, PURPOSE, Request, Status};
-use crate::commands::VISIBILITY_ACTION as ID;
+use super::{Action, Activation, Change, Event, Request, Status};
 
 const DESKTOP: &str = "/org/freedesktop/portal/desktop";
+const SERVICE: &str = "org.freedesktop.portal.Desktop";
 const GNOME: &str = "org.freedesktop.impl.portal.desktop.gnome";
 const OWNER: &str = "io.github.zzwong.RexOx.GlobalShortcut";
 
 #[cfg(test)]
 mod tests;
+
+impl Action {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Visibility => crate::commands::VISIBILITY_ACTION,
+            Self::QuickTerminal => crate::commands::QUICK_TERMINAL_ACTION,
+        }
+    }
+
+    fn offer(self) -> NewShortcut {
+        match self {
+            Self::Visibility => NewShortcut::new(self.id(), "Toggle Visibility").preferred_trigger("CTRL+SHIFT+F8"),
+            Self::QuickTerminal => {
+                NewShortcut::new(self.id(), "Toggle Quick Terminal").preferred_trigger("CTRL+SHIFT+F9")
+            }
+        }
+    }
+
+    fn marker(self) -> &'static str {
+        match self {
+            Self::Visibility => "desktop-shortcut-enabled",
+            Self::QuickTerminal => "quick-terminal-shortcut-enabled",
+        }
+    }
+}
 
 async fn connect() -> Result<GlobalShortcuts> {
     let c = Connection::session().await?;
@@ -38,12 +67,14 @@ async fn connect() -> Result<GlobalShortcuts> {
     Ok(p)
 }
 
-fn preference() -> Option<PathBuf> {
-    Some(crate::last_session::state_dir()?.join("desktop-shortcut-enabled"))
+async fn checked_portal() -> Result<GlobalShortcuts> {
+    tokio::time::timeout(Duration::from_secs(6), connect())
+        .await
+        .context("Desktop shortcut portal did not answer.")?
+        .context("GNOME’s global shortcut portal is unavailable.")
 }
 
-// This marker is only an opt-in to reconnect. A key description or a
-// successful grant from an earlier session is never proof of a live binding.
+// A marker opts in to reconnect. Only a current grant enables activation.
 fn remember(path: Option<&Path>, on: bool) {
     let Some(path) = path else { return };
     let result = if on {
@@ -58,74 +89,225 @@ fn remember(path: Option<&Path>, on: bool) {
     }
 }
 
-pub(super) async fn run(mut requests: UnboundedReceiver<Request>, events: UnboundedSender<Event>) {
+struct Slot {
+    path: Option<PathBuf>,
+    revision: u64,
+    wanted: bool,
+    committed: bool,
+}
+
+type Slots = [Slot; 2];
+
+impl Slot {
+    fn new(path: Option<PathBuf>) -> Self {
+        let committed = path.as_ref().is_some_and(|p| p.is_file());
+        Self { path, revision: 0, wanted: committed, committed }
+    }
+
+    fn report(&self, action: Action, status: Status, events: &UnboundedSender<Event>) {
+        let _ = events.send(Event::Status(action, self.revision, status));
+    }
+
+    fn revoke(&mut self, action: Action, reason: &str, events: &UnboundedSender<Event>) {
+        self.wanted = false;
+        self.committed = false;
+        remember(self.path.as_deref(), false);
+        self.report(action, Status::Off(reason.into()), events);
+    }
+}
+
+pub(super) async fn run(requests: UnboundedReceiver<Request>, events: UnboundedSender<Event>) {
     if let Err(e) = checked_portal().await {
-        let _ = events.send(Event::Status(Status::Unavailable(e.to_string())));
+        for action in Action::ALL {
+            let _ = events.send(Event::Status(action, 0, Status::Unavailable(e.to_string())));
+        }
         return;
     }
-    let path = preference();
-    let mut next = if path.as_ref().is_some_and(|p| p.is_file()) {
-        Some(Request::Enable(None))
-    } else {
-        let _ = events.send(Event::Status(Status::Off(PURPOSE.into())));
-        requests.recv().await
-    };
-    while let Some(request) = next {
-        match request {
-            Request::Enable(parent) => {
-                let _ = events.send(Event::Status(Status::Waiting));
-                let result = tokio::select! {
-                    biased;
-                    r = requests.recv() => { next = r; continue; }
-                    result = async {
-                        let parent = match parent { Some(rx) => rx.await?, None => None };
-                        let p = checked_portal().await?;
-                        listen(&p, parent, &events, path.as_deref()).await
-                    } => result
-                };
-                if let Err(e) = result {
-                    let _ = events.send(Event::Status(Status::Off(e.to_string())));
-                }
-            }
-            Request::Disable(reason) => {
-                remember(path.as_deref(), false);
-                let _ = events.send(Event::Status(Status::Off(reason.into())));
-            }
+    let dir = crate::last_session::state_dir();
+    let slots = Action::ALL.map(|a| Slot::new(dir.as_ref().map(|d| d.join(a.marker()))));
+    run_ready(requests, events, slots, checked_portal).await;
+}
+
+fn apply(
+    request: Request,
+    slots: &mut Slots,
+    events: &UnboundedSender<Event>,
+) -> Option<tokio::sync::oneshot::Receiver<Option<WindowIdentifier>>> {
+    let Request(action, revision, change) = request;
+    let slot = &mut slots[action as usize];
+    slot.revision = revision;
+    match change {
+        Change::Enable(parent) => {
+            slot.wanted = true;
+            slot.committed = false;
+            Some(parent)
         }
-        next = requests.recv().await;
+        Change::Disable(reason) => {
+            slot.revoke(action, reason, events);
+            None
+        }
     }
 }
 
-async fn checked_portal() -> Result<GlobalShortcuts> {
-    tokio::time::timeout(Duration::from_secs(6), connect())
-        .await
-        .context("Desktop shortcut portal did not answer.")?
-        .context("GNOME’s global shortcut portal is unavailable.")
+async fn run_ready<F: Future<Output = Result<GlobalShortcuts>> + Send>(
+    mut requests: UnboundedReceiver<Request>,
+    events: UnboundedSender<Event>,
+    mut slots: Slots,
+    open: impl Fn() -> F,
+) {
+    for action in Action::ALL {
+        let slot = &slots[action as usize];
+        slot.report(action, if slot.wanted { Status::Waiting } else { Status::Off(action.purpose().into()) }, &events);
+    }
+    // GNOME rebinds one session per app ID, and the portal binds only once per session.
+    let mut owner = None;
+    let mut parent = None;
+    loop {
+        while let Ok(request) = requests.try_recv() {
+            parent = apply(request, &mut slots, &events).or(parent);
+        }
+        if !slots.iter().any(|s| s.wanted) {
+            owner = None;
+            let Some(request) = requests.recv().await else { return };
+            parent = apply(request, &mut slots, &events);
+            continue;
+        }
+        let parent_window = parent.take();
+        let mut attempt = Attempt::default();
+        let outcome = tokio::select! {
+            biased;
+            request = requests.recv() => Err(request),
+            result = async {
+                let parent = match parent_window { Some(rx) => rx.await.unwrap_or(None), None => None };
+                if owner.is_none() {
+                    let c = open().await?.connection().clone();
+                    c.request_name_with_flags(OWNER, fdo::RequestNameFlags::DoNotQueue.into())
+                        .await
+                        .context("Another instance of Rex Ox is using the desktop shortcut.")?;
+                    owner = Some(c);
+                }
+                let p = open().await?;
+                listen(&p, parent.as_ref(), &mut attempt, &mut slots, &events).await
+            } => Ok(result),
+        };
+        match outcome {
+            Err(Some(request)) => parent = apply(request, &mut slots, &events),
+            Err(None) => {
+                attempt.close().await;
+                return;
+            }
+            Ok(Ok(())) => (),
+            Ok(Err(e)) => {
+                // Reject a new offer without throwing away the sibling's existing opt-in.
+                let adding = slots.iter().any(|s| s.wanted && !s.committed);
+                for action in Action::ALL {
+                    let slot = &mut slots[action as usize];
+                    if slot.wanted && (!adding || !slot.committed) {
+                        slot.wanted = false;
+                        slot.report(action, Status::Off(e.to_string()), &events);
+                    }
+                }
+            }
+        }
+        attempt.close().await;
+    }
 }
 
-type Bindings = Vec<(String, HashMap<String, OwnedValue>)>;
+type Properties = HashMap<String, OwnedValue>;
+type Bindings = Vec<(String, Properties)>;
+
+#[derive(Default)]
+struct Attempt {
+    session: Option<Session<GlobalShortcuts>>,
+    request: Option<zbus::Proxy<'static>>,
+}
+
+impl Attempt {
+    async fn close(self) {
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            if let Some(request) = self.request {
+                let _ = request.call::<_, _, ()>("Close", &()).await;
+            }
+            if let Some(session) = self.session {
+                let _ = session.close().await;
+            }
+        })
+        .await;
+    }
+}
+
+// GNOME omits trigger_description on rows without a key, including in BindShortcuts replies.
+async fn bind(
+    p: &GlobalShortcuts,
+    session: &Session<GlobalShortcuts>,
+    pending: &mut Option<zbus::Proxy<'static>>,
+    offers: &[NewShortcut],
+    parent: Option<&WindowIdentifier>,
+) -> Result<Bindings> {
+    const TOKEN: &str = "rex_bind";
+    let sender = p.connection().unique_name().context("Missing portal peer name")?;
+    let sender = sender.as_str().trim_start_matches(':').replace('.', "_");
+    let path = format!("{DESKTOP}/request/{sender}/{TOKEN}");
+    let request =
+        zbus::Proxy::new_owned(p.connection().clone(), SERVICE, path.clone(), "org.freedesktop.portal.Request").await?;
+    let mut responses = request.receive_signal("Response").await?;
+    *pending = Some(request);
+    let parent = parent.map(ToString::to_string).unwrap_or_default();
+    let options = HashMap::from([("handle_token", Value::from(TOKEN))]);
+    let handle: OwnedObjectPath = p.call("BindShortcuts", &(session, offers, parent, options)).await?;
+    ensure!(handle.as_str() == path, "Unexpected desktop shortcut request handle");
+    let response = responses.next().await.context("Lost the desktop shortcut request.")?;
+    *pending = None;
+    let (status, mut data): (u32, Properties) = response.body().deserialize()?;
+    ensure!(status == 0, "The desktop did not approve the shortcut.");
+    match data.remove("shortcuts") {
+        Some(value) => Ok(Bindings::try_from(value)?),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn trigger(bindings: &Bindings, action: Action) -> Option<&str> {
+    bindings
+        .iter()
+        .find(|(id, _)| id == action.id())
+        .and_then(|(_, props)| props.get("trigger_description"))
+        .and_then(|value| <&str>::try_from(value).ok())
+        .filter(|key| !key.trim().is_empty())
+}
+
+#[derive(Default)]
+struct Key {
+    grant: Option<(String, Arc<()>)>,
+    pressed: bool,
+    last: Option<Duration>,
+}
+
+impl Key {
+    fn set(&mut self, key: &str) -> bool {
+        if self.grant.as_ref().is_some_and(|(current, _)| current == key) {
+            return false;
+        }
+        self.grant = Some((key.into(), Arc::new(())));
+        self.pressed = false;
+        true
+    }
+}
 
 async fn listen(
     p: &GlobalShortcuts,
-    parent: Option<WindowIdentifier>,
+    parent: Option<&WindowIdentifier>,
+    attempt: &mut Attempt,
+    slots: &mut Slots,
     events: &UnboundedSender<Event>,
-    preference: Option<&Path>,
 ) -> Result<()> {
-    // Only one process can own this app's portal binding on a desktop.
-    p.connection()
-        .request_name_with_flags(OWNER, fdo::RequestNameFlags::DoNotQueue.into())
-        .await
-        .context("Another instance of Rex Ox is using the desktop shortcut.")?;
     let mut owner = p.receive_owner_changed().await?;
-    let session =
-        p.create_session(Default::default()).await.context("The desktop could not create a shortcut session.")?;
+    let session = attempt.session.insert(
+        p.create_session(Default::default()).await.context("The desktop could not create a shortcut session.")?,
+    );
     let mut closed = session.receive_closed().await?;
-    // Session serializes as its object path. Signals on the desktop proxy
-    // aren't scoped to a session by their D-Bus object path.
     let handle = serde_json::to_value(&session)?;
     let handle = handle.as_str().context("Invalid portal session handle")?;
-    // A custom portals.conf can route GlobalShortcuts elsewhere even
-    // while the GNOME backend is running for file choosers or Settings.
+    // A custom portals.conf can route GlobalShortcuts elsewhere even when GNOME is running.
     let backend_session =
         zbus::Proxy::new(p.connection(), GNOME, handle, "org.freedesktop.impl.portal.Session").await?;
     backend_session
@@ -134,87 +316,88 @@ async fn listen(
         .context("The desktop did not select the GNOME shortcut backend.")?;
     let monitor = async {
         let mut signals = p.receive_all_signals().await?;
-        let binding = NewShortcut::new(ID, "Toggle Visibility").preferred_trigger("CTRL+SHIFT+F8");
-        let reply = p
-            .bind_shortcuts(&session, &[binding], parent.as_ref(), Default::default())
-            .await
-            .inspect_err(|_| remember(preference, false))
-            .context("The desktop did not return a usable shortcut. Check the key in GNOME Settings.")?
-            .response()
-            .inspect_err(|_| remember(preference, false))
-            .context("The desktop did not approve the shortcut.")?;
-        let Some(key) = reply
-            .shortcuts()
-            .iter()
-            .find(|s| s.id() == ID)
-            .map(Shortcut::trigger_description)
-            .filter(|s| !s.trim().is_empty())
-        else {
-            remember(preference, false);
-            bail!("No key was granted. Choose an unused shortcut in GNOME Settings.");
-        };
-        let _ = events.send(Event::Status(Status::On(key.into())));
-        remember(preference, true);
-        let mut pressed = false;
-        let mut last = None;
-        while let Some(msg) = signals.next().await {
+        let offers: Vec<_> = Action::ALL.into_iter().filter(|a| slots[*a as usize].wanted).map(Action::offer).collect();
+        let bindings = bind(p, session, &mut attempt.request, &offers, parent).await?;
+        let mut keys: [Key; 2] = Default::default();
+        for action in Action::ALL {
+            let slot = &mut slots[action as usize];
+            if !slot.wanted {
+                continue;
+            }
+            if let Some(key) = trigger(&bindings, action) {
+                keys[action as usize].set(key);
+                slot.committed = true;
+                remember(slot.path.as_deref(), true);
+                slot.report(action, Status::On(key.into()), events);
+            } else {
+                slot.revoke(action, "No key was granted. Choose an unused shortcut in GNOME Settings.", events);
+            }
+        }
+        while slots.iter().any(|s| s.wanted) {
+            let Some(msg) = signals.next().await else { bail!("Lost the desktop shortcut portal.") };
             match msg.header().member().map(|m| m.as_str()) {
                 Some("ShortcutsChanged") => {
-                    // GNOME keeps the ID and description when the user clears
-                    // the key, but omits trigger_description from that row.
                     let (session, bindings): (OwnedObjectPath, Bindings) = msg.body().deserialize()?;
                     if handle != session.as_str() {
                         continue;
                     }
-                    pressed = false;
-                    let Some(key) = bindings
-                        .iter()
-                        .find(|(id, _)| id == ID)
-                        .and_then(|(_, props)| props.get("trigger_description"))
-                        .and_then(|v| <&str>::try_from(v).ok())
-                        .filter(|s| !s.trim().is_empty())
-                    else {
-                        remember(preference, false);
-                        bail!("The desktop removed the shortcut.")
-                    };
-                    let _ = events.send(Event::Status(Status::On(key.into())));
+                    for action in Action::ALL {
+                        let slot = &mut slots[action as usize];
+                        if !slot.wanted {
+                            continue;
+                        }
+                        let state = &mut keys[action as usize];
+                        if let Some(key) = trigger(&bindings, action) {
+                            if state.set(key) {
+                                slot.report(action, Status::On(key.into()), events);
+                            }
+                        } else {
+                            state.grant = None;
+                            slot.revoke(action, "The desktop removed the shortcut.", events);
+                        }
+                    }
                 }
                 Some("Activated") => {
                     let a: Activated = msg.body().deserialize()?;
-                    if handle != a.session_handle().as_str()
-                        || a.shortcut_id() != ID
-                        || pressed
-                        || last == Some(a.timestamp())
-                    {
+                    let Some(action) = Action::ALL.into_iter().find(|id| id.id() == a.shortcut_id()) else { continue };
+                    let state = &mut keys[action as usize];
+                    if handle != a.session_handle().as_str() || state.pressed || state.last == Some(a.timestamp()) {
                         continue;
                     }
+                    let Some((_, grant)) = &state.grant else { continue };
+                    let slot = &mut slots[action as usize];
                     let Some(token) = a
                         .options()
                         .get("activation_token")
                         .and_then(|v| <&str>::try_from(v).ok())
                         .filter(|s| !s.is_empty())
                     else {
-                        remember(preference, false);
-                        bail!("The desktop did not authorize window activation.");
+                        slot.revoke(action, "The desktop did not authorize window activation.", events);
+                        // Release the unusable key without dropping the other action's opt-in.
+                        return Ok(());
                     };
-                    pressed = true;
-                    last = Some(a.timestamp());
-                    let _ = events.send(Event::Activate(token.into()));
+                    state.pressed = true;
+                    state.last = Some(a.timestamp());
+                    let activation = Activation { action, revision: slot.revision, grant: Arc::downgrade(grant) };
+                    let _ = events.send(Event::Activate(activation, token.into()));
                 }
                 Some("Deactivated") => {
                     let d: Deactivated = msg.body().deserialize()?;
-                    if handle == d.session_handle().as_str() && d.shortcut_id() == ID {
-                        pressed = false;
+                    if handle == d.session_handle().as_str()
+                        && let Some(action) = Action::ALL.into_iter().find(|id| id.id() == d.shortcut_id())
+                    {
+                        keys[action as usize].pressed = false;
                     }
                 }
                 _ => (),
             }
         }
-        bail!("Lost the desktop shortcut portal.")
+        Ok(())
     };
     tokio::select! {
-        r = monitor => r,
-        _ = closed.next() => { remember(preference, false); bail!("The desktop closed the shortcut session.") },
+        biased;
+        _ = closed.next() => bail!("The desktop closed the shortcut session."),
         _ = owner.next() => bail!("The desktop shortcut portal restarted."),
+        r = monitor => r,
     }
 }

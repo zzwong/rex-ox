@@ -658,14 +658,31 @@ impl SettingsWindow {
                 }
             })
         });
+        let action = crate::global_shortcut::Action::QuickTerminal;
+        let shortcut = crate::global_shortcut::row(action, cx);
+        let button = self.primary_button(
+            "Shortcut",
+            "if-quick-shortcut",
+            shortcut.button,
+            kit::ButtonStyle::Neutral,
+            shortcut.enabled,
+            theme,
+            cx,
+            move |_, window, cx| crate::global_shortcut::configure(action, window, cx),
+        );
+        let control = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .children(shortcut.shortcut.map(|hint| {
+                crate::keycaps::keycaps(&hint, color(theme.text))
+                    .id("if-quick-keys")
+                    .role(accesskit::Role::Label)
+                    .aria_value(hint)
+            }))
+            .child(button);
         let rows = vec![
-            self.disabled_row(
-                "Shortcut",
-                Some("Set the in-app shortcut in Shortcuts."),
-                kit::disabled_button("if-quick-shortcut", "Record Shortcut", theme),
-                theme,
-            )
-            .into_any_element(),
+            self.row("Shortcut", Some(&shortcut.detail), control, theme).into_any_element(),
             self.row(
                 "Host",
                 Some("Falls back to This Computer when offline."),

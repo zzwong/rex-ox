@@ -8,6 +8,7 @@ use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
 use tokio::runtime::Handle;
 
 use crate::{
+    global_shortcut::{self, Activation},
     settings::{QuickTerminalHost, Settings},
     workspace::{self, Command, Workspace},
 };
@@ -17,9 +18,10 @@ pub(crate) mod placement;
 const BLUR: Duration = Duration::from_millis(100);
 
 pub(crate) struct Trigger {
-    pub source: Option<WindowHandle<Workspace>>,
-    pub wayland_token: Option<String>,
-    pub x11_time: Option<u32>,
+    source: Option<WindowHandle<Workspace>>,
+    wayland_token: Option<String>,
+    x11_time: Option<u32>,
+    desktop: Option<(Activation, String)>,
 }
 
 impl Trigger {
@@ -28,6 +30,27 @@ impl Trigger {
             source: window.window_handle().downcast(),
             wayland_token: None,
             x11_time: gpui_linux::x11_user_event_time(),
+            desktop: None,
+        }
+    }
+
+    pub(crate) fn forwarded(source: WindowHandle<Workspace>, token: Option<String>) -> Self {
+        Self { source: Some(source), wayland_token: token, x11_time: None, desktop: None }
+    }
+
+    pub(crate) fn desktop(source: Option<WindowHandle<Workspace>>, token: String, activation: Activation) -> Self {
+        Self { source, wayland_token: None, x11_time: None, desktop: Some((activation, token)) }
+    }
+
+    fn current(&self, cx: &App) -> bool {
+        self.desktop.as_ref().is_none_or(|(activation, _)| activation.current(cx))
+    }
+
+    fn raise(self, window: &mut Window, cx: &mut App) {
+        if let Some((activation, token)) = self.desktop {
+            global_shortcut::request_focus(activation, token, window, cx);
+        } else {
+            workspace::raise_window(window, self.wayland_token, cx);
         }
     }
 }
@@ -120,6 +143,9 @@ fn lock_profile(profile: &Path) -> Result<File> {
 
 /// Returns whether a toggle was scheduled, not whether the server attached.
 pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
+    if !trigger.current(cx) {
+        return false;
+    }
     crate::updates::idle::interrupt(cx);
     let controller = cx.global_mut::<Controller>();
     match controller.phase {
@@ -144,15 +170,24 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
         if controller.generation != generation {
             return;
         }
+        if !trigger.current(cx) {
+            if matches!(controller.phase, Phase::Opening { .. }) {
+                cx.global_mut::<Controller>().phase = Phase::Hidden;
+            }
+            return;
+        }
         let Some(handle) = controller.handle() else {
             show(trigger, cx);
             return;
         };
         let _ = handle.update(cx, |ws, window, cx| {
+            if !trigger.current(cx) {
+                return;
+            }
             if window.is_window_active() {
                 request_hide(ws, window, cx);
             } else {
-                workspace::raise_window(window, trigger.wayland_token, cx);
+                trigger.raise(window, cx);
             }
         });
     });
@@ -256,7 +291,7 @@ async fn reachable(rt: &Handle, endpoint: String, label: String) -> bool {
 
 fn show(trigger: Trigger, cx: &mut App) {
     let Ok(settings) = Settings::read_committed() else {
-        return show_failed(&trigger, "Cannot read Quick Terminal settings. Check settings.json.".into(), cx);
+        return show_failed(trigger.source, "Cannot read Quick Terminal settings. Check settings.json.".into(), cx);
     };
     let target = destination(&settings);
     let Destination::Remote(ref endpoint) = target else { return finish_show(trigger, target, &settings, cx) };
@@ -280,6 +315,10 @@ fn show(trigger: Trigger, cx: &mut App) {
             if cx.global::<Controller>().generation != generation {
                 return;
             }
+            if !trigger.current(cx) {
+                cx.global_mut::<Controller>().phase = Phase::Hidden;
+                return;
+            }
             let current = Settings::read_committed();
             if let Ok(current) = &current {
                 // An edit or disconnect during the probe can revoke this destination.
@@ -291,7 +330,7 @@ fn show(trigger: Trigger, cx: &mut App) {
                 }
                 finish_show(trigger, chosen, current, cx);
             } else {
-                show_failed(&trigger, "Cannot read Quick Terminal settings. Check settings.json.".into(), cx);
+                show_failed(trigger.source, "Cannot read Quick Terminal settings. Check settings.json.".into(), cx);
             }
         });
     })
@@ -301,9 +340,9 @@ fn show(trigger: Trigger, cx: &mut App) {
 const INVALID_HOST: &str =
     "Quick Terminal opened on This Computer. Choose a host in Settings > Interface > Quick Terminal > Host.";
 
-fn show_failed(trigger: &Trigger, message: String, cx: &mut App) {
+fn show_failed(source: Option<WindowHandle<Workspace>>, message: String, cx: &mut App) {
     cx.global_mut::<Controller>().phase = Phase::Hidden;
-    if let Some(source) = trigger.source {
+    if let Some(source) = source {
         let _ = source.update(cx, |ws, _, cx| {
             ws.toast(message, true);
             cx.notify();
@@ -311,16 +350,17 @@ fn show_failed(trigger: &Trigger, message: String, cx: &mut App) {
     }
 }
 
-fn finish_show(mut trigger: Trigger, target: Destination, settings: &Settings, cx: &mut App) {
+fn finish_show(trigger: Trigger, target: Destination, settings: &Settings, cx: &mut App) {
     let invalid = matches!(target, Destination::Invalid);
     let endpoint = match target {
         Destination::Remote(address) => address,
         Destination::Local | Destination::Invalid => cx.global::<Controller>().local.clone(),
     };
     if rex_core::server::permission_endpoint(&endpoint).is_none() {
-        return show_failed(&trigger, "Quick Terminal needs an absolute server socket path.".into(), cx);
+        return show_failed(trigger.source, "Quick Terminal needs an absolute server socket path.".into(), cx);
     }
-    if let Err(error) = open_workspace(&mut trigger, endpoint, invalid, settings, cx) {
+    let source = trigger.source;
+    if let Err(error) = open_workspace(trigger, endpoint, invalid, settings, cx) {
         let message =
             if matches!(error.downcast_ref::<std::fs::TryLockError>(), Some(std::fs::TryLockError::WouldBlock)) {
                 "Quick Terminal is open in another Rex Ox process.".to_owned()
@@ -330,17 +370,11 @@ fn finish_show(mut trigger: Trigger, target: Destination, settings: &Settings, c
             } else {
                 crate::window_open::report_failure("Quick Terminal", &error)
             };
-        show_failed(&trigger, message, cx);
+        show_failed(source, message, cx);
     }
 }
 
-fn open_workspace(
-    trigger: &mut Trigger,
-    endpoint: String,
-    invalid: bool,
-    settings: &Settings,
-    cx: &mut App,
-) -> Result<()> {
+fn open_workspace(trigger: Trigger, endpoint: String, invalid: bool, settings: &Settings, cx: &mut App) -> Result<()> {
     let lock = lock_profile(&crate::last_session::state_dir().context("missing state directory")?)?;
     let display = trigger.source.and_then(|source| {
         source
@@ -351,6 +385,10 @@ fn open_workspace(
             })
             .ok()
     });
+    if !trigger.current(cx) {
+        cx.global_mut::<Controller>().phase = Phase::Hidden;
+        return Ok(());
+    }
     let controller = cx.global::<Controller>();
     let (rt, local) = (controller.rt.clone(), controller.local.clone());
     let handle = gpui_linux::with_x11_window_activation(trigger.x11_time, || {
@@ -366,7 +404,7 @@ fn open_workspace(
         }
         activation_changed(window, cx);
         if cx.compositor_name() == "Wayland" {
-            workspace::raise_window(window, trigger.wayland_token.take(), cx);
+            trigger.raise(window, cx);
         }
     })
 }
@@ -416,6 +454,9 @@ pub(crate) fn activation_changed(window: &Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     let Some(controller) = cx.try_global::<Controller>().filter(|c| c.matches(id)) else { return };
     let Some(handle) = controller.handle() else { return };
+    if window.is_window_active() {
+        global_shortcut::focus_arrived(global_shortcut::Action::QuickTerminal, id, cx);
+    }
     let controller = cx.global_mut::<Controller>();
     if !controller.focus(window.is_window_active()) || !close_on_blur() {
         return;
@@ -489,7 +530,7 @@ mod preference_tests {
     }
 
     fn press(source: View, app: &mut TestApp) -> Option<View> {
-        app.update(|cx| toggle(Trigger { source: Some(source), wayland_token: None, x11_time: None }, cx));
+        app.update(|cx| toggle(Trigger::forwarded(source, None), cx));
         app.run_until_parked();
         app.update(|cx| cx.global::<Controller>().handle())
     }

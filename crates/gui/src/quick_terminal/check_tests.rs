@@ -124,7 +124,7 @@ fn select_hosts(addresses: &[&str]) {
 }
 
 fn press(source: View, app: &mut TestApp) -> bool {
-    let scheduled = app.update(|cx| toggle(Trigger { source: Some(source), wayland_token: None, x11_time: None }, cx));
+    let scheduled = app.update(|cx| toggle(Trigger::forwarded(source, None), cx));
     app.run_until_parked();
     scheduled
 }
