@@ -469,7 +469,12 @@ impl Workspace {
                             Outcome::Pass
                         };
                         match outcome {
-                            Outcome::Pass => ws.scroll(ev, cx),
+                            Outcome::Pass => {
+                                ws.scroll(ev, cx);
+                                if !main && ev.touch_phase == TouchPhase::Ended {
+                                    ws.schedule_presenter_scroll(window, cx);
+                                }
+                            }
                             Outcome::Consume => cx.stop_propagation(),
                             Outcome::Toggle => {
                                 ws.command_in(Command::ToggleSidebar, window, cx);
@@ -1259,13 +1264,13 @@ impl Workspace {
             }
             return;
         }
+        let track =
+            self.settings.scroll_momentum && crate::kinetic::finger(ev) && self.local_momentum_route(&block, route);
         let Some(mut t) = self.terminals.present(&block) else { return };
         let Some(effect) = scroll_in_pane(&mut t, &mut self.surface.scroll_rows, &block, route, ev, line_h) else {
             return;
         };
-        if self.settings.scroll_momentum
-            && route == ScrollRoute::Precise
-            && crate::kinetic::finger(ev)
+        if track
             && matches!(ev.touch_phase, TouchPhase::Started | TouchPhase::Moved)
             && let delta = ev.delta.pixel_delta(line_h)
             && delta.y.abs() > delta.x.abs()

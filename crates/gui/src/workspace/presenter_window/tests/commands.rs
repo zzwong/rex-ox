@@ -1303,6 +1303,64 @@ fn remote_scroll_pages_scrolls_presenters_pane() {
     remote_scroll_test("remote_scroll_pages_scrolls_presenters_pane", Command::ScrollPages(-500));
 }
 
+#[::core::prelude::v1::test]
+fn touchpad_coast_only_moves_the_presented_history() {
+    crate::workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "touchpad_coast_only_moves_the_presented_history",
+        |owner, main| {
+            let app = &mut main.cx;
+            let (rt, mut peer, presenter) = app.update(|cx| setup_commands(owner, cx, "client.scroll.page_up", false));
+            app.update(|cx| presenter.update(cx, |_, window, _| window.activate_window()).unwrap());
+            app.run_until_parked();
+            let mut view = VisualTestContext::from_window(presenter.into(), app);
+            let position = app.update(|cx| {
+                let key = SurfaceKey::Presenter(presenter.read(cx).unwrap().token);
+                cx.update_window(presenter.into(), |_, window, cx| {
+                    assert!(window.is_window_active());
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+                owner
+                    .update(cx, |ws, _, _| {
+                        ws.motion = crate::motion::Style::Natural;
+                        ws.with_surface(key, |ws| {
+                            ws.surface.window_active = true;
+                            ws.surface.painted_grids[TARGET].cell_center(1, 1)
+                        })
+                        .unwrap()
+                    })
+                    .unwrap()
+            });
+            let offset = |cx: &App| {
+                let ws = owner.read(cx).unwrap();
+                assert!(ws.terminals.get("peer-pane").unwrap().pane.scrolled().is_none());
+                let term = ws.terminals.get(TARGET).unwrap();
+                assert_eq!(term.fraction_bits(), 0);
+                term.pane.terminal().unwrap().scrollbar().unwrap().offset
+            };
+            let initial = view.read(offset);
+            for (phase, dy) in [(TouchPhase::Started, 12.), (TouchPhase::Moved, 12.), (TouchPhase::Ended, 0.)] {
+                with_finger_pointer_scroll(|| {
+                    view.simulate_event(ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                        source: ScrollSource::Pointer,
+                        modifiers: Default::default(),
+                        touch_phase: phase,
+                    })
+                });
+            }
+            let lift = view.read(offset);
+            assert!(lift < initial);
+            view.executor().advance_clock(std::time::Duration::from_millis(80));
+            view.update(|window, cx| window.simulate_next_frame(cx));
+            assert!(view.read(offset) < lift);
+            rt.block_on(no_input(&mut peer));
+        },
+    );
+}
+
 macro_rules! back_to_live {
     ($name:ident,$action:literal) => {
         #[::core::prelude::v1::test]

@@ -1351,7 +1351,8 @@ history, the sidebar, the tab strip, Settings and pickers.
 Both switches in **Settings > Terminal > Scrolling** are on by default.
 Turn off **Touchpad momentum** if your desktop already adds it. Turn off
 **Smooth scrolling** to move terminal history by whole lines in the main
-window. This also stops momentum there, without changing lists.
+window. This also stops momentum in terminal history, without changing
+lists. Separate tab and pane windows coast by whole rows.
 
 Wayland reports finger lift directly. On X11 the app waits for a short
 pause on a recognized touchpad. If the desktop does not identify finger
