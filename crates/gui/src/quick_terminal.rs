@@ -46,21 +46,26 @@ impl Trigger {
         self.desktop.as_ref().is_none_or(|(activation, _)| activation.current(cx))
     }
 
-    fn raise(self, window: &mut Window, cx: &mut App) {
+    fn raise(self, window: &mut Window, initial_focus: Option<InitialFocus>, cx: &mut App) {
         if let Some((activation, token)) = self.desktop {
-            global_shortcut::request_focus(activation, token, window, cx);
+            global_shortcut::request_focus(activation, token, window, initial_focus, cx);
         } else {
             workspace::raise_window(window, self.wayland_token, cx);
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Hidden,
-    Opening { source: Option<WindowId>, checking: bool },
+    Opening { source: Option<WindowId>, checking: bool, activation: Option<Activation> },
     Shown { active: bool },
     Closing,
+}
+
+impl Phase {
+    fn stale_open(&self, cx: &App) -> bool {
+        matches!(self, Self::Opening { activation: Some(activation), .. } if !activation.current(cx))
+    }
 }
 
 struct Owner {
@@ -147,7 +152,12 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
         return false;
     }
     crate::updates::idle::interrupt(cx);
+    let stale_open = cx.global::<Controller>().phase.stale_open(cx);
     let controller = cx.global_mut::<Controller>();
+    // A revoked shortcut no longer counts as the first press of a toggle.
+    if stale_open {
+        controller.phase = Phase::Hidden;
+    }
     match controller.phase {
         Phase::Opening { checking: false, .. } | Phase::Closing => return false,
         // A second press during the host check cancels the open.
@@ -157,8 +167,11 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
             return true;
         }
         Phase::Hidden => {
-            controller.phase =
-                Phase::Opening { source: trigger.source.map(|handle| handle.window_id()), checking: false }
+            controller.phase = Phase::Opening {
+                source: trigger.source.map(|handle| handle.window_id()),
+                checking: false,
+                activation: trigger.desktop.as_ref().map(|(activation, _)| activation.clone()),
+            };
         }
         Phase::Shown { .. } => {}
     }
@@ -187,7 +200,7 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
             if window.is_window_active() {
                 request_hide(ws, window, cx);
             } else {
-                trigger.raise(window, cx);
+                trigger.raise(window, None, cx);
             }
         });
     });
@@ -199,6 +212,7 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
 pub(crate) fn opening_from(window: &Window, cx: &App) -> bool {
     cx.try_global::<Controller>().is_some_and(|controller| {
         matches!(controller.phase, Phase::Opening { source: Some(id), .. } if id == window.window_handle().window_id())
+            && !controller.phase.stale_open(cx)
     })
 }
 
@@ -397,6 +411,7 @@ fn open_workspace(trigger: Trigger, endpoint: String, invalid: bool, settings: &
     let controller = cx.global_mut::<Controller>();
     controller.owner = Some(Owner { handle, endpoint, _lock: lock });
     controller.phase = Phase::Shown { active: false };
+    let initial_focus = InitialFocus { handle, generation: controller.generation };
     handle.update(cx, |ws, window, cx| {
         if invalid {
             ws.toast_wrapped(INVALID_HOST, true);
@@ -404,9 +419,34 @@ fn open_workspace(trigger: Trigger, endpoint: String, invalid: bool, settings: &
         }
         activation_changed(window, cx);
         if cx.compositor_name() == "Wayland" {
-            trigger.raise(window, cx);
+            trigger.raise(window, Some(initial_focus), cx);
         }
     })
+}
+
+pub(crate) struct InitialFocus {
+    handle: WindowHandle<Workspace>,
+    generation: u64,
+}
+
+impl InitialFocus {
+    pub(crate) fn close_if_untouched(self, cx: &mut App) {
+        // Activation can fail while the new window is still being updated.
+        cx.defer(move |cx| {
+            let controller = cx.global::<Controller>();
+            if controller.handle() != Some(self.handle)
+                || controller.generation != self.generation
+                || !matches!(controller.phase, Phase::Shown { active: false })
+            {
+                return;
+            }
+            let _ = self.handle.update(cx, |ws, window, cx| {
+                if !window.is_window_active() {
+                    request_hide(ws, window, cx);
+                }
+            });
+        });
+    }
 }
 
 fn request_hide(ws: &mut Workspace, window: &mut Window, cx: &mut gpui_kit::Context<Workspace>) {
@@ -423,7 +463,7 @@ fn request_hide(ws: &mut Workspace, window: &mut Window, cx: &mut gpui_kit::Cont
     let active = window.is_window_active();
     cx.defer(move |cx| {
         let controller = cx.global_mut::<Controller>();
-        if controller.matches(id) && controller.phase == Phase::Closing {
+        if controller.matches(id) && matches!(controller.phase, Phase::Closing) {
             controller.phase = Phase::Shown { active };
         }
     });

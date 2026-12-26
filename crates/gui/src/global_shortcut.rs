@@ -8,7 +8,7 @@ use std::{sync::Weak, time::Duration};
 
 use ashpd::WindowIdentifier;
 use futures::FutureExt;
-use gpui_kit::{App, Global, Window, WindowHandle, WindowId};
+use gpui_kit::{AnyWindowHandle, App, Global, Window, WindowHandle, WindowId};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
@@ -73,6 +73,7 @@ struct DesktopShortcut {
 impl Global for DesktopShortcut {}
 
 // Both the UI request and the portal grant must still be current when a window uses the token.
+#[derive(Clone)]
 pub(crate) struct Activation {
     action: Action,
     revision: u64,
@@ -186,36 +187,63 @@ fn dispatch(activation: Activation, token: String, cx: &mut App) {
             if w.is_window_active() {
                 w.minimize_window();
             } else {
-                request_focus(activation, token, w, cx);
+                request_focus(activation, token, w, None, cx);
             }
         });
     }
 }
 
-pub(crate) fn request_focus(activation: Activation, token: String, window: &Window, cx: &mut App) {
+pub(crate) fn request_focus(
+    activation: Activation,
+    token: String,
+    window: &Window,
+    initial_focus: Option<quick_terminal::InitialFocus>,
+    cx: &mut App,
+) {
     if !activation.current(cx) || window.is_window_active() {
         return;
     }
-    let action = activation.action;
     if !window.activate_window_with_token(token) {
-        change(action, Change::Disable("Could not request window activation."), cx);
+        focus_failed(activation.action, "Could not request window activation.", initial_focus, cx);
         return;
     }
-    let id = window.window_handle().window_id();
+    await_focus(activation, window.window_handle(), initial_focus, cx);
+}
+
+fn await_focus(
+    activation: Activation,
+    target: AnyWindowHandle,
+    initial_focus: Option<quick_terminal::InitialFocus>,
+    cx: &mut App,
+) {
+    let action = activation.action;
     // xdg_activation has no success reply; only the window's focus event confirms it.
     let check = cx.spawn(async move |cx| {
         cx.background_executor().timer(Duration::from_secs(2)).await;
         cx.update(|cx| {
-            if activation.current(cx) && cx.windows().iter().any(|w| w.window_id() == id) {
+            if activation.current(cx) && target.update(cx, |_, window, _| window.is_window_active()).ok() == Some(false)
+            {
                 let reason = match action {
                     Action::Visibility => "GNOME did not focus the workspace.",
                     Action::QuickTerminal => "GNOME did not focus Quick Terminal.",
                 };
-                change(action, Change::Disable(reason), cx);
+                focus_failed(action, reason, initial_focus, cx);
             }
         });
     });
-    cx.global_mut::<DesktopShortcut>().controls[action as usize].awaiting_focus = Some((id, check));
+    cx.global_mut::<DesktopShortcut>().controls[action as usize].awaiting_focus = Some((target.window_id(), check));
+}
+
+fn focus_failed(
+    action: Action,
+    reason: &'static str,
+    initial_focus: Option<quick_terminal::InitialFocus>,
+    cx: &mut App,
+) {
+    change(action, Change::Disable(reason), cx);
+    if let Some(initial_focus) = initial_focus {
+        initial_focus.close_if_untouched(cx);
+    }
 }
 
 fn visibility_workspace(handle: WindowHandle<Workspace>, cx: &App) -> bool {

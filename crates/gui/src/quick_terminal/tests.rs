@@ -26,6 +26,14 @@ fn owner(app: &mut TestApp) -> Option<Handle> {
     app.update(|cx| cx.global::<Controller>().handle())
 }
 
+impl InitialFocus {
+    pub(crate) fn for_test(cx: &App) -> Self {
+        let controller = cx.global::<Controller>();
+        assert!(matches!(controller.phase, Phase::Shown { active: false }));
+        Self { handle: controller.handle().unwrap(), generation: controller.generation }
+    }
+}
+
 fn toggle_from(source: Handle, app: &mut TestApp) {
     app.update(|cx| {
         source.update(cx, |ws, window, cx| ws.command_in(Command::ToggleQuickTerminal, window, cx)).unwrap()
@@ -49,7 +57,7 @@ fn idle_wait_requires_a_hidden_quick_terminal_without_an_owner() {
             Restart::default().install(true, cx);
             idle::install(cx);
             for phase in [
-                Phase::Opening { source: None, checking: true },
+                Phase::Opening { source: None, checking: true, activation: None },
                 Phase::Shown { active: false },
                 Phase::Shown { active: true },
                 Phase::Closing,
@@ -276,8 +284,45 @@ fn denied_initial_focus_never_arms_blur() {
             assert!(!c.focus(false));
             c.phase = Phase::Closing;
             assert!(!c.focus(true));
-            assert_eq!(c.phase, Phase::Closing);
+            assert!(matches!(c.phase, Phase::Closing));
         });
+    });
+}
+
+#[test]
+fn initial_focus_cleanup_spares_a_retried_open_and_a_replacement() {
+    fixture("initial_focus_cleanup_spares_a_retried_open_and_a_replacement", |main, app| {
+        toggle_from(main, app);
+        let first = owner(app).unwrap();
+        let stale = app.update(|cx| {
+            let stale = InitialFocus::for_test(cx);
+            InitialFocus::for_test(cx).close_if_untouched(cx);
+            assert!(toggle(Trigger::forwarded(main, None), cx));
+            stale
+        });
+        assert_eq!(owner(app), Some(first));
+        assert_eq!(app.update(|cx| first.is_active(cx)), Some(true));
+        toggle_from(first, app);
+        assert!(owner(app).is_none());
+        toggle_from(main, app);
+        let replacement = owner(app).unwrap();
+        assert_ne!(replacement, first);
+        app.update(|cx| stale.close_if_untouched(cx));
+        assert_eq!(owner(app), Some(replacement));
+    });
+}
+
+#[test]
+fn initial_focus_cleanup_honors_pending_transfer_close() {
+    fixture("initial_focus_cleanup_honors_pending_transfer_close", |main, app| {
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        app.update(|cx| {
+            quick.update(cx, |ws, _, cx| ws.test_hold_transfer_close(cx)).unwrap();
+            InitialFocus::for_test(cx).close_if_untouched(cx);
+        });
+        assert_eq!(owner(app), Some(quick));
+        assert!(app.update(|cx| matches!(cx.global::<Controller>().phase, Phase::Closing)));
     });
 }
 
@@ -288,7 +333,7 @@ fn manual_close_invalidates_blur_and_releases_profile_only_on_close() {
         let other = lock_profile(&dir).unwrap();
         toggle_from(main, app);
         assert!(owner(app).is_none());
-        assert_eq!(app.update(|cx| cx.global::<Controller>().phase), Phase::Hidden);
+        assert!(app.update(|cx| matches!(cx.global::<Controller>().phase, Phase::Hidden)));
         drop(other);
         toggle_from(main, app);
         let first = owner(app).unwrap();
