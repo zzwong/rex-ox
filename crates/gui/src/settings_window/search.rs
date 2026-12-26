@@ -185,9 +185,14 @@ pub const ROWS: &[Row] = &[
     row(INTERFACE, Some("Quick Terminal"), "Close when focus is lost", "Hide the window without closing the session"),
     row(INTERFACE, Some("Quick Terminal Window"), "Open on", "Display containing mouse or Primary display · X11 only")
         .with_keywords(&["monitor", "pointer"]),
-    row(INTERFACE, Some("Quick Terminal Window"), "Toolbar", "Drag the window, open commands or hide it"),
+    row(INTERFACE, Some("Quick Terminal Window"), "Toolbar", "Always show, Show on hover or Hidden")
+        .with_keywords(&["top edge", "drag", "commands"]),
     row(INTERFACE, Some("Quick Terminal Window"), "Pin to", "Off, Top, Bottom, Left or Right edge · X11 only")
         .with_keywords(&["window placement"]),
+    row(INTERFACE, Some("Quick Terminal Window"), "Width", "Percentage of the available width on the next open")
+        .with_keywords(&["size", "wide"]),
+    row(INTERFACE, Some("Quick Terminal Window"), "Height", "Percentage of the available height on the next open")
+        .with_keywords(&["size", "tall"]),
     row(
         INTERFACE,
         Some("Quick Terminal Window"),
@@ -763,11 +768,17 @@ fn section_match(query: &str, crumb: Option<&'static str>) -> Option<Rank> {
 /// together.
 pub fn results(query: &str, entries: &[ShortcutEntry], filter: Option<Section>) -> Vec<Hit> {
     let mut ranked: Vec<(Rank, usize, Hit)> = Vec::new();
-    let chord = normalize(query).replace(' ', "+");
+    let normalized = normalize(query);
+    let chord = normalized.replace(' ', "+");
+    let quick_window = normalized
+        .strip_prefix("quick terminal window ")
+        .or_else(|| normalized.strip_prefix("quick terminal ").filter(|term| !"window".starts_with(term)));
     for (index, mut hit) in all_hits(entries).into_iter().enumerate() {
         if filter.is_some_and(|section| hit.section != section) {
             continue;
         }
+        // Short labels such as Width also need to match a search for Quick Terminal width.
+        let query = if hit.crumb == Some("Quick Terminal Window") { quick_window.unwrap_or(query) } else { query };
         let rank = score(query, &hit.title, &hit.detail)
             .or_else(|| hit.bindings.iter().filter_map(|key| score(query, "", key)).min())
             .or_else(|| hit.keywords.iter().filter_map(|label| score(query, "", label)).min())
@@ -1284,6 +1295,8 @@ mod tests {
                 "Open on",
                 "Toolbar",
                 "Pin to",
+                "Width",
+                "Height",
                 "Hide during screen sharing",
                 "Style",
                 "Pane style",
@@ -1302,7 +1315,11 @@ mod tests {
             assert_eq!(hit.detail.contains("Not on Linux yet"), unavailable, "{}", hit.title);
             assert_eq!(labels.iter().filter(|label| **label == hit.mark).count(), 1);
         }
-        assert!(!body.contains("\"Width\"") && !body.contains("\"Height\""));
+        for title in ["Width", "Height", "Toolbar"] {
+            let matches = results(&format!("quick terminal {title}"), &default_shortcuts(), None);
+            assert_eq!(matches[0].title, title);
+            assert_eq!(matches[0].crumb, Some("Quick Terminal Window"));
+        }
     }
 
     #[test]

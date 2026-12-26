@@ -59,6 +59,9 @@ impl Workspace {
     /// Moves the chrome from the `from` layout to the one in the settings,
     /// closing what was open from the old toolbar.
     pub fn follow_toolbar_layout(&mut self, from: ToolbarLayout, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_quick_terminal() {
+            return;
+        }
         self.sidebar_resize = None;
         self.settle_open(window, cx);
         self.close_switcher(window, cx);
@@ -96,14 +99,24 @@ impl Workspace {
         let now = cx.background_executor().now();
         let pointer_y = self.toolbar.pointer_y;
         let reveal = self.toolbar.reveal.value();
-        // Leaving the toolbar and its strip starts the wait; coming back ends it.
-        let over = pointer_y.is_some_and(|y| y < TOOLBAR_STRIP) || over_folding_toolbar(pointer_y, reveal);
+        let quick = self.is_quick_terminal();
+        let showing = self.toolbar.reveal.target() > 0.0;
+        // The Quick Terminal edge must extend past the window's resize handle.
+        let (over, can_linger) = if quick {
+            let edge = if showing { chrome::TITLE_H } else { (chrome::TITLE_H * reveal.clamp(0.0, 1.0)).max(12.0) };
+            (pointer_y.is_some_and(|y| (0.0..edge).contains(&y)), showing)
+        } else {
+            (
+                pointer_y.is_some_and(|y| y < TOOLBAR_STRIP) || over_folding_toolbar(pointer_y, reveal),
+                pointer_y.is_some(),
+            )
+        };
         if over {
             self.toolbar.left_at = None;
-        } else if self.toolbar.left_at.is_none() && pointer_y.is_some() {
+        } else if can_linger && self.toolbar.left_at.is_none() {
             self.toolbar.left_at = Some(now);
             // An edge change can start the linger without any pointer event.
-            if self.settings.toolbar_behavior == ToolbarBehavior::ShowOnHover {
+            if quick || self.settings.toolbar_behavior == ToolbarBehavior::ShowOnHover {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(TOOLBAR_LINGER).await;
                     let _ = this.update(cx, |_, cx| cx.notify());
@@ -113,6 +126,13 @@ impl Workspace {
         }
         let left_long_enough =
             self.toolbar.left_at.is_none_or(|at| now.saturating_duration_since(at) >= TOOLBAR_LINGER);
+        if quick {
+            return if over || !left_long_enough || self.toolbar.focus.contains_focused(window, cx) {
+                1.0
+            } else {
+                0.0
+            };
+        }
         // A list the toolbar opened keeps it in reach while it is up.
         let held = self.toolbar.focus.contains_focused(window, cx)
             || self.switcher.is_some()
@@ -133,9 +153,16 @@ impl Workspace {
     }
 
     pub(crate) fn toolbar_pointer_at(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
-        let top = chrome::client_frame_insets(window.window_decorations()).top;
-        let height = chrome::frame_viewport(window).height.as_f32();
-        self.toolbar_pointer(Some(((position.y - top).as_f32(), height)), window, cx);
+        let frame = chrome::visible_frame(window);
+        let at = if self.is_quick_terminal() {
+            let content = chrome::content_frame(window);
+            frame
+                .contains(&position)
+                .then(|| ((position.y - content.top()).as_f32().max(0.0), content.size.height.as_f32()))
+        } else {
+            Some(((position.y - frame.top()).as_f32(), frame.size.height.as_f32()))
+        };
+        self.toolbar_pointer(at, window, cx);
     }
 
     /// Follows the pointer for a toolbar that can hide. `at` is the
@@ -144,8 +171,12 @@ impl Workspace {
     /// hover mode toolbar lingers after the pointer goes, so a redraw is
     /// scheduled for when the wait is over.
     pub fn toolbar_pointer(&mut self, at: Option<(f32, f32)>, window: &Window, cx: &mut Context<Self>) {
-        let below = self.settings.toolbar_layout.is_below();
+        let below = !self.is_quick_terminal() && self.settings.toolbar_layout.is_below();
         self.toolbar.pointer_y = at.map(|(y, h)| if below { h - y } else { y });
+        if self.is_quick_terminal() && self.settings.quick_terminal_toolbar != ToolbarBehavior::ShowOnHover {
+            self.toolbar.left_at = None;
+            return;
+        }
         let before = self.toolbar.reveal.target();
         let target = self.toolbar_reveal_target(window, cx);
         if target != before {
@@ -156,6 +187,10 @@ impl Workspace {
     pub(crate) fn focus_toolbar_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_quick_terminal() {
             self.after_palette_closed(window, cx, |ws, window, cx| {
+                if ws.settings.quick_terminal_toolbar == ToolbarBehavior::ShowOnHover {
+                    ws.toolbar.reveal.snap(1.0);
+                    cx.notify();
+                }
                 ws.toolbar.focus.focus(window, cx);
                 window.focus_next(cx);
                 if ws.toolbar.focus.is_focused(window) || !ws.toolbar.focus.contains_focused(window, cx) {

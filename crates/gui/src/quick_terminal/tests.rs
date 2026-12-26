@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings::ToolbarBehavior;
 use crate::workspace::{
     last_window_quits,
     tests::{test_workspace_child, with_test_clipboard_workspace},
@@ -146,11 +147,11 @@ fn quick_toolbar_reserves_one_top_row_only_in_the_quick_window() {
         let area = |view: Handle, app: &mut TestApp| app.update(|cx| view.read(cx).unwrap().surface.stage_area);
         let normal = area(main, app);
         let compact = area(quick, app);
-        for enabled in [true, false] {
+        for behavior in [ToolbarBehavior::AlwaysShow, ToolbarBehavior::ShowOnHover, ToolbarBehavior::Hidden] {
             app.update(|cx| {
                 for view in [main, quick] {
                     view.update(cx, |ws, _, cx| {
-                        ws.settings.quick_terminal_toolbar = enabled;
+                        ws.settings.quick_terminal_toolbar = behavior;
                         cx.notify();
                     })
                     .unwrap();
@@ -158,13 +159,341 @@ fn quick_toolbar_reserves_one_top_row_only_in_the_quick_window() {
             });
             app.run_until_parked();
             let mut expected = compact;
-            if enabled {
+            if behavior == ToolbarBehavior::AlwaysShow {
                 expected.origin.y += px(crate::chrome::TITLE_H);
                 expected.size.height -= px(crate::chrome::TITLE_H);
             }
             assert_eq!(area(quick, app), expected);
             assert_eq!(area(main, app), normal);
         }
+    });
+}
+
+#[test]
+fn quick_toolbar_tracks_the_top_edge_without_reflow_and_lingers_after_exit() {
+    use crate::{settings::ToolbarLayout, toolbar::TOOLBAR_LINGER};
+    use gpui_kit::{AppContext as _, MouseExitEvent, MouseMoveEvent, PlatformInput, point};
+
+    fixture("quick_toolbar_tracks_the_top_edge_without_reflow_and_lingers_after_exit", |main, app| {
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        focus(quick, app);
+        let area = app.update(|cx| {
+            quick
+                .update(cx, |ws, window, cx| {
+                    let mut next = ws.settings.clone();
+                    next.toolbar_layout = ToolbarLayout::Below;
+                    next.toolbar_behavior = ToolbarBehavior::Hidden;
+                    next.quick_terminal_toolbar = ToolbarBehavior::ShowOnHover;
+                    ws.apply_settings_from_window(next, window, cx);
+                    ws.motion = crate::motion::Style::Off;
+                    ws.surface.stage_area
+                })
+                .unwrap()
+        });
+        app.run_until_parked();
+        let pointer = |app: &mut TestApp, y: Option<f32>| {
+            app.update(|cx| {
+                cx.update_window(quick.into(), |_, window, cx| {
+                    let frame = crate::chrome::visible_frame(window);
+                    let position = point(frame.center().x, frame.top() + px(y.unwrap_or(-1.)));
+                    let event = match y {
+                        Some(_) => PlatformInput::MouseMove(MouseMoveEvent {
+                            position,
+                            pressed_button: None,
+                            modifiers: Default::default(),
+                        }),
+                        None => PlatformInput::MouseExited(MouseExitEvent {
+                            position,
+                            pressed_button: None,
+                            modifiers: Default::default(),
+                        }),
+                    };
+                    window.dispatch_event(event, cx);
+                })
+                .unwrap()
+            });
+            app.run_until_parked();
+        };
+        let check = |app: &mut TestApp, shown: bool| {
+            app.update(|cx| {
+                quick
+                    .update(cx, |ws, window, _| {
+                        let frame = crate::chrome::visible_frame(window);
+                        let inside = point(frame.center().x, frame.top() + px(20.));
+                        assert_eq!(ws.over_folding_toolbar(inside, window), shown);
+                        assert!(!ws.over_folding_toolbar(inside + point(px(0.), px(24.)), window));
+                        assert_eq!(ws.surface.stage_area, area);
+                    })
+                    .unwrap()
+            });
+        };
+        pointer(app, Some(80.));
+        check(app, false);
+        pointer(app, Some(8.));
+        check(app, true);
+        pointer(app, Some(28.));
+        app.advance_clock(TOOLBAR_LINGER * 2);
+        check(app, true);
+        pointer(app, None);
+        app.advance_clock(TOOLBAR_LINGER / 2);
+        check(app, true);
+        pointer(app, Some(21.));
+        app.advance_clock(TOOLBAR_LINGER);
+        check(app, true);
+        pointer(app, Some(80.));
+        app.advance_clock(TOOLBAR_LINGER * 2);
+        check(app, false);
+        pointer(app, Some(8.));
+        pointer(app, None);
+        app.advance_clock(TOOLBAR_LINGER * 2);
+        check(app, false);
+    });
+}
+
+fn visual_fixture(name: &str, test: impl FnOnce(Handle, &mut gpui_kit::VisualTestContext)) {
+    crate::workspace::tests::with_test_native_input_workspace(module_path!(), name, |main, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        cx.cx.update(|cx| {
+            install(rt.handle(), "unix:///fixture/no-server.sock".into(), cx);
+            cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+        });
+        cx.run_until_parked();
+        test(main, cx);
+    });
+}
+
+#[test]
+fn quick_toolbar_hover_edge_matches_client_frame_and_receding_bar() {
+    use crate::{
+        chrome::{TITLE_H, WINDOW_BORDER, content_frame, visible_frame},
+        motion::Style,
+        toolbar::TOOLBAR_LINGER,
+    };
+    use gpui_kit::{AppContext as _, Decorations, MouseMoveEvent, PlatformInput, VisualTestContext, point};
+
+    visual_fixture("quick_toolbar_hover_edge_matches_client_frame_and_receding_bar", |main, cx| {
+        cx.cx.update(|cx| {
+            main.update(cx, |ws, w, cx| ws.command_in(Command::ToggleQuickTerminal, w, cx)).unwrap();
+        });
+        cx.run_until_parked();
+        let quick = cx.cx.update(|cx| cx.global::<Controller>().handle()).unwrap();
+        cx.simulate_window_decorations_change(quick.into(), Decorations::Client { tiling: Default::default() });
+        cx.cx.update(|cx| {
+            quick
+                .update(cx, |ws, window, cx| {
+                    window.activate_window();
+                    let mut next = ws.settings.clone();
+                    next.quick_terminal_toolbar = ToolbarBehavior::ShowOnHover;
+                    ws.apply_settings_from_window(next, window, cx);
+                    ws.motion = Style::Off;
+                })
+                .unwrap();
+        });
+        cx.run_until_parked();
+
+        let (frame, content) = cx.cx.update(|cx| {
+            cx.update_window(quick.into(), |_, window, _| (visible_frame(window), content_frame(window))).unwrap()
+        });
+        assert_eq!(content.top(), frame.top() + px(WINDOW_BORDER));
+
+        let move_to = |cx: &mut VisualTestContext, position| {
+            cx.cx.update(|cx| {
+                cx.update_window(quick.into(), |_, window, cx| {
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position,
+                            pressed_button: None,
+                            modifiers: Default::default(),
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap();
+            });
+            cx.run_until_parked();
+        };
+
+        let x = frame.center().x;
+        let just_inside = point(x, content.top() + px(TITLE_H - 0.5));
+        let just_outside = point(x, content.top() + px(TITLE_H + 0.5));
+
+        // The shadow outside the visible frame does not open the bar, while the top border does.
+        move_to(cx, point(x, frame.top() - px(0.5)));
+        assert_eq!(cx.cx.update(|cx| quick.read(cx).unwrap().toolbar.reveal.value()), 0.0);
+        move_to(cx, point(x, frame.top()));
+        assert_eq!(cx.cx.update(|cx| quick.read(cx).unwrap().toolbar.reveal.value()), 1.0);
+
+        // Hover tracking and stage hit testing agree across the bottom pixel of the bar.
+        move_to(cx, just_inside);
+        cx.cx.background_executor.advance_clock(TOOLBAR_LINGER * 2);
+        cx.run_until_parked();
+        cx.cx.update(|cx| {
+            quick
+                .update(cx, |ws, window, _| {
+                    assert_eq!(ws.toolbar.reveal.value(), 1.0);
+                    assert!(ws.over_folding_toolbar(just_inside, window));
+                    assert!(!ws.over_folding_toolbar(just_outside, window));
+                })
+                .unwrap();
+        });
+
+        move_to(cx, just_outside);
+        cx.cx.background_executor.advance_clock(TOOLBAR_LINGER * 2);
+        cx.run_until_parked();
+        cx.cx.update(|cx| {
+            quick
+                .update(cx, |ws, window, _| {
+                    assert_eq!(ws.toolbar.reveal.value(), 0.0);
+                    assert!(!ws.over_folding_toolbar(just_inside, window));
+                    assert!(!ws.over_folding_toolbar(just_outside, window));
+                })
+                .unwrap();
+        });
+
+        // While the bar is receding, hovering below its visible edge does not reopen it.
+        cx.cx.update(|cx| {
+            quick
+                .update(cx, |ws, window, cx| {
+                    ws.motion = Style::Snappy;
+                    ws.toolbar.left_at = None;
+                    ws.toolbar.reveal.snap(0.6);
+                    ws.toolbar.reveal.set(0.0);
+                    ws.toolbar_pointer_at(point(x, content.top() + px(TITLE_H * 0.6 + 2.0)), window, cx);
+                    assert_eq!(ws.toolbar_reveal_target(window, cx), 0.0);
+                    ws.toolbar_pointer_at(point(x, content.top() + px(TITLE_H * 0.6 - 2.0)), window, cx);
+                    assert_eq!(ws.toolbar_reveal_target(window, cx), 1.0);
+                })
+                .unwrap();
+        });
+    });
+}
+
+#[test]
+fn quick_toolbar_backdrop_follows_client_frame_corners() {
+    use crate::{
+        chrome::{TITLE_H, content_frame, frame_content_radii},
+        motion::Style,
+        theme::color,
+    };
+    use gpui_kit::{AppContext as _, Corners, Decorations, ScaledPixels, VisualTestContext, point};
+
+    visual_fixture("quick_toolbar_backdrop_follows_client_frame_corners", |main, cx| {
+        cx.cx.update(|cx| {
+            main.update(cx, |ws, w, cx| ws.command_in(Command::ToggleQuickTerminal, w, cx)).unwrap();
+        });
+        cx.run_until_parked();
+        let quick = cx.cx.update(|cx| cx.global::<Controller>().handle()).unwrap();
+        let decorations = Decorations::Client { tiling: Default::default() };
+        cx.simulate_window_decorations_change(quick.into(), decorations);
+        cx.cx.update(|cx| {
+            quick
+                .update(cx, |ws, window, cx| {
+                    let mut next = ws.settings.clone();
+                    next.quick_terminal_opacity = Some(0.8);
+                    next.quick_terminal_toolbar = ToolbarBehavior::ShowOnHover;
+                    ws.apply_settings_from_window(next, window, cx);
+                    ws.high_contrast = true;
+                    ws.motion = Style::Snappy;
+                })
+                .unwrap();
+        });
+        let expected = frame_content_radii(decorations);
+        let assert_top_corners = |cx: &mut VisualTestContext, min_mask_h: f32, max_mask_h: f32| {
+            cx.cx.update(|cx| {
+                let fill = color(quick.read(cx).unwrap().interface_theme().chrome);
+                cx.update_window(quick.into(), |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let scale = window.scale_factor();
+                    let content = content_frame(window).scale(scale);
+                    let full_h = px(TITLE_H).scale(scale);
+                    let radii = Corners {
+                        top_left: expected.top_left,
+                        top_right: expected.top_right,
+                        bottom_right: px(0.0),
+                        bottom_left: px(0.0),
+                    }
+                    .scale(scale);
+                    let half = ScaledPixels(0.5);
+                    let corners = [
+                        point(content.left() + half, content.top() + half),
+                        point(content.right() - half, content.top() + half),
+                    ];
+                    let quads = window.painted_quads();
+                    let visible_bottom = quads
+                        .iter()
+                        .filter(|q| q.background.as_solid() == Some(fill))
+                        .map(|q| (q.bounds.intersect(&q.content_mask.bounds).bottom() - content.top()).0 / scale)
+                        .fold(0.0_f32, f32::max);
+                    assert!(
+                        (min_mask_h..=max_mask_h).contains(&visible_bottom),
+                        "visible height {visible_bottom} outside {min_mask_h}..={max_mask_h}"
+                    );
+                    for corner in corners {
+                        let hits: Vec<_> = quads
+                            .iter()
+                            .filter(|q| {
+                                q.background.as_solid() == Some(fill)
+                                    && q.bounds.contains(&corner)
+                                    && q.content_mask.bounds.contains(&corner)
+                            })
+                            .collect();
+                        assert!(!hits.is_empty(), "missing toolbar fill at {corner:?}");
+                        for q in hits {
+                            assert_eq!(q.bounds.size.height, full_h);
+                            assert_eq!(q.corner_radii, radii);
+                        }
+                    }
+                })
+                .unwrap();
+            });
+        };
+
+        // Folded hover mode paints no toolbar backdrop or high-contrast inner fill.
+        cx.cx.update(|cx| {
+            let fill = color(quick.read(cx).unwrap().interface_theme().chrome);
+            cx.update_window(quick.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert!(!window.painted_quads().iter().any(|q| q.background.as_solid() == Some(fill)));
+            })
+            .unwrap();
+        });
+
+        // Mid-slide keeps full height and top radii while the clip trims only the bottom.
+        cx.cx.update(|cx| {
+            quick
+                .update(cx, |ws, _, _| {
+                    ws.toolbar.pointer_y = Some(4.0);
+                    ws.toolbar.reveal.snap(0.25);
+                    ws.toolbar.reveal.set(1.0);
+                })
+                .unwrap();
+        });
+        assert_top_corners(cx, 1.0, TITLE_H - 1.0);
+
+        // Full reveal and fixed high-contrast mode both keep the top corner radii.
+        cx.cx.update(|cx| {
+            quick
+                .update(cx, |ws, _, _| {
+                    ws.motion = Style::Off;
+                    ws.toolbar.reveal.snap(1.0);
+                })
+                .unwrap();
+        });
+        assert_top_corners(cx, TITLE_H - 0.5, TITLE_H + 0.5);
+
+        cx.cx.update(|cx| {
+            quick
+                .update(cx, |ws, window, cx| {
+                    let mut next = ws.settings.clone();
+                    next.quick_terminal_toolbar = ToolbarBehavior::AlwaysShow;
+                    ws.apply_settings_from_window(next, window, cx);
+                })
+                .unwrap();
+        });
+        assert_top_corners(cx, TITLE_H - 0.5, TITLE_H + 0.5);
     });
 }
 
@@ -180,7 +509,7 @@ fn quick_toolbar_keyboard_navigation_activates_both_buttons() {
             crate::workspace::bind_keys(cx);
             quick
                 .update(cx, |ws, _, cx| {
-                    ws.settings.quick_terminal_toolbar = true;
+                    ws.settings.quick_terminal_toolbar = ToolbarBehavior::ShowOnHover;
                     ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
                     cx.notify();
                 })
@@ -227,6 +556,8 @@ fn quick_toolbar_keyboard_navigation_activates_both_buttons() {
                 })
                 .unwrap();
         });
+        app.advance_clock(crate::toolbar::TOOLBAR_LINGER * 2);
+        assert_eq!(app.update(|cx| quick.read(cx).unwrap().toolbar.reveal.value()), 1.0);
         let commands = focused_button(app);
         key(app, "tab", true);
         let hide = focused_button(app);

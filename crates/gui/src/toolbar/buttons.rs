@@ -125,7 +125,12 @@ impl Workspace {
         .into_any_element()
     }
 
-    pub(crate) fn quick_toolbar(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn quick_toolbar(
+        &self,
+        theme: &Theme,
+        backdrop_radii: Option<Corners<Pixels>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let button = |id, label, glyph, command: Command| {
             let action = command.clone();
             let button = toolbar_focus_style(tool_button(id, label, theme, false).tab_index(0), theme)
@@ -173,7 +178,9 @@ impl Workspace {
             .pl(px(12.0))
             .pr(px(4.0))
             .text_color(color(theme.text))
-            .when(theme.high_contrast, |bar| bar.bg(color(theme.chrome)))
+            .when_some(backdrop_radii.filter(|_| theme.high_contrast), |bar, radii| {
+                bar.rounded_tl(radii.top_left).rounded_tr(radii.top_right).bg(color(theme.chrome))
+            })
             .child(title)
             .child(button("quick-commands", COMMAND_PALETTE, IconName::Command, Command::OpenPalette))
             .child(button("quick-hide", "Hide Quick Terminal", IconName::X, Command::ToggleQuickTerminal))

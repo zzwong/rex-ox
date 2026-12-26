@@ -140,7 +140,17 @@ pub fn open_workspace(
     {
         options.app_id = Some(id.clone());
     }
-    open_window(rt, local_server, server, opening, started_via_cli_server, options, Some((launch, publication)), cx)?;
+    open_window(
+        rt,
+        local_server,
+        server,
+        opening,
+        started_via_cli_server,
+        options,
+        Some(publication),
+        |window, cx| launch.apply(window, cx),
+        cx,
+    )?;
     Ok(())
 }
 
@@ -153,7 +163,17 @@ pub(crate) fn open_quick_workspace(
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Workspace>> {
     let options = crate::quick_terminal::placement::ordinary_options(source, settings, cx);
-    open_window(rt, local_server, server, Opening::QuickTerminal, false, options, None, cx)
+    open_window(
+        rt,
+        local_server,
+        server,
+        Opening::QuickTerminal,
+        false,
+        options,
+        None,
+        |window, cx| crate::quick_terminal::placement::correct_initial_size(window, settings, cx),
+        cx,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -164,7 +184,8 @@ fn open_window(
     opening: Opening,
     started_via_cli_server: bool,
     options: WindowOptions,
-    ordinary: Option<(window_state::Launch, crate::activation::Publication)>,
+    publication: Option<crate::activation::Publication>,
+    place: impl FnOnce(&mut Window, &mut Context<Workspace>),
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Workspace>> {
     // Only a launch falls back; a host resumed or switched to on purpose
@@ -172,7 +193,6 @@ fn open_window(
     let falls_back = crate::last_session::falls_back(&opening, &server, &local_server, started_via_cli_server);
     let activation_runtime = rt.clone();
     let transferred = matches!(opening, Opening::Transferred { .. });
-    let (launch, publication) = ordinary.unzip();
     let handle = cx.open_window_sync(options, |window, cx| {
         crate::chrome::watch_window_buttons(window);
         if transferred
@@ -185,11 +205,7 @@ fn open_window(
             });
         }
         cx.new(|cx| {
-            if let Some(launch) = launch {
-                launch.apply(window, cx);
-            } else {
-                crate::quick_terminal::placement::correct_initial_size(window, cx);
-            }
+            place(window, cx);
             Workspace::build_base(
                 rt,
                 local_server,

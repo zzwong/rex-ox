@@ -179,11 +179,16 @@ impl Render for Workspace {
         // toolbar slides back out of over the panes. In the sidebar layouts
         // the same reveal folds the sidebar's own top row.
         let bar_slot = crate::toolbar::bar_slot_height(self.settings.toolbar_behavior, navigation && horizontal);
+        let quick = (!navigation).then_some(self.settings.quick_terminal_toolbar);
+        let quick_fixed = quick == Some(ToolbarBehavior::AlwaysShow);
+        let quick_hover = quick == Some(ToolbarBehavior::ShowOnHover);
         let folds = navigation && self.settings.toolbar_behavior != ToolbarBehavior::AlwaysShow;
-        let reveal = if !navigation {
+        let reveal = if !navigation && !quick_hover {
+            self.toolbar.pointer_y = None;
+            self.toolbar.left_at = None;
             self.toolbar.reveal.snap(0.0);
             0.0
-        } else if folds {
+        } else if folds || quick_hover {
             let target = self.toolbar_reveal_target(window, cx);
             if layout_changed {
                 self.toolbar.reveal.snap(target);
@@ -202,22 +207,19 @@ impl Render for Workspace {
         // How far the bar reaches in from its edge of the window, which is
         // where overlays it opens hang from: the strip's edge while the
         // toolbar is away, or the sidebar's top row while it is out.
-        let quick_toolbar = !navigation && self.settings.quick_terminal_toolbar;
-        if !navigation && !quick_toolbar && self.toolbar.focus.contains_focused(window, cx) {
+        if quick == Some(ToolbarBehavior::Hidden) && self.toolbar.focus.contains_focused(window, cx) {
             self.surface.focus.focus(window, cx);
         }
-        let bar_h = if quick_toolbar {
+        let bar_h = if quick_fixed {
             TITLE_H
-        } else if !navigation {
-            0.0
-        } else if layout.has_sidebar() {
+        } else if !navigation || layout.has_sidebar() {
             TITLE_H * reveal
         } else if folds {
             crate::toolbar::TOOLBAR_STRIP + TOOLBAR_H * reveal
         } else {
             bar_slot
         };
-        let below = !quick_toolbar && layout.is_below();
+        let below = !quick_fixed && !quick_hover && layout.is_below();
         let hang = if below { Hang::Up(bar_h) } else { Hang::Down(bar_h) };
         let (top_bar, bottom_bar) = if below { (0.0, bar_h) } else { (bar_h, 0.0) };
         let sidebar_shown = layout.has_sidebar() && sidebar_w > 1.0;
@@ -227,8 +229,8 @@ impl Render for Workspace {
             Default::default()
         };
         let [left, right] = self.toolbar.window_buttons;
-        let bar = if quick_toolbar {
-            self.quick_toolbar(&interface, cx)
+        let bar = if quick_fixed {
+            self.quick_toolbar(&interface, Some(frame_content_radii(decorations)), cx)
         } else if !navigation || layout.has_sidebar() {
             div().into_any_element()
         } else {
@@ -489,7 +491,7 @@ impl Render for Workspace {
             .when(navigation, |root| root.child(title_strip::window_drag_input(cx)))
             .child(self.pane_drop_geometry_start());
         let root = root.map(|d| {
-            let (above, below) = if !navigation && !quick_toolbar {
+            let (above, below) = if !navigation && !quick_fixed {
                 (None, None)
             } else if below {
                 (None, Some(bar))
@@ -501,9 +503,41 @@ impl Render for Workspace {
             d.child(body).children(below)
         });
 
-        let root = root.when(navigation, |root| {
-            root.children(self.folding_toolbar(&interface, now, &mut animating, reveal, viewport, window, cx))
-        });
+        let root = root
+            .when(navigation, |root| {
+                root.children(self.folding_toolbar(&interface, now, &mut animating, reveal, viewport, window, cx))
+            })
+            .when(quick_hover, |root| {
+                // Keep the buttons in the focus order even while the row is above the clip.
+                root.child(title_strip::quick_hover_input(cx))
+                    .when(bar_h > 0.0, |root| {
+                        let content_radii = frame_content_radii(decorations);
+                        // GPUI clips overflow to a rectangle, so clip a full-height rounded backdrop from below.
+                        root.child(
+                            div().absolute().left_0().right_0().top_0().h(px(bar_h)).overflow_hidden().occlude().child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .top_0()
+                                    .h(px(TITLE_H))
+                                    .rounded_tl(content_radii.top_left)
+                                    .rounded_tr(content_radii.top_right)
+                                    .bg(color(interface.chrome)),
+                            ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(px(bar_h - TITLE_H))
+                            .h(px(TITLE_H))
+                            .occlude()
+                            .child(self.quick_toolbar(&interface, None, cx)),
+                    )
+            });
         // What comes later is feedback over the page, which has motion of its own.
         let page_still = !animating;
         let root = root.children(overlays).children(self.onboarding_overlay(drawing_stage, &interface, window, cx));

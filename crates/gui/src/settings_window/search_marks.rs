@@ -809,6 +809,9 @@ mod mark_tests {
                 let mut positions = Vec::new();
                 for (section, label, control, menu) in [
                     ("Panes", "Pane style", "if-pane-style", None),
+                    ("Quick Terminal Window", "Toolbar", "if-quick-toolbar", Some("if-quick-toolbar-menu")),
+                    ("Quick Terminal Window", "Width", "if-quick-width", Some("if-quick-width-menu")),
+                    ("Quick Terminal Window", "Height", "if-quick-height", Some("if-quick-height-menu")),
                     ("Quick Terminal Window", "Pane style", "if-quick-pane", Some("if-quick-pane-menu")),
                     ("Quick Terminal Window", "Style", "if-quick-style", Some("if-quick-style-menu")),
                     ("Quick Terminal Window", "Transparency", "if-quick-opacity", Some("if-quick-opacity-menu")),
@@ -858,6 +861,9 @@ mod mark_tests {
                 assert_eq!(
                     saved,
                     Settings {
+                        quick_terminal_toolbar: crate::settings::ToolbarBehavior::ShowOnHover,
+                        quick_terminal_width: 45,
+                        quick_terminal_height: 45,
                         quick_terminal_style: Some(ColorScheme::Dark),
                         quick_terminal_pane_style: Some(PaneStyle::Compact),
                         quick_terminal_opacity: Some(0.3),
