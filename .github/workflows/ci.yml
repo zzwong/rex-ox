@@ -31,8 +31,10 @@ jobs:
     timeout-minutes: 10
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
+      replay: ${{ steps.scope.outputs.replay }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request' || github.event_name == 'schedule'
         with:
           # Classify the pull request against the merge commit's base.
           fetch-depth: 2
@@ -40,7 +42,12 @@ jobs:
 
       - name: what changed
         id: scope
-        run: scripts/ci.sh scope | tee -a "$GITHUB_OUTPUT"
+        run: |
+          # Pushes and manual runs always need the full matrix. Don't block it on a fetch.
+          case "$GITHUB_EVENT_NAME" in
+            push|workflow_dispatch) printf 'scope=full\nreplay=true\n' >> "$GITHUB_OUTPUT" ;;
+            *) scripts/ci.sh scope | tee -a "$GITHUB_OUTPUT" ;;
+          esac
 
       - name: Explain skipped checks
         if: steps.scope.outputs.scope != 'full'
@@ -53,12 +60,6 @@ jobs:
             lab) echo 'Changes are limited to the lab kit and documentation. Neither client is built. The dependencies job runs the lab unit tests.' ;;
             tui) echo 'Changes are limited to rex-tui and documentation. This run checks rex-tui and rex-core without building rex-gui.' ;;
           esac >> "$GITHUB_STEP_SUMMARY"
-
-      # Rebuild vendor/ from the published crates and patches/series, and
-      # fail on any difference. The verifier pins each archive's SHA-256.
-      - name: Check the vendor replay
-        if: steps.scope.outputs.replay == 'true'
-        run: sh scripts/verify-vendor-replay.sh --fetch
 
   rust:
     needs: plan
@@ -107,6 +108,25 @@ jobs:
           sudo swapon /ci-swapfile
           free -m
 
+      - name: Identify the hosted image
+        id: image
+        if: runner.environment == 'github-hosted'
+        run: |
+          if [[ -n ${ImageVersion:-} ]]; then
+            echo "key=rex-ox-debs-$ImageOS-$ImageVersion-${{ hashFiles('scripts/ci.sh') }}" >> "$GITHUB_OUTPUT"
+            echo "CI_DEB_DIR=$RUNNER_TEMP/ci-debs" >> "$GITHUB_ENV"
+          fi
+
+      - name: Restore Ubuntu packages for this image
+        id: debs
+        if: steps.image.outputs.key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.image.outputs.key }}
+          path: |
+            ${{ runner.temp }}/ci-debs/*.deb
+            ${{ runner.temp }}/ci-debs/SHA256SUMS
+
       # Overlap the setup with cache restores.
       - name: start setup in the background
         run: |
@@ -114,6 +134,13 @@ jobs:
           awk '/^MemTotal:/ { print $2, $3, "RAM" }' /proc/meminfo
           if [[ $RUNNER_ENVIRONMENT == github-hosted ]]; then
             echo 'CARGO_BUILD_JOBS=4' >> "$GITHUB_ENV"
+            # Keep cache extraction off the disk that dpkg is updating.
+            if awk '/^MemTotal:/ { exit ($2 < 15000000) }' /proc/meminfo; then
+              mkdir -p target
+              sudo mount -t tmpfs -o "size=9G,uid=$(id -u),gid=$(id -g)" tmpfs target
+            fi
+            # This disposable runner never reads the generated manual index.
+            sudo rm -f /var/lib/man-db/auto-update
           fi
           scripts/ci.sh start packages scripts/ci.sh packages
           scripts/ci.sh start rust scripts/ci.sh rust
@@ -121,6 +148,10 @@ jobs:
           # setup-rust-toolchain's problem matcher (MIT), which turns rustfmt
           # and clippy output into annotations.
           echo "::add-matcher::$GITHUB_WORKSPACE/.github/rust-matcher.json"
+
+      - name: Check the vendor replay
+        if: matrix.part == 'lint' && needs.plan.outputs.replay == 'true'
+        run: sh scripts/verify-vendor-replay.sh --fetch
 
       # This namespace is only for CI. The release controller never consumes
       # it. actions/cache stores paths outside the workspace relative to it,
@@ -138,6 +169,10 @@ jobs:
           key: rex-ox-${{ runner.environment }}-vt-v1-ubuntu24-x64-${{ steps.vt.outputs.key }}
           path: ${{ steps.vt.outputs.path }}
 
+      - name: Identify the dependency graph
+        id: graph
+        run: scripts/ci.sh target-key >> "$GITHUB_OUTPUT"
+
       # The compiled dependencies. This is actions/cache rather than
       # Swatinem/rust-cache because rust-cache asks rustc for its key, which
       # would hold the restore until the toolchain is installed, and it
@@ -147,11 +182,10 @@ jobs:
         id: restore-target
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # v2 also contains the core + TUI feature resolution.
-          key: rex-ox-${{ runner.environment }}-target-v2-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'vendor/**', '.github/ci-test.toml') }}
+          key: rex-ox-${{ runner.environment }}-target-v3-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.graph.outputs.cargo }}-${{ hashFiles('**/Cargo.toml', '!Cargo.toml', 'vendor/**', '.github/ci-test.toml') }}
           restore-keys: |
+            rex-ox-${{ runner.environment }}-target-v3-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-
             rex-ox-${{ runner.environment }}-target-v2-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-
-            rex-ox-${{ runner.environment }}-target-v1-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
@@ -179,14 +213,44 @@ jobs:
         timeout-minutes: 25
         run: scripts/ci.sh wait packages
 
+      - name: Check space for new caches
+        id: budget
+        if: matrix.part == 'workspace' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches?ref=refs%2Fheads%2Fmain&per_page=100"
+          if curl -fsS --max-time 15 "$url" -o "$RUNNER_TEMP/caches.json"; then
+            scripts/ci.sh cache-budget < "$RUNNER_TEMP/caches.json" >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::Cache inventory unavailable; skipping saves.'
+          fi
+          if [[ -n ${CI_DEB_DIR:-} && -f $CI_DEB_DIR/SHA256SUMS ]]; then
+            echo "packages=$(du -sb "$CI_DEB_DIR" | cut -f1)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Ubuntu packages for this image
+        if: >-
+          steps.budget.outputs.debs == 'true' && steps.budget.outputs.packages != '' &&
+          steps.budget.outputs.packages < 140000000 && steps.debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.image.outputs.key }}
+          path: |
+            ${{ runner.temp }}/ci-debs/*.deb
+            ${{ runner.temp }}/ci-debs/SHA256SUMS
+
       - name: Build libghostty-vt
         if: steps.restore-vt.outputs.cache-hit != 'true'
         run: scripts/build-cache.sh ensure >/dev/null
 
+      - name: Measure libghostty-vt
+        id: vt-size
+        if: steps.budget.outputs.vt == 'true' && steps.restore-vt.outputs.cache-hit != 'true'
+        env:
+          ENTRY: ${{ steps.vt.outputs.path }}
+        run: echo "bytes=$(du -sb "$ENTRY" | cut -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Save libghostty-vt
-        if: >-
-          matrix.part == 'workspace' && steps.restore-vt.outputs.cache-hit != 'true' &&
-          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.vt-size.outputs.bytes != '' && steps.vt-size.outputs.bytes < 45000000
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: rex-ox-${{ runner.environment }}-vt-v1-ubuntu24-x64-${{ steps.vt.outputs.key }}
@@ -251,9 +315,22 @@ jobs:
         if: steps.warm.outcome == 'success'
         run: scripts/ci.sh prune-target
 
+      - name: Check compressed target size
+        id: size
+        if: steps.warm.outcome == 'success' && steps.budget.outputs.target == 'true'
+        run: |
+          paths=(target)
+          for path in ~/.cargo/registry/{index,cache,src} ~/.cargo/git/db; do
+            if [[ -d $path ]]; then paths+=("$path"); fi
+          done
+          # Leave headroom for differences in the action's archive layout.
+          bytes=$(tar -cP "${paths[@]}" | zstd -T0 -q | wc -c)
+          echo "Estimated cache size: $bytes bytes"
+          echo "bytes=$bytes" >> "$GITHUB_OUTPUT"
+
       - name: Save target/
         id: save-target
-        if: steps.warm.outcome == 'success'
+        if: steps.size.outputs.bytes != '' && steps.size.outputs.bytes < 2150000000
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: ${{ steps.restore-target.outputs.cache-primary-key }}

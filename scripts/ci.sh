@@ -18,6 +18,8 @@
 #                            copies of the patched crates
 #   ci.sh verify-target-cache CACHE_HIT
 #                            fail unless the cache service found the saved key
+#   ci.sh cache-budget       read the main cache inventory and allow at most two generations
+#   ci.sh target-key          hash Cargo inputs except workspace release numbers
 #   ci.sh target-build-jobs MATCHED_KEY
 #                            choose build jobs based on the target/ restore
 set -eu
@@ -230,7 +232,7 @@ fetch_packages() {
             -o Dir::Etc::sourceparts="$dir/parts" update || status=$?
     fi
     if [ "$status" -eq 0 ]; then
-        apt_fetch 8m install -y --no-install-recommends --download-only "$@" || status=$?
+        apt_fetch 8m -o "Dir::Cache::archives=$archives" install -y --no-install-recommends --download-only "$@" || status=$?
     fi
     rm -rf "$dir"
     return "$status"
@@ -255,6 +257,18 @@ cmd_packages() {
         return 0
     fi
     echo "installing:$missing"
+    archives=${CI_DEB_DIR:-/var/cache/apt/archives}
+    if [ -n "${CI_DEB_DIR:-}" ]; then
+        mkdir -p "$archives"
+        if [ -f "$archives/SHA256SUMS" ]; then
+            (cd "$archives" && sha256sum -- *.deb | cmp - SHA256SUMS)
+            sudo apt-get install -y --no-install-recommends --no-download "$archives"/*.deb
+            for package in $missing; do
+                [ "$(dpkg-query -W -f='${Status}' "$package")" = 'install ok installed' ] || return 1
+            done
+            return 0
+        fi
+    fi
     # shellcheck disable=SC2086
     set -- $missing
     if ! fetch_packages "$@"; then
@@ -270,7 +284,10 @@ cmd_packages() {
         done
         fetch_packages "$@"
     fi
-    sudo apt-get install -y --no-install-recommends --no-download "$@"
+    if [ -n "${CI_DEB_DIR:-}" ]; then
+        (cd "$archives" && sha256sum -- *.deb >SHA256SUMS)
+    fi
+    sudo apt-get -o "Dir::Cache::archives=$archives" install -y --no-install-recommends --no-download "$@"
 }
 
 # Installs what rust-toolchain.toml pins, with the minimal profile: its
@@ -383,6 +400,44 @@ cmd_verify_target_cache() {
     fi
 }
 
+# Main pushes are serialized. Let old entries expire rather than evicting other workflows' data.
+cmd_cache_budget() {
+    python3 -I -c '
+import json, re, sys
+
+page = json.load(sys.stdin)
+entries = page["actions_caches"]
+if len(entries) != page["total_count"]:
+    print("::warning::Incomplete cache inventory; skipping saves.", file=sys.stderr)
+    sys.exit(0)
+for kind, limit in (("target", 2250), ("debs", 150), ("vt", 50)):
+    pattern = rf"rex-ox-(?:.+-)?{kind}-"
+    sizes = [row["size_in_bytes"] for row in entries if re.match(pattern, row["key"])]
+    if len(sizes) < 2 and sum(sizes) <= limit * 1_000_000:
+        print(kind + "=true")
+    else:
+        print(f"Cache budget full for {kind}; waiting for expiry.", file=sys.stderr)
+'
+}
+
+# Workspace artifacts are pruned. A version-only release can reuse the same dependencies.
+cmd_target_key() {
+    cd "$here"
+    python3 -I - <<'PY'
+import hashlib, json, tomllib
+from pathlib import Path
+
+manifest = tomllib.loads(Path('Cargo.toml').read_text())
+lock = tomllib.loads(Path('Cargo.lock').read_text())
+del manifest['workspace']['package']['version']
+for package in lock['package']:
+    if 'source' not in package and package['name'] in ('rex-core', 'rex-tui', 'rex-gui'):
+        del package['version']
+inputs = json.dumps([manifest, lock], sort_keys=True).encode()
+print('cargo=' + hashlib.sha256(inputs).hexdigest())
+PY
+}
+
 cmd_target_build_jobs() {
     # A fallback key also means dependencies were restored. Limit cold test
     # builds conservatively on 4 GiB lab guests.
@@ -426,6 +481,8 @@ verify-target-cache)
     [ $# -eq 1 ] || exit 2
     cmd_verify_target_cache "$1"
     ;;
+cache-budget) cmd_cache_budget ;;
+target-key) cmd_target_key ;;
 target-build-jobs)
     [ $# -eq 1 ] || exit 2
     cmd_target_build_jobs "$1"
