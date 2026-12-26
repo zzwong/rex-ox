@@ -161,9 +161,9 @@ pub use activity::{ActivityKind, ActivityRule, SoundChoice};
 pub use choices::{
     AnimationStyle, BlinkSpeed, BoldBright, CharacterSpacingUnit, ClosePolicy, ColorScheme, CustomSchemes, Fade,
     FontFace, FontStyle, HeaderMode, HighlightAnimation, HighlightColor, IconStyle, LastTabClosing, LinkHandling,
-    MinimizedFloatCorner, NotificationPosition, PanePaddingColor, PaneProgress, PaneStyle, RenderBoldItalic,
-    SelectionColorSource, ShellIconTheme, SidebarSwipeMode, SidebarTextSize, TabIconColor, TerminalAnchoring,
-    TerminalCursorStyle, TerminalFontWeight, ToolbarBehavior, ToolbarLayout,
+    MinimizedFloatCorner, NotificationPosition, PanePaddingColor, PaneProgress, PaneStyle, QuickTerminalDisplay,
+    QuickTerminalPin, RenderBoldItalic, SelectionColorSource, ShellIconTheme, SidebarSwipeMode, SidebarTextSize,
+    TabIconColor, TerminalAnchoring, TerminalCursorStyle, TerminalFontWeight, ToolbarBehavior, ToolbarLayout,
 };
 pub(crate) use hosts::same_question_address;
 pub use hosts::{HostIcon, QuickTerminalHost, RemoteHost};
@@ -299,6 +299,12 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "preserve_sidebar_width",
     "quick_terminal_close_on_blur",
     "quick_terminal_host",
+    "quick_terminal_opacity",
+    "quick_terminal_open_on",
+    "quick_terminal_pane_style",
+    "quick_terminal_pin_to",
+    "quick_terminal_style",
+    "quick_terminal_toolbar",
     "recent_paths",
     "remote_control",
     "remote_hosts",
@@ -423,9 +429,15 @@ pub struct Settings {
     pub color_scheme: ColorScheme,
     pub tint_with_theme: bool,
     pub toolbar_behavior: ToolbarBehavior,
+    pub quick_terminal_toolbar: bool,
     pub pane_style: PaneStyle,
     pub quick_terminal_host: QuickTerminalHost,
     pub quick_terminal_close_on_blur: bool,
+    pub quick_terminal_open_on: QuickTerminalDisplay,
+    pub quick_terminal_pin_to: QuickTerminalPin,
+    pub quick_terminal_style: Option<ColorScheme>,
+    pub quick_terminal_pane_style: Option<PaneStyle>,
+    pub quick_terminal_opacity: Option<f32>,
     pub animation_style: AnimationStyle,
     pub icon_style: IconStyle,
     pub tabs_fill_space: bool,
@@ -590,9 +602,15 @@ impl Default for Settings {
             color_scheme: ColorScheme::default(),
             tint_with_theme: true,
             toolbar_behavior: ToolbarBehavior::default(),
+            quick_terminal_toolbar: false,
             pane_style: PaneStyle::default(),
             quick_terminal_host: QuickTerminalHost::Local,
             quick_terminal_close_on_blur: true,
+            quick_terminal_open_on: QuickTerminalDisplay::default(),
+            quick_terminal_pin_to: QuickTerminalPin::default(),
+            quick_terminal_style: None,
+            quick_terminal_pane_style: None,
+            quick_terminal_opacity: None,
             animation_style: AnimationStyle::default(),
             icon_style: IconStyle::default(),
             tabs_fill_space: false,
@@ -757,12 +775,21 @@ impl Settings {
         s.color_scheme = v["color_scheme"].as_str().and_then(ColorScheme::parse).unwrap_or_default();
         s.tint_with_theme = v["tint_with_theme"].as_bool().unwrap_or(s.tint_with_theme);
         s.toolbar_behavior = v["toolbar_behavior"].as_str().and_then(ToolbarBehavior::parse).unwrap_or_default();
+        s.quick_terminal_toolbar = v["quick_terminal_toolbar"].as_bool().unwrap_or_default();
         s.pane_style = v["pane_style"].as_str().and_then(PaneStyle::parse).unwrap_or_default();
         if let Some(host) = v.get("quick_terminal_host") {
             s.quick_terminal_host = serde_json::from_value(host.clone()).unwrap_or(QuickTerminalHost::Invalid);
         }
         s.quick_terminal_close_on_blur =
             v["quick_terminal_close_on_blur"].as_bool().unwrap_or(s.quick_terminal_close_on_blur);
+        s.quick_terminal_open_on =
+            v["quick_terminal_open_on"].as_str().and_then(QuickTerminalDisplay::parse).unwrap_or_default();
+        s.quick_terminal_pin_to =
+            v["quick_terminal_pin_to"].as_str().and_then(QuickTerminalPin::parse).unwrap_or_default();
+        s.quick_terminal_style = v["quick_terminal_style"].as_str().and_then(ColorScheme::parse);
+        s.quick_terminal_pane_style = v["quick_terminal_pane_style"].as_str().and_then(PaneStyle::parse);
+        s.quick_terminal_opacity =
+            v["quick_terminal_opacity"].as_f64().map(|o| (o as f32).clamp(*OPACITY.start(), *OPACITY.end()));
         s.animation_style = v["animation_style"].as_str().and_then(AnimationStyle::parse).unwrap_or_default();
         s.icon_style = v["icon_style"].as_str().and_then(IconStyle::parse).unwrap_or_default();
         s.tabs_fill_space = v["tabs_fill_space"].as_bool().unwrap_or(s.tabs_fill_space);
@@ -938,6 +965,18 @@ impl Settings {
         }
         let mut previous = previous.clone();
         previous.tint_with_theme = self.tint_with_theme;
+        *self == previous
+    }
+
+    pub(crate) fn changes_only_quick_appearance_from(&self, previous: &Self) -> bool {
+        let choices = (self.quick_terminal_style, self.quick_terminal_pane_style, self.quick_terminal_opacity);
+        if choices
+            == (previous.quick_terminal_style, previous.quick_terminal_pane_style, previous.quick_terminal_opacity)
+        {
+            return false;
+        }
+        let mut previous = previous.clone();
+        (previous.quick_terminal_style, previous.quick_terminal_pane_style, previous.quick_terminal_opacity) = choices;
         *self == previous
     }
 

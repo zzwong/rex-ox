@@ -428,6 +428,19 @@ impl Workspace {
             self.sync_window_theme(cx);
             return;
         }
+        let old_opacity = self.window_opacity();
+        if next.changes_only_quick_appearance_from(&self.settings) {
+            let style_changed = self.settings.quick_terminal_style != next.quick_terminal_style;
+            self.settings = next;
+            if self.is_quick_terminal() {
+                self.apply_window_opacity(old_opacity, window);
+                if style_changed {
+                    self.refresh_display_theme(cx);
+                }
+                cx.notify();
+            }
+            return;
+        }
         let old_layout = self.settings.toolbar_layout;
         if next.toolbar_layout != old_layout
             || next.sidebar_swipe != self.settings.sidebar_swipe
@@ -435,7 +448,6 @@ impl Workspace {
         {
             self.sidebar_swipe.reset();
         }
-        let old_opacity = self.settings.opacity;
         let old_headers = self.settings.pane_headers;
         let old_font_size = self.settings.font_size;
         let old_blink_speed = self.settings.blink_speed;
@@ -473,15 +485,7 @@ impl Workspace {
             self.font_size.set(self.settings.font_size.unwrap_or(crate::stage::FONT_SIZE));
         }
 
-        if (self.settings.opacity - old_opacity).abs() > f32::EPSILON {
-            let client_border = matches!(window.window_decorations(), Decorations::Client { .. });
-            let background = if self.settings.opacity < 1.0 || client_border {
-                WindowBackgroundAppearance::Transparent
-            } else {
-                WindowBackgroundAppearance::Opaque
-            };
-            window.set_background_appearance(background);
-        }
+        self.apply_window_opacity(old_opacity, window);
 
         if self.settings.toolbar_layout != old_layout {
             self.follow_toolbar_layout(old_layout, window, cx);
@@ -567,6 +571,18 @@ impl Workspace {
         }
         self.refresh_status_palette(window, cx);
         cx.notify();
+    }
+
+    fn apply_window_opacity(&self, previous: f32, window: &Window) {
+        let opacity = self.window_opacity();
+        if (opacity - previous).abs() > f32::EPSILON {
+            let client_border = matches!(window.window_decorations(), Decorations::Client { .. });
+            window.set_background_appearance(if opacity < 1.0 || client_border {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Opaque
+            });
+        }
     }
 
     /// How much of the window covers the desktop. The panels are drawn

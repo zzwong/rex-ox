@@ -34,8 +34,9 @@ shows through an inactive pane.
   own opacity. Floating cards force 1.0.
 - Separate pane windows paint a solid root background. Settings, About
   and Diagnostics use their own opaque roots.
-- Quick Terminal Window **Transparency** is disabled with "Inherit
-  window opacity · Not on Linux yet".
+- **Quick Terminal Window > Transparency** follows **Window opacity**
+  by default. You can override it for Quick Terminal alone or choose
+  **Inherit** to follow the workspace again.
 
 Two effects are easy to miss. The root chrome fill and the pane paper
 are separate alpha layers in the same window surface, so their alphas

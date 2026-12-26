@@ -144,6 +144,7 @@ impl Workspace {
             .map(|d| if bar.stacked { d.w_full() } else { d.flex_1() })
             .child(
                 Input::new(&editor)
+                    .text_color(color(theme.text))
                     .appearance(false)
                     .bordered(false)
                     .h(px(30.0))

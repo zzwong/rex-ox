@@ -15,9 +15,5 @@ pub(super) fn submit(handle: WindowHandle<Workspace>, token: Option<String>, cx:
     if !windows.entries.contains_key(&id) && !windows.owns_quick(id) {
         return GONE;
     }
-    if quick_terminal::toggle(Trigger { source: Some(handle), wayland_token: token, x11_time: None }, cx) {
-        HANDLED
-    } else {
-        REJECTED
-    }
+    if quick_terminal::toggle(Trigger::forwarded(handle, token), cx) { HANDLED } else { REJECTED }
 }

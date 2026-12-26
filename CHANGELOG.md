@@ -9,6 +9,12 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Added
+
+- On GNOME Wayland with global shortcut support, use **Settings > Interface > Quick Terminal > Shortcut** to open or hide Quick Terminal from another app while `rex-gui` is running. This shortcut is separate from **Toggle Visibility** and the in-app key.
+- In **Settings > Interface > Quick Terminal Window**, choose a separate color scheme, pane spacing and opacity, or inherit each from the workspace. Turn on **Toolbar** to drag the window, open the **Command Palette** or hide Quick Terminal without ending the session.
+- On X11, use **Open on** and **Pin to** to request a display and starting edge for Quick Terminal. Wayland compositors control placement.
+
 ### Changed
 
 - Both clients now negotiate Rex API r75 with Rex 1.1.0-snapshot.3905. This compatibility update adds no new commands. Stable Rex Server 1.0.1 still uses r31.

@@ -928,6 +928,16 @@ fn links_that_open_apps_defaults_to_ask_first_and_round_trips() {
 }
 
 #[test]
+fn quick_toolbar_is_opt_in_and_independent_of_the_workspace_toolbar() {
+    let mut settings = Settings::parse(r#"{"toolbar_behavior":"hidden","quick_terminal_toolbar":true}"#);
+    assert!(Settings::parse(&settings.to_json().to_string()).quick_terminal_toolbar);
+    assert_eq!(settings.toolbar_behavior, ToolbarBehavior::Hidden);
+    settings.quick_terminal_toolbar = false;
+    assert!(settings.to_json().get("quick_terminal_toolbar").is_none());
+    assert!(!Settings::parse(r#"{"quick_terminal_toolbar":"false"}"#).quick_terminal_toolbar);
+}
+
+#[test]
 fn toolbar_behavior_drops_the_macos_only_choices() {
     assert_eq!(Settings::default().toolbar_behavior, ToolbarBehavior::AlwaysShow);
     // Values the earlier control stored fall back to the default.

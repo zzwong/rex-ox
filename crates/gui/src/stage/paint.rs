@@ -546,7 +546,7 @@ impl Workspace {
         };
         let theme = self.theme.clone();
         let interface = self.base_interface_theme();
-        let opacity = self.settings.opacity;
+        let opacity = self.window_opacity();
         let window_dim = sample_window_fade(
             &mut self.surface.window_fade,
             self.settings.fade_inactive_windows,

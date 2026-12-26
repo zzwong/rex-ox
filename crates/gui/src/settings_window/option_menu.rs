@@ -13,8 +13,8 @@ use crate::{
     contextmenu::{ContextMenu, Entry, MenuKey},
     settings::{
         BoldBright, CharacterSpacingUnit, FontStyle, HighlightAnimation, MinimizedFloatCorner, PaneProgress,
-        RenderBoldItalic, ShellIconTheme, SidebarSwipeMode, TabIconColor, TerminalAnchoring, TerminalFontWeight,
-        ToolbarBehavior,
+        QuickTerminalDisplay, QuickTerminalPin, RenderBoldItalic, ShellIconTheme, SidebarSwipeMode, TabIconColor,
+        TerminalAnchoring, TerminalFontWeight, ToolbarBehavior,
     },
     theme::Theme,
 };
@@ -255,6 +255,7 @@ macro_rules! impl_enum_label {
 }
 
 impl_enum_label!(TerminalFontWeight, RenderBoldItalic, CharacterSpacingUnit, BoldBright);
+impl_enum_label!(QuickTerminalDisplay, QuickTerminalPin);
 
 impl_enum_label!(
     HeaderMode,

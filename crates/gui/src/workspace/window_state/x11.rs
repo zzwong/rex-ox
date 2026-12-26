@@ -1,4 +1,4 @@
-use gpui_kit::{App, Bounds, DisplayId, Pixels, Point, Size, Window, point, px, size};
+use gpui_kit::{Bounds, DisplayId, Pixels, Point, Size, Window, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::{
@@ -80,29 +80,43 @@ pub(in crate::workspace) fn drop_bounds(
     Some(place_drop(point(logical(x), logical(y)), desired, title_inset, work_area.map(logical), sizing))
 }
 
-/// GPUI exposes an X screen as one display, so RandR must select the
-/// pointer's monitor before its panel reservations can be applied.
-pub(crate) fn pointer_work_area(cx: &App) -> Option<(DisplayId, Bounds<i32>)> {
-    let (connection, _) = x11rb::connect(None).ok()?;
-    for (index, screen) in connection.setup().roots.iter().enumerate() {
-        let pointer = connection.query_pointer(screen.root).ok()?.reply().ok()?;
-        if !pointer.same_screen {
-            continue;
-        }
-        let display_id = DisplayId::new(index as u64);
-        cx.find_display(display_id)?;
-        let monitors = connection.randr_get_monitors(screen.root, true).ok().and_then(|request| request.reply().ok());
-        let monitor = match monitors {
-            Some(reply) if !reply.monitors.is_empty() => {
-                let monitor =
-                    monitor_at(&reply.monitors, [i32::from(pointer.root_x), i32::from(pointer.root_y), 1, 1])?;
-                [i32::from(monitor.x), i32::from(monitor.y), i32::from(monitor.width), i32::from(monitor.height)]
+pub(crate) fn quick_work_area(follow_mouse: bool) -> Option<(DisplayId, Bounds<i32>)> {
+    let (connection, default_screen) = x11rb::connect(None).ok()?;
+    let screens = &connection.setup().roots;
+    // GPUI selects the X screen by display ID. RandR selects a monitor on that screen.
+    let mut index = default_screen;
+    let mut pointer = None;
+    if follow_mouse {
+        for (i, screen) in screens.iter().enumerate() {
+            let reply = connection.query_pointer(screen.root).ok()?.reply().ok()?;
+            if reply.same_screen {
+                index = i;
+                pointer = Some([i32::from(reply.root_x), i32::from(reply.root_y)]);
+                break;
             }
-            _ => [0, 0, i32::from(screen.width_in_pixels), i32::from(screen.height_in_pixels)],
-        };
-        return Some((display_id, monitor_work_area(&connection, screen.root, monitor)));
+        }
     }
-    None
+    let root = screens.get(index)?.root;
+    let monitors = connection.randr_get_monitors(root, true).ok().and_then(|request| request.reply().ok());
+    let monitor = monitors.as_ref().and_then(|reply| quick_monitor(&reply.monitors, pointer));
+    let rect = if let Some(m) = monitor {
+        [i32::from(m.x), i32::from(m.y), i32::from(m.width), i32::from(m.height)]
+    } else {
+        let geometry = connection.get_geometry(root).ok()?.reply().ok()?;
+        if geometry.width == 0 || geometry.height == 0 {
+            return None;
+        }
+        [0, 0, i32::from(geometry.width), i32::from(geometry.height)]
+    };
+    Some((DisplayId::new(index as u64), monitor_work_area(&connection, root, rect)))
+}
+
+fn quick_monitor(monitors: &[MonitorInfo], pointer: Option<[i32; 2]>) -> Option<&MonitorInfo> {
+    let valid = || monitors.iter().filter(|m| m.width > 0 && m.height > 0);
+    pointer
+        .and_then(|[x, y]| monitor_at(monitors, [x, y, 1, 1]))
+        .or_else(|| valid().find(|m| m.primary))
+        .or_else(|| valid().next())
 }
 
 fn monitor_work_area(
@@ -320,6 +334,21 @@ mod tests {
         assert_eq!(best_work_area(&areas, monitor), Some(Bounds::new(point(0, -852), size(1400, 900))));
         assert_eq!(monitor_at(&monitors, [-1, 100, 1, 1]).map(|m| m.x), Some(-1600));
         assert!(monitor_at(&monitors, [0, 100, 1, 1]).is_none());
+    }
+
+    #[test]
+    fn quick_terminal_monitor_uses_the_mouse_or_primary_without_placing_in_a_gap() {
+        let mut monitors = [
+            MonitorInfo { x: -1600, width: 1600, height: 1000, ..Default::default() },
+            MonitorInfo { y: -900, width: 1400, height: 948, primary: true, ..Default::default() },
+        ];
+        assert_eq!(quick_monitor(&monitors, Some([-1, 100])).map(|m| m.x), Some(-1600));
+        assert_eq!(quick_monitor(&monitors, Some([0, 100])).map(|m| m.y), Some(-900));
+        assert_eq!(quick_monitor(&monitors, None).map(|m| m.y), Some(-900));
+        monitors[1].width = 0;
+        assert_eq!(quick_monitor(&monitors, None).map(|m| m.x), Some(-1600));
+        assert!(quick_monitor(&monitors[1..], None).is_none());
+        assert!(quick_monitor(&[], Some([0, 0])).is_none());
     }
 
     #[test]

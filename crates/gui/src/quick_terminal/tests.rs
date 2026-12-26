@@ -26,6 +26,14 @@ fn owner(app: &mut TestApp) -> Option<Handle> {
     app.update(|cx| cx.global::<Controller>().handle())
 }
 
+impl InitialFocus {
+    pub(crate) fn for_test(cx: &App) -> Self {
+        let controller = cx.global::<Controller>();
+        assert!(matches!(controller.phase, Phase::Shown { active: false }));
+        Self { handle: controller.handle().unwrap(), generation: controller.generation }
+    }
+}
+
 fn toggle_from(source: Handle, app: &mut TestApp) {
     app.update(|cx| {
         source.update(cx, |ws, window, cx| ws.command_in(Command::ToggleQuickTerminal, window, cx)).unwrap()
@@ -49,7 +57,7 @@ fn idle_wait_requires_a_hidden_quick_terminal_without_an_owner() {
             Restart::default().install(true, cx);
             idle::install(cx);
             for phase in [
-                Phase::Opening { source: None, checking: true },
+                Phase::Opening { source: None, checking: true, activation: None },
                 Phase::Shown { active: false },
                 Phase::Shown { active: true },
                 Phase::Closing,
@@ -131,6 +139,227 @@ fn quick_stage_has_equal_gutters_without_a_toolbar() {
 }
 
 #[test]
+fn quick_toolbar_reserves_one_top_row_only_in_the_quick_window() {
+    fixture("quick_toolbar_reserves_one_top_row_only_in_the_quick_window", |main, app| {
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        let area = |view: Handle, app: &mut TestApp| app.update(|cx| view.read(cx).unwrap().surface.stage_area);
+        let normal = area(main, app);
+        let compact = area(quick, app);
+        for enabled in [true, false] {
+            app.update(|cx| {
+                for view in [main, quick] {
+                    view.update(cx, |ws, _, cx| {
+                        ws.settings.quick_terminal_toolbar = enabled;
+                        cx.notify();
+                    })
+                    .unwrap();
+                }
+            });
+            app.run_until_parked();
+            let mut expected = compact;
+            if enabled {
+                expected.origin.y += px(crate::chrome::TITLE_H);
+                expected.size.height -= px(crate::chrome::TITLE_H);
+            }
+            assert_eq!(area(quick, app), expected);
+            assert_eq!(area(main, app), normal);
+        }
+    });
+}
+
+#[test]
+fn quick_toolbar_keyboard_navigation_activates_both_buttons() {
+    use gpui_kit::{AppContext as _, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput};
+
+    fixture("quick_toolbar_keyboard_navigation_activates_both_buttons", |main, app| {
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        focus(quick, app);
+        app.update(|cx| {
+            crate::workspace::bind_keys(cx);
+            quick
+                .update(cx, |ws, _, cx| {
+                    ws.settings.quick_terminal_toolbar = true;
+                    ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        let key = |app: &mut TestApp, name, down| {
+            let keystroke = Keystroke::parse(name).unwrap();
+            let event = if down {
+                PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
+            } else {
+                PlatformInput::KeyUp(KeyUpEvent { keystroke })
+            };
+            app.update(|cx| cx.update_window(quick.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap());
+        };
+        let focused_button = |app: &mut TestApp| {
+            app.update(|cx| {
+                quick
+                    .update(cx, |ws, window, cx| {
+                        assert!(ws.toolbar.focus.contains_focused(window, cx));
+                        assert!(!ws.toolbar.focus.is_focused(window));
+                        window.focused(cx).unwrap()
+                    })
+                    .unwrap()
+            })
+        };
+        app.update(|cx| {
+            quick
+                .update(cx, |ws, window, cx| {
+                    ws.command_in(Command::OpenPalette, window, cx);
+                    let palette = ws.palette.as_mut().unwrap();
+                    palette.input.update(cx, |input, cx| input.set_value("Focus Toolbar Tabs", window, cx));
+                    palette.refilter(cx);
+                    assert_eq!(palette.chosen(), Some(crate::palette::Action::Run(Command::FocusToolbarTabs)));
+                })
+                .unwrap();
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            quick
+                .update(cx, |ws, window, cx| {
+                    ws.palette_accept(window, cx);
+                    ws.run_pending(window, cx);
+                    assert!(ws.palette.is_none());
+                })
+                .unwrap();
+        });
+        let commands = focused_button(app);
+        key(app, "tab", true);
+        let hide = focused_button(app);
+        assert_ne!(hide, commands);
+        key(app, "shift-tab", true);
+        assert_eq!(focused_button(app), commands);
+
+        key(app, "enter", true);
+        assert!(app.update(|cx| quick.read(cx).unwrap().palette.is_none()));
+        key(app, "enter", false);
+        assert!(app.update(|cx| quick.read(cx).unwrap().palette.is_some()));
+        app.update(|cx| {
+            quick
+                .update(cx, |ws, window, cx| {
+                    ws.dismiss_palette(window, cx);
+                    ws.command_in(Command::FocusToolbarTabs, window, cx);
+                })
+                .unwrap();
+        });
+        key(app, "tab", true);
+        assert_eq!(focused_button(app), hide);
+        key(app, "space", true);
+        key(app, "space", false);
+        app.run_until_parked();
+        assert!(owner(app).is_none(), "Space activates Hide Quick Terminal");
+    });
+}
+
+#[test]
+fn quick_terminal_appearance_changes_only_quick_rendering_and_inherits_live() {
+    use crate::{
+        settings::{AnimationStyle, ColorScheme, PaneStyle},
+        theme::alpha,
+        workspace::tests::{install_test_switch, mark_test_attached, pin_test_quick_tab},
+    };
+    use gpui_kit::AppContext as _;
+    use serde_json::json;
+
+    fixture("quick_terminal_appearance_changes_only_quick_rendering_and_inherits_live", |main, app| {
+        let initial = Settings::update_committed(|s| {
+            s.color_scheme = ColorScheme::Light;
+            s.theme_light = Some("Paper".into());
+            s.theme_dark = Some("Kiln".into());
+            s.tint_with_theme = false;
+            s.opacity = 0.8;
+            s.animation_style = AnimationStyle::Off;
+            s.inactive_surface_opacity = 100;
+            s.fade_inactive_windows = false;
+            s.quick_terminal_style = Some(ColorScheme::Dark);
+            s.quick_terminal_pane_style = Some(PaneStyle::Compact);
+            s.quick_terminal_opacity = Some(0.6);
+        })
+        .unwrap();
+        app.update(|cx| {
+            main.update(cx, |ws, window, cx| ws.apply_settings_from_window(initial.clone(), window, cx)).unwrap();
+        });
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        app.update(|cx| {
+            for handle in [main, quick] {
+                handle.update(cx, |ws, _, cx| {
+                    mark_test_attached(ws);
+                    let view = json!({"session_id":"lab", "revision":1, "active_window_id":"w", "windows":[{
+                        "window_id":"w", "focused_block_id":"a", "layers":[{
+                            "layer_id":"base", "kind":"tiled", "blocks":[{"block_id":"a"}], "layout":{"block_id":"a"}
+                        }]
+                    }]});
+                    assert!(install_test_switch(ws, "lab", view, cx));
+                    if ws.is_quick_terminal() {
+                        pin_test_quick_tab(ws);
+                    }
+                }).unwrap();
+            }
+        });
+        let check = |app: &mut TestApp, handle: Handle, dark, gap, opacity| {
+            app.update(|cx| {
+                let (frame, quads) = cx
+                    .update_window(handle.into(), |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        (crate::chrome::visible_frame(window), window.painted_quads())
+                    })
+                    .unwrap();
+                let ws = handle.read(cx).unwrap();
+                assert_eq!(ws.theme.dark, dark);
+                assert_eq!(ws.base_interface_theme().dark, dark);
+                assert_eq!(ws.pane_style(), gap);
+                if ws.is_quick_terminal() {
+                    assert_eq!(ws.surface.stage_area, frame.inset(px(ws.gap())));
+                }
+                let has_fill = |ink| quads.iter().any(|quad| quad.background.as_solid() == Some(ink));
+                assert!(has_fill(alpha(ws.base_interface_theme().chrome, opacity)), "window chrome opacity");
+                assert!(has_fill(alpha(ws.theme.bg, opacity)), "pane paper opacity");
+            });
+        };
+        check(app, main, false, PaneStyle::Comfortable, 0.8);
+        check(app, quick, true, PaneStyle::Compact, 0.6);
+
+        let apply = |app: &mut TestApp, next: Settings| {
+            app.update(|cx| {
+                for handle in [main, quick] {
+                    handle
+                        .update(cx, |ws, window, cx| ws.apply_settings_from_window(next.clone(), window, cx))
+                        .unwrap();
+                }
+            });
+        };
+        let changed = Settings::update_committed(|s| s.opacity = 0.9).unwrap();
+        apply(app, changed);
+        check(app, main, false, PaneStyle::Comfortable, 0.9);
+        check(app, quick, true, PaneStyle::Compact, 0.6);
+
+        let inherited = Settings::update_committed(|s| {
+            s.quick_terminal_style = None;
+            s.quick_terminal_pane_style = None;
+            s.quick_terminal_opacity = None;
+        })
+        .unwrap();
+        apply(app, inherited);
+        check(app, quick, false, PaneStyle::Comfortable, 0.9);
+
+        let changed = Settings::update_committed(|s| {
+            s.color_scheme = ColorScheme::Dark;
+            s.pane_style = PaneStyle::Compact;
+            s.opacity = 0.7;
+        })
+        .unwrap();
+        apply(app, changed);
+        check(app, main, true, PaneStyle::Compact, 0.7);
+        check(app, quick, true, PaneStyle::Compact, 0.7);
+    });
+}
+
+#[test]
 fn denied_initial_focus_never_arms_blur() {
     fixture("denied_initial_focus_never_arms_blur", |_, app| {
         app.update(|cx| {
@@ -142,8 +371,45 @@ fn denied_initial_focus_never_arms_blur() {
             assert!(!c.focus(false));
             c.phase = Phase::Closing;
             assert!(!c.focus(true));
-            assert_eq!(c.phase, Phase::Closing);
+            assert!(matches!(c.phase, Phase::Closing));
         });
+    });
+}
+
+#[test]
+fn initial_focus_cleanup_spares_a_retried_open_and_a_replacement() {
+    fixture("initial_focus_cleanup_spares_a_retried_open_and_a_replacement", |main, app| {
+        toggle_from(main, app);
+        let first = owner(app).unwrap();
+        let stale = app.update(|cx| {
+            let stale = InitialFocus::for_test(cx);
+            InitialFocus::for_test(cx).close_if_untouched(cx);
+            assert!(toggle(Trigger::forwarded(main, None), cx));
+            stale
+        });
+        assert_eq!(owner(app), Some(first));
+        assert_eq!(app.update(|cx| first.is_active(cx)), Some(true));
+        toggle_from(first, app);
+        assert!(owner(app).is_none());
+        toggle_from(main, app);
+        let replacement = owner(app).unwrap();
+        assert_ne!(replacement, first);
+        app.update(|cx| stale.close_if_untouched(cx));
+        assert_eq!(owner(app), Some(replacement));
+    });
+}
+
+#[test]
+fn initial_focus_cleanup_honors_pending_transfer_close() {
+    fixture("initial_focus_cleanup_honors_pending_transfer_close", |main, app| {
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        app.update(|cx| {
+            quick.update(cx, |ws, _, cx| ws.test_hold_transfer_close(cx)).unwrap();
+            InitialFocus::for_test(cx).close_if_untouched(cx);
+        });
+        assert_eq!(owner(app), Some(quick));
+        assert!(app.update(|cx| matches!(cx.global::<Controller>().phase, Phase::Closing)));
     });
 }
 
@@ -154,7 +420,7 @@ fn manual_close_invalidates_blur_and_releases_profile_only_on_close() {
         let other = lock_profile(&dir).unwrap();
         toggle_from(main, app);
         assert!(owner(app).is_none());
-        assert_eq!(app.update(|cx| cx.global::<Controller>().phase), Phase::Hidden);
+        assert!(app.update(|cx| matches!(cx.global::<Controller>().phase, Phase::Hidden)));
         drop(other);
         toggle_from(main, app);
         let first = owner(app).unwrap();

@@ -333,6 +333,7 @@ impl Workspace {
         use Command::*;
         match cmd {
             FocusBlock(block) => self.surface_presents(super::presenters::Presenter::Main, block),
+            FocusToolbarTabs => self.settings.quick_terminal_toolbar,
             SplitRight | SplitDown | SplitLeft | SplitUp | SplitBestFit | Focus(_) | FocusNoWrap(_) | CyclePane(_)
             | ResizePane(..) | BalanceSplits | Zoom | FloatPane | MinimizePane | RestoreFloat(_) | MinimizeFloats
             | RevealHeader | RenamePane | ClosePane | Close | CloseWindow | OpenPalette | HighlightListRow(_)

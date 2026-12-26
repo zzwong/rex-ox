@@ -236,12 +236,15 @@ impl Workspace {
             cx.notify();
         }));
         let appearance = settings.color_scheme.as_appearance();
-        let dark = settings.effective_dark(is_dark(window.appearance()));
+        let system_dark = is_dark(window.appearance());
+        let dark = settings.effective_dark(system_dark);
         let slot = settings.extended_palette_enabled(dark);
         let saved_theme = settings.themes().theme(dark);
-        let theme = EditorThemePreview::get(cx).unwrap_or(&saved_theme).clone();
+        let local_theme = role.display_theme_override(&settings, system_dark);
+        let theme = EditorThemePreview::get(cx).or(local_theme.as_ref()).unwrap_or(&saved_theme).clone();
         let saved_defaults = TerminalDefaults::new(&saved_theme, slot);
-        let display_defaults = TerminalDefaults::new(&theme, slot);
+        let display_defaults =
+            TerminalDefaults::new(&theme, settings.extended_palette_enabled(role.display_dark(&settings, system_dark)));
         subscriptions.push(cx.observe_global::<crate::desktop_theme::DesktopTheme>(Self::desktop_theme_changed));
         subscriptions.push(cx.observe_global::<EditorThemePreview>(Self::refresh_display_theme));
         subscriptions.push(cx.observe_global::<crate::desktop_text::DesktopTextSize>(|ws, cx| {
@@ -408,7 +411,7 @@ impl Workspace {
             parked_surfaces: HashMap::new(),
             close_guard: Default::default(),
             navigation: 0,
-            system_dark: is_dark(window.appearance()),
+            system_dark,
             high_contrast: SystemContrast::enabled(cx),
             toolbar: crate::toolbar::Toolbar::new(toolbar_focus),
             tab_reorder: Default::default(),

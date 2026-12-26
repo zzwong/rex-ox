@@ -791,13 +791,14 @@ mod mark_tests {
     }
 
     #[::core::prelude::v1::test]
-    fn quick_terminal_and_main_pane_style_results_highlight_their_own_rows() {
+    fn quick_terminal_appearance_search_focuses_and_edits_the_matching_rows() {
         use super::super::scrollbar_tests::{open, sample};
-        use crate::settings::ColorScheme;
+        use crate::settings::{ColorScheme, PaneStyle, Settings};
         crate::workspace::tests::with_test_clipboard_workspace(
             module_path!(),
-            "quick_terminal_and_main_pane_style_results_highlight_their_own_rows",
+            "quick_terminal_appearance_search_focuses_and_edits_the_matching_rows",
             |_, app| {
+                let base = Settings::update_committed(|s| s.color_scheme = ColorScheme::Light).unwrap();
                 let mut view = open(app, Section::General, ColorScheme::Light, 600.);
                 view.update(|sw, window, _| {
                     window.activate_window();
@@ -806,12 +807,17 @@ mod mark_tests {
                 });
                 sample(app, &view);
                 let mut positions = Vec::new();
-                for section in ["Panes", "Quick Terminal Window"] {
+                for (section, label, control, menu) in [
+                    ("Panes", "Pane style", "if-pane-style", None),
+                    ("Quick Terminal Window", "Pane style", "if-quick-pane", Some("if-quick-pane-menu")),
+                    ("Quick Terminal Window", "Style", "if-quick-style", Some("if-quick-style-menu")),
+                    ("Quick Terminal Window", "Transparency", "if-quick-opacity", Some("if-quick-opacity-menu")),
+                ] {
                     view.update(|sw, window, cx| {
                         sw.search_input.update(cx, |input, cx| input.focus(window, cx));
-                        let hit = search::results("Pane style", &sw.data.shortcuts, Some(Section::Interface))
+                        let hit = search::results(label, &sw.data.shortcuts, Some(Section::Interface))
                             .into_iter()
-                            .find(|hit| hit.crumb == Some(section) && hit.title == "Pane style")
+                            .find(|hit| hit.crumb == Some(section) && hit.title == label)
                             .unwrap();
                         sw.choose_search_result(&hit, window, cx);
                     });
@@ -825,15 +831,39 @@ mod mark_tests {
                         let row = mark.frame.get().expect("mounted row").row;
                         assert_eq!(row.intersect(&scroll.bounds()), row);
                         positions.push(row.top() - scroll.offset().y);
-                        if section == "Panes" {
-                            assert!(sw.control_focus("if-pane-style", cx).is_focused(window));
-                        } else {
-                            assert!(sw.page_heading.is_focused(window));
-                            assert_eq!(sw.landing_notice(), Some(("Pane style: Not on Linux yet", false)));
+                        let trigger = sw.control_focus(control, cx);
+                        assert!(trigger.is_focused(window), "{section}: {label}");
+                        assert!(sw.landing_notice().is_none());
+                        if let Some(menu) = menu {
+                            sw.toggle_option_menu(menu, trigger, window, cx);
                         }
                     });
+                    if menu.is_some() {
+                        sample(app, &view);
+                        view.update(|sw, window, cx| {
+                            for key in ["up", "enter"] {
+                                let event = KeyDownEvent {
+                                    keystroke: Keystroke::parse(key).unwrap(),
+                                    is_held: false,
+                                    prefer_character_input: false,
+                                };
+                                assert!(sw.option_menu_key(&event, window, cx));
+                            }
+                            assert!(sw.control_focus(control, cx).is_focused(window));
+                        });
+                    }
                 }
                 assert!(positions[1] > positions[0]);
+                let saved = Settings::read_committed().unwrap();
+                assert_eq!(
+                    saved,
+                    Settings {
+                        quick_terminal_style: Some(ColorScheme::Dark),
+                        quick_terminal_pane_style: Some(PaneStyle::Compact),
+                        quick_terminal_opacity: Some(0.3),
+                        ..base
+                    }
+                );
             },
         );
     }

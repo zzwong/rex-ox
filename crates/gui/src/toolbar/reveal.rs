@@ -154,6 +154,16 @@ impl Workspace {
     }
 
     pub(crate) fn focus_toolbar_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_quick_terminal() {
+            self.after_palette_closed(window, cx, |ws, window, cx| {
+                ws.toolbar.focus.focus(window, cx);
+                window.focus_next(cx);
+                if ws.toolbar.focus.is_focused(window) || !ws.toolbar.focus.contains_focused(window, cx) {
+                    ws.surface.focus.focus(window, cx);
+                }
+            });
+            return;
+        }
         if self.settings.toolbar_layout.has_sidebar() {
             self.focus_sidebar_filter(window, cx);
             return;

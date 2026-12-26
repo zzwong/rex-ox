@@ -360,6 +360,7 @@ impl Workspace {
                                 .child(
                                     div().flex_1().min_w_0().child(
                                         Input::new(&ask.input)
+                                            .text_color(color(theme.text))
                                             .aria_label(ask.prompt.clone())
                                             .appearance(false)
                                             .bordered(false)

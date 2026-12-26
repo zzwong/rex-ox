@@ -465,6 +465,7 @@ impl Settings {
             self.toolbar_behavior != def.toolbar_behavior,
             json!(self.toolbar_behavior.key()),
         );
+        set_or_remove(map, "quick_terminal_toolbar", self.quick_terminal_toolbar, json!(true));
         set_or_remove(map, "pane_style", self.pane_style != def.pane_style, json!(self.pane_style.key()));
         set_or_remove(
             map,
@@ -473,6 +474,36 @@ impl Settings {
             json!(self.quick_terminal_host),
         );
         set_or_remove(map, "quick_terminal_close_on_blur", !self.quick_terminal_close_on_blur, json!(false));
+        set_or_remove(
+            map,
+            "quick_terminal_open_on",
+            self.quick_terminal_open_on != def.quick_terminal_open_on,
+            json!(self.quick_terminal_open_on.key()),
+        );
+        set_or_remove(
+            map,
+            "quick_terminal_pin_to",
+            self.quick_terminal_pin_to != def.quick_terminal_pin_to,
+            json!(self.quick_terminal_pin_to.key()),
+        );
+        set_or_remove(
+            map,
+            "quick_terminal_style",
+            self.quick_terminal_style.is_some(),
+            json!(self.quick_terminal_style.map(ColorScheme::key)),
+        );
+        set_or_remove(
+            map,
+            "quick_terminal_pane_style",
+            self.quick_terminal_pane_style.is_some(),
+            json!(self.quick_terminal_pane_style.map(PaneStyle::key)),
+        );
+        set_or_remove(
+            map,
+            "quick_terminal_opacity",
+            self.quick_terminal_opacity.is_some(),
+            json!(self.quick_terminal_opacity.map(|o| (f64::from(o) * 100.0).round() / 100.0)),
+        );
         set_or_remove(
             map,
             "animation_style",
@@ -1098,4 +1129,36 @@ fn quick_terminal_preferences_default_to_local_and_round_trip_independently() {
     assert_eq!(base.save_changes_to_path(&remote, &path).unwrap(), stay);
     assert!(!read_root_checked(&path).unwrap().contains_key("quick_terminal_host"));
     assert_eq!(base.save_changes_to_path(&stay, &path).unwrap(), base);
+}
+
+#[test]
+fn quick_terminal_placement_round_trips_and_merges_independent_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let base = Settings::load_from_path_checked(&path).unwrap();
+    assert_eq!(base.quick_terminal_open_on, QuickTerminalDisplay::Mouse);
+    assert_eq!(base.quick_terminal_pin_to, QuickTerminalPin::Off);
+    let primary = Settings { quick_terminal_open_on: QuickTerminalDisplay::Primary, ..base.clone() };
+    primary.save_changes_to_path(&base, &path).unwrap();
+    for &pin in &QuickTerminalPin::ALL[1..] {
+        let pinned = Settings { quick_terminal_pin_to: pin, ..base.clone() };
+        let merged = pinned.save_changes_to_path(&base, &path).unwrap();
+        assert_eq!(merged.quick_terminal_open_on, QuickTerminalDisplay::Primary);
+        assert_eq!(merged.quick_terminal_pin_to, pin);
+        let json = read_root_checked(&path).unwrap();
+        assert_eq!(json["quick_terminal_open_on"], "primary");
+        assert_eq!(json["quick_terminal_pin_to"], pin.key());
+        assert_eq!(Settings::load_from_path_checked(&path).unwrap(), merged);
+        assert_eq!(base.save_changes_to_path(&pinned, &path).unwrap(), primary);
+    }
+    assert_eq!(base.save_changes_to_path(&primary, &path).unwrap(), base);
+    let json = read_root_checked(&path).unwrap();
+    assert!(!json.contains_key("quick_terminal_open_on") && !json.contains_key("quick_terminal_pin_to"));
+}
+
+#[test]
+fn invalid_quick_terminal_placement_falls_back_to_defaults() {
+    let settings = Settings::parse_json(&json!({"quick_terminal_open_on": "missing", "quick_terminal_pin_to": 42}));
+    assert_eq!(settings.quick_terminal_open_on, QuickTerminalDisplay::Mouse);
+    assert_eq!(settings.quick_terminal_pin_to, QuickTerminalPin::Off);
 }

@@ -771,13 +771,45 @@ still exists. If the session or tab changed, Rex Ox discards keys you typed
 while the window opened and shows a notice. Selection, scroll position and
 **Find** don't carry over. Closing the last window quits Rex Ox.
 
-Set an in-app key under **Settings > Shortcuts > App**. There's no default
-key. **Toggle Visibility** still targets ordinary workspaces only.
+Under **Settings > Interface > Quick Terminal Window**, you can change
+Quick Terminal without changing your ordinary workspaces:
 
-Rex Ox requests a centered window about half the available width and height.
-On X11 it prefers the display under the pointer. On Wayland the compositor
-chooses the position. The desktop can tile, move, cover or animate the
-window, or deny focus. Rex Ox doesn't animate the window opening.
+- Turn on **Toolbar** to show a drag area, **Command Palette** and **Hide
+  Quick Terminal** above the panes. It is off by default. Choose **Focus
+  Toolbar Tabs** from the palette to focus the first button. Tab and
+  Shift+Tab move between buttons. Escape returns focus to the pane.
+- **Style** selects **Auto**, **Light** or **Dark**. **Pane style** selects
+  **Comfortable** or **Compact** spacing. **Transparency** sets window
+  opacity from 30% to 100%. Choose **Inherit** to follow the corresponding
+  workspace setting again.
+- On X11, **Open on** requests the display under the pointer or the primary
+  display. **Pin to** requests a starting edge on that display. **Off**
+  requests the center. These choices apply the next time the window opens.
+  They do not keep the window on top or prevent you from moving it.
+
+Hide Quick Terminal before sharing your screen. Other apps can capture
+this window. Rex Ox cannot reliably detect when another app starts sharing,
+so **Hide during screen sharing** is unavailable. **Close when focus is
+lost** does not protect a window that still has focus.
+
+Set an in-app key under **Settings > Shortcuts > App**. There's no default
+key. On GNOME Wayland with global shortcut support, you can also choose
+**Settings > Interface > Quick Terminal > Shortcut > Set Shortcut…**.
+Approve the key in GNOME to use it from another app while Rex Ox is
+running. It opens Quick Terminal, raises it if it's behind another window,
+or hides it if it already has focus.
+
+**Toggle Visibility** still targets ordinary workspaces only. The two
+global shortcuts share a desktop session. When you add one, GNOME may
+ask you to approve both. The other shortcut pauses during that request.
+**Turn Off** disables just the shortcut you chose. Neither shortcut starts
+Rex Ox after you quit.
+
+Rex Ox requests a window about half the available width and height. On
+X11 it defaults to the center of the display under the pointer. On Wayland
+the compositor chooses the display and position. The desktop can tile,
+move, cover or animate the window, or deny focus. Rex Ox doesn't animate
+the window opening.
 
 ### Show or hide a workspace from another app
 

@@ -12,8 +12,8 @@ use crate::icons::{IconName, compact};
 
 use crate::{
     settings::{
-        ClosePolicy, IconStyle, LastTabClosing, QuickTerminalHost, Settings, SidebarSwipeMode, SidebarTextSize,
-        ToolbarBehavior, ToolbarLayout,
+        ClosePolicy, IconStyle, LastTabClosing, OPACITY, QuickTerminalDisplay, QuickTerminalHost, QuickTerminalPin,
+        Settings, SidebarSwipeMode, SidebarTextSize, ToolbarBehavior, ToolbarLayout,
     },
     theme::{Theme, color},
 };
@@ -617,6 +617,32 @@ impl SettingsWindow {
         col.child(self.quick_terminal_sections(theme, cx)).into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn quick_appearance_dropdown<T: Copy + PartialEq + 'static>(
+        &self,
+        (id, menu_id): (&'static str, &'static str),
+        label: &str,
+        selected: Option<T>,
+        values: impl Iterator<Item = T>,
+        value_label: impl Fn(T) -> String,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+        set: impl Fn(&mut Self, Option<T>) + 'static,
+    ) -> Div {
+        let menu = self.menu_is_open(menu_id).then(|| {
+            let values: Vec<_> = std::iter::once(None).chain(values.map(Some)).collect();
+            let labels: Vec<_> = values.iter().map(|v| v.map_or_else(|| "Inherit".into(), &value_label)).collect();
+            let items: Vec<_> =
+                labels.iter().zip(&values).map(|(name, value)| (name.as_str(), *value == selected)).collect();
+            self.render_option_menu(menu_id, &items, theme, cx, move |sw, index, _, cx| {
+                set(sw, values[index]);
+                sw.save_and_notify(cx);
+            })
+        });
+        let current = selected.map_or_else(|| "Inherit".into(), value_label);
+        kit::dropdown(self.popup_trigger(id, label, &current, menu_id, theme, cx), menu)
+    }
+
     fn quick_terminal_sections(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let choice = &self.data.quick_terminal_host;
         let options = quick_host_options(&self.data);
@@ -632,14 +658,35 @@ impl SettingsWindow {
                 }
             })
         });
+        let action = crate::global_shortcut::Action::QuickTerminal;
+        let shortcut = crate::global_shortcut::row(action, cx);
+        let button = self.primary_button(
+            "Shortcut",
+            "if-quick-shortcut",
+            shortcut.button,
+            kit::ButtonStyle::Neutral,
+            shortcut.enabled,
+            theme,
+            cx,
+            move |_, window, cx| crate::global_shortcut::configure(action, window, cx),
+        );
+        let control = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .children(shortcut.shortcut.map(|hint| {
+                crate::keycaps::keycaps(&hint, color(theme.text))
+                    .id("if-quick-keys")
+                    .role(accesskit::Role::Label)
+                    .aria_value(hint)
+            }))
+            .child(button);
+        let mut detail = shortcut.detail;
+        if !shortcut.enabled {
+            detail.push_str(" Set an in-app key in Shortcuts > App.");
+        }
         let rows = vec![
-            self.disabled_row(
-                "Shortcut",
-                Some("Set the in-app shortcut in Shortcuts."),
-                kit::disabled_button("if-quick-shortcut", "Record Shortcut", theme),
-                theme,
-            )
-            .into_any_element(),
+            self.row("Shortcut", Some(&detail), control, theme).into_any_element(),
             self.row(
                 "Host",
                 Some("Falls back to This Computer when offline."),
@@ -670,44 +717,129 @@ impl SettingsWindow {
             )
             .into_any_element(),
         ];
-        let opacity = format!("{:.0}% opacity", self.data.opacity * 100.0);
-        let window_rows = vec![
-            self.disabled_row(
-                "Open on",
-                Some("Wayland chooses the display."),
-                kit::disabled_popup("if-quick-display", "Open on", "Display containing mouse", theme),
-                theme,
-            )
-            .into_any_element(),
-            self.disabled_row(
-                "Toolbar",
-                Some("Pane controls follow Pane header behavior."),
-                kit::disabled_popup("if-quick-toolbar", "Toolbar", "Always show", theme),
-                theme,
-            )
-            .into_any_element(),
-            self.disabled_row("Pin to", None, kit::disabled_popup("if-quick-pin", "Pin to", "Off", theme), theme)
+        let (display, display_help, pin, pin_help) = if cx.compositor_name() == "X11" {
+            let open_on = self.data.quick_terminal_open_on;
+            let open_menu = self.menu_is_open("if-quick-display").then(|| {
+                enum_dropdown(
+                    self,
+                    "if-quick-display-menu",
+                    QuickTerminalDisplay::ALL,
+                    open_on,
+                    theme,
+                    cx,
+                    |sw, value| {
+                        sw.data.quick_terminal_open_on = value;
+                    },
+                )
+            });
+            let pin_to = self.data.quick_terminal_pin_to;
+            let pin_menu = self.menu_is_open("if-quick-pin").then(|| {
+                enum_dropdown(self, "if-quick-pin-menu", QuickTerminalPin::ALL, pin_to, theme, cx, |sw, value| {
+                    sw.data.quick_terminal_pin_to = value;
+                })
+            });
+            (
+                kit::dropdown(
+                    self.popup_trigger(
+                        "if-quick-display-btn",
+                        "Open on",
+                        open_on.label(),
+                        "if-quick-display",
+                        theme,
+                        cx,
+                    ),
+                    open_menu,
+                )
                 .into_any_element(),
+                "Request a display for the next open.".to_owned(),
+                kit::dropdown(
+                    self.popup_trigger("if-quick-pin-btn", "Pin to", pin_to.label(), "if-quick-pin", theme, cx),
+                    pin_menu,
+                )
+                .into_any_element(),
+                "Request a starting edge on the display.".to_owned(),
+            )
+        } else {
+            (
+                kit::disabled_popup("if-quick-display", "Open on", "Automatic", theme).into_any_element(),
+                kit::disabled_subtitle(Some("Wayland chooses the display.")),
+                kit::disabled_popup("if-quick-pin", "Pin to", "Off", theme).into_any_element(),
+                kit::disabled_subtitle(Some("Wayland chooses the window position.")),
+            )
+        };
+        let min_opacity_tenths = (*OPACITY.start() * 10.0).round() as i32;
+        let window_rows = vec![
+            self.row("Open on", Some(&display_help), display, theme).into_any_element(),
+            self.row(
+                "Toolbar",
+                Some("Show a drag area and buttons for commands and hiding the window."),
+                self.toggle_switch(
+                    "if-quick-toolbar",
+                    "Toolbar",
+                    self.data.quick_terminal_toolbar,
+                    theme,
+                    cx,
+                    cx.listener(|sw, _, _, cx| {
+                        sw.data.quick_terminal_toolbar = !sw.data.quick_terminal_toolbar;
+                        sw.save_and_notify(cx);
+                    }),
+                ),
+                theme,
+            )
+            .into_any_element(),
+            self.row("Pin to", Some(&pin_help), pin, theme).into_any_element(),
             self.disabled_row(
                 "Hide during screen sharing",
-                Some("Screen sharing can capture this window."),
+                Some("Other apps can capture this window. Hide it before sharing your screen."),
                 kit::disabled_switch("if-quick-sharing", "Hide during screen sharing", false, theme),
                 theme,
             )
             .into_any_element(),
-            self.disabled_row("Style", None, kit::disabled_popup("if-quick-style", "Style", "Inherit", theme), theme)
-                .into_any_element(),
-            self.disabled_row(
-                "Pane style",
-                None,
-                kit::disabled_popup("if-quick-pane", "Pane style", self.data.pane_style.label(), theme),
+            self.row(
+                "Style",
+                Some("Use Color scheme or choose a different appearance for Quick Terminal."),
+                self.quick_appearance_dropdown(
+                    ("if-quick-style", "if-quick-style-menu"),
+                    "Style",
+                    self.data.quick_terminal_style,
+                    ColorScheme::ALL.iter().copied(),
+                    |value| value.label().to_owned(),
+                    theme,
+                    cx,
+                    |sw, value| sw.data.quick_terminal_style = value,
+                ),
                 theme,
             )
             .into_any_element(),
-            self.disabled_row(
+            self.row(
+                "Pane style",
+                Some("Use the spacing set under Panes or choose different spacing for Quick Terminal."),
+                self.quick_appearance_dropdown(
+                    ("if-quick-pane", "if-quick-pane-menu"),
+                    "Pane style",
+                    self.data.quick_terminal_pane_style,
+                    PaneStyle::ALL.iter().copied(),
+                    |value| value.label().to_owned(),
+                    theme,
+                    cx,
+                    |sw, value| sw.data.quick_terminal_pane_style = value,
+                ),
+                theme,
+            )
+            .into_any_element(),
+            self.row(
                 "Transparency",
-                None,
-                kit::disabled_popup("if-quick-opacity", "Transparency", &opacity, theme),
+                Some("Use Window opacity or choose how much of the desktop shows through Quick Terminal."),
+                self.quick_appearance_dropdown(
+                    ("if-quick-opacity", "if-quick-opacity-menu"),
+                    "Transparency",
+                    self.data.quick_terminal_opacity,
+                    (min_opacity_tenths..=10).rev().map(|n| n as f32 / 10.0),
+                    |value| format!("{:.0}% opacity", value * 100.0),
+                    theme,
+                    cx,
+                    |sw, value| sw.data.quick_terminal_opacity = value,
+                ),
                 theme,
             )
             .into_any_element(),

@@ -261,7 +261,8 @@ impl SettingsWindow {
                 groups.push(entry.group);
             }
         }
-        let global = crate::global_shortcut::row(cx);
+        let action = crate::global_shortcut::Action::Visibility;
+        let global = crate::global_shortcut::row(action, cx);
         let mut matched_any = "global toggle visibility".contains(&query)
             || global.detail.to_lowercase().contains(&query)
             || global.shortcut.as_ref().is_some_and(|hint| hint.to_lowercase().contains(&query));
@@ -274,7 +275,7 @@ impl SettingsWindow {
                 global.enabled,
                 theme,
                 cx,
-                crate::global_shortcut::configure,
+                move |_, window, cx| crate::global_shortcut::configure(action, window, cx),
             );
             // It works on Linux where the desktop supports it, so an
             // unsupported desktop gets a disabled button and its reason,

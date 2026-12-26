@@ -202,7 +202,13 @@ impl Render for Workspace {
         // How far the bar reaches in from its edge of the window, which is
         // where overlays it opens hang from: the strip's edge while the
         // toolbar is away, or the sidebar's top row while it is out.
-        let bar_h = if !navigation {
+        let quick_toolbar = !navigation && self.settings.quick_terminal_toolbar;
+        if !navigation && !quick_toolbar && self.toolbar.focus.contains_focused(window, cx) {
+            self.surface.focus.focus(window, cx);
+        }
+        let bar_h = if quick_toolbar {
+            TITLE_H
+        } else if !navigation {
             0.0
         } else if layout.has_sidebar() {
             TITLE_H * reveal
@@ -211,7 +217,7 @@ impl Render for Workspace {
         } else {
             bar_slot
         };
-        let below = layout.is_below();
+        let below = !quick_toolbar && layout.is_below();
         let hang = if below { Hang::Up(bar_h) } else { Hang::Down(bar_h) };
         let (top_bar, bottom_bar) = if below { (0.0, bar_h) } else { (bar_h, 0.0) };
         let sidebar_shown = layout.has_sidebar() && sidebar_w > 1.0;
@@ -221,7 +227,9 @@ impl Render for Workspace {
             Default::default()
         };
         let [left, right] = self.toolbar.window_buttons;
-        let bar = if !navigation || layout.has_sidebar() {
+        let bar = if quick_toolbar {
+            self.quick_toolbar(&interface, cx)
+        } else if !navigation || layout.has_sidebar() {
             div().into_any_element()
         } else {
             self.titlebar(&interface, now, &mut animating, bar_slot, viewport, window, cx).into_any_element()
@@ -270,7 +278,7 @@ impl Render for Workspace {
             (stage::pane_area_insets(layout, self.settings.pane_style).top, crate::header::HEADER, 1.0)
         };
         self.toolbar.header_buttons = [None; 2];
-        let edges = frame::stage_edges(self.settings.pane_style);
+        let edges = frame::stage_edges(self.pane_style());
         let content = frame::content_frame(window);
         let mut overlays = Vec::new();
         let controls = if transient_buttons { &interface } else { normal };
@@ -381,7 +389,7 @@ impl Render for Workspace {
 
         // The chrome gives way to the desktop when the window is translucent;
         // overlays on top of it stay solid so their text stays readable.
-        let opacity = self.settings.opacity;
+        let opacity = self.window_opacity();
         let terminal_tab = self.surface.focus.is_focused(window)
             && self.ssh_ask.is_none()
             && self.surface.menu.is_none()
@@ -480,7 +488,7 @@ impl Render for Workspace {
             .when(navigation, |root| root.child(title_strip::window_drag_input(cx)))
             .child(self.pane_drop_geometry_start());
         let root = root.map(|d| {
-            let (above, below) = if !navigation {
+            let (above, below) = if !navigation && !quick_toolbar {
                 (None, None)
             } else if below {
                 (None, Some(bar))
@@ -556,8 +564,8 @@ impl Render for Workspace {
         } else if below {
             self.gap()
         } else {
-            // Compact chrome has no toolbar between the chip and the pane controls.
-            crate::header::HEADER + 2.0 * self.gap()
+            // Keep the chip clear of the quick toolbar and the pane controls below it.
+            top_bar + crate::header::HEADER + 2.0 * self.gap()
         });
         let question_width = (viewport.width.as_f32() - trailing - leading).clamp(0.0, 250.0);
         let question = floating_question
