@@ -1345,3 +1345,79 @@ fn a_slot_line_reads_on_both_rows_whenever_a_shade_can() {
     let reached = worst_contrast(&split, line);
     assert!(best < 3.0 && reached > best - 0.2, "#{line:06x} reaches {reached} of {best}");
 }
+
+#[::core::prelude::v1::test]
+fn offscreen_reconnecting_host_header_does_not_request_ambient_redraws() {
+    use crate::workspace::tests::{mark_test_attached, seed_test_reconnecting_host};
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "offscreen_reconnecting_host_header_does_not_request_ambient_redraws",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            let scroll = workspace
+                .update(cx, |ws, _, cx| {
+                    ws.motion = Style::Off;
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    ws.sidebar_open = true;
+                    assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 48, 1), cx));
+                    mark_test_attached(ws);
+                    ws.sessions.load(
+                        vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                    seed_test_reconnecting_host(ws, "builder", "unix:///lab-builder.sock");
+                    ws.sidebar_scroll.clone()
+                })
+                .unwrap();
+            // First settle sidebar layout and scroll bounds with motion off, then turn motion on.
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            workspace
+                .update(cx, |ws, _, cx| {
+                    ws.motion = Style::Natural;
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let extent = scroll.max_offset().y;
+            assert!(extent > px(0.));
+            workspace
+                .update(cx, |ws, _, _| {
+                    assert!(!ws.ambient, "an offscreen reconnecting host must not arm ambient redraws");
+                    assert!(ws.ambient_tick.is_none());
+                })
+                .unwrap();
+
+            scroll.set_offset(point(px(0.), -extent));
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            workspace
+                .update(cx, |ws, _, _| {
+                    assert!(ws.ambient, "a visible reconnecting host spins on the ambient tick");
+                    assert!(ws.ambient_tick.is_some());
+                })
+                .unwrap();
+
+            scroll.set_offset(point(px(0.), px(0.)));
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            workspace
+                .update(cx, |ws, _, _| {
+                    assert!(!ws.ambient, "scrolling the reconnecting host back offscreen stops ambient redraws");
+                    assert!(ws.ambient_tick.is_none());
+                })
+                .unwrap();
+        },
+    );
+}

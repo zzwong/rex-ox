@@ -1408,7 +1408,10 @@ pub static DECLS: &[Decl] = &[
         "Enable Touchpad Momentum",
         "Disable Touchpad Momentum",
     )
-    .with_search_metadata("Settings", "inertia trackpad flick coast scroll history wayland setting preference"),
+    .with_search_metadata(
+        "Settings",
+        "inertia trackpad flick coast scroll history wayland x11 sidebar tabs list setting preference",
+    ),
     switch(
         toggle!("client.setting.terminal.resizing.smooth", "Smooth Terminal Resizing", smooth_terminal_resizing),
         "Enable Smooth Terminal Resizing",

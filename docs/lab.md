@@ -1891,9 +1891,9 @@ which are the coordinates of a screenshot:
 So a Shift+right-click is `keydown:Shift_L rclick keyup:Shift_L`.
 
 The [touchpad momentum study](lab-scroll-momentum.md) compares direct
-scrolling with a lab prototype. To test the client, set `smooth_scrolling`
-to `true` in the lab settings and compare the same `swipe` with
-`scroll_momentum` off and on. Use natural motion for both runs.
+scrolling with a lab prototype. To test the client, compare the same `swipe`
+with `scroll_momentum` off and on, keeping `smooth_scrolling` on and using
+natural motion for both runs.
 
 ### Window focus
 
@@ -4166,8 +4166,8 @@ program received only the six typed characters.
 
 These virtual events cannot establish how a physical touchpad feels.
 Check a physical device, compositor momentum, reduced motion, focus
-changes, pane and tab switches and scrollback limits before considering
-a change to the default.
+changes, pane and tab switches and scrollback limits when tuning
+momentum.
 
 ### Large sessions
 

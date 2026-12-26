@@ -20,6 +20,8 @@ The Rex name and the program marks are not licensed as trademarks by this file.
 The Aider placeholder, six Settings glyphs drawn from scratch, and two Settings
 tile masks are repository artwork. The other 16 Settings glyphs have a Fluent
 UI System Icons attribution (the count includes the two redrawn command signs).
+The three original creation outlines in crates/gui/src/icons.rs (NEW_TAB,
+NEW_WINDOW and NEW_PANE) also use the app's LICENSE.
 
 Modified crates (see patches/README.md in the source checkout):
 * vendor/gpui 0.3.0: published crate with GPUI core patches.

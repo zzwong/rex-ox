@@ -195,3 +195,61 @@ fn a_terminal_error_reads_in_active_and_inactive_panes() {
         }
     }
 }
+
+#[::core::prelude::v1::test]
+fn errored_unready_pane_does_not_request_continuous_repaints() {
+    use crate::{
+        settings::ToolbarLayout,
+        workspace::tests::{
+            focused_pane_view, mark_test_attached, replace_test_terminal_stream, seed_test_terminal_follower,
+            show_test_session, show_test_snapshot, with_test_native_input_workspace,
+        },
+    };
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "errored_unready_pane_does_not_request_continuous_repaints",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(900.0), px(600.0)));
+            workspace
+                .update(cx, |ws, window, cx| {
+                    window.activate_window();
+                    ws.motion = Style::Off;
+                    ws.settings.toolbar_layout = ToolbarLayout::Above;
+                    ws.sidebar_open = false;
+                    show_test_session(ws, "fixture");
+                    show_test_snapshot(ws, focused_pane_view(rex_core::session::SHELL_FLAVOR));
+                    mark_test_attached(ws);
+                    seed_test_terminal_follower(ws, "b1");
+                    cx.notify();
+                })
+                .unwrap();
+            let draw = |cx: &mut gpui_kit::VisualTestContext| {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            };
+            draw(cx);
+            draw(cx);
+            assert!(
+                cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
+                "the waiting dots keep animating while no error is shown"
+            );
+
+            workspace
+                .update(cx, |ws, _, cx| {
+                    replace_test_terminal_stream(ws, "b1", b"not a snapshot".to_vec());
+                    assert!(ws.term_error("b1").is_some());
+                    assert!(!ws.terminals.get("b1").unwrap().pane.ready());
+                    cx.notify();
+                })
+                .unwrap();
+            draw(cx);
+            let _ = cx.update(|window, cx| window.simulate_next_frame(cx));
+            draw(cx);
+            assert_eq!(
+                cx.update(|window, cx| window.simulate_next_frame(cx)),
+                0,
+                "a static terminal error must not pin continuous repaints"
+            );
+        },
+    );
+}

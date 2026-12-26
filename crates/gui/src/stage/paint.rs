@@ -405,11 +405,12 @@ impl Workspace {
                 let note = self
                     .term_error(block)
                     .map(|why| if interactive { why } else { "No output. Restore the tab to check it." }.to_owned());
+                let waiting = note.is_none();
                 let paper = header.faded(theme.chrome, fade.surface);
                 let backdrop =
                     header::HeaderBackdrop::translucent(paper, chrome, opacity).veiled(theme.chrome, fade.veil);
                 paint_waiting(note, r, now, backdrop, theme, m, window, cx);
-                *moving |= interactive;
+                *moving |= interactive && waiting;
             }
         });
         if terminal_view && let Some(availability) = &unavailable {
