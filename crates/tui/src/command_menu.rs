@@ -17,10 +17,15 @@ pub enum Choice {
     Pane(usize),
 }
 
+pub enum Operation {
+    Action(rex_core::block_actions::BlockAction),
+    Open(Command),
+}
+
 pub struct PaneCommand {
     pub title: String,
     pub id: String,
-    pub action: rex_core::block_actions::BlockAction,
+    pub operation: Operation,
 }
 
 pub struct PanePage {

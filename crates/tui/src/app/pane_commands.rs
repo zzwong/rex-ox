@@ -1,8 +1,48 @@
 //! Discover the actions Rex publishes for the pane, without treating every method as a command.
 
 use super::*;
-use crate::command_menu::{PaneCommand, PanePage};
-use rex_core::block_actions;
+use crate::command_menu::{Operation, PaneCommand, PanePage};
+use rex_core::{
+    block_actions,
+    session::create::{Creation, Direction, NewLayer, NewSplit, Side},
+};
+
+fn opening_commands(list: &Value) -> Vec<PaneCommand> {
+    let mut rows = Vec::new();
+    for row in list["creators"].as_array().into_iter().flatten() {
+        if !row["availability"].is_null() {
+            continue;
+        }
+        for flavor in row["flavors"].as_array().into_iter().flatten() {
+            let Some(id) = flavor["flavor"].as_str() else { continue };
+            let schema = &flavor["options_schema"];
+            if id == session::SHELL_FLAVOR
+                || schema == false
+                || schema["required"].as_array().is_some_and(|fields| !fields.is_empty())
+                || !flavor["ui"].as_array().is_some_and(|ui| ui.iter().any(|kind| kind == "terminal"))
+            {
+                continue;
+            }
+            let title = flavor["title"].as_str().unwrap_or(id).trim();
+            if title.is_empty() || !title.chars().all(display_text::safe_character) {
+                continue;
+            }
+            for (command, label) in [
+                (Command::NewWindow, "New window"),
+                (Command::SplitRight, "Split right"),
+                (Command::SplitDown, "Split down"),
+                (Command::NewFloat, "New float"),
+            ] {
+                rows.push(PaneCommand {
+                    title: format!("{label}: {title}"),
+                    id: id.to_owned(),
+                    operation: Operation::Open(command),
+                });
+            }
+        }
+    }
+    rows
+}
 
 fn commands(list: &Value, creator: &str) -> Vec<PaneCommand> {
     let mut rows = Vec::new();
@@ -28,7 +68,7 @@ fn commands(list: &Value, creator: &str) -> Vec<PaneCommand> {
             else {
                 continue;
             };
-            rows.push(PaneCommand { title: title.to_owned(), id, action });
+            rows.push(PaneCommand { title: title.to_owned(), id, operation: Operation::Action(action) });
         }
     }
     rows.sort_by(|a, b| a.title.cmp(&b.title));
@@ -69,6 +109,7 @@ impl App {
         if let Some(list) = list {
             let creator = self.attachment.view().block(&page.block).and_then(|b| b.creator()).unwrap_or_default();
             page.commands = commands(&list, creator);
+            page.commands.extend(opening_commands(&list));
             page.empty = " No pane commands available.";
         }
         self.dirty = true;
@@ -106,22 +147,73 @@ impl App {
             return;
         }
         let Some(command) = page.commands.into_iter().nth(index) else { return };
-        self.run_pane_action(connection, page.block, command);
+        match command.operation {
+            Operation::Open(place) => self.open_flavor(connection, page.block, place, command.id),
+            Operation::Action(action) => self.run_pane_action(connection, page.block, command.id, action),
+        }
     }
 
-    fn run_pane_action(&mut self, connection: u64, block: String, command: PaneCommand) {
+    fn open_flavor(&mut self, connection: u64, block: String, place: Command, flavor: String) {
+        if self.split_pending.is_some() || self.shell_creates.pending() || self.navigation.holds_input() {
+            self.status = Some("Waiting for Rex layout".into());
+            return;
+        }
+        let layout = json!({"block":{"flavor":flavor}});
+        let session = self.attachment.session();
+        let Some(window) = self.active_window() else { return };
+        match place {
+            Command::NewWindow => {
+                let mut tab = NewWindow::new(session, layout);
+                tab.focus = Some(true);
+                self.create_flavor(connection, block, ShellKind::Window, tab);
+            }
+            Command::NewFloat => {
+                let Some(window_id) = window["window_id"].as_str() else { return };
+                let layer = NewLayer {
+                    session_id: session.to_owned(),
+                    window_id: Some(window_id.to_owned()),
+                    layout,
+                    bounds: floats::DEFAULT_BOUNDS,
+                    focus: Some(true),
+                };
+                self.create_flavor(connection, block, ShellKind::Float, layer);
+            }
+            Command::SplitRight | Command::SplitDown => {
+                let direction = if place == Command::SplitRight { Direction::Horizontal } else { Direction::Vertical };
+                if !self.placement.split_fits(window, self.pane_area(), &block, direction) {
+                    self.status = Some("No room to split. Enlarge the terminal.".into());
+                    return;
+                }
+                let mut split = NewSplit::new(session, layout, direction, Side::After);
+                split.anchor_id = Some(block.clone());
+                split.focus = Some(true);
+                self.create_flavor(connection, block, ShellKind::Split, split);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn create_flavor<T: ShellCreate + 'static>(&mut self, connection: u64, block: String, kind: ShellKind, input: T) {
+        let Some(action) = self.prepare_creation(connection, kind.refused()) else { return };
+        // The chosen layout is complete. Preparing a shell would replace it with the default flavor.
+        let create: Creation<T> = action.with(input);
+        let answer = create.request_shell_created();
+        self.start_pane_create(connection, block, kind, async move { Ok(answer.await?.revision) });
+    }
+
+    fn run_pane_action(&mut self, connection: u64, block: String, id: String, action: block_actions::BlockAction) {
         let Ok(info) = self.attachment.control().info_on_connection(connection) else { return };
         let mut payload = json!({"session_id":self.attachment.session(), "block_id":block});
         // On older servers and forwarded panes an ordered action can block the very keys its field needs.
         let host = self.attachment.view().block(&block).and_then(|b| b.host());
         let method = if info.revision < 70 || self.pane_hosts.label(host).is_some() {
-            payload["method"] = command.action.method.into();
-            if let Some(args) = command.action.args {
+            payload["method"] = action.method.into();
+            if let Some(args) = action.args {
                 payload["args"] = args;
             }
             "block.method"
         } else {
-            payload["action"] = command.id.into();
+            payload["action"] = id.into();
             payload["origin"] = "palette".into();
             "client.action"
         };

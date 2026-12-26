@@ -6,13 +6,26 @@ use super::{
 
 fn notes_view() -> Value {
     let mut view = json!({"session_id":"s", "revision":4, "active_window_id":"w", "windows":[{
-        "window_id":"w", "focused_block_id":"b", "layers":[{"blocks":[{
+        "window_id":"w", "focused_block_id":"b", "layers":[{"kind":"tiled", "blocks":[{
             "block_id":"b", "flavor":"org.example.notes", "creator_name":"org.example",
-            "label":"notes", "ui":["terminal"], "owner":"fixture"
+            "label":"notes", "ui":["terminal"], "owner":"other"
         }]}]
     }]});
     rex_core::block_view::stamp_rows(&mut view, 69);
     view
+}
+
+#[tokio::test]
+async fn window_name_uses_the_pane_label_without_a_terminal_title() {
+    let mut view = notes_view();
+    for name in ["notes", "Lab Alpha"] {
+        view["windows"][0]["layers"][0]["blocks"][0]["label"] = name.into();
+        let (app, ..) = recovery_fixture_at(74, view.clone()).await;
+        assert_eq!(app.window_name(app.active_window().unwrap(), 0), name);
+        let mut window = app.active_window().unwrap().clone();
+        window["label"] = "Named tab".into();
+        assert_eq!(app.window_name(&window, 0), "Named tab");
+    }
 }
 
 async fn pane_menu(revision: u64) -> (App, Peer) {

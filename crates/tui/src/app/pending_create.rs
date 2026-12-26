@@ -1,4 +1,4 @@
-//! Hold command intents, not pane input, until the shell's layout is painted.
+//! Hold command intents, not pane input, until the new pane's layout is painted.
 
 use std::collections::VecDeque;
 
@@ -112,17 +112,30 @@ impl App {
         kind: ShellKind,
         create: Creation<T>,
     ) {
+        let cwd_source = source.clone();
+        self.start_pane_create(connection, source, kind, async move {
+            create.shell_revision(Some(&cwd_source), None).await
+        });
+    }
+
+    pub(super) fn start_pane_create(
+        &mut self,
+        connection: u64,
+        source: String,
+        kind: ShellKind,
+        revision: impl Future<Output = Result<Option<u64>>> + Send + 'static,
+    ) {
         self.reset_navigation();
         self.shell_creates.serial += 1;
         let serial = self.shell_creates.serial;
         self.shell_creates.pending =
-            Some(Pending { serial, connection, input_source: Some(source.clone()), kind, confirmed: None });
+            Some(Pending { serial, connection, input_source: Some(source), kind, confirmed: None });
         self.dirty = true;
         let (ctl, tx, session_id) =
             (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
         let from_revision = self.attachment.revision();
         self.tasks.spawn(async move {
-            let outcome = match create.shell_revision(Some(&source), None).await {
+            let outcome = match revision.await {
                 Ok(Some(revision)) if revision > from_revision => Outcome::Confirmed { revision, view: None },
                 Ok(_) => {
                     // An older reply can omit the revision. Use a read made after the acknowledgment,

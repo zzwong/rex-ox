@@ -5,6 +5,7 @@ use rex_core::{session::create::NewLayer, view::Window};
 use super::*;
 use crate::layout::{float_axis, float_bounds};
 
+pub(super) const DEFAULT_BOUNDS: [f64; 4] = [0.15, 0.12, 0.7, 0.72];
 const CHANGE_UNCONFIRMED: &str = "Float change unconfirmed. Check the tab.";
 const TERMINAL_TOO_SMALL: &str = "Terminal is too small to adjust a float";
 
@@ -57,7 +58,7 @@ impl App {
                 session_id: self.attachment.session().to_owned(),
                 window_id: Some(window.to_owned()),
                 layout: session::shell_layout(None),
-                bounds: [0.15, 0.12, 0.7, 0.72],
+                bounds: DEFAULT_BOUNDS,
                 focus: Some(true),
             },
             ShellKind::Float,
