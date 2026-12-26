@@ -414,7 +414,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("name", help="fresh lab name")
     p.add_argument("--rex", type=Path, required=True)
-    p.add_argument("--revision", type=int, choices=(31, 48, 49, 50, 51, 52, 55, 57, *range(69, 75)), required=True)
+    p.add_argument("--revision", type=int, choices=(31, 48, 49, 50, 51, 52, 55, 57, *range(69, 76)), required=True)
     args = p.parse_args()
     interrupt = Interrupt()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):

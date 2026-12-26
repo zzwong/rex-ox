@@ -120,6 +120,7 @@ through r47), 1.0.2-snapshot.3468 (r48 through r55), 1.1.0-preview.1 and
 1.1.0-preview.3 (r65), 1.1.0-snapshot.3750 (r57 through r67),
 1.1.0-snapshot.3779 (r67 through r69), 1.1.0-preview.4 (r69),
 1.1.0-snapshot.3811 (r69 through r73), 1.1.0-snapshot.3842 (r73 and r74),
+1.1.0-snapshot.3905 (r74 and r75),
 preview.25 (r24), snapshot.2683 (r25 and the r20 floor), and snapshot.2742
 (r26 and r27). Run
 stable without a cap to check the default r31 selection, snapshot.3126
@@ -133,7 +134,8 @@ the clients select r55. 1.1.0-preview.1, 1.1.0-snapshot.3518 and
 the clients select r57. Run 1.1.0-preview.3 and 1.1.0-snapshot.3750
 without a cap to check their r65 and r67 selections,
 1.1.0-snapshot.3779 and 1.1.0-preview.4 to check r69,
-1.1.0-snapshot.3811 to check r73 and 1.1.0-snapshot.3842 to check r74.
+1.1.0-snapshot.3811 to check r73, 1.1.0-snapshot.3842 to check r74 and
+1.1.0-snapshot.3905 to check r75.
 Use explicit caps for lower pins, including r30 on stable.
 See [Rex API compatibility](rex-api-compatibility.md) for what those checks
 cover.
@@ -141,7 +143,7 @@ The channel lists are not a historical index. The stable 1.0.1 Linux x86-64
 GNU executable SHA-256 is
 `302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f`.
 The table below records the Linux x86-64 GNU executables for the r40, r41,
-r47, r50, r55, r57, r65 and r67 through r74 pins, and the
+r47, r50, r55, r57, r65 and r67 through r75 pins, and the
 [startup qualification fixture table](#qualify-persistent-local-server-startup)
 records the other pins. If you cannot obtain and verify an exact build, skip
 and report the pinned checks that need it. Do not substitute a current channel
@@ -164,6 +166,7 @@ build and report it as qualification.
 | `1.1.0-preview.4` | `7d21151e` | 69 | `8c3fb008752d76eaac2a841d5f1154bab4f2d7f4b33bfd299ff605c5c21759a9` |
 | `1.1.0-snapshot.3811` | `60f353c2` | 73 | `c7accc3b4a13ba368c887e48937ad37052b9fae63ef89b9b505119df431d33fa` |
 | `1.1.0-snapshot.3842` | `9a58183e` | 74 | `3ab5f73853bee5d1d8c5005abfe9a950a56aacdb01a6d4d2ba6c20dee40ee9e2` |
+| `1.1.0-snapshot.3905` | `12055c53` | 75 | `92a452f3e059402f12632b7c0b1862db677739b53d94057477045632588140dd` |
 
 The drop probe also uses `1.1.0-snapshot.3555` (`93207f86`) at r57.
 Its Linux x86-64 GNU executable SHA-256 is
@@ -200,6 +203,7 @@ $REX_FIXTURES/
   1.1.0-preview.4/rex
   1.1.0-snapshot.3811/rex
   1.1.0-snapshot.3842/rex
+  1.1.0-snapshot.3905/rex
 ```
 
 Some checks below also use snapshot.2819 (r30) with the client pinned to r20,
@@ -256,7 +260,7 @@ window opens; to change one later, `gui stop` and start it again.
 
 Pass `--api-revision 20` to `gui start` or `tui` to exercise the floor on a
 newer server. The kit sets `REX_OX_API_REVISION` only for that client launch;
-the kit rejects values outside r20–r74, and the client ignores caps outside
+the kit rejects values outside r20–r75, and the client ignores caps outside
 that range.
 A single-client lab can drive a private build that supports a different
 maximum. Confirm the selected revision before counting a pinned run.
@@ -755,7 +759,7 @@ export TMPDIR=$(mktemp -d /var/tmp/rex-pane.XXXXXXXX)
 for row in '1.0.1 30 31' '1.0.2-snapshot.3468 47 55' \
            '1.1.0-preview.1 55 57' '1.1.0-snapshot.3518 55 57' \
            '1.1.0-preview.4 69 69' '1.1.0-snapshot.3811 69 73' \
-           '1.1.0-snapshot.3842 73 74'; do
+           '1.1.0-snapshot.3842 73 74' '1.1.0-snapshot.3905 74 75'; do
     read -r build first last <<< "$row"
     for ((pin=first; pin<=last; pin++)); do
         tools/lab/pane_host_probe.py "x-pane-$build-r$pin" \
@@ -843,6 +847,7 @@ tools/lab/addressed_key_probe.py keys-r68 --rex "$REX_FIXTURES/1.1.0-snapshot.37
 tools/lab/addressed_key_probe.py keys-r69 --rex "$REX_FIXTURES/1.1.0-snapshot.3779/rex" --revision 69
 tools/lab/addressed_key_probe.py keys-r73 --rex "$REX_FIXTURES/1.1.0-snapshot.3811/rex" --revision 73
 tools/lab/addressed_key_probe.py keys-r74 --rex "$REX_FIXTURES/1.1.0-snapshot.3842/rex" --revision 74
+tools/lab/addressed_key_probe.py keys-r75 --rex "$REX_FIXTURES/1.1.0-snapshot.3905/rex" --revision 75
 ```
 
 With tab D active and tiled pane A focused, the writer sends `client.key`
@@ -3449,7 +3454,7 @@ for row in '1.0.1 31' '1.0.2-snapshot.3416 49 50' \
            '1.0.2-snapshot.3468 48 49 50 51 52 55' \
            '1.1.0-snapshot.3518 57' '1.1.0-snapshot.3555 57' \
            '1.1.0-preview.4 69' '1.1.0-snapshot.3811 69 70 71 72 73' \
-           '1.1.0-snapshot.3842 73 74'; do
+           '1.1.0-snapshot.3842 73 74' '1.1.0-snapshot.3905 74 75'; do
     read -r build pins <<< "$row"
     for pin in $pins; do
         tools/lab/terminal_drop_probe.py "x-drop-${build##*.}-$pin" \

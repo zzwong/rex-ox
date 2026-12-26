@@ -1,9 +1,9 @@
 # Rex server API compatibility
 
-rex-ox offers **r20–r74** by default; `REX_OX_API_REVISION` can lower the
+rex-ox offers **r20–r75** by default; `REX_OX_API_REVISION` can lower the
 maximum. The client checks that the server selects the highest shared
 revision. The floor is r20 so every supported server can undo an undoable
-close. If the server's range excludes r20–r74, use a compatible client or
+close. If the server's range excludes r20–r75, use a compatible client or
 server build; if it only misses a lowered `REX_OX_API_REVISION` offer, raise
 or remove the cap. rex-ox does not update or restart the server
 automatically. Version Info lists the negotiated revision separately from
@@ -12,8 +12,9 @@ the client range and says when the server did not report its range. If
 panel](desktop-app.md#startup-recovery) shows the server's range when it
 reports one below the client floor. Stable Rex Server
 1.0.1 advertises r0–r31 and selects r31 with both clients. A client capped
-at r30 selects r30. Rex 1.1.0-snapshot.3842 advertises r0–r74 and selects
-r74. Rex 1.1.0-snapshot.3811 advertises r0–r73 and selects r73.
+at r30 selects r30. Rex 1.1.0-snapshot.3905 advertises r0–r75 and selects
+r75. Rex 1.1.0-snapshot.3842 advertises r0–r74 and selects r74.
+Rex 1.1.0-snapshot.3811 advertises r0–r73 and selects r73.
 Rex 1.1.0-snapshot.3779 and 1.1.0-preview.4 advertise r0–r69 and
 select r69. Rex 1.1.0-snapshot.3750 selects r67, and 1.1.0-preview.3
 selects r65.
@@ -25,8 +26,8 @@ Rex 1.1.0-preview.1, 1.1.0-snapshot.3518 and
 1.0.2-preview.3 and 1.0.2-snapshot.3133 advertise r0–r41 and select r41;
 1.0.2-snapshot.3126 advertises r0–r40 and selects r40;
 1.0.2-snapshot.3099 advertises r0–r39 and selects r39; 1.0.2-preview.2
-advertises r0–r37 and selects r37. A server that offers more than r74
-selects r74. Snapshot.2742 selects r27, and **Settings**
+advertises r0–r37 and selects r37. A server that offers more than r75
+selects r75. Snapshot.2742 selects r27, and **Settings**
 reports it as compatible with fewer features.
 **Settings** reports r31 and newer as fully compatible. Some features,
 such as dragging a path from a file browser into a shell, need a newer
@@ -460,6 +461,7 @@ compare the behavior with preview.4.
 | r72 | According to the notes, the description of a block type gives each method one list of `actions`, and the method's `action` is gone. `no_palette` marks an action that is only useful as a key. An entry in `keys` names an action and has no `title` or `args`. In the lab, the built-in types had 53 actions. The lists held 30 of them at r69 through r71 and all 53 from r72, 18 with `no_palette`. Of the 84 built-in entries in `client.keymap`, those with a `title` rose from 30 to 53, with `args` from 54 to 84 and with `repeats` from 2 to 14. `rex-gui` finds a key's action in `actions`, and in `action` below r72. It takes the titles of single keys in **Settings > Shortcuts** and the repeats of held key sequences from `client.keymap`. That page lists a key sequence by the action's internal name. Neither client lists these actions in a palette, so neither reads `no_palette`. `rex-tui` reads none of these members. |
 | r73 | According to the notes, an action without fixed arguments accepts `args` even if its name isn't its method's, and `client.keymap` lists their schema. A key for a method that has actions gets a `block_type`. A single key that gives `args` to an action with fixed ones is left out, with a diagnostic. In the lab, r72 and r73 didn't differ. Snapshot.3811 accepted such `args` and left out such a key at r69 through r73, and preview.4 did neither. The schema appeared from r72. The `block_type` was there at every pin and on preview.4. No built-in action has another name than its method, so only Lua blocks and plugins are affected. A key that is left out runs nothing in any client until `init.lua` is corrected. `rex-gui` shows the diagnostic, and the key goes to the pane as typing. On preview.4 the same key ran the action with its fixed arguments. `rex-tui` doesn't read `client.keymap`. |
 | r74 | When a pane asks a question in the app, Rex sends `session_id` and `block_id` in the `client_prompt_requested` payload. On snapshot.3842 the file browser's **Rename** sent both at r74 and neither at r73. Both clients show the current tab number and pane position before any quoted titles. If the location is uncertain, they show a short pane ID. In `rex-gui`, a pane without keyboard focus waits in **Question from**, even if it is visible. At lower revisions or without both IDs the clients keep the host-only question. The answer still goes to `client.reply` with the original `call_id`. |
+| r75 | On snapshot.3905, `server.diagnostics` returned resource counts at r75 and `revision_too_low` at r74. Snapshot.3842 returned `method_not_found`. The file browser's `com.superlogical.fs.menu` also appeared between builds, but on snapshot.3905 it returned a menu item at both r74 and r75 with the browser UI running. Neither client calls either method. |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -476,7 +478,7 @@ the generated name, including for sessions named at creation. The attached
 window refreshes its view when Rex announces the change. One selection sends
 one request; the app does not retry if Rex does not confirm it.
 
-The reset is qualified on r20–r74. It was checked on preview.25 at r24,
+The reset is qualified on r20–r75. It was checked on preview.25 at r24,
 snapshot.2683 at r20 and r25, snapshot.2742 at r21–r23, r26 and r27, 1.0.1
 at r28 through r31, 1.0.2-preview.2 at r31, r32, r33 and r37,
 1.0.2-snapshot.3099 at r31 through r39, 1.0.2-snapshot.3126 at r39 and r40,
@@ -485,7 +487,8 @@ at r28 through r31, 1.0.2-preview.2 at r31, r32, r33 and r37,
 through r55, 1.1.0-preview.1 at r55 through r57, 1.1.0-preview.3 at r65,
 1.1.0-snapshot.3750 at r57 through r67, 1.1.0-snapshot.3779 at r67
 through r69, 1.1.0-preview.4 at r69, and 1.1.0-snapshot.3811 at r69
-through r73 and 1.1.0-snapshot.3842 at r73 and r74. A reset chosen before
+through r73, 1.1.0-snapshot.3842 at r73 and r74, and 1.1.0-snapshot.3905
+at r74 and r75. A reset chosen before
 the connection changes is discarded.
 Reopen **Rename Session** on the current connection to choose it again.
 
@@ -811,7 +814,7 @@ Known limits:
 
 - With `REX_OX_API_REVISION=69` on snapshot.3811 or snapshot.3842, a
   sequence for **Rename** is refused, because the direct call lacks the new
-  name. Remove the cap to use r73 or r74.
+  name. Remove the cap to use the highest shared revision.
 - From r70, an action that works for a while holds back typing and focus
   changes in every pane until it asks for text or ends.
 - Below r69, a main window sequence for an action missing from `actions` uses
@@ -934,7 +937,7 @@ change. After its only tab moved, the source stayed listed, its view omitted
 When `rex-gui` can confirm that a pane's server runs on this machine and sees
 the same files, a drop pastes the original paths and calls no drop or upload
 method. For other panes it calls `com.superlogical.terminal.drop` from r51 to
-r74, if the pane's row lists every kind in the selection under `drop`. It
+r75, if the pane's row lists every kind in the selection under `drop`. It
 never sends `path`. See [how `rex-gui` drops](#how-rex-gui-drops). At other
 revisions it uses the **Insert File…** upload for up to 16 files.
 
@@ -1562,7 +1565,7 @@ programs running and can keep an attachment to the session open.
 From r33 the server ignores `undoable: true` without an error. The close
 succeeds, the program ends at once and `client.undo_close` returns
 `not_found`. Stable 1.0.1 ignores `undoable_for_secs` the same way.
-The clients refuse a deliberate close at any revision outside r20–r74,
+The clients refuse a deliberate close at any revision outside r20–r75,
 so an unqualified offer can't make it permanent. If you offer a new
 revision, qualify its close argument before you extend
 `UNDO_CLOSE_TIMED` in `crates/core/src/revision.rs` to that revision.
@@ -1588,6 +1591,7 @@ revision, qualify its close argument before you extend
 | `1.1.0-preview.4` | r69 | `undoable_for_secs` |
 | `1.1.0-snapshot.3811` | r69–r73 | `undoable_for_secs` |
 | `1.1.0-snapshot.3842` | r73–r74 | `undoable_for_secs` |
+| `1.1.0-snapshot.3905` | r74–r75 | `undoable_for_secs` |
 
 The isolated servers listed `block.close`, `session.close_window`,
 `session.destroy` and `client.undo_close` in `rex api list`. On the five
@@ -1815,10 +1819,11 @@ probe's output matched r41 apart from the server name. It also passed on
 through r55, where the output matched r47 apart from the revision and the
 PTY sample counters, and on 1.1.0-preview.1 at each of r55 through r57,
 where the output matched r55 the same way. **Show Pane in Its Own Window**
-accepts r20, r24 and r30 through r74. On 1.1.0-snapshot.3750, all five
+accepts r20, r24 and r30 through r75. On 1.1.0-snapshot.3750, all five
 addressed-key checks passed at every pin from r57 through r67. They
 also passed at r67 through r69 on snapshot.3779, r69 on preview.4, r69
-through r73 on snapshot.3811 and r73 and r74 on snapshot.3842.
+through r73 on snapshot.3811, r73 and r74 on snapshot.3842 and r74 and
+r75 on snapshot.3905.
 In an X11 lab on snapshot.3811, text typed
 into a pane window of `rex-gui` reached that pane at r70 through r73.
 Other pins still need their own addressed-key check.
@@ -1936,7 +1941,7 @@ client's undo then finds nothing to restore. The live view and
 another client, even a disconnected one that Rex keeps for resume, or if
 the read fails.
 
-No Rex API revision from r20 to r74 can check the target and all live
+No Rex API revision from r20 to r75 can check the target and all live
 blocks atomically with session removal. A narrow race remains in **Close
 session**, including when cleaning up an empty session after a program
 exits or a tab moves away. Another client can add a tab after the view
@@ -2943,8 +2948,9 @@ a tie differently from Rex.
 
 ## Verification
 
-For current behavior checks, use 1.1.0-snapshot.3842 at the default r74
-and pinned r73, 1.1.0-snapshot.3811 at r73 and pinned r69 through r72,
+For current behavior checks, use 1.1.0-snapshot.3905 at the default r75
+and pinned r74, 1.1.0-snapshot.3842 at r74 and pinned r73,
+1.1.0-snapshot.3811 at r73 and pinned r69 through r72,
 1.1.0-snapshot.3779 at the default r69 and pinned r67 and r68, and
 1.1.0-preview.4 at the default r69. Use
 1.1.0-snapshot.3750 at r67 and pinned r57 through r66, and
@@ -2987,6 +2993,7 @@ builds below the r20 client floor.
 | `1.1.0-preview.4` | `7d21151e` | 0–69 | 69 |
 | `1.1.0-snapshot.3811` | `60f353c2` | 0–73 | 69–73 |
 | `1.1.0-snapshot.3842` | `9a58183e` | 0–74 | 73–74 |
+| `1.1.0-snapshot.3905` | `12055c53` | 0–75 | 74–75 |
 
 `snapshot.2819` is recorded here for two narrower scopes rather than a
 separate full client qualification: substitution probes at r20, r25, and r27
@@ -3148,7 +3155,7 @@ and four non-opening replies with pairing off. Lower-pin matrices, ZIP,
 musl and arm64 artifacts, TLS, SSH, port forwards and live pairing were
 not run on this build.
 
-The Linux x86-64 GNU fixtures for r65 through r74 are recorded below. The
+The Linux x86-64 GNU fixtures for r65 through r75 are recorded below. The
 archive hashes identify the channel downloads; `lab.md` lists the executable
 hashes used to check the extracted fixtures.
 
@@ -3160,6 +3167,7 @@ hashes used to check the extracted fixtures.
 | `1.1.0-preview.4` | `7d21151e83b8e4add3ca8c690a676058c9d47a90` | 2026-12-23 | `72d7f048dcc5c49496a45f9fd1399664519442bbaf989ec31283f5bc3dd54eb6` |
 | `1.1.0-snapshot.3811` | `60f353c2526c87ed86e21afc2c3d1d08bed6bd56` | 2026-12-25 | `05eabf3f26ef37553e995613f6d35d98cbf5f90314f8a6d71db44532cc737ad9` |
 | `1.1.0-snapshot.3842` | `9a58183e322497737a112027dc95b70ca66e35bf` | 2026-12-25 | `3244b0e17e58bf4c47531c0951b95b0029a6688b9660a1aa527dd1cf25658942` |
+| `1.1.0-snapshot.3905` | `12055c53dc98bef3e9642d2107d8fabe000f4e85` | 2026-12-26 | `1d8dc053a712449b4d8d81e6cf4c6edc27c0edc3509178684e7d61e93b68c216` |
 
 The control and terminal lifecycle, filesystem round trip and closed
 pairing probes passed at r57–r67 on snapshot.3750, r65 on preview.3, r57
@@ -3183,6 +3191,20 @@ and r69 on snapshot.3779. The device policy probe matched 100 of 102
 checks and the loopback network plugin probe matched 25 of 26. The
 three differences were creator catalog comparisons. They matched after
 removing r69's `api.keys` and method `action` fields.
+
+On snapshot.3905, both clients negotiated r75 by default and r74 with
+`REX_OX_API_REVISION=74`. Stable 1.0.1 still selected r31. At all three
+pins, `rex-gui` passed 32 X11 smoke steps, `rex-tui` took input and showed
+output in a PTY, and the lifecycle, reconnect, filesystem round trip and
+closed pairing probes passed.
+
+At both snapshot.3905 pins, clearing the label of a named or unnamed
+session restored the generated name in the list, view and event. Undo
+restored the original IDs after closing a pane, tab or session with a
+60 or 600 second hold. These checks did not wait for expiry. Addressed
+keys, terminal drops, pane hosts, focus reports, shared ownership, tab
+transfer placement and OSC 52 passed at both pins. These runs did not
+exercise Wayland, network plugins or device policy.
 
 On snapshot.3842, `rex-gui` passed all 32 smoke steps at r74 on X11 and
 headless GNOME Wayland and at r73 on X11. On stable 1.0.1 it passed all
@@ -3290,6 +3312,7 @@ server binary to probe and a fixture shell, then choose the expected revision.
 
 | Server | Default selection | Additional pins to check |
 | --- | ---: | --- |
+| 1.1.0-snapshot.3905 | 75 | 74 |
 | 1.1.0-snapshot.3842 | 74 | 73 |
 | 1.1.0-snapshot.3811 | 73 | 69–72 |
 | 1.1.0-snapshot.3779 | 69 | 67–68 |
@@ -3361,7 +3384,8 @@ The same file holds more opt-in probes, run the same way by name:
   probe also accepts snapshot.3555 at r57, 1.1.0-preview.3 at r65 and
   1.1.0-snapshot.3750 at r57 through r67, 1.1.0-snapshot.3779 at r67
   through r69, 1.1.0-preview.4 at r69 and 1.1.0-snapshot.3811 at r69
-  through r73, plus 1.1.0-snapshot.3842 at r73 and r74. For the stable
+  through r73, 1.1.0-snapshot.3842 at r73 and r74, and 1.1.0-snapshot.3905
+  at r74 and r75. For the stable
   refusal controls, cap at r29 or r27. For servers without these methods,
   use snapshot.2742 at r27 or snapshot.2683
   capped at r20. Never run it on a server with a pairing window or paired

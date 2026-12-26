@@ -69,6 +69,7 @@ selection and owners throughout the two addressed peer orders.
 | `1.1.0-preview.4` | r69 | 44/44 | 116 |
 | `1.1.0-snapshot.3811` | r69–r73 | 44/44 at each pin | 116 at each pin |
 | `1.1.0-snapshot.3842` | r73–r74 | 44/44 at each pin | 116 at each pin |
+| `1.1.0-snapshot.3905` | r74–r75 | 44/44 at each pin | 116 at each pin |
 
 `I` means `ESC [ I`, `O` means `ESC [ O` and `-` means no focus bytes.
 Panes not named in the result were silent. These results matched at every

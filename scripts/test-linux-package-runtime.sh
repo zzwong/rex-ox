@@ -94,8 +94,8 @@ revision=${SMOKE_API_REVISION:-${cap:-31}}
 if [[ $revision == 20 && -z $cap ]]; then
     cap=20
 fi
-if [[ ! $revision =~ ^([2-6][0-9]|7[0-4])$ || ( -n $cap && ! $cap =~ ^([2-6][0-9]|7[0-4])$ ) ]]; then
-    echo 'SMOKE_API_REVISION and REX_OX_API_REVISION must be between 20 and 74 when set.' >&2
+if [[ ! $revision =~ ^([2-6][0-9]|7[0-5])$ || ( -n $cap && ! $cap =~ ^([2-6][0-9]|7[0-5])$ ) ]]; then
+    echo 'SMOKE_API_REVISION and REX_OX_API_REVISION must be between 20 and 75 when set.' >&2
     exit 2
 fi
 
