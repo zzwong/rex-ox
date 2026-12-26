@@ -312,6 +312,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "reopen_last_session",
     "right_click_menu",
     "rounded_selection",
+    "scroll_momentum",
     "selection_background",
     "selection_foreground",
     "shell_icon_theme",
@@ -495,6 +496,7 @@ pub struct Settings {
     pub force_cursor_style: bool,
     pub show_key_hints: bool,
     pub smooth_scrolling: bool,
+    pub scroll_momentum: bool,
     /// Draw a pane reflowed at its new size on the frame it changes size,
     /// before the server's resize arrives.
     pub smooth_terminal_resizing: bool,
@@ -650,6 +652,7 @@ impl Default for Settings {
             force_cursor_style: false,
             show_key_hints: true,
             smooth_scrolling: false,
+            scroll_momentum: false,
             smooth_terminal_resizing: true,
             copy_on_select: false,
             confirm_multiline_paste: true,
@@ -861,6 +864,7 @@ impl Settings {
         s.force_cursor_style = v["force_cursor_style"].as_bool().unwrap_or(s.force_cursor_style);
         s.show_key_hints = v["show_key_hints"].as_bool().unwrap_or(s.show_key_hints);
         s.smooth_scrolling = v["smooth_scrolling"].as_bool().unwrap_or(s.smooth_scrolling);
+        s.scroll_momentum = v["scroll_momentum"].as_bool().unwrap_or(s.scroll_momentum);
         s.smooth_terminal_resizing = v["smooth_terminal_resizing"].as_bool().unwrap_or(s.smooth_terminal_resizing);
         s.copy_on_select = v["copy_on_select"].as_bool().unwrap_or(s.copy_on_select);
         s.confirm_multiline_paste = v["confirm_multiline_paste"].as_bool().unwrap_or(s.confirm_multiline_paste);

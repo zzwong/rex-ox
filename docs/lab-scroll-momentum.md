@@ -1,11 +1,13 @@
 # Touchpad momentum in terminal scrollback
 
-**Smooth Scrolling** follows fractional pointer motion and stops at finger
-lift. A short coast after a flick would move the local view farther into
-scrollback without sending input to the program. This study compared direct
-scrolling with a lab-only prototype on one headless GNOME Wayland display
-and a virtual pointer. Keep the default unchanged and defer merging a coast
-until a physical touchpad check covers how it feels.
+**Smooth scrolling** stops at finger lift by default. On Wayland,
+[**Touchpad momentum**](desktop-app.md#scrolling-terminal-history) lets you
+opt into a short coast. The client advances the view on animation frames
+and drops earlier samples when the finger reverses direction.
+
+The measurements below compare direct scrolling with a separate lab
+prototype on one headless GNOME Wayland display and a virtual pointer.
+They do not measure the current client or how a physical touchpad feels.
 
 ## How scroll input reaches scrollback
 
@@ -62,12 +64,11 @@ terminal input.
 
 ## Workspace tests
 
-The tests that pin today's behaviour land in the source. They send finger or
-wheel events, advance forty 16 ms frames after the lift and check the view
-and the program's received bytes:
+The direct scrolling tests send finger or wheel events, advance forty 16 ms
+frames after the lift and check the view and the program's received bytes:
 
-- A finger lift on the primary screen leaves the scroll where the finger
-  left it and sends no bytes.
+- With momentum off, a lift on the primary screen leaves the view where
+  the finger left it and sends no bytes.
 - A horizontal sidebar swipe closes the sidebar once; its tail and lift do
   not move the scrollback, reopen the sidebar or send bytes.
 - Three discrete wheel notches scroll once and stay put after the last notch.
@@ -269,13 +270,12 @@ the pane program received. Also check a reversal, a key immediately after a
 lift, focus loss, a tab or pane change, the scrollback limit, **Reduced
 Motion**, horizontal sidebar swipe, a discrete wheel, an alternate screen
 and a mouse-reporting program. Review the physical feel and any compositor
-kinetic behaviour before shipping the coast.
+kinetic behaviour before changing the default.
 
 ## Decision
 
-Keep the default at direct scrolling and defer merging the coast. The
-virtual-pointer run shows the prototype is bounded, interruptible, writes
-nothing to the PTY, and leaves the unchanged routes alone. It does not show
-whether a coast is worth using with a physical touchpad, and the protocol
+Keep direct scrolling as the default. The virtual-pointer run shows the
+prototype is bounded and interruptible and writes nothing to the PTY. It
+does not show whether a coast feels better on a physical touchpad. Wayland
 offers no way to distinguish compositor-supplied finger motion before the
-stop. Revisit after the physical Wayland touchpad check.
+stop.

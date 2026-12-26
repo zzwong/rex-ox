@@ -962,6 +962,7 @@ fn palette_rows_are_unchanged() {
         "Change Bold Text Colors",
         "Hide Key Sequence Hints",
         "Enable Smooth Scrolling",
+        "Enable Touchpad Momentum",
         "Disable Smooth Terminal Resizing",
         "Disable Animation on Copy",
         "Change Links That Open Apps",

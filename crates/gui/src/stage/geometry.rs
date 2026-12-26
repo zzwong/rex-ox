@@ -1065,6 +1065,7 @@ impl Workspace {
             t.refresh_copy_search(c);
             self.surface.find_busy |= c.search_busy();
         }
+        self.advance_momentum(placement, window, cx);
         // Find and leaving copy mode can change which rows this layout draws.
         for (block, _) in &placement.panes {
             if let Some(mut t) = self.terminals.present(block) {

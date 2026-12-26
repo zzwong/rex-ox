@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Added
+
+- On Wayland, `rex-gui` can keep scrolling terminal history briefly after a two-finger flick. Turn on **Smooth scrolling** and **Touchpad momentum** in **Settings > Terminal > Scrolling**. Momentum is off by default and respects **Reduced Motion**.
+
 ### Changed
 
 - In `rex-gui`, vertical touchpad gestures scroll the sidebar’s session and tab list 50% farther. Mouse wheel and terminal scrolling are unchanged.

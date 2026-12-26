@@ -95,6 +95,7 @@ pub struct Surface {
     pub metrics: Option<crate::stage::Metrics>,
     /// Wheel movement not yet a whole row, per pane.
     pub scroll_rows: HashMap<String, crate::stage::ScrollRows>,
+    pub(crate) momentum: crate::stage::Momentum,
     pub scroll_geometry: Option<(Pixels, Pixels, f32)>,
     pub scroll_focus: Option<String>,
     pub autoscrolling: bool,
@@ -223,6 +224,7 @@ impl Surface {
             metrics: None,
             pinch_zoom: Default::default(),
             scroll_rows: HashMap::new(),
+            momentum: Default::default(),
             scroll_geometry: None,
             scroll_focus: None,
             selected_tab: None,

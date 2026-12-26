@@ -922,6 +922,7 @@ fn registry() -> Vec<Entry> {
         set(App, "client.setting.terminal.colors.bold_bright"),
         set(App, "client.setting.terminal.keyboard.sequence_hints"),
         set(App, "client.setting.terminal.scrolling.smooth"),
+        set(App, "client.setting.terminal.scrolling.momentum"),
         set(App, "client.setting.terminal.resizing.smooth"),
         set(App, "client.setting.terminal.selection.play_animation_on_copy"),
         set(

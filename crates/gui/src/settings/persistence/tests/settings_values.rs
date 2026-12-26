@@ -414,6 +414,20 @@ fn smooth_scrolling_defaults_off_and_merges_with_other_edits() {
 }
 
 #[test]
+fn touchpad_momentum_is_an_independent_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let base = Settings::parse(r#"{"smooth_scrolling":true}"#);
+    assert!(!base.scroll_momentum);
+    let enabled = Settings { scroll_momentum: true, ..base.clone() };
+    enabled.save_changes_to_path(&Settings::default(), &path).unwrap();
+    assert_eq!(Settings::load_from_path(&path), enabled);
+    base.save_changes_to_path(&enabled, &path).unwrap();
+    assert!(!read_root_checked(&path).unwrap().contains_key("scroll_momentum"));
+    assert_eq!(Settings::load_from_path(&path), base);
+}
+
+#[test]
 fn smooth_terminal_resizing_defaults_on_and_merges_with_other_edits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");

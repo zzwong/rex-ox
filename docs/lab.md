@@ -1891,7 +1891,9 @@ which are the coordinates of a screenshot:
 So a Shift+right-click is `keydown:Shift_L rclick keyup:Shift_L`.
 
 The [touchpad momentum study](lab-scroll-momentum.md) compares direct
-scrolling with a lab-only coast after a finger lift.
+scrolling with a lab prototype. To test the client, set `smooth_scrolling`
+to `true` in the lab settings and compare the same `swipe` with
+`scroll_momentum` off and on. Use natural motion for both runs.
 
 ### Window focus
 
@@ -4123,10 +4125,11 @@ comparison.
 
 ### Finger lift and scrollback
 
-**Smooth Scrolling** stops at finger lift. Keep that behavior. A bounded
-coast moved a fast flick another 47.5 logical pixels. It also kept moving
-after the return stroke of a reversal. A finger event alone cannot rule
-out momentum supplied by the compositor.
+**Smooth scrolling** stops at finger lift unless you enable **Touchpad
+momentum**. In this experiment, a bounded coast moved a fast flick another
+47.5 logical pixels. It also kept moving after the return stroke of a
+reversal. A finger event alone cannot rule out momentum supplied by the
+compositor.
 
 The comparison used one private GNOME Wayland display, the same virtual
 pointer and a primary screen with 20,000 numbered lines on Rex Server
@@ -4163,8 +4166,8 @@ program received only the six typed characters.
 
 These virtual events cannot establish how a physical touchpad feels.
 Check a physical device, compositor momentum, reduced motion, focus
-changes, pane and tab switches and scrollback limits before reconsidering
-a coast.
+changes, pane and tab switches and scrollback limits before considering
+a change to the default.
 
 ### Large sessions
 

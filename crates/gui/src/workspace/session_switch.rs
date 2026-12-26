@@ -433,6 +433,7 @@ impl Workspace {
             surface.tab_shift.snap(0.0);
             surface.tab_fade.snap(1.0);
         }
+        surface.momentum.stop();
         surface.find = None;
         surface.copy = None;
         surface.note_bounds.clear();

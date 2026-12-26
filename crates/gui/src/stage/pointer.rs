@@ -263,6 +263,7 @@ impl Workspace {
             move |ev: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     let _ = key.update(&this, cx, |ws, cx| {
+                        ws.surface.momentum.stop();
                         ws.dismiss_title_card(cx);
                         if main {
                             ws.sidebar_swipe.reset();
@@ -416,6 +417,7 @@ impl Workspace {
                 }
                 let _ = key.update(&this, cx, |ws, cx| {
                     if phase == DispatchPhase::Capture {
+                        ws.surface.momentum.stop();
                         ws.sidebar_swipe.pinch(ev.phase);
                     } else {
                         ws.pinch_pane(ev, &stage, window, cx);
@@ -427,6 +429,7 @@ impl Workspace {
             let finger = ev.source == ScrollSource::Pointer && gpui_linux::current_scroll_is_finger();
             if phase == DispatchPhase::Capture {
                 let _ = key.update(&this, cx, |ws, cx| {
+                    ws.surface.momentum.interrupt(ev, finger);
                     ws.scroll_during_file_drag(cx);
                     ws.surface.title_hover.armed &= ev.delta.pixel_delta(px(1.0)) == Point::default();
                     ws.follow_title(&stage, window, cx);
@@ -1225,6 +1228,12 @@ impl Workspace {
             && matches!(ev.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
             && ev.delta.pixel_delta(px(1.0)) == point(Pixels::ZERO, Pixels::ZERO)
         {
+            if ev.touch_phase == TouchPhase::Ended
+                && gpui_linux::current_scroll_is_finger()
+                && self.lift_finger(ev, cx.background_executor().now())
+            {
+                self.redraw_entered_stage(cx);
+            }
             return;
         }
         if self.surface.key.allows_stage_input() && self.pending_terminal_link.is_some() {
@@ -1254,6 +1263,14 @@ impl Workspace {
         let Some(effect) = scroll_in_pane(&mut t, &mut self.surface.scroll_rows, &block, route, ev, line_h) else {
             return;
         };
+        if self.settings.scroll_momentum
+            && route == ScrollRoute::Precise
+            && gpui_linux::current_scroll_is_finger()
+            && matches!(ev.touch_phase, TouchPhase::Started | TouchPhase::Moved)
+            && matches!(ev.delta, ScrollDelta::Pixels(p) if p.y.abs() > p.x.abs())
+        {
+            self.surface.momentum.observe(&block, wheel_delta(ev.delta, line_h), cx.background_executor().now());
+        }
         if effect.repaint && !self.surface.key.allows_stage_input() {
             t.refresh();
         }

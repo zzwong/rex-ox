@@ -562,6 +562,23 @@ impl SettingsWindow {
                 theme,
             )
             .into_any_element(),
+            self.row(
+                "Touchpad momentum",
+                Some("Keep scrolling briefly after a two-finger flick on Wayland. Requires Smooth scrolling and animations."),
+                self.toggle_switch(
+                    "term-scroll-momentum",
+                    "Touchpad momentum",
+                    self.data.scroll_momentum,
+                    theme,
+                    cx,
+                    cx.listener(|sw, _, _, cx| {
+                        sw.data.scroll_momentum = !sw.data.scroll_momentum;
+                        sw.save_and_notify(cx);
+                    }),
+                ),
+                theme,
+            )
+            .into_any_element(),
         ];
         col = col.child(kit::section_heading("Scrolling", true, theme)).child(kit::card(theme, scrolling_rows));
 

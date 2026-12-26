@@ -114,6 +114,7 @@ impl Workspace {
                 }
             }
             if !ws.surface.window_active {
+                ws.surface.momentum.stop();
                 ws.clear_shortcut_sequence();
                 ws.end_question_pause();
                 ws.onboarding_motion.release(cx.background_executor().now());
