@@ -132,6 +132,14 @@ impl Workspace {
         self.role.display_dark(&self.settings, self.system_dark)
     }
 
+    pub(crate) fn pane_style(&self) -> crate::settings::PaneStyle {
+        if self.is_quick_terminal() {
+            self.settings.quick_terminal_pane_style.unwrap_or(self.settings.pane_style)
+        } else {
+            self.settings.pane_style
+        }
+    }
+
     pub(crate) fn window_opacity(&self) -> f32 {
         if self.is_quick_terminal() {
             self.settings.quick_terminal_opacity.unwrap_or(self.settings.opacity)
