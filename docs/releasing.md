@@ -472,8 +472,8 @@ and packages can differ, so the release gets its own install checks.
 
 ### Stable recipe pins
 
-- For [`v1.12.0`](https://github.com/zzwong/rex-ox/releases/tag/v1.12.0),
-  the Arch and Nix recipes pin `rex-ox-1.12.0-linux-x86_64.tar.gz` using
+- For [`v1.13.0`](https://github.com/zzwong/rex-ox/releases/tag/v1.13.0),
+  the Arch and Nix recipes pin `rex-ox-1.13.0-linux-x86_64.tar.gz` using
   the SHA-256 from the signed x86-64 manifest.
 
 ### If draft creation fails
