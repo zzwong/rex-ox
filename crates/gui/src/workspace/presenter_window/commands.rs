@@ -17,6 +17,7 @@ use crate::{
         Command, Ordered,
         image_paste::PasteContent,
         pane_focus::{FocusCall, FocusCompletion, FocusView, command_direction},
+        script_actions::block_calls::BlockKey,
         terminal_keys,
     },
 };
@@ -24,8 +25,20 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Shortcuts {
     keymap: KeyState,
-    repeat: Option<(String, Option<Command>)>,
+    repeat: Option<(String, Repeat)>,
     pane_keys: HashMap<u32, PanePress>,
+}
+
+enum Repeat {
+    Reserved,
+    Command(Command),
+    Block(String),
+}
+
+enum Shortcut {
+    Pane,
+    App(PressBinding),
+    Block { action: String, args: Option<Value> },
 }
 
 enum PanePress {
@@ -65,21 +78,31 @@ impl Shortcuts {
         if let Some(code) = terminal_keys::down_code() {
             self.release(code);
         }
-        self.repeat = Some((event.keystroke.key.clone(), None));
+        self.repeat = Some((event.keystroke.key.clone(), Repeat::Reserved));
     }
 
-    /// None skips fallback shortcuts and goes straight to native pane input.
-    fn resolve(&mut self, ws: &Workspace, ev: &KeyDownEvent, pane: Option<Token>) -> Option<PressBinding> {
+    fn resolve(&mut self, ws: &Workspace, ev: &KeyDownEvent, pane: Option<Token>) -> Shortcut {
         let key = &ev.keystroke.key;
         if ev.is_held
-            && let Some((pressed, cmd)) = &self.repeat
+            && let Some((pressed, repeat)) = &self.repeat
             && pressed == key
         {
-            return Some(cmd.clone().map_or(PressBinding::Reserved, PressBinding::Command));
+            return match repeat {
+                Repeat::Command(cmd) => Shortcut::App(PressBinding::Command(cmd.clone())),
+                Repeat::Block(block)
+                    if pane.and_then(|token| ws.presenter_input_block(token)) == Some(block)
+                        && let Some(map) = &ws.server_keymap
+                        && let Outcome::Run { action, args, .. } = map.held(&self.keymap, |_| false)
+                        && map.block_actions.contains(&action) =>
+                {
+                    Shortcut::Block { action, args }
+                }
+                _ => Shortcut::App(PressBinding::Reserved),
+            };
         }
         let physical = keys::current_physical();
         let Some(press) = KeyPress::new(&ev.keystroke, physical) else {
-            return Some(PressBinding::Unbound);
+            return Shortcut::App(PressBinding::Unbound);
         };
         // Even a binding that the presenter won't run must not leak to the PTY.
         let binding = match ws.server_keymap.as_ref().map(|map| {
@@ -95,20 +118,32 @@ impl Shortcuts {
                 if let Some(code) = terminal_keys::down_code() {
                     self.pane_keys.insert(code, PanePress::Scoped);
                 }
-                return None;
+                return Shortcut::Pane;
             }
             Some(Outcome::Run { action, args, .. }) => {
-                ws.actions.command(&action, args.as_ref()).map_or(PressBinding::Reserved, PressBinding::Command)
+                if let Some(cmd) = ws.actions.command(&action, args.as_ref()) {
+                    PressBinding::Command(cmd)
+                } else if !ev.is_held
+                    && pane.is_some()
+                    && ws.server_keymap.as_ref().is_some_and(|map| map.block_actions.contains(&action))
+                {
+                    self.repeat = Some((key.clone(), Repeat::Reserved));
+                    return Shortcut::Block { action, args };
+                } else {
+                    PressBinding::Reserved
+                }
             }
             Some(Outcome::Pass) | None => ws.keys.lookup_press(&press),
             _ => PressBinding::Reserved,
         };
         self.repeat = match &binding {
-            PressBinding::Command(cmd) => Some((key.clone(), crate::commands::repeats(cmd).then(|| cmd.clone()))),
-            PressBinding::Reserved => Some((key.clone(), None)),
+            PressBinding::Command(cmd) if crate::commands::repeats(cmd) => {
+                Some((key.clone(), Repeat::Command(cmd.clone())))
+            }
+            PressBinding::Command(_) | PressBinding::Reserved => Some((key.clone(), Repeat::Reserved)),
             PressBinding::Unbound => None,
         };
-        Some(binding)
+        Shortcut::App(binding)
     }
 }
 
@@ -147,7 +182,7 @@ impl PresenterWindow {
             {
                 // A held activation key still belongs to the menu after it closes.
                 if !ev.is_held {
-                    self.shortcuts.repeat = Some((ev.keystroke.key.clone(), None));
+                    self.shortcuts.repeat = Some((ev.keystroke.key.clone(), Repeat::Reserved));
                 }
                 return true;
             }
@@ -155,7 +190,25 @@ impl PresenterWindow {
                 return false;
             }
             let pane = self.focus.is_focused(window).then_some(self.token);
-            let Some(binding) = self.shortcuts.resolve(ws, ev, pane) else { return false };
+            let binding = match self.shortcuts.resolve(ws, ev, pane) {
+                Shortcut::Pane => return false,
+                Shortcut::App(binding) => binding,
+                Shortcut::Block { action, args } => {
+                    ws.with_surface_in(key, window, |ws, _| {
+                        if ws.directional_hold_pending(key, cx) || ws.reject_unpainted_presenter_input(self.token, cx) {
+                            return;
+                        }
+                        let Some(block) = ws.presenter_input_block(self.token).map(str::to_owned) else { return };
+                        // General scripts can ignore an address and act on another window's focus.
+                        let result = ws.run_block_action(&action, args.as_ref(), &block, ev.is_held, cx);
+                        if result == BlockKey::Submitted && !ev.is_held {
+                            self.last_pane_key = None;
+                            self.shortcuts.repeat = Some((ev.keystroke.key.clone(), Repeat::Block(block)));
+                        }
+                    });
+                    return true;
+                }
+            };
             if binding == PressBinding::Command(Command::OpenPalette) && ws.waiting_surface() == Some(key) {
                 if !ev.is_held {
                     ws.with_surface_in(key, window, |ws, window| {

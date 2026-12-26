@@ -74,7 +74,7 @@ pub(in crate::workspace) struct PresenterWindow {
     pub(super) suspended: bool,
     pub(super) stage: Option<SurfaceKey>,
     question_chip: bool,
-    last_pane_key: Option<Instant>,
+    pub(super) last_pane_key: Option<Instant>,
     pub(super) held: HeldKeys,
     typed: Option<(Option<SurfaceTarget>, TypedBy)>,
     composition: Option<Option<SurfaceTarget>>,

@@ -1696,6 +1696,20 @@ terminal. Before the first host keymap arrives, the page shows local
 shortcuts. During a refresh, the last host keymap still gets first choice.
 Switching hosts drops unfinished sequences and the old host's modes.
 
+In a tab or pane window, you can run a key sequence for an action of the
+focused pane. For example, with this binding in `init.lua`, press Ctrl+B
+then R to open **Rename** in the file browser. This example needs Rex API
+r70 or later and a file browser on the connected host:
+
+```lua
+rex.bind("ctrl+b>r", "com.superlogical.fs.rename")
+```
+
+A single key that Rex assigns to a type of pane still goes to that pane
+as input. A matching sequence takes priority over the last key on its own.
+Use the main window for general script actions. They can act on a different
+pane from the one you're looking at in a separate window.
+
 Rex Ox uses each host's own keymap.
 Importing bindings from **This Computer** could replace a shortcut or start
 a sequence that has another meaning on the active host.
@@ -1742,9 +1756,7 @@ its shortcut ask the desktop to bring that window forward first. Answer or
 cancel there, then open the next question.
 
 An open question stays in its window. Restoring a tab or pane closes its
-window and cancels an open question there. Start server key sequences in
-the main window. A question can follow a pane into its own window even
-when the sequence doesn't work there.
+window and cancels an open question there.
 
 Wait for the question to open before typing an answer. Keys you press
 before the question arrives or while it waits can still run commands in

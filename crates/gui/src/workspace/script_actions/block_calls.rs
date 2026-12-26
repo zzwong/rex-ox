@@ -13,7 +13,7 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-use super::super::{Msg, SurfaceKey, SurfaceTarget, Workspace, directional_hold::KEYS_NOT_SENT, presenters::Presenter};
+use super::super::{Msg, SurfaceTarget, Workspace, directional_hold::KEYS_NOT_SENT, presenters::Presenter};
 
 /// How long a call holds back the next one. A method that opens a text field doesn't answer until the field closes.
 const HOLDS_NEXT: Duration = Duration::from_millis(250);
@@ -52,56 +52,77 @@ struct BlockCall {
     found: BlockAction,
 }
 
+#[derive(PartialEq, Eq)]
+pub(in crate::workspace) enum BlockKey {
+    Unhandled,
+    Consumed,
+    Submitted,
+}
+
 impl Workspace {
-    /// Takes a key bound to an action of the pane's own type. False leaves it to `client.action`.
-    pub(super) fn run_block_action(
+    /// Only the main window can fall back to a general server action.
+    pub(in crate::workspace) fn run_block_action(
         &mut self,
         action: &str,
         args: Option<&Value>,
         block: &str,
         held: bool,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> BlockKey {
+        let surface = self.entered_presenter();
         if !self.has_current_attachment() {
-            return args.is_none() && self.refuse_block_action(action, block, cx);
+            return if surface != Presenter::Main || (args.is_none() && self.refuse_block_action(action, block, cx)) {
+                BlockKey::Consumed
+            } else {
+                BlockKey::Unhandled
+            };
         }
         let direct = self.client_action_holds_typing(block);
         // Only `client.action` checks a binding's own arguments against the action.
         if direct && args.is_some() {
-            return false;
+            return BlockKey::Unhandled;
         }
-        let Some(creator) = self.own_creator(action, block) else { return false };
-        let Some(list) = self.fresh_creator_list() else { return false };
-        let Some(found) = block_actions::for_key(list, creator, action) else { return false };
-        let Some(target) = self.presented_block_target(Presenter::Main, block) else { return false };
+        let Some(creator) = self.own_creator(action, block) else { return BlockKey::Unhandled };
+        let Some(list) = self.fresh_creator_list() else { return BlockKey::Unhandled };
+        let Some(found) = block_actions::for_key(list, creator, action) else { return BlockKey::Unhandled };
+        let Some(target) = self.presented_block_target(surface, block) else { return BlockKey::Unhandled };
         if !self.admits_block_call(&target) {
-            return true;
+            return BlockKey::Consumed;
         }
         // Neither call can open these fields across hosts. Sending a default key could run a different binding.
         if direct
             && found.args.is_none()
             && let Some(notice) = self.remote_browser_hint(block, action)
         {
-            self.toast_wrapped(notice, true);
-            return true;
+            match surface {
+                Presenter::Main => self.toast_wrapped(notice, true),
+                Presenter::Window(token) => self.pane_window_notice(token, notice, false),
+            }
+            return BlockKey::Consumed;
         }
         if held && self.block_calls.repeats(action, block) {
-            return true;
+            return BlockKey::Consumed;
         }
         let call = BlockCall { target, action: action.to_owned(), found };
         if !direct {
             // A direct call on another host must not let typing pass this local action.
             self.note_server_action_key();
             self.submit_named_action(call, args);
-        } else if self.block_calls.running.is_some() && self.pending_pane_focus().is_some() {
+        } else if surface == Presenter::Main
+            && self.block_calls.running.is_some()
+            && self.pending_pane_focus().is_some()
+        {
             // Typing after the click would reach the pane before this call opened its field.
             self.reject_refreshing_input(cx);
+            return BlockKey::Consumed;
         } else if self.block_calls.waiting.len() < MAX_WAITING {
             self.note_server_action_key();
             self.block_calls.waiting.push_back(call);
             self.submit_block_calls();
+        } else {
+            return BlockKey::Consumed;
         }
-        true
+        BlockKey::Submitted
     }
 
     /// Refuses an action of the pane's own type that could hold back typing or reach an unseen pane. False when Rex's list lacks it.
@@ -168,7 +189,7 @@ impl Workspace {
         if target.quick_tab.is_some() {
             return target.admits_binding(self, None);
         }
-        target.is_current(self) && !self.refuse_below_directional_floor(SurfaceKey::Main, KEYS_NOT_SENT)
+        target.is_current(self) && !self.refuse_below_directional_floor(target.surface_key(), KEYS_NOT_SENT)
     }
 
     fn submit_block_calls(&mut self) {

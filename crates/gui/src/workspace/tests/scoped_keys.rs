@@ -128,7 +128,7 @@ impl Fixture {
         .unwrap()
     }
 
-    fn receive(&mut self, method: &str) -> Value {
+    pub(super) fn receive(&mut self, method: &str) -> Value {
         let request = self.next_request(Duration::from_secs(2)).unwrap_or_else(|| panic!("missing {method} request"));
         assert_eq!(request["method"], method, "{request}");
         self.reply(&request, json!({"handled":false}));
@@ -145,7 +145,7 @@ impl Fixture {
         self.rt.block_on(self.peer.send(Message::text(reply.to_string()))).unwrap();
     }
 
-    fn keys(&mut self, want: &[(&str, &str)]) -> Vec<Value> {
+    pub(super) fn keys(&mut self, want: &[(&str, &str)]) -> Vec<Value> {
         want.iter()
             .map(|(action, text)| {
                 let payload = self.receive("client.key");
@@ -156,7 +156,7 @@ impl Fixture {
             .collect()
     }
 
-    fn quiet(&mut self) {
+    pub(super) fn quiet(&mut self) {
         let result = self.rt.block_on(async { timeout(Duration::from_millis(80), self.peer.next()).await });
         assert!(result.is_err(), "unexpected request: {result:?}");
     }

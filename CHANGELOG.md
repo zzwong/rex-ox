@@ -16,6 +16,7 @@ releases, see [stable recipe pins][pins].
 
 ### Fixed
 
+- In `rex-gui`, key sequences in `init.lua` for the focused pane's own actions now work in separate tab and pane windows. For example, a sequence for **Rename** in the file browser used to do nothing there.
 - In a separate tab or pane window on X11, pressing Ctrl and Alt while a letter repeats no longer runs a `rex-gui` shortcut such as **Clear Terminal**.
 - In `rex-gui`, when you double-click a tab title to rename it, Enter now saves the name even if a separate tab or pane window redrew while you were editing. Before, the field could stay open.
 - If a question ends on its own while you type in `rex-gui`, the next keys no longer run commands in the pane that regains focus. Pause for half a second, click or change focus to resume. You can type in a new field right away.

@@ -630,9 +630,18 @@ Bind a file browser action in `init.lua` with a single key to keep that
 key in the file browser. For example, with
 `rex.bind("n", "com.superlogical.fs.rename")`, **Rename** opens on n in
 the browser and n types in a shell. The browser can treat the key as text
-in its filename field. Sequences and mode keys can still run from any pane.
+in its filename field. In the main window, sequences and mode keys can
+still run from any pane.
 
 ### Sequences and mode keys
+
+In a separate tab or pane window, `rex-gui` only runs a server action if
+`client.keymap` marks it as a block action and the focused pane's type
+lists it in a fresh `block_creator.list`. The request names the same pane
+that receives typing. A sequence takes priority over a `block_type` binding
+on its last key. A general script can act on shared focus even with a pane
+ID, so these windows consume its shortcut without running it. They also
+skip actions that would need the fallback to a general server call below.
 
 When a sequence, a mode key or a binding without `block_type` names a server
 action, `rex-gui` sends one of two requests. `client.action` names the

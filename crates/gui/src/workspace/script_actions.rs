@@ -5,6 +5,7 @@ use super::{Command, SwitchIntent, Workspace, link_consent};
 use crate::{commands::Scope, keybind::KeyPress};
 
 pub(super) mod block_calls;
+use block_calls::BlockKey;
 
 pub(crate) enum ActionOrigin<'a> {
     Key(Option<&'a KeyPress>),
@@ -93,7 +94,7 @@ impl Workspace {
                     block = typing.or(block);
                     if let Some(pane) = &block {
                         let taken = if settled {
-                            self.run_block_action(action, args.as_ref(), pane, is_held, cx)
+                            self.run_block_action(action, args.as_ref(), pane, is_held, cx) != BlockKey::Unhandled
                         } else {
                             args.is_none()
                                 && (!self.has_current_attachment() || self.displayed.awaiting_view_paint())
@@ -160,7 +161,7 @@ impl Workspace {
             let Some(block) = self.target_block() else { return };
             let origin = match origin {
                 ActionOrigin::Key(_) => {
-                    if self.run_block_action(action, args.as_ref(), &block, is_held, cx) {
+                    if self.run_block_action(action, args.as_ref(), &block, is_held, cx) != BlockKey::Unhandled {
                         return self.redraw_entered_stage(cx);
                     }
                     "key"
