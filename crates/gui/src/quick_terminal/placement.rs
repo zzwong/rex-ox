@@ -12,6 +12,7 @@ use crate::{
 pub(crate) struct Source {
     pub display: Option<DisplayId>,
     pub scale: f32,
+    pub client_frame: bool,
 }
 
 impl Source {
@@ -24,7 +25,11 @@ impl Source {
         if !self.scale.is_finite() || self.scale <= 0. {
             return None;
         }
-        let bounds = place_half(self.logical_work_area(area), shadow, pin);
+        let mut bounds = place_half(self.logical_work_area(area), shadow, pin);
+        // GPUI adds two device pixels to X11 CreateWindow's x coordinate.
+        if matches!(pin, QuickTerminalPin::Left | QuickTerminalPin::Right) {
+            bounds.origin.x -= px(2. / self.scale);
+        }
         let device = bounds.to_device_pixels(self.scale);
         // Keep GPUI's X11 origin adjustment from wrapping a signed protocol coordinate.
         (i16::try_from(device.origin.x.0).is_ok()
@@ -53,7 +58,12 @@ pub(crate) fn ordinary_options(source: Option<Source>, settings: &Settings, cx: 
     let fallback = display
         .map_or_else(|| Bounds::new(Point::default(), size(px(1280.), px(820.))), |display| display.visible_bounds());
     let is_x11 = cx.compositor_name() == "X11";
-    let shadow = px(crate::chrome::WINDOW_SHADOW);
+    // Without client decorations even the outermost pixels contain controls.
+    let shadow = if is_x11 && source.as_ref().is_some_and(|s| !s.client_frame) {
+        px(0.)
+    } else {
+        px(crate::chrome::WINDOW_SHADOW)
+    };
     let requested = source.filter(|_| is_x11).and_then(|source| {
         let follow_mouse = settings.quick_terminal_open_on == QuickTerminalDisplay::Mouse;
         let (id, area) = x11::quick_work_area(follow_mouse)?;
@@ -175,7 +185,7 @@ mod tests {
 
     #[test]
     fn quick_x11_adding_a_second_monitor_does_not_double_the_scale() {
-        let source = Source { display: Some(DisplayId::new(0)), scale: 1. };
+        let source = Source { display: Some(DisplayId::new(0)), scale: 1., client_frame: true };
         let startup_width = 1920;
         let root_width = 3840;
         let right = Bounds::new(point(startup_width, 0), size(root_width - startup_width, 1080));
@@ -186,14 +196,16 @@ mod tests {
     #[test]
     fn scales_the_work_area_before_adding_one_logical_shadow_per_edge() {
         let device = Bounds::new(point(-2400, 72), size(2100, 1350));
-        let buffer = Source { display: None, scale: 1.5 }.x11_bounds(device, px(20.), QuickTerminalPin::Off).unwrap();
+        let buffer = Source { display: None, scale: 1.5, client_frame: true }
+            .x11_bounds(device, px(20.), QuickTerminalPin::Off)
+            .unwrap();
         assert_eq!(buffer, rect(-1270., 253., 740., 490.));
         assert_eq!(buffer.inset(px(20.)), rect(-1250., 273., 700., 450.));
     }
 
     #[test]
     fn pins_only_the_visible_frame_to_the_chosen_edge_after_scaling() {
-        let source = Source { display: None, scale: 1.5 };
+        let source = Source { display: None, scale: 1.5, client_frame: true };
         let area = Bounds::new(point(-2400, 72), size(2100, 1350));
         let work = rect(-1600., 48., 1400., 900.);
         let shadow = px(20.);
@@ -204,7 +216,10 @@ mod tests {
             (QuickTerminalPin::Right, -900., 273.),
         ] {
             let buffer = source.x11_bounds(area, shadow, pin).unwrap();
-            let visible = buffer.inset(shadow);
+            let mut visible = buffer.inset(shadow);
+            if matches!(pin, QuickTerminalPin::Left | QuickTerminalPin::Right) {
+                visible.origin.x += px(2. / source.scale);
+            }
             assert_eq!(visible, rect(x, y, 700., 450.));
             assert_eq!(visible.intersect(&work), visible);
         }
@@ -213,10 +228,10 @@ mod tests {
     #[test]
     fn declines_unusable_native_geometry_instead_of_wrapping_coordinates() {
         let wide = Bounds::new(point(32000, 0), size(4000, 1080));
-        let source = Source { display: None, scale: 1. };
+        let source = Source { display: None, scale: 1., client_frame: true };
         assert!(source.x11_bounds(wide, px(20.), QuickTerminalPin::Left).is_some());
         assert!(source.x11_bounds(wide, px(20.), QuickTerminalPin::Right).is_none());
-        let invalid = Source { display: None, scale: f32::NAN };
+        let invalid = Source { display: None, scale: f32::NAN, client_frame: true };
         assert!(invalid.x11_bounds(wide, px(20.), QuickTerminalPin::Left).is_none());
     }
 
@@ -234,10 +249,10 @@ mod tests {
 
     #[test]
     fn saved_x11_placement_does_not_affect_non_x11_window_options() {
-        let mut app = gpui_kit::TestApp::new();
+        let app = gpui_kit::TestApp::new();
         app.read(|cx| {
             assert_ne!(cx.compositor_name(), "X11");
-            let source = || Some(Source { display: None, scale: 1. });
+            let source = || Some(Source { display: None, scale: 1., client_frame: true });
             let base = Settings::default();
             let initial = ordinary_options(source(), &base, cx);
             let pinned = Settings {

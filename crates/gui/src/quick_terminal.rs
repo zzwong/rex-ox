@@ -347,6 +347,7 @@ fn open_workspace(
             .update(cx, |_, window, cx| placement::Source {
                 display: window.display(cx).map(|d| d.id()),
                 scale: window.scale_factor(),
+                client_frame: matches!(window.window_decorations(), gpui_kit::Decorations::Client { .. }),
             })
             .ok()
     });
