@@ -229,6 +229,64 @@ fn active_tab_reveals_once_using_the_laid_out_sidebar_rows() {
 }
 
 #[::core::prelude::v1::test]
+fn sidebar_vertical_finger_scroll_moves_farther_than_wheel_input() {
+    use gpui_kit::{ScrollSource, TouchPhase, with_finger_pointer_scroll};
+
+    with_test_native_input_workspace(
+        module_path!(),
+        "sidebar_vertical_finger_scroll_moves_farther_than_wheel_input",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.), px(800.)));
+            let scroll = workspace
+                .update(cx, |ws, _, cx| {
+                    ws.motion = Style::Off;
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    ws.sidebar_open = true;
+                    assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 48, 1), cx));
+                    ws.sessions.load(
+                        vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                    ws.sidebar_scroll.clone()
+                })
+                .unwrap();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let position = scroll.bounds().center();
+            let mut send = |finger, delta| {
+                let mut dispatch = || {
+                    cx.simulate_event(ScrollEvent {
+                        position,
+                        delta,
+                        modifiers: Default::default(),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Pointer,
+                    });
+                };
+                if finger {
+                    with_finger_pointer_scroll(dispatch);
+                } else {
+                    dispatch();
+                }
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                scroll.offset().y
+            };
+            let pixels = |y| ScrollDelta::Pixels(point(px(0.), px(y)));
+            assert_eq!(send(false, pixels(-60.)), px(-60.));
+            assert_eq!(send(true, pixels(-60.)), px(-150.));
+            assert_eq!(send(true, pixels(20.)), px(-120.));
+            assert_eq!(send(true, pixels(0.)), px(-120.));
+            assert_eq!(send(true, pixels(1000.)), px(0.));
+            let line = ScrollDelta::Lines(point(0., -1.));
+            let wheel = send(false, line);
+            assert!(wheel < px(0.));
+            assert_eq!(send(true, line), wheel * 2.5);
+            assert_eq!(send(true, pixels(-5000.)), -scroll.max_offset().y);
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
     with_test_native_input_workspace(
         module_path!(),

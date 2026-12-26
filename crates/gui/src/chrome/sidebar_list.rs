@@ -1273,6 +1273,7 @@ impl Workspace {
             }
         }
         layout_moving |= fold_running || active_reordering;
+        let line_height = window.text_style().line_height.to_pixels(px(text_size).into(), window.rem_size()).round();
 
         div()
             .id("sidebar")
@@ -1346,13 +1347,21 @@ impl Workspace {
                                 .h_full()
                                 .overflow_y_scroll()
                                 .track_scroll(&self.sidebar_scroll)
-                                .when(self.sidebar_reveal_pending, |d| {
-                                    d.on_scroll(cx.listener(|ws, event: &ScrollEvent, _, _| {
-                                        if event.delta.pixel_delta(px(1.0)) != Point::default() {
-                                            ws.sidebar_reveal_pending = false;
-                                        }
-                                    }))
-                                })
+                                .on_scroll(cx.listener(move |ws, event: &ScrollEvent, _, _| {
+                                    let delta = event.delta.pixel_delta(line_height);
+                                    if delta != Point::default() {
+                                        ws.sidebar_reveal_pending = false;
+                                    }
+                                    if event.source == ScrollSource::Pointer
+                                        && gpui_linux::current_scroll_is_finger()
+                                        && delta.y.abs() > delta.x.abs()
+                                    {
+                                        // GPUI already applies the full delta and clamps the offset at layout.
+                                        let mut offset = ws.sidebar_scroll.offset();
+                                        offset.y += delta.y * 0.5;
+                                        ws.sidebar_scroll.set_offset(offset);
+                                    }
+                                }))
                                 .pt(px(LIST_TOP))
                                 .pb(px(SIDE_INSET))
                                 .text_size(px(text_size))
