@@ -241,6 +241,8 @@ impl Workspace {
 
     /// Puts changed shortcuts to use before Rex answers. A key given up here is at once free for what the host binds to it.
     pub(super) fn use_recorded_shortcuts(&mut self) {
+        self.clear_shortcut_prefix();
+        self.presenter_windows.keymap_generation += 1;
         self.keys = crate::keybind::Keymap::new(&self.settings.shortcuts);
         if let Some(map) = &mut self.server_keymap {
             map.set_local(&self.settings.shortcuts);
@@ -257,9 +259,9 @@ impl Workspace {
             self.toast(text, true);
         }
         self.keys = crate::keybind::Keymap::from_server(&map, &self.actions);
+        self.presenter_windows.keymap_generation += 1;
         self.key_state.reload(&map);
-        // Its rows came from the keymap being replaced.
-        self.key_hints = None;
+        self.clear_shortcut_prefix();
         self.key_repeat = None;
         self.server_keymap = Some(map);
     }
@@ -333,6 +335,11 @@ impl Workspace {
             }
             Outcome::Scoped | Outcome::Blocked => ServerKey::Terminal,
             Outcome::Wait { .. } | Outcome::Swallow => ServerKey::Taken,
+            Outcome::Run { action, args, mode } if map.block_actions.contains(&action) => {
+                self.run_pane_shortcut(&action, args.as_ref(), ev.is_held, window, cx);
+                self.key_state.finish_binding(mode);
+                ServerKey::Taken
+            }
             Outcome::Run { action, args, mode } => {
                 if action == "pane.send_key" && self.pause_pane_key(ev, window, cx) {
                     self.key_state.finish_binding(mode);
@@ -410,6 +417,13 @@ impl Workspace {
         self.fetch_keymap_with_pending(None, Some(pending));
     }
 
+    pub(crate) fn cancel_pending_keys(&mut self, cx: &mut Context<Self>) {
+        if self.leader.is_some() || self.key_hints.is_some() || !self.key_state.pending.is_empty() {
+            self.clear_shortcut_prefix();
+            cx.notify();
+        }
+    }
+
     fn clear_shortcut_prefix(&mut self) {
         self.leader = None;
         self.key_hints = None;
@@ -422,9 +436,7 @@ impl Workspace {
     }
 
     pub(super) fn finish_session_shortcuts(&mut self) {
-        self.clear_shortcut_prefix();
-        // Session shortcuts can repeat after the new attachment lands.
-        // Never carry terminal repeats or unfinished prefixes into the pane.
+        // A pending prefix belongs to the window, but only session shortcuts can repeat across attachments.
         if !matches!(
             self.key_repeat.as_ref().and_then(|(_, repeat)| self.repeated_command(repeat)),
             Some(Command::MoveTabToSession(_) | Command::CycleSession(_))
@@ -692,7 +704,11 @@ impl Workspace {
     }
 
     pub(super) fn composition_owns_key(&mut self, key: &Keystroke) -> bool {
-        self.surface.empty_preedit.owns_key(key, self.surface.marked_text.is_some())
+        let composing = self.surface.empty_preedit.owns_key(key, self.surface.marked_text.is_some());
+        if composing {
+            self.clear_shortcut_prefix();
+        }
+        composing
     }
 
     /// Any fresh press closes Show Key Hints. A repeat doesn't, so holding
@@ -1337,6 +1353,9 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !text.is_empty() && self.surface.typed_by.is_none() {
+            self.cancel_pending_keys(cx);
+        }
         if !text.is_empty() && self.swallow_question_input(window, cx) {
             self.unmark_text(window, cx);
             return;
@@ -1365,6 +1384,7 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_pending_keys(cx);
         if !self.main_stage_requires_address() {
             return self.replace_and_mark_text_in_range_ordinary(_range, text, _selected, window, cx);
         }

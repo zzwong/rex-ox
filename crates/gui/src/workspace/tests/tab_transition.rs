@@ -616,6 +616,43 @@ fn cycling_hosts_pauses_input_until_escape_or_failure_and_rejects_late_replies()
 }
 
 #[::core::prelude::v1::test]
+fn a_delayed_same_host_attachment_keeps_the_next_sequence() {
+    let name = "a_delayed_same_host_attachment_keeps_the_next_sequence";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        let mut rx = handle
+            .update(app, |ws, window, cx| {
+                let rx = fixture(ws, &rt, &ctl);
+                ws.on_view(source("left", 1));
+                ws.sessions.entries.retain(|s| s.id == "source" || s.id == "destination");
+                ws.surface.focus.focus(window, cx);
+                ws.take_keymap(&json!({"bindings": [
+                    {"keys": ["ctrl+b", "n"], "action": "session.next"},
+                    {"keys": ["ctrl+b", "p"], "action": "client.palette.toggle"}
+                ]}));
+                rx
+            })
+            .unwrap();
+        for key in ["ctrl-b", "n"] {
+            dispatch_key(handle, app, Keystroke::parse(key).unwrap());
+        }
+        let id = rt.block_on(request(&mut peer, "session.attach", json!({"session_id":"destination"})));
+        dispatch_key(handle, app, Keystroke::parse("ctrl-b").unwrap());
+        assert_eq!(handle.read(app).unwrap().key_state.pending.len(), 1);
+        let reply = rt.block_on(async {
+            respond(&mut peer, id, json!({"payload":{"view":destination()}})).await;
+            tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap().unwrap()
+        });
+        deliver(handle, app, reply);
+        assert_eq!(handle.read(app).unwrap().shown_id(), "destination");
+        dispatch_key(handle, app, Keystroke::parse("p").unwrap());
+        assert!(handle.read(app).unwrap().palette.is_some());
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_held_next_session_continues_after_the_first_same_host_attachment() {
     let name = "a_held_next_session_continues_after_the_first_same_host_attachment";
     with_test_workspace(module_path!(), name, |handle, app| {

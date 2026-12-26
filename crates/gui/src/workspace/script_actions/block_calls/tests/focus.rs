@@ -92,14 +92,7 @@ fn a_binding_with_arguments_cannot_use_the_previous_pane() {
             .update(cx, |ws, window, cx| {
                 show_two_panes(ws);
                 ws.submit_focus(FocusRequest::NextPane { wrap: true });
-                ws.run_action(
-                    "com.example.lab.ten",
-                    Some(json!({"by": 4})),
-                    ActionOrigin::Key(None),
-                    false,
-                    window,
-                    cx,
-                );
+                press_binding(ws, "com.example.lab.ten", Some(json!({"by": 4})), false, window, cx);
                 assert!(ws.toast.take().unwrap().text.starts_with("Input wasn’t sent"));
             })
             .unwrap();

@@ -232,11 +232,6 @@ impl Displayed {
         self.paint != RefreshPaint::Current
     }
 
-    /// Whether something other than the user's own move put the focus on a pane that isn't on screen yet.
-    pub(super) fn focus_is_unseen(&self) -> bool {
-        matches!(self.painted_focus, PaintedFocus::Peer | PaintedFocus::Submitted { .. })
-    }
-
     pub(super) fn fence_changed_focus(&mut self, arriving: Option<&str>, local: bool) -> bool {
         if !self.painted_focus.change(arriving, local) || self.awaiting_view_paint() {
             return false;

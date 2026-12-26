@@ -6,6 +6,7 @@ pub(super) mod drag_resize;
 mod link_status;
 mod local_shortcuts;
 mod lost_close;
+mod main_sequences;
 mod program_status;
 mod restart;
 mod script_question_routing;
@@ -504,6 +505,7 @@ async fn accept_test_stream_with_revision<S: tokio::io::AsyncRead + tokio::io::A
 }
 
 mod key_release;
+mod presenter_actions;
 mod scoped_keys;
 pub(crate) mod script_question_keys;
 mod settings_button;

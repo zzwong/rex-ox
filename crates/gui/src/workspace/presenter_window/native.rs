@@ -74,7 +74,7 @@ pub(in crate::workspace) struct PresenterWindow {
     pub(super) suspended: bool,
     pub(super) stage: Option<SurfaceKey>,
     question_chip: bool,
-    last_pane_key: Option<Instant>,
+    pub(super) last_pane_key: Option<Instant>,
     pub(super) held: HeldKeys,
     typed: Option<(Option<SurfaceTarget>, TypedBy)>,
     composition: Option<Option<SurfaceTarget>>,
@@ -273,7 +273,7 @@ impl PresenterWindow {
         self.composition = None;
         self.marked = None;
         self.empty_preedit = EmptyPreedit::Idle;
-        self.shortcuts.clear();
+        self.shortcuts = commands::Shortcuts::default();
     }
 
     pub(in crate::workspace) fn input_target(&self, cx: &App) -> Option<SurfaceTarget> {
@@ -293,6 +293,9 @@ impl PresenterWindow {
     }
 
     fn capture_input_target(&mut self, composing: bool, cx: &mut Context<Self>) -> Option<SurfaceTarget> {
+        if composing {
+            self.shortcuts.clear();
+        }
         let surface = SurfaceKey::Presenter(self.token);
         let below_floor = self
             .owner
@@ -331,18 +334,15 @@ impl PresenterWindow {
             return;
         }
         let code = terminal_keys::down_code();
-        let scoped_repeat = code.is_some_and(|code| {
-            if event.is_held {
-                self.shortcuts.scoped_keys.contains(&code)
-            } else {
-                self.shortcuts.scoped_keys.remove(&code);
-                false
-            }
-        });
+        if !event.is_held
+            && let Some(code) = code
+        {
+            self.shortcuts.release(code);
+        }
         let k = &event.keystroke;
         self.typed = None;
         let composing = self.empty_preedit.owns_key(k, self.marked.is_some());
-        if !composing && self.shortcut(event, scoped_repeat, window, cx) {
+        if !composing && self.shortcut(event, window, cx) {
             window.prevent_default();
             cx.stop_propagation();
             return;
@@ -352,8 +352,15 @@ impl PresenterWindow {
         }
         let surface = SurfaceKey::Presenter(self.token);
         if surface.update(&self.owner, cx, |ws, cx| ws.pause_pane_key(event, window, cx)) == Some(true) {
-            self.shortcuts.reserve_repeats(event);
+            if let Some(code) = code {
+                self.shortcuts.release(code);
+            }
             return;
+        }
+        if !event.is_held
+            && let Some(code) = code
+        {
+            self.shortcuts.pane_press(code, event);
         }
         self.last_pane_key = Some(Instant::now());
         let starting_composition = composing && self.composition.is_none();
@@ -409,7 +416,7 @@ impl PresenterWindow {
 
     pub(super) fn key_up(&mut self, _: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some((code, mods)) = terminal_keys::up_info() else { return };
-        self.shortcuts.scoped_keys.remove(&code);
+        self.shortcuts.release(code);
         let Some(owner) = self.owner.upgrade() else { return };
         let surface = SurfaceKey::Presenter(self.token);
         if !owner.update(cx, |ws, _| ws.hold_directional_release(surface, code, mods))
@@ -456,8 +463,14 @@ impl Render for PresenterWindow {
         let decorations = window.window_decorations();
         let radii = chrome::frame_corner_radii(decorations);
         let mut stage = div().relative().flex_1().w_full().min_h_0();
-        if !self.suspended
-            && let Some(key) = self.stage
+        if self.suspended
+            && let Some(owner) = self.owner.upgrade()
+        {
+            let notice = owner.update(cx, |ws, cx| {
+                ws.with_surface(SurfaceKey::Presenter(self.token), |ws| ws.pane_window_notice_overlay(window, cx))
+            });
+            stage = stage.children(notice.flatten());
+        } else if let Some(key) = self.stage
             && let Some(owner) = self.owner.upgrade()
         {
             let (overlays, edges) = owner.update(cx, |ws, cx| {
@@ -517,6 +530,7 @@ impl Render for PresenterWindow {
                     });
                 }
             }))
+            .child(div().absolute().size(px(0.)).on_mouse_down_out(cx.listener(|this, _, _, _| this.shortcuts.clear())))
             .child(bar)
             .child(
                 stage.child(
@@ -600,7 +614,7 @@ impl EntityInputHandler for PresenterWindow {
         } else if let Some((target, by)) = typed {
             (target, Some(by))
         } else {
-            (self.capture_input_target(false, cx), None)
+            (self.capture_input_target(!text.is_empty(), cx), None)
         };
         let physical = by.as_ref().and_then(|by| by.physical_key(text, terminal_keys::down_code()));
         // Only a key's own commit can wait for a directional choice; other text has no key behind it.

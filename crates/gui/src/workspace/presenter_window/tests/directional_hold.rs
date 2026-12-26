@@ -1436,20 +1436,20 @@ fn publish_clear(app: &mut TestApp, owner: WindowHandle<Workspace>) {
             .update(cx, |ws, _, _| {
                 let read = ws.creators.ensure_fetch(ws.accepted_epoch(), ws.current_control_revision().unwrap());
                 assert!(ws.creators.finish(read.unwrap(), Some(1), Ok(list)).applied);
+                ws.take_keymap(&json!({
+                    "actions": [{"name":"com.superlogical.terminal.clear", "kind":"block"}],
+                    "bindings": [{"keys":["ctrl+b","k"], "action":"com.superlogical.terminal.clear"}]
+                }));
             })
             .unwrap()
     });
 }
 
 fn run_clear(app: &mut TestApp, owner: WindowHandle<Workspace>) {
-    let origin = crate::workspace::script_actions::ActionOrigin::Key(None);
-    app.update(|cx| {
-        owner
-            .update(cx, |ws, window, cx| {
-                ws.run_action("com.superlogical.terminal.clear", None, origin, false, window, cx);
-            })
-            .unwrap()
-    });
+    for (key, code) in [("ctrl-b", 56), ("k", 45)] {
+        main_key(app, owner, key, code, "press");
+        main_key(app, owner, key, code, "release");
+    }
 }
 
 /// Rex has focused ALT at 2 and TARGET at 3, so the window shows TARGET; the move's own view comes later.

@@ -451,12 +451,7 @@ impl Render for Workspace {
                 ws.redraw_entered_stage(cx);
             }))
             // A child may stop the press before it bubbles here.
-            .capture_any_mouse_down(cx.listener(|ws, _: &MouseDownEvent, _, cx| {
-                ws.end_question_pause();
-                if ws.key_hints.take().is_some() {
-                    cx.notify();
-                }
-            }))
+            .capture_any_mouse_down(cx.listener(|ws, _: &MouseDownEvent, _, _| ws.end_question_pause()))
             .on_any_mouse_down(cx.listener(|ws, ev: &MouseDownEvent, window, cx| {
                 ws.press_elsewhere(ev, window, cx);
             }))
@@ -527,7 +522,17 @@ impl Render for Workspace {
         ));
         let root = root.children(self.tab_menu_overlay(&interface, now, &mut animating, viewport, window, cx));
         let hints = self.hints_overlay_in(&interface, now, &mut animating, viewport, cx);
-        let root = root.children(above_bottom_bar(hints, bottom_bar));
+        // An outside listener also sees presses on children that occlude the root.
+        let root = root
+            .when(hints.is_none(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .size(px(0.))
+                        .on_mouse_down_out(cx.listener(|ws, _, _, cx| ws.cancel_pending_keys(cx))),
+                )
+            })
+            .children(above_bottom_bar(hints, bottom_bar));
         let root =
             root.when(presented.is_none(), |d| d.children(above_bottom_bar(self.mode_chip(&interface), bottom_bar)));
         let root = root.children(self.palette_overlay_in(&interface, now, &mut animating, viewport, window, cx));
@@ -836,11 +841,6 @@ impl Workspace {
     }
 
     fn chrome_press(&mut self, ev: &MouseDownEvent, pane_strip: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // The top row occludes the root, so the root's capture never sees
-        // this press, and the toolbar menu below returns before settling.
-        if self.key_hints.take().is_some() {
-            cx.notify();
-        }
         // A press on the chip or the eye is left to their clicks, which
         // close what they opened.
         let claim = self.toolbar.claim.take();

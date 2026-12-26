@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use gpui_kit::{Context, KeyDownEvent, Keystroke, Window};
 use rex_core::control::Control;
 use serde_json::{Value, json};
 use tokio::{sync::mpsc, time::timeout};
@@ -53,7 +54,11 @@ pub(super) fn show_lab_block(ws: &mut Workspace) -> mpsc::UnboundedReceiver<Msg>
     let connection = ws.accepted_epoch();
     let revision = ws.current_control_revision().unwrap();
     let fetch = ws.creators.ensure_fetch(connection, revision).unwrap();
-    assert!(ws.creators.finish(fetch, Some(1), Ok(lab_list())).applied);
+    let mut list = lab_list();
+    if revision < 69 {
+        list["creators"][0]["api"]["methods"]["hush"] = json!({});
+    }
+    assert!(ws.creators.finish(fetch, Some(1), Ok(list)).applied);
     let (tx, rx) = mpsc::unbounded_channel();
     ws.msg_tx = tx;
     rx
@@ -67,6 +72,7 @@ pub(super) fn lab_list() -> Value {
             "bump": {"actions": [{"name": "bump", "title": "Add One"},
                                  {"name": "ten", "title": "Add Ten", "args": {"by": 10}}]},
             "hush": {"action": {"title": "Ask Quietly"}},
+            "untitled": {},
             "sort": {"actions": [{"name": "sort_any", "title": "Sort"}]},
         }}},
         {"name": "com.example.other", "api": {"methods": {"go": {"actions": [{"name": "go", "title": "Go"}]}}}},
@@ -92,6 +98,40 @@ async fn next(peer: &mut TestPeer) -> Value {
     timeout(WAIT, request(peer)).await.expect("expected a request")
 }
 
+pub(super) fn press_key(
+    ws: &mut Workspace,
+    key: &'static str,
+    held: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let event =
+        KeyDownEvent { keystroke: Keystroke::parse(key).unwrap(), is_held: held, prefer_character_input: false };
+    ws.on_key_down(&event, window, cx);
+}
+
+pub(super) fn press_binding(
+    ws: &mut Workspace,
+    action: &str,
+    args: Option<Value>,
+    held: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !held {
+        ws.surface.focus.focus(window, cx);
+        let kind = if action.contains('.') { "block" } else { "lua" };
+        ws.take_keymap(&json!({
+            "actions": [{"name": action, "kind": kind, "repeats": true}],
+            "bindings": [{"keys": ["ctrl+b", "k"], "action": action, "args": args}],
+        }));
+        press_key(ws, "ctrl-b", false, window, cx);
+        assert_eq!(ws.key_state.pending.len(), 1);
+    }
+    press_key(ws, "k", held, window, cx);
+    assert!(ws.key_state.pending.is_empty());
+}
+
 fn question_after_keys(name: &str, action: Option<&'static str>, type_after: bool, quick: bool) {
     with_test_workspace_using(module_path!(), name, true, move |handle, cx| {
         handle
@@ -106,7 +146,7 @@ fn question_after_keys(name: &str, action: Option<&'static str>, type_after: boo
                 }
                 ws.note_pane_key();
                 if let Some(action) = action {
-                    ws.run_action(action, None, ActionOrigin::Key(None), false, window, cx);
+                    press_binding(ws, action, None, false, window, cx);
                 }
                 if type_after {
                     ws.note_pane_key();
@@ -127,7 +167,7 @@ fn pane_action_key_opens_a_question_after_typing() {
 
 #[test]
 fn script_action_key_opens_a_question_after_typing() {
-    question_after_keys("script_action_key_opens_a_question_after_typing", Some("fixture.script"), false, false);
+    question_after_keys("script_action_key_opens_a_question_after_typing", Some("script"), false, false);
 }
 
 #[test]
@@ -147,7 +187,7 @@ fn typing_without_an_action_defers_a_question() {
 
 #[test]
 fn typing_after_an_action_defers_a_question() {
-    question_after_keys("typing_after_an_action_defers_a_question", Some("fixture.script"), true, false);
+    question_after_keys("typing_after_an_action_defers_a_question", Some("script"), true, false);
 }
 
 #[test]
@@ -163,7 +203,7 @@ fn a_block_action_runs_as_one_method_call_on_its_pane() {
                     ws.block_calls = Default::default();
                     let notices = show_lab_block(ws);
                     let name = format!("com.example.lab.{action}");
-                    ws.run_action(&name, None, ActionOrigin::Key(None), false, window, cx);
+                    press_binding(ws, &name, None, false, window, cx);
                     (rt, peer, ws.shown_id().to_owned(), notices)
                 })
                 .unwrap();
@@ -186,7 +226,7 @@ fn only_a_key_runs_an_action_as_a_method() {
                 let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 69);
                 let ordered = start_ordered_worker(ws, &rt);
                 let _notices = show_lab_block(ws);
-                ws.run_action("com.example.lab.hush", None, ActionOrigin::Key(None), false, window, cx);
+                press_binding(ws, "com.example.lab.hush", None, false, window, cx);
                 ws.run_action("com.example.lab.ask", None, ActionOrigin::Palette, false, window, cx);
                 (rt, peer, ordered)
             })
@@ -219,7 +259,7 @@ fn a_pane_on_another_host_runs_the_session_servers_action_at_every_revision() {
                     let row = &mut view["windows"][0]["layers"][0]["blocks"][0];
                     (row["host"], row["host_id"]) = (json!("host:lab-beta"), json!("host-b"));
                     show_test_snapshot(ws, view);
-                    ws.run_action("com.example.lab.ten", None, ActionOrigin::Key(None), false, window, cx);
+                    press_binding(ws, "com.example.lab.ten", None, false, window, cx);
                     (rt, peer, notices)
                 })
                 .unwrap();
@@ -251,7 +291,7 @@ fn only_a_browser_on_another_host_needs_its_own_keys_for_missing_arguments() {
                     show_test_snapshot(ws, view);
                     for (method, key) in [("rename", "r"), ("filter", "/")] {
                         let action = format!("com.superlogical.fs.{method}");
-                        ws.run_action(&action, None, ActionOrigin::Key(None), false, window, cx);
+                        press_binding(ws, &action, None, false, window, cx);
                         let notice = ws.toast.take().map(|t| t.text);
                         if remote {
                             assert!(notice.unwrap().contains(&format!("default: {key}")));
@@ -261,7 +301,7 @@ fn only_a_browser_on_another_host_needs_its_own_keys_for_missing_arguments() {
                     }
                     if remote {
                         let args = Some(json!({"name": "beta.txt"}));
-                        ws.run_action("com.superlogical.fs.rename", args, ActionOrigin::Key(None), false, window, cx);
+                        press_binding(ws, "com.superlogical.fs.rename", args, false, window, cx);
                     }
                 }
                 (rt, peer, notices, ordered)
@@ -291,10 +331,10 @@ fn actions_the_panes_type_does_not_publish_stay_client_actions() {
             // From r70 this one goes out immediately, ahead of any queued requests.
             ("com.example.lab", "com.example.lab.ten", Some(json!({"by": 4}))),
             ("com.example.lab", "com.example.other.go", None),
-            ("com.example.lab", "com.example.lab.unlisted", None),
+            ("com.example.lab", "com.example.lab.unlisted", Some(json!({"by": 5}))),
             // A method can have actions without one of its own name.
             ("com.example.lab", "com.example.lab.sort", None),
-            ("com.example.lab", "fixture.script", None),
+            ("com.example.lab", "script", None),
             ("com.superlogical.terminal", "com.example.lab.ask", None),
         ];
         for revision in [69, 73] {
@@ -306,12 +346,12 @@ fn actions_the_panes_type_does_not_publish_stay_client_actions() {
                     let _notices = show_lab_block(ws);
                     for (creator, action, args) in cases.clone() {
                         show_pane(ws, creator);
-                        ws.run_action(action, args, ActionOrigin::Key(None), false, window, cx);
+                        press_binding(ws, action, args, false, window, cx);
                     }
                     // The next connection has read no list yet.
                     ws.creators = Default::default();
                     show_pane(ws, "com.example.lab");
-                    ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);
+                    press_binding(ws, "com.example.lab.ask", None, false, window, cx);
                     (rt, peer, ws.shown_id().to_owned(), ordered)
                 })
                 .unwrap();
@@ -339,7 +379,7 @@ fn a_refused_block_action_shows_rexs_own_sentence() {
             .update(cx, |ws, window, cx| {
                 let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 69);
                 let notices = show_lab_block(ws);
-                ws.run_action("com.example.lab.zero", None, ActionOrigin::Key(None), false, window, cx);
+                press_binding(ws, "com.example.lab.zero", None, false, window, cx);
                 (rt, peer, notices)
             })
             .unwrap();
@@ -367,7 +407,7 @@ fn a_block_action_past_its_deadline_is_neither_reported_nor_repeated() {
                             panic!("{error}")
                         });
                     let notices = show_lab_block(ws);
-                    ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);
+                    press_binding(ws, "com.example.lab.ask", None, false, window, cx);
                     // Only the running call can still send a notice.
                     ws.msg_tx = mpsc::unbounded_channel().0;
                     (rt, peer, notices)
@@ -391,7 +431,7 @@ fn the_quick_terminal_runs_a_block_action_only_on_its_own_pane() {
                 let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 69);
                 let notices = show_lab_block(ws);
                 pin_test_quick_tab(ws);
-                ws.run_action("com.example.lab.ask", None, ActionOrigin::Key(None), false, window, cx);
+                press_binding(ws, "com.example.lab.ask", None, false, window, cx);
                 // Another client moves the server's focus to a tab this window doesn't show.
                 let mut away = ws.snapshot().raw().clone();
                 away["revision"] = json!(2);
@@ -399,7 +439,10 @@ fn the_quick_terminal_runs_a_block_action_only_on_its_own_pane() {
                 away["windows"].as_array_mut().unwrap().push(json!({"window_id": "w2", "focused_block_id": "b2",
                         "layers": [{"blocks": [{"block_id": "b2", "creator_name": "com.example.lab"}]}]}));
                 show_test_snapshot(ws, away);
-                ws.run_action("com.example.lab.zero", None, ActionOrigin::Key(None), false, window, cx);
+                for args in [None, Some(json!({"by": 4}))] {
+                    press_binding(ws, "com.example.lab.bump", args, false, window, cx);
+                    assert_eq!(ws.toast.take().unwrap().text, "Input wasn’t sent while refreshing the session.");
+                }
                 (rt, peer, notices)
             })
             .unwrap();

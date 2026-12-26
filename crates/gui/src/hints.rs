@@ -355,11 +355,12 @@ impl Workspace {
                     div()
                         .id("hints")
                         .occlude()
+                        .on_mouse_down_out(cx.listener(|ws, _, _, cx| ws.cancel_pending_keys(cx)))
                         .on_any_mouse_down(cx.listener(|ws, _, _, cx| {
-                            ws.leader = None;
-                            ws.key_hints = None;
+                            if ws.leader.is_none() && ws.key_state.pending.is_empty() {
+                                ws.cancel_pending_keys(cx);
+                            }
                             cx.stop_propagation();
-                            cx.notify();
                         }))
                         .w(px(card_width(viewport)))
                         .max_h(px(available_height(viewport)))
