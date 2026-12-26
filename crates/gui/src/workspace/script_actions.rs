@@ -12,8 +12,7 @@ pub(crate) enum ActionOrigin<'a> {
 }
 
 impl Workspace {
-    /// Runs an action a key or the palette named: this client's own, a mode
-    /// change, the pane's own, or the server's, through `client.action`.
+    /// Runs palette actions and non-pane key bindings.
     pub(crate) fn run_action(
         &mut self,
         action: &str,
@@ -89,20 +88,7 @@ impl Workspace {
                     {
                         return self.reject_refreshing_input(cx);
                     }
-                    let settled = typing.is_some();
                     block = typing.or(block);
-                    if let Some(pane) = &block {
-                        let taken = if settled {
-                            self.run_block_action(action, args.as_ref(), pane, is_held, cx)
-                        } else {
-                            args.is_none()
-                                && (!self.has_current_attachment() || self.displayed.awaiting_view_paint())
-                                && self.refuse_block_action(action, pane, cx)
-                        };
-                        if taken {
-                            return cx.notify();
-                        }
-                    }
                     "key"
                 }
                 ActionOrigin::Palette => "palette",
@@ -159,12 +145,7 @@ impl Workspace {
             }
             let Some(block) = self.target_block() else { return };
             let origin = match origin {
-                ActionOrigin::Key(_) => {
-                    if self.run_block_action(action, args.as_ref(), &block, is_held, cx) {
-                        return self.redraw_entered_stage(cx);
-                    }
-                    "key"
-                }
+                ActionOrigin::Key(_) => "key",
                 ActionOrigin::Palette => "palette",
             };
             let target = if self.is_quick_terminal() {

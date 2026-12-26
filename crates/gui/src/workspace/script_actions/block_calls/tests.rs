@@ -13,10 +13,7 @@ use crate::workspace::{
     displayed::REFRESH_NOTICE_DELAY,
     ordered_queue,
     presenters::Scope,
-    script_actions::{
-        ActionOrigin,
-        tests::{lab_list, show_lab_block},
-    },
+    script_actions::tests::{lab_list, press_binding, press_key, show_lab_block},
     tests::{
         TestPeer, accept_test_peer_with_revision, accept_test_terminal_generation,
         bootstrap_test_terminal_peer_with_revision, install_test_mirror, show_test_session, show_test_snapshot,
@@ -63,18 +60,12 @@ fn run(handle: WindowHandle<Workspace>, cx: &mut App, action: &str) {
 
 fn press(handle: WindowHandle<Workspace>, cx: &mut App, action: &str, is_held: bool) {
     let name = format!("com.example.lab.{action}");
-    handle
-        .update(cx, |ws, window, cx| ws.run_action(&name, None, ActionOrigin::Key(None), is_held, window, cx))
-        .unwrap();
+    handle.update(cx, |ws, window, cx| press_binding(ws, &name, None, is_held, window, cx)).unwrap();
 }
 
 /// Runs an action from `init.lua`, which belongs to no pane.
 fn press_script(handle: WindowHandle<Workspace>, cx: &mut App, is_held: bool) {
-    handle
-        .update(cx, |ws, window, cx| {
-            ws.run_action("fixture.script", None, ActionOrigin::Key(None), is_held, window, cx)
-        })
-        .unwrap();
+    handle.update(cx, |ws, window, cx| press_binding(ws, "script", None, is_held, window, cx)).unwrap();
 }
 
 fn waiting(handle: WindowHandle<Workspace>, cx: &mut App) -> usize {
@@ -209,6 +200,80 @@ impl Lab {
         }
         calls
     }
+}
+
+#[test]
+fn an_untitled_method_runs_by_name_and_repeats_only_on_its_pane() {
+    let name = "an_untitled_method_runs_by_name_and_repeats_only_on_its_pane";
+    with_lab_at(74, name, |handle, cx, mut lab| {
+        handle.update(cx, |ws, _, _| show_two_panes(ws)).unwrap();
+        for held in [false, true] {
+            press(handle, cx, "untitled", held);
+            let rpc = lab.expect_client_action("untitled", "b1");
+            lab.answer(&rpc, json!({"payload": {"client_actions": []}}));
+            assert_eq!(lab.ordered_notice(handle, cx), None);
+        }
+        handle
+            .update(cx, |ws, _, _| {
+                change_view(ws, |view| view["windows"][0]["focused_block_id"] = json!("b2"));
+                paint(ws, "b2");
+                assert_eq!(ws.typing_pane(), Some("b2"));
+            })
+            .unwrap();
+        press(handle, cx, "untitled", true);
+        lab.quiet();
+        run(handle, cx, "untitled");
+        lab.expect_client_action("untitled", "b2");
+    });
+}
+
+#[test]
+fn a_key_only_action_before_r69_runs_by_name() {
+    with_lab_at(31, "a_key_only_action_before_r69_runs_by_name", |handle, cx, mut lab| {
+        run(handle, cx, "hush");
+        lab.expect_client_action("hush", "b1");
+    });
+}
+
+#[test]
+fn rex_decides_whether_another_pane_types_action_can_run() {
+    let name = "rex_decides_whether_another_pane_types_action_can_run";
+    with_lab_at(74, name, |handle, cx, mut lab| {
+        handle
+            .update(cx, |ws, window, cx| {
+                press_binding(ws, "com.example.other.go", None, false, window, cx);
+            })
+            .unwrap();
+        let rpc = lab.next();
+        assert_eq!(rpc["method"], "client.action");
+        assert_eq!(
+            rpc["payload"],
+            json!({"action":"com.example.other.go","origin":"key","session_id":"fixture","block_id":"b1"})
+        );
+        lab.answer(&rpc, json!({"error":{"code":"conflict","status":409,"message":"conflict: Choose another pane."}}));
+        assert_eq!(lab.ordered_notice(handle, cx).as_deref(), Some("Go: Choose another pane."));
+    });
+}
+
+#[test]
+fn a_mode_key_during_a_plugin_reload_runs_by_name() {
+    with_lab_at(74, "a_mode_key_during_a_plugin_reload_runs_by_name", |handle, cx, mut lab| {
+        handle
+            .update(cx, |ws, window, cx| {
+                ws.surface.focus.focus(window, cx);
+                ws.take_keymap(&json!({
+                    "actions":[{"name":"com.example.lab.ask","kind":"block"}],
+                    "modes":[{"name":"lab"}],
+                    "bindings":[{"keys":["k"],"mode":"lab","action":"com.example.lab.ask"}]
+                }));
+                ws.creators.note_block_creators_changed(ws.accepted_epoch(), 74, 2, Some(20)).unwrap();
+                ws.key_state.enter("lab", true);
+                press_key(ws, "k", false, window, cx);
+                assert!(ws.key_state.modes.is_empty());
+            })
+            .unwrap();
+        lab.expect_client_action("ask", "b1");
+    });
 }
 
 #[test]
@@ -426,7 +491,7 @@ fn only_a_held_repeat_of_a_waiting_action_is_dropped() {
         run(handle, cx, "ask");
         lab.expect_call("ask");
         for (action, is_held, len) in
-            [("bump", false, 1), ("bump", true, 1), ("bump", false, 2), ("ten", true, 3), ("ten", true, 3)]
+            [("bump", false, 1), ("bump", true, 1), ("bump", false, 2), ("ten", false, 3), ("ten", true, 3)]
         {
             press(handle, cx, action, is_held);
             assert_eq!(waiting(handle, cx), len, "{action} {is_held}");
@@ -638,11 +703,7 @@ fn a_new_client_gets_no_action_before_it_is_attached() {
         assert!(toast.text.starts_with("Input wasn’t sent"), "{}", toast.text);
         lab.quiet();
         // The session's own scripts don't depend on the pane, so they still run.
-        handle
-            .update(cx, |ws, window, cx| {
-                ws.run_action("fixture.script", None, ActionOrigin::Key(None), false, window, cx)
-            })
-            .unwrap();
+        press_script(handle, cx, false);
         assert_eq!(lab.next()["method"], "client.action");
         attach_again(handle, cx);
         run(handle, cx, "bump");
@@ -675,7 +736,8 @@ fn a_resumed_client_gets_no_action_before_it_is_attached() {
         assert_eq!(lab.next()["method"], "client.key");
         lab.quiet();
         run(handle, cx, "unlisted");
-        assert_eq!(lab.next()["method"], "client.action", "the list has no such action");
+        assert!(handle.update(cx, |ws, _, _| ws.toast.take()).unwrap().is_some());
+        lab.quiet();
         attach_again(handle, cx);
         run(handle, cx, "ask");
         lab.expect_call("ask");
@@ -839,7 +901,7 @@ fn from_r70_actions_and_typing_leave_in_the_order_of_the_keys() {
         handle.update(cx, |ws, _, _| show_two_panes(ws)).unwrap();
         // A script that takes a while, then two actions, and Rex answers none of them.
         press_script(handle, cx, false);
-        assert_eq!(lab.next()["payload"]["action"], "fixture.script");
+        assert_eq!(lab.next()["payload"]["action"], "script");
         for action in ["ask", "ten"] {
             run(handle, cx, action);
             lab.expect_client_action(action, "b1");
@@ -876,14 +938,7 @@ fn from_r70_typing_follows_an_action_while_another_window_is_open() {
         }
         handle
             .update(cx, |ws, window, cx| {
-                ws.run_action(
-                    "com.example.lab.bump",
-                    Some(json!({"by": 4})),
-                    ActionOrigin::Key(None),
-                    false,
-                    window,
-                    cx,
-                );
+                press_binding(ws, "com.example.lab.bump", Some(json!({"by": 4})), false, window, cx);
                 ws.send_key(RexKey::typed('x'), cx);
             })
             .unwrap();
@@ -895,15 +950,17 @@ fn from_r70_typing_follows_an_action_while_another_window_is_open() {
 }
 
 #[test]
-fn from_r70_a_resumed_client_sends_an_action_before_it_is_attached() {
-    with_lab_at(73, "from_r70_a_resumed_client_sends_an_action_before_it_is_attached", |handle, cx, mut lab| {
+fn from_r70_a_resumed_client_also_waits_for_attachment() {
+    with_lab_at(73, "from_r70_a_resumed_client_also_waits_for_attachment", |handle, cx, mut lab| {
         handle.update(cx, |ws, _, _| show_two_panes(ws)).unwrap();
         let connection = reconnect(handle, cx, &mut lab, true);
         expect_refusal(handle, cx, "before the window hears of the new connection");
         lab.quiet();
         handle.update(cx, |ws, _, cx| ws.on_back(connection, true, cx)).unwrap();
+        expect_refusal(handle, cx, "resumed but not attached");
+        lab.quiet();
+        attach_again(handle, cx);
         run(handle, cx, "ask");
-        assert!(handle.update(cx, |ws, _, _| ws.toast.take()).unwrap().is_none(), "no notice");
         lab.expect_client_action("ask", "b1");
         type_x(handle, cx);
         assert_eq!(lab.next()["method"], "client.key");
@@ -911,8 +968,8 @@ fn from_r70_a_resumed_client_sends_an_action_before_it_is_attached() {
 }
 
 #[test]
-fn from_r70_only_a_pane_not_yet_on_screen_refuses_an_action() {
-    with_lab_at(73, "from_r70_only_a_pane_not_yet_on_screen_refuses_an_action", |handle, cx, mut lab| {
+fn from_r70_a_slow_refresh_also_needs_a_typing_destination() {
+    with_lab_at(73, "from_r70_a_slow_refresh_also_needs_a_typing_destination", |handle, cx, mut lab| {
         handle
             .update(cx, |ws, _, _| {
                 show_two_panes(ws);
@@ -924,9 +981,8 @@ fn from_r70_only_a_pane_not_yet_on_screen_refuses_an_action() {
                 assert_eq!((ws.typing_pane(), ws.target_block().as_deref()), (None, Some("b1")), "a slow refresh");
             })
             .unwrap();
-        run(handle, cx, "ten");
-        let ten = lab.expect_client_action("ten", "b1");
-        lab.answer(&ten, json!({"payload": {"client_actions": []}}));
+        expect_refusal(handle, cx, "no typing destination during the refresh");
+        lab.quiet();
         handle
             .update(cx, |ws, _, _| {
                 let mut view = ws.snapshot().raw().clone();

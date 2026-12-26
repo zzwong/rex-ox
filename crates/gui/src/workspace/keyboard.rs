@@ -436,9 +436,7 @@ impl Workspace {
     }
 
     pub(super) fn finish_session_shortcuts(&mut self) {
-        self.clear_shortcut_prefix();
-        // Session shortcuts can repeat after the new attachment lands.
-        // Never carry terminal repeats or unfinished prefixes into the pane.
+        // A pending prefix belongs to the window, but only session shortcuts can repeat across attachments.
         if !matches!(
             self.key_repeat.as_ref().and_then(|(_, repeat)| self.repeated_command(repeat)),
             Some(Command::MoveTabToSession(_) | Command::CycleSession(_))

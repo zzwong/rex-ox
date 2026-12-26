@@ -630,33 +630,38 @@ Bind a file browser action in `init.lua` with a single key to keep that
 key in the file browser. For example, with
 `rex.bind("n", "com.superlogical.fs.rename")`, **Rename** opens on n in
 the browser and n types in a shell. The browser can treat the key as text
-in its filename field.
+in its filename field. In the main window, sequences and mode keys can
+still run from any pane. Rex decides whether the action applies there.
 
 ### Sequences and mode keys
 
 An unfinished sequence belongs to its window. A focus change alone doesn't
 cancel it. A mouse press outside the key hint card, leaving the window,
 composing text (even a commit without preedit), a new connection or a new
-keymap cancels it. The same rules apply to the leader key. Scrolling
+keymap cancels it. On Wayland, a single ASCII letter committed by an input
+method such as IBus counts as a key press in every window, so it can
+complete a sequence. The same rules apply to the leader key. Scrolling
 doesn't cancel a sequence.
 
 The last key decides what runs. App commands have the same requirements
 as when you press a single shortcut. A sequence takes priority over a
 `block_type` binding on its last key. For a block action in `client.keymap`,
-`rex-gui` checks the pane that receives typing in that window. If the pane
-isn't visible yet or its type doesn't list the action in a fresh
-`block_creator.list`, the window shows a notice and consumes the key.
-Repeats stay with the original pane.
+`rex-gui` checks the pane that receives typing in that window. If there's
+no such pane, it isn't visible yet or the session isn't attached, the
+window shows a notice and consumes the key. Repeats stay with the original
+pane.
 
-A general script can act on shared focus even with a pane ID. Only the
-main window runs it. A separate window consumes its shortcut and shows a
-notice if a pane action needs a general call to pass arguments.
+A separate tab or pane window runs only pane actions its pane's type lists
+in a fresh `block_creator.list`. It shows a notice for an unlisted action,
+a stale or missing list, or a binding that needs a general call to pass
+arguments. A general script can act on shared focus even with a pane ID.
+Only the main window runs it.
 
-When a sequence, a mode key or a binding without `block_type` names a server
-action, `rex-gui` sends one of two requests. `client.action` names the
-action, and Rex looks it up in its current list. `block.method` calls the
-method behind the action directly. `rex-gui` chooses when the key is
-pressed:
+In the main window, when a sequence, a mode key or a binding without
+`block_type` names a server action, `rex-gui` sends one of two requests.
+`client.action` names the action, and Rex looks it up in its current list.
+`block.method` calls the method behind the action directly. `rex-gui`
+chooses when the key is pressed:
 
 - From r70, every server action goes out as `client.action`, except on a
   pane that another host runs. An action of the pane's own type goes out at
@@ -671,9 +676,12 @@ pressed:
   arguments in a file browser on another host, it shows a notice instead.
   Other server actions use `client.action`.
 
-Server actions chosen from the command palette use `client.action`.
-A `client.action` request goes out on the connection it was chosen on or
-not at all. If that connection is replaced first, the user gets a notice.
+Server actions chosen from the command palette use `client.action`. The
+main window also uses `client.action` if the pane's type doesn't list the
+action or the list isn't fresh. A plugin reload can change what the action
+runs. The request names the pane that received the shortcut. A queued
+`client.action` goes out on the connection it was chosen on or not at all.
+If that connection is replaced first, the user gets a notice.
 
 The difference matters for an action that opens a text field in its pane, as
 a Lua block can. Rex holds later `client.key` requests on the connection
@@ -713,16 +721,13 @@ late focus move leaves the pane in doubt.
 In these cases `rex-gui` drops the action and shows **Input wasn’t sent
 while refreshing the session.**
 
-- While the connection is down, a pane's own action is dropped.
-- When a new view shows that another client moved focus, a pane's own
-  action is dropped until that pane is drawn. Before the view arrives,
-  `rex-gui` may not yet know that focus moved.
-- Through r69, and on a pane that another host runs, a pane's own action is
-  dropped after every reconnect until `rex-gui` has read the session's view
-  on the new connection or attached to the session again. It is also dropped
-  while a refreshed view hasn't been drawn and typing has no pane to go to.
-  An action that opens a text field would hold back typing if it went out as
-  `client.action` then.
+- At every revision, a pane action needs a current attachment, even if
+  Rex resumed the client and typing already works. This also applies when
+  the list lacks the action or it belongs to another pane type.
+- When a new view shows that another client moved focus, a pane action is
+  dropped until that pane is drawn. Before the view arrives, `rex-gui` may
+  not yet know that focus moved. It drops pane actions during a slow
+  refresh if typing has no pane to go to.
 - While a local move leaves the typing destination unknown, `rex-gui` drops
   server actions from keys rather than send them to the previous pane. This
   can happen after **Focus Next Pane**, a directional move, a split, or a
@@ -733,12 +738,6 @@ while refreshing the session.**
   from a key is dropped. Typing waits for the pane the undo returns to, and
   the pane on screen can be one that was just restored. The refusal lasts
   until the returned view is drawn.
-
-The first three concern only the pane's own actions. In those cases an
-unlisted action or one from another type still goes out as `client.action`.
-From r70 an action pressed right after a reconnect goes out at once. If
-Rex resumed the client, the action runs. If not, Rex refuses it until the
-session is attached again, as it does for every other server action.
 
 A refusal shows the action's title, if any, and Rex's reason. On a timeout,
 the notice asks the user to check for changes before trying again.
@@ -774,7 +773,7 @@ wait.
 Up to eight calls can wait. A ninth is dropped, and so is a repeat from a
 held key when the same action is already waiting for that pane. Before a
 waiting call goes out, `rex-gui` checks that the connection, the attachment
-and the session are the same, and that the main window still shows the pane.
+and the session are the same, and that the same window still shows the pane.
 Otherwise it drops the call. A reconnect or a closed connection empties the
 queue. None of these drops shows a notice.
 
@@ -812,15 +811,16 @@ Known limits:
 
 - With `REX_OX_API_REVISION=69` on snapshot.3811 or snapshot.3842, a
   sequence for **Rename** is refused, because the direct call lacks the new
-  name. Remove the cap to use r73.
+  name. Remove the cap to use r73 or r74.
 - From r70, an action that works for a while holds back typing and focus
   changes in every pane until it asks for text or ends.
-- Below r69, a sequence bound to an action that is not in `actions` uses
+- Below r69, a main window sequence for an action missing from `actions` uses
   `client.action`. If the action opens a text field, the field gets no keys
   from this client.
-- A Lua method without a `title` has no action. A sequence for it uses
-  `client.action`, and Rex answers only when the method ends. A text field
-  it opens gets no keys from this client, on snapshot.3811 at r73 as at r69.
+- A Lua method without a `title` has no listed action. In the main window
+  a sequence for it uses `client.action`. On snapshot.3811 at r73 as at
+  r69, Rex answers only when the method ends. A text field it opens gets
+  no keys from this client.
 - From r69, `rex-gui` sends a single key bound to a pane action as pane
   input. When another host runs the pane, Rex 1.1.0-snapshot.3788 and
   1.1.0-preview.4 at r69, 1.1.0-snapshot.3811 at r73 and 1.1.0-snapshot.3842
@@ -856,8 +856,9 @@ reached the field. `client.keymap` requires clients to send `block_type`
 keys as input. Neither the binding nor the action says whether the method
 will ask a question. The client can't safely substitute a direct call.
 
-For a Lua action that calls `self:input` on another host, bind a sequence
-instead of a single key so `rex-gui` can use the direct call.
+For a Lua action that calls `self:input` on another host, give the method a
+`title` and bind a sequence without arguments. With a fresh list that
+includes the action, `rex-gui` can then use the direct call.
 
 On a non-Latin layout, write Ctrl and Super bindings with the Latin letter
 or a position such as `super+[KeyA]`. Letters without Ctrl or Super match
@@ -1268,14 +1269,17 @@ is dropped. So that a gap can't hide a change, a reply counts only if its
 sequence number is at or past the gap, even when its generation matches. A
 list is fresh until a notice, a gap or a reconnect starts a read, and again
 once that read succeeds. If the read and any follow-up fail, the list stays
-stale until something else starts a read, and until then pane actions use
-`client.action` at every revision. Only block actions need a fresh list;
-other features keep using the last one read on the connection. A fresh list
-doesn't mean that the pane is ready. In a lab on 1.1.0-snapshot.3788, a
-sequence pressed as soon as Rex answered a reload had no effect in any of 20
-tries. A screenshot of one shows Rex's refusal that the plugin is
-restarting. With the sequence 0 to 343 ms after the answer, 16 of 50 tries
-had no effect. Below r43 `rex-gui` ignores `block_creators_changed`.
+stale until something else starts a read. Until then the main window uses
+`client.action` for pane actions at every revision. A separate window shows
+a notice instead. Other features keep using the last list read on the
+connection.
+
+A fresh list doesn't mean that the pane is ready. In a lab on
+1.1.0-snapshot.3788, a sequence pressed as soon as Rex answered a reload
+had no effect in any of 20 tries. One screenshot shows Rex's refusal while
+the plugin was restarting. With the sequence 0 to 343 ms after the answer,
+16 of 50 tries had no effect. Below r43 `rex-gui` ignores
+`block_creators_changed`.
 `rex-tui` keeps no creator list; it checks the list before each transfer or
 forward that needs a creator and reports when the creator is missing.
 Neither client polls.

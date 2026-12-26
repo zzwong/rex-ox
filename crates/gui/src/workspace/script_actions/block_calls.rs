@@ -85,24 +85,28 @@ impl Workspace {
             self.surface.repeat_block = None;
             return false;
         }
-        let Some(block) = pane.filter(|_| {
-            focused && self.has_current_attachment() && !self.directional_hold_pending(self.surface.key, cx)
-        }) else {
+        if surface == Presenter::Main && self.refuse_below_directional_floor(self.surface.key, KEYS_NOT_SENT) {
+            return false;
+        }
+        let Some(target) = pane
+            .as_deref()
+            .filter(|_| {
+                focused && self.has_current_attachment() && !self.directional_hold_pending(self.surface.key, cx)
+            })
+            .and_then(|block| self.presented_block_target(surface, block))
+        else {
             self.shortcut_notice(REFRESHING_INPUT);
             return false;
         };
-        if !self.run_block_action(action, args, &block, held, cx) {
-            self.shortcut_notice(if self.fresh_creator_list().is_none() {
-                REFRESHING_INPUT
-            } else if surface == Presenter::Main {
-                "That command isn’t available in this pane."
-            } else if self.is_layer_stage() {
-                "That command isn’t available in the pane window."
-            } else {
-                "That command isn’t available in the tab window."
-            });
+        if !self.admits_block_call(&target) {
+            self.shortcut_notice(REFRESHING_INPUT);
+            return false;
         }
-        self.surface.repeat_block.is_some()
+        if !self.run_block_action(action, args, target, held, cx) {
+            return false;
+        }
+        self.surface.repeat_block = pane;
+        true
     }
 
     fn shortcut_notice(&mut self, notice: &'static str) {
@@ -112,41 +116,46 @@ impl Workspace {
         }
     }
 
-    /// Takes a key bound to an action of the pane's own type. False leaves it to `client.action`.
-    pub(super) fn run_block_action(
+    fn run_block_action(
         &mut self,
         action: &str,
         args: Option<&Value>,
-        block: &str,
+        target: SurfaceTarget,
         held: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.has_current_attachment() {
-            return args.is_none() && self.refuse_block_action(action, block, cx);
-        }
+        let block = target.block.as_str();
         let direct = self.client_action_holds_typing(block);
-        let Some(creator) = self.own_creator(action, block) else { return false };
-        let Some(list) = self.fresh_creator_list() else { return false };
-        let Some(found) = block_actions::for_key(list, creator, action) else { return false };
         let surface = self.entered_presenter();
-        let Some(target) = self.presented_block_target(surface, block) else { return false };
-        if !self.admits_block_call(&target) {
+        let list = self.fresh_creator_list();
+        let found =
+            list.and_then(|list| block_actions::for_key(list, self.snapshot().block(block)?.creator()?, action));
+        // Only Rex can resolve an unlisted action or check a binding's own arguments.
+        let needs_general_call = direct && args.is_some();
+        if surface == Presenter::Main && (found.is_none() || needs_general_call) {
+            let mut payload = json!({"action":action,"origin":"key","session_id":target.session,"block_id":block});
+            if let Some(args) = args {
+                payload["args"] = args.clone();
+            }
+            self.queue_script_action(payload, target.quick_tab.is_some().then_some(target), held);
             return true;
         }
-        // Only `client.action` checks a binding's own arguments against the action.
-        if direct && let Some(args) = args {
-            if surface == Presenter::Main {
-                let payload =
-                    json!({"action":action,"origin":"key","session_id":target.session,"block_id":block,"args":args});
-                self.queue_script_action(payload, target.quick_tab.is_some().then_some(target), held);
-                self.surface.repeat_block = Some(block.into());
+        let Some(found) = found else {
+            self.shortcut_notice(if list.is_none() {
+                REFRESHING_INPUT
+            } else if self.is_layer_stage() {
+                "That command isn’t available in the pane window."
             } else {
-                self.shortcut_notice(
-                    self.remote_browser_hint(block, action)
-                        .unwrap_or("Use the main window for this shortcut with arguments."),
-                );
-            }
-            return true;
+                "That command isn’t available in the tab window."
+            });
+            return false;
+        };
+        if needs_general_call {
+            self.shortcut_notice(
+                self.remote_browser_hint(block, action)
+                    .unwrap_or("Use the main window for this shortcut with arguments."),
+            );
+            return false;
         }
         // Neither call can open these fields across hosts. Sending a default key could run a different binding.
         if direct
@@ -154,7 +163,7 @@ impl Workspace {
             && let Some(notice) = self.remote_browser_hint(block, action)
         {
             self.shortcut_notice(notice);
-            return true;
+            return false;
         }
         if held && self.block_calls.repeats(action, block) {
             return true;
@@ -170,33 +179,19 @@ impl Workspace {
         {
             // Typing after the click would reach the pane before this call opened its field.
             self.reject_refreshing_input(cx);
-            return true;
+            return false;
         } else if self.block_calls.waiting.len() < MAX_WAITING {
             self.note_server_action_key();
             self.block_calls.waiting.push_back(call);
             self.submit_block_calls();
         } else {
-            return true;
-        }
-        self.surface.repeat_block = Some(block.to_owned());
-        true
-    }
-
-    /// Refuses an action of the pane's own type that could hold back typing or reach an unseen pane. False when Rex's list lacks it.
-    pub(super) fn refuse_block_action(&mut self, action: &str, block: &str, cx: &mut Context<Self>) -> bool {
-        if !self.client_action_holds_typing(block) && !self.displayed.focus_is_unseen() {
             return false;
         }
-        let Some(creator) = self.own_creator(action, block) else { return false };
-        if self.fresh_creator_list().is_some_and(|list| block_actions::for_key(list, creator, action).is_none()) {
-            return false;
-        }
-        self.reject_refreshing_input(cx);
         true
     }
 
     /// Whether this connection, and not only an earlier one of the same client, is attached to the session.
-    pub(super) fn has_current_attachment(&self) -> bool {
+    fn has_current_attachment(&self) -> bool {
         self.forward_connection() == Some(self.last_direct_epoch())
     }
 
@@ -221,11 +216,6 @@ impl Workspace {
             }
             _ => None,
         }
-    }
-
-    fn own_creator(&self, action: &str, block: &str) -> Option<&str> {
-        let creator = self.snapshot().block(block)?.creator()?;
-        action.strip_prefix(creator)?.starts_with('.').then_some(creator)
     }
 
     fn fresh_creator_list(&self) -> Option<&Value> {
