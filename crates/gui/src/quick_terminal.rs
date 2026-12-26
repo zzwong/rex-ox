@@ -259,9 +259,9 @@ fn show(trigger: Trigger, cx: &mut App) {
         return show_failed(&trigger, "Cannot read Quick Terminal settings. Check settings.json.".into(), cx);
     };
     let target = destination(&settings);
-    let Destination::Remote(ref endpoint) = target else { return finish_show(trigger, target, cx) };
+    let Destination::Remote(ref endpoint) = target else { return finish_show(trigger, target, &settings, cx) };
     if connected(endpoint, cx) {
-        return finish_show(trigger, target, cx);
+        return finish_show(trigger, target, &settings, cx);
     }
 
     // Check before opening a workspace, never after it could have queued input
@@ -289,7 +289,7 @@ fn show(trigger: Trigger, cx: &mut App) {
                 {
                     chosen = Destination::Local;
                 }
-                finish_show(trigger, chosen, cx);
+                finish_show(trigger, chosen, current, cx);
             } else {
                 show_failed(&trigger, "Cannot read Quick Terminal settings. Check settings.json.".into(), cx);
             }
@@ -311,7 +311,7 @@ fn show_failed(trigger: &Trigger, message: String, cx: &mut App) {
     }
 }
 
-fn finish_show(mut trigger: Trigger, target: Destination, cx: &mut App) {
+fn finish_show(mut trigger: Trigger, target: Destination, settings: &Settings, cx: &mut App) {
     let invalid = matches!(target, Destination::Invalid);
     let endpoint = match target {
         Destination::Remote(address) => address,
@@ -320,7 +320,7 @@ fn finish_show(mut trigger: Trigger, target: Destination, cx: &mut App) {
     if rex_core::server::permission_endpoint(&endpoint).is_none() {
         return show_failed(&trigger, "Quick Terminal needs an absolute server socket path.".into(), cx);
     }
-    if let Err(error) = open_workspace(&mut trigger, endpoint, invalid, cx) {
+    if let Err(error) = open_workspace(&mut trigger, endpoint, invalid, settings, cx) {
         let message =
             if matches!(error.downcast_ref::<std::fs::TryLockError>(), Some(std::fs::TryLockError::WouldBlock)) {
                 "Quick Terminal is open in another Rex Ox process.".to_owned()
@@ -334,7 +334,13 @@ fn finish_show(mut trigger: Trigger, target: Destination, cx: &mut App) {
     }
 }
 
-fn open_workspace(trigger: &mut Trigger, endpoint: String, invalid: bool, cx: &mut App) -> Result<()> {
+fn open_workspace(
+    trigger: &mut Trigger,
+    endpoint: String,
+    invalid: bool,
+    settings: &Settings,
+    cx: &mut App,
+) -> Result<()> {
     let lock = lock_profile(&crate::last_session::state_dir().context("missing state directory")?)?;
     let display = trigger.source.and_then(|source| {
         source
@@ -347,7 +353,7 @@ fn open_workspace(trigger: &mut Trigger, endpoint: String, invalid: bool, cx: &m
     let controller = cx.global::<Controller>();
     let (rt, local) = (controller.rt.clone(), controller.local.clone());
     let handle = gpui_linux::with_x11_window_activation(trigger.x11_time, || {
-        workspace::open_quick_workspace(rt, local, endpoint.clone(), display, cx)
+        workspace::open_quick_workspace(rt, local, endpoint.clone(), display, settings, cx)
     })?;
     let controller = cx.global_mut::<Controller>();
     controller.owner = Some(Owner { handle, endpoint, _lock: lock });
@@ -656,7 +662,15 @@ mod preference_tests {
                 select_remote();
                 let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
                 let handle = cx.update(|_, cx| {
-                    workspace::open_quick_workspace(rt.handle().clone(), LOCAL.into(), REMOTE.into(), None, cx).unwrap()
+                    workspace::open_quick_workspace(
+                        rt.handle().clone(),
+                        LOCAL.into(),
+                        REMOTE.into(),
+                        None,
+                        &Settings::default(),
+                        cx,
+                    )
+                    .unwrap()
                 });
                 let mut quick = VisualTestContext::from_window(handle.into(), cx);
                 for paused in [true, false] {

@@ -531,6 +531,7 @@ fn failed_quick_publication_closes_before_attach_but_excluded_processes_can_open
                     "unix:///fixture/absent.sock".into(),
                     "unix:///fixture/absent.sock".into(),
                     None,
+                    &crate::settings::Settings::default(),
                     cx,
                 )
             };

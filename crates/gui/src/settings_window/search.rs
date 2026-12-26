@@ -183,9 +183,11 @@ pub const ROWS: &[Row] = &[
     row(INTERFACE, Some("Quick Terminal"), "Shortcut", "Record Shortcut · Not on Linux yet"),
     row(INTERFACE, Some("Quick Terminal"), "Host", "This Computer or a remote host on the next open"),
     row(INTERFACE, Some("Quick Terminal"), "Close when focus is lost", "Hide the window without closing the session"),
-    row(INTERFACE, Some("Quick Terminal Window"), "Open on", "Display containing mouse · Not on Linux yet"),
+    row(INTERFACE, Some("Quick Terminal Window"), "Open on", "Display containing mouse or Primary display · X11 only")
+        .with_keywords(&["monitor", "pointer"]),
     row(INTERFACE, Some("Quick Terminal Window"), "Toolbar", "Drag the window, open commands or hide it"),
-    row(INTERFACE, Some("Quick Terminal Window"), "Pin to", "Off · Not on Linux yet"),
+    row(INTERFACE, Some("Quick Terminal Window"), "Pin to", "Off, Top, Bottom, Left or Right edge · X11 only")
+        .with_keywords(&["window placement"]),
     row(
         INTERFACE,
         Some("Quick Terminal Window"),
@@ -1276,12 +1278,23 @@ mod tests {
         let disabled: Vec<_> = body.split(".disabled_row(").skip(1).filter_map(first_literal).collect();
         let labels = labels_on(INTERFACE);
         for hit in &hits {
-            let unavailable = !matches!(hit.title.as_str(), "Host" | "Close when focus is lost" | "Toolbar");
+            let unavailable =
+                !matches!(hit.title.as_str(), "Host" | "Close when focus is lost" | "Open on" | "Toolbar" | "Pin to");
             assert_eq!(disabled.contains(&hit.mark), unavailable, "{}", hit.title);
             assert_eq!(hit.detail.contains("Not on Linux yet"), unavailable, "{}", hit.title);
             assert_eq!(labels.iter().filter(|label| **label == hit.mark).count(), 1);
         }
         assert!(!body.contains("\"Width\"") && !body.contains("\"Height\""));
+    }
+
+    #[test]
+    fn quick_terminal_placement_search_names_the_choices_and_platform_limit() {
+        for (query, mark) in [("primary display", "Open on"), ("monitor", "Open on"), ("right edge", "Pin to")] {
+            let hits = results(query, &default_shortcuts(), Some(Section::Interface));
+            let hit = hits.iter().find(|hit| hit.mark == mark).unwrap();
+            assert_eq!(hit.crumb, Some("Quick Terminal Window"));
+            assert!(hit.detail.contains("X11 only"));
+        }
     }
 
     #[test]

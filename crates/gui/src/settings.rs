@@ -161,9 +161,9 @@ pub use activity::{ActivityKind, ActivityRule, SoundChoice};
 pub use choices::{
     AnimationStyle, BlinkSpeed, BoldBright, CharacterSpacingUnit, ClosePolicy, ColorScheme, CustomSchemes, Fade,
     FontFace, FontStyle, HeaderMode, HighlightAnimation, HighlightColor, IconStyle, LastTabClosing, LinkHandling,
-    MinimizedFloatCorner, NotificationPosition, PanePaddingColor, PaneProgress, PaneStyle, RenderBoldItalic,
-    SelectionColorSource, ShellIconTheme, SidebarSwipeMode, SidebarTextSize, TabIconColor, TerminalAnchoring,
-    TerminalCursorStyle, TerminalFontWeight, ToolbarBehavior, ToolbarLayout,
+    MinimizedFloatCorner, NotificationPosition, PanePaddingColor, PaneProgress, PaneStyle, QuickTerminalDisplay,
+    QuickTerminalPin, RenderBoldItalic, SelectionColorSource, ShellIconTheme, SidebarSwipeMode, SidebarTextSize,
+    TabIconColor, TerminalAnchoring, TerminalCursorStyle, TerminalFontWeight, ToolbarBehavior, ToolbarLayout,
 };
 pub(crate) use hosts::same_question_address;
 pub use hosts::{HostIcon, QuickTerminalHost, RemoteHost};
@@ -299,6 +299,8 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "preserve_sidebar_width",
     "quick_terminal_close_on_blur",
     "quick_terminal_host",
+    "quick_terminal_open_on",
+    "quick_terminal_pin_to",
     "quick_terminal_toolbar",
     "recent_paths",
     "remote_control",
@@ -428,6 +430,8 @@ pub struct Settings {
     pub pane_style: PaneStyle,
     pub quick_terminal_host: QuickTerminalHost,
     pub quick_terminal_close_on_blur: bool,
+    pub quick_terminal_open_on: QuickTerminalDisplay,
+    pub quick_terminal_pin_to: QuickTerminalPin,
     pub animation_style: AnimationStyle,
     pub icon_style: IconStyle,
     pub tabs_fill_space: bool,
@@ -596,6 +600,8 @@ impl Default for Settings {
             pane_style: PaneStyle::default(),
             quick_terminal_host: QuickTerminalHost::Local,
             quick_terminal_close_on_blur: true,
+            quick_terminal_open_on: QuickTerminalDisplay::default(),
+            quick_terminal_pin_to: QuickTerminalPin::default(),
             animation_style: AnimationStyle::default(),
             icon_style: IconStyle::default(),
             tabs_fill_space: false,
@@ -767,6 +773,10 @@ impl Settings {
         }
         s.quick_terminal_close_on_blur =
             v["quick_terminal_close_on_blur"].as_bool().unwrap_or(s.quick_terminal_close_on_blur);
+        s.quick_terminal_open_on =
+            v["quick_terminal_open_on"].as_str().and_then(QuickTerminalDisplay::parse).unwrap_or_default();
+        s.quick_terminal_pin_to =
+            v["quick_terminal_pin_to"].as_str().and_then(QuickTerminalPin::parse).unwrap_or_default();
         s.animation_style = v["animation_style"].as_str().and_then(AnimationStyle::parse).unwrap_or_default();
         s.icon_style = v["icon_style"].as_str().and_then(IconStyle::parse).unwrap_or_default();
         s.tabs_fill_space = v["tabs_fill_space"].as_bool().unwrap_or(s.tabs_fill_space);

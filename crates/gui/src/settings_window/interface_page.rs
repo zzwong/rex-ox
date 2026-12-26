@@ -12,8 +12,8 @@ use crate::icons::{IconName, compact};
 
 use crate::{
     settings::{
-        ClosePolicy, IconStyle, LastTabClosing, QuickTerminalHost, Settings, SidebarSwipeMode, SidebarTextSize,
-        ToolbarBehavior, ToolbarLayout,
+        ClosePolicy, IconStyle, LastTabClosing, QuickTerminalDisplay, QuickTerminalHost, QuickTerminalPin, Settings,
+        SidebarSwipeMode, SidebarTextSize, ToolbarBehavior, ToolbarLayout,
     },
     theme::{Theme, color},
 };
@@ -670,15 +670,59 @@ impl SettingsWindow {
             )
             .into_any_element(),
         ];
+        let (display, display_help, pin, pin_help) = if cx.compositor_name() == "X11" {
+            let open_on = self.data.quick_terminal_open_on;
+            let open_menu = self.menu_is_open("if-quick-display").then(|| {
+                enum_dropdown(
+                    self,
+                    "if-quick-display-menu",
+                    QuickTerminalDisplay::ALL,
+                    open_on,
+                    theme,
+                    cx,
+                    |sw, value| {
+                        sw.data.quick_terminal_open_on = value;
+                    },
+                )
+            });
+            let pin_to = self.data.quick_terminal_pin_to;
+            let pin_menu = self.menu_is_open("if-quick-pin").then(|| {
+                enum_dropdown(self, "if-quick-pin-menu", QuickTerminalPin::ALL, pin_to, theme, cx, |sw, value| {
+                    sw.data.quick_terminal_pin_to = value;
+                })
+            });
+            (
+                kit::dropdown(
+                    self.popup_trigger(
+                        "if-quick-display-btn",
+                        "Open on",
+                        open_on.label(),
+                        "if-quick-display",
+                        theme,
+                        cx,
+                    ),
+                    open_menu,
+                )
+                .into_any_element(),
+                "Request a display for the next open.".to_owned(),
+                kit::dropdown(
+                    self.popup_trigger("if-quick-pin-btn", "Pin to", pin_to.label(), "if-quick-pin", theme, cx),
+                    pin_menu,
+                )
+                .into_any_element(),
+                "Request a starting edge on the display.".to_owned(),
+            )
+        } else {
+            (
+                kit::disabled_popup("if-quick-display", "Open on", "Automatic", theme).into_any_element(),
+                kit::disabled_subtitle(Some("Wayland chooses the display.")),
+                kit::disabled_popup("if-quick-pin", "Pin to", "Off", theme).into_any_element(),
+                kit::disabled_subtitle(Some("Wayland chooses the window position.")),
+            )
+        };
         let opacity = format!("{:.0}% opacity", self.data.opacity * 100.0);
         let window_rows = vec![
-            self.disabled_row(
-                "Open on",
-                Some("Wayland chooses the display."),
-                kit::disabled_popup("if-quick-display", "Open on", "Display containing mouse", theme),
-                theme,
-            )
-            .into_any_element(),
+            self.row("Open on", Some(&display_help), display, theme).into_any_element(),
             self.row(
                 "Toolbar",
                 Some("Show a drag area and buttons for commands and hiding the window."),
@@ -696,8 +740,7 @@ impl SettingsWindow {
                 theme,
             )
             .into_any_element(),
-            self.disabled_row("Pin to", None, kit::disabled_popup("if-quick-pin", "Pin to", "Off", theme), theme)
-                .into_any_element(),
+            self.row("Pin to", Some(&pin_help), pin, theme).into_any_element(),
             self.disabled_row(
                 "Hide during screen sharing",
                 Some("Other apps can capture this window. Hide it before sharing your screen."),

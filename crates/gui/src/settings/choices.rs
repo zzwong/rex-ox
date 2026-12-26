@@ -259,6 +259,25 @@ str_enum! {
     }
 }
 
+str_enum! {
+    pub enum QuickTerminalDisplay {
+        #[default]
+        Mouse => ("mouse", "Display containing mouse"),
+        Primary => ("primary", "Primary display"),
+    }
+}
+
+str_enum! {
+    pub enum QuickTerminalPin {
+        #[default]
+        Off => ("off", "Off"),
+        Top => ("top", "Top"),
+        Bottom => ("bottom", "Bottom"),
+        Left => ("left", "Left"),
+        Right => ("right", "Right"),
+    }
+}
+
 /// The color of the edge around the focused pane: one of the swatches the
 /// Mac's page offers, the terminal's text color that older files chose from
 /// a popup, or any other color a file names.
