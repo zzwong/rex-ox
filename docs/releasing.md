@@ -245,7 +245,8 @@ Use this review for candidates and releases:
 
 If a job fails or an artifact expires, do not combine attempts or rerun
 signing alone. Start a new dispatch and review and approve again. If tag
-CI was rerun, wait for the new attempt to start before dispatching again.
+CI fails, rerun all its jobs, not only the failed ones. Wait for the new
+attempt to start before dispatching again.
 If the source changes, use a new tag. For a version tag, choose a new
 version. If a Debian qualification row fails, read the job log. It names
 the failing row or evidence file and, when a guest exits with an error,

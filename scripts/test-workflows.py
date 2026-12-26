@@ -403,15 +403,89 @@ fi
 
     def test_ci_is_read_only_and_never_skips_a_required_job(self):
         text = CI.read_text()
-        self.assertNotRegex(text, r"(?m)^    if:")  # Scope skips steps, not required jobs.
+        checks, dependencies = text.split("\n  checks:\n", 1)[1].split("\n  dependencies:\n", 1)
+        self.assertIn("    needs: [plan, rust]\n    if: always()\n", checks)
+        self.assertIn('        run: echo "$PART=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"\n', text)
+        self.assertNotRegex(dependencies, r"(?m)^    if:")
+        self.assertIn("    strategy:\n      fail-fast: false\n", text)
         self.assertIn("permissions:\n  contents: read\n", text)
         # The required job carries the replay, so a vendor change cannot merge without it.
         self.assertIn("run: sh scripts/verify-vendor-replay.sh --fetch\n", text)
 
+    def test_unconditional_builds_plan_without_a_checkout(self):
+        plan = CI.read_text().split("\n  plan:\n", 1)[1].split("\n  rust:\n", 1)[0]
+        step = plan.split("      - name: what changed\n", 1)[1].split("\n      - ", 1)[0]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "output"
+                env = dict(GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=str(output))
+                run(["bash", "-eo", "pipefail", "-c", script], env, cwd=directory, check=True)
+                scope = run(["scripts/ci.sh", "scope"], env, cwd=ROOT, check=True, capture_output=True, text=True)
+                expected = [line for line in scope.stdout.splitlines() if line.startswith(("scope=", "replay="))]
+                self.assertEqual(output.read_text().splitlines(), expected)
+
+    def test_checks_require_every_selected_part(self):
+        checks = CI.read_text().split("\n  checks:\n", 1)[1].split("\n  dependencies:\n", 1)[0]
+        script = textwrap.dedent(checks.split("        run: |\n", 1)[1])
+
+        def gate(scope, rust, parts, plan="success", ref="refs/heads/main", attempt="1"):
+            env = dict(PLAN=plan, CHECK_SCOPE=scope, RUST=rust, PARTS=json.dumps(parts),
+                       GITHUB_REF=ref, GITHUB_RUN_ATTEMPT=attempt)
+            return run(["bash", "-eo", "pipefail", "-c", script], env, capture_output=True).returncode
+
+        for scope in ("docs", "lab", "advisories"):
+            self.assertEqual(gate(scope, "skipped", {}), 0)
+            self.assertNotEqual(gate(scope, "failure", {}), 0)
+        self.assertNotEqual(gate("", "skipped", {}), 0)
+        for scope in ("tui", "full"):
+            parts = dict.fromkeys(["lint", "workspace"], "1")
+            if scope == "full":
+                parts.update(dict.fromkeys(["atlas", "gui-1", "gui-2", "gui-3", "gui-4"], "1"))
+            self.assertEqual(gate(scope, "success", parts), 0)
+            for result in ("failure", "cancelled", "skipped"):
+                self.assertNotEqual(gate(scope, result, parts), 0)
+                self.assertNotEqual(gate(scope, "success", parts, result), 0)
+            for part in parts:
+                incomplete = parts.copy()
+                del incomplete[part]
+                self.assertNotEqual(gate(scope, "success", incomplete), 0)
+                self.assertNotEqual(gate(scope, "success", parts | {part: ""}), 0)
+                # Rerunning one part is enough on a branch, but a tag needs one complete attempt.
+                rerun = parts | {part: "2"}
+                self.assertEqual(gate(scope, "success", rerun, attempt="2"), 0)
+                self.assertNotEqual(gate(scope, "success", rerun, ref="refs/tags/v1.2.3", attempt="2"), 0)
+            complete = dict.fromkeys(parts, "12")
+            self.assertEqual(gate(scope, "success", complete, ref="refs/tags/v1.2.3", attempt="12"), 0)
+            self.assertNotEqual(gate(scope, "success", complete, ref="refs/tags/v1.2.3", attempt="2"), 0)
+
+    def test_rust_steps_and_failures(self):
+        step = CI.read_text().split("      - name: Run the selected checks\n", 1)[1].split("\n      - ", 1)[0]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as directory:
+            check = Path(directory) / "scripts/check.sh"
+            check.parent.mkdir()
+            check.write_text('#!/bin/sh\necho "$*"\nif [ "$1" = "$FAIL" ]; then exit 23; fi\n')
+            check.chmod(0o755)
+            for scope in ("tui", "full"):
+                lint = ["scope-inputs", f"fmt {scope}", "tui-check", f"clippy {scope}"]
+                commands = {"lint": lint, "workspace": ["test tui"]}
+                if scope == "full":
+                    lint.insert(0, "vendored")
+                    commands["workspace"] = ["test-other"]
+                    for part in ("atlas", "gui-1", "gui-2", "gui-3", "gui-4"):
+                        commands[part] = [part]
+                for part, expected in commands.items():
+                    for fail in ("", *expected):
+                        env = dict(PART=part, CHECK_SCOPE=scope, FAIL=fail.partition(" ")[0], TEST_JOBS="4")
+                        result = run(["bash", "-eo", "pipefail", "-c", script], env, cwd=directory,
+                                     capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 23 if fail else 0, result.stderr)
+                        if not fail:
+                            self.assertEqual(result.stdout.splitlines(), expected)
+
     def test_scoped_checks_cover_release_docs_and_the_standalone_tui(self):
-        checks, dependencies = CI.read_text().split("\n  dependencies:\n", 1)
-        self.assertIn("        if: steps.scope.outputs.code != 'false'\n"
-                      "        run: scripts/check.sh tui-check\n", checks)
+        _, dependencies = CI.read_text().split("\n  dependencies:\n", 1)
         self.assertIn("        if: steps.scope.outputs.scope == 'docs' || steps.scope.outputs.scope == 'lab' || "
                       "steps.scope.outputs.scope == 'tui'\n"
                       "        run: >-\n"

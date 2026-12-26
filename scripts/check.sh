@@ -66,8 +66,17 @@ run_step() {
         tui-check) cargo check --locked -p rex-tui --bin rex-tui ;;
         clippy) cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings ;;
         atlas) cargo test "${test_args[@]}" -p rex-gui --features terminal-bench-atlas --test atlas_stats ;;
-        test)
-            nextest
+        gui-1|gui-2|gui-3|gui-4)
+            # Split code generation more finely for the large GUI test binary.
+            nextest --config profile.test.package.rex-gui.codegen-units=512 --bin rex-gui --partition "hash:${1#gui-}/4"
+            ;;
+        test|test-other)
+            if [[ $1 == test-other ]]; then
+                # Keep workspace feature resolution without compiling the GUI unit test binary.
+                nextest --lib --bin rex-tui --test '*'
+            else
+                nextest
+            fi
             if [[ $scope == full ]]; then
                 cargo test "${test_args[@]}" --workspace --test startup
             fi

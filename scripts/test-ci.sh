@@ -296,6 +296,14 @@ check_test_commands() {
 tui_nextest='nextest run --config .github/ci-test.toml --locked -p rex-core -p rex-tui -j 24'
 check_test_commands 0 "$cargo_calls" test full
 check_test_commands 23 "$nextest_call" test full
+for shard in 1 2 3 4; do
+    gui_call="$nextest_call --config profile.test.package.rex-gui.codegen-units=512 --bin rex-gui --partition hash:$shard/4"
+    check_test_commands 0 "$gui_call" "gui-$shard"
+    check_test_commands 23 "$gui_call" "gui-$shard"
+done
+other_call="$nextest_call --lib --bin rex-tui --test *"
+check_test_commands 0 "$other_call${cargo_calls#"$nextest_call"}" test-other
+check_test_commands 23 "$other_call" test-other
 check_test_commands 0 "$tui_nextest
 test --config .github/ci-test.toml --locked --doc -p rex-core -p rex-tui" test tui
 check_test_commands 23 "$tui_nextest" test tui
@@ -313,9 +321,42 @@ check_target_build_jobs() {
         failures=$((failures + 1))
     fi
 }
-check_target_build_jobs '' 1
+RUNNER_ENVIRONMENT=github-hosted check_target_build_jobs '' 4
+RUNNER_ENVIRONMENT=repository check_target_build_jobs '' 1
 check_target_build_jobs rex-ox-lab-target-v1-primary 4
 check_target_build_jobs rex-ox-lab-target-v1-fallback 4
+
+# Count the old key format and fallback restores against the same budget.
+allowed=$(scripts/ci.sh cache-budget <<'JSON'
+{"total_count":5,"actions_caches":[
+    {"key":"rex-ox-github-hosted-target-v2-one","size_in_bytes":1700000000},
+    {"key":"rex-ox-github-hosted-target-v3-two","size_in_bytes":1700000000},
+    {"key":"rex-ox-debs-image","size_in_bytes":40000000},
+    {"key":"rex-ox-github-hosted-vt-v1-one","size_in_bytes":50000001},
+    {"key":"other-cache","size_in_bytes":1000}]}
+JSON
+)
+[ "$allowed" = 'debs=true' ]
+allowed=$(echo '{"total_count":0,"actions_caches":[]}' | scripts/ci.sh cache-budget)
+[ "$allowed" = 'target=true
+debs=true
+vt=true' ]
+[ -z "$(echo '{"total_count":101,"actions_caches":[]}' | scripts/ci.sh cache-budget)" ]
+echo 'ok   cache budget limits size and generation count and rejects a partial inventory'
+
+# A client release does not replace the dependency cache. A dependency update does.
+write_graph() {
+    printf '[workspace.package]\nversion = "%s"\n' "$1" >Cargo.toml
+    printf '[[package]]\nname = "rex-core"\nversion = "%s"\n' "$1" >Cargo.lock
+    printf '[[package]]\nname = "example"\nversion = "%s"\nsource = "registry"\n' "$2" >>Cargo.lock
+}
+write_graph 1 2
+first=$(scripts/ci.sh target-key)
+write_graph 2 2
+[ "$(scripts/ci.sh target-key)" = "$first" ]
+write_graph 2 3
+[ "$(scripts/ci.sh target-key)" != "$first" ]
+echo 'ok   dependency cache ignores only workspace version changes'
 
 # The hosted image keeps Ubuntu's sources in a deb822 file that takes its
 # mirrors from a list beside them, next to its own third-party sources. The
@@ -345,7 +386,7 @@ export MISSING_PACKAGE=cmake
 export APT_LOG="$scratch/apt.log"
 cat >"$scratch/bin/dpkg-query" <<'EOF'
 #!/bin/sh
-case $* in *"$MISSING_PACKAGE") exit 1 ;; esac
+case $* in *"$MISSING_PACKAGE") grep -qx local-install "$APT_LOG" || exit 1 ;; esac
 printf 'install ok installed\n'
 EOF
 cat >"$scratch/bin/sudo" <<'EOF'
@@ -430,6 +471,9 @@ case $1 in
             *" --download-only $MISSING_PACKAGE ")
                 [ "$limit" = 8m ] || exit 2
                 echo download >>"$APT_LOG"
+                if [ -n "${CI_DEB_DIR:-}" ]; then
+                    echo fixture >"$CI_DEB_DIR/$MISSING_PACKAGE.deb"
+                fi
                 [ "${STALL:-}" != always ] || exit 124
                 [ "${STALL:-}" != once ] || [ "$(grep -c '^download$' "$APT_LOG")" -gt 1 ] || exit 124
                 ;;
@@ -440,8 +484,13 @@ case $1 in
         esac
         ;;
     apt-get)
-        [ "$*" = "apt-get install -y --no-install-recommends --no-download $MISSING_PACKAGE" ] || exit 2
-        echo install >>"$APT_LOG"
+        case "$*" in
+            "apt-get -o Dir::Cache::archives=${CI_DEB_DIR:-/var/cache/apt/archives} install -y --no-install-recommends --no-download $MISSING_PACKAGE")
+                echo install >>"$APT_LOG" ;;
+            "apt-get install -y --no-install-recommends --no-download ${CI_DEB_DIR:-}/$MISSING_PACKAGE.deb")
+                echo local-install >>"$APT_LOG" ;;
+            *) exit 2 ;;
+        esac
         ;;
     *) exit 2 ;;
 esac
@@ -464,6 +513,12 @@ check_packages() {
 ubuntu_fetch='update:archive.ubuntu.com+azure.archive.ubuntu.com+security.ubuntu.com'
 retried_fetch='update:us.archive.ubuntu.com'
 check_packages never 0 "$ubuntu_fetch download install"
+export CI_DEB_DIR="$scratch/debs"
+check_packages cold 0 "$ubuntu_fetch download install"
+check_packages warm 0 local-install
+echo damaged >>"$CI_DEB_DIR/$MISSING_PACKAGE.deb"
+check_packages corrupt 1 ''
+unset CI_DEB_DIR
 MISSING_PACKAGE=bubblewrap check_packages never 0 "$ubuntu_fetch download install" scripts
 check_packages once 0 "$ubuntu_fetch download rewrite $retried_fetch download install"
 check_packages always 124 "$ubuntu_fetch download rewrite $retried_fetch download"
