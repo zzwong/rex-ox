@@ -169,6 +169,93 @@ fn quick_toolbar_reserves_one_top_row_only_in_the_quick_window() {
 }
 
 #[test]
+fn quick_toolbar_keyboard_navigation_activates_both_buttons() {
+    use gpui_kit::{AppContext as _, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput};
+
+    fixture("quick_toolbar_keyboard_navigation_activates_both_buttons", |main, app| {
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        focus(quick, app);
+        app.update(|cx| {
+            crate::workspace::bind_keys(cx);
+            quick
+                .update(cx, |ws, _, cx| {
+                    ws.settings.quick_terminal_toolbar = true;
+                    ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        let key = |app: &mut TestApp, name, down| {
+            let keystroke = Keystroke::parse(name).unwrap();
+            let event = if down {
+                PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
+            } else {
+                PlatformInput::KeyUp(KeyUpEvent { keystroke })
+            };
+            app.update(|cx| cx.update_window(quick.into(), |_, window, cx| window.dispatch_event(event, cx)).unwrap());
+        };
+        let focused_button = |app: &mut TestApp| {
+            app.update(|cx| {
+                quick
+                    .update(cx, |ws, window, cx| {
+                        assert!(ws.toolbar.focus.contains_focused(window, cx));
+                        assert!(!ws.toolbar.focus.is_focused(window));
+                        window.focused(cx).unwrap()
+                    })
+                    .unwrap()
+            })
+        };
+        app.update(|cx| {
+            quick
+                .update(cx, |ws, window, cx| {
+                    ws.command_in(Command::OpenPalette, window, cx);
+                    let palette = ws.palette.as_mut().unwrap();
+                    palette.input.update(cx, |input, cx| input.set_value("Focus Toolbar Tabs", window, cx));
+                    palette.refilter(cx);
+                    assert_eq!(palette.chosen(), Some(crate::palette::Action::Run(Command::FocusToolbarTabs)));
+                })
+                .unwrap();
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            quick
+                .update(cx, |ws, window, cx| {
+                    ws.palette_accept(window, cx);
+                    ws.run_pending(window, cx);
+                    assert!(ws.palette.is_none());
+                })
+                .unwrap();
+        });
+        let commands = focused_button(app);
+        key(app, "tab", true);
+        let hide = focused_button(app);
+        assert_ne!(hide, commands);
+        key(app, "shift-tab", true);
+        assert_eq!(focused_button(app), commands);
+
+        key(app, "enter", true);
+        assert!(app.update(|cx| quick.read(cx).unwrap().palette.is_none()));
+        key(app, "enter", false);
+        assert!(app.update(|cx| quick.read(cx).unwrap().palette.is_some()));
+        app.update(|cx| {
+            quick
+                .update(cx, |ws, window, cx| {
+                    ws.dismiss_palette(window, cx);
+                    ws.command_in(Command::FocusToolbarTabs, window, cx);
+                })
+                .unwrap();
+        });
+        key(app, "tab", true);
+        assert_eq!(focused_button(app), hide);
+        key(app, "space", true);
+        key(app, "space", false);
+        app.run_until_parked();
+        assert!(owner(app).is_none(), "Space activates Hide Quick Terminal");
+    });
+}
+
+#[test]
 fn quick_terminal_appearance_changes_only_quick_rendering_and_inherits_live() {
     use crate::{
         settings::{AnimationStyle, ColorScheme, PaneStyle},

@@ -8,6 +8,7 @@ mod local_shortcuts;
 mod lost_close;
 mod main_sequences;
 mod program_status;
+mod quick_toolbar;
 mod restart;
 mod script_question_routing;
 mod settings_actions;

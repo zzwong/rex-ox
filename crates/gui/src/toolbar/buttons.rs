@@ -152,6 +152,20 @@ impl Workspace {
             .on_mouse_down(MouseButton::Right, |ev, window, _| chrome::window_menu(window, ev))
             .child(div().truncate().child("Quick Terminal"));
         div()
+            .id("quick-toolbar")
+            .role(Role::Toolbar)
+            .aria_label("Quick Terminal toolbar")
+            .track_focus(&self.toolbar.focus)
+            .tab_group()
+            .on_key_down(cx.listener(|ws, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && ev.keystroke.modifiers == Modifiers::default() {
+                    ws.surface.focus.focus(window, cx);
+                }
+                // Let the button handle activation before stopping the press at the toolbar.
+                cx.stop_propagation();
+            }))
+            // A title-bar drag should leave the pane ready for typing.
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .flex()
             .flex_shrink_0()
             .items_center()

@@ -203,6 +203,9 @@ impl Render for Workspace {
         // where overlays it opens hang from: the strip's edge while the
         // toolbar is away, or the sidebar's top row while it is out.
         let quick_toolbar = !navigation && self.settings.quick_terminal_toolbar;
+        if !navigation && !quick_toolbar && self.toolbar.focus.contains_focused(window, cx) {
+            self.surface.focus.focus(window, cx);
+        }
         let bar_h = if quick_toolbar {
             TITLE_H
         } else if !navigation {
