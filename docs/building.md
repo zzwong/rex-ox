@@ -215,9 +215,8 @@ manual runs.
 Only `workspace` on a push to `main` saves caches. The Rust jobs share one
 `target/` entry per toolchain and set of dependency inputs. It includes
 builds for the TUI scope. Changing only the workspace version reuses the
-entry. The hosted runners also reuse Ubuntu packages for the same runner
-image and package setup script. On hosted machines with 16 GB of RAM,
-CI extracts `target/` in memory while Ubuntu installs packages on disk.
+entry. On hosted machines with 16 GB of RAM, CI extracts `target/` in
+memory while Ubuntu installs packages on disk.
 
 When dependencies change, CI can reuse the latest `target/` for the same
 Rust toolchain and rebuild the affected crates. A change to
@@ -225,11 +224,10 @@ Rust toolchain and rebuild the affected crates. A change to
 `libghostty-vt` cache depends on the library source, Zig version, target
 and CPU settings.
 
-CI budgets two entries each for `target/`, Ubuntu packages and
-`libghostty-vt`, or 4.9 GB in total. It counts older entries on `main`
-against each limit. If the inventory is unavailable or a budget is full,
-CI skips the affected saves. A later push can save a new entry once an
-old one expires.
+CI budgets two entries each for `target/` and `libghostty-vt`, or 4.6 GB
+in total. It counts older entries on `main` against each limit. If the
+inventory is unavailable or a budget is full, CI skips the affected saves.
+A later push can save a new entry once an old one expires.
 
 The scope input test checks Rust includes and Cargo paths against the
 workspace's known cross-directory inputs. If a build script or test starts

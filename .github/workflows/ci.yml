@@ -108,25 +108,6 @@ jobs:
           sudo swapon /ci-swapfile
           free -m
 
-      - name: Identify the hosted image
-        id: image
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [[ -n ${ImageVersion:-} ]]; then
-            echo "key=rex-ox-debs-$ImageOS-$ImageVersion-${{ hashFiles('scripts/ci.sh') }}" >> "$GITHUB_OUTPUT"
-            echo "CI_DEB_DIR=$RUNNER_TEMP/ci-debs" >> "$GITHUB_ENV"
-          fi
-
-      - name: Restore Ubuntu packages for this image
-        id: debs
-        if: steps.image.outputs.key != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          key: ${{ steps.image.outputs.key }}
-          path: |
-            ${{ runner.temp }}/ci-debs/*.deb
-            ${{ runner.temp }}/ci-debs/SHA256SUMS
-
       # Overlap the setup with cache restores.
       - name: start setup in the background
         run: |
@@ -223,20 +204,6 @@ jobs:
           else
             echo '::warning::Cache inventory unavailable; skipping saves.'
           fi
-          if [[ -n ${CI_DEB_DIR:-} && -f $CI_DEB_DIR/SHA256SUMS ]]; then
-            echo "packages=$(du -sb "$CI_DEB_DIR" | cut -f1)" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Save Ubuntu packages for this image
-        if: >-
-          steps.budget.outputs.debs == 'true' && steps.budget.outputs.packages != '' &&
-          steps.budget.outputs.packages < 140000000 && steps.debs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          key: ${{ steps.image.outputs.key }}
-          path: |
-            ${{ runner.temp }}/ci-debs/*.deb
-            ${{ runner.temp }}/ci-debs/SHA256SUMS
 
       - name: Build libghostty-vt
         if: steps.restore-vt.outputs.cache-hit != 'true'
