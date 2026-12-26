@@ -268,7 +268,8 @@ impl SettingsWindow {
                                     .pr(px(28.0) - resize_right)
                                     .py(px(16.0))
                                     .when(shortcuts_visible, |d| d.pt(px(0.0)))
-                                    .child(div().w_full().max_w(px(CONTENT_MAX_W)).pb(px(24.0)).child(body)),
+                                    .child(div().w_full().max_w(px(CONTENT_MAX_W)).pb(px(24.0)).child(body))
+                                    .map(|d| crate::kinetic::list(d, &detail_scroll)),
                             )
                             .child(detail_bar)
                             .children(tab_reveal),
@@ -627,7 +628,7 @@ impl SettingsWindow {
                         }),
                 ),
             )
-            .child(list_el)
+            .child(crate::kinetic::list(list_el, &self.page_list.scroll))
             .child(
                 scrollbars::vertical(&self.page_list.scroll, theme).on_press(cx.listener(Self::dismiss_menus_on_press)),
             )
@@ -930,6 +931,7 @@ fn settings_window_frame(
     insets: Edges<Pixels>,
     window: &mut Window,
 ) -> AnyElement {
+    let content = content.child(crate::kinetic::interruptions());
     let Decorations::Client { tiling } = decorations else {
         return content.into_any_element();
     };

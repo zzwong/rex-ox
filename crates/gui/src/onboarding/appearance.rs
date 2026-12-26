@@ -243,7 +243,7 @@ impl Workspace {
                 .size_full()
                 .min_w_0()
                 .child(follow)
-                .child(strip)
+                .child(crate::kinetic::horizontal(strip, &scroll))
                 .child(scrollbars::horizontal(&scroll, theme).id((ElementId::from(strip_id), "thumb")))
                 .into_any_element()
         } else {

@@ -277,7 +277,7 @@ impl DiagnosticsWindow {
             if observers.is_empty() {
                 menu = menu.child(kit::footnote("No sidebar observers in this workspace.", theme).px(px(8.0)));
             }
-            menu.into_any_element()
+            crate::kinetic::untracked(menu).into_any_element()
         });
         kit::dropdown(trigger, menu)
     }

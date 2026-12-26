@@ -63,7 +63,8 @@ impl Workspace {
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .pb(px(SIDE_INSET))
-            .children(rows);
+            .children(rows)
+            .map(|d| crate::kinetic::list(d, &scroll));
         div()
             .w(width)
             .when(expanded, |d| d.flex_1().mb(frame.bottom))

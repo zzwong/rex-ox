@@ -173,7 +173,7 @@ impl SettingsWindow {
             div()
                 .relative()
                 .m(-ring)
-                .child(body)
+                .child(crate::kinetic::list(body, &self.host_discovery.fields_scroll))
                 .child(super::scrollbars::vertical(&self.host_discovery.fields_scroll, theme))
                 .into_any_element()
         } else {

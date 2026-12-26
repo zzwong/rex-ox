@@ -248,7 +248,7 @@ impl SettingsWindow {
             .flex_col()
             .gap(px(6.0))
             .child(field)
-            .child(listing)
+            .child(crate::kinetic::list(listing, &self.default_folder_listing.scroll))
             .children(error.map(|err| div().text_size(px(11.5)).text_color(kit::error_ink(theme)).child(err)));
         let footer = div()
             .flex()

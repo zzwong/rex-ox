@@ -155,7 +155,8 @@ impl Render for ConfirmPrompt {
                         .p_2()
                         .text_sm()
                         .font_family(crate::stage::FONT_FAMILY)
-                        .child(self.preview.clone()),
+                        .child(self.preview.clone())
+                        .map(crate::kinetic::untracked_both),
                 )
                 .child(
                     div()

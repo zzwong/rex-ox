@@ -716,7 +716,8 @@ impl Workspace {
                                 .font_family(crate::stage::FONT_FAMILY)
                                 .text_size(px(12.0))
                                 .text_color(color(theme.text))
-                                .child(text),
+                                .child(text)
+                                .map(crate::kinetic::untracked_both),
                         )
                         .children(pending.error.clone().map(|error| {
                             let ink = theme.legible(theme.danger, [theme.raised]);

@@ -1216,6 +1216,7 @@ impl SettingsWindow {
         let theme_names_changed = self.data.theme_dark != next.theme_dark || self.data.theme_light != next.theme_light;
         let font_changed = next.font_family != self.data.font_family;
         let motion_changed = next.animation_style != self.data.animation_style;
+        crate::kinetic::configure(next.scroll_momentum, cx);
         let prev_hosts = std::mem::replace(&mut self.data, next).remote_hosts;
         if motion_changed {
             crate::scrollbars::follow_motion(self.data.animation_style, cx);

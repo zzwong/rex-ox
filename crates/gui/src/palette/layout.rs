@@ -41,12 +41,27 @@ impl Palette {
     }
 
     pub(super) fn visible(&self) -> usize {
-        self.list_layout().visible(self.first)
+        let layout = self.list_layout();
+        if self.clip_top > 0. {
+            layout.intersecting(self.first, self.clip_top, self.list_height)
+        } else {
+            layout.visible(self.first)
+        }
     }
 
     pub(super) fn fit_view(&mut self, viewport: Size<Pixels>, availability: CommandAvailability) {
+        if self.viewport != viewport {
+            self.reset_touch_scroll();
+        }
         self.viewport = viewport;
         self.availability = availability;
+        // Measuring a page visits every result. Reuse it for all input up to the next draw.
+        self.list_height = self.list_layout().viewport_height();
+        let layout = self.list_layout();
+        if self.clip_top > 0. && self.first < layout.max_first() && self.clip_top < (layout.height)(self.first) {
+            return;
+        }
+        self.clip_top = 0.;
         let layout = self.list_layout();
         // Only keyboard navigation pulls a heading into view with its row.
         self.first = if self.selected < self.shown.len() {
@@ -78,8 +93,40 @@ impl Palette {
         layout.keep_in_view(line, head.unwrap_or(first))
     }
 
-    /// Keeps fractional trackpad deltas until there is enough to scroll.
+    pub(super) fn reset_touch_scroll(&mut self) {
+        self.clip_top = 0.;
+        self.flick.stop();
+    }
+
+    pub(super) fn scroll_pixels(&mut self, by: f32, y: f32) -> bool {
+        if by == 0. || !by.is_finite() {
+            return false;
+        }
+        let layout = self.list_layout();
+        let (first, clip) = layout.move_pixels(self.first, self.clip_top, by);
+        if (first, clip) == (self.first, self.clip_top) {
+            self.flick.stop();
+            return false;
+        }
+        let count = if clip > 0. { layout.intersecting(first, clip, self.list_height) } else { layout.visible(first) };
+        let mut bottom = -clip;
+        let line = (first..first + count)
+            .find(|&line| {
+                bottom += (layout.height)(line);
+                bottom > y
+            })
+            .unwrap_or_else(|| first + count.saturating_sub(1));
+        self.first = first;
+        self.clip_top = clip;
+        self.scroll_rest = 0.;
+        self.selected = self.row_near(line);
+        self.keyboard_pointer = None;
+        true
+    }
+
+    /// Keep fractional wheel deltas until there is enough to scroll.
     pub(super) fn wheel(&mut self, rows: f32, y: f32) -> bool {
+        self.reset_touch_scroll();
         self.scroll_rest += rows;
         let whole = self.scroll_rest.trunc();
         if whole == 0.0 {
@@ -104,6 +151,7 @@ impl Palette {
     /// the field's.
     /// With `vim`, Ctrl+J and Ctrl+K move the highlight as well.
     pub(super) fn list_key(&mut self, k: &Keystroke, vim: bool) -> bool {
+        self.reset_touch_scroll();
         let ctrl = k.modifiers.control;
         let vim = super::vim_motion(k, vim);
         match k.key.as_str() {
@@ -211,6 +259,32 @@ impl<F: Fn(usize) -> f32> ListLayout<F> {
         self.len.checked_sub(1).map_or(0, |last| self.first_fitting_through(last))
     }
 
+    fn move_pixels(&self, first: usize, clip: f32, by: f32) -> (usize, f32) {
+        let end = self.max_first();
+        let mut line = first.min(end);
+        let mut top = clip + by;
+        while top < 0. && line > 0 {
+            line -= 1;
+            top += (self.height)(line);
+        }
+        while line < end && top >= (self.height)(line) {
+            top -= (self.height)(line);
+            line += 1;
+        }
+        (line, if line == end { 0. } else { top.max(0.) })
+    }
+
+    pub(super) fn intersecting(&self, first: usize, clip: f32, viewport: f32) -> usize {
+        let mut bottom = -clip;
+        (first..self.len)
+            .take_while(|&line| {
+                let visible = bottom < viewport;
+                bottom += (self.height)(line);
+                visible
+            })
+            .count()
+    }
+
     fn scroll(&self, first: usize, by: isize) -> usize {
         first.saturating_add_signed(by).min(self.max_first())
     }
@@ -271,7 +345,7 @@ pub(super) fn card_top_for(height: f32) -> f32 {
 /// top and its height. `None` when every row already fits.
 pub(super) fn thumb_geometry(
     total: usize,
-    first: usize,
+    first: f32,
     visible: usize,
     max_first: usize,
     list_h: f32,
@@ -281,7 +355,7 @@ pub(super) fn thumb_geometry(
     }
     let size = (visible as f32 / total as f32).clamp(0.0, 1.0);
     let h = (list_h * size).max(MIN_LENGTH).min(list_h);
-    let progress = first.min(max_first) as f32 / max_first as f32;
+    let progress = (first / max_first as f32).clamp(0., 1.);
     // The thumb travels the track less its own length, so it rests against
     // the bottom at the last row.
     let top = ((list_h - h) * progress).max(0.0);

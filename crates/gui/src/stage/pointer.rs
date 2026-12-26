@@ -429,7 +429,7 @@ impl Workspace {
             let finger = ev.source == ScrollSource::Pointer && gpui_linux::current_scroll_is_finger();
             if phase == DispatchPhase::Capture {
                 let _ = key.update(&this, cx, |ws, cx| {
-                    ws.surface.momentum.interrupt(ev, finger);
+                    ws.surface.momentum.interrupt(ev, finger, cx.background_executor().now());
                     ws.scroll_during_file_drag(cx);
                     ws.surface.title_hover.armed &= ev.delta.pixel_delta(px(1.0)) == Point::default();
                     ws.follow_title(&stage, window, cx);
@@ -1265,11 +1265,12 @@ impl Workspace {
         };
         if self.settings.scroll_momentum
             && route == ScrollRoute::Precise
-            && gpui_linux::current_scroll_is_finger()
+            && crate::kinetic::finger(ev)
             && matches!(ev.touch_phase, TouchPhase::Started | TouchPhase::Moved)
-            && matches!(ev.delta, ScrollDelta::Pixels(p) if p.y.abs() > p.x.abs())
+            && let delta = ev.delta.pixel_delta(line_h)
+            && delta.y.abs() > delta.x.abs()
         {
-            self.surface.momentum.observe(&block, wheel_delta(ev.delta, line_h), cx.background_executor().now());
+            self.surface.momentum.observe(&block, delta.y, cx.background_executor().now());
         }
         if effect.repaint && !self.surface.key.allows_stage_input() {
             t.refresh();

@@ -143,7 +143,7 @@ pub(super) fn host_menu_rows(host: &SidebarHost, configured: bool, disconnected:
         if host.is_local { "New Local Session" } else { "New Session on Host" },
         Command::Host(HostVerb::NewSession, Some(address.clone())),
     )
-    .icon(IconName::Plus);
+    .icon(crate::icons::NEW_SESSION);
     if host.is_local {
         return vec![new_session];
     }
@@ -616,7 +616,7 @@ impl Workspace {
                 .opacity(hover)
                 .text_color(color(theme.muted))
                 .hover(|s| s.bg(alpha(theme.text, 0.08)).text_color(color(theme.text)))
-                .child(compact(IconName::Plus))
+                .child(compact(crate::icons::NEW_SESSION))
                 .map(|d| hint_tip(d, new_id, new_session_label, None, false, theme))
                 .on_mouse_down(
                     MouseButton::Left,

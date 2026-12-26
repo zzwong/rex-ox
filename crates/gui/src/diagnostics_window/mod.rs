@@ -819,7 +819,12 @@ impl DiagnosticsWindow {
             .p(px(4.0))
             .min_w(px(180.0))
             .max_w(px(520.0))
-            .child(div().relative().child(rows).child(scrollbars::vertical(&self.target_scroll, theme)))
+            .child(
+                div()
+                    .relative()
+                    .child(crate::kinetic::list(rows, &self.target_scroll))
+                    .child(scrollbars::vertical(&self.target_scroll, theme)),
+            )
             .into_any_element()
     }
 
@@ -1295,7 +1300,8 @@ impl Render for DiagnosticsWindow {
                                     .pr(px(26.0) - resize_right)
                                     .pt(px(16.0))
                                     .pb(px(16.0) - resize_bottom)
-                                    .child(div().w_full().max_w(px(CONTENT_MAX_W)).pb(px(24.0)).child(body)),
+                                    .child(div().w_full().max_w(px(CONTENT_MAX_W)).pb(px(24.0)).child(body))
+                                    .map(|d| crate::kinetic::list(d, &self.scroll)),
                             )
                             .child(
                                 scrollbars::vertical(&self.scroll, &theme)

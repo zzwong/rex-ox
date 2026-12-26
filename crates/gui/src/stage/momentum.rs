@@ -1,80 +1,45 @@
 //! Only a finger lift after precise local scrolling can start a coast.
 
-use std::{
-    collections::VecDeque,
-    time::{Duration, Instant},
-};
-
-use gpui_kit::{App, ScrollDelta, ScrollEvent, TouchPhase, Window};
+use gpui_kit::{App, Pixels, ScrollEvent, TouchPhase, Window, px};
+use std::time::Instant;
 
 use super::{ScrollRoute, Workspace};
-use crate::{motion::Style, split::Placement};
-
-const SAMPLE_WINDOW: Duration = Duration::from_millis(50);
-const REST: Duration = Duration::from_millis(40);
-const MIN_ROWS_PER_SECOND: f64 = 20.0;
-const MAX_ROWS_PER_SECOND: f64 = 60.0;
-const DECAY_SECONDS: f64 = 0.08;
-const DURATION: Duration = Duration::from_millis(250);
+use crate::{kinetic::Flick, motion::Style, split::Placement};
 
 #[derive(Default)]
 pub(crate) struct Momentum {
     block: String,
-    samples: VecDeque<(Instant, f32)>,
-    coast: Option<Coast>,
-}
-
-struct Coast {
     focus: Option<String>,
-    start: Instant,
-    speed: f64,
-    distance: f64,
+    flick: Flick,
 }
 
 impl Momentum {
     #[cfg(test)]
     pub(super) fn running(&self) -> bool {
-        self.coast.is_some()
+        self.flick.running()
     }
 
     pub(crate) fn stop(&mut self) {
-        self.samples.clear();
-        self.coast = None;
+        self.flick.stop();
     }
 
-    pub(super) fn interrupt(&mut self, event: &ScrollEvent, finger: bool) {
-        self.coast = None;
-        if !finger
-            || matches!(event.touch_phase, TouchPhase::Started | TouchPhase::Cancelled)
-            || !matches!(event.delta, ScrollDelta::Pixels(p) if p.x.abs() <= p.y.abs())
+    pub(super) fn interrupt(&mut self, event: &ScrollEvent, finger: bool, now: Instant) {
+        let d = event.delta.pixel_delta(px(1.));
+        if !finger || event.touch_phase == TouchPhase::Cancelled || d.x.abs() > d.y.abs() {
+            self.stop();
+        } else if event.touch_phase == TouchPhase::Started
+            || (self.flick.running() && event.touch_phase == TouchPhase::Moved)
         {
-            self.samples.clear();
+            self.flick.sample(0., TouchPhase::Started, now);
         }
     }
 
-    pub(super) fn observe(&mut self, block: &str, rows: f32, now: Instant) {
-        if self.block != block || self.samples.back().is_some_and(|(_, last)| last.signum() != rows.signum()) {
-            self.samples.clear();
+    pub(super) fn observe(&mut self, block: &str, pixels: Pixels, now: Instant) {
+        if self.block != block {
+            self.stop();
             block.clone_into(&mut self.block);
         }
-        self.samples.push_back((now, rows));
-        while self.samples.front().is_some_and(|(at, _)| now.duration_since(*at) > SAMPLE_WINDOW) {
-            self.samples.pop_front();
-        }
-    }
-
-    fn launch_speed(&self, now: Instant) -> Option<f64> {
-        if now.duration_since(self.samples.back()?.0) > REST {
-            return None;
-        }
-        let rows: f64 = self
-            .samples
-            .iter()
-            .filter(|(at, _)| now.duration_since(*at) <= SAMPLE_WINDOW)
-            .map(|(_, rows)| f64::from(*rows))
-            .sum();
-        let speed = rows / SAMPLE_WINDOW.as_secs_f64();
-        (speed.abs() >= MIN_ROWS_PER_SECOND).then_some(speed.clamp(-MAX_ROWS_PER_SECOND, MAX_ROWS_PER_SECOND))
+        self.flick.sample(pixels.as_f32().into(), TouchPhase::Moved, now);
     }
 }
 
@@ -91,46 +56,48 @@ impl Workspace {
     }
 
     pub(super) fn lift_finger(&mut self, event: &ScrollEvent, now: Instant) -> bool {
-        let momentum = &mut self.surface.momentum;
-        let speed = momentum.launch_speed(now);
-        momentum.samples.clear();
-        let Some(speed) = speed else { return false };
-        let Some(block) = self.pane_at(event.position) else { return false };
-        if self.surface.momentum.block != block || !self.momentum_allowed(&block) {
+        if self.pane_at(event.position).as_deref() != Some(self.surface.momentum.block.as_str())
+            || !self.momentum_allowed(&self.surface.momentum.block)
+        {
+            self.surface.momentum.stop();
             return false;
         }
-        self.surface.momentum.coast =
-            Some(Coast { focus: self.stage_focused_block().map(str::to_owned), start: now, speed, distance: 0.0 });
-        true
+        self.surface.momentum.focus = self.stage_focused_block().map(str::to_owned);
+        self.surface.momentum.flick.lift(now, event.delta)
     }
 
     pub(super) fn advance_momentum(&mut self, placement: &Placement, window: &Window, cx: &App) {
-        let Some(mut coast) = self.surface.momentum.coast.take() else { return };
-        let block = &self.surface.momentum.block;
-        if self.stage_focused_block() != coast.focus.as_deref()
-            || placement.bounds_of(block).is_none()
-            || !self.momentum_allowed(block)
-        {
+        let momentum = &self.surface.momentum;
+        if !momentum.flick.running() {
             return;
         }
-        let elapsed = cx.background_executor().now().duration_since(coast.start);
-        // Integrating the decay bounds travel below five rows regardless of the frame rate.
-        let decay = (-elapsed.min(DURATION).as_secs_f64() / DECAY_SECONDS).exp();
-        let distance = coast.speed * DECAY_SECONDS * (1.0 - decay);
-        let delta = distance - coast.distance;
-        if delta != 0.0 {
-            let Some(mut term) = self.terminals.present(block) else { return };
+        if self.stage_focused_block() != momentum.focus.as_deref()
+            || placement.bounds_of(&momentum.block).is_none()
+            || !self.momentum_allowed(&momentum.block)
+        {
+            self.surface.momentum.stop();
+            return;
+        }
+        let Some(line_h) = self.surface.metrics.as_ref().map(|m| m.line_h.as_f32()) else {
+            self.surface.momentum.stop();
+            return;
+        };
+        let momentum = &mut self.surface.momentum;
+        let delta = momentum.flick.advance(cx.background_executor().now());
+        if delta != 0. {
+            let Some(mut term) = self.terminals.present(&momentum.block) else {
+                momentum.stop();
+                return;
+            };
             let position =
                 |t: &crate::term::Term| Some((t.pane.terminal()?.scrollbar().ok()?.offset, t.fraction_bits()));
             let before = position(&term);
-            term.smooth_scroll(delta);
+            term.smooth_scroll(delta / f64::from(line_h));
             if position(&term) == before {
-                return;
+                momentum.stop();
             }
-            coast.distance = distance;
         }
-        if elapsed < DURATION && coast.speed.abs() * decay >= 2.0 {
-            self.surface.momentum.coast = Some(coast);
+        if momentum.flick.running() {
             window.request_animation_frame();
         }
     }

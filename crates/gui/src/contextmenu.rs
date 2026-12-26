@@ -765,26 +765,34 @@ impl Workspace {
             }])
             .text_size(px(13.0))
             .child(
-                div().id("context-menu-scroll").h(px(scroll_height)).overflow_y_scroll().track_scroll(&scroll).child(
-                    div()
-                        .relative()
-                        .h(content_height)
-                        .pt(px(PAD_Y))
-                        .when_some(selected, |d, _| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .top(px(hy - 1.0))
-                                    .left(px(INSET - 1.0))
-                                    .right(px(INSET - 1.0))
-                                    .h(px(ITEM_H))
-                                    .rounded(px(6.0))
-                                    .bg(wash)
-                                    .when(theme.high_contrast, |d| d.shadow(vec![crate::toolbar::focus_inset(theme)])),
-                            )
-                        })
-                        .children(rows),
-                ),
+                div()
+                    .id("context-menu-scroll")
+                    .h(px(scroll_height))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .child(
+                        div()
+                            .relative()
+                            .h(content_height)
+                            .pt(px(PAD_Y))
+                            .when_some(selected, |d, _| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(hy - 1.0))
+                                        .left(px(INSET - 1.0))
+                                        .right(px(INSET - 1.0))
+                                        .h(px(ITEM_H))
+                                        .rounded(px(6.0))
+                                        .bg(wash)
+                                        .when(theme.high_contrast, |d| {
+                                            d.shadow(vec![crate::toolbar::focus_inset(theme)])
+                                        }),
+                                )
+                            })
+                            .children(rows),
+                    )
+                    .map(|d| crate::kinetic::list(d, &scroll)),
             )
             .map(|d| crate::bounds::watching(d, "context-menu"));
         // A press outside the card closes it and goes no further, as a

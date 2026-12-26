@@ -127,7 +127,15 @@ impl Workspace {
             .id(SharedString::from(format!("status-card:{}", hover.key)))
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(heading(tab.title.clone(), None, theme, 12.5).opacity(show))
-            .child(div().id("status-rows").flex_1().min_h_0().overflow_y_scroll().child(body.opacity(show)));
+            .child(
+                div()
+                    .id("status-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body.opacity(show))
+                    .map(crate::kinetic::untracked),
+            );
         Some((bounds, card.into_any_element()))
     }
 }

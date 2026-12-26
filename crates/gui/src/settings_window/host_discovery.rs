@@ -261,7 +261,7 @@ impl SettingsWindow {
                     .relative()
                     .when(self.host_discovery.cursor.is_some(), |list| list.track_focus(focus))
                     .on_key_down(cx.listener(Self::tailnet_key))
-                    .child(rows)
+                    .child(crate::kinetic::list(rows, &self.host_discovery.scroll))
                     .child(super::scrollbars::vertical(&self.host_discovery.scroll, theme)),
             );
         }

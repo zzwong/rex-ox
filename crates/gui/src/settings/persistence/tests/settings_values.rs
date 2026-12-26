@@ -389,40 +389,40 @@ fn cycling_across_hosts_requires_an_explicit_opt_in() {
 }
 
 #[test]
-fn smooth_scrolling_defaults_off_and_merges_with_other_edits() {
+fn smooth_scrolling_defaults_on_and_merges_with_other_edits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     let base = Settings::load_from_path(&path);
-    assert!(!base.smooth_scrolling);
-    assert!(!Settings::parse(r#"{"smooth_scrolling":"true"}"#).smooth_scrolling);
+    assert!(base.smooth_scrolling);
+    assert!(Settings::parse(r#"{"smooth_scrolling":"false"}"#).smooth_scrolling);
 
-    let enabled = Settings { smooth_scrolling: true, ..base.clone() };
-    enabled.save_changes_to_path(&base, &path).unwrap();
-    assert_eq!(read_root_checked(&path).unwrap()["smooth_scrolling"], true);
-    assert_eq!(Settings::load_from_path(&path), enabled);
+    let disabled = Settings { smooth_scrolling: false, ..base.clone() };
+    disabled.save_changes_to_path(&base, &path).unwrap();
+    assert_eq!(read_root_checked(&path).unwrap()["smooth_scrolling"], false);
+    assert_eq!(Settings::load_from_path(&path), disabled);
 
     let stale = Settings { font_size: Some(14.0), ..base.clone() };
     let merged = stale.save_changes_to_path(&base, &path).unwrap();
-    assert!(merged.smooth_scrolling);
+    assert!(!merged.smooth_scrolling);
     assert_eq!(merged.font_size, Some(14.0));
 
-    base.save_changes_to_path(&enabled, &path).unwrap();
+    base.save_changes_to_path(&disabled, &path).unwrap();
     assert!(!read_root_checked(&path).unwrap().contains_key("smooth_scrolling"));
     let reloaded = Settings::load_from_path(&path);
-    assert!(!reloaded.smooth_scrolling);
+    assert!(reloaded.smooth_scrolling);
     assert_eq!(reloaded.font_size, Some(14.0));
 }
 
 #[test]
-fn touchpad_momentum_is_an_independent_opt_in() {
+fn touchpad_momentum_can_be_disabled_independently() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     let base = Settings::parse(r#"{"smooth_scrolling":true}"#);
-    assert!(!base.scroll_momentum);
-    let enabled = Settings { scroll_momentum: true, ..base.clone() };
-    enabled.save_changes_to_path(&Settings::default(), &path).unwrap();
-    assert_eq!(Settings::load_from_path(&path), enabled);
-    base.save_changes_to_path(&enabled, &path).unwrap();
+    assert!(base.scroll_momentum);
+    let disabled = Settings { scroll_momentum: false, ..base.clone() };
+    disabled.save_changes_to_path(&Settings::default(), &path).unwrap();
+    assert_eq!(Settings::load_from_path(&path), disabled);
+    base.save_changes_to_path(&disabled, &path).unwrap();
     assert!(!read_root_checked(&path).unwrap().contains_key("scroll_momentum"));
     assert_eq!(Settings::load_from_path(&path), base);
 }

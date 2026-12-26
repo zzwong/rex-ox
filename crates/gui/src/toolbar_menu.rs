@@ -22,7 +22,7 @@ const PANE_HEADERS: &str = "client.setting.interface.panes.headers";
 /// The toolbar menu's rows, with the keys the user's bindings give them.
 pub fn menu(keys: &Keymap) -> Vec<Entry> {
     vec![
-        Entry::item("New Tab", Command::NewTab).icon(IconName::Plus).hint(keys.hint(&Command::NewTab)),
+        Entry::item("New Tab", Command::NewTab).icon(crate::icons::NEW_TAB).hint(keys.hint(&Command::NewTab)),
         Entry::Separator,
         Entry::item("Rename Session…", Command::RenameSession)
             .icon(IconName::Pencil)
@@ -32,7 +32,7 @@ pub fn menu(keys: &Keymap) -> Vec<Entry> {
             .hint(keys.hint(&Command::CloseSession)),
         Entry::Separator,
         Entry::item("New Session", Command::NewSession)
-            .icon(IconName::SquarePlus)
+            .icon(crate::icons::NEW_SESSION)
             .hint(keys.hint(&Command::NewSession)),
         Entry::item("Add Remote Host…", Command::OpenAddHostStep).icon(IconName::Globe),
         Entry::Separator,

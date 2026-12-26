@@ -287,6 +287,60 @@ fn sidebar_vertical_finger_scroll_moves_farther_than_wheel_input() {
 }
 
 #[::core::prelude::v1::test]
+fn sidebar_coasts_after_lift_but_not_after_a_click_or_with_motion_off() {
+    use gpui_kit::{ScrollSource, TouchPhase, with_finger_pointer_scroll};
+    with_test_native_input_workspace(
+        module_path!(),
+        "sidebar_coasts_after_lift_but_not_after_a_click_or_with_motion_off",
+        |workspace, cx| {
+            let (scroll, _) = left_overflowing_sidebar(workspace, cx);
+            cx.update(|window, cx| {
+                window.activate_window();
+                cx.set_reduce_motion(false);
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            let at = scroll.bounds().center();
+            let send = |cx: &mut gpui_kit::VisualTestContext, phase, y| {
+                with_finger_pointer_scroll(|| {
+                    cx.simulate_event(ScrollEvent {
+                        position: at,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+                        modifiers: Default::default(),
+                        touch_phase: phase,
+                        source: ScrollSource::Pointer,
+                    })
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            };
+            let frame = |cx: &mut gpui_kit::VisualTestContext| {
+                cx.executor().advance_clock(std::time::Duration::from_millis(40));
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                scroll.offset().y
+            };
+            let flick = |cx: &mut gpui_kit::VisualTestContext| {
+                send(cx, TouchPhase::Started, -12.);
+                send(cx, TouchPhase::Moved, -16.);
+                send(cx, TouchPhase::Ended, 0.);
+                scroll.offset().y
+            };
+            let lift = flick(cx);
+            assert!(frame(cx) < lift - px(20.));
+            cx.simulate_click(point(px(1.), px(1.)), Default::default());
+            let held = scroll.offset().y;
+            assert_eq!(frame(cx), held);
+            cx.update(|_, cx| cx.set_reduce_motion(true));
+            assert_eq!(flick(cx), frame(cx));
+            cx.update(|_, cx| {
+                cx.set_reduce_motion(false);
+                crate::kinetic::configure(false, cx);
+            });
+            assert_eq!(flick(cx), frame(cx));
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
     with_test_native_input_workspace(
         module_path!(),
@@ -720,7 +774,7 @@ fn lit_rows(cx: &mut gpui_kit::VisualTestContext) -> Vec<usize> {
 /// A shown thumb on `scroll`'s track, in either its idle or its active colour.
 fn is_thumb(q: &Quad, scale: f32, scroll: Bounds<Pixels>) -> bool {
     let bounds = q.bounds.map(|p| px(p.0 / scale));
-    q.bounds.size.width == crate::scrollbar_style::WIDTH.scale(scale)
+    (crate::scrollbar_style::WIDTH..=crate::scrollbar_style::HOVER_WIDTH).contains(&bounds.size.width)
         && bounds.left() >= scroll.right() - super::scrollbars::TRACK_WIDTH
         && bounds.right() <= scroll.right()
         && q.background.as_solid().is_some_and(|c| c.a > 0.0)
@@ -1000,8 +1054,8 @@ fn tab_slot(scroll: &ScrollHandle, tab: usize) -> Bounds<Pixels> {
 fn sidebar_rows_inset_only_the_window_facing_edge() {
     use super::sidebar_row_insets;
 
-    assert_eq!(sidebar_row_insets(ToolbarLayout::Left), (px(8.0), px(0.0)));
-    assert_eq!(sidebar_row_insets(ToolbarLayout::Right), (px(0.0), px(8.0)));
+    assert_eq!(sidebar_row_insets(ToolbarLayout::Left), (px(12.0), px(0.0)));
+    assert_eq!(sidebar_row_insets(ToolbarLayout::Right), (px(0.0), px(12.0)));
 }
 
 #[::core::prelude::v1::test]

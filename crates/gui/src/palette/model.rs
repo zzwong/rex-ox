@@ -777,6 +777,7 @@ impl Palette {
     }
 
     fn refilter_query(&mut self, query: String, cx: &App) {
+        self.reset_touch_scroll();
         self.step.query.clone_from(&query);
         let mut typed_row = false;
         self.browse_hint = None;

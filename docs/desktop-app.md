@@ -1343,14 +1343,19 @@ wheel over a reflowed pane ends the reflow first. Turn it off under
 
 ### Scrolling terminal history
 
-In **Settings > Terminal > Scrolling**, turn on **Smooth scrolling** to
-scroll terminal history by pixels in the main window. By default, the
-view stops when you lift your fingers.
+Flick with two fingers to keep scrolling after you lift them. A faster
+flick travels farther. Flick again in the same direction to build speed,
+or scroll back, click or press a key to stop. This works in terminal
+history, the sidebar, the tab strip, Settings and pickers.
 
-On Wayland, turn on **Touchpad momentum** as well to coast after a fast
-two-finger flick. The view moves less than five extra rows over at most a
-quarter of a second. Scroll again, click or press a key to stop it. If your
-desktop already adds momentum, leave this switch off.
+Both switches in **Settings > Terminal > Scrolling** are on by default.
+Turn off **Touchpad momentum** if your desktop already adds it. Turn off
+**Smooth scrolling** to move terminal history by whole lines in the main
+window. This also stops momentum there, without changing lists.
+
+Wayland reports finger lift directly. On X11 the app waits for a short
+pause on a recognized touchpad. If the desktop does not identify finger
+scrolls, the app does not add momentum.
 
 **Reduced Motion** or **Animation style** set to **Off** prevents the
 coast. Mouse wheels, alternate screens and programs that handle scrolling

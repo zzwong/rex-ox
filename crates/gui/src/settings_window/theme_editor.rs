@@ -843,7 +843,7 @@ impl SettingsWindow {
                         .child(
                             div()
                                 .relative()
-                                .child(body)
+                                .child(crate::kinetic::list(body, &editor.scroll))
                                 .child(super::scrollbars::vertical(&editor.scroll, interface))
                                 .children(self.reveal_theme_tab(editor.scroll.clone(), cx)),
                         )

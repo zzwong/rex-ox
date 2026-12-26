@@ -27,8 +27,8 @@ mod tests;
 /// The sidebar's grid: rows sit this far in from its outer edge, and their
 /// content `ROW_PAD` in from the row's. The pane-facing edge gets the same
 /// space from the stage gutter.
-const SIDE_INSET: f32 = 8.0;
-pub(super) const ROW_PAD: f32 = 10.0;
+const SIDE_INSET: f32 = scrollbars::TRACK_WIDTH_PX;
+pub(super) const ROW_PAD: f32 = scrollbars::TRACK_WIDTH_PX;
 pub(super) const ROW_GAP: f32 = 8.0;
 pub(crate) const ROW_INSET_Y: f32 = 2.0;
 /// A row's corners, which a pane drop's outline follows.
@@ -327,7 +327,7 @@ impl Workspace {
                 icon_button("sidebar-new-session", theme)
                     .role(Role::Button)
                     .aria_label(NEW_SESSION)
-                    .child(icon(IconName::Plus))
+                    .child(icon(crate::icons::NEW_SESSION))
                     .on_click(cx.listener(|ws, _, window, cx| {
                         ws.command_in(Command::NewSession, window, cx);
                     }))
@@ -1371,7 +1371,8 @@ impl Workspace {
                                     lifted_tab.map(|row| {
                                         div().absolute().top_0().left_0().w(list_width).h(px(0.0)).child(row)
                                     }),
-                                ),
+                                )
+                                .map(|d| crate::kinetic::sidebar(d, &self.sidebar_scroll)),
                         )
                         .child(
                             scrollbars::vertical(&self.sidebar_scroll, theme)
@@ -1429,7 +1430,7 @@ impl Workspace {
             // The row under it is already lit with the raised colour, so the
             // button's own wash is ink, which shows on light themes too.
             .hover(|s| s.bg(alpha(theme.text, 0.08)).text_color(color(theme.text)))
-            .child(compact(IconName::Plus))
+            .child(compact(crate::icons::NEW_TAB))
             .map(|d| hint_tip(d, id.clone(), crate::toolbar::NEW_TAB, self.keys.hint(&Command::NewTab), false, theme))
             .on_mouse_down(
                 MouseButton::Left,

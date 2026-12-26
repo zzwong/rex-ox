@@ -1,4 +1,4 @@
-//! App chrome uses one set of Lucide outlines. Use the regular size for
+//! App chrome uses Lucide outlines and three matching creation glyphs. Use the regular size for
 //! controls and the compact size for dense rows. Programs' marks come from
 //! [`crate::marks`], and the solid glyphs on Settings' tiles from
 //! [`crate::glyphs`], through the same asset source.
@@ -192,6 +192,9 @@ impl AssetSource for AppIcons {
         {
             return Ok(Some(Cow::Owned(svg)));
         }
+        if let Some((_, svg)) = CREATION_GLYPHS.iter().find(|(name, _)| name.path() == path) {
+            return Ok(Some(Cow::Borrowed(svg)));
+        }
         match RexIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => Assets.load(path),
@@ -201,6 +204,7 @@ impl AssetSource for AppIcons {
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
         let mut entries = RexIcons.list(path)?;
         entries.extend(Assets.list(path)?);
+        entries.extend(CREATION_GLYPHS.iter().map(|(name, _)| name.path()).filter(|p| p.starts_with(path)));
         let marks = crate::marks::paths();
         let bundled = TILE_MASKS.into_iter().map(|(name, _)| name).chain([APP_LOGO]);
         entries.extend(
@@ -211,6 +215,25 @@ impl AssetSource for AppIcons {
         Ok(entries)
     }
 }
+
+pub const NEW_SESSION: IconName = IconName::SquarePlus;
+pub const NEW_TAB: IconName = IconName::FolderPlus;
+pub const NEW_WINDOW: IconName = IconName::CopyPlus;
+pub const NEW_PANE: IconName = IconName::Grid2x2Plus;
+
+// The menu and palette registries use Kit's closed IconName enum. Reserve
+// three unused keys for our own silhouettes rather than bundling those assets.
+const CREATION_GLYPHS: [(IconName, &[u8]); 3] = [
+    (NEW_TAB, br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 19h20M3 19l2-12q.3-2 2.5-2h9Q18.7 5 19 7l2 12M9 12h6m-3-3v6"/>
+    </svg>"#),
+    (NEW_WINDOW, br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="3" width="20" height="18" rx="3"/><path d="M2 8h20M9 14.5h6m-3-3v6"/>
+    </svg>"#),
+    (NEW_PANE, br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="3" width="20" height="18" rx="3"/><path d="M8 3v18m4-9h6m-3-3v6"/>
+    </svg>"#),
+];
 
 pub const REGULAR: f32 = 18.0;
 pub const COMPACT: f32 = 16.0;
@@ -255,6 +278,20 @@ mod tests {
         assert_eq!(icon.get_pixel(0, 0).0, [0, 0, 0, 0]);
         assert!(Arc::ptr_eq(&icon, &window_icon("X11").unwrap()));
         assert!(window_icon("Wayland").is_none());
+    }
+
+    #[test]
+    fn creation_glyphs_are_distinct_and_do_not_replace_bundled_assets() {
+        let mut seen = std::collections::HashSet::new();
+        for name in [NEW_SESSION, NEW_TAB, NEW_WINDOW, NEW_PANE] {
+            let path = name.path();
+            assert_ne!(name, IconName::Plus);
+            if name != NEW_SESSION {
+                assert!(RexIcons.load(&path).unwrap().is_none());
+                assert!(Assets.list(&path).unwrap().is_empty());
+            }
+            assert!(seen.insert(AppIcons.load(&path).unwrap().unwrap()));
+        }
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::{
     theme::{Theme, alpha},
 };
 
-pub(super) const TRACK_WIDTH_PX: f32 = 8.0;
+pub(super) const TRACK_WIDTH_PX: f32 = 12.0;
 pub(super) const TRACK_WIDTH: Pixels = px(TRACK_WIDTH_PX);
 const THUMB_INSET: Pixels = px(1.0);
 
@@ -312,8 +312,8 @@ impl ThumbColors {
     fn apply(self, bar: Scrollbar) -> Scrollbar {
         // Match the palette's quiet thumb. Hover mode hides the bar at rest,
         // shows it while the content moves, and reveals it when the pointer
-        // reaches the track so it can be grabbed. Its geometry stays fixed,
-        // even on hover; only its opacity moves.
+        // reaches the track so it can be grabbed. The track stays fixed
+        // when the thumb widens, so nearby content never moves.
         bar.mode(ScrollbarMode::Hover).styles(|styles| {
             styles
                 .track(|s| s.width(TRACK_WIDTH).bg(transparent_black()))
@@ -324,8 +324,8 @@ impl ThumbColors {
                         .inset(THUMB_INSET)
                         .min_length(px(scrollbar_style::MIN_LENGTH))
                 })
-                .thumb_hover(|s| s.bg(self.active))
-                .thumb_active(|s| s.bg(self.active))
+                .thumb_hover(|s| s.width(scrollbar_style::HOVER_WIDTH).bg(self.active))
+                .thumb_active(|s| s.width(scrollbar_style::HOVER_WIDTH).bg(self.active))
         })
     }
 }
@@ -354,7 +354,7 @@ impl RenderOnce for ScrollRegion {
         bar.on_press = Some(self.on_press);
         // GPUI measures all direct children of the viewport for overflow,
         // including absolute children. Keep the overlay outside that measurement.
-        div().relative().child(self.viewport.track_scroll(handle)).child(bar)
+        div().relative().child(crate::kinetic::list(self.viewport.track_scroll(handle), handle)).child(bar)
     }
 }
 
