@@ -391,6 +391,7 @@ mod cases {
                 workspace
                     .update(cx, |ws, _, _| {
                         ws.settings.toolbar_layout = ToolbarLayout::Left;
+                        ws.toolbar.layout_changed = true;
                         ws.settings.sidebar_swipe = SidebarSwipeMode::Swipe;
                         ws.settings.trackpad_gestures = true;
                         ws.sidebar_open = true;
