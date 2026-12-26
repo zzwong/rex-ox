@@ -230,7 +230,7 @@ impl Render for Workspace {
         };
         let [left, right] = self.toolbar.window_buttons;
         let bar = if quick_fixed {
-            self.quick_toolbar(&interface, cx)
+            self.quick_toolbar(&interface, Some(frame_content_radii(decorations)), cx)
         } else if !navigation || layout.has_sidebar() {
             div().into_any_element()
         } else {
@@ -509,17 +509,34 @@ impl Render for Workspace {
             })
             .when(quick_hover, |root| {
                 // Keep the buttons in the focus order even while the row is above the clip.
-                root.child(title_strip::quick_hover_input(cx)).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(bar_h - TITLE_H))
-                        .h(px(TITLE_H))
-                        .occlude()
-                        .bg(color(interface.chrome))
-                        .child(self.quick_toolbar(&interface, cx)),
-                )
+                root.child(title_strip::quick_hover_input(cx))
+                    .when(bar_h > 0.0, |root| {
+                        let content_radii = frame_content_radii(decorations);
+                        // GPUI clips overflow to a rectangle, so clip a full-height rounded backdrop from below.
+                        root.child(
+                            div().absolute().left_0().right_0().top_0().h(px(bar_h)).overflow_hidden().occlude().child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .top_0()
+                                    .h(px(TITLE_H))
+                                    .rounded_tl(content_radii.top_left)
+                                    .rounded_tr(content_radii.top_right)
+                                    .bg(color(interface.chrome)),
+                            ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(px(bar_h - TITLE_H))
+                            .h(px(TITLE_H))
+                            .occlude()
+                            .child(self.quick_toolbar(&interface, None, cx)),
+                    )
             });
         // What comes later is feedback over the page, which has motion of its own.
         let page_still = !animating;

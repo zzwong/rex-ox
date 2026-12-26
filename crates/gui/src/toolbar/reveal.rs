@@ -103,7 +103,7 @@ impl Workspace {
         let showing = self.toolbar.reveal.target() > 0.0;
         // The Quick Terminal edge must extend past the window's resize handle.
         let (over, can_linger) = if quick {
-            let edge = if showing || reveal > 0.5 { chrome::TITLE_H } else { 12.0 };
+            let edge = if showing { chrome::TITLE_H } else { (chrome::TITLE_H * reveal.clamp(0.0, 1.0)).max(12.0) };
             (pointer_y.is_some_and(|y| (0.0..edge).contains(&y)), showing)
         } else {
             (
@@ -154,8 +154,14 @@ impl Workspace {
 
     pub(crate) fn toolbar_pointer_at(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let frame = chrome::visible_frame(window);
-        let at = (!self.is_quick_terminal() || frame.contains(&position))
-            .then(|| ((position.y - frame.top()).as_f32(), frame.size.height.as_f32()));
+        let at = if self.is_quick_terminal() {
+            let content = chrome::content_frame(window);
+            frame
+                .contains(&position)
+                .then(|| ((position.y - content.top()).as_f32().max(0.0), content.size.height.as_f32()))
+        } else {
+            Some(((position.y - frame.top()).as_f32(), frame.size.height.as_f32()))
+        };
         self.toolbar_pointer(at, window, cx);
     }
 
