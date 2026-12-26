@@ -74,6 +74,7 @@ mod navigation;
 mod open_offer;
 mod overlays;
 mod pane_availability;
+mod pane_commands;
 mod pane_hosts;
 mod pane_resize;
 mod pane_split;
@@ -227,6 +228,15 @@ enum AppMsg {
         result: Result<Value>,
     },
     ScriptQuestionReplyFailed(u64),
+    PaneCommands {
+        request: u64,
+        list: Option<Value>,
+    },
+    PaneActionFailed {
+        connection: u64,
+        block: String,
+        status: String,
+    },
     ServerVersion {
         connection: u64,
         reply: server_info::Reply,
@@ -323,6 +333,7 @@ struct App {
     resume_id: u64,
     forwarding: forwarding::Forwarding,
     picker_request: u64,
+    pane_command_request: u64,
     script_questions: ScriptQuestions,
     clipboard: clipboard::Clipboard,
     transfer: transfer::Transfer,
@@ -786,6 +797,7 @@ impl App {
             resume_id: 0,
             forwarding: forwarding::Forwarding::default(),
             picker_request: 0,
+            pane_command_request: 0,
             script_questions: ScriptQuestions::default(),
             clipboard: clipboard::Clipboard::default(),
             transfer: transfer::Transfer::default(),
@@ -1064,6 +1076,12 @@ impl App {
             AppMsg::OpenStaged { id, result } => self.on_open_staged(id, result),
             AppMsg::OpenForwardPrepared { id, result } => self.on_open_forward_prepared(id, result),
             AppMsg::OpenAccepted { id, accepted } => self.finish_open(id, accepted),
+            AppMsg::PaneCommands { request, list } => self.pane_commands_read(request, list),
+            AppMsg::PaneActionFailed { connection, block, status } => {
+                if self.accepts(connection) && self.focused_block().as_ref() == Some(&block) {
+                    self.status = Some(status);
+                }
+            }
             AppMsg::ServerVersion { connection, reply } => {
                 if self.server_version.as_ref().is_some_and(|(cached, _)| *cached == connection) {
                     self.server_version =

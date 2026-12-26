@@ -70,6 +70,7 @@ impl App {
         match ev["type"].as_str() {
             Some("event_dropped") => self.recover_dropped_event(connection, seq, ev),
             Some("hosts_changed") => self.pane_hosts_changed(connection, seq, ev),
+            Some("block_creators_changed" | "keymap_changed") => self.invalidate_pane_commands(),
             // A timed-out attach can join after an inventory has already reported it absent.
             Some("session_event") if ev["payload"]["event"]["type"] == "client_connected" => {
                 let event = &ev["payload"]["event"]["payload"];
@@ -166,6 +167,7 @@ impl App {
 
     pub(super) fn on_lost(&mut self, why: String) {
         self.status.take_if(|notice| notice == BARE_HTTP_NOTICE);
+        self.invalidate_pane_commands();
         self.cancel_rearrangement();
         self.end_relative_focus(relative_focus::KEYS_UNCONFIRMED);
         self.held_keys.clear();

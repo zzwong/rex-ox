@@ -4,31 +4,80 @@ use crossterm::{
 };
 
 use crate::{
-    commands::{Bindings, Command, REGISTRY, Spec},
+    commands::{Bindings, Command, REGISTRY},
     frame::{Cell, Frame},
     layout::Rect,
     status_line::columns,
     text_edit, ui,
 };
 
+#[derive(Clone, Copy)]
+pub enum Choice {
+    Local(Command),
+    Pane(usize),
+}
+
+pub struct PaneCommand {
+    pub title: String,
+    pub id: String,
+    pub action: rex_core::block_actions::BlockAction,
+}
+
+pub struct PanePage {
+    pub request: u64,
+    pub block: String,
+    pub commands: Vec<PaneCommand>,
+    pub empty: &'static str,
+}
+
+struct Row<'a> {
+    title: &'a str,
+    keys: String,
+    choice: Choice,
+}
+
 #[derive(Default)]
 pub struct Menu {
     query: String,
     selected: usize,
-    painted: Option<Command>,
+    painted: Option<Choice>,
+    pub pane: Option<Box<PanePage>>,
 }
 
 impl Menu {
-    fn filtered(&self, bindings: &Bindings) -> Vec<&'static Spec> {
-        let query = self.query.to_ascii_lowercase();
+    pub fn for_pane(page: PanePage) -> Self {
+        Self { pane: Some(Box::new(page)), ..Self::default() }
+    }
+
+    fn filtered(&self, bindings: &Bindings) -> Vec<Row<'_>> {
+        let query = self.query.to_lowercase();
+        let matches = |title: &str, id: &str, keys: &str| {
+            let text = format!("{title} {id} {keys}").to_lowercase();
+            query.split_whitespace().all(|term| text.contains(term))
+        };
+        if let Some(page) = &self.pane {
+            return page
+                .commands
+                .iter()
+                .enumerate()
+                .filter_map(|(index, command)| {
+                    matches(&command.title, &command.id, "").then_some(Row {
+                        title: &command.title,
+                        keys: String::new(),
+                        choice: Choice::Pane(index),
+                    })
+                })
+                .collect();
+        }
         REGISTRY
             .iter()
-            .filter(|spec| {
-                let title = spec.title.to_ascii_lowercase();
-                let keys = bindings.labels(spec.command).to_ascii_lowercase();
-                query
-                    .split_whitespace()
-                    .all(|term| title.contains(term) || spec.id.contains(term) || keys.contains(term))
+            .filter_map(|spec| {
+                let keys = bindings.labels(spec.command);
+                matches(spec.title, spec.id, &keys).then_some(Row {
+                    title: spec.title,
+                    keys,
+                    choice: Choice::Local(spec.command),
+                })
             })
             .collect()
     }
@@ -67,7 +116,7 @@ impl Menu {
         }
     }
 
-    pub fn chosen(&self) -> Option<Command> {
+    pub fn chosen(&self) -> Option<Choice> {
         self.painted
     }
 
@@ -79,15 +128,16 @@ impl Menu {
         self.invalidate();
         f.cursor = None;
         let (w, h) = (area.w.min(64), area.h.min(14));
+        let heading = if self.pane.is_some() { "Pane commands" } else { "Local commands" };
         if w < 10 || h < 4 {
             let bg = Color::DarkGrey;
             ui::fill(f, area, bg);
-            f.put_clipped(area.x, area.y, w, "Local commands", &Cell { fg: Color::White, bg, ..Cell::default() });
+            f.put_clipped(area.x, area.y, w, heading, &Cell { fg: Color::White, bg, ..Cell::default() });
             return;
         }
 
         let r = Rect { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 3, w, h };
-        let bg = ui::picker_box(f, r, &format!("Local commands · {}", bindings.prefix_label()));
+        let bg = ui::picker_box(f, r, &format!("{heading} · {}", bindings.prefix_label()));
         let width = w - 2;
         let x = r.x + 1;
         let put = |f: &mut Frame, y, text: &str, fg| {
@@ -114,7 +164,12 @@ impl Menu {
             put(f, r.y + h - 2, controls, Color::Grey);
         }
         if footer >= 2 {
-            put(f, r.y + h - 3, " Rex init.lua binds pane keys", Color::Grey);
+            let hint = if self.pane.is_some() {
+                " Tab Local commands"
+            } else {
+                " Tab Pane commands · Rex init.lua binds pane keys"
+            };
+            put(f, r.y + h - 3, hint, Color::Grey);
         }
         if footer >= 3 {
             put(f, r.y + h - 4, &format!(" {server_info}"), Color::Grey);
@@ -122,12 +177,18 @@ impl Menu {
 
         let rows = self.filtered(bindings);
         if rows.is_empty() {
-            put(f, r.y + 2, " No matching commands", Color::Grey);
+            let message = self
+                .pane
+                .as_ref()
+                .filter(|page| page.commands.is_empty())
+                .map_or(" No matching commands", |page| page.empty);
+            put(f, r.y + 2, message, Color::Grey);
             return;
         }
 
         let visible = usize::from(h - 3 - footer);
         let start = (self.selected + 1).saturating_sub(visible);
+        let mut painted = None;
         for (i, spec) in rows.iter().enumerate().skip(start).take(visible) {
             let y = r.y + 2 + (i - start) as u16;
             let active = self.selected == i;
@@ -139,10 +200,11 @@ impl Menu {
                 Cell { fg: Color::White, bg, ..Cell::default() }
             };
             let label = format!("{} {}", if active { ">" } else { " " }, spec.title);
-            let keys = bindings.labels(spec.command);
-            let key_room = usize::from(width).saturating_sub(label.len() + 2);
+            let keys = spec.keys.as_str();
+            let label_width = columns(&label);
+            let key_room = usize::from(width).saturating_sub(label_width + 2);
             let shown_keys = if keys.len() <= key_room {
-                &keys
+                keys
             } else {
                 keys.split(", ").next().filter(|key| key.len() <= key_room).unwrap_or("")
             };
@@ -151,10 +213,11 @@ impl Menu {
                 let x = x + width - shown_keys.len() as u16 - 1;
                 f.put_clipped(x, y, shown_keys.len() as u16, shown_keys, &style);
             }
-            if active && label.len() <= usize::from(width) {
-                self.painted = Some(spec.command);
+            if active && label_width <= usize::from(width) {
+                painted = Some(spec.choice);
             }
         }
+        self.painted = painted;
     }
 }
 

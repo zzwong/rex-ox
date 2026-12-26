@@ -4,6 +4,87 @@ use super::{
     *,
 };
 
+fn notes_view() -> Value {
+    let mut view = json!({"session_id":"s", "revision":4, "active_window_id":"w", "windows":[{
+        "window_id":"w", "focused_block_id":"b", "layers":[{"blocks":[{
+            "block_id":"b", "flavor":"org.example.notes", "creator_name":"org.example",
+            "label":"notes", "ui":["terminal"], "owner":"fixture"
+        }]}]
+    }]});
+    rex_core::block_view::stamp_rows(&mut view, 69);
+    view
+}
+
+async fn pane_menu(revision: u64) -> (App, Peer) {
+    let (mut app, mut msgs, mut peer, _, _) = recovery_fixture_at(revision, notes_view()).await;
+    prefix(&mut app);
+    key(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
+    let version = peer.next().await;
+    assert_eq!(version["method"], "server.version");
+    peer.answer(&version, json!({"rex_version":"lab"})).await;
+    app.on_msg(msgs.recv().await.unwrap());
+    app.render_to(&mut Vec::new()).unwrap();
+    key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    let list = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.expect("read pane commands");
+    assert_eq!(list["method"], "block_creator.list");
+    peer.answer(&list, json!({"creators":[{
+        "name":"org.example", "plugin":"lab", "flavors":[{"flavor":"org.example.notes","title":"Lab Notes","ui":["terminal"]}],
+        "api":{"methods":{"set":{"actions":[
+            {"name":"hidden","title":"Mark hidden","no_palette":true},
+            {"name":"mark","title":"Mark note","args":{"color":"blue"}}
+        ]}, "report":{}}}
+    }, {"name":"org.other","api":{"methods":{"set":{"actions":[{"name":"mark","title":"Mark other"}]}}}}]})).await;
+    app.on_msg(msgs.recv().await.unwrap());
+    (app, peer)
+}
+
+#[tokio::test]
+async fn pane_menu_runs_only_a_visible_action_on_its_own_pane() {
+    for revision in [69, 74] {
+        let (mut app, mut peer) = pane_menu(revision).await;
+        for c in "mark".chars() {
+            key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        no_request(&mut peer).await;
+        app.render_to(&mut Vec::new()).unwrap();
+        let frame = app.prev.as_ref().unwrap();
+        let text: String = (0..frame.rows)
+            .flat_map(|y| (0..frame.cols).map(move |x| frame.get(x, y).unwrap().text.as_str()))
+            .collect();
+        assert!(text.contains("Mark note") && !text.contains("Mark hidden") && !text.contains("Mark other"));
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let req = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        assert_eq!(req["payload"]["block_id"], "b");
+        assert_eq!(req["payload"]["session_id"], "s");
+        if revision == 69 {
+            assert_eq!(req["method"], "block.method");
+            assert_eq!(req["payload"]["method"], "set");
+            assert_eq!(req["payload"]["args"], json!({"color":"blue"}));
+        } else {
+            assert_eq!(req["method"], "client.action");
+            assert_eq!(req["payload"]["action"], "org.example.mark");
+            assert_eq!(req["payload"]["origin"], "palette");
+            assert!(req["payload"].get("args").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn pane_menu_does_not_follow_a_changed_layout_or_plugin() {
+    for reload in [false, true] {
+        let (mut app, mut peer) = pane_menu(74).await;
+        app.render_to(&mut Vec::new()).unwrap();
+        if reload {
+            app.on_server_event(1, 5, &json!({"type":"block_creators_changed","payload":{"generation":2}}));
+        } else {
+            app.display.layout_changed();
+        }
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        no_request(&mut peer).await;
+    }
+}
+
 #[tokio::test]
 async fn command_menu_runs_only_a_painted_choice_on_its_original_connection() {
     tokio::time::timeout(Duration::from_secs(5), async {

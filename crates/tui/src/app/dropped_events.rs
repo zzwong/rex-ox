@@ -66,6 +66,7 @@ impl App {
         self.repairs.scope(connection, self.attachment.session());
         let projection = match DroppedState::from_event(event) {
             Some(DroppedState::Hosts) => return self.pane_hosts_changed(connection, seq, event),
+            Some(DroppedState::Creators | DroppedState::Keymap) => return self.invalidate_pane_commands(),
             Some(DroppedState::SessionLabel(session) | DroppedState::View(session))
                 if session == self.attachment.session() =>
             {

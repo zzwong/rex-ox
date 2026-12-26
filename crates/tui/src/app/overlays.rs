@@ -1,6 +1,7 @@
 //! Opens overlays and routes keys to the open one.
 
 use super::*;
+use crate::command_menu::Choice as MenuChoice;
 
 pub(super) enum PromptKind {
     Rename { connection: u64, workspace: u64, session: String, window: Option<String> },
@@ -44,7 +45,11 @@ impl App {
             Overlay::Commands { mut menu, context } => match k.code {
                 KeyCode::Esc => {}
                 KeyCode::Enter if k.modifiers.is_empty() && k.kind == KeyEventKind::Press => {
-                    if let Some(command) = menu.chosen() {
+                    if let Some(MenuChoice::Pane(index)) = menu.chosen() {
+                        self.run_pane_command(menu, index, context, target);
+                        return None;
+                    }
+                    if let Some(MenuChoice::Local(command)) = menu.chosen() {
                         if !matches!(command, Command::Detach | Command::Help)
                             && !context.connection.is_some_and(|connection| {
                                 received == Some(connection)
@@ -62,6 +67,9 @@ impl App {
                         );
                     }
                     self.overlay = Some(Overlay::Commands { menu, context });
+                }
+                KeyCode::Tab if k.modifiers.is_empty() && k.kind == KeyEventKind::Press => {
+                    self.toggle_pane_commands(menu, context, target);
                 }
                 _ => {
                     menu.key(k, committed, &self.bindings);
