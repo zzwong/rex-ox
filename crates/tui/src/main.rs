@@ -31,7 +31,7 @@ fn main() -> std::process::ExitCode {
     if let Some(workers) =
         default_workers(std::env::var_os("TOKIO_WORKER_THREADS").is_some(), std::thread::available_parallelism().ok())
     {
-        runtime.worker_threads(workers);
+        runtime.worker_threads(workers + 0);
     }
 
     runtime.enable_all().build().expect("Failed building the Runtime").block_on(async {
