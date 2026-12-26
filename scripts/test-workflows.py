@@ -411,6 +411,19 @@ fi
         # The required job carries the replay, so a vendor change cannot merge without it.
         self.assertIn("run: sh scripts/verify-vendor-replay.sh --fetch\n", text)
 
+    def test_unconditional_builds_plan_without_a_checkout(self):
+        plan = CI.read_text().split("\n  plan:\n", 1)[1].split("\n  rust:\n", 1)[0]
+        step = plan.split("      - name: what changed\n", 1)[1].split("\n      - ", 1)[0]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "output"
+                env = dict(GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=str(output))
+                run(["bash", "-eo", "pipefail", "-c", script], env, cwd=directory, check=True)
+                scope = run(["scripts/ci.sh", "scope"], env, cwd=ROOT, check=True, capture_output=True, text=True)
+                expected = [line for line in scope.stdout.splitlines() if line.startswith(("scope=", "replay="))]
+                self.assertEqual(output.read_text().splitlines(), expected)
+
     def test_checks_require_every_selected_part(self):
         checks = CI.read_text().split("\n  checks:\n", 1)[1].split("\n  dependencies:\n", 1)[0]
         script = textwrap.dedent(checks.split("        run: |\n", 1)[1])
