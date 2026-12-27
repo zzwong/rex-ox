@@ -297,21 +297,28 @@ Most workspace shortcuts use Ctrl+Shift, so plain Ctrl keys pass through to the 
 
 ## Compatibility
 
-Both clients use **r31** with stable **Rex Server 1.0.1**. By default, they offer Rex API revisions **r20–r75** and choose the highest revision the server also supports. For example, Rex 1.1.0-snapshot.3905 uses r75. [Check the negotiated revision](#check-the-versions) or see [Rex API compatibility](docs/rex-api-compatibility.md) for the full list of tested server builds.
+Rex Ox runs on Wayland and X11. With stable **Rex Server 1.0.1**, it uses **r31**. Both `rex-gui` and `rex-tui` offer **r20–r75** by default and use the highest revision they share with the server. In testing, 1.1.0-preview.4 selected r69 and 1.1.0-snapshot.3927 selected r75.
 
-Some features need a newer API than r20:
+[Check the negotiated revision](#check-the-versions) in **Settings > Server > Details**. Some desktop features also depend on the pane type or server policy.
 
-| Feature | Minimum revision |
+| Minimum API | Desktop feature |
 | --- | --- |
-| **Move Tab to New Window** | r22 |
-| Filesystem upload and download | r23 |
-| Program Resume | r24 |
-| `rex open` | r25 |
-| Identify a detected program in a Program Resume lookup | r27 |
+| r20 | **Undo Close** and terminal uploads with **Insert File…** or a drop of up to 16 files |
+| r22 | **Move Tab to New Window** and **Move Tab to Session…** |
+| r23 | **Upload to Pane Folder…** and **Download from Pane…** |
+| r24 | **Show Program Resume** |
+| r25 | Open links with `rex open` |
+| r27 | Identify detected programs in a Program Resume lookup |
+| r30 | **Pair Device with QR Code…** on a local server |
+| r33 | **Longer undo** requests up to ten minutes to reopen closed tabs and panes |
+| r48 | See which host runs a remote pane in its header |
+| r51 | [Drop up to 256 files and folders on a remote pane](docs/desktop-app.md#drops-on-a-remote-pane) |
+| r55 | Drag from the file browser [into a shell in the same tab](docs/desktop-app.md#dragging-a-path-from-the-file-browser) or [copy one verified local file into another app](docs/file-drag-export.md) |
+| r67 | **[Direct terminal connections](docs/rex-api-compatibility.md#guest-terminal-streams)** for remote output, off by default. Input still goes through the workspace server. |
+| r69 | [Shortcuts specific to a pane type](docs/rex-api-compatibility.md#block-keys-from-r69) |
+| r74 | See which tab and pane asked a question when the server identifies both |
 
-Terminal uploads with **Insert File…** or drag-and-drop work on every supported revision.
-
-The desktop client runs on Wayland and X11. The terminal client does not need a desktop. See [Installing and building](docs/building.md) for Linux build prerequisites and local checks.
+See [Rex API compatibility](docs/rex-api-compatibility.md) for tested server builds and revision details. For Linux prerequisites, see [Installing and building](docs/building.md).
 
 ## Documentation
 
