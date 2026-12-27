@@ -101,6 +101,45 @@ fn with_fold_workspace(
 }
 
 #[test]
+fn host_filter_keeps_individual_choices_open_and_tracks_the_selected_host() {
+    use crate::contextmenu::Entry;
+    use gpui_kit::{KeyDownEvent, Keystroke};
+
+    with_fold_workspace("host_filter_keeps_individual_choices_open_and_tracks_the_selected_host", |ws, window, cx| {
+        let key = |name| KeyDownEvent {
+            keystroke: Keystroke::parse(name).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        ws.sidebar_window_visible = false;
+        ws.open_sidebar_host_filter_menu(Default::default(), window, cx);
+        ws.sidebar_state.set_filter_query("compile".into());
+        ws.sidebar_filter_key(&key("end"), window, cx);
+        let selected = |ws: &super::Workspace| {
+            let menu = ws.surface.menu.as_ref().unwrap();
+            let Entry::Item(item) = &menu.entries[menu.selected.unwrap()] else { panic!() };
+            (item.label.clone(), item.checked)
+        };
+        let (label, checked) = selected(ws);
+        assert!(checked);
+        ws.settings.remote_hosts.reverse();
+        ws.reconcile_sidebar_hosts();
+        ws.sidebar_filter_key(&key("space"), window, cx);
+        assert!(ws.host_filter_menu);
+        assert_eq!(selected(ws), (label.clone(), false));
+        assert_eq!(ws.surface.menu.as_ref().unwrap().entries, ws.sidebar_host_filter_rows());
+        ws.sidebar_filter_key(&key("enter"), window, cx);
+        assert!(ws.host_filter_menu);
+        assert_eq!(selected(ws), (label, true));
+        assert!(ws.sidebar_state.host_filter().is_all());
+        assert_eq!(ws.sidebar_state.filter_query(), "compile");
+        ws.sidebar_filter_key(&key("escape"), window, cx);
+        assert!(!ws.host_filter_menu);
+        assert_eq!(ws.sidebar_state.filter_query(), "compile");
+    });
+}
+
+#[test]
 fn shortcut_heading_accepts_only_the_sidebar_number_after_the_safe_name() {
     with_fold_workspace("shortcut_heading_accepts_only_the_sidebar_number_after_the_safe_name", |ws, _, _| {
         let safe = ws.startup_host_name();
