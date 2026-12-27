@@ -128,10 +128,15 @@ pub const ROWS: &[Row] = &[
     row(
         INTERFACE,
         Some("Closing tabs"),
-        "Closing work",
-        "Choose standard undo, longer undo, ask if busy or always ask before closing",
+        "Confirm before closing",
+        "Choose Never, Automatic or Always for tabs, panes and sessions",
     )
-    .with_keywords(&["undo close", "close pane", "close session"]),
+    .with_keywords(&["closing work", "ask if busy", "close pane", "close session", "undo close"]),
+    row(INTERFACE, Some("Closing tabs"), "Time limit", "Choose Standard undo or Longer undo").with_keywords(&[
+        "undo close",
+        "duration",
+        "restore",
+    ]),
     row(INTERFACE, Some("Closing tabs"), "Closing last tab", LAST_TAB_CLOSING_HELP)
         .with_keywords(&[LastTabClosing::CloseSession.label(), LastTabClosing::KeepSession.label()]),
     titled(INTERFACE, Some("Panes"), "Pane style", "Panes: Pane style", "Comfortable or compact spacing"),

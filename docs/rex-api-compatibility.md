@@ -419,7 +419,7 @@ compare the behavior with preview.4.
 | r30 | Eligible local status and bootstrap include device pairing status. `rex-gui` manages pairing on local servers and polls `server.status` only while the **Pair Device** sheet is open. `rex-tui` does not manage pairing. **Rex API** in **Rex Ox Diagnostics** keeps pairing details out of history. |
 | r31 | A deliberate Program Resume lookup can include environment values retained by a trusted rule. Both clients discard `env` when they decode the record. **Rex API** refuses these lookups at every revision. |
 | r32 | Nothing in those calls and events. |
-| r33 | `block.close`, `session.close_window` and `session.destroy` take `undoable_for_secs` in place of `undoable`. The server ignores `undoable: true` without an error and closes at once. Both clients request 60 seconds by default. **Longer undo** in `rex-gui` requests 600 seconds for eligible closes without a prompt. See [Undo Close arguments](#undo-close-arguments). |
+| r33 | `block.close`, `session.close_window` and `session.destroy` take `undoable_for_secs` in place of `undoable`. The server ignores `undoable: true` without an error and closes at once. Both clients request 60 seconds by default. **Longer undo** in `rex-gui` requests 600 seconds for eligible closes with or without a prompt. See [Undo Close arguments](#undo-close-arguments). |
 | r34 | Nothing in those calls and events. |
 | r35 | Nothing in those calls and events. |
 | r36 | `session.list_blocks`, `session.describe_block` and `target.resolve` add `layer_id` for placed blocks. `block_created` adds `creator_name`, `flavor` and `label`; `block_closed` adds the same three and `reason`. Neither client reads them. |
@@ -1559,7 +1559,7 @@ loads, so a reload drops a closed listener.
 Both clients send `undoable: true` for deliberate pane, tab and session
 closes at r20–r32. From r33, the default is `undoable_for_secs: 60`.
 With **Longer undo**, `rex-gui` requests `undoable_for_secs: 600` for
-eligible closes without a prompt. The longer hold keeps the closed
+eligible closes with or without a prompt. The longer hold keeps the closed
 programs running and can keep an attachment to the session open.
 
 From r33 the server ignores `undoable: true` without an error. The close

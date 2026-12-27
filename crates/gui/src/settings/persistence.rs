@@ -553,6 +553,7 @@ impl Settings {
             json!(self.shell_icon_theme.key()),
         );
         set_or_remove(map, "close_policy", self.close_policy != def.close_policy, json!(self.close_policy.key()));
+        set_or_remove(map, "longer_undo", self.longer_undo, json!(true));
         set_or_remove(
             map,
             "last_tab_closing",
@@ -1064,6 +1065,13 @@ impl Settings {
             self.patch_remote_hosts(root, Some(base));
         }
         self.patch_activity_rules(root, base);
+        // Split the old combined value before patching either half from a possibly stale window.
+        if (self.close_policy != base.close_policy || self.longer_undo != base.longer_undo)
+            && root.get("close_policy").and_then(Value::as_str) == Some("extended")
+        {
+            root.remove("close_policy");
+            root.entry("longer_undo").or_insert(json!(true));
+        }
         for key in mine.keys().chain(was.keys()) {
             if mine.get(key) == was.get(key) {
                 continue;

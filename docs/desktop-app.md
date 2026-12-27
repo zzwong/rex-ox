@@ -925,10 +925,9 @@ Esc or clearing the field dismisses it. Drag the sidebar's inner edge to set
 its width. Both side layouts use the same saved width.
 
 In **Filter Tabs**, Up and Down select a tab, which shows its close button.
-Shift+Delete closes the selected tab at once, or asks first with **Ask if
-busy** or **Always ask** chosen for **Closing work**. Delete still edits the
-filter text. A tab shown in its own window has no close button, so
-Shift+Delete leaves it open.
+Shift+Delete closes the selected tab according to **Confirm before
+closing**. Delete still edits the filter text. A tab shown in its own
+window has no close button, so Shift+Delete leaves it open.
 
 **Next Session** and **Previous Session** stay on the current host by
 default. To follow the session labels in the open sidebar, turn on **Cycle
@@ -1032,7 +1031,7 @@ palette's main search is unchanged.
 
 Double-click a tab in the current session to rename it; an empty tab name
 brings back the automatic one. A tab's × closes the tab and the programs in
-it. **Undo Close** brings it back. With **Always ask** or **Ask if busy**,
+it. **Undo Close** brings it back. **Confirm before closing** controls when
 the × asks first. The × comes out when the pointer reaches the tab. A click
 on it in the first 150 ms after it starts to appear selects the tab instead,
 and a second click within the double-click interval does the same, so a
@@ -1045,10 +1044,9 @@ the last pane, tab or session closed from this window, with its terminal
 contents. Use Ctrl+Alt+Shift+T, or Super+Shift+T (the Mac chord) if your
 desktop passes it through. Repeat to reopen an earlier close.
 
-**Close Other Tabs** and **Close Other Panes** close without asking under
-**Standard undo** and **Longer undo**. **Ask if busy** and **Always ask**
-still ask first. After one of these commands, one **Undo Close** reopens
-the whole group in its original order and shows "Reopened 4 tabs" or, when
+**Close Other Tabs** and **Close Other Panes** ask first unless you set
+**Confirm before closing** to **Never**. One **Undo Close** reopens the
+whole group in its original order and shows "Reopened 4 tabs" or, when
 some holds expired, "Reopened 2 of 4 tabs". If every hold expired, **Undo
 Close** says "Nothing to reopen". If the server stops answering partway, the
 notice says how many returned and that the server did not answer about the
@@ -1075,37 +1073,38 @@ disconnects or restarts, or the server ends. A program that exits by itself
 adds no undo entry. An empty session's held panes are not restored.
 
 **Close Session** always asks before it closes a session with no tabs,
-whatever you chose for **Closing work**. Such a session can still have panes
+even with **Never**. Such a session can still have panes
 that run outside any tab, and the window can't show them. The question is
-the one **Always ask** shows, with **Keep Running** and **Close**, and it
+the one **Always** shows, with **Keep Running** and **Close**, and it
 opens at once. Enter, Space and clicks do nothing for the first 0.3 seconds,
 so a second quick press can't answer a question you haven't read. Escape
 always cancels. If the session changes after the window last showed it with
 no tabs, nothing closes and a message says the session changed.
 
-In **Settings > Interface > Closing tabs**, **Closing work** chooses how
-`rex-gui` protects your work when you close a pane, tab or session.
+In **Settings > Interface > Closing tabs**, set **Confirm before closing**
+separately from **Time limit**. The **Change Confirm Before Closing** action
+also changes confirmation. **Remote Control** cannot change it.
 
-- **Standard undo** closes at once, with an undo hold of about a minute.
-  Questions this setting does not control, such as **Close Session** on a
-  session with no tabs and **Restart Server**, still ask.
-- **Longer undo** requests a hold of up to ten minutes for closes that skip
-  a prompt on API r33 and newer. Earlier revisions hold them for about a
-  minute.
-- **Ask if busy** skips the prompt only for a pane or tab with one tiled
+- **Never** (the Linux default) skips optional prompts. **Close Session**
+  on a session with no tabs and **Restart Server** still ask.
+- **Automatic** skips the prompt only for a pane or tab with one tiled
   shell. Rex must report a recognized login shell as the foreground
   process and no program status records. The app checks again before
   closing. If the result changes, the close stops. Session closes,
   floating panes, **Close Other Tabs**, **Close Other Panes** and uncertain
   results still ask.
-- **Always ask** shows the target and asks before closing its programs.
+- **Always** shows the target and asks before closing its programs.
   Choose **Keep Running** to cancel. If the session changes while the
   question is open, choose **Close** again and review the new state.
 
 Process information can change between the last check and the close. Rex
 reports the foreground process, but it does not provide a complete list of
-background jobs. **Ask if busy** can miss those jobs and shell built-ins.
-Use **Always ask** if you want to review those closes too.
+background jobs. **Automatic** can miss those jobs and shell built-ins.
+Use **Always** if you want to review those closes too.
+
+**Standard undo** keeps closed work for about a minute. **Longer undo**
+requests up to ten minutes on API r33 and newer, even when you confirmed
+an ordinary close. A session with no tabs keeps the standard limit.
 The longer hold keeps server resources alive until it expires. **Rex API**
 in **Rex Ox Diagnostics** refuses undoable closes. Use **Close Pane**,
 **Close Tab** or **Close Session** in the workspace instead.

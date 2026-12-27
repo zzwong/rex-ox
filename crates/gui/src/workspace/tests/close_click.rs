@@ -166,7 +166,7 @@ fn the_close_button_follows_the_close_policy() {
                 let (rt, listener, peer) = bootstrap_test_terminal_peer(ws);
                 ws.settings.toolbar_layout = ToolbarLayout::Above;
                 ws.settings.toolbar_behavior = ToolbarBehavior::AlwaysShow;
-                ws.settings.close_policy = ClosePolicy::Extended;
+                ws.settings.longer_undo = true;
                 ws.motion = Style::Off;
                 assert!(install_test_switch(ws, "fixture", view(1), cx));
                 ws.sessions.load(
@@ -214,6 +214,7 @@ fn the_close_button_follows_the_close_policy() {
             }
         };
         assert_eq!(prompted.len(), 1);
+        assert_eq!(prompted[0].test_hold(), UndoHold::Extended);
         let (method, payload) = prompted[0].test_request();
         assert_eq!(method, "session.close_window");
         assert_eq!(payload, &json!({"session_id": "fixture", "window_id": "fixture-tab-1"}));
@@ -251,7 +252,7 @@ fn close_others_standard(
         let (_rt, _listener, _peer, mut closes, mut messages) = workspace
             .update(app, |ws, window, cx| {
                 let (rt, listener, peer) = bootstrap_test_terminal_peer(ws);
-                ws.settings.close_policy = ClosePolicy::Existing;
+                ws.settings.close_policy = ClosePolicy::Never;
                 assert!(install_test_switch(ws, "fixture", bulk_view(panes), cx));
                 let (tx, rx) = ordered_queue::channel();
                 ws.ordered_tx = Some(tx);
@@ -316,7 +317,7 @@ fn close_other_commands_ask_through_the_policy_prompt_when_asked() {
                 (rt, listener, peer)
             })
             .unwrap();
-        for policy in [ClosePolicy::Busy, ClosePolicy::Always] {
+        for policy in [ClosePolicy::Automatic, ClosePolicy::Always] {
             workspace
                 .update(app, |ws, window, cx| {
                     ws.settings.close_policy = policy;
@@ -411,7 +412,7 @@ fn accept_close_others(policy: ClosePolicy, name: &'static str, changed: bool) {
 
 #[::core::prelude::v1::test]
 fn accepting_the_busy_close_policy_prompt_closes_every_other_tab() {
-    accept_close_others(ClosePolicy::Busy, "accepting_the_busy_close_policy_prompt_closes_every_other_tab", false);
+    accept_close_others(ClosePolicy::Automatic, "accepting_the_busy_close_policy_prompt_closes_every_other_tab", false);
 }
 
 #[::core::prelude::v1::test]

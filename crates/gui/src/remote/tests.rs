@@ -931,11 +931,13 @@ fn remote_settings_do_not_open_pickers_for_missing_arguments() {
 }
 
 #[::core::prelude::v1::test]
-fn remote_control_cannot_choose_the_ssh_agent() {
+fn remote_control_cannot_choose_the_ssh_agent_or_disable_close_confirmation() {
     for (name, args) in [
         (crate::setting_actions::SSH_AGENT_SOCKET, json!({"value": "/var/tmp/example.sock"})),
         (crate::setting_actions::SSH_AGENT, json!({"value": "system"})),
         (crate::setting_actions::SSH_AGENT, Value::Null),
+        (crate::setting_actions::CONFIRM_CLOSE, json!({"value": "never"})),
+        (crate::setting_actions::CONFIRM_CLOSE, Value::Null),
     ] {
         let outcome = shown_and_check(json!({"action": name, "args": args}));
         assert!(matches!(outcome, Err(Refusal { code: Code::Refused, .. })), "{name}: {outcome:?}");

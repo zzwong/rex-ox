@@ -146,7 +146,7 @@ impl Fixture<'_> {
 #[::core::prelude::v1::test]
 fn the_question_opens_at_once_under_every_policy() {
     empty_session("the_question_opens_at_once_under_every_policy", |mut f| {
-        for policy in [ClosePolicy::Existing, ClosePolicy::Extended, ClosePolicy::Busy, ClosePolicy::Always] {
+        for &policy in ClosePolicy::ALL {
             f.workspace
                 .update(f.cx, |ws, window, cx| {
                     ws.settings.close_policy = policy;

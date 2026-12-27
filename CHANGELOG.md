@@ -15,6 +15,7 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, choose several hosts in **Filter Tabs** without reopening the menu. Click anywhere on a host row or press Space or Enter to toggle it. Escape closes the menu without clearing the filter.
 - On Wayland, Quick Terminal now uses the app ID `io.github.zzwong.RexOx.QuickTerminal`. You can [match it in a Hyprland window rule](docs/desktop-app.md#quick-terminal-window-rules-on-wayland) without matching ordinary workspaces. Existing rules for `io.github.zzwong.RexOx` alone no longer cover Quick Terminal. X11 is unchanged.
 - **Settings** remembers its window size across launches. On X11 it also requests its last position if it is still on screen.
+- In **Settings > Interface > Closing tabs**, choose **Confirm before closing** separately from the **Undo Close** time limit. You can now use **Longer undo** even when you ask for confirmation.
 
 ## [1.14.0] - 2026-12-26
 

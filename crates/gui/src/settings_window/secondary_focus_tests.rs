@@ -597,7 +597,7 @@ fn closing_last_tab_choices_can_be_set_from_the_keyboard() {
 
 #[::core::prelude::v1::test]
 fn closing_work_choices_can_be_set_from_the_keyboard() {
-    use crate::settings::ClosePolicy::{Always, Busy, Existing, Extended};
+    use crate::settings::ClosePolicy::{Always, Automatic, Never};
     crate::workspace::tests::with_test_clipboard_workspace(
         module_path!(),
         "closing_work_choices_can_be_set_from_the_keyboard",
@@ -605,15 +605,10 @@ fn closing_work_choices_can_be_set_from_the_keyboard() {
             let settings = app.update(|cx| open_at(Page::Section(Section::Interface), Settings::default(), cx));
             app.update(|cx| settings.update(cx, |_, window, _| window.activate_window()).unwrap());
             app.update(|cx| draw(&settings, cx));
-            tab_to(&settings, app, |sw, cx| sw.control_focus("if-close-policy", cx), "Closing work");
-            for (key, expected) in [
-                ("right", Extended),
-                ("right", Busy),
-                ("right", Always),
-                ("left", Busy),
-                ("left", Extended),
-                ("left", Existing),
-            ] {
+            tab_to(&settings, app, |sw, cx| sw.control_focus("if-close-policy", cx), "Confirm before closing");
+            for (key, expected) in
+                [("right", Automatic), ("right", Always), ("left", Automatic), ("left", Never), ("right", Automatic)]
+            {
                 app.update(|cx| press_key(&settings, key, cx));
                 app.update(|cx| draw(&settings, cx));
                 app.update(|cx| {
@@ -621,6 +616,11 @@ fn closing_work_choices_can_be_set_from_the_keyboard() {
                 });
                 assert_eq!(Settings::load().close_policy, expected);
             }
+            tab_to(&settings, app, |sw, cx| sw.control_focus("if-undo-limit", cx), "Time limit");
+            app.update(|cx| press_key(&settings, "right", cx));
+            let saved = Settings::load();
+            assert!(saved.longer_undo);
+            assert_eq!(saved.close_policy, Automatic);
         },
     );
 }

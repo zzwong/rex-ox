@@ -210,6 +210,7 @@ fn empty_arguments_cycle_through_distinct_choices_and_wrap() {
             keys.extend(match d.name {
                 "client.setting.interface.appearance.icon_style" => &["glass", "flat", "monochrome"][..],
                 "client.setting.interface.panes.progress" => &["off", "percentage", "always"],
+                CONFIRM_CLOSE => &["never", "automatic", "always"],
                 LAST_TAB_CLOSING_ACTION => &["close_session", "keep_session"],
                 MINIMIZED_FLOAT_CORNER_ACTION => &["top_left", "top_right", "bottom_left", "bottom_right"],
                 "client.setting.terminal.links.handling" => &["ctrl_click", "click", "off"],
@@ -289,6 +290,7 @@ const MAC: &[(&str, &str)] = &[
     ("client.setting.interface.toolbar.layout", "Toolbar Layout"),
     ("client.setting.interface.toolbar.auto_hide_toolbar", "Toolbar Behavior"),
     ("client.setting.interface.tab_behavior.fill", "Tabs Fill Available Space"),
+    ("client.setting.interface.undo_close.confirm", "Confirm Before Closing"),
     ("client.setting.interface.tab_closing.last_tab", "Closing Last Tab"),
     ("client.setting.interface.tabs.color", "Use Color for Tab Icons"),
     ("client.setting.interface.tabs.shell_icon_theme", "Shell Icon Theme"),

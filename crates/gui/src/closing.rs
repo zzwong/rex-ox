@@ -1176,7 +1176,7 @@ impl Workspace {
             return;
         };
         let check = (closes.len() == 1
-            && self.settings.close_policy == crate::settings::ClosePolicy::Busy
+            && self.settings.close_policy == crate::settings::ClosePolicy::Automatic
             && first.close_others_kind().is_none())
         .then(|| (first.method, first.payload.clone()));
         let worker = self.rt.spawn(async move {
@@ -1241,7 +1241,7 @@ impl Workspace {
                     if !ws.current_control(connection) || ws.quick_dialog_open(window) {
                         return None;
                     }
-                    if idle.is_some() && ws.settings.close_policy == crate::settings::ClosePolicy::Busy {
+                    if idle.is_some() && ws.settings.close_policy == crate::settings::ClosePolicy::Automatic {
                         closes[0].idle = idle;
                         return Some(None);
                     }
@@ -1283,7 +1283,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Asks whatever **Closing work** says: the window can't tell what still runs in a session with no tabs.
+    /// A session with no tabs can still have running programs, so always ask.
     fn ask_to_close_empty(&mut self, session: &str, connection: u64, cx: &mut Context<Self>) {
         if self.close_policy_pending {
             return;
