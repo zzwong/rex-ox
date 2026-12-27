@@ -1486,11 +1486,12 @@ character, such as a line break. A notice says so when you let go over a
 shell. A click, double-click, scroll or Shift+drag in the file browser works
 as before.
 
-On Wayland, you can also [drag one local file into another app](file-drag-export.md)
-from **This Computer**. Wait for the file name to appear, then drag past the
+On Wayland or local X11, you can also
+[drag one local file into another app](file-drag-export.md) from
+**This Computer**. Wait for the file name to appear, then drag past the
 window edge. Rex Ox offers a copy only if it can verify the file before
-you cross the edge. Folders, links, remote files and X11 aren't supported
-for this gesture. Rex Ox never uploads or downloads a file for the drag.
+you cross the edge. Folders, links and remote files don't qualify.
+Rex Ox never uploads or downloads a file for the drag.
 
 For a remote file, use **Download from Pane…** in a terminal pane on that
 host. Confirm the download, then use **Show in Folder** if available to
