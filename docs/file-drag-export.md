@@ -43,7 +43,8 @@ is a separate operation and works on both display backends.
 
 The first held motion outside the window checks the original native press,
 connection, painted focus, grid, cell, folder and row. The background check
-has a one-second budget. The client checks the server again and compares
+has a one-second budget. You have up to 30 seconds from the start of that
+check to leave the window. The client checks the server again and compares
 the path with the open file's identity and timestamps before handoff. It
 requires a cached lookup with `openat2` and rejects stale results.
 

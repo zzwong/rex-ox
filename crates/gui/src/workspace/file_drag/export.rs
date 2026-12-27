@@ -4,7 +4,7 @@ use std::{
     fs::{File, Metadata},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use gpui_kit::{Context, FileDragPaths, FileDropId, Window};
@@ -14,6 +14,9 @@ use tokio::sync::oneshot;
 
 use super::{Answer, BrowserRows, Drag, FileDrag, PasteTarget, Phase, Workspace, dirs};
 use crate::workspace::same_machine::{self, ExportClaim, ExportPeer, PROVE_WITHIN};
+
+// The server must answer promptly, but a user may pause before crossing the window edge.
+pub(super) const DRAG_LIFETIME: Duration = Duration::from_secs(30);
 
 pub(super) struct Export {
     press: FileDropId,
@@ -29,7 +32,7 @@ struct Candidate {
 }
 
 struct Verified {
-    started: Instant,
+    expires: Instant,
     peer: ExportPeer,
     path: PathBuf,
     // Keep the inode alive so a replacement cannot reuse its number.
@@ -71,11 +74,12 @@ impl Workspace {
         export.pending = Some(rx);
         let claim = export.claim.clone();
         let proc = same_machine::proc_root(cx);
+        let expires = cx.background_executor().now() + DRAG_LIFETIME;
         let started = Instant::now();
         self.rt.spawn(async move {
             let check = async {
                 let peer = claim.verify(&ctl, proc).await?;
-                tokio::task::spawn_blocking(move || candidate.verify(peer, started)).await.ok()?
+                tokio::task::spawn_blocking(move || candidate.verify(peer, started, expires)).await.ok()?
             };
             tokio::select! {
                 biased;
@@ -112,7 +116,7 @@ impl Workspace {
             return;
         }
         let Some(verified) = export.pending.and_then(|mut rx| rx.try_recv().ok()) else { return };
-        if verified.current()
+        if verified.current(cx)
             && self.export_claim(&drag.source.pane).as_ref() == Some(&export.claim)
             && window.start_file_copy(export.press, &FileDragPaths::new([(verified.path, false)]), cx)
         {
@@ -256,7 +260,7 @@ fn inspect(path: &Path, cached: bool) -> Option<(File, Stamp)> {
 }
 
 impl Candidate {
-    fn verify(self, peer: ExportPeer, started: Instant) -> Option<Verified> {
+    fn verify(self, peer: ExportPeer, started: Instant, expires: Instant) -> Option<Verified> {
         if !peer.current() || started.elapsed() >= PROVE_WITHIN {
             return None;
         }
@@ -266,17 +270,17 @@ impl Candidate {
         }
         // Check read access on the pinned regular file, never by opening a substituted device or FIFO.
         let file = File::open(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
-        Some(Verified { started, peer, path: self.path, file, stamp })
+        Some(Verified { expires, peer, path: self.path, file, stamp })
     }
 }
 
 impl Verified {
-    fn current(&self) -> bool {
-        self.started.elapsed() < PROVE_WITHIN
+    fn current(&self, cx: &Context<Workspace>) -> bool {
+        cx.background_executor().now() < self.expires
             && self.peer.current()
             && self.file.metadata().ok().and_then(|m| stamp(&m)).as_ref() == Some(&self.stamp)
             && inspect(&self.path, true).is_some_and(|(_, now)| self.stamp == now)
-            && self.started.elapsed() < PROVE_WITHIN
+            && cx.background_executor().now() < self.expires
     }
 }
 

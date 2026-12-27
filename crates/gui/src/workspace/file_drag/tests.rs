@@ -683,6 +683,7 @@ impl Lab<'_> {
 fn native_copy_takes_one_path_and_consumes_the_trailing_release() {
     with_local_file("native_copy_takes_one_path_and_consumes_the_trailing_release", |lab, path, answer| {
         let shell = lab.prove_export(answer);
+        lab.app.advance_clock(Duration::from_secs(3));
         lab.outside();
         assert!(lab.ws(|ws, _| ws.surface.file_drag.is_none()));
         lab.outside();
@@ -764,7 +765,7 @@ fn export_rechecks_the_original_claim_row_and_inode() {
             let shell = lab.prove_export(answer.clone());
             match change {
                 "escape" => lab.key("escape"),
-                "expired" => std::thread::sleep(crate::workspace::same_machine::PROVE_WITHIN),
+                "expired" => lab.app.advance_clock(super::export::DRAG_LIFETIME),
                 "creator" => lab.set(0, "creator_name", json!("com.example.browser")),
                 "row" => lab.feed("files", "\x1b[3;5Hother.md"),
                 "inode" | "symlink" => {
