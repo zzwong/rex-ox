@@ -27,7 +27,8 @@
   <a href="#documentation">Documentation</a>
 </p>
 
-![Rex Ox with three sessions in the sidebar and Neovim beside a train departure board and test results in the metro session](docs/images/hero.png)
+![Rex Ox shows Blood code in Neovim above a timetable job at 64%, with the Rex Program Status Protocol docs open in the right pane](docs/images/hero.png)
+*The [Blood](https://blood-lang.org) example reports progress to the sidebar using [Rex’s Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status). The docs are open in [terminal-browser](https://github.com/zenbu-labs/terminal-browser).*
 
 <!-- /package: omit -->
 
@@ -69,7 +70,7 @@ Both clients are written in Rust and use Ghostty's terminal emulation library (`
 
 <!-- package: omit -->
 
-![Rex Ox changes the toolbar, Neovim and both terminal panes from Tokyo Night to Catppuccin Latte to Gruvbox](docs/images/clip-b.webp)
+![Rex Ox and Neovim switch from Tokyo Night to Catppuccin Latte to Gruvbox while the Rex docs follow light and dark mode](docs/images/clip-b.webp)
 *Rex Ox follows [Omarchy palettes through Ghostty](docs/desktop-app.md#follow-the-local-ghostty-palette) without reopening the session.*
 
 <!-- /package: omit -->
@@ -90,7 +91,7 @@ Both clients are written in Rust and use Ghostty's terminal emulation library (`
 | --- | --- |
 | ![The Command Palette lists session, host and tab actions over the editor](docs/images/palette.png) | ![Hovering over publish shows the release at 64% and the program in the other pane](docs/images/popover.png) |
 | **Settings > Themes** | **`rex-tui`** |
-| ![Ghostty config selected for light and dark modes in Themes](docs/images/settings.png) | ![The terminal client attached to the same metro session as the desktop screenshot, with the editor, departure board and test results intact](docs/images/tui.png) |
+| ![Ghostty config selected for light and dark modes in Themes](docs/images/settings.png) | ![The terminal client shows the publish tab in atlas with Blood tests in Neovim beside the timetable release and weekday trip counts](docs/images/tui.png) |
 
 <!-- /package: omit -->
 
