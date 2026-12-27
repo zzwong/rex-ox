@@ -3,13 +3,13 @@
 See [Standalone GPUI dependencies](../docs/gpui-port.md) for version
 constraints and checks to run when updating the GUI.
 
-## Verify all six trees
+## Verify all seven trees
 
-From the repository root, pass local copies of the six published crate
+From the repository root, pass local copies of the seven published crate
 archives:
 
 ```sh
-scripts/verify-vendor-replay.sh /path/to/gpui_platform_linux-0.3.0.crate /path/to/gpui_renderer_wgpu-0.3.0.crate /path/to/accesskit_atspi_common-0.21.2.crate /path/to/gpui-0.3.0.crate /path/to/ghostty-vt-sys-0.9.0+ghostty-vt.1.0.1.crate /path/to/ghostty-vt-0.9.0+ghostty-vt.1.0.1.crate
+scripts/verify-vendor-replay.sh /path/to/gpui_platform_linux-0.3.0.crate /path/to/gpui_renderer_wgpu-0.3.0.crate /path/to/accesskit_atspi_common-0.21.2.crate /path/to/gpui-0.3.0.crate /path/to/ghostty-vt-sys-0.9.0+ghostty-vt.1.0.1.crate /path/to/ghostty-vt-0.9.0+ghostty-vt.1.0.1.crate /path/to/zbus-5.19.0.crate
 ```
 
 The archives can come from Cargo's `registry/cache/` directory if it already
@@ -33,7 +33,7 @@ directly. Add new patches to `series` in replay order and describe them below.
 To exercise the verifier's success and failure paths with the same inputs:
 
 ```sh
-sh scripts/test-vendor-replay.sh /path/to/gpui_platform_linux-0.3.0.crate /path/to/gpui_renderer_wgpu-0.3.0.crate /path/to/accesskit_atspi_common-0.21.2.crate /path/to/gpui-0.3.0.crate /path/to/ghostty-vt-sys-0.9.0+ghostty-vt.1.0.1.crate /path/to/ghostty-vt-0.9.0+ghostty-vt.1.0.1.crate
+sh scripts/test-vendor-replay.sh /path/to/gpui_platform_linux-0.3.0.crate /path/to/gpui_renderer_wgpu-0.3.0.crate /path/to/accesskit_atspi_common-0.21.2.crate /path/to/gpui-0.3.0.crate /path/to/ghostty-vt-sys-0.9.0+ghostty-vt.1.0.1.crate /path/to/ghostty-vt-0.9.0+ghostty-vt.1.0.1.crate /path/to/zbus-5.19.0.crate
 ```
 
 ## Source licences and modifications
@@ -46,6 +46,28 @@ source notices and licence texts. The core patch also removes the
 corresponding Cargo targets and README entries.
 When changing another upstream file, add the modification notice in the file
 and record it in the patch that first changes it.
+
+## D-Bus header extensions
+
+`zbus-5.19.0-header-extensions.patch` adapts the [upstream field
+fix](https://github.com/z-galaxy/zbus/commit/89ab0aa37821aecc275c6e4d79ff9cd4bc3d857d)
+and the 6.x handling of unknown flag bits to the 5.x API. The portal and
+accessibility libraries still depend on 5.x. Keep the published version
+and MIT licence. As with the other crates, omit the upstream `Cargo.lock`.
+
+The 5.x decoder uses Serde and `zvariant`. It ignores unknown flag bits,
+rejects field code zero and skips extension values without resolving file
+descriptors. Known fields still go through the original type checks.
+Run `cargo test --locked -p rex-gui --test dbus_header` to exercise the
+portal's copy, including nested values and both byte orders.
+
+`cargo deny` does not establish that a local source contains a registry
+fix. Check [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724),
+review the patch and replay it against the pinned archive. The vendored
+graph check requires the local 5.x crate and also permits the separate
+registry release `zbus` 6.9.0. Remove the backport, graph exception and
+notice pins once the dependencies use a fixed upstream release. Check
+both Linux inventories and re-run the header tests before removing them.
 
 ## AT-SPI bridge
 

@@ -96,6 +96,8 @@ cmd_vendored() {
         printf '%s\n' "$tree" | awk -v name="$name" -v want="$name v$version ($root/$dir)" -v dir="$dir" '
             $1 == name && $2 ~ /^v[0-9]/ {
                 sub(/ \(\*\)$/, "")
+                # Only the 5.x API needs the backport. The desktop also links the fixed 6.x release.
+                if (dir == "vendor/zbus" && $0 == "zbus v6.9.0") next
                 if ($0 == want) found = 1
                 else if (!seen[$0]++) { printf "ci.sh: %s is built without the patches in %s\n", $0, dir > "/dev/stderr"; bad = 1 }
             }

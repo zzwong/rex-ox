@@ -19,7 +19,7 @@ fonts = "845727aedcf1b0da3e50445191923fd422fd63502e90dc02b814c4967472e6f6"
 launcher = "af6099025e652a6cc8d8159376f8c806643e413fbf5e47a572fddcd2ce432326"
 opening = "d4ee2ed282b69b09b96c8d8057b55cb435c6732832d6f4b47977a52f56376824"
 "GPUI Kit icons" = "d9b434dd488ed251991c1d8d471c03fc9889d6627cc7620bea73d5ba092aa8a4"
-"notice snapshots" = "7384367750b0754a0e6d5411ef15a59b72c704d5a990933f53f4c11939c4a186"
+"notice snapshots" = "cac772577bca92cbf20ae61e06974ec55f407c1b6d4e3e45731d8520cede157c"
 "accesskit_atspi_common 0.21.2" = "10c36768d386ae6cbc266c8e3c7aad012612b55088bc2706e0e6cca2bf1a6438"
 "gpui-base 1.0.0" = "cc41d9378281de9120c02b0e4f18824cac16d20a22b085ee9c13161b08fb6766"
 "gpui 0.3.0" = "73d9d399b930785303f58f5f56b10c9b7af3b3941848d9f7696511af2e6db093"
@@ -27,6 +27,7 @@ opening = "d4ee2ed282b69b09b96c8d8057b55cb435c6732832d6f4b47977a52f56376824"
 "gpui_renderer_wgpu 0.3.0" = "f3b1c8e5ff6257ad0c239f114d3c8a3dc484eba156dda8e2df08f197b32706d0"
 "ghostty-vt 0.9.0+ghostty-vt.1.1.0" = "bfda348623e1c55090671255f38e5c06fcb3cfec3ea1cc6669f4fb800af02492"
 "ghostty-vt-sys 0.9.0+ghostty-vt.1.1.0" = "248658cbd44dfe712271d791c16918a37aec1abf70f53a33853cf77c8f61b30c"
+"zbus 5.19.0" = "208808de3ea8bfebfb9ee05c1d076f939b5d61ed44d552590d1e21d0b2a265a6"
 
 # Exact published versions lacking a primary licence file. Cargo declares the
 # terms; use the standard text and retain any attributions in the archive.

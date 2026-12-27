@@ -19,7 +19,7 @@ EXTERNAL_INPUTS = {
     "Cargo.toml": {
         "crates/core", "vendor/accesskit_atspi_common", "vendor/ghostty-vt",
         "vendor/ghostty-vt-sys", "vendor/gpui", "vendor/gpui_platform_linux",
-        "vendor/gpui_renderer_wgpu",
+        "vendor/gpui_renderer_wgpu", "vendor/zbus",
     },
     "crates/core/src/lib.rs": {"crates/test_support/property.rs"},
     "crates/gui/build.rs": {"build/git_revision.rs", "CHANGELOG.md"},

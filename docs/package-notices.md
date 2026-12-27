@@ -63,7 +63,22 @@ assign a licence to undocumented artwork.
 For the terms carried directly in a clone or Git archive, including
 source-only files, see [Source licence and credits](source-licences.md).
 
+`rex-gui` also links the local `zbus` 5.19.0 backport for the desktop
+portals and accessibility stack. The [source record](source-licences.md)
+identifies the crates.io release and the upstream header fix. Both carry
+the same MIT terms. They permit modified source and binary redistribution
+with the copyright and permission notice. The generated Linux notices
+include that text from `vendor/zbus/LICENSE`. `rex-tui` does not link it.
+
 ## Cargo license policy
+
+The Linux inventories for x86-64 and AArch64 include the crates.io
+packages `zbus` 6.9.0, `zocket` 0.2.2 and `zruntime` 0.2.5 under MIT,
+and `pin-project-lite` 0.2.19 under Apache-2.0 or MIT. The generated
+notices include the licence texts and copyright notices required for
+redistribution. `zbus_macros` 6.9.0 and `zoter` 0.3.0 (MIT) and
+`windows-sys` 0.101.0 (MIT or Apache-2.0) are outside both normal Linux
+release inventories.
 
 CI runs `cargo deny --locked check advisories bans licenses sources` with the
 pinned cargo-deny version. The licence allowlist and exact-version exceptions
