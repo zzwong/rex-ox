@@ -63,10 +63,16 @@ impl Source {
     }
 }
 
+fn apply_window_identity(options: &mut WindowOptions, compositor: &str) {
+    // Wayland rules must match Quick Terminal before the compositor can show its first frame.
+    if compositor == "Wayland" {
+        options.app_id = Some(format!("{}.QuickTerminal", crate::DESKTOP_APP_ID));
+    }
+}
+
 pub(crate) fn ordinary_options(source: Option<Source>, settings: &Settings, cx: &App) -> WindowOptions {
-    // Keep the workspace's decorations and desktop identity, but do not apply
-    // its saved launch geometry or mode to this independent window.
     let mut options = crate::workspace::window_options(cx);
+    apply_window_identity(&mut options, cx.compositor_name());
     let display = source
         .as_ref()
         .and_then(|s| s.display)
@@ -175,6 +181,19 @@ mod tests {
     use gpui_kit::point;
 
     const HALF: Dimensions = Dimensions { width: 50, height: 50 };
+
+    #[test]
+    fn quick_terminal_has_a_separate_wayland_id_but_keeps_the_x11_class() {
+        let app = gpui_kit::TestApp::new();
+        app.read(|cx| {
+            let mut options = crate::workspace::window_options(cx);
+            assert_eq!(options.app_id.as_deref(), Some("io.github.zzwong.RexOx"));
+            apply_window_identity(&mut options, "X11");
+            assert_eq!(options.app_id.as_deref(), Some("io.github.zzwong.RexOx"));
+            apply_window_identity(&mut options, "Wayland");
+            assert_eq!(options.app_id.as_deref(), Some("io.github.zzwong.RexOx.QuickTerminal"));
+        });
+    }
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))

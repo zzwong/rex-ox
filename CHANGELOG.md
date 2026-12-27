@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Changed
+
+- On Wayland, Quick Terminal now uses the app ID `io.github.zzwong.RexOx.QuickTerminal`. You can [match it in a Hyprland window rule](docs/desktop-app.md#quick-terminal-window-rules-on-wayland) without matching ordinary workspaces. Existing rules for `io.github.zzwong.RexOx` alone no longer cover Quick Terminal. X11 is unchanged.
+
 ## [1.14.0] - 2026-12-26
 
 ### Added

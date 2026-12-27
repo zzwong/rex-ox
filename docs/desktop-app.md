@@ -796,7 +796,9 @@ Quick Terminal without changing your ordinary workspaces:
 Hide Quick Terminal before sharing your screen. Other apps can capture
 this window. Rex Ox cannot reliably detect when another app starts sharing,
 so **Hide during screen sharing** is unavailable. **Close when focus is
-lost** does not protect a window that still has focus.
+lost** does not protect a window that still has focus. On Hyprland, you
+can set a [window rule](#quick-terminal-window-rules-on-wayland) to mask
+Quick Terminal in captures.
 
 Set an in-app key under **Settings > Shortcuts > App**. There's no default
 key. On GNOME Wayland with global shortcut support, you can also choose
@@ -815,6 +817,36 @@ On X11, the window defaults to the center of the display under the
 pointer. On Wayland, the compositor chooses the display and position.
 The desktop can resize, tile, move, cover or animate the window, or deny
 focus. Rex Ox doesn't animate the window opening.
+
+### Quick Terminal window rules on Wayland
+
+Quick Terminal uses the Wayland app ID `io.github.zzwong.RexOx.QuickTerminal`.
+Ordinary workspaces still default to `io.github.zzwong.RexOx`. If you have
+rules that match only the old ID, add the new ID where you want those
+rules to apply to Quick Terminal too. Your desktop may group the window
+separately. X11 still uses the same `WM_CLASS` for both windows.
+
+For example, to mask Quick Terminal in Hyprland screen shares, add this
+rule to your Hyprland Lua configuration:
+
+```lua
+hl.window_rule({
+    name = "mask-rex-quick-terminal",
+    match = { class = "^io[.]github[.]zzwong[.]RexOx[.]QuickTerminal$" },
+    no_screen_share = true,
+})
+```
+
+Reload the configuration, then hide and reopen Quick Terminal. Test with
+harmless text and check what the viewer sees. The window stays visible on
+your desktop. The rule matches the window, not the session. It won't mask
+the same session opened in an ordinary workspace or another client.
+
+In a nested Hyprland 0.57.2 session with `xdg-desktop-portal-hyprland`
+1.5.0, the rule masked Quick Terminal in a monitor share started before
+it opened, a monitor share started while it was visible and a share of
+the window itself. Other capture paths may still show it. Rex Ox does not
+install the rule or verify that it is active.
 
 ### Show or hide a workspace from another app
 
