@@ -1,3 +1,4 @@
+// Modified by the rex-ox project; see patches/README.md.
 use std::{
     num::NonZeroU32,
     sync::atomic::{AtomicU32, Ordering::Relaxed},
@@ -113,10 +114,16 @@ pub enum Flags {
 pub struct PrimaryHeader {
     endian_sig: EndianSig,
     msg_type: Type,
+    #[serde(deserialize_with = "deserialize_flags")]
     flags: BitFlags<Flags>,
     protocol_version: u8,
     body_len: u32,
     serial_num: NonZeroU32,
+}
+
+// D-Bus reserves the remaining bits for extensions; the 5.x flags type can only hold known bits.
+fn deserialize_flags<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BitFlags<Flags>, D::Error> {
+    u8::deserialize(d).map(BitFlags::from_bits_truncate)
 }
 
 impl PrimaryHeader {

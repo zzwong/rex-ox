@@ -1,6 +1,9 @@
+// Modified by the rex-ox project; see patches/README.md.
+mod skip;
+
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{Error, SeqAccess, Visitor},
+    de::{DeserializeSeed, Error, SeqAccess, Visitor},
     ser::{SerializeSeq, SerializeStruct},
 };
 use std::{borrow::Cow, num::NonZeroU32};
@@ -118,44 +121,77 @@ impl<'de> Visitor<'de> for FieldsVisitor {
         V: SeqAccess<'de>,
     {
         let mut fields = Fields::new();
-        while let Some((code, value)) = visitor.next_element::<(FieldCode, Value<'de>)>()? {
-            match code {
-                FieldCode::Path => {
-                    fields.path = Some(ObjectPath::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::Interface => {
-                    fields.interface =
-                        Some(InterfaceName::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::Member => {
-                    fields.member = Some(MemberName::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::ErrorName => {
-                    fields.error_name = Some(ErrorName::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::ReplySerial => {
-                    let value = u32::try_from(value)
-                        .map_err(V::Error::custom)
-                        .and_then(|v| v.try_into().map_err(V::Error::custom))?;
-                    fields.reply_serial = Some(value)
-                }
-                FieldCode::Destination => {
-                    fields.destination = Some(BusName::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::Sender => {
-                    fields.sender = Some(UniqueName::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::Signature => {
-                    fields.signature =
-                        Cow::Owned(Signature::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::UnixFDs => {
-                    fields.unix_fds = Some(u32::try_from(value).map_err(V::Error::custom)?)
-                }
+        while visitor.next_element_seed(FieldVisitor(&mut fields))?.is_some() {}
+        Ok(fields)
+    }
+}
+
+struct FieldVisitor<'a, 'de>(&'a mut Fields<'de>);
+
+impl<'de> DeserializeSeed<'de> for FieldVisitor<'_, 'de> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<(), D::Error> {
+        de.deserialize_tuple(2, self)
+    }
+}
+
+impl<'de> Visitor<'de> for FieldVisitor<'_, 'de> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a D-Bus header field")
+    }
+
+    fn visit_seq<V: SeqAccess<'de>>(self, mut visitor: V) -> Result<(), V::Error> {
+        let code = visitor.next_element()?.ok_or_else(|| V::Error::invalid_length(0, &self))?;
+        let fields = self.0;
+        let mut value = || {
+            visitor
+                .next_element::<Value<'de>>()?
+                .ok_or_else(|| V::Error::custom("missing field value"))
+        };
+        match code {
+            FieldCode::Invalid => return Err(V::Error::custom("invalid header field code 0")),
+            FieldCode::Unknown => {
+                visitor
+                    .next_element_seed(skip::Skip(&Signature::Variant))?
+                    .ok_or_else(|| V::Error::custom("missing extension value"))?;
+            }
+            FieldCode::Path => {
+                fields.path = Some(ObjectPath::try_from(value()?).map_err(V::Error::custom)?)
+            }
+            FieldCode::Interface => {
+                fields.interface =
+                    Some(InterfaceName::try_from(value()?).map_err(V::Error::custom)?)
+            }
+            FieldCode::Member => {
+                fields.member = Some(MemberName::try_from(value()?).map_err(V::Error::custom)?)
+            }
+            FieldCode::ErrorName => {
+                fields.error_name = Some(ErrorName::try_from(value()?).map_err(V::Error::custom)?)
+            }
+            FieldCode::ReplySerial => {
+                let value = u32::try_from(value()?)
+                    .map_err(V::Error::custom)
+                    .and_then(|v| v.try_into().map_err(V::Error::custom))?;
+                fields.reply_serial = Some(value)
+            }
+            FieldCode::Destination => {
+                fields.destination = Some(BusName::try_from(value()?).map_err(V::Error::custom)?)
+            }
+            FieldCode::Sender => {
+                fields.sender = Some(UniqueName::try_from(value()?).map_err(V::Error::custom)?)
+            }
+            FieldCode::Signature => {
+                fields.signature =
+                    Cow::Owned(Signature::try_from(value()?).map_err(V::Error::custom)?)
+            }
+            FieldCode::UnixFDs => {
+                fields.unix_fds = Some(u32::try_from(value()?).map_err(V::Error::custom)?)
             }
         }
-
-        Ok(fields)
+        Ok(())
     }
 }
 
@@ -191,9 +227,7 @@ impl FieldPos {
     where
         T: std::ops::Deref<Target = str>,
     {
-        field
-            .and_then(|f| Self::build(msg_buf, f.deref()))
-            .unwrap_or_else(Self::new_not_present)
+        field.and_then(|f| Self::build(msg_buf, f.deref())).unwrap_or_else(Self::new_not_present)
     }
 
     /// Reassemble a previously cached field.
@@ -206,17 +240,12 @@ impl FieldPos {
         T::Error: std::fmt::Debug,
     {
         match self {
-            Self {
-                start: 0..=1,
-                end: 0,
-            } => None,
+            Self { start: 0..=1, end: 0 } => None,
             Self { start, end } => {
                 let s = std::str::from_utf8(&msg_buf[(*start as usize)..(*end as usize)])
                     .expect("Invalid utf8 when reconstructing string");
                 // We already check the fields during the construction of `Self`.
-                T::try_from(s)
-                    .map(Some)
-                    .expect("Invalid field reconstruction")
+                T::try_from(s).map(Some).expect("Invalid field reconstruction")
             }
         }
     }

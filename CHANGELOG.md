@@ -36,6 +36,10 @@ releases, see [stable recipe pins][pins].
 
 - A separate tab or pane window in `rex-gui` no longer sends a late text composition to a new pane after losing focus or reconnecting. If a selected pane leaves a floating card and comes back, select it again to resume typing.
 
+### Security
+
+- `rex-gui` now ignores unknown D-Bus header fields and flag bits so desktop services can keep working when a message uses a newer extension. This addresses [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724) with `zbus` 6.9.0 and a local backport for libraries that still use `zbus` 5.
+
 ## [1.14.0] - 2026-12-26
 
 ### Added
