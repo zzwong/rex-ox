@@ -195,6 +195,20 @@ fn terminal(cols: u16, bytes: &[u8]) -> Terminal {
 }
 
 #[test]
+fn cjk_delimiters_stay_outside_the_wrapped_source_link() {
+    let t = terminal(14, "错误：src/工作.rs:9:2。次".as_bytes());
+    let hit = |x, y| under(&t, x, y, CustomSchemes::NeverOpen);
+    for (x, y) in [(6, 0), (11, 0), (13, 0), (0, 1), (6, 1)] {
+        let (rows, text) = hit(x, y).unwrap();
+        assert_eq!(text, "src/工作.rs:9:2");
+        assert_eq!(rows, [(0, 6, 13), (1, 0, 6)]);
+    }
+    for (x, y) in [(4, 0), (5, 0), (7, 1), (8, 1)] {
+        assert_eq!(hit(x, y), None);
+    }
+}
+
+#[test]
 fn plain_source_locations_wrap_and_never_replace_an_osc8_target() {
     let t = terminal(10, "go src/工作.rs:4:8.".as_bytes());
     let policy = CustomSchemes::NeverOpen;
