@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Rex Ox · Desktop and terminal clients for Linux</title>
-  <meta name="description" content="Open a Rex session on your Linux desktop and return to the same running programs in a terminal.">
+  <title>Rex Ox · Linux desktop app for Rex</title>
+  <meta name="description" content="Rex Ox is an unofficial Linux desktop app for Rex. Arrange terminal panes, switch projects and track jobs across hosts on Wayland and X11.">
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="site.css">
 </head>
@@ -23,10 +23,10 @@
   <section class="hero">
     <div>
       <a class="tag" href="https://github.com/zzwong/rex-ox/releases/tag/@TAG@">Stable @TAG@</a>
-      <h1>One session.<br>Two ways in.</h1>
-      <p>Arrange panes on your Linux desktop with <code>rex-gui</code>. Pick up the same running programs in a terminal with <code>rex-tui</code>.</p>
-      <p>Both clients are unofficial. Get a <a href="https://www.superlogical.com/rex">Rex server</a> separately.</p>
-      <a class="button" href="#install">Install both clients ↓</a>
+      <h1>Rex on your Linux desktop</h1>
+      <p>Arrange terminal panes, switch projects from the sidebar and track jobs across local and remote machines.</p>
+      <p>Rex Ox is an unofficial desktop app. Install <a href="https://www.superlogical.com/rex">Rex Server</a> separately to keep your sessions running when you disconnect.</p>
+      <a class="button" href="#install">Install Rex Ox ↓</a>
     </div>
     <a href="hero.png"><img src="hero.png" width="1280" height="820" alt="Enlarge the Rex Ox workspace with project sessions in the sidebar and Neovim beside the Rex docs in terminal-browser"></a>
   </section>
@@ -38,9 +38,8 @@
     </div>
     <div>
       <pre><code>@INSTALL@</code></pre>
-      <p><a href="install.sh">Read the installer</a> or <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/releasing.md#verify-a-sigstore-release-offline">verify a release offline</a>. Check both client versions after installation.</p>
+      <p><a href="install.sh">Read the installer</a> or <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/releasing.md#verify-a-sigstore-release-offline">verify a release offline</a>. Check the app and server versions after installation.</p>
       <pre><code>rex-gui --version
-rex-tui --version
 rex version</code></pre>
       <p><code>rex version</code> comes with Rex Server and prints its version and API revision.</p>
     </div>
@@ -69,7 +68,7 @@ rex version</code></pre>
   <section id="help" class="pair">
     <div>
       <h2>Connection help</h2>
-      <p>Run <code>rex-tui ls</code> to check the session name. If the list is empty, check that both clients use the same server. If the window or terminal reports a missing server socket, no Rex server is running. Run <code>rex server start</code> and try again. For other failures, see <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/desktop-app.md#local-connection-receipt">desktop diagnostics</a> and <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/terminal-client.md#launching-and-connecting">terminal connection options</a>.</p>
+      <p>If a session is missing, check the selected host in the sidebar. If the app reports a missing local server socket, make sure Rex Server is running. Run <code>rex server start</code> and try again. For other failures, see <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/desktop-app.md#local-connection-receipt">desktop diagnostics</a> and <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/terminal-client.md#launching-and-connecting">terminal connection options</a>.</p>
     </div>
     <div>
       <h2>Manage your install</h2>

@@ -5,7 +5,7 @@
 <h1 align="center">rex-ox</h1>
 
 <p align="center">
-  Two unofficial Linux clients for <a href="https://www.superlogical.com/rex">Rex</a>. Start work on your desktop and pick up the same running programs in a terminal.
+  An unofficial Linux desktop app for <a href="https://www.superlogical.com/rex">Rex</a>.
 </p>
 
 <!-- package: omit -->
@@ -32,12 +32,9 @@
 
 <!-- /package: omit -->
 
-[Rex Server](https://www.superlogical.com/rex/docs/linux/installation) keeps your sessions running when you disconnect. Install it separately on the machine where you run your programs. Both clients can connect locally or over the network.
+Rex Ox lets you arrange terminal panes, switch projects from the sidebar and track jobs across local and remote machines. It runs on Wayland and X11 and is built in Rust with GPUI and Ghostty’s terminal emulation library (`libghostty-vt`).
 
-- **Rex Ox** (`rex-gui`) is a desktop app for Wayland and X11. Arrange panes, switch projects from the sidebar and track jobs across hosts.
-- **`rex-tui`** attaches to the same sessions from a terminal, including over SSH. [Install the terminal client only](#terminal-client-only) if you don't need the desktop app.
-
-Both clients are written in Rust and use Ghostty's terminal emulation library (`libghostty-vt`). The desktop app uses GPUI. You can build both clients and check their versions without a server.
+Install [Rex Server](https://www.superlogical.com/rex/docs/linux/installation) separately on each machine where you run your programs. It keeps your sessions running when you disconnect.
 
 ## Features
 
@@ -77,11 +74,7 @@ Both clients are written in Rust and use Ghostty's terminal emulation library (`
 
 ### Terminal client (`rex-tui`)
 
-- Attach to local or remote sessions without a desktop, using a configurable prefix key (Ctrl+] by default).
-- Arrange tiled and floating panes from the keyboard, and restore closed panes, windows, or sessions with **Undo close**.
-- Search sessions, windows, and panes, or find active programs with **Activity**.
-- Search and copy scrollback in keyboard copy mode.
-- Forward ports, transfer files, review `rex open` requests, and answer script questions.
+The included [terminal client](docs/terminal-client.md) lets you connect to the same sessions without a desktop, including over SSH.
 
 <!-- package: omit -->
 
@@ -202,21 +195,19 @@ rex version
 ### Open a first session
 
 ```sh
-rex-tui    # the first session, or a new one named main
-rex-gui    # a window on This Computer's server
+rex-gui
 ```
 
-Type `echo ready` and press Enter. In `rex-tui`, press Ctrl+] then `d` to detach and leave the session running. Run `rex-tui ls` to list sessions, then `rex-tui main` to return to one. On a fresh profile, `rex-gui` first opens a **Get started with Rex Ox** walkthrough in an **Onboarding** session. Choose **Continue** to set up, or **Skip for now**.
+On first launch, **Get started with Rex Ox** opens in an **Onboarding** session. Choose **Continue** to set up, or **Skip for now**.
 
-### Return to the same session from a terminal
+Press Ctrl+Shift+K for **Change Session…**. Type `metro` and press Enter to open the session or create it if it doesn't exist. Run `echo ready` in a pane.
 
-In the desktop workspace, press Ctrl+Shift+K for **Change Session…**. Type `metro` and press Enter to create the session if it doesn't exist. Run `echo ready` in a pane. In another terminal on the same machine, run:
+<details>
+<summary>Connect to the same session from a terminal</summary>
 
-```sh
-rex-tui attach metro
-```
+In another terminal on the same machine, run `rex-tui attach metro`. You'll see the same pane and its output. Press Ctrl+] then `d` to detach. The desktop session stays open.
 
-You'll see the same pane and its output. Press Ctrl+] then `d` to detach. The desktop session stays open.
+</details>
 
 ### Connect to another machine
 
