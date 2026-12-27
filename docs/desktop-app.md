@@ -530,6 +530,27 @@ or changes networks, it can keep retrying a listener that refuses connections.
 When the toolbar can't show **Reconnecting**, the chip appears at the top
 center below the pane header after a brief delay without resizing the terminal.
 
+## Remote terminal output
+
+By default, terminal output goes through the workspace server, even when a
+pane runs on another machine. To try a data connection to the pane host,
+start `rex-gui` with `REX_OX_DIRECT_PANES=1`. This can start pairing on the
+pane host and use Rex's network relays. It does not pair a device. Only
+terminal output takes this route. Input, pane ownership and layout still go
+through the workspace server. `rex-tui` keeps its usual connection.
+
+You need a local Rex server with the guest helper and a workspace server
+using API r67–r75. For a workspace over SSH or HTTPS, the helper uses the
+local Rex socket. A Unix workspace uses its own socket. Plain HTTP skips
+this feature. Rex Ox asks once per new remote terminal stream. If the
+helper is unavailable or the guest connection drops, Rex Ox asks for a
+fresh stream through the workspace server.
+
+To check which connection opened, start a **Local connection receipt** and
+choose **Copy Receipt**. A remote terminal shows `route: pane host (guest)` or
+`route: workspace server`. The first means the pane host accepted the
+data stream. It does not mean the network path bypassed Rex's relays.
+
 ## Local connection receipt
 
 Open **Rex Ox Diagnostics** from the workspace you want to check and expand

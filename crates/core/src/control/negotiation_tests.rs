@@ -726,6 +726,8 @@ async fn fresh_clients_and_inconsistent_resumes_break_continuity() {
             assert!(matches!(events.recv().await, Some(Event::Lost(_))));
             assert!(matches!(events.recv().await, Some(Event::Back { connection, resumed: r })
                 if connection == generation && r == resumed));
+            let replaced = ctl.wait_for_client_replacement(generation - 1);
+            assert_eq!(futures_util::FutureExt::now_or_never(replaced).is_some(), since == generation);
             assert!(ctl.retains_server_client(since));
             assert!(!ctl.retains_server_client(since - 1));
             assert!(!ctl.retains_server_client(generation + 1));

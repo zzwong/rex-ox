@@ -592,6 +592,17 @@ async fn connect(target: &Target, endpoint: Endpoint<'_>, options: &WireOptions<
     Ok((upgrade(target, &target.label(), io, url, options).await?, peer))
 }
 
+/// The local server has already upgraded this socket to a data-only pairing tunnel.
+pub(crate) async fn guest_terminal(socket: UnixStream) -> Result<Ws> {
+    let options = WireOptions {
+        path: "/api/data",
+        subprotocol: crate::data::TERMINAL_SUBPROTOCOL,
+        config: Some(WebSocketConfig::default().read_buffer_size(4096)),
+        terminal_read_ahead: true,
+    };
+    upgrade(&Target::Unix(String::new()), "guest", Box::new(socket), "ws://localhost/api/data".into(), &options).await
+}
+
 async fn dial_tcp(host: &str, _tls: bool, port: u16) -> std::io::Result<TcpStream> {
     #[cfg(any(test, feature = "test-support"))]
     let port = test_ports::dial_port(host, _tls, port)?;

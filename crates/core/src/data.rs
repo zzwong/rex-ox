@@ -136,6 +136,10 @@ impl DataConn {
         Self::handshake(ws, msg).await
     }
 
+    pub(crate) async fn guest(ws: Ws, ticket: &str) -> Result<Self> {
+        Self::handshake(ws, hello(ticket)?).await
+    }
+
     async fn handshake(mut ws: Ws, first_message: Vec<u8>) -> Result<Self> {
         let welcome = tokio::time::timeout(WELCOME_TIMEOUT, async {
             ws.send(Message::binary(first_message)).await?;

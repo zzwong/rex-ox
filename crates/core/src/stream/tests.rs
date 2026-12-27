@@ -38,18 +38,21 @@ async fn data_listener() -> (TcpListener, String) {
 }
 
 #[allow(clippy::result_large_err)]
+fn terminal_protocol(
+    request: &Request,
+    mut response: Response,
+) -> Result<Response, tokio_tungstenite::tungstenite::handshake::server::ErrorResponse> {
+    assert_eq!(request.uri().path(), "/api/data");
+    assert_eq!(request.headers()["Sec-WebSocket-Protocol"], TERMINAL_SUBPROTOCOL);
+    response.headers_mut().insert("Sec-WebSocket-Protocol", TERMINAL_SUBPROTOCOL.parse().unwrap());
+    Ok(response)
+}
+
 async fn data_peer(listener: &TcpListener) -> (PeerWs, Vec<u8>) {
     let (socket, _) = listener.accept().await.unwrap();
     // Send WELCOME and the first chunk without waiting for a delayed ACK.
     socket.set_nodelay(true).unwrap();
-    let mut ws = accept_hdr_async(socket, |request: &Request, mut response: Response| {
-        assert_eq!(request.uri().path(), "/api/data");
-        assert_eq!(request.headers()["Sec-WebSocket-Protocol"], TERMINAL_SUBPROTOCOL);
-        response.headers_mut().insert("Sec-WebSocket-Protocol", TERMINAL_SUBPROTOCOL.parse().unwrap());
-        Ok(response)
-    })
-    .await
-    .unwrap();
+    let mut ws = accept_hdr_async(socket, terminal_protocol).await.unwrap();
     let Message::Binary(first) = ws.next().await.unwrap().unwrap() else { panic!("expected binary HELLO or RESUME") };
     (ws, first.to_vec())
 }
@@ -184,6 +187,53 @@ async fn control_fixture() -> (Control, JoinHandle<()>, Arc<AtomicU8>) {
     .await;
     let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
     (ctl, control_peer, tickets)
+}
+
+#[tokio::test]
+async fn a_failed_guest_uses_a_fresh_workspace_ticket_and_never_forwards_the_resume_token() {
+    for opened in [false, true] {
+        timeout(Duration::from_secs(5), async {
+            let (listener, server) = data_listener().await;
+            let (ctl, control_peer, tickets) = control_fixture().await;
+            let epoch = ctl.connection();
+            let (socket, peer) = tokio::net::UnixStream::pair().unwrap();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let phases = Arc::new(Mutex::new(Vec::new()));
+            let observed = phases.clone();
+            let cancel = spawn_routed(
+                ctl.clone(),
+                server,
+                "session".into(),
+                "block".into(),
+                move |msg| tx.send(msg).ok(),
+                Some(Box::new(move |phase| observed.lock().unwrap().push(phase))),
+                Some(Box::pin(async move { Some((epoch, socket)) })),
+            );
+            let mut guest = accept_hdr_async(peer, terminal_protocol).await.unwrap();
+            assert_eq!(guest.next().await.unwrap().unwrap(), Message::binary(hello(1)));
+            if opened {
+                let reply = [&[0x81][..], &TOKEN, &[0; 3], &5000u32.to_le_bytes(), &7u64.to_le_bytes()].concat();
+                guest.send(Message::binary(reply)).await.unwrap();
+                expect_open(&mut rx, 7).await;
+            }
+            drop(guest);
+            let (mut workspace, first) = data_peer(&listener).await;
+            assert_eq!(first, hello(2));
+            welcome(&mut workspace, 0, 8).await;
+            expect_open(&mut rx, 8).await;
+            let recorded = phases.lock().unwrap().clone();
+            assert_eq!(recorded.contains(&GuestOpened), opened);
+            assert!(recorded.contains(&GuestFallback));
+            assert!(!recorded.contains(&ResumeAttempted));
+            assert_eq!(recorded.last(), Some(&SnapshotOpened));
+            assert_eq!(tickets.load(Relaxed), 2);
+            drop(cancel);
+            ctl.close();
+            control_peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]

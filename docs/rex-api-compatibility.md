@@ -453,7 +453,7 @@ compare the behavior with preview.4.
 | r64 | The viewer accepts file, directory and text drops according to the notes. Its `drop` claim is present at r57 on snapshot.3750. Neither client calls the viewer drop method. |
 | r65 | Adds file browser action methods; `go_to` and `shortcuts` answered at r57 on snapshot.3750. Both clients continue to send terminal input. |
 | r66 | Adds guest data access for blocks on another server. An empty `server.pairing.admit` request changed from `revision_too_low` to `bad_request` at r66. The notes add `guests` to pairing status; with no guests, the field was absent. A synthetic **Paired Devices** test keeps guests out of the list, including when pairing is `on` with no paired devices. |
-| r67 | According to the notes, two local HTTP routes let a server open the guest connection on behalf of a client. Neither client uses guest access. The lab did not open a guest connection. |
+| r67 | Two local HTTP routes let a server open a data-only guest tunnel for the desktop client. See [Guest terminal streams](#guest-terminal-streams). |
 | r68 | `server.focus_history.reverse` is the new name for `focus_history.reverse`. **Navigate Back** and drag focus restoration in `rex-gui` use the new name from r68. `rex-tui` still uses the alias. |
 | r69 | `client.keymap` marks a binding that belongs to a block type with `block_type`. `rex-gui` leaves that key to a pane of that type and skips the binding elsewhere. `rex-tui` does not read `client.keymap`. For a key the user bound, `rex-gui` also reads the `action` metadata of block methods. Neither client uses their `keys`. See [Block keys from r69](#block-keys-from-r69). |
 | r70 | According to the notes, `client.action` can run a block action without an argument it needs. The block then asks for it, and the reply doesn't wait for the answer. `client.keymap` stops warning about a key sequence or mode key bound without that argument. The `shortcuts` action also opens the block's help view. While a Lua block waits for an answer, another `client.action` fails with `conflict`. In the lab, r69 and r70 didn't differ. Snapshot.3811 did all of this at r69 through r73, and preview.4 did none of it at r69. `block.method` refused a missing argument on both builds at every pin. `rex-gui` relies on this from r70. See [Block keys from r69](#block-keys-from-r69). `rex-tui` doesn't send `client.action`. |
@@ -1729,6 +1729,37 @@ restored the original IDs. On 1.0.2-snapshot.3468, with **Longer undo**,
 **Undo Close** restored a closed pane, tab and session after 70 seconds
 at r52 and capped at r48. With **Standard undo** at r52, the history was
 empty 70 seconds after each close.
+
+## Guest terminal streams
+
+`REX_OX_DIRECT_PANES=1` lets `rex-gui` try a guest stream for a terminal
+whose view reports both `host` and `host_id`. The server ID scopes key
+reuse within the connected client. The host list never supplies a dial
+address. `rex-tui` does not request guest admission.
+
+The local Rex server returns a public device ID from
+`GET /api/pairing/guest`. The workspace control sends that ID, the session
+ID and the block ID to `server.pairing.admit`. Only the same local helper
+process receives the secret address, in the `Rex-Pairing-Address` header
+of `GET /api/pairing/guest/dial`. After the `rex.bytes.v1` upgrade, the
+client opens `/api/data` and requests a terminal ticket on the admitting
+control connection. A data WELCOME establishes the route shown in the
+[local connection receipt](desktop-app.md#local-connection-receipt).
+
+The client gives the tunnel setup five seconds. It never repeats admission
+for the same follower. A failed guest handshake or a dropped guest link
+uses a new workspace snapshot with a new ticket. The client never sends a
+guest resume token to the workspace server. A fresh control client ends
+the guest route even if the old data socket has not closed.
+
+The [two-server X11 probe](lab.md#check-remote-terminal-routes) checked
+input order, painted output and copied routes. It saw guest streams on
+1.1.0-preview.4 at r69 and 1.1.0-snapshot.3927 at each pin from r67 to
+r75, including a separate r75 run after the host record was removed. On
+that snapshot, r66, the default r75 configuration and an r75 device policy
+that disabled pairing used the workspace server. Stable 1.0.1 at r31
+showed no remote route for its local pane. These were Unix workspaces.
+The probe did not check SSH or HTTPS workspaces.
 
 ## Shared host edits
 

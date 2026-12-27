@@ -19,6 +19,7 @@ use super::{
 use crate::term::TerminalSize;
 
 mod collection;
+mod guest;
 pub use collection::FollowerHandle;
 pub(super) use collection::RESIZE_SETTLE;
 pub(crate) use collection::TerminalStreams;
@@ -198,20 +199,26 @@ impl Workspace {
             (&self.displayed, &self.control_state, &self.connection_receipt, &self.rt);
         self.terminals.start_if_eligible(block, |follower| {
             // The same test as `is_terminal_block`, borrowing only the displayed view.
-            if !displayed.snapshot().block(block).is_some_and(|b| session::is_terminal(b.raw())) {
+            let pane = displayed.snapshot().block(block)?;
+            if !session::is_terminal(pane.raw()) {
                 return None;
             }
             let ctl = control.installed()?.clone();
             let _guard = rt.enter();
-            let receipt = StreamBinding::default();
+            let receipt = StreamBinding::for_pane(pane.host().is_some());
             receipts.bind_stream(&receipt);
-            let cancel = stream::spawn_with_sink(
+            let guest = pane.host().and_then(|_| {
+                let host_id = pane.raw()["host_id"].as_str().filter(|id| !id.trim().is_empty())?;
+                guest::dial(&ctl, control.endpoint(), displayed.shown_id(), block, host_id)
+            });
+            let cancel = stream::spawn_routed(
                 ctl,
                 control.endpoint().to_owned(),
                 displayed.shown_id().to_owned(),
                 block.to_owned(),
                 follower.sink(),
                 Some(receipt.observer()),
+                guest,
             );
             Some(Started { cancel, receipt })
         });

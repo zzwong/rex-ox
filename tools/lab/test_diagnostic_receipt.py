@@ -32,6 +32,12 @@ class ReceiptTests(unittest.TestCase):
         ordered(rows, "stream", "data transport silent", "resume attempted", "resumed", same_alias=True)
         self.assertEqual(rows[-1], Phase("input", "input outcome unknown (deadline)", 2))
 
+    def test_terminal_route_is_a_closed_vocabulary(self):
+        self.parse(b"0 connected C1", b"0 S1 route: pane host (guest)",
+                   b"1 S1 guest unavailable; trying workspace server", b"2 S1 route: workspace server")
+        with self.assertRaises(Failed):
+            self.parse(b"0 connected C1", b"0 S1 route: example.invalid")
+
     def test_observer_format_has_no_active_rows(self):
         rows = self.parse(
             b"0 observer connected", b"2 observer retry scheduled 15 s", b"150 observer retrying",
