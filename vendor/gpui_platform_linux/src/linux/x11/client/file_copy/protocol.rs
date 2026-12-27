@@ -120,7 +120,6 @@ pub(super) fn take_payload(
     payload: &mut Option<Vec<u8>>,
     request: &SelectionRequestEvent,
     owner: Window,
-    target: Window,
     selection: Atom,
     uri: Atom,
     drop_time: Option<u32>,
@@ -128,7 +127,7 @@ pub(super) fn take_payload(
     payload.take_if(|_| {
         request.response_type == xproto::SELECTION_REQUEST_EVENT
             && request.owner == owner
-            && request.requestor == target
+            && request.requestor != x11rb::NONE
             && request.selection == selection
             && request.target == uri
             && request.property != x11rb::NONE

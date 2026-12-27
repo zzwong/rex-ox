@@ -395,6 +395,20 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn leave_file_drag(&mut self, button: Option<MouseButton>) -> bool {
+        // X11 sends Leave before the grabbed motion that can start a native file copy.
+        if button == Some(MouseButton::Left)
+            && self
+                .surface
+                .file_drag
+                .as_ref()
+                .is_some_and(|drag| matches!(drag.phase, Phase::Held { .. }) && drag.export.is_some())
+        {
+            return false;
+        }
+        self.cancel_file_drag()
+    }
+
     pub(crate) fn cancel_file_drag(&mut self) -> bool {
         let Some(drag) = self.surface.file_drag.take() else { return false };
         if let Phase::Held { other_button_released, .. } = drag.phase {

@@ -148,7 +148,8 @@ fn motion_cannot_extend_a_stalled_reply_or_the_whole_gesture() {
 
 #[test]
 fn ignore_previous_visit_other_target_non_copy_and_refusal() {
-    let status = |owner, target, flags, action| ClientMessageEvent::new(32, owner, 20, [target, flags, 0, 0, action]);
+    let status =
+        |owner, target, flags, action| ClientMessageEvent::new(32, owner, 20u32, [target, flags, 0, 0, action]);
     let ok = |e: ClientMessageEvent| protocol::reply_from(&e, 11, 30) && protocol::accepts_copy(&e, 40);
     assert!(ok(status(11, 30, 3, 40)));
     assert!(!ok(status(10, 30, 3, 40)));
@@ -159,7 +160,20 @@ fn ignore_previous_visit_other_target_non_copy_and_refusal() {
 }
 
 #[test]
-fn only_one_server_conversion_for_the_dropped_target_can_take_the_path() {
+fn a_helper_window_must_belong_to_the_accepting_connection() {
+    use x11rb::protocol::res::Client;
+    let clients = [
+        Client { resource_base: 0x200000, resource_mask: 0x1fffff },
+        Client { resource_base: 0x400000, resource_mask: 0x1fffff },
+    ];
+    assert!(wire::same_client(&clients, 0x200004, 0x200009));
+    assert!(!wire::same_client(&clients, 0x200004, 0x400009));
+    assert!(!wire::same_client(&[], 0x200004, 0x200009));
+    assert!(!wire::same_client(&clients, 0x600004, 0x600009));
+}
+
+#[test]
+fn only_one_server_conversion_for_the_drop_can_take_the_path() {
     let valid = SelectionRequestEvent {
         response_type: xproto::SELECTION_REQUEST_EVENT,
         sequence: 0,
@@ -172,12 +186,12 @@ fn only_one_server_conversion_for_the_dropped_target_can_take_the_path() {
     };
     let mut payload = Some(vec![42]);
     let mut take =
-        |request: SelectionRequestEvent, time| protocol::take_payload(&mut payload, &request, 11, 30, 50, 60, time);
+        |request: SelectionRequestEvent, time| protocol::take_payload(&mut payload, &request, 11, 50, 60, time);
     assert!(take(valid, None).is_none());
     for invalid in [
         SelectionRequestEvent { response_type: valid.response_type | 128, ..valid },
         SelectionRequestEvent { owner: 10, ..valid },
-        SelectionRequestEvent { requestor: 31, ..valid },
+        SelectionRequestEvent { requestor: 0, ..valid },
         SelectionRequestEvent { selection: 51, ..valid },
         SelectionRequestEvent { target: 61, ..valid },
         SelectionRequestEvent { property: 0, ..valid },

@@ -68,10 +68,11 @@ pointer and offers only copy to direct XDND targets, version 3 or later.
 Returning to a Rex Ox window cancels the export. Press Esc to cancel.
 
 Rex Ox uses `XdndSelection`, never the clipboard or primary selection.
-Only the window that accepted the release position can request the URI,
-once, with the drop timestamp. Apps that need a proxy, a separate request
-window or the URI during hover won't receive the file. Rex Ox stops after
-two seconds without a status or finish reply, or 30 seconds in total.
+The window that accepted the release position can request the URI once,
+with the drop timestamp. For a helper window, the X Resource extension
+must confirm it belongs to the same X connection. Apps that need a proxy
+or the URI during hover won't receive the file. Rex Ox stops after two
+seconds without a status or finish reply, or 30 seconds in total.
 
 Use a trusted X display. X11 can't authenticate the app behind a window
 or distinguish all injected input from physical input. Other clients on

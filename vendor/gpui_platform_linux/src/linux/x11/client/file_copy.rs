@@ -154,7 +154,6 @@ impl Drag {
             &mut self.bytes,
             request,
             visit.endpoint.owner,
-            visit.endpoint.target.window,
             atoms.XdndSelection,
             atoms.TextUriList,
             visit.exchange.drop_time(),

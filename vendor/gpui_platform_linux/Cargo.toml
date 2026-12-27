@@ -234,6 +234,7 @@ features = [
     "xinput",
     "xfixes",
     "cursor",
+    "res",
     "resource_manager",
     "sync",
     "dri3",

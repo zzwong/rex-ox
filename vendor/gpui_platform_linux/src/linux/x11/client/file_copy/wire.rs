@@ -4,6 +4,7 @@ use anyhow::{Result, ensure};
 use x11rb::{
     NONE,
     connection::Connection as _,
+    protocol::res::{Client, ConnectionExt as _},
     protocol::xproto::{
         self, Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, CreateWindowAux,
         EventMask, MapState, PropMode, SelectionNotifyEvent, SelectionRequestEvent, Window, WindowClass,
@@ -50,6 +51,16 @@ pub(super) fn target_at(state: &X11ClientState, root: Window, point: Position) -
         }
     }
     Ok(None)
+}
+
+// GTK requests the selection on a helper window belonging to the accepting X connection.
+pub(super) fn same_client(clients: &[Client], target: Window, requestor: Window) -> bool {
+    clients.iter().any(|client| {
+        let mask = !client.resource_mask;
+        client.resource_base != NONE
+            && target & mask == client.resource_base
+            && requestor & mask == client.resource_base
+    })
 }
 
 // A new, unmapped source for each visit isolates late replies even on A -> B -> A.
@@ -151,11 +162,15 @@ impl Endpoint {
         ensure!(
             attributes.map_state == MapState::VIEWABLE && attributes.your_event_mask == EventMask::STRUCTURE_NOTIFY
         );
+        if request.requestor != self.target.window {
+            let clients = self.conn.res_query_clients()?.reply()?.clients;
+            ensure!(same_client(&clients, self.target.window, request.requestor));
+        }
         let existing =
-            self.conn.get_property(false, self.target.window, request.property, AtomEnum::ANY, 0, 0)?.reply()?;
+            self.conn.get_property(false, request.requestor, request.property, AtomEnum::ANY, 0, 0)?.reply()?;
         ensure!(existing.type_ == NONE && Instant::now() < deadline);
         self.conn
-            .change_property8(PropMode::REPLACE, self.target.window, request.property, atoms.TextUriList, bytes)?
+            .change_property8(PropMode::REPLACE, request.requestor, request.property, atoms.TextUriList, bytes)?
             .check()?;
         Ok(())
     }

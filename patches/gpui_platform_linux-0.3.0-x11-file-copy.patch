@@ -1,28 +1,40 @@
+diff --git a/vendor/gpui_platform_linux/Cargo.toml b/vendor/gpui_platform_linux/Cargo.toml
+index 8b2c9859..379a774f 100644
+--- a/vendor/gpui_platform_linux/Cargo.toml
++++ b/vendor/gpui_platform_linux/Cargo.toml
+@@ -234,6 +234,7 @@ features = [
+     "xinput",
+     "xfixes",
+     "cursor",
++    "res",
+     "resource_manager",
+     "sync",
+     "dri3",
 diff --git a/vendor/gpui_platform_linux/src/linux/x11/client.rs b/vendor/gpui_platform_linux/src/linux/x11/client.rs
-index ae08718..917d636 100644
+index ae08718a..917d6366 100644
 --- a/vendor/gpui_platform_linux/src/linux/x11/client.rs
 +++ b/vendor/gpui_platform_linux/src/linux/x11/client.rs
 @@ -75,6 +75,8 @@ use gpui::{
  };
  use gpui_renderer_wgpu::{CompositorGpuHint, GpuContext};
-
+ 
 +mod file_copy;
 +
  /// Value for DeviceId parameters which selects all devices.
  pub(crate) const XINPUT_ALL_DEVICES: xinput::DeviceId = 0;
-
+ 
 @@ -270,6 +272,7 @@ pub struct X11ClientState {
      pub(crate) clipboard: Clipboard,
      pub(crate) clipboard_item: Option<Rc<ClipboardItem>>,
      pub(crate) xdnd_state: Xdnd,
 +    file_copy: file_copy::FileCopy,
  }
-
+ 
  #[derive(Clone)]
 @@ -311,6 +314,7 @@ impl X11ClientStatePtr {
          };
          let mut state = client.0.borrow_mut();
-
+ 
 +        state.forget_file_copy(x_window);
          if state.xdnd_state.target_window == x_window {
              state.cancel_xdnd();
@@ -45,7 +57,7 @@ index ae08718..917d636 100644
          // From here on, `Drop` removes whatever was registered if a later step fails.
 @@ -833,6 +839,10 @@ impl X11Client {
              }
-
+ 
              for (event, sequence) in events {
 +                // Observe cancellation before XIM can consume a key or forward it later.
 +                if self.file_copy_event(&event, sequence) {
@@ -56,10 +68,10 @@ index ae08718..917d636 100644
                      drop(state);
 diff --git a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy.rs b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy.rs
 new file mode 100644
-index 0000000..13edc7a
+index 00000000..f3e5f6d3
 --- /dev/null
 +++ b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy.rs
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,342 @@
 +//! Outgoing XDND is separate from incoming drops and from both clipboard selections.
 +
 +mod pointer;
@@ -216,7 +228,6 @@ index 0000000..13edc7a
 +            &mut self.bytes,
 +            request,
 +            visit.endpoint.owner,
-+            visit.endpoint.target.window,
 +            atoms.XdndSelection,
 +            atoms.TextUriList,
 +            visit.exchange.drop_time(),
@@ -405,7 +416,7 @@ index 0000000..13edc7a
 +}
 diff --git a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/pointer.rs b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/pointer.rs
 new file mode 100644
-index 0000000..f2a3730
+index 00000000..f2a37304
 --- /dev/null
 +++ b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/pointer.rs
 @@ -0,0 +1,101 @@
@@ -512,10 +523,10 @@ index 0000000..f2a3730
 +}
 diff --git a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/protocol.rs b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/protocol.rs
 new file mode 100644
-index 0000000..c4c8652
+index 00000000..6529e3fd
 --- /dev/null
 +++ b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/protocol.rs
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,137 @@
 +use std::time::{Duration, Instant};
 +
 +use gpui::FileDragPaths;
@@ -638,7 +649,6 @@ index 0000000..c4c8652
 +    payload: &mut Option<Vec<u8>>,
 +    request: &SelectionRequestEvent,
 +    owner: Window,
-+    target: Window,
 +    selection: Atom,
 +    uri: Atom,
 +    drop_time: Option<u32>,
@@ -646,7 +656,7 @@ index 0000000..c4c8652
 +    payload.take_if(|_| {
 +        request.response_type == xproto::SELECTION_REQUEST_EVENT
 +            && request.owner == owner
-+            && request.requestor == target
++            && request.requestor != x11rb::NONE
 +            && request.selection == selection
 +            && request.target == uri
 +            && request.property != x11rb::NONE
@@ -656,10 +666,10 @@ index 0000000..c4c8652
 +}
 diff --git a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/tests.rs b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/tests.rs
 new file mode 100644
-index 0000000..7a0a676
+index 00000000..5638f06e
 --- /dev/null
 +++ b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/tests.rs
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,205 @@
 +use std::path::PathBuf;
 +
 +use x11rb::protocol::{
@@ -810,7 +820,8 @@ index 0000000..7a0a676
 +
 +#[test]
 +fn ignore_previous_visit_other_target_non_copy_and_refusal() {
-+    let status = |owner, target, flags, action| ClientMessageEvent::new(32, owner, 20, [target, flags, 0, 0, action]);
++    let status =
++        |owner, target, flags, action| ClientMessageEvent::new(32, owner, 20u32, [target, flags, 0, 0, action]);
 +    let ok = |e: ClientMessageEvent| protocol::reply_from(&e, 11, 30) && protocol::accepts_copy(&e, 40);
 +    assert!(ok(status(11, 30, 3, 40)));
 +    assert!(!ok(status(10, 30, 3, 40)));
@@ -821,7 +832,20 @@ index 0000000..7a0a676
 +}
 +
 +#[test]
-+fn only_one_server_conversion_for_the_dropped_target_can_take_the_path() {
++fn a_helper_window_must_belong_to_the_accepting_connection() {
++    use x11rb::protocol::res::Client;
++    let clients = [
++        Client { resource_base: 0x200000, resource_mask: 0x1fffff },
++        Client { resource_base: 0x400000, resource_mask: 0x1fffff },
++    ];
++    assert!(wire::same_client(&clients, 0x200004, 0x200009));
++    assert!(!wire::same_client(&clients, 0x200004, 0x400009));
++    assert!(!wire::same_client(&[], 0x200004, 0x200009));
++    assert!(!wire::same_client(&clients, 0x600004, 0x600009));
++}
++
++#[test]
++fn only_one_server_conversion_for_the_drop_can_take_the_path() {
 +    let valid = SelectionRequestEvent {
 +        response_type: xproto::SELECTION_REQUEST_EVENT,
 +        sequence: 0,
@@ -834,12 +858,12 @@ index 0000000..7a0a676
 +    };
 +    let mut payload = Some(vec![42]);
 +    let mut take =
-+        |request: SelectionRequestEvent, time| protocol::take_payload(&mut payload, &request, 11, 30, 50, 60, time);
++        |request: SelectionRequestEvent, time| protocol::take_payload(&mut payload, &request, 11, 50, 60, time);
 +    assert!(take(valid, None).is_none());
 +    for invalid in [
 +        SelectionRequestEvent { response_type: valid.response_type | 128, ..valid },
 +        SelectionRequestEvent { owner: 10, ..valid },
-+        SelectionRequestEvent { requestor: 31, ..valid },
++        SelectionRequestEvent { requestor: 0, ..valid },
 +        SelectionRequestEvent { selection: 51, ..valid },
 +        SelectionRequestEvent { target: 61, ..valid },
 +        SelectionRequestEvent { property: 0, ..valid },
@@ -853,16 +877,17 @@ index 0000000..7a0a676
 +}
 diff --git a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/wire.rs b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/wire.rs
 new file mode 100644
-index 0000000..0911736
+index 00000000..412ed60f
 --- /dev/null
 +++ b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/wire.rs
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,217 @@
 +use std::{rc::Rc, time::Instant};
 +
 +use anyhow::{Result, ensure};
 +use x11rb::{
 +    NONE,
 +    connection::Connection as _,
++    protocol::res::{Client, ConnectionExt as _},
 +    protocol::xproto::{
 +        self, Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, CreateWindowAux,
 +        EventMask, MapState, PropMode, SelectionNotifyEvent, SelectionRequestEvent, Window, WindowClass,
@@ -909,6 +934,16 @@ index 0000000..0911736
 +        }
 +    }
 +    Ok(None)
++}
++
++// GTK requests the selection on a helper window belonging to the accepting X connection.
++pub(super) fn same_client(clients: &[Client], target: Window, requestor: Window) -> bool {
++    clients.iter().any(|client| {
++        let mask = !client.resource_mask;
++        client.resource_base != NONE
++            && target & mask == client.resource_base
++            && requestor & mask == client.resource_base
++    })
 +}
 +
 +// A new, unmapped source for each visit isolates late replies even on A -> B -> A.
@@ -1010,11 +1045,15 @@ index 0000000..0911736
 +        ensure!(
 +            attributes.map_state == MapState::VIEWABLE && attributes.your_event_mask == EventMask::STRUCTURE_NOTIFY
 +        );
++        if request.requestor != self.target.window {
++            let clients = self.conn.res_query_clients()?.reply()?.clients;
++            ensure!(same_client(&clients, self.target.window, request.requestor));
++        }
 +        let existing =
-+            self.conn.get_property(false, self.target.window, request.property, AtomEnum::ANY, 0, 0)?.reply()?;
++            self.conn.get_property(false, request.requestor, request.property, AtomEnum::ANY, 0, 0)?.reply()?;
 +        ensure!(existing.type_ == NONE && Instant::now() < deadline);
 +        self.conn
-+            .change_property8(PropMode::REPLACE, self.target.window, request.property, atoms.TextUriList, bytes)?
++            .change_property8(PropMode::REPLACE, request.requestor, request.property, atoms.TextUriList, bytes)?
 +            .check()?;
 +        Ok(())
 +    }
@@ -1060,7 +1099,7 @@ index 0000000..0911736
 +    let _ = conn.flush();
 +}
 diff --git a/vendor/gpui_platform_linux/src/linux/x11/window.rs b/vendor/gpui_platform_linux/src/linux/x11/window.rs
-index d830187..21fbe01 100644
+index d830187c..21fbe01f 100644
 --- a/vendor/gpui_platform_linux/src/linux/x11/window.rs
 +++ b/vendor/gpui_platform_linux/src/linux/x11/window.rs
 @@ -52,6 +52,8 @@ x11rb::atom_manager! {
@@ -1073,9 +1112,9 @@ index d830187..21fbe01 100644
          UTF8_STRING,
          TEXT,
 @@ -983,6 +985,20 @@ impl X11WindowState {
-
+ 
  pub(crate) struct X11Window(pub X11WindowStatePtr);
-
+ 
 +fn transfer_cleanup(input: &PlatformInput) -> bool {
 +    use gpui::FileDropEvent::{CopyEnded, ReleaseFinished};
 +    matches!(input, PlatformInput::FileDrop(ReleaseFinished { .. } | CopyEnded { .. }))
@@ -1094,7 +1133,7 @@ index d830187..21fbe01 100644
      fn drop(&mut self) {
          let mut state = self.0.state.borrow_mut();
 @@ -1402,9 +1418,7 @@ impl X11WindowStatePtr {
-
+ 
      fn dispatch_input(&self, input: PlatformInput, finger: bool) {
          // A modal may open after release, but it must not suppress transfer cleanup.
 -        if self.is_blocked()
@@ -1106,7 +1145,7 @@ index d830187..21fbe01 100644
          let callback = self.callbacks.borrow_mut().input.take();
 @@ -1639,6 +1653,16 @@ fn wake_frame_source(client: &X11ClientStatePtr, executor: &ForegroundExecutor,
  }
-
+ 
  impl PlatformWindow for X11Window {
 +    fn file_drag_press(&self) -> Option<gpui::FileDropId> {
 +        let client = self.0.state.borrow().client.get_client()?;
