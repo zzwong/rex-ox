@@ -402,9 +402,8 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
                     let grab = thumb.center();
                     let first_row = tab_slot(&scroll, 0);
                     let row_right = first_row.right() - super::sidebar_row_insets(layout).1;
-                    let controls_end = if layout.is_right() { row_right } else { row_right - px(super::ROW_PAD) };
                     let track_left = viewport.right() - super::scrollbars::TRACK_WIDTH;
-                    assert!(track_left >= controls_end, "the track must not cover row actions");
+                    assert!(track_left >= row_right, "the entire track must clear the highlighted row");
                     assert!(thumb.left() >= track_left);
                     assert_eq!(
                         scroll.bounds_for_item(0).unwrap().right(),
@@ -528,7 +527,11 @@ fn sidebar_rows_reach_both_insets_and_the_highlight_matches_them_when_the_list_f
                 } else {
                     let sidebar_left = frame.left() + px(WINDOW_BORDER);
                     near(highlight.left() - sidebar_left, inset, "outer inset");
-                    near(highlight.right(), sidebar_left + px(sidebar_width) - BAND_WIDTH, "pane-facing edge");
+                    near(
+                        highlight.right() + super::scrollbars::TRACK_WIDTH,
+                        sidebar_left + px(sidebar_width) - BAND_WIDTH,
+                        "gutter ends at the resize handle",
+                    );
                 }
 
                 workspace
@@ -591,10 +594,10 @@ fn a_sidebar_rows_close_button_works_while_the_track_shows() {
 }
 
 #[::core::prelude::v1::test]
-fn a_left_sidebars_track_off_the_thumb_drags_the_row_and_the_lifted_tab_keeps_its_slot() {
+fn dragging_the_row_beside_the_gutter_keeps_the_lifted_tab_in_its_slot() {
     with_test_native_input_workspace(
         module_path!(),
-        "a_left_sidebars_track_off_the_thumb_drags_the_row_and_the_lifted_tab_keeps_its_slot",
+        "dragging_the_row_beside_the_gutter_keeps_the_lifted_tab_in_its_slot",
         |workspace, cx| {
             cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
             let (_runtime, _peer) = workspace.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
@@ -609,8 +612,8 @@ fn a_left_sidebars_track_off_the_thumb_drags_the_row_and_the_lifted_tab_keeps_it
             );
             let thumb = painted_thumb(cx, &scroll).expect("the pointer on the thumb shows the track");
             let slot = tab_slot(&scroll, 20);
-            let at = point(viewport.right() - px(3.0), slot.center().y);
-            assert!(at.y > thumb.bottom() + px(30.0), "the press is on the track, clear of the thumb");
+            let at = point(viewport.right() - super::scrollbars::TRACK_WIDTH - px(3.0), slot.center().y);
+            assert!(at.y > thumb.bottom() + px(30.0));
             cx.simulate_mouse_move(at, None, Default::default());
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
@@ -754,9 +757,13 @@ fn a_left_sidebars_thumb_takes_presses_up_to_its_painted_ends_and_no_further() {
             };
             assert_eq!(press(cx, x, |t| t.top() + px(1.0)), (true, false), "1 px inside the top drags the thumb");
             assert_eq!(press(cx, x, |t| t.bottom() - px(1.0)), (true, false), "1 px inside the bottom drags the thumb");
-            assert_eq!(press(cx, x, |t| t.top() - px(1.0)), (false, true), "1 px above the thumb lifts the row");
-            assert_eq!(press(cx, x, |t| t.bottom() + px(1.0)), (false, true), "1 px below the thumb lifts the row");
-            assert_eq!(press(cx, edge, |t| t.center().y), (false, true), "the column right of the thumb lifts the row");
+            assert_eq!(press(cx, x, |t| t.top() - px(1.0)), (false, false), "the gutter above the thumb is not a row");
+            assert_eq!(
+                press(cx, x, |t| t.bottom() + px(1.0)),
+                (false, false),
+                "the gutter below the thumb is not a row"
+            );
+            assert_eq!(press(cx, edge, |t| t.center().y), (false, false), "the gutter beside the thumb is not a row");
         },
     );
 }
@@ -927,10 +934,11 @@ fn sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_
                 |cx: &mut VisualTestContext| cx.debug_bounds("sidebar-title:w:fixture-tab-1").expect("Tab 1's title");
             assert_eq!(scrim(cx), None, "no scrim at rest");
             let at_rest = title(cx);
-            assert!((at_rest.right() - (row.right() - px(super::ROW_PAD))).abs() < px(0.5), "{at_rest:?} in {row:?}");
+            let end = row.right() - super::scrollbars::TRACK_WIDTH - px(super::ROW_PAD);
+            assert!((at_rest.right() - end).abs() < px(0.5), "{at_rest:?} in {row:?}");
             cx.simulate_mouse_move(row.center(), None, Default::default());
             let covered = scrim(cx).expect("a scrim under the pointer");
-            assert!((covered.right() - (row.right() - px(super::ROW_PAD))).abs() < px(0.5), "{covered:?} in {row:?}");
+            assert!((covered.right() - end).abs() < px(0.5), "{covered:?} in {row:?}");
             assert!(covered.left() > row.left() + px(super::ROW_PAD));
             assert_eq!(title(cx), at_rest, "the pointer must not move the title column");
             cx.simulate_mouse_move(point(px(1000.0), px(700.0)), None, Default::default());
@@ -1051,10 +1059,10 @@ fn tab_slot(scroll: &ScrollHandle, tab: usize) -> Bounds<Pixels> {
 }
 
 #[::core::prelude::v1::test]
-fn sidebar_rows_inset_only_the_window_facing_edge() {
+fn sidebar_rows_leave_the_scrollbar_a_right_gutter_in_both_layouts() {
     use super::sidebar_row_insets;
 
-    assert_eq!(sidebar_row_insets(ToolbarLayout::Left), (px(12.0), px(0.0)));
+    assert_eq!(sidebar_row_insets(ToolbarLayout::Left), (px(12.0), px(12.0)));
     assert_eq!(sidebar_row_insets(ToolbarLayout::Right), (px(0.0), px(12.0)));
 }
 
@@ -1287,7 +1295,8 @@ fn sidebar_tones_read_on_every_row_and_control() {
         let row = tab_slot(&scroll, 1);
         probe.point_at(window, row.center());
         assert_eq!(probe.check(window, theme.chrome), rest);
-        probe.point_at(window, point(row.right() - px(super::ROW_PAD + super::TAB_CLOSE_SIDE / 2.0), row.center().y));
+        let end = row.right() - super::scrollbars::TRACK_WIDTH - px(super::ROW_PAD);
+        probe.point_at(window, point(end - px(super::TAB_CLOSE_SIDE / 2.0), row.center().y));
         assert_eq!(probe.check(window, theme.chrome), rest + 1, "the × under the pointer");
         probe.point_at(window, point(px(600.0), px(300.0)));
         window

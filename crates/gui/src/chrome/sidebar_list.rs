@@ -24,11 +24,8 @@ mod activity;
 #[cfg(test)]
 mod tests;
 
-/// The sidebar's grid: rows sit this far in from its outer edge, and their
-/// content `ROW_PAD` in from the row's. The pane-facing edge gets the same
-/// space from the stage gutter.
-const SIDE_INSET: f32 = scrollbars::TRACK_WIDTH_PX;
-pub(super) const ROW_PAD: f32 = scrollbars::TRACK_WIDTH_PX;
+const SIDE_INSET: f32 = 12.0;
+pub(super) const ROW_PAD: f32 = 12.0;
 pub(super) const ROW_GAP: f32 = 8.0;
 pub(crate) const ROW_INSET_Y: f32 = 2.0;
 /// A row's corners, which a pane drop's outline follows.
@@ -42,17 +39,11 @@ pub(super) const CHEVRON_ICON: f32 = 14.0;
 /// The sidebar's header row, and its rows at the interface's text size.
 const ROW_H: f32 = 30.0;
 pub(super) const TAB_CLOSE_SIDE: f32 = 18.0;
-const _: () = assert!(
-    ROW_PAD >= scrollbars::TRACK_WIDTH_PX
-        && crate::activity_panel::ROW_PAD_X >= scrollbars::TRACK_WIDTH_PX
-        && SIDE_INSET >= scrollbars::TRACK_WIDTH_PX,
-    "a Left sidebar's scroll thumb overlays the end padding of tab and Activity rows, and a Right one's the outer inset"
-);
 
-/// A sidebar row's left and right margins in `layout`.
+/// Keep the track outside the row highlight even while the thumb fades in and out.
 pub(super) fn sidebar_row_insets(layout: ToolbarLayout) -> (Pixels, Pixels) {
-    let (outer, inner) = (px(SIDE_INSET), px(0.0));
-    if layout.is_right() { (inner, outer) } else { (outer, inner) }
+    let left = if layout.is_right() { px(0.0) } else { px(SIDE_INSET) };
+    (left, scrollbars::TRACK_WIDTH)
 }
 
 /// A sidebar row's height for titles `text` high: the room the titles have
