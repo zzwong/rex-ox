@@ -15,6 +15,15 @@ pub(in crate::workspace) struct SidebarWindow {
 }
 
 impl SidebarWindow {
+    pub(in crate::workspace) fn suspend(&mut self) {
+        self.pending = false;
+        self.probe = None;
+        if let Some(widths) = &mut self.widths {
+            // Only the last observed normal frame can resume this pair.
+            widths.requested = None;
+        }
+    }
+
     pub(in crate::workspace) fn take_for_handoff(&mut self) -> Self {
         // The probe callbacks belong to the old workspace entity, not its replacement.
         self.pending |= self.probe.take().is_some();
@@ -27,18 +36,20 @@ struct Widths {
     open: f32,
     closed: f32,
     observed: f32,
+    shadow: f32,
     requested: Option<(f32, Instant)>,
     saved: f32,
     proportional: Option<f32>,
 }
 
 impl Widths {
-    fn new(show: bool, frame: f32, sidebar: f32, saved: f32, share: Option<f32>) -> Self {
+    fn new(show: bool, frame: f32, shadow: f32, sidebar: f32, saved: f32, share: Option<f32>) -> Self {
         let delta = sidebar.round();
         Self {
             open: if show { frame + delta } else { frame },
             closed: if show { frame } else { frame - delta },
             observed: frame,
+            shadow,
             requested: None,
             saved,
             proportional: share.map(|fraction| fraction * frame),
@@ -48,24 +59,37 @@ impl Widths {
     fn target(&mut self, show: bool, maximum: f32, now: Instant) -> Option<f32> {
         let target = if show { self.open.min(maximum) } else { self.closed.max(MIN_FRAME_WIDTH) };
         // A fast reversal must supersede a request the compositor hasn't answered yet.
-        let in_flight = self.requested.is_some_and(|(_, at)| now.saturating_duration_since(at) < SETTLE);
-        if target == self.observed && !in_flight {
+        if target == self.observed && !self.in_flight(now) {
             return None;
         }
         self.requested = Some((target, now));
         Some(target)
     }
 
+    fn in_flight(&self, now: Instant) -> bool {
+        self.requested.is_some_and(|(_, at)| now.saturating_duration_since(at) < SETTLE)
+    }
+
+    fn reached_target(&self, frame: f32) -> bool {
+        // A configure may round the request to device pixels.
+        self.requested.is_some_and(|(target, _)| (frame - target).abs() <= 1.0)
+    }
+
+    fn accepts(&self, frame: f32, now: Instant) -> bool {
+        frame == self.observed
+            || self.reached_target(frame)
+            || (self.in_flight(now) && (self.closed..=self.open).contains(&frame))
+    }
+
     fn observe(&mut self, frame: f32, share: &mut Option<f32>, now: Instant) -> bool {
         if frame == self.observed {
             return true;
         }
-        let Some((target, at)) = self.requested else { return false };
-        // A configure may round the request to device pixels or grant only part of it.
-        if (frame - target).abs() <= 1.0 {
-            self.requested = None;
-        } else if now.saturating_duration_since(at) >= SETTLE || !(self.closed..=self.open).contains(&frame) {
+        if !self.accepts(frame, now) {
             return false;
+        }
+        if self.reached_target(frame) {
+            self.requested = None;
         }
         self.observed = frame;
         // Rebase only our own resize. A later user resize scales from the actual frame.
@@ -82,6 +106,19 @@ fn resizable(window: &Window) -> bool {
 }
 
 impl Workspace {
+    pub(super) fn sidebar_restore_width(&self, width: f32, now: Instant) -> f32 {
+        // Startup opens the sidebar. Bounds notifications can precede the layout that confirms a shrink.
+        if !self.sidebar_open
+            && !self.settings.preserve_window_width
+            && self.settings.toolbar_layout.has_sidebar()
+            && let Some(widths) = &self.sidebar_window.widths
+            && widths.accepts(width - widths.shadow, now)
+        {
+            return widths.open + widths.shadow;
+        }
+        width
+    }
+
     pub(crate) fn set_sidebar_open(&mut self, open: bool) {
         if self.sidebar_open == open {
             return;
@@ -98,7 +135,11 @@ impl Workspace {
         if !state.pending && state.probe.is_none() && state.widths.is_none() {
             return;
         }
-        if !self.can_resize_for_sidebar(frame, window) {
+        if !resizable(window) {
+            self.sidebar_window.suspend();
+            return;
+        }
+        if !self.can_resize_for_sidebar(frame) {
             self.sidebar_window = SidebarWindow::default();
             return;
         }
@@ -138,7 +179,8 @@ impl Workspace {
                         && ws.sidebar_open == open
                         && window.viewport_size() == initial
                         && window.scale_factor() == scale
-                        && ws.can_resize_for_sidebar(frame, window)
+                        && resizable(window)
+                        && ws.can_resize_for_sidebar(frame)
                     {
                         ws.resize_for_sidebar(frame, output.width.as_f32(), window, cx.background_executor().now());
                     }
@@ -153,7 +195,8 @@ impl Workspace {
                 cx.defer_in(window, move |ws, window, cx| {
                     if ws.sidebar_open == open
                         && window.viewport_size() == initial
-                        && ws.can_resize_for_sidebar(frame, window)
+                        && resizable(window)
+                        && ws.can_resize_for_sidebar(frame)
                     {
                         ws.resize_for_sidebar(frame, maximum, window, cx.background_executor().now());
                     }
@@ -164,12 +207,11 @@ impl Workspace {
         }
     }
 
-    fn can_resize_for_sidebar(&self, frame: f32, window: &Window) -> bool {
+    fn can_resize_for_sidebar(&self, frame: f32) -> bool {
         !self.settings.preserve_window_width
             && self.settings.toolbar_layout.has_sidebar()
             && self.sidebar_resize.is_none()
             && frame >= MIN_FRAME_WIDTH
-            && resizable(window)
     }
 
     fn resize_for_sidebar(&mut self, frame: f32, output: f32, window: &mut Window, now: Instant) {
@@ -180,10 +222,9 @@ impl Workspace {
         }
         let show = self.sidebar_open;
         let sidebar = self.sidebar_content_width(frame);
-        let widths = self
-            .sidebar_window
-            .widths
-            .get_or_insert_with(|| Widths::new(show, frame, sidebar, self.settings.sidebar_width, self.sidebar_share));
+        let widths = self.sidebar_window.widths.get_or_insert_with(|| {
+            Widths::new(show, frame, shadow, sidebar, self.settings.sidebar_width, self.sidebar_share)
+        });
         if let Some(target) = widths.target(show, output - shadow, now) {
             window.resize(size(px(target + shadow), current.height));
         }
@@ -201,7 +242,7 @@ mod tests {
         for (show, start, requested, actual) in
             [(false, 820., MIN_FRAME_WIDTH, 750.), (true, 1320., 1440., 1410.), (false, 1200., 968., 968.5)]
         {
-            let mut widths = Widths::new(show, start, 232., 232., share);
+            let mut widths = Widths::new(show, start, 0., 232., 232., share);
             for _ in 0..3 {
                 assert_eq!(widths.target(show, 1440., now), Some(requested));
                 assert!(widths.observe(actual, &mut share, now));
@@ -217,7 +258,7 @@ mod tests {
     fn rapid_reversal_supersedes_the_pending_size_and_a_manual_resize_breaks_the_pair() {
         let now = Instant::now();
         let mut share = Some(0.25);
-        let mut widths = Widths::new(false, 1200., 300., 232., share);
+        let mut widths = Widths::new(false, 1200., 0., 300., 232., share);
         assert_eq!(widths.target(false, 1600., now), Some(900.));
         assert_eq!(widths.target(true, 1600., now), Some(1200.));
         assert!(widths.observe(900., &mut share, now));

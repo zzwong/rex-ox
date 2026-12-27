@@ -78,7 +78,7 @@ impl Workspace {
         // A platform resize can be followed by mouse-up before another layout.
         subscriptions.push(cx.observe_window_bounds(window, |ws, window, cx| {
             if !ws.is_quick_terminal() {
-                window_state::observe(window, cx, false);
+                window_state::observe(ws, window, cx, false);
             }
             ws.observe_window_viewport(window, cx);
             if ws.geometry_bounds_changed(window) {
@@ -106,7 +106,7 @@ impl Workspace {
                     if let Some(route) = &mut ws.restored_ssh {
                         route.revealed = true;
                     }
-                    window_state::observe(window, cx, true);
+                    window_state::observe(ws, window, cx, true);
                     crate::global_shortcut::focused(window, cx);
                     ws.remember_shown();
                 } else {

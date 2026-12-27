@@ -190,7 +190,7 @@ fn restart_missing_session_offers_exact_retry_only_in_the_affected_window() {
             let target = crate::updates::restart::Target::new(
                 ws.remote_control.host().unwrap(),
                 "missing",
-                Record::capture(window, cx),
+                Record::capture(ws, window, cx),
             );
             ws.start_opening(Opening::Restart(target));
             let pending = ws.pending_attach.as_mut().unwrap();
@@ -381,7 +381,7 @@ fn open_saved_target(ws: &mut Workspace, window: &mut Window, cx: &mut gpui_kit:
     .unwrap();
     let host = ws.settings.remote_control_source(&ws.local_server, &remote).unwrap();
     ws.remote_control.pin_host(Some(host.clone()));
-    let mut target = Target::new(&host, "s1", Record::capture(window, cx));
+    let mut target = Target::new(&host, "s1", Record::capture(ws, window, cx));
     target.quiet = quiet;
     ws.start_opening(Opening::Restart(target));
     assert!(ws.pending_attach.as_ref().unwrap().active_id().is_some());

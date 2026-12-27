@@ -1526,7 +1526,7 @@ impl Workspace {
             narrow_sidebar_step(width, &mut self.was_narrow, &mut self.sidebar_open, &mut self.sidebar_before_narrow)
                 .is_some();
         if changed {
-            self.sidebar_window = Default::default();
+            self.sidebar_window.suspend();
         }
         changed
     }
