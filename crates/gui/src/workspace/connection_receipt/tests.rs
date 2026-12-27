@@ -139,6 +139,29 @@ fn stream_aliases_follow_the_installation_and_capture_across_control_recovery() 
 }
 
 #[::core::prelude::v1::test]
+fn remote_route_is_live_state_not_an_attempt_or_a_replayed_incident() {
+    let binding = StreamBinding::for_pane(true);
+    let peer = binding.observer();
+    let capture = || {
+        let rows = Rows::new(Recorder::new(boot_time(), Baseline::Connected));
+        binding.bind(&rows);
+        rows.inner.lock().unwrap().as_ref().unwrap().render()
+    };
+    assert!(!capture().contains("route:"));
+    peer(StreamPhase::GuestOpened);
+    let active = capture();
+    assert!(active.ends_with("S1 route: pane host (guest)\n"));
+    assert!(!active.contains("opened"));
+    peer(StreamPhase::LinkDropped);
+    peer(StreamPhase::GuestFallback);
+    assert!(!capture().contains("route:"));
+    peer(StreamPhase::SnapshotOpened);
+    assert!(capture().ends_with("S1 route: workspace server\n"));
+    peer(StreamPhase::Ended);
+    assert!(!capture().contains("route:"));
+}
+
+#[::core::prelude::v1::test]
 fn ring_evicts_whole_rows_and_caps_decimal_widths() {
     let mut recorder = Recorder::new(Duration::ZERO, Baseline::Connected);
     recorder.segment = u32::MAX - (LIMIT as u32 + 1);

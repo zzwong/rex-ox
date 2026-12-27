@@ -407,6 +407,12 @@ impl Control {
         (peer.server_client_since..=*epoch).contains(&original)
     }
 
+    /// A data-only guest belongs to the admitted client, not to a replacement at the same address.
+    pub(crate) async fn wait_for_client_replacement(&self, original: u64) {
+        let mut peer = self.peer.clone();
+        let _ = peer.wait_for(|(epoch, p)| !(p.server_client_since..=*epoch).contains(&original)).await;
+    }
+
     /// An address can now point to another server. Only a continuous resume
     /// lets a recovery read send an ID from an older socket.
     pub fn same_client_on_connection(&self, original: u64, current: u64) -> bool {

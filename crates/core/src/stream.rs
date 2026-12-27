@@ -58,6 +58,8 @@ pub enum StreamPhase {
     ResumeRefused,
     ResumeWindowElapsed,
     SnapshotOpened,
+    GuestOpened,
+    GuestFallback,
     SnapshotRefused,
     RestartRequested,
     WaitingForControl,
@@ -104,7 +106,22 @@ pub fn spawn_with_sink(
     sink: impl Fn(DataMsg) -> Option<()> + Send + Sync + 'static,
     observer: Option<Observer>,
 ) -> watch::Sender<()> {
-    start(ctl, server, session, block, Delivery::Sink(Box::new(sink)), observer)
+    spawn_routed(ctl, server, session, block, sink, observer, None)
+}
+
+/// A single admission attempt for this block, returning its control epoch and upgraded socket.
+pub type GuestDial = std::pin::Pin<Box<dyn Future<Output = Option<(u64, tokio::net::UnixStream)>> + Send>>;
+
+pub fn spawn_routed(
+    ctl: Control,
+    server: String,
+    session: String,
+    block: String,
+    sink: impl Fn(DataMsg) -> Option<()> + Send + Sync + 'static,
+    observer: Option<Observer>,
+    guest: Option<GuestDial>,
+) -> watch::Sender<()> {
+    start(ctl, server, session, block, Delivery::Sink(Box::new(sink)), observer, guest)
 }
 
 /// Follows a pane with backpressure on its data socket while the inbox is full.
@@ -117,7 +134,7 @@ pub fn spawn_bounded(
     generation: u64,
     tx: mpsc::Sender<QueuedData>,
 ) -> watch::Sender<()> {
-    start(ctl, server, session, block, Delivery::Bounded { generation, tx }, None)
+    start(ctl, server, session, block, Delivery::Bounded { generation, tx }, None, None)
 }
 
 enum Delivery {
@@ -132,11 +149,12 @@ fn start(
     block: String,
     delivery: Delivery,
     observer: Option<Observer>,
+    guest: Option<GuestDial>,
 ) -> watch::Sender<()> {
     let (cancel_tx, cancel) = watch::channel(());
     tokio::spawn(async move {
         let mut s = Stream { ctl, server, session, block, delivery, cancel, observer };
-        if let Some(why) = s.follow().await {
+        if let Some(why) = s.follow(guest).await {
             s.observe(StreamPhase::Ended);
             let _ = s.send(DataMsg::Closed { block: s.block.clone(), why }).await;
         }
@@ -157,10 +175,10 @@ struct Stream {
 impl Stream {
     /// Runs until the stream ends for good. Returns why, or `None` when it
     /// was cancelled.
-    async fn follow(&mut self) -> Option<String> {
+    async fn follow(&mut self, mut guest: Option<GuestDial>) -> Option<String> {
         let mut restarts = 0;
         loop {
-            let mut dc = match self.until_cancelled(open(&self.ctl, &self.server, &self.session, &self.block)).await? {
+            let (mut dc, direct) = match self.until_cancelled(self.open(guest.take())).await? {
                 Ok(dc) => dc,
                 Err(e) => {
                     if e.downcast_ref::<Rejected>().is_some() {
@@ -181,7 +199,7 @@ impl Stream {
                     continue;
                 }
             };
-            self.observe(StreamPhase::SnapshotOpened);
+            self.observe(if direct.is_some() { StreamPhase::GuestOpened } else { StreamPhase::SnapshotOpened });
             let nonce = dc.welcome.nonce;
             if self.deliver(&mut dc, DataMsg::Open { block: self.block.clone(), nonce }).await.is_none() {
                 dc.close().await;
@@ -190,7 +208,20 @@ impl Stream {
             // The resume count covers this stream only, across its connections.
             let mut received: u64 = 0;
             let end = loop {
-                let Some(next) = self.until_cancelled(dc.next_chunk()).await else {
+                let next = if let Some(epoch) = direct {
+                    tokio::select! {
+                        biased;
+                        _ = self.ctl.wait_for_client_replacement(epoch) => {
+                            self.observe(StreamPhase::GuestFallback);
+                            dc.close().await;
+                            break "guest admission ended".to_owned();
+                        }
+                        chunk = self.until_cancelled(dc.next_chunk()) => chunk,
+                    }
+                } else {
+                    self.until_cancelled(dc.next_chunk()).await
+                };
+                let Some(next) = next else {
                     dc.close().await;
                     return None;
                 };
@@ -210,6 +241,11 @@ impl Stream {
                         } else {
                             StreamPhase::LinkDropped
                         });
+                        // A guest resume token must never go to the workspace endpoint.
+                        if direct.is_some() {
+                            self.observe(StreamPhase::GuestFallback);
+                            break end.reason();
+                        }
                         let (token, window) = (dc.welcome.token, dc.welcome.resume_window_ms);
                         match self.until_cancelled(self.resume(token, received, window)).await? {
                             Some(resumed) => dc = resumed,
@@ -230,6 +266,34 @@ impl Stream {
             }
             self.retry(backoff(restarts)).await?;
         }
+    }
+
+    async fn open(&self, guest: Option<GuestDial>) -> Result<(DataConn, Option<u64>)> {
+        if let Some(dial) = guest {
+            let connect = async {
+                let (epoch, socket) = dial.await?;
+                let ws = crate::server::guest_terminal(socket).await.ok()?;
+                Some((epoch, ws))
+            };
+            if let Ok(Some((epoch, ws))) = tokio::time::timeout(Duration::from_secs(5), connect).await {
+                let ticket = self
+                    .ctl
+                    .call_on_connection(epoch, "data.connect", ticket_request(&self.session, &self.block))
+                    .await?;
+                let ticket = ticket["ticket"].as_str().context("data.connect returned no ticket")?;
+                if self.ctl.info_on_connection(epoch).is_ok()
+                    && let Ok(dc) = DataConn::guest(ws, ticket).await
+                    && self.ctl.info_on_connection(epoch).is_ok()
+                {
+                    return Ok((dc, Some(epoch)));
+                }
+            }
+            self.observe(StreamPhase::GuestFallback);
+        }
+        // The guest may already have consumed its ticket, even on a failed handshake.
+        let ticket = self.ctl.call("data.connect", ticket_request(&self.session, &self.block)).await?;
+        let ticket = ticket["ticket"].as_str().context("data.connect returned no ticket")?;
+        Ok((DataConn::open_at(self.ctl.data_endpoint(&self.server), ticket, TERMINAL_SUBPROTOCOL).await?, None))
     }
 
     /// Tries RESUME until the server's resume window runs out. `None` means
@@ -327,20 +391,8 @@ impl Stream {
     }
 }
 
-async fn open(ctl: &Control, server: &str, session: &str, block: &str) -> Result<DataConn> {
-    let t = ctl
-        .call(
-            "data.connect",
-            json!({
-                "session_id": session,
-                "block_id": block,
-                "data_ref_id": "terminal",
-                "subprotocol": TERMINAL_SUBPROTOCOL,
-            }),
-        )
-        .await?;
-    let ticket = t["ticket"].as_str().context("data.connect returned no ticket")?;
-    DataConn::open_at(ctl.data_endpoint(server), ticket, TERMINAL_SUBPROTOCOL).await
+fn ticket_request(session: &str, block: &str) -> serde_json::Value {
+    json!({"session_id":session,"block_id":block,"data_ref_id":"terminal","subprotocol":TERMINAL_SUBPROTOCOL})
 }
 
 fn backoff(attempt: u32) -> Duration {

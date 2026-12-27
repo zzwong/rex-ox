@@ -120,6 +120,7 @@ enum Phase {
     Back(u32, Handshake),
     Gone(u32),
     Stream(u32, StreamPhase),
+    Route(u32, Route),
     Attachment(u32, AttachmentPhase),
     Input(u32, InputFailure),
     Observer(ObserverPhase),
@@ -300,6 +301,8 @@ impl Recorder {
                         ViewUnavailable => writeln!(text, "view unavailable"),
                     }
                 }
+                Phase::Route(alias, Route::Guest) => writeln!(text, "S{alias} route: pane host (guest)"),
+                Phase::Route(alias, Route::Workspace) => writeln!(text, "S{alias} route: workspace server"),
                 Phase::Stream(alias, transition) => {
                     let _ = write!(text, "S{alias} ");
                     match transition {
@@ -310,6 +313,8 @@ impl Recorder {
                         StreamPhase::ResumeRefused => writeln!(text, "resume refused"),
                         StreamPhase::ResumeWindowElapsed => writeln!(text, "resume window elapsed"),
                         StreamPhase::SnapshotOpened => writeln!(text, "snapshot stream opened"),
+                        StreamPhase::GuestOpened => writeln!(text, "guest snapshot stream opened"),
+                        StreamPhase::GuestFallback => writeln!(text, "guest unavailable; trying workspace server"),
                         StreamPhase::SnapshotRefused => writeln!(text, "snapshot stream refused"),
                         StreamPhase::RestartRequested => writeln!(text, "stream restart requested"),
                         StreamPhase::WaitingForControl => writeln!(text, "waiting for control"),
@@ -446,41 +451,76 @@ impl InputObserver for InputBinding {
 #[derive(Default)]
 pub(super) struct StreamBinding(Arc<Mutex<BoundCapture>>);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Workspace,
+    Guest,
+}
+
 #[derive(Default)]
 struct BoundCapture {
+    remote: bool,
+    route: Option<Route>,
     rows: SyncWeak<Mutex<Option<Box<Recorder>>>>,
     alias: Option<u32>,
 }
 
 impl StreamBinding {
+    pub(super) fn for_pane(remote: bool) -> Self {
+        Self(Arc::new(Mutex::new(BoundCapture { remote, ..Default::default() })))
+    }
+
     pub(super) fn observer(&self) -> Observer {
         let probe = Arc::downgrade(&self.0);
         Box::new(move |phase| {
             let Some(slot) = probe.upgrade() else { return };
             let mut binding = slot.lock().unwrap();
-            let Some(rows) = binding.rows.upgrade() else { return };
-            let mut guard = rows.lock().unwrap();
-            let Some(recorder) = guard.as_mut() else { return };
-            let now = boot_time();
-            if recorder.expired(now) {
-                guard.take();
-                return;
+            if binding.remote {
+                binding.route = match phase {
+                    StreamPhase::GuestOpened => Some(Route::Guest),
+                    StreamPhase::SnapshotOpened | StreamPhase::Resumed => Some(Route::Workspace),
+                    _ => None,
+                };
             }
-            let alias = match binding.alias {
-                Some(alias) => alias,
-                None => {
-                    let Some(alias) = recorder.last_stream.checked_add(1) else { return };
-                    recorder.last_stream = alias;
-                    binding.alias = Some(alias);
-                    alias
-                }
-            };
-            recorder.append(now, Phase::Stream(alias, phase));
+            binding.record(Some(phase));
         })
     }
 
     fn bind(&self, rows: &Rows) {
-        *self.0.lock().unwrap() = BoundCapture { rows: Arc::downgrade(&rows.inner), alias: None };
+        let mut binding = self.0.lock().unwrap();
+        binding.rows = Arc::downgrade(&rows.inner);
+        binding.alias = None;
+        if binding.route.is_some() {
+            binding.record(None);
+        }
+    }
+}
+
+impl BoundCapture {
+    fn record(&mut self, phase: Option<StreamPhase>) {
+        let Some(rows) = self.rows.upgrade() else { return };
+        let mut guard = rows.lock().unwrap();
+        let Some(recorder) = guard.as_mut() else { return };
+        let now = boot_time();
+        if recorder.expired(now) {
+            guard.take();
+            return;
+        }
+        let alias = match self.alias {
+            Some(alias) => alias,
+            None => {
+                let Some(alias) = recorder.last_stream.checked_add(1) else { return };
+                recorder.last_stream = alias;
+                self.alias = Some(alias);
+                alias
+            }
+        };
+        if let Some(phase) = phase {
+            recorder.append(now, Phase::Stream(alias, phase));
+        }
+        if let Some(route) = self.route {
+            recorder.append(now, Phase::Route(alias, route));
+        }
     }
 }
 

@@ -167,6 +167,7 @@ build and report it as qualification.
 | `1.1.0-snapshot.3811` | `60f353c2` | 73 | `c7accc3b4a13ba368c887e48937ad37052b9fae63ef89b9b505119df431d33fa` |
 | `1.1.0-snapshot.3842` | `9a58183e` | 74 | `3ab5f73853bee5d1d8c5005abfe9a950a56aacdb01a6d4d2ba6c20dee40ee9e2` |
 | `1.1.0-snapshot.3905` | `12055c53` | 75 | `92a452f3e059402f12632b7c0b1862db677739b53d94057477045632588140dd` |
+| `1.1.0-snapshot.3927` | `0be549e9` | 75 | `e67bc432109e78af54937375d8805ece2192bc0fa42fb33fda34fc3732eb637d` |
 
 The drop probe also uses `1.1.0-snapshot.3555` (`93207f86`) at r57.
 Its Linux x86-64 GNU executable SHA-256 is
@@ -823,6 +824,31 @@ done
 ```
 
 Save any scrubbed reports you need before deleting scratch.
+
+## Check remote terminal routes
+
+Use a `rex-gui` build with `--features terminal-bench` and the X11 lab
+prerequisites. `--guest` allows the two isolated servers to start pairing
+and contact Rex's network relays. Leave it out to check normal workspace
+routing without requesting guest access. Use a private `TMPDIR` outside
+`/tmp` and a fresh name for each run.
+
+```bash
+python3 -B tools/lab/guest_terminal.py route-alpha \
+  --bin "$GUI" --rex "$REX_FIXTURES/1.1.0-snapshot.3927/rex" \
+  --revision 75 --guest
+```
+
+The probe sends two commands through the GUI, checks the order in the
+remote shell's private home, waits for the output marker to paint and
+checks the route in **Copy Receipt**. Add `--remove-host` to remove the
+workspace's host record after the split, before opening the GUI. At r66
+the probe expects workspace routing even with `--guest`. The stable r31
+fixture has only a local pane and should report no remote route.
+
+In a disposable guest with `allow_pairing` set to `false`, pass `--guest`
+and `--pairing-blocked` together. The probe checks the policy in
+`server.status` and expects output through the workspace server.
 
 ## Check keys addressed to unfocused panes
 

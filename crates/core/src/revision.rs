@@ -34,6 +34,9 @@ pub const GENERATED_SESSION_NAME: Qualified = Qualified::new(&[20..=75]);
 /// **Show Pane in Its Own Window** needs keys addressed to the shown pane.
 pub const PANE_WINDOW: Qualified = Qualified::new(&[20..=20, 24..=24, 30..=75]);
 
+/// A local pairing helper can open the remote terminal's data-only guest tunnel.
+pub const GUEST_TERMINAL: Qualified = Qualified::new(&[67..=75]);
+
 /// The server copies dropped files and folders to a terminal's machine and types their paths.
 pub const TERMINAL_DROP: Qualified = Qualified::new(&[51..=75]);
 
@@ -48,6 +51,7 @@ mod tests {
             ("GENERATED_SESSION_NAME", GENERATED_SESSION_NAME),
             ("PANE_WINDOW", PANE_WINDOW),
             ("TERMINAL_DROP", TERMINAL_DROP),
+            ("GUEST_TERMINAL", GUEST_TERMINAL),
         ] {
             assert!(qualified.contains(API_REVISION), "{name} is not qualified at r{API_REVISION}");
         }

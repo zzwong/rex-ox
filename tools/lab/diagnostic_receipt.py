@@ -36,6 +36,8 @@ OBSERVER_DELAY = rb"(?:15|30|60|120|240)"
 STREAM = (
     rb"data transport silent|link dropped \(reason unknown\)|resume attempted|resumed|resume refused|"
     rb"resume window elapsed|snapshot stream opened|snapshot stream refused|stream restart requested|"
+    rb"guest snapshot stream opened|guest unavailable; trying workspace server|"
+    rb"route: pane host \(guest\)|route: workspace server|"
     rb"waiting for control|ended|retry scheduled " + STREAM_DELAY + rb" ms"
 )
 ATTACH = (
