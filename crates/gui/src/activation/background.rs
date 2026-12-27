@@ -7,7 +7,7 @@ use gpui_kit::{App, WindowHandle};
 use rustix::time::{ClockId, clock_gettime};
 use tokio::runtime::Handle;
 
-use super::{Advertisement, Endpoint, Publication, Windows, listen};
+use super::{Advertisement, Endpoint, Publication, Windows, connect, listen};
 use crate::{
     last_session,
     settings::Settings,
@@ -71,21 +71,26 @@ pub(crate) fn wait(runtime: &Handle, local: String, cx: &mut App) -> Result<()> 
                 cx.update(unavailable);
                 break;
             }
-            // An explicit launch can publish a workspace that now receives desktop relaunches.
-            if scope.candidates().is_ok_and(|paths| paths.len() > 1)
-                && let Ok(_gate) = scope.reserve_restart()
-            {
-                cx.update(|cx| {
-                    if cx.windows().is_empty() && !crate::quick_terminal::blocks_restart(cx) {
-                        cx.global_mut::<Windows>().pending = None;
-                        workspace::quit_if_idle(cx);
-                    }
-                });
-            }
+            cx.update(retire_if_replaced);
         }
     })
     .detach();
     Ok(())
+}
+
+fn retire_if_replaced(cx: &mut App) {
+    if !cx.windows().is_empty() || crate::quick_terminal::blocks_restart(cx) {
+        return;
+    }
+    let windows = cx.global::<Windows>();
+    let Some(pending) = &windows.pending else { return };
+    let Ok(_gate) = windows.scope.reserve_restart() else { return };
+    let Ok(paths) = windows.scope.candidates() else { return };
+    // Connecting without a frame checks the listener without raising its window.
+    if paths.iter().any(|path| path != &pending.entry.path && matches!(connect(path), Ok(Some(_)))) {
+        cx.global_mut::<Windows>().pending = None;
+        workspace::quit_if_idle(cx);
+    }
 }
 
 pub(super) fn unavailable(cx: &mut App) {
@@ -99,20 +104,18 @@ pub(super) fn unavailable(cx: &mut App) {
 pub(crate) fn show(cx: &mut App) -> Option<WindowHandle<Workspace>> {
     let pending = cx.try_global::<Windows>()?.pending.as_ref()?;
     let owner = pending.owner.clone();
-    // Standalone Settings may have changed the host list or restore policy while we waited.
+    let runtime = pending.runtime.clone();
+    let local = pending.local.clone();
+    // Standalone Settings can change both launch policy and process-wide preferences while we wait.
     let settings = Settings::load();
+    crate::kinetic::configure(settings.scroll_momentum, cx);
+    crate::notify::Notifier::update_tailscale_preferences(&settings, cx);
     let has_settings = Settings::file_exists();
     let last = has_settings.then(last_session::load).flatten();
-    let launch = last_session::launch(None, None, last.as_ref(), &pending.local, &settings, has_settings);
-    if let Err(error) = workspace::open_workspace(
-        pending.runtime.clone(),
-        pending.local.clone(),
-        launch.server,
-        launch.opening,
-        false,
-        Publication::Required,
-        cx,
-    ) {
+    let launch = last_session::launch(None, None, last.as_ref(), &local, &settings, has_settings);
+    if let Err(error) =
+        workspace::open_workspace(runtime, local, launch.server, launch.opening, false, Publication::Required, cx)
+    {
         crate::window_open::log_failure("the workspace window", &error);
         cx.global_mut::<Windows>().pending = None;
         workspace::quit_if_idle(cx);

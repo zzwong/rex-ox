@@ -611,6 +611,11 @@ impl Notifier {
         notifier.terminal = SharedClaims::in_runtime_dir(runtime, bus, pid);
     }
 
+    #[cfg(test)]
+    pub(crate) fn tailscale_preferences_match(settings: &Settings, cx: &App) -> bool {
+        *cx.global::<Self>().tailscale_preferences.borrow() == tailscale::Preferences::from(settings)
+    }
+
     pub fn update_tailscale_preferences(settings: &Settings, cx: &App) {
         if let Some(notifier) = cx.try_global::<Self>() {
             notifier.tailscale_preferences.send_replace(tailscale::Preferences::from(settings));

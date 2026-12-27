@@ -38,6 +38,11 @@ pub(crate) fn configure(enabled: bool, cx: &mut App) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn configured_for_test(cx: &App) -> bool {
+    !cx.global::<Input>().disabled
+}
+
 pub(crate) fn interrupt(cx: &mut App) {
     let input = cx.default_global::<Input>();
     input.previous_scroll = None;

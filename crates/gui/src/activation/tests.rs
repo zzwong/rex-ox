@@ -386,6 +386,8 @@ fn drive_peer<T: Send + 'static>(app: &gpui_kit::TestApp, peer: impl FnOnce() ->
 #[test]
 fn background_relaunch_opens_once_and_keeps_the_listener_until_close() {
     use crate::{
+        kinetic,
+        notify::Notifier,
         settings::Settings,
         workspace::{last_window_quits, tests::with_test_clipboard_workspace, workspace_windows},
     };
@@ -403,6 +405,8 @@ fn background_relaunch_opens_once_and_keeps_the_listener_until_close() {
             app.update(|cx| {
                 cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
                 template.update(cx, |_, window, _| window.remove_window()).unwrap();
+                kinetic::configure(true, cx);
+                let _notifications = Notifier::install_for_test(dir.path(), "unix:path=/lab/bus", 1, cx);
                 assert!(background::wait(rt.handle(), local.clone(), cx).is_err());
                 install(Some(s.clone()), None, cx);
                 background::wait(rt.handle(), local.clone(), cx).unwrap();
@@ -412,10 +416,21 @@ fn background_relaunch_opens_once_and_keeps_the_listener_until_close() {
             });
             let [path]: [PathBuf; 1] = s.candidates().unwrap().try_into().unwrap();
             drop(gate);
+            let changed = Settings::update_committed(|settings| {
+                settings.scroll_momentum = false;
+                settings.tailscale_sign_in_notifications = false;
+            })
+            .unwrap();
+            app.read(|cx| {
+                assert!(kinetic::configured_for_test(cx));
+                assert!(!Notifier::tailscale_preferences_match(&changed, cx));
+            });
             let peer = s.clone();
             assert!(drive_peer(app, move || peer.elect(Some("gesture"))).unwrap().is_none());
             let workspace = app.update(|cx| {
                 assert!(!background::waiting(cx));
+                assert!(!kinetic::configured_for_test(cx));
+                assert!(Notifier::tailscale_preferences_match(&changed, cx));
                 assert!(last_window_quits(cx));
                 let [window]: [_; 1] = workspace_windows(cx).try_into().unwrap();
                 assert_eq!(window.read(cx).unwrap().endpoint(), local);
@@ -429,6 +444,47 @@ fn background_relaunch_opens_once_and_keeps_the_listener_until_close() {
                 workspace.update(cx, |_, window, _| window.remove_window()).unwrap();
             });
             assert!(s.candidates().unwrap().is_empty());
+        },
+    );
+}
+
+#[test]
+fn background_retires_only_for_a_live_workspace_without_raising_it() {
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "background_retires_only_for_a_live_workspace_without_raising_it",
+        |template, app| {
+            let dir = private_runtime();
+            let s = scope(dir.path());
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            app.update(|cx| {
+                cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+                template.update(cx, |_, window, _| window.remove_window()).unwrap();
+                install(Some(s.clone()), None, cx);
+                background::wait(rt.handle(), "unix:///fixture/absent.sock".into(), cx).unwrap();
+            });
+            app.run_until_parked();
+            let [pending]: [PathBuf; 1] = s.candidates().unwrap().try_into().unwrap();
+            let (listener, staging) = s.stage().unwrap();
+            let (stale, _stop) = s.advertise(staging, Endpoint::Workspace, true).unwrap();
+            drop(listener);
+            let gate = s.reserve_restart().unwrap();
+            app.advance_clock(Duration::from_secs(6));
+            app.run_until_parked();
+            assert!(stale.path.exists(), "the watchdog must not probe outside the election lock");
+            drop(gate);
+            app.advance_clock(Duration::from_secs(6));
+            app.run_until_parked();
+            assert!(app.read(background::waiting));
+            assert_eq!(s.candidates().unwrap(), [pending]);
+
+            let (listener, staging) = s.stage().unwrap();
+            let (live, _stop) = s.advertise(staging, Endpoint::Workspace, true).unwrap();
+            app.advance_clock(Duration::from_secs(6));
+            app.run_until_parked();
+            assert_eq!(s.candidates().unwrap(), std::slice::from_ref(&live.path));
+            let (mut probe, _) = listener.accept().unwrap();
+            assert_eq!(probe.read(&mut [0]).unwrap(), 0, "the probe must not send an activation frame");
         },
     );
 }
