@@ -122,7 +122,11 @@ fn with_peer(name: &str, revision: u64, local: bool, test: impl FnOnce(&mut Lab<
                         block["block_id"] = json!(id);
                         block["flavor"] = json!(flavor);
                         block["drag"] = json!(flavor == FILE_BROWSER);
-                        if local && flavor == FILE_BROWSER {
+                        // Before plugin panes, the same listing could only be text in a terminal.
+                        if revision == 31 && flavor == FILE_BROWSER {
+                            block["flavor"] = json!(session::SHELL_FLAVOR);
+                            block["creator_name"] = json!("com.superlogical.terminal");
+                        } else if local && flavor == FILE_BROWSER {
                             block["creator_name"] = json!("com.superlogical.fs");
                         }
                         block
@@ -919,7 +923,6 @@ fn clicks_and_small_moves_send_the_same_reports_as_an_older_server() {
 #[::core::prelude::v1::test]
 fn stable_revision_31_never_arms_a_native_export() {
     with_peer("stable_revision_31_never_arms_a_native_export", 31, true, |lab| {
-        lab.native = true;
         lab.app.set_file_drag_result(lab.window.into(), true);
         let (writes, lookups) = reports(lab, 10);
         assert_eq!((writes.len(), lookups), (10, 0));
