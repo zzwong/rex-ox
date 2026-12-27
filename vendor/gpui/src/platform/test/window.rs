@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 use crate::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, DispatchEventResult, DisplayId, GpuSpecs,
     HeadlessAtlas, KeyDownEvent, NativeViewId, Pixels, Platform, PlatformAtlas, PlatformDisplay,
@@ -69,6 +71,7 @@ pub(crate) struct TestWindowState {
     decorations: Decorations,
     external_drag_files: Vec<(PathBuf, bool)>,
     start_external_drag_result: bool,
+    file_press: Option<crate::FileDropId>,
 }
 
 #[derive(Clone)]
@@ -172,6 +175,7 @@ impl TestWindow {
             decorations: Decorations::default(),
             external_drag_files: Vec::new(),
             start_external_drag_result: false,
+            file_press: None,
         })))
     }
     pub fn simulate_close(&self) {
@@ -385,6 +389,15 @@ impl TestWindow {
 
     pub fn simulate_input(&mut self, event: PlatformInput) -> bool {
         let mut lock = self.0.lock();
+        match &event {
+            PlatformInput::MouseDown(ev) if ev.button == crate::MouseButton::Left => {
+                lock.file_press = Some(crate::FileDropId::allocate());
+            }
+            PlatformInput::MouseDown(_) | PlatformInput::MouseUp(_) | PlatformInput::MouseExited(_) => {
+                lock.file_press = None;
+            }
+            _ => {}
+        }
         let Some(mut callback) = lock.input_callback.take() else {
             return false;
         };
@@ -777,6 +790,22 @@ impl PlatformWindow for TestWindow {
 
     fn start_window_move(&self) {
         unimplemented!()
+    }
+
+    fn file_drag_press(&self) -> Option<crate::FileDropId> {
+        self.0.lock().file_press
+    }
+
+    fn start_file_copy(&self, press: crate::FileDropId, paths: &crate::FileDragPaths) -> bool {
+        let mut state = self.0.lock();
+        if state.file_press != Some(press) {
+            return false;
+        }
+        state.external_drag_files.extend_from_slice(paths.entries());
+        if state.start_external_drag_result {
+            state.file_press = None;
+        }
+        state.start_external_drag_result
     }
 
     fn can_start_external_drag(&self) -> bool {

@@ -346,6 +346,10 @@ async fn local_peer_pid_belongs_to_the_active_unix_connection() {
         let pid = Some(std::process::id());
         assert_eq!(ctl.local_peer_pid(first), pid);
         let first_socket = ctl.local_socket(first).expect("direct Unix socket identity");
+        assert_eq!(ctl.local_socket_at(first, &sock), Some(first_socket));
+        for other in ["unix:///lab/other.sock", "ssh://example.invalid", "http://127.0.0.1:7297", "./relative"] {
+            assert_eq!(ctl.local_socket_at(first, other), None);
+        }
         assert_eq!(ctl.local_peer_pid(first + 1), None);
         assert_eq!(ctl.local_socket(first + 1), None);
         drop_first.send(()).unwrap();
@@ -361,6 +365,8 @@ async fn local_peer_pid_belongs_to_the_active_unix_connection() {
         assert_eq!(ctl.local_peer_pid(second), pid);
         let second_socket = ctl.local_socket(second).expect("reconnected Unix socket identity");
         assert_ne!(first_socket.cookie, second_socket.cookie);
+        assert_eq!(ctl.local_socket_at(first, &sock), None);
+        assert_eq!(ctl.local_socket_at(second, &sock), Some(second_socket));
         assert!(matches!(events.recv().await, Some(Event::Back { resumed: true, connection }) if connection == second));
         ctl.close();
         assert!(events.recv().await.is_none());

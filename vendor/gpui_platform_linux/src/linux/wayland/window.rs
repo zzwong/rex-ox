@@ -773,6 +773,22 @@ enum FrameLoop {
 }
 
 pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
+
+fn transfer_cleanup(input: &PlatformInput) -> bool {
+    use gpui::FileDropEvent::*;
+    matches!(input, PlatformInput::FileDrop(ReleaseFinished { .. } | CopyEnded { .. } | Ended))
+}
+
+#[test]
+fn modal_allows_drag_cleanup_but_not_a_drop() {
+    use gpui::FileDropEvent::*;
+    let id = gpui::FileDropId::allocate();
+    assert!(transfer_cleanup(&PlatformInput::FileDrop(CopyEnded { id })));
+    assert!(transfer_cleanup(&PlatformInput::FileDrop(Ended)));
+    assert!(transfer_cleanup(&PlatformInput::FileDrop(ReleaseFinished { id })));
+    assert!(!transfer_cleanup(&PlatformInput::FileDrop(Submit { position: Point::default() })));
+}
+
 pub enum ImeInput {
     InsertText(String),
     SetMarkedText(String, Option<Range<usize>>),
@@ -1636,9 +1652,7 @@ impl WaylandWindowStatePtr {
 
     fn dispatch_input(&self, input: PlatformInput, finger: bool) {
         // A modal may open after release, but it must not suppress transfer cleanup.
-        if self.is_blocked()
-            && !matches!(&input, PlatformInput::FileDrop(gpui::FileDropEvent::ReleaseFinished { .. }))
-        {
+        if self.is_blocked() && !transfer_cleanup(&input) {
             return;
         }
         let callback = self.callbacks.borrow_mut().input.take();
@@ -2200,7 +2214,18 @@ impl PlatformWindow for WaylandWindow {
 
     fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
         let state = self.borrow();
-        state.client.start_external_drag(&state.surface, payload)
+        let ExternalDragPayload::Files(paths) = payload;
+        state.client.start_external_drag(&state.surface, paths, None)
+    }
+
+    fn file_drag_press(&self) -> Option<gpui::FileDropId> {
+        let state = self.borrow();
+        state.client.file_drag_press(&state.surface)
+    }
+
+    fn start_file_copy(&self, press: gpui::FileDropId, paths: &gpui::FileDragPaths) -> bool {
+        let state = self.borrow();
+        state.client.start_external_drag(&state.surface, paths, Some(press))
     }
 
     fn start_window_resize(&self, edge: gpui::ResizeEdge) {

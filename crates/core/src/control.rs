@@ -456,6 +456,17 @@ impl Control {
         peer.local_pid
     }
 
+    /// Only a direct connection dialled at the configured absolute Unix address qualifies.
+    pub fn local_socket_at(&self, connection: u64, address: &str) -> Option<server::LocalSocket> {
+        if !server::is_local(address)
+            || !server::canonical_address(address).starts_with('/')
+            || !server::same_server(address, &self.endpoint.address)
+        {
+            return None;
+        }
+        self.local_socket(connection)
+    }
+
     /// Kernel identity of the connected client endpoint for an active, direct
     /// Unix connection. Remote, stale, and disconnected generations return `None`.
     pub fn local_socket(&self, connection: u64) -> Option<server::LocalSocket> {

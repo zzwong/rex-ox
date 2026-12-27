@@ -334,7 +334,7 @@ impl Workspace {
                         }
                         if ws.move_cancelled_pane_drag(ev.pressed_button, cx)
                             || ws.move_tiled_drag(ev.position, ev.pressed_button, window, cx)
-                            || ws.move_file_drag(ev, cx)
+                            || ws.move_file_drag(ev, window, cx)
                         {
                             cx.stop_propagation();
                             ws.redraw_entered_stage(cx);
@@ -749,7 +749,7 @@ impl Workspace {
                         .drags_files(ev, &block)
                         .then(|| grid.listed_cell(self.terminals.get(&block)?, ev.position))
                         .flatten()
-                        .and_then(|cell| self.file_press(ev.position, &block, cell, cx));
+                        .and_then(|cell| self.file_press(ev.position, &block, cell, window, cx));
                     let bytes = self.encode_mouse_report(
                         &block,
                         mouse::Action::Press,

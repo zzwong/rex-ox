@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 //! A clean testing API for GPUI applications.
 //!
 //! `TestApp` provides a simpler alternative to `TestAppContext` with:
@@ -191,6 +193,22 @@ impl TestApp {
             platform: self.platform.clone(),
             background_executor: self.background_executor.clone(),
         }
+    }
+
+    /// Dispatch through the platform callback rather than redispatching in the window.
+    pub fn simulate_platform_input(&self, window: AnyWindowHandle, input: crate::PlatformInput) {
+        super::test_context::test_window(&self.app, window).simulate_input(input);
+        self.run_until_parked();
+    }
+
+    /// Configure whether the test platform accepts a drag handoff.
+    pub fn set_file_drag_result(&self, window: AnyWindowHandle, accept: bool) {
+        super::test_context::test_window(&self.app, window).set_start_external_drag_result(accept);
+    }
+
+    /// Return all file paths offered, including refused handoffs.
+    pub fn file_drag_offers(&self, window: AnyWindowHandle) -> Vec<(std::path::PathBuf, bool)> {
+        super::test_context::test_window(&self.app, window).external_drag_files()
     }
 
     /// Run pending tasks until there's nothing left to do.

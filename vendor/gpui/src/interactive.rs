@@ -803,6 +803,11 @@ pub enum FileDropEvent {
     Exited,
     /// The platform-owned drag session has ended.
     Ended,
+    /// A custom copy-only gesture finished or was cancelled.
+    CopyEnded {
+        /// The native press that started the gesture.
+        id: FileDropId,
+    },
 }
 
 impl Sealed for FileDropEvent {}
