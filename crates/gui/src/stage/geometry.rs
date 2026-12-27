@@ -123,7 +123,7 @@ impl GridView {
     }
 
     /// The cell a report names, if the first line and that row still show what was painted.
-    pub(super) fn listed_cell(self, term: &Term, at: Point<Pixels>) -> Option<(u16, u16)> {
+    pub(crate) fn listed_cell(self, term: &Term, at: Point<Pixels>) -> Option<(u16, u16)> {
         let (x, y) = self.report_hit(at)?.cells;
         (self.fraction == 0.0
             && self.clip.contains(&at)

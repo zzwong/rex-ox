@@ -1505,6 +1505,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn start_external_drag(&self, _payload: &ExternalDragPayload) -> bool {
         false
     }
+    fn file_drag_press(&self) -> Option<crate::FileDropId> {
+        None
+    }
+    fn start_file_copy(&self, _press: crate::FileDropId, _paths: &crate::FileDragPaths) -> bool {
+        false
+    }
     fn start_window_resize(&self, _edge: ResizeEdge) {}
     fn set_exclusive_zone(&self, _zone: Pixels) {}
     #[cfg(all(target_os = "linux", feature = "wayland"))]

@@ -973,6 +973,7 @@ pub struct App {
     pub(crate) actions: Rc<ActionRegistry>,
     pub(crate) active_drag: Option<AnyDrag>,
     platform_owned_drag: Option<PlatformOwnedDrag>,
+    pub(crate) file_copy: Option<(WindowId, crate::FileDropId)>,
     pub(crate) background_executor: BackgroundExecutor,
     pub(crate) foreground_executor: ForegroundExecutor,
     #[cfg(feature = "profiler")]
@@ -1120,6 +1121,7 @@ impl App {
                 pending_updates: 0,
                 active_drag: None,
                 platform_owned_drag: None,
+                file_copy: None,
                 background_executor,
                 foreground_executor,
                 #[cfg(feature = "profiler")]
@@ -3293,6 +3295,10 @@ impl App {
         }
     }
 
+    pub(crate) fn can_start_file_copy(&self) -> bool {
+        self.active_drag.is_none() && self.platform_owned_drag.is_none() && self.file_copy.is_none()
+    }
+
     pub(crate) fn hand_active_drag_to_platform(&mut self, source_window: WindowId) -> bool {
         let Some(drag) = self.active_drag.take() else {
             return false;
@@ -3567,6 +3573,7 @@ impl App {
             fn trail(window_id: WindowId, window: Box<Window>, cx: &mut App) -> Option<()> {
                 if window.removed {
                     cx.end_platform_drag(window_id);
+                    cx.file_copy.take_if(|(source, _)| *source == window_id);
                     cx.window_handles.remove(&window_id);
                     cx.windows.remove(window_id);
                     if let Some(tracked) = cx.tracked_entities.remove(&window_id) {

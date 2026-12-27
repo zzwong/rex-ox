@@ -6,18 +6,22 @@ use rex_core::{
     pane::Pane,
     stream::DataMsg,
 };
-use tokio::{net::TcpListener, runtime::Runtime, sync::mpsc};
+use tokio::{
+    net::{TcpListener, UnixListener, UnixStream},
+    runtime::Runtime,
+    sync::mpsc,
+};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
 use crate::workspace::{
     Attachments, Msg, ordered_queue,
     tests::{
-        TestPeer, accept_test_peer_with_revision,
+        TestPeer, accept_test_peer_with_revision, accept_test_stream_with_revision,
         drag_resize::{down, input, motion, up},
         install_test_mirror, install_test_terminal_control, open_test_workspace, replace_test_terminal_stream,
         script_question_keys::dispatch_key,
-        show_test_snapshot, test_terminal_snapshot, with_test_clipboard_workspace,
+        show_test_snapshot, test_terminal_snapshot, test_workspace_root_at, with_test_clipboard_workspace,
     },
 };
 
@@ -43,11 +47,17 @@ fn items(names: &[&str]) -> Value {
     json!({"items": names.iter().map(|name| file(name)).collect::<Vec<_>>()})
 }
 
+enum Peer {
+    Tcp(TestPeer),
+    Unix(tokio_tungstenite::WebSocketStream<UnixStream>),
+}
+
 struct Lab<'a> {
     window: WindowHandle<Workspace>,
     app: &'a mut TestApp,
     rt: Runtime,
-    peer: TestPeer,
+    peer: Peer,
+    native: bool,
     msgs: mpsc::UnboundedReceiver<Msg>,
     /// Failures the shared input path reported by itself.
     reports: Vec<String>,
@@ -56,20 +66,44 @@ struct Lab<'a> {
 type Step<'a> = &'a dyn Fn(&mut Lab<'_>);
 
 fn with_lab(name: &str, revision: u64, test: impl FnOnce(&mut Lab<'_>)) {
+    with_peer(name, revision, false, test);
+}
+
+fn with_peer(name: &str, revision: u64, local: bool, test: impl FnOnce(&mut Lab<'_>)) {
     with_test_clipboard_workspace(module_path!(), name, |window, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, events, peer) = rt.block_on(async {
+        let socket = local.then(|| crate::test_socket::socket_dir(&["rex.sock"]));
+        let (ctl, events, peer, endpoint) = rt.block_on(async {
+            if let Some(socket) = &socket {
+                let path = socket.path().join("rex.sock");
+                let endpoint = format!("unix://{}", path.display());
+                let listener = UnixListener::bind(path).unwrap();
+                let (ctl, peer) = tokio::join!(Control::connect(&endpoint), async {
+                    let stream = listener.accept().await.unwrap().0;
+                    accept_test_stream_with_revision(stream, false, 1_048_576, "fixture", revision).await
+                });
+                let (ctl, events) = ctl.unwrap();
+                return (ctl, events, Peer::Unix(peer), endpoint);
+            }
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let (ctl, peer) =
                 tokio::join!(Control::connect(&endpoint), accept_test_peer_with_revision(&listener, false, revision));
             let (ctl, events) = ctl.unwrap();
-            (ctl, events, peer)
+            (ctl, events, Peer::Tcp(peer), endpoint)
         });
         let (tx, msgs) = mpsc::unbounded_channel();
         app.update(|cx| {
+            if local {
+                window.update(cx, |_, window, cx| {
+                    window.replace_root(cx, |window, cx| test_workspace_root_at(rt.handle(), &endpoint, window, cx));
+                }).unwrap();
+            }
             window
                 .update(cx, |ws, window, cx| {
+                    if local {
+                        ws.local_server = endpoint.clone();
+                    }
                     let reports = tx.clone();
                     install_test_terminal_control(ws, ctl, rt.handle().clone(), move |report| {
                         let _ = reports.send(Msg::Status(report));
@@ -88,6 +122,13 @@ fn with_lab(name: &str, revision: u64, test: impl FnOnce(&mut Lab<'_>)) {
                         block["block_id"] = json!(id);
                         block["flavor"] = json!(flavor);
                         block["drag"] = json!(flavor == FILE_BROWSER);
+                        // Before plugin panes, the same listing could only be text in a terminal.
+                        if revision == 31 && flavor == FILE_BROWSER {
+                            block["flavor"] = json!(session::SHELL_FLAVOR);
+                            block["creator_name"] = json!("com.superlogical.terminal");
+                        } else if local && flavor == FILE_BROWSER {
+                            block["creator_name"] = json!("com.superlogical.fs");
+                        }
                         block
                     };
                     let split = |before: Value, after: Value| {
@@ -129,7 +170,7 @@ fn with_lab(name: &str, revision: u64, test: impl FnOnce(&mut Lab<'_>)) {
                 })
                 .unwrap();
         });
-        let mut lab = Lab { window, app, rt, peer, msgs, reports: Vec::new() };
+        let mut lab = Lab { window, app, rt, peer, native: local, msgs, reports: Vec::new() };
         let help = lab.request();
         assert_eq!(help["method"], "help.all");
         let methods = ["session.view", "session.move_block", "session.focus_block"].map(|name| json!({"name": name}));
@@ -185,11 +226,29 @@ impl Lab<'_> {
         loop {
             self.pump();
             let wait = Duration::from_millis(60);
-            let frame = self.rt.block_on(async { tokio::time::timeout(wait, self.peer.next()).await });
+            let frame = self.rt.block_on(async {
+                tokio::time::timeout(wait, async {
+                    match &mut self.peer {
+                        Peer::Tcp(peer) => peer.next().await,
+                        Peer::Unix(peer) => peer.next().await,
+                    }
+                })
+                .await
+            });
             let request: Value = serde_json::from_str(&frame.ok()??.ok()?.into_text().ok()?).ok()?;
-            let query = request["method"] == "block.method" && request["payload"]["method"] != "write";
+            let query = request["method"] == "block.method"
+                && !matches!(
+                    request["payload"]["method"].as_str(),
+                    Some(
+                        "write"
+                            | "com.superlogical.fs.download_begin"
+                            | "com.superlogical.terminal.upload_begin"
+                            | METHOD
+                    )
+                );
             let read = request["method"] == "session.view";
-            if !query && !read && request["method"] != "data.connect" {
+            let mirror = request["method"] == "data.connect" && request["payload"]["data_ref_id"] == "terminal";
+            if !query && !read && !mirror {
                 return Some(request);
             }
             let view = if read { self.ws(|ws, _| ws.snapshot().raw().clone()) } else { json!({}) };
@@ -231,7 +290,11 @@ impl Lab<'_> {
     fn answer(&mut self, request: &Value, result: Value) {
         let mut reply = json!({"type": "response", "id": request["id"], "seq": 0});
         reply.as_object_mut().unwrap().extend(result.as_object().unwrap().clone());
-        self.rt.block_on(self.peer.send(Message::text(reply.to_string()))).unwrap();
+        let message = Message::text(reply.to_string());
+        match &mut self.peer {
+            Peer::Tcp(peer) => self.rt.block_on(peer.send(message)).unwrap(),
+            Peer::Unix(peer) => self.rt.block_on(peer.send(message)).unwrap(),
+        }
     }
 
     fn reply(&mut self, request: &Value, payload: Value) {
@@ -239,7 +302,13 @@ impl Lab<'_> {
     }
 
     fn input(&mut self, events: impl IntoIterator<Item = PlatformInput>) {
-        self.app.update(|cx| input(self.window, cx, events));
+        if self.native {
+            for event in events {
+                self.app.simulate_platform_input(self.window.into(), event);
+            }
+        } else {
+            self.app.update(|cx| input(self.window, cx, events));
+        }
         self.pump();
     }
 
@@ -540,6 +609,201 @@ fn a_drag_types_the_quoted_path_into_the_shell_and_keeps_focus() {
 }
 
 #[::core::prelude::v1::test]
+fn leaving_the_window_cancels_a_remote_drag_even_if_the_path_exists_here() {
+    with_lab("leaving_the_window_cancels_a_remote_drag_even_if_the_path_exists_here", API_REVISION, |lab| {
+        // Both panes match server.status, but the control connection is TCP.
+        lab.native = true;
+        lab.app.set_file_drag_result(lab.window.into(), true);
+        lab.set(0, "creator_name", json!("com.superlogical.fs"));
+        let folder = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("Field notes");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("notes.md");
+        std::fs::write(&path, b"x").unwrap();
+        let mut answer = items(&["notes.md"]);
+        answer["items"][0]["path"] = json!(path);
+        let shell = lab.center("shell");
+        let outside = point(px(-10.), shell.y);
+        for late in [false, true] {
+            let lookup = lab.press(NOTES);
+            lab.input([motion(shell, LEFT)]);
+            lab.wrote("files", "\x1b[<0;7;3m");
+            if !late {
+                lab.reply(&lookup, answer.clone());
+                lab.settle();
+                assert!(lab.ws(|ws, _| matches!(ws.surface.file_drag.as_ref().unwrap().answer, Answer::Files(_))));
+            }
+            lab.input([motion(outside, LEFT)]);
+            assert!(!lab.app.update(|cx| cx.has_active_drag()));
+            assert!(lab.app.file_drag_offers(lab.window.into()).is_empty());
+            lab.input([PlatformInput::MouseExited(MouseExitEvent {
+                position: outside,
+                pressed_button: LEFT,
+                ..Default::default()
+            })]);
+            if late {
+                lab.reply(&lookup, answer.clone());
+            }
+            lab.settle();
+            assert!(lab.ws(|ws, _| ws.surface.file_drag.is_none()));
+            lab.input([motion(shell, LEFT), up(shell)]);
+            lab.quiet();
+        }
+    });
+}
+
+fn with_local_file(name: &str, test: impl FnOnce(&mut Lab<'_>, &Path, Value)) {
+    with_peer(name, API_REVISION, true, |lab| {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("Field notes");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("notes.md");
+        std::fs::write(&path, b"x").unwrap();
+        let mut answer = items(&["notes.md"]);
+        answer["items"][0]["path"] = json!(path);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        lab.app.set_file_drag_result(lab.window.into(), true);
+        test(lab, &path, answer);
+    });
+}
+
+impl Lab<'_> {
+    fn prove_export(&mut self, answer: Value) -> Point<Pixels> {
+        let shell = self.carry(NOTES, answer);
+        let request = self.request();
+        assert_eq!(request["method"], "server.status");
+        self.reply(&request, json!({"host_id": "h1", "pid": std::process::id()}));
+        self.settle();
+        shell
+    }
+
+    fn outside(&mut self) {
+        self.input([motion(point(px(-10.), px(40.)), LEFT)]);
+    }
+}
+
+#[::core::prelude::v1::test]
+fn native_copy_takes_one_path_and_consumes_the_trailing_release() {
+    with_local_file("native_copy_takes_one_path_and_consumes_the_trailing_release", |lab, path, answer| {
+        let shell = lab.prove_export(answer);
+        lab.app.advance_clock(Duration::from_secs(3));
+        lab.outside();
+        assert!(lab.ws(|ws, _| ws.surface.file_drag.is_none()));
+        lab.outside();
+        lab.input([motion(shell, LEFT), up(shell)]);
+        lab.quiet();
+        assert_eq!(lab.app.file_drag_offers(lab.window.into()), [(path.to_owned(), false)]);
+        assert_eq!(std::fs::read(path).unwrap(), b"x");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_refused_handoff_does_not_retry_or_break_the_shell_drop() {
+    with_local_file("a_refused_handoff_does_not_retry_or_break_the_shell_drop", |lab, path, answer| {
+        lab.app.set_file_drag_result(lab.window.into(), false);
+        let shell = lab.prove_export(answer);
+        lab.outside();
+        lab.outside();
+        lab.input([motion(shell, LEFT), up(shell)]);
+        lab.wrote("shell", &(dirs::shell_word(path.to_str().unwrap()) + " "));
+        lab.quiet();
+        assert_eq!(lab.app.file_drag_offers(lab.window.into()), [(path.to_owned(), false)]);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_guest_or_untrusted_source_never_arms_export() {
+    with_local_file("a_guest_or_untrusted_source_never_arms_export", |lab, _, _| {
+        for (key, value, original) in [
+            ("host", json!("guest"), Value::Null),
+            ("host_id", json!(""), json!("h1")),
+            ("creator_name", json!("com.superlogical.terminal"), json!("com.superlogical.fs")),
+        ] {
+            lab.set(0, key, value);
+            let row = lab.row(NOTES);
+            lab.input([motion(row, None), down(row)]);
+            assert!(lab.ws(|ws, _| ws.surface.file_drag.as_ref().is_none_or(|drag| drag.export.is_none())));
+            lab.input([up(row)]);
+            lab.wrote("files", "\x1b[<0;7;3M");
+            lab.wrote("files", "\x1b[<0;7;3m");
+            lab.quiet();
+            lab.set(0, key, original);
+        }
+        assert!(lab.app.file_drag_offers(lab.window.into()).is_empty());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_late_or_wrong_server_answer_cannot_export() {
+    with_local_file("a_late_or_wrong_server_answer_cannot_export", |lab, _, answer| {
+        for status in [
+            json!({"host_id":"h1"}),
+            json!({"host_id":"h2", "pid": std::process::id()}),
+            json!({"host_id":"h1", "pid": u32::MAX}),
+            // The process named by a forwarded reply need not own the accepted Unix socket.
+            json!({"host_id":"h1", "pid": std::os::unix::process::parent_id()}),
+            json!({"host_id":"h1", "pid": std::process::id()}),
+        ] {
+            lab.carry(NOTES, answer.clone());
+            let request = lab.request();
+            assert_eq!(request["method"], "server.status");
+            if status["host_id"] == "h1" && status["pid"] == std::process::id() {
+                lab.outside();
+            }
+            lab.reply(&request, status);
+            lab.settle();
+            lab.outside();
+            lab.key("escape");
+            lab.input([up(point(px(-1.), px(40.)))]);
+            lab.quiet();
+        }
+        assert!(lab.app.file_drag_offers(lab.window.into()).is_empty());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn export_rechecks_the_original_claim_row_and_inode() {
+    with_local_file("export_rechecks_the_original_claim_row_and_inode", |lab, path, answer| {
+        for change in ["escape", "expired", "creator", "row", "inode", "symlink", "endpoint"] {
+            let shell = lab.prove_export(answer.clone());
+            match change {
+                "escape" => lab.key("escape"),
+                "expired" => lab.app.advance_clock(super::export::DRAG_LIFETIME),
+                "creator" => lab.set(0, "creator_name", json!("com.example.browser")),
+                "row" => lab.feed("files", "\x1b[3;5Hother.md"),
+                "inode" | "symlink" => {
+                    let old = path.with_file_name("old");
+                    std::fs::rename(path, &old).unwrap();
+                    if change == "inode" {
+                        std::fs::write(path, b"x").unwrap();
+                    } else {
+                        std::os::unix::fs::symlink(&old, path).unwrap();
+                    }
+                }
+                _ => lab.ws(|ws, _| ws.local_server = "unix:///lab/other.sock".into()),
+            }
+            lab.outside();
+            if lab.ws(|ws, _| ws.surface.file_drag.is_some()) {
+                lab.key("escape");
+            }
+            lab.input([up(shell)]);
+            lab.quiet();
+            assert!(lab.app.file_drag_offers(lab.window.into()).is_empty(), "{change}");
+            match change {
+                "creator" => lab.set(0, "creator_name", json!("com.superlogical.fs")),
+                "row" => {
+                    lab.feed("files", &format!("\x1b[H{}", LISTING.join("\r\n")));
+                    lab.settle();
+                }
+                "inode" | "symlink" => std::fs::rename(path.with_file_name("old"), path).unwrap(),
+                _ => {}
+            }
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_link_types_its_own_path_and_a_broken_one_types_nothing() {
     with_lab("a_link_types_its_own_path_and_a_broken_one_types_nothing", API_REVISION, |lab| {
         lab.feed("files", &format!("\x1b[8;1H{LINK}"));
@@ -653,6 +917,16 @@ fn clicks_and_small_moves_send_the_same_reports_as_an_older_server() {
             assert!(writes[8].starts_with("\x1b[<32;") && writes[9].ends_with('m'), "{writes:?}");
             lab.set(0, "drag", json!(true));
         }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn stable_revision_31_never_arms_a_native_export() {
+    with_peer("stable_revision_31_never_arms_a_native_export", 31, true, |lab| {
+        lab.app.set_file_drag_result(lab.window.into(), true);
+        let (writes, lookups) = reports(lab, 10);
+        assert_eq!((writes.len(), lookups), (10, 0));
+        assert!(lab.app.file_drag_offers(lab.window.into()).is_empty());
     });
 }
 

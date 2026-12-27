@@ -1464,7 +1464,8 @@ another program, such as an editor, that program receives the text. The
 file browser keeps the focus. From the keyboard, use **Insert Path…**.
 
 A label beside the pointer names what you are dragging. A thin blue outline
-marks a shell that can take the path. Releasing anywhere else does nothing.
+marks a shell that can take the path. Releasing elsewhere in the window
+does nothing.
 Press Escape or right-click to cancel.
 
 If you let go before Rex says what is on the row, **Checking…** stays at the
@@ -1484,6 +1485,16 @@ leads nowhere can't be typed, and neither can a name that contains a control
 character, such as a line break. A notice says so when you let go over a
 shell. A click, double-click, scroll or Shift+drag in the file browser works
 as before.
+
+On Wayland, you can also [drag one local file into another app](file-drag-export.md)
+from **This Computer**. Wait for the file name to appear, then drag past the
+window edge. Rex Ox offers a copy only if it can verify the file before
+you cross the edge. Folders, links, remote files and X11 aren't supported
+for this gesture. Rex Ox never uploads or downloads a file for the drag.
+
+For a remote file, use **Download from Pane…** in a terminal pane on that
+host. Confirm the download, then use **Show in Folder** if available to
+drag the saved copy from your file manager.
 
 ### Blocks without a view
 

@@ -1,0 +1,392 @@
+diff --git a/vendor/gpui/src/app.rs b/vendor/gpui/src/app.rs
+index d2607095..e7dd9d54 100644
+--- a/vendor/gpui/src/app.rs
++++ b/vendor/gpui/src/app.rs
+@@ -973,6 +973,7 @@ pub struct App {
+     pub(crate) actions: Rc<ActionRegistry>,
+     pub(crate) active_drag: Option<AnyDrag>,
+     platform_owned_drag: Option<PlatformOwnedDrag>,
++    pub(crate) file_copy: Option<(WindowId, crate::FileDropId)>,
+     pub(crate) background_executor: BackgroundExecutor,
+     pub(crate) foreground_executor: ForegroundExecutor,
+     #[cfg(feature = "profiler")]
+@@ -1120,6 +1121,7 @@ impl App {
+                 pending_updates: 0,
+                 active_drag: None,
+                 platform_owned_drag: None,
++                file_copy: None,
+                 background_executor,
+                 foreground_executor,
+                 #[cfg(feature = "profiler")]
+@@ -3293,6 +3295,10 @@ impl App {
+         }
+     }
+ 
++    pub(crate) fn can_start_file_copy(&self) -> bool {
++        self.active_drag.is_none() && self.platform_owned_drag.is_none() && self.file_copy.is_none()
++    }
++
+     pub(crate) fn hand_active_drag_to_platform(&mut self, source_window: WindowId) -> bool {
+         let Some(drag) = self.active_drag.take() else {
+             return false;
+@@ -3567,6 +3573,7 @@ impl App {
+             fn trail(window_id: WindowId, window: Box<Window>, cx: &mut App) -> Option<()> {
+                 if window.removed {
+                     cx.end_platform_drag(window_id);
++                    cx.file_copy.take_if(|(source, _)| *source == window_id);
+                     cx.window_handles.remove(&window_id);
+                     cx.windows.remove(window_id);
+                     if let Some(tracked) = cx.tracked_entities.remove(&window_id) {
+diff --git a/vendor/gpui/src/app/test_app.rs b/vendor/gpui/src/app/test_app.rs
+index 56a0835b..bddfc664 100644
+--- a/vendor/gpui/src/app/test_app.rs
++++ b/vendor/gpui/src/app/test_app.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ //! A clean testing API for GPUI applications.
+ //!
+ //! `TestApp` provides a simpler alternative to `TestAppContext` with:
+@@ -193,6 +195,22 @@ impl TestApp {
+         }
+     }
+ 
++    /// Dispatch through the platform callback rather than redispatching in the window.
++    pub fn simulate_platform_input(&self, window: AnyWindowHandle, input: crate::PlatformInput) {
++        super::test_context::test_window(&self.app, window).simulate_input(input);
++        self.run_until_parked();
++    }
++
++    /// Configure whether the test platform accepts a drag handoff.
++    pub fn set_file_drag_result(&self, window: AnyWindowHandle, accept: bool) {
++        super::test_context::test_window(&self.app, window).set_start_external_drag_result(accept);
++    }
++
++    /// Return all file paths offered, including refused handoffs.
++    pub fn file_drag_offers(&self, window: AnyWindowHandle) -> Vec<(std::path::PathBuf, bool)> {
++        super::test_context::test_window(&self.app, window).external_drag_files()
++    }
++
+     /// Run pending tasks until there's nothing left to do.
+     pub fn run_until_parked(&self) {
+         self.background_executor.run_until_parked();
+diff --git a/vendor/gpui/src/interactive.rs b/vendor/gpui/src/interactive.rs
+index 39a7b863..0605359f 100644
+--- a/vendor/gpui/src/interactive.rs
++++ b/vendor/gpui/src/interactive.rs
+@@ -803,6 +803,11 @@ pub enum FileDropEvent {
+     Exited,
+     /// The platform-owned drag session has ended.
+     Ended,
++    /// A custom copy-only gesture finished or was cancelled.
++    CopyEnded {
++        /// The native press that started the gesture.
++        id: FileDropId,
++    },
+ }
+ 
+ impl Sealed for FileDropEvent {}
+diff --git a/vendor/gpui/src/platform.rs b/vendor/gpui/src/platform.rs
+index c36aaf40..7cbfde84 100644
+--- a/vendor/gpui/src/platform.rs
++++ b/vendor/gpui/src/platform.rs
+@@ -1505,6 +1505,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn start_external_drag(&self, _payload: &ExternalDragPayload) -> bool {
+         false
+     }
++    fn file_drag_press(&self) -> Option<crate::FileDropId> {
++        None
++    }
++    fn start_file_copy(&self, _press: crate::FileDropId, _paths: &crate::FileDragPaths) -> bool {
++        false
++    }
+     fn start_window_resize(&self, _edge: ResizeEdge) {}
+     fn set_exclusive_zone(&self, _zone: Pixels) {}
+     #[cfg(all(target_os = "linux", feature = "wayland"))]
+diff --git a/vendor/gpui/src/platform/test/window.rs b/vendor/gpui/src/platform/test/window.rs
+index d8bd49a5..3d1a3f2c 100644
+--- a/vendor/gpui/src/platform/test/window.rs
++++ b/vendor/gpui/src/platform/test/window.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ use crate::{
+     AnyWindowHandle, Bounds, Decorations, DevicePixels, DispatchEventResult, DisplayId, GpuSpecs,
+     HeadlessAtlas, KeyDownEvent, NativeViewId, Pixels, Platform, PlatformAtlas, PlatformDisplay,
+@@ -69,6 +71,7 @@ pub(crate) struct TestWindowState {
+     decorations: Decorations,
+     external_drag_files: Vec<(PathBuf, bool)>,
+     start_external_drag_result: bool,
++    file_press: Option<crate::FileDropId>,
+ }
+ 
+ #[derive(Clone)]
+@@ -172,6 +175,7 @@ impl TestWindow {
+             decorations: Decorations::default(),
+             external_drag_files: Vec::new(),
+             start_external_drag_result: false,
++            file_press: None,
+         })))
+     }
+     pub fn simulate_close(&self) {
+@@ -385,6 +389,15 @@ impl TestWindow {
+ 
+     pub fn simulate_input(&mut self, event: PlatformInput) -> bool {
+         let mut lock = self.0.lock();
++        match &event {
++            PlatformInput::MouseDown(ev) if ev.button == crate::MouseButton::Left => {
++                lock.file_press = Some(crate::FileDropId::allocate());
++            }
++            PlatformInput::MouseDown(_) | PlatformInput::MouseUp(_) | PlatformInput::MouseExited(_) => {
++                lock.file_press = None;
++            }
++            _ => {}
++        }
+         let Some(mut callback) = lock.input_callback.take() else {
+             return false;
+         };
+@@ -779,6 +792,22 @@ impl PlatformWindow for TestWindow {
+         unimplemented!()
+     }
+ 
++    fn file_drag_press(&self) -> Option<crate::FileDropId> {
++        self.0.lock().file_press
++    }
++
++    fn start_file_copy(&self, press: crate::FileDropId, paths: &crate::FileDragPaths) -> bool {
++        let mut state = self.0.lock();
++        if state.file_press != Some(press) {
++            return false;
++        }
++        state.external_drag_files.extend_from_slice(paths.entries());
++        if state.start_external_drag_result {
++            state.file_press = None;
++        }
++        state.start_external_drag_result
++    }
++
+     fn can_start_external_drag(&self) -> bool {
+         true
+     }
+diff --git a/vendor/gpui/src/window.rs b/vendor/gpui/src/window.rs
+index ad1f2f6a..bf39c520 100644
+--- a/vendor/gpui/src/window.rs
++++ b/vendor/gpui/src/window.rs
+@@ -1512,6 +1512,11 @@ impl WindowGlyphCache {
+     }
+ }
+ 
++enum FileCopyInput {
++    Press,
++    Outside,
++}
++
+ /// Holds the state for a specific window.
+ pub struct Window {
+     pub(crate) handle: AnyWindowHandle,
+@@ -1566,6 +1571,8 @@ pub struct Window {
+     mouse_position: Point<Pixels>,
+     released_file_drop: Option<FileDropId>,
+     submitting_file_drop: Option<FileDropId>,
++    file_copy_input: Option<FileCopyInput>,
++    file_copy_release: bool,
+     mouse_hit_test: HitTest,
+     modifiers: Modifiers,
+     capslock: Capslock,
+@@ -2589,7 +2596,7 @@ impl Window {
+                 let finger = crate::pointer_scroll::take_native_finger_scroll(&event);
+                 handle
+                     .update(&mut cx, |_, window, cx| {
+-                        window.dispatch_event_with_scroll_source(event, cx, finger)
++                        window.dispatch_input(event, cx, finger, true)
+                     })
+                     .with_context(|| {
+                         format!("dispatching input for window {:?}", handle.window_id())
+@@ -2775,6 +2782,8 @@ impl Window {
+             mouse_position,
+             released_file_drop: None,
+             submitting_file_drop: None,
++            file_copy_input: None,
++            file_copy_release: false,
+             mouse_hit_test: HitTest::default(),
+             modifiers,
+             capslock,
+@@ -6629,16 +6638,71 @@ impl Window {
+     /// Dispatch a mouse, keyboard, or touch event on the window.
+     #[profiling::function]
+     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+-        self.dispatch_event_with_scroll_source(event, cx, false)
++        self.dispatch_input(event, cx, false, false)
++    }
++
++    /// Identifies a native left press on a platform supporting copy-only file drags.
++    pub fn file_drag_press(&self) -> Option<FileDropId> {
++        if matches!(self.file_copy_input, Some(FileCopyInput::Press)) {
++            self.platform_window.file_drag_press()
++        } else {
++            None
++        }
++    }
++
++    /// Hand a custom gesture to the platform during native motion outside this window.
++    pub fn start_file_copy(&mut self, press: FileDropId, paths: &crate::FileDragPaths, cx: &mut App) -> bool {
++        if !matches!(self.file_copy_input, Some(FileCopyInput::Outside))
++            || !cx.can_start_file_copy()
++            || self.platform_window.file_drag_press() != Some(press)
++            || paths.entries().is_empty()
++            || !self.platform_window.start_file_copy(press, paths)
++        {
++            return false;
++        }
++        cx.file_copy = Some((self.handle.window_id(), press));
++        self.file_copy_release = true;
++        self.captured_hitbox = None;
++        self.refresh();
++        true
+     }
+ 
+-    fn dispatch_event_with_scroll_source(
++    fn dispatch_input(
+         &mut self,
+         event: PlatformInput,
+         cx: &mut App,
+         finger: bool,
++        native: bool,
+     ) -> DispatchEventResult {
+         let _scroll_source = crate::pointer_scroll::enter_dispatch(finger);
++        // The compositor may finish before the physical release, or never send it at all.
++        if native && self.file_copy_release {
++            let consume = match &event {
++                PlatformInput::MouseDown(ev) if ev.button == MouseButton::Left => {
++                    self.file_copy_release = false;
++                    false
++                }
++                PlatformInput::MouseUp(ev) if ev.button == MouseButton::Left => {
++                    self.file_copy_release = false;
++                    true
++                }
++                PlatformInput::MouseMove(ev) => ev.pressed_button == Some(MouseButton::Left),
++                _ => false,
++            };
++            if consume {
++                return DispatchEventResult { propagate: false, default_prevented: true };
++            }
++        }
++        // Desktop drops, touch translation and redispatch must never authorize a handoff.
++        let input = match &event {
++            PlatformInput::MouseDown(ev) if native && ev.button == MouseButton::Left => Some(FileCopyInput::Press),
++            PlatformInput::MouseMove(ev) if native
++                && ev.pressed_button == Some(MouseButton::Left)
++                && ev.position.x.as_f32().is_finite() && ev.position.y.as_f32().is_finite()
++                && !Bounds::new(Point::default(), self.viewport_size).contains(&ev.position) => Some(FileCopyInput::Outside),
++            _ => None,
++        };
++        let previous_input = mem::replace(&mut self.file_copy_input, input);
+         #[cfg(feature = "profiler")]
+         self.window_profiler.begin_input(event.kind_name());
+         let update_count_before = self.invalidator.update_count();
+@@ -6764,6 +6828,13 @@ impl Window {
+                     self.refresh();
+                     PlatformInput::FileDrop(FileDropEvent::Exited)
+                 }
++                FileDropEvent::CopyEnded { id } => {
++                    if cx.file_copy == Some((self.handle.window_id(), id)) {
++                        cx.file_copy = None;
++                        self.refresh();
++                    }
++                    PlatformInput::FileDrop(file_drop)
++                }
+                 FileDropEvent::Ended => {
+                     cx.end_platform_drag(self.handle.window_id());
+                     self.refresh();
+@@ -6814,7 +6885,10 @@ impl Window {
+ 
+         // Must run after the move is dispatched: the platform owns the gesture afterwards, so this
+         // is the last chance for drag listeners to see the pointer leave and reset their state.
+-        self.promote_external_drag_to_platform(&event, cx);
++        if cx.file_copy.is_none() {
++            self.promote_external_drag_to_platform(&event, cx);
++        }
++        self.file_copy_input = previous_input;
+         self.submitting_file_drop = previous_submission;
+ 
+         let caused_invalidation = self.invalidator.update_count() > update_count_before;
+@@ -10450,6 +10524,78 @@ mod tests {
+         assert_eq!(child_bounds.get().size, size(px(300.), px(200.)));
+     }
+ 
++    struct CopyView(Rc<Cell<Option<crate::FileDropId>>>);
++
++    impl Render for CopyView {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            let press = self.0.clone();
++            canvas(|_, _, _| (), move |_, _, window, _| {
++                let down = press.clone();
++                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _| {
++                    if phase == DispatchPhase::Capture {
++                        down.set(window.file_drag_press());
++                    }
++                });
++                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
++                    if phase == DispatchPhase::Capture && let Some(id) = press.get() {
++                        let paths = FileDragPaths::new([(PathBuf::from("/lab/file"), false)]);
++                        window.start_file_copy(id, &paths, cx);
++                    }
++                });
++            }).size_full()
++        }
++    }
++
++    #[gpui::test]
++    fn file_copy_requires_native_exit_and_matching_cleanup(cx: &mut TestAppContext) {
++        let press = Rc::new(Cell::new(None));
++        let source = cx.add_window({
++            let press = press.clone();
++            move |_, _| CopyView(press)
++        });
++        let other = cx.add_window(|_, _| EmptyView);
++        let mut platform = cx.test_window(source.into());
++        platform.set_start_external_drag_result(true);
++        let down = MouseDownEvent { button: MouseButton::Left, ..Default::default() }.to_platform_input();
++        let motion = |x, pressed_button| MouseMoveEvent {
++            position: point(px(x), px(5.)), pressed_button, modifiers: Default::default(),
++        }.to_platform_input();
++        let left = Some(MouseButton::Left);
++        cx.update_window(source.into(), |_, window, cx| {
++            window.draw(cx).clear(cx);
++            window.dispatch_event(down.clone(), cx);
++        }).unwrap();
++        assert!(press.get().is_none());
++        platform.simulate_input(down.clone());
++        let first = press.get().unwrap();
++        platform.simulate_input(motion(5., left));
++        platform.simulate_input(motion(-1., None));
++        cx.update_window(source.into(), |_, window, cx| {
++            window.dispatch_event(motion(-1., left), cx);
++            assert!(!window.start_file_copy(first, &FileDragPaths::default(), cx));
++        }).unwrap();
++        assert!(platform.external_drag_files().is_empty());
++        platform.simulate_input(motion(-1., left));
++        assert_eq!(platform.external_drag_files().len(), 1);
++        let end = |id| FileDropEvent::CopyEnded { id }.to_platform_input();
++        cx.test_window(other.into()).simulate_input(end(first));
++        platform.simulate_input(end(crate::FileDropId::allocate()));
++        platform.simulate_input(down.clone());
++        platform.simulate_input(motion(-1., left));
++        assert_eq!(platform.external_drag_files().len(), 1);
++        platform.simulate_input(end(first));
++        platform.simulate_input(down);
++        platform.simulate_input(motion(-1., left));
++        assert_eq!(platform.external_drag_files().len(), 2);
++        platform.simulate_input(end(first));
++        assert_eq!(cx.update(|cx| cx.file_copy), Some((source.window_id(), press.get().unwrap())));
++        let release = MouseUpEvent { button: MouseButton::Left, ..Default::default() }.to_platform_input();
++        assert!(platform.simulate_input(release.clone()));
++        assert!(!platform.simulate_input(release));
++        source.update(cx, |_, window, _| window.remove_window()).unwrap();
++        assert!(cx.update(|cx| cx.can_start_file_copy()));
++    }
++
+     struct FileDragView {
+         path: PathBuf,
+         observed_drag_moves: Rc<RefCell<Vec<Point<Pixels>>>>,

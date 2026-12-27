@@ -113,11 +113,16 @@ pub(crate) fn reported_pid(peer: Option<u32>, reported: u64) -> Option<(u32, u32
 }
 
 pub(crate) fn process_owns_socket(pid: u32, inode: u32) -> bool {
+    socket_descriptor(pid, inode).is_some()
+}
+
+pub(crate) fn socket_descriptor(pid: u32, inode: u32) -> Option<std::path::PathBuf> {
     let link = format!("socket:[{inode}]");
-    fs::read_dir(format!("/proc/{pid}/fd")).ok().is_some_and(|fds| {
-        fds.filter_map(Result::ok)
-            .any(|fd| fs::read_link(fd.path()).is_ok_and(|target| target.as_os_str().as_bytes() == link.as_bytes()))
-    })
+    fs::read_dir(format!("/proc/{pid}/fd"))
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|fd| fd.path())
+        .find(|path| fs::read_link(path).is_ok_and(|target| target.as_os_str().as_bytes() == link.as_bytes()))
 }
 
 #[cfg(test)]

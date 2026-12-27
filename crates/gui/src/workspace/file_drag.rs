@@ -1,4 +1,7 @@
-//! Dragging a path from Rex's file browser into a shell in the same tab. Rex names the path.
+//! Rex names the pressed browser row. A shell takes paths; a desktop app can take a verified local copy.
+
+mod export;
+use export::Export;
 
 use std::{
     future::Future,
@@ -44,6 +47,7 @@ const NOT_INSERTED: &str = "Couldn’t insert the paths.";
 /// A browser row pressed while it still showed what was painted.
 pub(crate) struct FilePress {
     source: FileTarget,
+    export: Option<Export>,
     cell: (u16, u16),
     at: Point<Pixels>,
     rows: BrowserRows,
@@ -51,6 +55,8 @@ pub(crate) struct FilePress {
 
 pub struct FileDrag {
     source: FileTarget,
+    request: FileDropId,
+    export: Option<Export>,
     grid: (u64, u64),
     press: Point<Pixels>,
     pointer: Point<Pixels>,
@@ -242,20 +248,18 @@ impl Workspace {
         at: Point<Pixels>,
         block: &str,
         cell: (u16, u16),
+        window: &Window,
         cx: &Context<Self>,
     ) -> Option<FilePress> {
-        Some(FilePress {
-            source: self.file_target(block, true, cx)?,
-            cell,
-            at,
-            rows: self.browser_rows(block, cell.1)?,
-        })
+        let source = self.file_target(block, true, cx)?;
+        let export = Export::pressed(self, &source.pane, cell, window);
+        Some(FilePress { source, export, cell, at, rows: self.browser_rows(block, cell.1)? })
     }
 
     /// Asks what the pressed row holds once Rex has the press, which selects that row.
     pub(crate) fn arm_file_drag(
         &mut self,
-        FilePress { source, cell: (x, line), at, rows }: FilePress,
+        FilePress { source, export, cell: (x, line), at, rows }: FilePress,
         delivered: impl Future<Output = bool> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -275,13 +279,16 @@ impl Workspace {
             let reply = tokio::select! { () = tx.closed() => return, reply = ask => reply };
             let _ = tx.send(reply);
         });
+        let request = FileDropId::allocate();
         let asked = cx.spawn(async move |this, cx| {
             if let Ok(reply) = rx.await {
-                let _ = this.update(cx, |ws, cx| ws.take_dragged_files(reply, cx));
+                let _ = this.update(cx, |ws, cx| ws.take_dragged_files(request, reply, cx));
             }
         });
         self.surface.file_drag = Some(Box::new(FileDrag {
             source,
+            request,
+            export,
             grid,
             press: at,
             pointer: at,
@@ -348,8 +355,13 @@ impl Workspace {
     }
 
     pub(crate) fn validate_file_drag(&mut self) {
-        if self.surface.file_drag.as_ref().is_some_and(|drag| !self.file_drag_current(drag)) {
+        let Some(drag) = &self.surface.file_drag else { return };
+        if !self.file_drag_current(drag) {
             self.cancel_file_drag();
+        } else if drag.export.as_ref().is_some_and(|export| !export.current(self, drag))
+            && let Some(drag) = &mut self.surface.file_drag
+        {
+            drag.export = None;
         }
     }
 
@@ -392,13 +404,13 @@ impl Workspace {
         true
     }
 
-    fn take_dragged_files(&mut self, reply: anyhow::Result<Value>, cx: &mut Context<Self>) {
+    fn take_dragged_files(&mut self, request: FileDropId, reply: anyhow::Result<Value>, cx: &mut Context<Self>) {
+        let Some(drag) = self.surface.file_drag.as_ref().filter(|drag| drag.request == request) else { return };
         cx.notify();
-        let Some(drag) = &self.surface.file_drag else { return };
         let same = self.file_drag_current(drag);
-        let answer = match reply {
-            Ok(reply) => dragged_files(&reply, &drag.rows),
-            Err(e) if control::is_unanswered(&e) => Some(Answer::Refused(TIMED_OUT)),
+        let answer = match &reply {
+            Ok(reply) => dragged_files(reply, &drag.rows),
+            Err(e) if control::is_unanswered(e) => Some(Answer::Refused(TIMED_OUT)),
             Err(_) => Some(Answer::Refused(NOT_INSERTED)),
         };
         let Some(answer) = answer.filter(|_| same) else {
@@ -407,10 +419,14 @@ impl Workspace {
         };
         if let Some(drag) = &mut self.surface.file_drag {
             drag.answer = answer;
+            if let Some(export) = &mut drag.export {
+                export.named(reply.as_ref().ok(), &drag.rows);
+            }
             if !matches!(drag.phase, Phase::Released { .. }) {
                 drag.timer = None;
             }
         }
+        self.check_file_export(cx);
         self.settle_file_drag(cx);
     }
 
@@ -452,7 +468,7 @@ impl Workspace {
     }
 
     /// Returns whether the drag took the motion.
-    pub(crate) fn move_file_drag(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn move_file_drag(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let left = ev.pressed_button == Some(MouseButton::Left);
         let Some(drag) = &mut self.surface.file_drag else { return false };
         match &mut drag.phase {
@@ -465,6 +481,9 @@ impl Workspace {
             Phase::Pressed => {
                 if !self.lift_file_drag(cx) {
                     return false;
+                }
+                if Bounds::new(Point::default(), window.viewport_size()).contains(&ev.position) {
+                    self.check_file_export(cx);
                 }
             }
             Phase::Held { other_button_released, .. } if left => *other_button_released = false,
@@ -481,6 +500,9 @@ impl Workspace {
         }
         // Record the crossing now, so the next motion doesn't focus the pane under the pointer.
         self.hover_focus_moved(ev.position, true, true, cx);
+        if left && !Bounds::new(Point::default(), window.viewport_size()).contains(&ev.position) {
+            self.offer_file_copy(window, cx);
+        }
         true
     }
 
@@ -519,6 +541,7 @@ impl Workspace {
             .and_then(|(block, _)| self.file_target(&block, false, cx));
         let Some(target) = target else { return true };
         drag.pointer = ev.position;
+        drag.export = None;
         drag.phase = Phase::Released { at: cx.background_executor().now(), target: Box::new(target) };
         self.surface.file_drag = Some(drag);
         self.settle_file_drag(cx);
