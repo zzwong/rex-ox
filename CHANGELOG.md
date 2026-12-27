@@ -11,6 +11,7 @@ releases, see [stable recipe pins][pins].
 
 ### Added
 
+- Turn off **Settings > General > Show window on launch** to start `rex-gui` in the background. Launch Rex Ox again to open a workspace. This leaves **Reopen the last session on launch** unchanged.
 - In `rex-gui`, choose from nine cursor effects in **Settings > Terminal > Cursor > Shader** or with **Change Cursor Shader**. **Cursor shaders** stays off by default. If you already use it, **Warp** keeps the original trail.
 - In `rex-gui`, turn off **Settings > Interface > Window > Preserve width when resizing sidebar** to grow or shrink the window when you show or hide the sidebar. **Keep sidebar width when resizing window** controls the sidebar’s width separately.
 - In `rex-gui`, use **Close Port Forward…** to find and stop a port forward in the current window.

@@ -92,12 +92,32 @@ focused workspace on the same graphical session, display, and profile to
 come forward, even if minimized. On X11, the `DISPLAY` spelling must match
 exactly: `:0` and `:0.0` are treated as separate displays. Relaunch does not
 attach again or change the workspace's session. The window manager or compositor decides whether to
-give it focus. If no workspace can receive the request, the app opens one.
+give it focus. If no workspace can receive the request, the app normally
+opens one.
 If it cannot tell whether a workspace received the request, it reports an
 error instead of opening another window.
 `--new-process` skips this check and keeps the new process out of future
 relaunch activation. A named session or explicit server still opens a new
 window. In-app **New Window** still creates a new session.
+
+Turn off **Settings > General > Show window on launch** to start Rex Ox
+in the background. Launch it again on the same desktop and profile to open
+the first workspace. You can also use an approved **Toggle Visibility**
+shortcut on GNOME Wayland. The global **Toggle Quick Terminal** shortcut
+opens its own window without opening the workspace. Once you open a
+workspace, closing the last window quits as usual.
+
+Only a bare launch can wait in the background. Without a private desktop
+activation directory, Rex Ox opens a window. If the background process
+loses its activation socket, it quits when no window is open. Rex Ox also
+shows a window for the **Remote Control** permissions notice. To open
+a separate window immediately, run `rex-gui --new-process`. Commands,
+folders, explicit sessions or servers, **Settings** and update restarts
+keep their usual behavior.
+
+`client.setting.interface.launch.show_window` takes a boolean `value`.
+Omit it to toggle the setting. This changes the next launch, not the
+windows already open or which session a workspace selects.
 
 When opening a new window with no session named, it opens on the host and
 session that were last on screen, provided that host is This Computer or a
@@ -877,8 +897,9 @@ On GNOME Wayland, open **Settings > Shortcuts > Global > Toggle Visibility**
 from a workspace and choose **Set Shortcut…**. GNOME offers a key and asks
 you to approve it. The row shows the key GNOME granted. Press it in another
 app or in Settings to raise the last workspace you used. Press it with that
-workspace in front to minimize it. Other workspaces and Settings stay open;
-the shortcut doesn't start the app or create a session.
+workspace in front to minimize it. Other workspaces and Settings stay open.
+If Rex Ox started in the background, the shortcut opens the first workspace
+with the usual session selection. It doesn't start the app after you quit.
 
 Change or clear the key in GNOME Settings, or choose **Turn Off** in Rex Ox
 to stop listening. The app remembers whether you enabled it, not the key.

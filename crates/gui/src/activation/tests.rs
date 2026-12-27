@@ -217,7 +217,7 @@ fn socket_ranking_uses_display_focus_order_not_processing_order() {
 
 #[test]
 fn lost_and_stalled_replies_do_not_select_a_second_window() {
-    for outcome in [None, Some(0xff), Some(HANDLED)] {
+    for outcome in [None, Some(0xff), Some(REJECTED), Some(HANDLED)] {
         let dir = private_runtime();
         let (_, _fallback, _b, mut fallback) = provider(dir.path(), false);
         let (s, _rt, _entry, mut incoming) = provider(dir.path(), true);
@@ -381,6 +381,82 @@ fn drive_peer<T: Send + 'static>(app: &gpui_kit::TestApp, peer: impl FnOnce() ->
         thread::sleep(Duration::from_millis(2));
     }
     caller.join().unwrap()
+}
+
+#[test]
+fn background_relaunch_opens_once_and_keeps_the_listener_until_close() {
+    use crate::{
+        settings::Settings,
+        workspace::{last_window_quits, tests::with_test_clipboard_workspace, workspace_windows},
+    };
+
+    with_test_clipboard_workspace(
+        module_path!(),
+        "background_relaunch_opens_once_and_keeps_the_listener_until_close",
+        |template, app| {
+            let dir = private_runtime();
+            let s = scope(dir.path());
+            let gate = s.elect(None).unwrap().unwrap();
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+            let local = format!("unix://{}/absent.sock", dir.path().display());
+            Settings::update_committed(|settings| settings.show_window_on_launch = false).unwrap();
+            app.update(|cx| {
+                cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+                template.update(cx, |_, window, _| window.remove_window()).unwrap();
+                assert!(background::wait(rt.handle(), local.clone(), cx).is_err());
+                install(Some(s.clone()), None, cx);
+                background::wait(rt.handle(), local.clone(), cx).unwrap();
+                assert!(cx.windows().is_empty());
+                assert!(!last_window_quits(cx));
+                assert!(background::waiting(cx));
+            });
+            let [path]: [PathBuf; 1] = s.candidates().unwrap().try_into().unwrap();
+            drop(gate);
+            let peer = s.clone();
+            assert!(drive_peer(app, move || peer.elect(Some("gesture"))).unwrap().is_none());
+            let workspace = app.update(|cx| {
+                assert!(!background::waiting(cx));
+                assert!(last_window_quits(cx));
+                let [window]: [_; 1] = workspace_windows(cx).try_into().unwrap();
+                assert_eq!(window.read(cx).unwrap().endpoint(), local);
+                window
+            });
+            let peer = s.clone();
+            assert!(drive_peer(app, move || peer.elect(None)).unwrap().is_none());
+            assert_eq!(s.candidates().unwrap(), [path]);
+            app.update(|cx| {
+                assert_eq!(workspace_windows(cx), [workspace]);
+                workspace.update(cx, |_, window, _| window.remove_window()).unwrap();
+            });
+            assert!(s.candidates().unwrap().is_empty());
+        },
+    );
+}
+
+#[test]
+fn losing_the_background_socket_releases_the_keepalive() {
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "losing_the_background_socket_releases_the_keepalive",
+        |existing, app| {
+            let dir = private_runtime();
+            let s = scope(dir.path());
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            app.update(|cx| {
+                install(Some(s.clone()), None, cx);
+                background::wait(rt.handle(), "unix:///fixture/absent.sock".into(), cx).unwrap();
+                assert!(!crate::workspace::last_window_quits(cx));
+            });
+            app.run_until_parked();
+            fs::remove_file(&s.candidates().unwrap()[0]).unwrap();
+            app.advance_clock(Duration::from_secs(6));
+            app.run_until_parked();
+            app.read(|cx| {
+                assert!(crate::workspace::last_window_quits(cx));
+                assert!(existing.read(cx).is_ok());
+            });
+        },
+    );
 }
 
 #[test]

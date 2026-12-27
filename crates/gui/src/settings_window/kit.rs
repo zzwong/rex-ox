@@ -1596,7 +1596,7 @@ mod tests {
         assert_eq!(live.toggled(), Some(Toggled::False));
         assert!(live.supports_action(AccessibleAction::Click));
 
-        let unavailable = node_of(disabled_switch("launch", "Show window on launch", true, &theme));
+        let unavailable = node_of(disabled_switch("sharing", "Hide during screen sharing", true, &theme));
         assert_eq!(unavailable.toggled(), Some(Toggled::True));
         assert_eq!(unavailable.description(), Some(NOT_ON_LINUX));
         assert!(unavailable.is_disabled());

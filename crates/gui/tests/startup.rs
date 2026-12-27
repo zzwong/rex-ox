@@ -47,6 +47,7 @@ fn main() {
     }
     println!("startup token: 4 cases passed");
     bare_sender_predicate();
+    background_needs_a_relaunch_route();
     version_names_the_linked_libghostty_vt();
     migrates_script_question_permissions_before_connecting();
     restart_child_uses_launcher_gate_without_handoff();
@@ -154,14 +155,28 @@ fn bare_sender_predicate() {
         (&["--settings", "themes"], &[], false),
         (&["--settings=themes"], &[], false),
         (&["--new-process"], &[], false),
+        (&["-e", "demo"], &[], false),
+        (&["--dir=/lab"], &[], false),
+        (&["--title=Lab"], &[], false),
+        (&["--app-id=lab.Alpha"], &[], false),
         (&["--help"], &[], false),
         (&["--version"], &[], false),
     ] {
         let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let env = |k: &str| vars.iter().find(|(key, _)| *key == k).map(|(_, v)| (*v).into());
-        assert_eq!(startup::bare(&args, env), bare, "{args:?} {vars:?}");
+        let eligible = startup::bare(&args, env);
+        assert_eq!(eligible, bare, "{args:?} {vars:?}");
+        assert_eq!(startup::background(eligible, true, false, false), bare, "{args:?} {vars:?}");
         assert_eq!(startup::repeatable(&args, env), bare, "{args:?} {vars:?}");
     }
+}
+
+fn background_needs_a_relaunch_route() {
+    assert!(startup::background(true, true, false, false));
+    assert!(!startup::background(true, false, false, false), "no private activation scope");
+    assert!(!startup::background(false, true, false, false), "a restart can also hold the gate");
+    assert!(!startup::background(true, true, true, false), "visible by default");
+    assert!(!startup::background(true, true, false, true), "show the Remote Control notice");
 }
 
 fn migrates_script_question_permissions_before_connecting() {
@@ -175,7 +190,7 @@ fn migrates_script_question_permissions_before_connecting() {
     let address = format!("unix://{}", dir.join("saved.sock").display());
     fs::write(
         &path,
-        json!({"onboarded":true, "remote_hosts":[
+        json!({"onboarded":true, "show_window_on_launch":false, "remote_hosts":[
             {"id":"saved", "name":"Saved", "address":address},
             {"id":"relative", "name":"Relative", "address":"./rex.sock"}
         ]})

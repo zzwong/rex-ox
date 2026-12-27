@@ -912,6 +912,7 @@ fn registry() -> Vec<Entry> {
         set(App, "client.setting.interface.keyboard_trackpad.use_gestures"),
         set(App, "client.setting.interface.animation.style"),
         set(App, "client.setting.interface.launch.reopen_last_session"),
+        set(App, "client.setting.interface.launch.show_window"),
         set(App, "client.setting.interface.pane_padding.program_background"),
         set(App, "client.setting.interface.active_panes.fade"),
         set(App, "client.setting.interface.active_panes.fade_amount"),

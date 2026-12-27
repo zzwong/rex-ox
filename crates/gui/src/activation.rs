@@ -37,6 +37,7 @@ use tokio::{
 
 use crate::workspace::Workspace;
 
+pub(crate) mod background;
 mod display_focus;
 mod focus_rank;
 mod quick;
@@ -71,7 +72,10 @@ impl Endpoint {
     }
 }
 
-pub struct Scope(File);
+pub struct Scope {
+    directory: File,
+    location: PathBuf,
+}
 
 #[derive(Clone, Copy)]
 pub enum Publication {
@@ -134,12 +138,12 @@ impl Scope {
         }
         let scope = File::from(at::openat(&base, key, DIR, Mode::empty())?);
         ensure!(private_directory(&scope)?, "unsafe desktop activation directory");
-        Ok(Some(Arc::new(Self(scope))))
+        Ok(Some(Arc::new(Self { directory: scope, location: runtime.join(key) })))
     }
 
     fn path(&self) -> PathBuf {
         // The socket address has a much shorter limit than a filesystem path.
-        format!("/proc/self/fd/{}", self.0.as_raw_fd()).into()
+        format!("/proc/self/fd/{}", self.directory.as_raw_fd()).into()
     }
 
     pub fn elect(&self, token: Option<&str>) -> Result<Option<OwnedFd>> {
@@ -148,7 +152,7 @@ impl Scope {
     }
 
     pub fn reserve_restart(&self) -> Result<OwnedFd> {
-        let gate = at::openat(&self.0, ".", DIR, Mode::empty())?;
+        let gate = at::openat(&self.directory, ".", DIR, Mode::empty())?;
         at::flock(&gate, FlockOperation::NonBlockingLockExclusive).context("desktop activation is busy")?;
         Ok(gate)
     }
@@ -156,7 +160,7 @@ impl Scope {
     pub fn lock_only(&self, inherited: Option<OwnedFd>) -> Result<OwnedFd> {
         let Some(gate) = inherited else { return self.lock(Instant::now() + GATE_WAIT) };
         let gate = File::from(gate);
-        let expected = self.0.metadata()?;
+        let expected = self.directory.metadata()?;
         let actual = gate.metadata()?;
         ensure!((actual.dev(), actual.ino()) == (expected.dev(), expected.ino()), "restart profile changed");
         at::flock(&gate, FlockOperation::NonBlockingLockExclusive).context("desktop activation is busy")?;
@@ -165,7 +169,7 @@ impl Scope {
 
     fn lock(&self, deadline: Instant) -> Result<OwnedFd> {
         // flock is per open file description; dup would also retain the lock for the listener lifetime.
-        let gate = at::openat(&self.0, ".", DIR, Mode::empty())?;
+        let gate = at::openat(&self.directory, ".", DIR, Mode::empty())?;
         loop {
             remaining(deadline).context("desktop activation is busy")?;
             match at::flock(&gate, FlockOperation::NonBlockingLockExclusive) {
@@ -212,6 +216,7 @@ impl Scope {
             {
                 HANDLED => return Ok(true),
                 GONE => {}
+                REJECTED => bail!("could not open the waiting workspace; not opening another window"),
                 _ => bail!("invalid desktop activation reply; not opening another window"),
             }
         }
@@ -274,8 +279,11 @@ fn scope_key(runtime: &Path, get: impl Fn(&str) -> Option<OsString>, roots: [Opt
 }
 
 fn private_directory(file: &File) -> Result<bool> {
-    let m = file.metadata()?;
-    Ok(same_user(m.uid()) && m.mode() & 0o7777 == 0o700)
+    Ok(private_directory_metadata(&file.metadata()?))
+}
+
+fn private_directory_metadata(m: &fs::Metadata) -> bool {
+    m.is_dir() && same_user(m.uid()) && m.mode() & 0o7777 == 0o700
 }
 
 fn same_user(uid: u32) -> bool {
@@ -443,6 +451,7 @@ impl Drop for Advertisement {
 struct Windows {
     scope: Arc<Scope>,
     entries: HashMap<WindowId, Advertisement>,
+    pending: Option<background::Pending>,
     quick: Option<(WindowId, Advertisement)>,
     sources: HashMap<WindowId, FocusSource>,
     platform: Option<Rc<dyn Platform>>,
@@ -488,6 +497,7 @@ pub fn install(scope: Option<Arc<Scope>>, platform: Option<Rc<dyn Platform>>, cx
         cx.set_global(Windows {
             scope,
             entries: HashMap::new(),
+            pending: None,
             quick: None,
             sources: HashMap::new(),
             platform,
@@ -504,7 +514,9 @@ pub fn install(scope: Option<Arc<Scope>>, platform: Option<Rc<dyn Platform>>, cx
         })
         .detach();
         cx.on_app_quit(|cx| {
-            cx.global_mut::<Windows>().quick = None;
+            let windows = cx.global_mut::<Windows>();
+            windows.quick = None;
+            windows.pending = None;
             async {}
         })
         .detach();
@@ -514,7 +526,10 @@ pub fn install(scope: Option<Arc<Scope>>, platform: Option<Rc<dyn Platform>>, cx
 pub fn publish(handle: WindowHandle<Workspace>, rt: &tokio::runtime::Handle, cx: &mut App) -> Result<()> {
     let Some(scope) = cx.try_global::<Windows>().map(|w| w.scope.clone()) else { return Ok(()) };
     let key = handle.update(cx, |_, window, cx| cx.global_mut::<Windows>().watch(window).ok().flatten())?;
-    let mut entry = listen(&scope, Endpoint::Workspace, handle, rt, cx)?;
+    let mut entry = match cx.global_mut::<Windows>().pending.take() {
+        Some(pending) => pending.promote(handle, cx),
+        None => listen(&scope, Endpoint::Workspace, move || Some(handle), rt, cx)?,
+    };
     entry.key = key;
     let windows = cx.global::<Windows>();
     if windows.wayland_drain.is_none()
@@ -542,7 +557,7 @@ pub fn publish(handle: WindowHandle<Workspace>, rt: &tokio::runtime::Handle, cx:
 fn listen(
     scope: &Arc<Scope>,
     endpoint: Endpoint,
-    handle: WindowHandle<Workspace>,
+    owner: impl Fn() -> Option<WindowHandle<Workspace>> + 'static,
     rt: &tokio::runtime::Handle,
     cx: &mut App,
 ) -> Result<Advertisement> {
@@ -551,7 +566,7 @@ fn listen(
         let _rt = rt.enter();
         tokio::net::UnixListener::from_std(listener)?
     };
-    let active = endpoint == Endpoint::Workspace && handle.is_active(cx).unwrap_or(false);
+    let active = endpoint == Endpoint::Workspace && owner().and_then(|w| w.is_active(cx)) == Some(true);
     let (entry, stop) = scope.advertise(staging, endpoint, active)?;
     let (tx, mut rx) = mpsc::channel(1);
     rt.spawn(async move { serve(|| async { listener.accept().await.map(|(stream, _)| stream) }, stop, tx).await });
@@ -562,13 +577,17 @@ fn listen(
             }
             match kind {
                 RequestKind::ToggleQuick => {
-                    let status = cx.update(|cx| quick::submit(handle, token, cx));
+                    let status = owner().map_or(REJECTED, |handle| cx.update(|cx| quick::submit(handle, token, cx)));
                     let _ = reply.send(status);
                 }
                 RequestKind::Raise if endpoint == Endpoint::Quick => {
                     let _ = reply.send(REJECTED);
                 }
                 RequestKind::Raise => {
+                    let Some(handle) = owner().or_else(|| cx.update(background::show)) else {
+                        let _ = reply.send(REJECTED);
+                        continue;
+                    };
                     let mut submitted = false;
                     let result = cx.update(|cx| {
                         handle.update(cx, |ws, window, cx| {
@@ -584,6 +603,9 @@ fn listen(
                     }
                 }
             }
+        }
+        if owner().is_none() {
+            cx.update(background::unavailable);
         }
     })
     .detach();

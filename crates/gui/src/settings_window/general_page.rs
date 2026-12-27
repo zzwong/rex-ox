@@ -233,7 +233,6 @@ impl SettingsWindow {
             ],
         ));
 
-        self.search_summary("Show window on launch", &format!("On. {}", kit::NOT_ON_LINUX));
         col = col.child(kit::section_heading("Launch", true, theme)).child(kit::card(
             theme,
             vec![
@@ -254,12 +253,20 @@ impl SettingsWindow {
                     theme,
                 )
                 .into_any_element(),
-                // Listed because the Mac's Launch section has it. rex-gui has no
-                // way to start without a window.
-                self.disabled_row(
+                self.row(
                     "Show window on launch",
-                    None,
-                    kit::disabled_switch("general-show-window", "Show window on launch", true, theme),
+                    Some("Turn off to start in the background. Launch Rex Ox again to open a workspace."),
+                    self.toggle_switch(
+                        "general-show-window",
+                        "Show window on launch",
+                        self.data.show_window_on_launch,
+                        theme,
+                        cx,
+                        cx.listener(|sw, _, _, cx| {
+                            sw.data.show_window_on_launch = !sw.data.show_window_on_launch;
+                            sw.save_and_notify(cx);
+                        }),
+                    ),
                     theme,
                 )
                 .into_any_element(),

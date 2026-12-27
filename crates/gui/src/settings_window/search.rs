@@ -107,7 +107,7 @@ pub const ROWS: &[Row] = &[
     row(GENERAL, Some("Client Info"), "Label", "The name other Rex apps see for this one"),
     row(GENERAL, Some("Client Info"), "Remote Control", "Let Rex and other clients perform actions in this app"),
     row(GENERAL, Some("Launch"), "Reopen the last session on launch", "Start on the host and session last on screen"),
-    row(GENERAL, Some("Launch"), "Show window on launch", "Open the window when Rex Ox starts; not on Linux yet"),
+    row(GENERAL, Some("Launch"), "Show window on launch", "Open a workspace at startup or launch in the background"),
     row(INTERFACE, Some("Appearance"), "Color scheme", "Auto, Light or Dark appearance"),
     row(
         INTERFACE,

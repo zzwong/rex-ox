@@ -382,7 +382,6 @@ const NOT_LISTED: &[(&str, &str)] = &[
     ("Enable Cursor Shaders", "this client's switch says Disable Cursor Shaders while it is on"),
     ("Change App Icon", "macOS only"),
     ("Change App Icon Visibility", "macOS only"),
-    ("Disable Show Window on Launch", "no such setting yet"),
     ("Grant System Permissions…", "macOS only"),
 ];
 
@@ -947,6 +946,7 @@ fn palette_rows_are_unchanged() {
         "Disable Trackpad Gestures",
         "Change Animation Style",
         "Disable Reopen Last Session on Launch",
+        "Disable Show Window on Launch",
         "Exclude Pane Header from Program Colors",
         "Change Inactive Pane Fade",
         "Change Inactive Pane Fade Amount",

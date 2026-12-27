@@ -138,6 +138,8 @@ usage: rex-gui [--new-process] [-S SERVER] [SESSION]
 With no arguments or server override, raises the last focused workspace
 on this desktop and profile, if one is open. --new-process always opens a
 separate process and opts it out of desktop relaunch activation.
+With Settings > General > Show window on launch off, a bare launch can
+start in the background. Launch again to open the workspace.
 A new window opens on the named session (label, ID, or ID suffix) or tries
 the host and session last on screen. Settings > General > Reopen the last
 session on launch turns the reopening off.
@@ -255,10 +257,10 @@ fn main() -> Result<ExitCode> {
         eprintln!("rex-gui: could not migrate script question permissions: {err}");
     }
 
-    let initial_settings = settings::Settings::load();
+    let settings = settings::Settings::load();
     let default_local = server::local_socket();
     let env_socket = std::env::var("REX_SOCKET").ok();
-    let local_server = launch_local_server(&initial_settings, env_socket.as_deref(), &default_local).to_owned();
+    let local_server = launch_local_server(&settings, env_socket.as_deref(), &default_local).to_owned();
     let launch = launch_shell(launch, &mut explicit_server, &local_server, std::env::current_dir)?;
     let remote_control_migrated = settings::Settings::settings_path().is_some_and(|path| {
         settings::remote_control::migrate(&path, &local_server).unwrap_or_else(|err| {
@@ -270,6 +272,9 @@ fn main() -> Result<ExitCode> {
     #[cfg(feature = "terminal-bench-atlas")]
     terminal_bench::install_atlas_observer();
 
+    let background = startup::background(bare, gate.is_some(), settings.show_window_on_launch, remote_control_migrated);
+    // A later launch supplies its own gesture, including when Quick Terminal opens first.
+    let activation_token = activation_token.filter(|_| !background);
     // The platform also takes any inherited WAYLAND_SOCKET before starting its threads.
     // SAFETY: Neither the Tokio runtime nor any other threads have started.
     let (platform, pane_clipboard) =
@@ -354,7 +359,17 @@ fn main() -> Result<ExitCode> {
         quick_terminal::install(&handle, local_server.clone(), cx);
         global_shortcut::install(&handle, cx);
         desktop_text::install(&handle, cx);
-        let launches = if let Some(targets) = targets {
+        // Closing the source during a transfer can leave no windows until its reply arrives.
+        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+        activation::install(scope, Some(platform), cx);
+        let launches = if background && !initial_settings.show_window_on_launch {
+            if let Err(error) = activation::background::wait(&handle, local_server.clone(), cx) {
+                eprintln!("rex-gui: could not start in the background: {error:#}. Try --new-process.");
+                window_open::exit_failed_launch(&launch_exit_code, cx);
+                return;
+            }
+            Vec::new()
+        } else if let Some(targets) = targets {
             targets
                 .into_iter()
                 .map(|target| last_session::Launch {
@@ -382,9 +397,6 @@ fn main() -> Result<ExitCode> {
             }]
         };
         let expected = launches.len();
-        // Closing the source during a transfer can leave no windows until its reply arrives.
-        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
-        activation::install(scope, Some(platform), cx);
         let publication =
             if gate.is_some() { activation::Publication::Required } else { activation::Publication::BestEffort };
         let opened = launches.into_iter().try_for_each(|last_session::Launch { server, opening }| {
@@ -429,7 +441,7 @@ fn main() -> Result<ExitCode> {
             workspace::quit_if_idle(cx);
         })
         .detach();
-        if !quiet {
+        if !quiet && expected != 0 {
             cx.activate(true);
         }
     });

@@ -125,6 +125,7 @@ fn general_tab_cycle_reaches_changelog_updates_and_label_save() {
                             sw.control_focus("general-client-label-save", cx),
                             sw.control_focus("general-remote-control", cx),
                             sw.control_focus("general-reopen-last-session", cx),
+                            sw.control_focus("general-show-window", cx),
                             search,
                         ] {
                             window.focus_next(cx);
@@ -133,6 +134,34 @@ fn general_tab_cycle_reaches_changelog_updates_and_label_save() {
                     })
                     .unwrap();
             });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn general_show_window_saves_without_changing_reopen_or_closing_the_workspace() {
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "general_show_window_saves_without_changing_reopen_or_closing_the_workspace",
+        |workspace, app| {
+            let initial = Settings { reopen_last_session: false, ..Settings::default() };
+            seed_settings(&initial);
+            let settings = app.update(|cx| open_at(Page::Section(Section::General), initial, cx));
+            app.update(|cx| {
+                settings
+                    .update(cx, |sw, window, cx| {
+                        window.activate_window();
+                        sw.control_focus("general-show-window", cx).focus(window, cx);
+                    })
+                    .unwrap();
+                draw(&settings, cx);
+                press_enter(&settings, cx);
+            });
+            app.run_until_parked();
+            let saved = Settings::read_committed().unwrap();
+            assert!(!saved.show_window_on_launch);
+            assert!(!saved.reopen_last_session);
+            app.read(|cx| assert!(workspace.read(cx).is_ok()));
         },
     );
 }

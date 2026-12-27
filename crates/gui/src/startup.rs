@@ -7,6 +7,11 @@ pub(crate) fn repeatable(args: &[String], env: impl Fn(&str) -> Option<std::ffi:
     env("WAYLAND_SOCKET").is_none() && bare(args, env)
 }
 
+pub(crate) fn background(bare: bool, elected: bool, show_window: bool, migration_notice: bool) -> bool {
+    // Only an elected desktop launch can promise that the next launch will reach it.
+    bare && elected && !show_window && !migration_notice
+}
+
 const ACTIVATION_TOKEN_ENV: &str = "XDG_ACTIVATION_TOKEN";
 
 /// Takes the launcher's token without letting child processes inherit it.

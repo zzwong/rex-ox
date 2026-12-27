@@ -694,6 +694,26 @@ fn new_session_default_folder_action_is_refused_by_remote_control() {
     );
 }
 
+#[test]
+fn show_window_sets_or_toggles_only_the_launch_preference() {
+    let name = "client.setting.interface.launch.show_window";
+    let actions = crate::actions::ClientActions::new();
+    assert_eq!(actions.entry(name).unwrap().scope, Scope::App);
+    assert_eq!(actions.command(name, None), Some(Command::Setting(name, None)));
+    assert_eq!(actions.command(name, Some(&json!({"value": false}))), Some(Command::Setting(name, Some(json!(false)))));
+    assert_eq!(actions.command(name, Some(&json!({"value": "false"}))), None);
+    let decl = find(name).unwrap();
+    let base = Settings { reopen_last_session: false, ..Settings::default() };
+    let mut settings = base.clone();
+    decl.apply(&mut settings, None).unwrap();
+    assert_eq!(settings, Settings { show_window_on_launch: false, ..base.clone() });
+    assert_eq!(decl.rows(&Keymap::default(), &settings)[0].title, "Enable Show Window on Launch");
+    decl.apply(&mut settings, Some(&json!(false))).unwrap();
+    assert!(!settings.show_window_on_launch);
+    decl.apply(&mut settings, Some(&json!(true))).unwrap();
+    assert_eq!(settings, base);
+}
+
 #[::core::prelude::v1::test]
 fn dock_badge_action_declares_an_app_scoped_boolean_switch() {
     let name = "client.setting.notifications.activity.dock_badge";

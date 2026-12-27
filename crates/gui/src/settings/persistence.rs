@@ -612,6 +612,12 @@ impl Settings {
             self.reopen_last_session != def.reopen_last_session,
             json!(self.reopen_last_session),
         );
+        set_or_remove(
+            map,
+            "show_window_on_launch",
+            self.show_window_on_launch != def.show_window_on_launch,
+            json!(self.show_window_on_launch),
+        );
 
         set_or_remove(map, "startup_command", !self.startup_command.is_empty(), json!(self.startup_command));
         set_or_remove(

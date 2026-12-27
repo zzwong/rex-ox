@@ -614,8 +614,10 @@ def probe(s, out, revision, baseline=False, speech=None, *, pane_menu=False):
         s.keys("ctrl+shift+comma")
         s.display.activate(s.wait_for("Settings window", lambda: next(
             (wid for wid, title in s.display.windows() if title and "Settings" in title), None)))
+        click(find("General", "list item"))
+        control("Show window on launch", "toggle button", False)
+        capture("settings-general")
         for page, controls in (
-            ("General", [("Show window on launch", "toggle button", True)]),
             ("Terminal", [("Shader", "combo box", False)]),
             ("Developer", [("Add Origin", "button", True), ("Web Client Origins", "entry", True)]),
         ):

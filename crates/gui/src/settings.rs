@@ -337,6 +337,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "show_system_notifications",
     "show_tab_icons",
     "show_tab_numbers",
+    "show_window_on_launch",
     "sidebar_swipe",
     "sidebar_text_size",
     "smooth_scrolling",
@@ -486,6 +487,8 @@ pub struct Settings {
     /// A launch that names no server and no session opens the host and
     /// session last on screen.
     pub reopen_last_session: bool,
+    /// Open a workspace immediately on a bare desktop launch.
+    pub show_window_on_launch: bool,
 
     // Terminal (+ Advanced Font subpage)
     /// Editable executable and arguments for new local terminals; empty uses the default shell.
@@ -657,6 +660,7 @@ impl Default for Settings {
             cycle_visible_sessions: false,
             vim_list_motions: false,
             reopen_last_session: true,
+            show_window_on_launch: true,
 
             startup_command: String::new(),
             new_session_default_folder: String::new(),
@@ -859,6 +863,7 @@ impl Settings {
         s.cycle_visible_sessions = v["cycle_visible_sessions"].as_bool().unwrap_or(s.cycle_visible_sessions);
         s.vim_list_motions = v["vim_list_motions"].as_bool().unwrap_or(s.vim_list_motions);
         s.reopen_last_session = v["reopen_last_session"].as_bool().unwrap_or(s.reopen_last_session);
+        s.show_window_on_launch = v["show_window_on_launch"].as_bool().unwrap_or(s.show_window_on_launch);
 
         if let Some(value) = v.get("startup_command") {
             match value.as_str() {
