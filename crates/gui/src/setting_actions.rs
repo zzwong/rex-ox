@@ -989,7 +989,11 @@ pub static DECLS: &[Decl] = &[
         "Reopen Last Session on Launch",
         reopen_last_session
     ),
-    toggle!("client.setting.interface.launch.show_window", "Show Window on Launch", show_window_on_launch)
+    switch(
+        toggle!("client.setting.interface.launch.show_window", "Show Window on Launch", show_window_on_launch),
+        "Enable Show Window on Launch",
+        "Disable Show Window on Launch",
+    )
         .with_search_metadata(
             "Settings",
             "show a window when Rex opens open workspace on startup launch in background hide setting preference",
