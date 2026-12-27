@@ -5,7 +5,7 @@
 <h1 align="center">rex-ox</h1>
 
 <p align="center">
-  Unofficial Linux clients for <a href="https://www.superlogical.com/rex">Rex</a>, written in Rust.
+  Two unofficial Linux clients for <a href="https://www.superlogical.com/rex">Rex</a>. Start work on your desktop and pick up the same running programs in a terminal.
 </p>
 
 <!-- package: omit -->
@@ -16,36 +16,42 @@
   <a href="#compatibility"><img src="https://img.shields.io/badge/Rex%20API-r20%E2%80%93r75-5c3828?style=flat-square&labelColor=262220" alt="Rex API r20–r75"></a>
 </p>
 
+<p align="center">
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#gallery">Gallery</a> ·
+  <a href="#essential-keys">Essential keys</a> ·
+  <a href="#build-from-source">Build from source</a> ·
+  <a href="#compatibility">Compatibility</a> ·
+  <a href="#documentation">Documentation</a>
+</p>
+
+![Rex Ox with three sessions in the sidebar and Neovim beside a train departure board and test results in the metro session](docs/images/hero.png)
+
 <!-- /package: omit -->
 
-<!-- package: omit -->
+[Rex Server](https://www.superlogical.com/rex/docs/linux/installation) keeps your sessions running when you disconnect. Install it separately on the machine where you run your programs. Both clients can connect locally or over the network.
 
-![Rex Ox with project sessions and a remote build host in the sidebar, Neovim showing Rex Ox tile painting code, a coding agent, and Rex docs in a terminal browser](docs/images/hero.png)
+- **Rex Ox** (`rex-gui`) is a desktop app for Wayland and X11. Arrange panes, switch projects from the sidebar and track jobs across hosts.
+- **`rex-tui`** attaches to the same sessions from a terminal, including over SSH. [Install the terminal client only](#terminal-client-only) if you don't need the desktop app.
 
-<!-- /package: omit -->
-
-[Rex](https://www.superlogical.com/rex) is a terminal multiplexer and workspace whose official client is a Mac app. rex-ox includes two Linux clients in a single Rust workspace:
-
-- **Rex Ox** (`rex-gui`): a desktop app built with GPUI for Wayland and X11. Use it at a desktop.
-- `rex-tui`: a terminal client in the style of `tmux attach`. Use it over SSH or on a machine with no desktop.
-
-Both use Ghostty's terminal emulation library (`libghostty-vt`). You need a separately installed [Rex Server](https://www.superlogical.com/rex/docs/linux/installation) to use either client, but not to build them or check their versions. The clients connect to a server on this machine or over the network.
+Both clients are written in Rust and use Ghostty's terminal emulation library (`libghostty-vt`). The desktop app uses GPUI. You can build both clients and check their versions without a server.
 
 ## Features
-
-These features describe this version.
 
 ### Desktop app (`rex-gui`)
 
 <!-- package: omit -->
 
-![Rex Ox shows a Rust service with Neovim, a test run and a coding agent, then jumps to a release build on a remote host](docs/images/clip-a.webp)
-*Jumping from a local project to a release build on a remote host with **Go to Anything…**.*
+![Rex Ox searches for publish, switches from the metro session to the matching tab in atlas and shows the timetable release reach 100%](docs/images/clip-a.webp)
+*Press Ctrl+Shift+O for **Go to Anything…** and type `publish` to jump straight to a tab in another session.*
 
 <!-- /package: omit -->
 
 - Split, zoom, and float panes, or drag a pane to split or swap it.
 - Float a tab with **Float Tab**, or pop it out with **Show Tab in Its Own Window**.
+- Show or hide a separate terminal with **Toggle Quick Terminal**. Choose its size and toolbar behavior in **Settings > Interface > Quick Terminal Window**.
 - Search scrollback with **Find**, select with vi keys in copy mode, and view inline images.
 - Reopen a closed pane, tab, or session with **Undo Close**.
 - Run actions from the **Command Palette**, or jump to a session, tab, pane, or program with **Go to Anything…**.
@@ -63,8 +69,8 @@ These features describe this version.
 
 <!-- package: omit -->
 
-![Rex Ox, Neovim, and the Omarchy desktop recolor together as the theme changes from Tokyo Night to Catppuccin Latte to Gruvbox](docs/images/clip-b.webp)
-*Following an Omarchy desktop theme from Tokyo Night to Catppuccin Latte to Gruvbox.*
+![Rex Ox changes the toolbar, Neovim and both terminal panes from Tokyo Night to Catppuccin Latte to Gruvbox](docs/images/clip-b.webp)
+*Rex Ox follows [Omarchy palettes through Ghostty](docs/desktop-app.md#follow-the-local-ghostty-palette) without reopening the session.*
 
 <!-- /package: omit -->
 
@@ -80,11 +86,11 @@ These features describe this version.
 
 ### Gallery
 
-| Command Palette | Sidebar status popover |
+| **Command Palette** | Sidebar status popover |
 | --- | --- |
-| ![The Rex Ox Command Palette over Neovim, a test run and a coding agent](docs/images/palette.png) | ![A sidebar tab's status popover in Rex Ox listing a build's nested tasks at 64 percent](docs/images/popover.png) |
+| ![The Command Palette lists session, host and tab actions over the editor](docs/images/palette.png) | ![Hovering over publish shows the release at 64% and the program in the other pane](docs/images/popover.png) |
 | **Settings > Themes** | **`rex-tui`** |
-| ![The Themes page in Rex Ox Settings with TokyoNight Night selected](docs/images/settings.png) | ![rex-tui attached to a web project with Neovim on a TSX component beside a dev server's request log](docs/images/tui.png) |
+| ![Ghostty config selected for light and dark modes in Themes](docs/images/settings.png) | ![The terminal client attached to the same metro session as the desktop screenshot, with the editor, departure board and test results intact](docs/images/tui.png) |
 
 <!-- /package: omit -->
 
@@ -96,9 +102,13 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
 ```
 
-The installer needs `curl` and `jq`. It uses a system package on Ubuntu, Debian, and Fedora on x86-64 and AArch64. It uses a per-user tarball on Fedora Atomic, on other glibc systems, and for older AArch64 releases without a native package. Replace `sh` in the command with `sh -s -- --tarball` to choose a per-user install. The installer checks SHA-256 and verifies the release manifest signature if Cosign 3.1.6 or newer is on `PATH`. It prints the versions of `rex-gui` and `rex-tui` after installation.
+This command installs both clients and requires `curl` and `jq`. The installer uses a system package on Ubuntu, Debian, and Fedora on x86-64 and AArch64. It uses a per-user tarball on Fedora Atomic, on other glibc systems, and for older AArch64 releases without a native package. Replace `sh` in the command with `sh -s -- --tarball` to choose a per-user install. The installer checks SHA-256 and verifies the release manifest signature if Cosign 3.1.6 or newer is on `PATH`. It prints the versions of `rex-gui` and `rex-tui` after installation.
 
-A per-user install puts both clients in `~/.local/bin`. If your shell cannot find them, add that directory to `PATH`. Rex Server is a separate install: the [Quick start](#quick-start) shows how to start one, open a first session and check the versions. To update or remove Rex Ox later, see [Update or roll back](#update-or-roll-back) and [Remove](#remove). Steps that differ by distribution are under [Arch Linux](#arch-linux) and [Manual install](#manual-install). To install only `rex-tui`, see [Terminal client only](#terminal-client-only).
+A per-user install puts both clients in `~/.local/bin`. If your shell cannot find them, add that directory to `PATH`.
+
+- **Next:** [Start Rex Server and open your first session](#quick-start).
+- **Other installs:** [Terminal client only](#terminal-client-only) · [Arch Linux](#arch-linux) · [Manual install](#manual-install) · [Build from source](#build-from-source)
+- **Already installed?** [Update or roll back](#update-or-roll-back) · [Remove](#remove)
 
 ### Terminal client only
 
@@ -197,6 +207,16 @@ rex-gui    # a window on This Computer's server
 
 Type `echo ready` and press Enter. In `rex-tui`, press Ctrl+] then `d` to detach and leave the session running. Run `rex-tui ls` to list sessions, then `rex-tui main` to return to one. On a fresh profile, `rex-gui` first opens a **Get started with Rex Ox** walkthrough in an **Onboarding** session. Choose **Continue** to set up, or **Skip for now**.
 
+### Return to the same session from a terminal
+
+In the desktop workspace, press Ctrl+Shift+K for **Change Session…**. Type `metro` and press Enter to create the session if it doesn't exist. Run `echo ready` in a pane. In another terminal on the same machine, run:
+
+```sh
+rex-tui attach metro
+```
+
+You'll see the same pane and its output. Press Ctrl+] then `d` to detach. The desktop session stays open.
+
 ### Connect to another machine
 
 ```sh
@@ -285,7 +305,19 @@ Most workspace shortcuts use Ctrl+Shift, so plain Ctrl keys pass through to the 
 
 ## Compatibility
 
-Both clients are tested with **Rex Server 1.0.1** from the stable channel. By default, rex-ox offers Rex API revisions **r20** to **r75** and uses **r31** with that server, which supports r0 through r31. Rex 1.1.0-snapshot.3905 uses r75, 1.1.0-snapshot.3842 uses r74 and 1.1.0-snapshot.3811 uses r73. Rex 1.1.0-snapshot.3779 and 1.1.0-preview.4 use r69. Rex 1.1.0-snapshot.3750 uses r67, 1.1.0-preview.3 uses r65, and 1.1.0-preview.1, 1.1.0-snapshot.3518 and 1.1.0-snapshot.3555 use r57. Rex 1.0.2-snapshot.3468 supports r0 through r55, and rex-ox uses r55 with it. Rex 1.0.2-snapshot.3416 supports r0 through r50 and 1.0.2-snapshot.3317 supports r0 through r47, and rex-ox uses those maximums with them. Rex 1.0.2-preview.3 and 1.0.2-snapshot.3133 support r0 through r41, and rex-ox uses r41 with them. Other builds negotiate the highest revision they share with rex-ox. Some features need more than the floor: **Move Tab to New Window** needs r22, filesystem upload and download need r23 (terminal-channel uploads such as **Insert File…** and drag-and-drop require r11 and work on all supported revisions), Program Resume needs r24, and `rex open` needs r25. From r27, a Program Resume lookup can identify a detected program. [Rex API compatibility](docs/rex-api-compatibility.md) records what each revision changes and which server builds were tested.
+Both clients use **r31** with stable **Rex Server 1.0.1**. By default, they offer Rex API revisions **r20–r75** and choose the highest revision the server also supports. For example, Rex 1.1.0-snapshot.3905 uses r75. [Check the negotiated revision](#check-the-versions) or see [Rex API compatibility](docs/rex-api-compatibility.md) for the full list of tested server builds.
+
+Some features need a newer API than r20:
+
+| Feature | Minimum revision |
+| --- | --- |
+| **Move Tab to New Window** | r22 |
+| Filesystem upload and download | r23 |
+| Program Resume | r24 |
+| `rex open` | r25 |
+| Identify a detected program in a Program Resume lookup | r27 |
+
+Terminal uploads with **Insert File…** or drag-and-drop work on every supported revision.
 
 The desktop client runs on Wayland and X11. The terminal client does not need a desktop. See [Installing and building](docs/building.md) for Linux build prerequisites and local checks.
 
