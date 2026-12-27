@@ -8,6 +8,9 @@ use gpui_kit::{
 };
 use gpui_wgpu::CosmicTextSystem;
 
+#[path = "variable_font/glyph_options.rs"]
+mod glyph_options;
+
 const CJK_FAMILY: &str = "Noto Sans CJK SC";
 const CJK: &[u8] = include_bytes!("fixtures/cjk-weight-test.ttc");
 const LATIN: &str = "Static Weight Test";
@@ -332,6 +335,20 @@ fn italic_primary_keeps_its_face_and_fallback_keeps_the_sgr_weight() -> anyhow::
             assert_eq!(drawn_glyph(&system, &composed, 1)?, drawn_glyph(&system, &direct, 0)?);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn default_grayscale_keeps_partial_coverage_and_native_italic_ink() -> anyhow::Result<()> {
+    let family = "Static Italic Test";
+    let system = CosmicTextSystem::new_without_system_fonts(family);
+    system.add_fonts(vec![Cow::Borrowed(ITALIC)])?;
+    let italic = font(family).italic();
+    let line = layout(&system, "m", &italic)?;
+    let glyph = drawn_glyph(&system, &line, 0)?;
+    assert!(glyph.alpha.iter().any(|a| (1..255).contains(a)), "grayscale still smooths slanted edges");
+    let requested_both = layout(&system, "m", &italic.bold())?;
+    assert_eq!(drawn_glyph(&system, &requested_both, 0)?, glyph);
     Ok(())
 }
 

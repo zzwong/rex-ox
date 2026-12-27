@@ -57,6 +57,13 @@ fn fills_missing_icons_lazily_without_installing_a_family() {
     assert!(ts.missing_glyph_font().is_none());
     let (selected, glyph, emoji) = one(&ts, FOLDER, &font);
     assert_eq!(Some(selected), ts.missing_glyph_font());
+    let options =
+        gpui_kit::GlyphOptions { bold_from: Some(gpui_kit::FontWeight::NORMAL), slant_if_upright: true, aliased: true };
+    let font_id = ts.font_with_options(ts.font_id(&font.clone().bold().italic()).unwrap(), options);
+    let text = FOLDER.to_string();
+    let line = ts.layout_line(&text, px(18.), &[FontRun { len: text.len(), font_id }]);
+    assert_eq!(line.runs[0].font_id, selected, "fitting relies on the private face ID");
+    assert_eq!(line.runs[0].glyphs[0].id, glyph);
     assert_ne!(glyph, GlyphId(0));
     assert!(!emoji);
     assert_eq!(ts.all_font_names(), names);

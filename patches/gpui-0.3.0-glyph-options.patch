@@ -1,0 +1,110 @@
+diff --git a/vendor/gpui/src/platform.rs b/vendor/gpui/src/platform.rs
+index af83bfb3..c36aaf40 100644
+--- a/vendor/gpui/src/platform.rs
++++ b/vendor/gpui/src/platform.rs
+@@ -1714,6 +1714,10 @@ pub trait PlatformTextSystem: Send + Sync {
+     fn all_font_names(&self) -> Vec<String>;
+     /// Get the font ID for a font descriptor.
+     fn font_id(&self, descriptor: &Font) -> Result<FontId>;
++    /// Intern a layout ID for non-default glyph options on platforms that support them.
++    fn font_with_options(&self, id: FontId, _options: crate::GlyphOptions) -> FontId {
++        id
++    }
+     /// Get any installed font that can draw text, for when no fallback family is installed.
+     fn last_resort_font_id(&self, _descriptor: &Font) -> Option<FontId> {
+         None
+diff --git a/vendor/gpui/src/text_system.rs b/vendor/gpui/src/text_system.rs
+index c3a18888..54385f7a 100644
+--- a/vendor/gpui/src/text_system.rs
++++ b/vendor/gpui/src/text_system.rs
+@@ -47,6 +47,17 @@ use std::{
+ #[repr(C)]
+ pub struct FontId(pub usize);
+ 
++/// Optional changes to monochrome ink, resolved separately for each fallback face.
++#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
++pub struct GlyphOptions {
++    /// Embolden if the requested increase over this weight has no native equivalent.
++    pub bold_from: Option<FontWeight>,
++    /// Slant upright faces when an italic face is unavailable.
++    pub slant_if_upright: bool,
++    /// Use binary coverage instead of antialiasing.
++    pub aliased: bool,
++}
++
+ /// An opaque identifier for a specific font family.
+ #[derive(Hash, PartialEq, Eq, Clone, Copy, Debug)]
+ pub struct FontFamilyId(pub usize);
+@@ -798,6 +809,18 @@ impl WindowTextSystem {
+         font_size: Pixels,
+         runs: &[TextRun],
+         force_width: Option<Pixels>,
++    ) -> ShapedLine {
++        self.shape_line_with_options(text, font_size, runs, force_width, GlyphOptions::default())
++    }
++
++    /// Like [`Self::shape_line`], with glyph options scoped to this line.
++    pub fn shape_line_with_options(
++        &self,
++        text: SharedString,
++        font_size: Pixels,
++        runs: &[TextRun],
++        force_width: Option<Pixels>,
++        options: GlyphOptions,
+     ) -> ShapedLine {
+         debug_assert!(
+             text.find('\n').is_none(),
+@@ -824,7 +847,7 @@ impl WindowTextSystem {
+             });
+         }
+ 
+-        let layout = self.layout_line(&text, font_size, runs, force_width);
++        let layout = self.layout_line_with_options(&text, font_size, runs, force_width, options);
+ 
+         ShapedLine {
+             layout,
+@@ -983,7 +1006,22 @@ impl WindowTextSystem {
+         Text: AsRef<str>,
+         SharedString: From<Text>,
+     {
+-        let font_runs = self.font_runs(runs);
++        self.layout_line_with_options(text, font_size, runs, force_width, GlyphOptions::default())
++    }
++
++    fn layout_line_with_options<Text>(
++        &self,
++        text: Text,
++        font_size: Pixels,
++        runs: &[TextRun],
++        force_width: Option<Pixels>,
++        options: GlyphOptions,
++    ) -> Arc<LineLayout>
++    where
++        Text: AsRef<str>,
++        SharedString: From<Text>,
++    {
++        let font_runs = self.font_runs(runs, options);
+         let layout = self
+             .line_layout_cache
+             .layout_line(text, font_size, &font_runs, force_width);
+@@ -991,7 +1029,7 @@ impl WindowTextSystem {
+         layout
+     }
+ 
+-    fn font_runs(&self, runs: &[TextRun]) -> Vec<FontRun> {
++    fn font_runs(&self, runs: &[TextRun], options: GlyphOptions) -> Vec<FontRun> {
+         let mut last_run = None::<&TextRun>;
+         let mut font_runs = self.font_runs_buffer.take();
+         font_runs.clear();
+@@ -1010,7 +1048,10 @@ impl WindowTextSystem {
+                 true
+             };
+ 
+-            let font_id = self.resolve_font(&run.font);
++            let mut font_id = self.resolve_font(&run.font);
++            if options != GlyphOptions::default() {
++                font_id = self.platform_text_system.font_with_options(font_id, options);
++            }
+             if let Some(font_run) = font_runs.last_mut()
+                 && font_id == font_run.font_id
+                 && !decoration_changed

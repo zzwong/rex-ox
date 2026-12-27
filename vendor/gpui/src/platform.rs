@@ -1714,6 +1714,10 @@ pub trait PlatformTextSystem: Send + Sync {
     fn all_font_names(&self) -> Vec<String>;
     /// Get the font ID for a font descriptor.
     fn font_id(&self, descriptor: &Font) -> Result<FontId>;
+    /// Intern a layout ID for non-default glyph options on platforms that support them.
+    fn font_with_options(&self, id: FontId, _options: crate::GlyphOptions) -> FontId {
+        id
+    }
     /// Get any installed font that can draw text, for when no fallback family is installed.
     fn last_resort_font_id(&self, _descriptor: &Font) -> Option<FontId> {
         None

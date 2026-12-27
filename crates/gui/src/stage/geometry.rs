@@ -235,6 +235,8 @@ pub struct Metrics {
     /// The face the terminal's base text is drawn in.
     pub base: crate::typeset::Base,
     pub ligatures: bool,
+    pub synthesize: bool,
+    pub smoothing: bool,
     pub bold_italic: crate::settings::RenderBoldItalic,
     pub bold_weight: Option<u16>,
     /// Space between a pane's edges and its grid, beside it and above and
@@ -273,6 +275,8 @@ impl Metrics {
             char_spacing_unit: settings.character_spacing_unit,
             base,
             ligatures: settings.ligatures,
+            synthesize: settings.synthesize,
+            smoothing: settings.smoothing,
             bold_italic: settings.render_bold_italic,
             bold_weight: settings.bold_weight,
             pad_x: 0.0,
@@ -291,6 +295,8 @@ impl Metrics {
             || self.char_spacing_unit != settings.character_spacing_unit
             || self.base != crate::typeset::base(settings)
             || self.ligatures != settings.ligatures
+            || self.synthesize != settings.synthesize
+            || self.smoothing != settings.smoothing
             || self.bold_italic != settings.render_bold_italic
             || self.bold_weight != settings.bold_weight
     }

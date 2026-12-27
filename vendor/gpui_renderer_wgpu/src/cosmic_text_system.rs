@@ -8,9 +8,9 @@ use cosmic_text::{
 };
 use gpui::{
     Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontId,
-    FontMetrics, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph, MissingGlyphSink, Pixels,
-    PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ShapedGlyph,
-    ShapedRun, SharedString, Size, TextRenderingMode, point, size,
+    FontMetrics, FontRun, GlyphId, GlyphOptions, IsZero as _, LineLayout, MissingGlyph,
+    MissingGlyphSink, Pixels, PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
+    SUBPIXEL_VARIANTS_Y, ShapedGlyph, ShapedRun, SharedString, Size, TextRenderingMode, point, size,
 };
 
 use gpui_util::collections::FxHashMap;
@@ -34,6 +34,9 @@ use crate::{bitmap_glyph, colr_glyph, glyph_tile};
 #[cfg(target_os = "linux")]
 #[path = "emoji_fallback.rs"]
 mod emoji_fallback;
+#[cfg(target_os = "linux")]
+#[path = "glyph_options.rs"]
+mod glyph_options;
 
 pub struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
 
@@ -71,7 +74,7 @@ struct CosmicTextSystemState {
     emoji_shaper: harfrust::UnicodeBuffer,
     #[cfg(target_os = "linux")]
     emoji_capabilities: FxHashMap<(FontId, u16, u32, bool), bool>,
-    /// Drawable faces and layout aliases, both indexed by `FontId`.
+    /// Faces, layout aliases and raster variants share one ID space.
     loaded_fonts: Vec<FontEntry>,
     loaded_font_ids_by_key: FxHashMap<LoadedFontKey, FontId>,
     fallback_bases: FxHashMap<DatabaseId, FontId>,
@@ -81,7 +84,9 @@ struct CosmicTextSystemState {
     /// for every font face in a family.
     font_ids_by_family_cache: FxHashMap<FontKey, SmallVec<[FontId; 4]>>,
     weight_instances: FxHashMap<(FontId, Weight), FontId>,
-    layout_aliases: FxHashMap<(FontId, Weight), FontId>,
+    layout_aliases: FxHashMap<(FontId, Weight, GlyphOptions), FontId>,
+    #[cfg(target_os = "linux")]
+    variants: glyph_options::Variants,
     preferred_ui_family: String,
     system_ui_fallback: Option<String>,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
@@ -115,7 +120,9 @@ impl From<Image> for GlyphRaster {
 
 enum FontEntry {
     Drawable(LoadedFont),
-    Layout { drawable: FontId, target: Weight },
+    Layout { drawable: FontId, target: Weight, options: GlyphOptions },
+    #[cfg(target_os = "linux")]
+    Ink { drawable: FontId, ink: glyph_options::Ink },
 }
 
 impl FontEntry {
@@ -123,6 +130,15 @@ impl FontEntry {
         match self {
             Self::Drawable(font) => font,
             Self::Layout { drawable, .. } => entries[drawable.0].drawable(entries),
+            #[cfg(target_os = "linux")]
+            Self::Ink { drawable, .. } => entries[drawable.0].drawable(entries),
+        }
+    }
+
+    fn options(&self) -> GlyphOptions {
+        match self {
+            Self::Layout { options, .. } => *options,
+            _ => GlyphOptions::default(),
         }
     }
 }
@@ -165,9 +181,9 @@ impl ListedFace {
 
     fn rank(&self, properties: &FontMatchProperties) -> (u16, u8, u16, u16) {
         let stretch = self.stretch.to_number().abs_diff(properties.stretch.to_number());
-        let style = if self.style == properties.style {
+        let style = if self.style == properties.fallback_style {
             0
-        } else if self.style != Style::Normal && properties.style != Style::Normal {
+        } else if self.style != Style::Normal && properties.fallback_style != Style::Normal {
             1
         } else {
             2
@@ -180,7 +196,8 @@ impl ListedFace {
 struct FontMatchProperties {
     primary_family_name: SharedString,
     stretch: Stretch,
-    style: Style,
+    primary_style: Style,
+    fallback_style: Style,
     primary_weight: Weight,
     fallback_weight: Weight,
     features: CosmicFontFeatures,
@@ -188,13 +205,18 @@ struct FontMatchProperties {
 }
 
 impl FontMatchProperties {
+    fn split_automatic(&self) -> bool {
+        self.primary_weight != self.fallback_weight || self.primary_style != self.fallback_style
+    }
+
     fn primary_attributes(&self, font_id: FontId) -> Attrs<'_> {
         self.attributes(font_id, &self.primary_family_name)
+            .style(self.primary_style)
             .weight(self.primary_weight)
     }
 
     fn fallback_attributes<'a>(&'a self, font_id: FontId, family_name: &'a str) -> Attrs<'a> {
-        self.attributes(font_id, family_name).weight(self.fallback_weight)
+        self.attributes(font_id, family_name).style(self.fallback_style).weight(self.fallback_weight)
     }
 
     fn attributes<'a>(&'a self, font_id: FontId, family_name: &'a str) -> Attrs<'a> {
@@ -202,7 +224,6 @@ impl FontMatchProperties {
             .metadata(font_id.0)
             .family(Family::Name(family_name))
             .stretch(self.stretch)
-            .style(self.style)
             .font_features(self.features.clone())
     }
 }
@@ -260,6 +281,8 @@ impl CosmicTextSystem {
     fn with_system_fonts(preferred_ui_family: &str) -> Self {
         Self(RwLock::new(CosmicTextSystemState {
             font_system: FontSystem::new(),
+            #[cfg(target_os = "linux")]
+            variants: Default::default(),
             fallback_bases: FxHashMap::default(),
             listed_selectors: FxHashMap::default(),
             listed_originals: FxHashMap::default(),
@@ -291,6 +314,8 @@ impl CosmicTextSystem {
 
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
+            #[cfg(target_os = "linux")]
+            variants: Default::default(),
             fallback_bases: FxHashMap::default(),
             listed_selectors: FxHashMap::default(),
             listed_originals: FxHashMap::default(),
@@ -362,6 +387,20 @@ impl PlatformTextSystem for CosmicTextSystem {
         let ix = find_best_match(font, candidates, &state)?;
         let base = candidates[ix];
         Ok(state.layout_font_id(base, font.weight))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn font_with_options(&self, id: FontId, options: GlyphOptions) -> FontId {
+        if options == GlyphOptions::default() {
+            return id;
+        }
+        let mut state = self.0.write();
+        let drawable = state.drawable_id(id);
+        let target = match state.loaded_fonts[id.0] {
+            FontEntry::Layout { target, .. } => target,
+            _ => state.face_weight(drawable),
+        };
+        state.layout_alias(drawable, target, options)
     }
 
     #[cfg(target_os = "linux")]
@@ -555,7 +594,7 @@ impl CosmicTextSystemState {
     fn drawable_id(&self, font_id: FontId) -> FontId {
         match self.loaded_fonts[font_id.0] {
             FontEntry::Drawable(_) => font_id,
-            FontEntry::Layout { drawable, .. } => drawable,
+            FontEntry::Layout { drawable, .. } | FontEntry::Ink { drawable, .. } => drawable,
         }
     }
 
@@ -572,13 +611,18 @@ impl CosmicTextSystemState {
 
         let primary_weight = loaded_font.variable_weight.unwrap_or(face.weight);
         let fallback_weight = match self.loaded_fonts[font_id.0] {
-            FontEntry::Drawable(_) => primary_weight,
             FontEntry::Layout { target, .. } => target,
+            _ => primary_weight,
         };
         Some(FontMatchProperties {
             primary_family_name: first_family.0.clone().into(),
             stretch: face.stretch,
-            style: face.style,
+            primary_style: face.style,
+            fallback_style: if face.style == Style::Normal && self.loaded_fonts[font_id.0].options().slant_if_upright {
+                Style::Italic
+            } else {
+                face.style
+            },
             primary_weight,
             fallback_weight,
             features: loaded_font.features.clone(),
@@ -593,7 +637,7 @@ impl CosmicTextSystemState {
             };
             let primary_attributes = properties.primary_attributes(font_id);
             self.font_system.get_font_matches(&primary_attributes);
-            if properties.primary_weight != properties.fallback_weight {
+            if properties.split_automatic() {
                 let automatic = properties.fallback_attributes(font_id, &properties.primary_family_name);
                 self.font_system.get_font_matches(&automatic);
             }
@@ -670,6 +714,8 @@ impl CosmicTextSystemState {
     #[profiling::function]
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.font_ids_by_family_cache.clear();
+        #[cfg(target_os = "linux")]
+        self.variants.clear_matches();
         let db = self.font_system.db_mut();
         for bytes in fonts {
             db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
@@ -822,14 +868,17 @@ impl CosmicTextSystemState {
         if weight == Some(target) {
             return drawable;
         }
-        // FontRun and the layout cache only carry an ID. Keep the requested
-        // weight without claiming that the primary can draw it.
-        let key = (drawable, target);
+        self.layout_alias(drawable, target, GlyphOptions::default())
+    }
+
+    // The layout key must retain requests that only a fallback face can satisfy.
+    fn layout_alias(&mut self, drawable: FontId, target: Weight, options: GlyphOptions) -> FontId {
+        let key = (drawable, target, options);
         if let Some(&alias) = self.layout_aliases.get(&key) {
             return alias;
         }
         let alias = FontId(self.loaded_fonts.len());
-        self.loaded_fonts.push(FontEntry::Layout { drawable, target });
+        self.loaded_fonts.push(FontEntry::Layout { drawable, target, options });
         self.layout_aliases.insert(key, alias);
         alias
     }
@@ -901,6 +950,14 @@ impl CosmicTextSystemState {
         #[cfg(target_os = "linux")]
         if params.is_emoji {
             return self.render_color_glyph(params);
+        }
+        #[cfg(target_os = "linux")]
+        if let FontEntry::Ink { ink, .. } = self.loaded_fonts[params.font_id.0] {
+            let mut source = params.clone();
+            source.subpixel_rendering &= !ink.aliased;
+            let mut image = self.render_outline_or_swash(&source, false)?;
+            ink.apply(&mut image, f32::from(params.font_size) * params.scale_factor);
+            return Ok(image.into());
         }
         self.render_outline_or_swash(params, false).map(Into::into)
     }
@@ -1230,6 +1287,8 @@ impl CosmicTextSystemState {
     ) -> LineLayout {
         let mut attrs_list = AttrsList::new(&Attrs::new());
         let mut weight_retries = SmallVec::<[FallbackWeightRetry; 4]>::new();
+        #[cfg(target_os = "linux")]
+        let mut options = SmallVec::<[(Range<usize>, GlyphOptions); 2]>::new();
         let mut offs = 0;
         for run in font_runs {
             let run_end = offs + run.len;
@@ -1241,7 +1300,14 @@ impl CosmicTextSystemState {
 
             let primary_attrs = properties.primary_attributes(run.font_id);
             let automatic_attrs = properties.fallback_attributes(run.font_id, &properties.primary_family_name);
-            let split_automatic = properties.primary_weight != properties.fallback_weight;
+            #[cfg(target_os = "linux")]
+            {
+                let requested = self.loaded_fonts[run.font_id.0].options();
+                if requested != GlyphOptions::default() {
+                    options.push((offs..run_end, requested));
+                }
+            }
+            let split_automatic = properties.split_automatic();
             let has_list = !properties.fallback_chain.is_empty();
             let spans = compute_run_spans(text, offs, run.len, split_automatic || has_list, |current, cluster| {
                 let covers = |id, ch| self.glyph_for_char(id, ch).is_some();
@@ -1266,14 +1332,15 @@ impl CosmicTextSystemState {
                 };
                 let range = span.start..span.end;
                 let try_listed = cfg!(target_os = "linux") && has_list && span.slot == RunSlot::Primary;
-                let retry_weight = attrs.weight != properties.fallback_weight;
-                if try_listed || retry_weight {
+                let retry_automatic = attrs.weight != properties.fallback_weight
+                    || (properties.primary_style != properties.fallback_style && attrs.style != properties.fallback_style);
+                if try_listed || retry_automatic {
                     weight_retries.push(FallbackWeightRetry {
                         range: range.clone(),
                         face: self.loaded_font(FontId(attrs.metadata)).font.id(),
                         primary: run.font_id,
                         try_listed,
-                        automatic: retry_weight.then(|| AttrsOwned::new(&automatic_attrs)),
+                        automatic: retry_automatic.then(|| AttrsOwned::new(&automatic_attrs)),
                     });
                 }
                 attrs_list.add_span(range, attrs);
@@ -1359,6 +1426,18 @@ impl CosmicTextSystemState {
             let (glyph_id, is_emoji) = (glyph.glyph_id, glyph.glyph_id != 0
                 && self.loaded_font(font_id).has_color_tables && emoji.contains(glyph.start)
                 && self.drawable_color(font_id, glyph.glyph_id, font_size));
+
+            // Listed faces and emoji replacements can overwrite Cosmic's metadata.
+            #[cfg(target_os = "linux")]
+            let font_id = if is_emoji || options.is_empty() {
+                font_id
+            } else {
+                let index = options.partition_point(|(range, _)| range.end <= glyph.start);
+                match options.get(index) {
+                    Some((range, requested)) if range.contains(&glyph.start) => self.ink_id(font_id, *requested),
+                    _ => font_id,
+                }
+            };
 
             let shaped_glyph = ShapedGlyph {
                 id: GlyphId(u32::from(glyph_id)),

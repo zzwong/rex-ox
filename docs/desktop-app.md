@@ -3020,9 +3020,21 @@ change of color, style or background, and the cell under the cursor is
 shaped on its own, so the character there shows as itself. **Render bold and
 italic** (`render_bold_italic`: `both`, `bold`, `italic` or `neither`)
 decides which of a program's bold and italic attributes are drawn in those
-faces. **Force bold and italic styles**, which fakes the faces a font lacks,
-shows only for such a font and is not on Linux yet: GPUI's Linux text system
-does not support opt-in emboldening or slant for missing styles.
+faces.
+
+**Force bold and italic styles** (`synthesize`, off by default) appears
+when the terminal font lacks a style. Turn it on to slant upright glyphs
+or thicken strokes when **Automatic** cannot select a heavier weight.
+Fallback fonts keep their own native styles. Switching to a font with all
+styles hides this control without clearing your choice.
+
+**Font smoothing** (`smoothing`, on by default) softens the edges of
+terminal text. Turn it off for solid pixels. Neither setting changes the
+grid, color emoji, built-in fallback icons or text in the app's controls.
+
+The actions `client.setting.terminal.advanced_fonts.synthesize` and
+`client.setting.terminal.advanced_fonts.smoothing` take a boolean `value`.
+Omit `value` to toggle the setting.
 
 **Bold text uses bright colors**, under **Settings > Terminal > Colors**
 (`bold_bright`: `off`, `always`, `light_themes` or `dark_themes`, **Off** by

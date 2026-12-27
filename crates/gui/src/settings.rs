@@ -342,9 +342,11 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "sidebar_text_size",
     "smooth_scrolling",
     "smooth_terminal_resizing",
+    "smoothing",
     "sound_volume",
     "ssh_agent_socket",
     "startup_command",
+    "synthesize",
     "tab_icon_color",
     "tabs_fill_space",
     "tailscale_device_approval_notifications",
@@ -510,6 +512,8 @@ pub struct Settings {
     pub character_spacing_unit: CharacterSpacingUnit,
     /// Characters like `->` join into the font's single symbols.
     pub ligatures: bool,
+    pub synthesize: bool,
+    pub smoothing: bool,
     pub render_bold_italic: RenderBoldItalic,
     pub improve_text_contrast: bool,
     pub force_theme_palette: bool,
@@ -673,6 +677,8 @@ impl Default for Settings {
             character_spacing_px: 0,
             character_spacing_unit: CharacterSpacingUnit::default(),
             ligatures: true,
+            synthesize: false,
+            smoothing: true,
             render_bold_italic: RenderBoldItalic::default(),
             improve_text_contrast: true,
             force_theme_palette: false,
@@ -907,6 +913,8 @@ impl Settings {
         s.bold_weight =
             v["bold_weight"].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| FONT_WEIGHTS.contains(n));
         s.ligatures = v["ligatures"].as_bool().unwrap_or(s.ligatures);
+        s.synthesize = v["synthesize"].as_bool().unwrap_or(s.synthesize);
+        s.smoothing = v["smoothing"].as_bool().unwrap_or(s.smoothing);
         s.render_bold_italic = v["render_bold_italic"].as_str().and_then(RenderBoldItalic::parse).unwrap_or_default();
         s.improve_text_contrast = v["improve_text_contrast"].as_bool().unwrap_or(s.improve_text_contrast);
         s.force_theme_palette = v["force_theme_palette"].as_bool().unwrap_or(s.force_theme_palette);
