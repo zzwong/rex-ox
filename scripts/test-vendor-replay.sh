@@ -2,8 +2,8 @@
 # Integration tests with the same offline inputs as verify-vendor-replay.sh.
 set -eu
 
-if [ "$#" -ne 6 ]; then
-    echo "Usage: $0 GPUI_PLATFORM_LINUX_CRATE GPUI_RENDERER_WGPU_CRATE ACCESSKIT_ATSPI_COMMON_CRATE GPUI_CRATE GHOSTTY_VT_SYS_CRATE GHOSTTY_VT_CRATE" >&2
+if [ "$#" -ne 7 ]; then
+    echo "Usage: $0 GPUI_PLATFORM_LINUX_CRATE GPUI_RENDERER_WGPU_CRATE ACCESSKIT_ATSPI_COMMON_CRATE GPUI_CRATE GHOSTTY_VT_SYS_CRATE GHOSTTY_VT_CRATE ZBUS_CRATE" >&2
     exit 2
 fi
 
@@ -46,6 +46,7 @@ expect 'vendor/gpui_renderer_wgpu matches the replay'
 expect 'vendor/accesskit_atspi_common matches the replay'
 expect 'vendor/ghostty-vt-sys matches the replay'
 expect 'vendor/ghostty-vt matches the replay'
+expect 'vendor/zbus matches the replay'
 echo "ok   $label"
 
 # Model a refresh with a new archive pin in the scratch verifier only.
@@ -64,7 +65,7 @@ check_refresh() {
     sum=$(sha256sum <"$scratch/refresh.crate")
     awk -v digest="${sum%% *}" '/^vt_sha256=/ { $0 = "vt_sha256=" digest } { print }' \
         "$here/scripts/verify-vendor-replay.sh" >"$verify"
-    check 1 "$label" "$1" "$2" "$3" "$4" "$5" "$scratch/refresh.crate"
+    check 1 "$label" "$1" "$2" "$3" "$4" "$5" "$scratch/refresh.crate" "$7"
 }
 
 expect_resource_error() {
@@ -124,7 +125,7 @@ rm -- "$sample"
 cp "$here/vendor/gpui/examples/text_wrapper.rs" "$sample"
 echo "ok   $label"
 
-for tree in gpui gpui_platform_linux gpui_renderer_wgpu accesskit_atspi_common ghostty-vt-sys ghostty-vt; do
+for tree in gpui gpui_platform_linux gpui_renderer_wgpu accesskit_atspi_common ghostty-vt-sys ghostty-vt zbus; do
     printf '# one-line drift\n' >>"$scratch/vendor/$tree/Cargo.toml"
     check 1 "$tree drift" "$@"
     expect "vendor/$tree differs from the replay"
@@ -144,25 +145,29 @@ expect "could not apply patches/$entry with fuzz=0"
 echo "ok   $label"
 
 printf 'not the pinned crate\n' >"$scratch/wrong.crate"
-check 1 'wrong Linux archive' "$scratch/wrong.crate" "$2" "$3" "$4" "$5" "$6"
+check 1 'wrong Linux archive' "$scratch/wrong.crate" "$2" "$3" "$4" "$5" "$6" "$7"
 expect 'SHA-256 mismatch'
 echo "ok   $label"
-check 1 'wrong renderer archive' "$1" "$scratch/wrong.crate" "$3" "$4" "$5" "$6"
+check 1 'wrong renderer archive' "$1" "$scratch/wrong.crate" "$3" "$4" "$5" "$6" "$7"
 expect 'SHA-256 mismatch'
 echo "ok   $label"
-check 1 'wrong AT-SPI archive' "$1" "$2" "$scratch/wrong.crate" "$4" "$5" "$6"
+check 1 'wrong AT-SPI archive' "$1" "$2" "$scratch/wrong.crate" "$4" "$5" "$6" "$7"
 expect 'SHA-256 mismatch'
 echo "ok   $label"
-check 1 'wrong GPUI core archive' "$1" "$2" "$3" "$scratch/wrong.crate" "$5" "$6"
+check 1 'wrong GPUI core archive' "$1" "$2" "$3" "$scratch/wrong.crate" "$5" "$6" "$7"
 expect 'SHA-256 mismatch'
 echo "ok   $label"
-check 1 'wrong ghostty-vt-sys archive' "$1" "$2" "$3" "$4" "$scratch/wrong.crate" "$6"
+check 1 'wrong ghostty-vt-sys archive' "$1" "$2" "$3" "$4" "$scratch/wrong.crate" "$6" "$7"
 expect 'SHA-256 mismatch'
 echo "ok   $label"
-check 1 'wrong ghostty-vt archive' "$1" "$2" "$3" "$4" "$5" "$scratch/wrong.crate"
+check 1 'wrong ghostty-vt archive' "$1" "$2" "$3" "$4" "$5" "$scratch/wrong.crate" "$7"
 expect 'SHA-256 mismatch'
 echo "ok   $label"
 
-check 2 'usage' "$1" "$2" "$3" "$4" "$5"
+check 1 'wrong zbus archive' "$1" "$2" "$3" "$4" "$5" "$6" "$scratch/wrong.crate"
+expect 'SHA-256 mismatch'
+echo "ok   $label"
+
+check 2 'usage' "$1" "$2" "$3" "$4" "$5" "$6"
 expect 'Usage:'
 echo "ok   $label"
