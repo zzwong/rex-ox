@@ -145,7 +145,22 @@ impl Workspace {
                 });
             }));
         } else if let Some(display) = window.display(cx) {
-            self.resize_for_sidebar(frame, display.visible_bounds().size.width.as_f32(), window, now);
+            let maximum = display.visible_bounds().size.width.as_f32();
+            if cx.compositor_name() == "Wayland" {
+                // Finish the old buffer before requesting geometry larger than its surface.
+                let open = self.sidebar_open;
+                let initial = window.viewport_size();
+                cx.defer_in(window, move |ws, window, cx| {
+                    if ws.sidebar_open == open
+                        && window.viewport_size() == initial
+                        && ws.can_resize_for_sidebar(frame, window)
+                    {
+                        ws.resize_for_sidebar(frame, maximum, window, cx.background_executor().now());
+                    }
+                });
+            } else {
+                self.resize_for_sidebar(frame, maximum, window, now);
+            }
         }
     }
 
