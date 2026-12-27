@@ -114,7 +114,12 @@ impl Workspace {
                     return;
                 }
                 let command = shortcut_with_physical(key, keys::current_physical(), &ws.keys);
-                if let Some(Command::HighlightListRow(down)) = command {
+                let direction = match &command {
+                    Some(cmd) if ws.palette.is_none() => crate::activity_panel::popover_row_direction(cmd),
+                    Some(Command::HighlightListRow(down)) => Some(*down),
+                    _ => None,
+                };
+                if let Some(down) = direction {
                     window.prevent_default();
                     cx.stop_propagation();
                     ws.highlight_list_row(down, window, cx);
@@ -954,7 +959,7 @@ impl Workspace {
     }
 }
 
-fn is_modifier(key: &str) -> bool {
+pub(super) fn is_modifier(key: &str) -> bool {
     matches!(key, "shift" | "control" | "alt" | "platform" | "function" | "capslock")
 }
 

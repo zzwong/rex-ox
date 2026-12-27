@@ -164,7 +164,10 @@ impl PresenterWindow {
                     cx.observe(&workspace, move |this: &mut Self, workspace, cx| {
                         let ws = workspace.read(cx);
                         let key = SurfaceKey::Presenter(token);
-                        if ws.waiting_surface() == Some(key)
+                        let had_hints = this.shortcuts.hints.is_some();
+                        this.shortcuts.sync_keymap(ws);
+                        if (had_hints && this.shortcuts.hints.is_none())
+                            || ws.waiting_surface() == Some(key)
                             || ws.question_on(key)
                             || ws.surface_for(key).is_some_and(|s| s.question_card.is_some())
                             || this.question_chip
@@ -271,7 +274,8 @@ impl PresenterWindow {
     pub(super) fn clear_input(&mut self) {
         self.held.clear();
         self.typed = None;
-        self.composition = None;
+        // A delayed IME commit must not acquire a new target after blur or reconnection.
+        self.composition = self.composition.take().map(|_| None);
         self.marked = None;
         self.empty_preedit = EmptyPreedit::Idle;
         self.shortcuts = commands::Shortcuts::default();
@@ -293,9 +297,40 @@ impl PresenterWindow {
         }
     }
 
+    fn cancel_shortcuts(&mut self, cx: &mut Context<Self>) {
+        if self.shortcuts.hints.is_some() {
+            cx.notify();
+        }
+        self.shortcuts.clear();
+    }
+
+    fn shortcut_hints(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let hints = self.shortcuts.hints.as_ref()?;
+        let owner = self.owner.upgrade()?;
+        let ws = owner.read(cx);
+        if !self.focus.is_focused(window) || ws.question_on(self.stage?) {
+            self.shortcuts.clear();
+            return None;
+        }
+        let mut viewport = chrome::content_frame(window).size;
+        viewport.height = (viewport.height - px(chrome::TITLE_H)).max(px(0.));
+        let (card, entering) = crate::hints::HintCard::Keys(hints).draw(
+            &ws.interface_theme(),
+            ws.motion,
+            Instant::now(),
+            viewport,
+            cx,
+            Self::cancel_shortcuts,
+        );
+        if entering {
+            window.request_animation_frame();
+        }
+        Some(card)
+    }
+
     fn capture_input_target(&mut self, composing: bool, cx: &mut Context<Self>) -> Option<SurfaceTarget> {
         if composing {
-            self.shortcuts.clear();
+            self.cancel_shortcuts(cx);
         }
         let surface = SurfaceKey::Presenter(self.token);
         let below_floor = self
@@ -478,7 +513,8 @@ impl Render for PresenterWindow {
                 let edges = chrome::stage_edges(ws.settings.pane_style);
                 self.question_chip = ws.waiting_surface() == Some(key);
                 let typing = self.marked.is_some()
-                    || self.composition.is_some()
+                    || self.composition.as_ref().is_some_and(Option::is_some)
+                    || self.empty_preedit == EmptyPreedit::ComposingKey
                     || self
                         .last_pane_key
                         .is_some_and(|key| key.elapsed() < crate::workspace::script_questions::TYPING_WINDOW);
@@ -488,6 +524,7 @@ impl Render for PresenterWindow {
             self.edges = edges;
             stage = stage.child(crate::stage::stage_for_surface(owner, key, false)).children(overlays);
         }
+        stage = stage.children(self.shortcut_hints(window, cx));
         let theme = &self.theme;
         let bar = chrome::presenter_title_strip(
             &self.title,
@@ -536,7 +573,14 @@ impl Render for PresenterWindow {
                     });
                 }
             }))
-            .child(div().absolute().size(px(0.)).on_mouse_down_out(cx.listener(|this, _, _, _| this.shortcuts.clear())))
+            .when(self.shortcuts.hints.is_none(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .size(px(0.))
+                        .on_mouse_down_out(cx.listener(|this, _, _, _| this.shortcuts.clear())),
+                )
+            })
             .child(bar)
             .child(
                 stage.child(

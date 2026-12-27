@@ -218,6 +218,65 @@ fn a_queued_blur_pairs_keys_even_if_the_surface_retires_before_delivery() {
 }
 
 #[::core::prelude::v1::test]
+fn a_pane_window_does_not_retarget_an_ime_commit_after_reconnect() {
+    let name = "a_pane_window_does_not_retarget_an_ime_commit_after_reconnect";
+    with_test_clipboard_workspace(module_path!(), name, |owner, app| {
+        let (rt, listener, peer, presenter) = app.update(|cx| fixture(owner, cx, true));
+        app.update(|cx| presenter.update(cx, |_, window, _| window.activate_window()).unwrap());
+        app.run_until_parked();
+        let ctl = app.update(|cx| {
+            presenter
+                .update(cx, |this, window, cx| {
+                    this.focus.focus(window, cx);
+                    assert!(window.is_window_active() && this.input_target(cx).is_some());
+                    this.replace_and_mark_text_in_range(None, "´", None, window, cx);
+                })
+                .unwrap();
+            owner.update(cx, |ws, window, cx| ws.observe_test_host_lost(window, cx)).unwrap();
+            assert!(presenter.read(cx).unwrap().suspended);
+            owner.read(cx).unwrap().installed_control().unwrap().clone()
+        });
+        drop(peer);
+        let mut peer = rt.block_on(reconnect_test_peer(&listener, &ctl, true));
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, window, cx| {
+                    let connection = ctl.connection();
+                    ws.on_event(rex_core::control::Event::Back { connection, resumed: true }, window, cx);
+                    accept_test_terminal_generation(ws, true);
+                    let mut view = ws.snapshot().raw().clone();
+                    view["revision"] = json!(2);
+                    assert!(ws.apply_view(view));
+                })
+                .unwrap();
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            presenter
+                .update(cx, |this, window, cx| {
+                    assert!(!this.suspended && this.input_target(cx).is_some());
+                    this.replace_text_in_range(None, "é", window, cx);
+                    this.replace_text_in_range(None, "x", window, cx);
+                })
+                .unwrap();
+        });
+        rt.block_on(async {
+            loop {
+                let request = next_routing_request(&mut peer).await;
+                if request["method"] == "client.key" {
+                    assert_key(&request, "press");
+                    assert_eq!(request["payload"]["key"]["text"], "x");
+                    answer_request(&mut peer, &request, json!({"handled":false})).await;
+                    break;
+                }
+                answer_request(&mut peer, &request, json!({})).await;
+            }
+        });
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_retired_presenters_release_cannot_follow_a_reconnected_socket() {
     with_test_clipboard_workspace(
         module_path!(),

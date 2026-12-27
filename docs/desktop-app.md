@@ -1649,9 +1649,10 @@ Activity** to give it the whole sidebar, **Show Sessions** to see both
 lists again, or **Hide Activity** to see only sessions and tabs.
 
 Use **Show Activity** to open the list. Press Up or Down to select a
-program and Enter to focus its pane. In the popover, you can keep typing
-in the filter as you move through the results. Screen readers can follow
-the selection in both the popover and the sidebar.
+program and Enter to focus its pane. In the popover, Tab, Shift+Tab and
+the shortcuts for **Show Next Tab** and **Show Previous Tab** move the
+highlight without switching tabs. You can keep typing in the filter.
+Screen readers can follow the selection in both the popover and the sidebar.
 
 Clicking a program also focuses its pane. The sidebar list stays open.
 While it has focus, Ctrl+Enter toggles its height and Escape hides it
@@ -1776,6 +1777,10 @@ fresh non-modifier key press, including Tab, closes the card. A click
 outside an open popover or a keymap reload also closes it. Holding the key
 that opened it leaves it open.
 
+In a separate tab or pane window, **Show Key Hints** keeps that window's
+sequence open. The card omits commands that only work in the main window,
+such as **New Tab**.
+
 **Highlight Next List Row** and **Highlight Previous List Row**
 (`client.list.next`, `client.list.previous`) move the highlight in the
 **Command Palette**, **Go to Anything…**, **Change Session…** and the
@@ -1843,7 +1848,8 @@ Clicking outside the key hint card, leaving the window, composing text,
 reconnecting or loading a new keymap cancels an unfinished sequence. The
 next key works on its own. This also applies to the leader key. Scrolling
 doesn't cancel a sequence. A key held in another window can't start a
-shortcut here.
+shortcut here. If a separate tab or pane window loses focus or reconnects
+while you compose text, it discards any late result of that composition.
 
 A single key that Rex assigns to a type of pane still goes to that pane
 as input. A matching sequence takes priority over the last key on its own.
@@ -1979,8 +1985,9 @@ record rename updates the header and any open pane window. Click a pane to
 type in it. Drag a divider to resize the panes, or use **Split Right**,
 **Split Down**, and **Close Pane** in a pane’s header.
 If Rex can’t confirm your pane choice, click the pane again before typing.
-If the pane you opened the window from leaves the card, click a pane to
-resume typing. The window doesn’t send keys to the replacement pane.
+If the pane you were typing in leaves the card, click a pane to resume
+typing. The window doesn’t send keys to the replacement pane or resume
+typing automatically if the old pane returns.
 
 You can open several floating cards in separate windows and keep them open
 while you switch tabs. The same command raises an already open pane window.

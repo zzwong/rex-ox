@@ -244,6 +244,15 @@ fn clamp_selection(selected: usize, count: usize) -> usize {
     selected.min(count.saturating_sub(1))
 }
 
+pub(crate) fn popover_row_direction(command: &Command) -> Option<bool> {
+    match command {
+        Command::HighlightListRow(down) => Some(*down),
+        Command::NextTab => Some(true),
+        Command::PrevTab => Some(false),
+        _ => None,
+    }
+}
+
 fn activity_shortcut(
     k: &Keystroke,
     physical: Option<Physical>,
@@ -572,7 +581,7 @@ impl Workspace {
     fn activity_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let shortcut = shortcut_with_physical(k, keys::current_physical(), &self.keys);
-        if let Some(Command::HighlightListRow(down)) = shortcut {
+        if let Some(down) = shortcut.as_ref().and_then(popover_row_direction) {
             self.activity_move(if down { 1 } else { -1 }, cx);
             cx.stop_propagation();
             return;

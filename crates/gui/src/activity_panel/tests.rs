@@ -400,6 +400,43 @@ fn enter_bound_to_a_list_row_action_moves_the_filter_highlight_without_accepting
 }
 
 #[test]
+fn tab_shortcuts_move_the_activity_highlight_without_leaving_the_filter() {
+    let name = "tab_shortcuts_move_the_activity_highlight_without_leaving_the_filter";
+    with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+        cx.update(|_, cx| crate::workspace::bind_keys(cx));
+        open_popover(workspace, cx);
+        let press = |cx: &mut VisualTestContext, key: &'static str, expected| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+            });
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let panel = ws.activity_panel.as_ref().filter(|p| !p.reveal.closing).unwrap();
+                    assert!(gpui_kit::Focusable::focus_handle(panel.filter.read(cx), cx).is_focused(window));
+                    assert_eq!(panel.selected, expected, "{key}");
+                })
+                .unwrap();
+        };
+        press(cx, "ctrl-pagedown", 1);
+        press(cx, "ctrl-pageup", 0);
+        workspace
+            .update(cx, |ws, _, _| {
+                let map = ServerKeymap::parse(&json!({"bindings": [
+                    {"keys": ["enter"], "action": "client.tab.next"},
+                    {"keys": ["f6"], "action": "client.tab.previous"},
+                    {"keys": ["ctrl+pagedown", "x"], "action": "pane.zoom"}
+                ]}));
+                ws.keys = Keymap::from_server(&map, &ws.actions);
+            })
+            .unwrap();
+        press(cx, "enter", 1);
+        press(cx, "ctrl-pagedown", 1);
+        press(cx, "f6", 0);
+    });
+}
+
+#[test]
 fn activity_uses_the_winning_shortcut_and_respects_each_surface() {
     let map = ServerKeymap::parse(&json!({"bindings": [
         {"keys": ["ctrl+[KeyY]"], "action": "client.palette.toggle"},

@@ -57,6 +57,45 @@ fn fixture(name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut TestApp))
 }
 
 #[::core::prelude::v1::test]
+fn a_returning_pane_needs_a_new_selection_in_its_window() {
+    with_hold_test_at(module_path!(), "a_returning_pane_needs_a_new_selection_in_its_window", |owner, app| {
+        let TabWindow { rt, mut messages, mut peer, presenter, surface, focus } = pane_window_move(owner, app);
+        admit(app, owner, split_float_view(2, ALT, true));
+        reply(&rt, &mut peer, &mut messages, owner, app, surface, &focus, json!({"revision": 2}));
+        drain(app, owner);
+        tab_key(app, presenter, "f5", 71, false);
+        tab_release(app, presenter, "f5", 71);
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f5", "press"), (ALT, "f5", "release")]));
+
+        admit(app, owner, split_float_view(3, TARGET, false));
+        admit(app, owner, split_float_view(4, ALT, true));
+        tab_key(app, presenter, "f6", 72, false);
+        assert!(rt.block_on(keys_sent(&mut peer)).is_empty());
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, _, _| {
+                    let (tx, mut jobs) = ordered_queue::channel();
+                    ws.ordered_tx = Some(tx);
+                    ws.with_surface(surface, |ws| {
+                        assert!(ws.surface.presenter_pane_focus.as_ref().unwrap().needs_reselection);
+                        ws.focus_presented_pane(ALT);
+                    })
+                    .unwrap();
+                    let Ordered::Focus { completed: Some(choice), .. } = jobs.try_recv().unwrap() else {
+                        panic!("expected a new pane choice")
+                    };
+                    choice.finish_revision(Ok(Some(4)));
+                })
+                .unwrap();
+        });
+        tab_key(app, presenter, "f6", 72, true);
+        tab_release(app, presenter, "f6", 72);
+        tab_key(app, presenter, "f7", 73, false);
+        assert_eq!(rt.block_on(keys_sent(&mut peer)), key_list(&[(ALT, "f7", "press")]));
+    });
+}
+
+#[::core::prelude::v1::test]
 fn refused_forwarded_press_cannot_repeat() {
     fixture("refused_forwarded_press_cannot_repeat", |owner, app| {
         let (_rt, _peer, mut ordered) = app.update(|cx| {
