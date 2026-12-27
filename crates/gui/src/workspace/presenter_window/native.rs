@@ -277,7 +277,8 @@ impl PresenterWindow {
         // A delayed IME commit must not acquire a new target after blur or reconnection.
         self.composition = self.composition.take().map(|_| None);
         self.marked = None;
-        self.empty_preedit = EmptyPreedit::Idle;
+        // XKB sends a completing key-down before the text callback.
+        self.empty_preedit = if self.composition.is_some() { EmptyPreedit::NextKey } else { EmptyPreedit::Idle };
         self.shortcuts = commands::Shortcuts::default();
     }
 

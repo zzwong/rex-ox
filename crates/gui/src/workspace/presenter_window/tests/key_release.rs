@@ -255,6 +255,16 @@ fn a_pane_window_does_not_retarget_an_ime_commit_after_reconnect() {
             presenter
                 .update(cx, |this, window, cx| {
                     assert!(!this.suspended && this.input_target(cx).is_some());
+                    let mut keystroke = Keystroke::parse("e").unwrap();
+                    keystroke.key_char = Some("é".into());
+                    this.key_down(
+                        &KeyDownEvent { keystroke, is_held: false, prefer_character_input: true },
+                        window,
+                        cx,
+                    );
+                    this.replace_text_in_range(None, "é", window, cx);
+                    this.replace_and_mark_text_in_range(None, "´", None, window, cx);
+                    this.clear_input();
                     this.replace_text_in_range(None, "é", window, cx);
                     this.replace_text_in_range(None, "x", window, cx);
                 })

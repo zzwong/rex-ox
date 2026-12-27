@@ -189,8 +189,10 @@ impl Workspace {
                 AgentRoute::Apply => {}
             }
         }
-        if matches!(decl.field, "inactive_content_opacity" | "inactive_surface_opacity") {
-            // Steps and legacy fade modes depend on the opacities at commit time.
+        if matches!(decl.kind, crate::setting_actions::Kind::Toggle { .. })
+            || matches!(decl.field, "cursor_shader" | "inactive_content_opacity" | "inactive_surface_opacity")
+        {
+            // An explicit set can match this window and still differ from standalone Settings.
             let mut applied = Ok(());
             let saved = crate::settings::Settings::update_committed(|committed| {
                 applied = decl.apply(committed, value.as_ref());

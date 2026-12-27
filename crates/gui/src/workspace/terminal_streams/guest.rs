@@ -46,6 +46,12 @@ pub(super) fn dial(
     let ctl = ctl.clone();
     let (session, block) = (session.to_owned(), block.to_owned());
     Some(Box::pin(async move {
+        // Standalone Settings can revoke pairing while this workspace still has an older snapshot.
+        let committed = tokio::task::spawn_blocking(crate::settings::Settings::read_committed).await.ok()?.ok()?;
+        if !crate::settings::direct_panes_enabled(committed.direct_panes) {
+            return None;
+        }
+        ctl.info_on_connection(epoch).ok()?;
         let mut helper = Helper { socket, pid, name, drivers: JoinSet::new() };
         let (device, pid) = helper.device().await?;
         let payload = json!({"session_id":session,"block_id":block,"device_id":device});
