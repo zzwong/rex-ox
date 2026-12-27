@@ -11,6 +11,8 @@ releases, see [stable recipe pins][pins].
 
 ### Added
 
+- In `rex-gui`, use **Close Port Forward…** to find and stop a port forward in the current window.
+
 - Turn on **Settings > Remote Hosts > Direct terminal connections** in `rex-gui` to try receiving remote terminal output from the pane host. **Local connection receipt** shows which route opened. See [Remote terminal output](docs/desktop-app.md#remote-terminal-output) for pairing requirements and fallback.
 
 ### Changed

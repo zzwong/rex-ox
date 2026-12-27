@@ -2443,13 +2443,18 @@ as Secretive; here a custom socket covers those.
 **Forward Port…**, in the palette, reaches a port on the server's machine
 from this one, as `ssh -L` does, over any kind of host the server supports
 tunnels on. It lists the ports the focused pane's programs listen on and
-also accepts a typed port or `host:port`. The palette has a Stop row for
-each running forward. In **Settings > Remote Hosts > Edit Host**, the
-**Forwards** section lists the host's forwards across windows and lets you
-remove them or add a forward to a port on the server's loopback address. This
-machine listens on `127.0.0.1`, on the same port when it's free and on a free
-one otherwise. Forwards end when the window that started them closes or
-changes host, and aren't remembered.
+also accepts a typed port or `host:port`. This machine listens on
+`127.0.0.1`, on the same port when it's free and on a free one otherwise.
+
+**Close Port Forward…** (`client.host.close_port_forward`) lists only the
+forwards running in this window. Filter by the local address or the server
+destination, then choose **Stop Forwarding**. Typing a port only filters
+the list. **Forward Port…** also includes the same **Stop Forwarding** rows.
+
+In **Settings > Remote Hosts > Edit Host**, the **Forwards** section lists
+the host's forwards across windows and lets you remove them or add a forward
+to a port on the server's loopback address. Forwards end when the window
+that started them closes or changes host, and aren't remembered.
 
 ### Start Server on an SSH host
 
@@ -2719,7 +2724,7 @@ without its arguments.
 | Source | Ordinary Remote Control | Script questions | `rex open` (r25+) |
 | --- | --- | --- | --- |
 | You, in the window | Set host permissions, **Startup command** and **Links that open apps**; send input, copy and paste, confirm transfers, switch hosts and start forwards. | Open, answer or dismiss a question. Allow future questions with a host setting or the notice for an unsaved attachment. | Approve or cancel requests that ask. |
-| An allowed host, with **Remote Control** on | Change exposed settings such as appearance, link gestures and **SSH agent** selection, but not the grants, **Startup command** or **Links that open apps**. **Send Key** and text **Paste into Pane** target the focused pane; **Copy from Pane** and copy-mode yank actions (**Yank Copy Mode Selection**, **Yank to End of Line in Copy Mode**) can write the clipboard. Upload and download are refused; **Insert File…** opens a local chooser. Host actions stay on the sending server; **Forward Port…** opens a picker, not a tunnel. | Needs its own **Allow script questions** permission. It can ask, not grant itself permission or answer the question. | A Rex CLI on the server's Unix socket can open an HTTP(S) link without asking, including a same-session forward for a loopback link. A sign-in forward, which listens on a port the request names, always asks. Remote files always ask. |
+| An allowed host, with **Remote Control** on | Change exposed settings such as appearance, link gestures and **SSH agent** selection, but not the grants, **Startup command** or **Links that open apps**. **Send Key** and text **Paste into Pane** target the focused pane; **Copy from Pane** and copy-mode yank actions (**Yank Copy Mode Selection**, **Yank to End of Line in Copy Mode**) can write the clipboard. Upload and download are refused; **Insert File…** opens a local chooser. Host actions stay on the sending server. **Forward Port…** and **Close Port Forward…** open pickers. Only you can choose a forward to start or stop there. | Needs its own **Allow script questions** permission. It can ask, not grant itself permission or answer the question. | A Rex CLI on the server's Unix socket can open an HTTP(S) link without asking, including a same-session forward for a loopback link. A sign-in forward, which listens on a port the request names, always asks. Remote files always ask. |
 | An unallowed host, or **Remote Control** off | No ordinary actions, including input, transfers, clipboard actions or navigation. | Can still ask if independently allowed; otherwise the question is declined. | Remote links ask before opening or forwarding a port. Remote files always ask. On This Computer, the CLI must belong to the window's user. |
 | Terminal output | Cannot invoke actions. OSC 52 can write, not read, the clipboard from the focused pane in the active window with no blocking overlay. A link needs a local gesture and follows the terminal link policy. | Only a control request can ask a question. | Printed links and escape sequences cannot create an open request or a forward. |
 | A stale connection | Deferred dispatch rechecks the window, host grant and destination; replies stay on the original socket. | Expired or stale calls are dropped. Answers recheck permission and stay on the original socket. Switching sessions on the same connection keeps the question. | Checks the connection and session again before acting on approval and before opening. If a link skipped the question, the host must still be allowed. The server must accept the reply before the desktop opens the target. |

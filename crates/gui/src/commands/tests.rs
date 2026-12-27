@@ -53,6 +53,7 @@ const MAC: &[(&str, &str)] = &[
     ("client.host.disconnect", "Disconnect Host…"),
     ("client.host.connect", "Connect Host…"),
     ("client.host.forward_port", "Forward Port…"),
+    ("client.host.close_port_forward", "Close Port Forward…"),
     // Tab
     ("client.tab.new", "New Tab"),
     ("client.tab.close", "Close Tab"),
@@ -455,6 +456,7 @@ fn palette_keeps_ellipses_on_rows_that_ask_for_input() {
             "Disconnect Host…",
             "Remove Host…",
             "Forward Port…",
+            "Close Port Forward…",
             "New Session on Host…",
             "Go to Directory…",
             "Go to Anything…",
@@ -795,6 +797,7 @@ fn palette_rows_are_unchanged() {
         "Disconnect Host…",
         "Remove Host…",
         "Forward Port…",
+        "Close Port Forward…",
         "New Session",
         "New Session on Host…",
         "New Tab",
@@ -1044,6 +1047,17 @@ fn palette_rows_are_unchanged() {
     }
     let titles: Vec<_> = items.iter().map(|i| i.title.as_str()).collect();
     assert_eq!(titles, expected);
+}
+
+#[::core::prelude::v1::test]
+fn close_port_forward_has_its_own_unbound_shortcut() {
+    let id = "client.host.close_port_forward";
+    let entry = by_shortcut(id).unwrap();
+    assert_eq!(entry.name, Some(id));
+    assert!(entry.row && !entry.repeats);
+    assert_eq!(shortcut_command(id), Some(Command::ClosePortForward));
+    let shortcut = crate::settings::default_shortcuts().into_iter().find(|e| e.id == id).unwrap();
+    assert!(shortcut.default_keys.is_empty());
 }
 
 #[::core::prelude::v1::test]

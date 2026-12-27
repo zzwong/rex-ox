@@ -127,8 +127,7 @@ pub enum Action {
     Forward(String, u16),
     ForwardHint(crate::forward::Stamp, crate::forward::Listener),
     RefreshForwardHints(EntityId),
-    /// Stop the forward through this tunnel block.
-    StopForward(String),
+    StopForward(EntityId, crate::forward::Running),
     /// Remove one of an action's keys.
     ClearShortcut(String, String),
     EditStatus(ActivityKind, StatusEdit),
@@ -312,7 +311,7 @@ pub struct Palette {
     tailnet_load: Option<crate::tailnet::TailnetRequest>,
     /// A key the shortcut step refused, shown under its list until the next try.
     key_error: Option<crate::keycaps::Message>,
-    /// Forward Port's suggestions and running forwards.
+    /// Both port pickers track running forwards. Only Forward Port reads listeners.
     pub forward: Option<crate::forward::Picker>,
     /// Something the rows are built from may have changed since they were.
     pub stale: bool,
@@ -1159,6 +1158,16 @@ impl Workspace {
             return;
         }
         match &action {
+            Action::StopForward(input, forward) => {
+                // A forward can expire or be replaced between Enter and this frame.
+                self.sync_forward_picker(cx);
+                if self.palette.as_ref().is_some_and(|p| {
+                    p.input.entity_id() == *input && p.chosen_item().is_some_and(|item| item.action == action)
+                }) {
+                    self.after_palette_closed(window, cx, |ws, _, cx| ws.stop_forward(&forward.block, cx));
+                }
+                return;
+            }
             Action::RefreshForwardHints(input) => {
                 self.refresh_forward_hints(*input, cx);
                 return;
@@ -1322,8 +1331,7 @@ impl Workspace {
                 self.set_session_name(&id, SessionName::Generated(binding));
             }
             Action::Forward(host, port) => self.start_forward(host, port, cx),
-            Action::ForwardHint(..) | Action::RefreshForwardHints(_) => unreachable!(),
-            Action::StopForward(block) => self.stop_forward(&block, cx),
+            Action::ForwardHint(..) | Action::RefreshForwardHints(_) | Action::StopForward(..) => unreachable!(),
             Action::RestartServer(target) => self.restart_server(target, window, cx),
             Action::Transfer(choice) => {
                 if let Some(page) = transfer {
@@ -1723,12 +1731,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(p) = self.palette_input(cx) else { return };
-        let held_tab_session = held
-            && (matches!(p.mode, Mode::MoveTabToSession(_))
+        let held_picker = held
+            && (matches!(p.mode, Mode::MoveTabToSession(_) | Mode::ClosePortForward)
                 || (!secondary
-                    && p.chosen_item()
-                        .is_some_and(|item| item.action == Action::Run(Command::MoveTabToChosenSession))));
-        if held_tab_session
+                    && p.chosen_item().is_some_and(|item| {
+                        matches!(item.action, Action::Run(Command::MoveTabToChosenSession | Command::ClosePortForward))
+                    })));
+        if held_picker
             || (p.prompt.is_some() && !crate::workspace::script_questions::enter_allowed(p.opened, now, held))
         {
             return;

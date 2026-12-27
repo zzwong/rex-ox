@@ -346,6 +346,14 @@ fn registry() -> Vec<Entry> {
                 "port forward forwarding tunnel localhost open browser ssh -L local remote host",
             )
             .shortcut("client.host.forward_port"),
+        row("Close Port Forward…", Command::ClosePortForward)
+            .session()
+            .named("client.host.close_port_forward")
+            .with_search_metadata(
+                "Host",
+                "port forward forwarding tunnel close stop disable remove end kill cancel unforward",
+            )
+            .shortcut("client.host.close_port_forward"),
         row("New Session", Command::NewSession)
             .app()
             .named("session.new")
@@ -1369,6 +1377,7 @@ fn command_icon(entry: &Entry) -> IconName {
             RenameSession | RenameTab | RenamePane => IconName::Pencil,
             AddRemoteHost => IconName::Server,
             ForwardPort => IconName::Plug,
+            ClosePortForward => IconName::X,
             NewSession => crate::icons::NEW_SESSION,
             NewTab => crate::icons::NEW_TAB,
             NewWindow => crate::icons::NEW_WINDOW,
