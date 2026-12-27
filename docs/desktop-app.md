@@ -533,9 +533,11 @@ center below the pane header after a brief delay without resizing the terminal.
 ## Remote terminal output
 
 By default, terminal output goes through the workspace server, even when a
-pane runs on another machine. To try a data connection to the pane host,
-start `rex-gui` with `REX_OX_DIRECT_PANES=1`. This can start pairing on the
-pane host and use Rex's network relays. It does not pair a device. Only
+pane runs on another machine. To try the pane host automatically for new
+streams, turn on **Settings > Remote Hosts > Direct terminal connections**.
+This can start pairing on the pane host and use Rex's network relays.
+It does not pair a device. Your choice overrides `REX_OX_DIRECT_PANES=1`.
+Existing streams keep their current route until they close. Only
 terminal output takes this route. Input, pane ownership and layout still go
 through the workspace server. `rex-tui` keeps its usual connection.
 

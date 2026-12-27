@@ -181,6 +181,10 @@ const SCRIPT_QUESTIONS_ENDPOINT: &str = "script_questions_endpoint";
 const LOCAL_ALLOW_SCRIPT_QUESTIONS: &str = "local_allow_script_questions";
 const SCRIPT_QUESTIONS_IDENTITY: &str = "script_questions_identity";
 
+pub(crate) fn direct_panes_enabled(preference: Option<bool>) -> bool {
+    preference.unwrap_or_else(|| std::env::var_os("REX_OX_DIRECT_PANES").is_some_and(|value| value == "1"))
+}
+
 pub const DEFAULT_ORIGIN: &str = "https://rex.superlogical.com";
 pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=64.0;
 /// Points one step of the terminal font size stepper moves.
@@ -252,6 +256,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "custom_schemes",
     "cycle_visible_sessions",
     "developer_mode",
+    "direct_panes",
     "dock_badge",
     "done_rule",
     "download_updates_automatically",
@@ -421,6 +426,7 @@ pub struct Settings {
     pub check_for_updates_automatically: bool,
     /// None follows the default recorded by this copy's installer.
     pub download_updates_automatically: Option<bool>,
+    pub direct_panes: Option<bool>,
     pub install_updates_automatically: bool,
 
     // Server
@@ -602,6 +608,7 @@ impl Default for Settings {
 
             check_for_updates_automatically: true,
             download_updates_automatically: None,
+            direct_panes: None,
             install_updates_automatically: false,
 
             client_label: String::new(),
@@ -775,6 +782,7 @@ impl Settings {
         if let Some(value) = v.get("check_for_updates_automatically") {
             s.check_for_updates_automatically = value.as_bool() == Some(true);
         }
+        s.direct_panes = v.get("direct_panes").map(|value| value.as_bool() == Some(true));
         let downloads = v.get("download_updates_automatically");
         let consent = v["install_updates_automatically"].as_bool() == Some(true);
         let paired = consent && downloads.is_some_and(|value| value == PAIRED_DOWNLOAD);

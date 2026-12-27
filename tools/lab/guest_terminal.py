@@ -38,9 +38,7 @@ def run(args, interrupt):
             path = alpha.dir / 'paint.jsonl'
             path.touch(mode=0o600)
             events = Events(path)
-            env = alpha.env
-            alpha.env = lambda **kw: env(**kw, REX_OX_DIRECT_PANES=int(args.guest))
-            smoke.open_gui({'onboarded': True}, terminal_trace=path)
+            smoke.open_gui({'onboarded': True, 'direct_panes': args.guest}, terminal_trace=path)
             smoke.bounds.wait_for('toolbar-new-tab')
             smoke.focus_main_window()
             if remote:

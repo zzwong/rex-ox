@@ -207,10 +207,13 @@ impl Workspace {
             let _guard = rt.enter();
             let receipt = StreamBinding::for_pane(pane.host().is_some());
             receipts.bind_stream(&receipt);
-            let guest = pane.host().and_then(|_| {
-                let host_id = pane.raw()["host_id"].as_str().filter(|id| !id.trim().is_empty())?;
-                guest::dial(&ctl, control.endpoint(), displayed.shown_id(), block, host_id)
-            });
+            let guest = pane
+                .host()
+                .filter(|_| crate::settings::direct_panes_enabled(self.settings.direct_panes))
+                .and_then(|_| {
+                    let host_id = pane.raw()["host_id"].as_str().filter(|id| !id.trim().is_empty())?;
+                    guest::dial(&ctl, control.endpoint(), displayed.shown_id(), block, host_id)
+                });
             let cancel = stream::spawn_routed(
                 ctl,
                 control.endpoint().to_owned(),

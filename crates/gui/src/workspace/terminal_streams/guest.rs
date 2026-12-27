@@ -19,9 +19,6 @@ use tokio::{net::UnixStream, task::JoinSet};
 mod tests;
 
 pub(super) fn dial(ctl: &Control, server: &str, session: &str, block: &str, host: &str) -> Option<GuestDial> {
-    if std::env::var_os("REX_OX_DIRECT_PANES").as_deref()? != "1" {
-        return None;
-    }
     let epoch = ctl.connection();
     if !GUEST_TERMINAL.contains(ctl.info_on_connection(epoch).ok()?.revision) {
         return None;

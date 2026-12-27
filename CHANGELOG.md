@@ -11,7 +11,7 @@ releases, see [stable recipe pins][pins].
 
 ### Added
 
-- Start `rex-gui` with `REX_OX_DIRECT_PANES=1` to try receiving remote terminal output from the pane host. **Local connection receipt** shows which route opened. See [Remote terminal output](docs/desktop-app.md#remote-terminal-output) for pairing requirements and fallback.
+- Turn on **Settings > Remote Hosts > Direct terminal connections** in `rex-gui` to try receiving remote terminal output from the pane host. **Local connection receipt** shows which route opened. See [Remote terminal output](docs/desktop-app.md#remote-terminal-output) for pairing requirements and fallback.
 
 ### Changed
 

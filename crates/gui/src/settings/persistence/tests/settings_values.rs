@@ -599,6 +599,22 @@ fn removed_keys_survive_a_save_untouched() {
 }
 
 #[test]
+fn direct_panes_preserves_an_explicit_opt_out_and_never_coerces_invalid_values_to_true() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut base = Settings::default();
+    assert_eq!(base.direct_panes, None);
+    for enabled in [true, false] {
+        let changed = Settings { direct_panes: Some(enabled), ..base.clone() };
+        changed.save_changes_to_path(&base, &path).unwrap();
+        base = Settings::load_from_path(&path);
+        assert_eq!(base.direct_panes, Some(enabled));
+        assert_eq!(crate::settings::direct_panes_enabled(base.direct_panes), enabled);
+    }
+    assert_eq!(Settings::parse(r#"{"direct_panes":"true"}"#).direct_panes, Some(false));
+}
+
+#[test]
 fn changing_one_half_of_legacy_extended_undo_preserves_the_other() {
     use crate::settings::ClosePolicy;
     let dir = tempfile::tempdir().unwrap();

@@ -444,6 +444,7 @@ impl Settings {
             self.check_for_updates_automatically != def.check_for_updates_automatically,
             json!(self.check_for_updates_automatically),
         );
+        set_or_remove(map, "direct_panes", self.direct_panes.is_some(), json!(self.direct_panes));
         set_or_remove(
             map,
             "download_updates_automatically",

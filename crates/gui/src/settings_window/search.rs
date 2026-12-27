@@ -502,6 +502,8 @@ pub const ROWS: &[Row] = &[
     row(REMOTE_HOSTS, None, "Shared Home Hosts", "Hosts shared between machines, with Sync Now and its status"),
     row(REMOTE_HOSTS, None, "This Computer", "Allow script questions or allow remote control for each host"),
     row(REMOTE_HOSTS, None, "Add Remote Host", "Add a Rex server reached over the network, or by socket path"),
+    row(REMOTE_HOSTS, None, "Direct terminal connections", "Receive terminal output from the pane host")
+        .with_keywords(&["guest", "pairing", "relay", "remote pane", "route"]),
     row(REMOTE_HOSTS, Some("SSH"), "SSH agent", "Where ssh finds keys for ssh:// hosts"),
     row(REMOTE_HOSTS, Some("SSH"), "Agent socket", "The path to a custom agent's socket"),
     row(REMOTE_HOSTS, Some("SSH"), "Agent status", "Whether the agent answers, and with how many keys"),

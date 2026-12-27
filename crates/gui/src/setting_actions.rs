@@ -1614,6 +1614,7 @@ pub const NO_ACTION: &[(&str, &str)] = &[
     ("confirm_multiline_paste", "a script that can request a paste must not disable its confirmation"),
     ("longer_undo", "only local Settings can shorten the time to recover closed work"),
     ("check_for_updates_automatically", "turns release checks on or off"),
+    ("direct_panes", "only local Settings can authorize guest pairing for terminal output"),
     ("download_updates_automatically", "only local Settings can authorize background downloads"),
     ("install_updates_automatically", "only local Settings can authorize unattended installation"),
     ("client_label", "the Mac app declares no action for its client label"),

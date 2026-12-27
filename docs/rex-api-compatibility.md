@@ -1732,7 +1732,7 @@ empty 70 seconds after each close.
 
 ## Guest terminal streams
 
-`REX_OX_DIRECT_PANES=1` lets `rex-gui` try a guest stream for a terminal
+**Direct terminal connections** lets `rex-gui` try a guest stream for a terminal
 whose view reports both `host` and `host_id`. The server ID scopes key
 reuse within the connected client. The host list never supplies a dial
 address. `rex-tui` does not request guest admission.
