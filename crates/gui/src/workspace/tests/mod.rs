@@ -473,7 +473,7 @@ pub(super) async fn accept_test_stream_as<S: tokio::io::AsyncRead + tokio::io::A
     accept_test_stream_with_revision(stream, resumed, max_message_bytes, client, API_REVISION).await
 }
 
-async fn accept_test_stream_with_revision<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+pub(super) async fn accept_test_stream_with_revision<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     stream: S,
     resumed: bool,
     max_message_bytes: usize,

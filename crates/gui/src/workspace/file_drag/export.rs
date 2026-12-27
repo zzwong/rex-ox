@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn the_visible_name_and_folder_must_be_unambiguous() {
         let reply = json!({"items":[{"name":"notes", "kind":"file", "path":"/lab/folder/notes"}]});
-        let check = |line, title, reply| {
+        let check = |line, title, reply: &Value| {
             let rows = BrowserRows::new(line, title).unwrap();
             candidate(reply, &rows, Some(Path::new("/lab"))).is_some()
         };

@@ -17,7 +17,7 @@ use super::*;
 use crate::workspace::{
     Attachments, Msg, ordered_queue,
     tests::{
-        TestPeer, accept_test_peer_with_revision, accept_test_stream,
+        TestPeer, accept_test_peer_with_revision, accept_test_stream_with_revision,
         drag_resize::{down, input, motion, up},
         install_test_mirror, install_test_terminal_control, open_test_workspace, replace_test_terminal_stream,
         script_question_keys::dispatch_key,
@@ -79,7 +79,8 @@ fn with_peer(name: &str, revision: u64, local: bool, test: impl FnOnce(&mut Lab<
                 let endpoint = format!("unix://{}", path.display());
                 let listener = UnixListener::bind(path).unwrap();
                 let (ctl, peer) = tokio::join!(Control::connect(&endpoint), async {
-                    accept_test_stream(listener.accept().await.unwrap().0, false).await
+                    let stream = listener.accept().await.unwrap().0;
+                    accept_test_stream_with_revision(stream, false, 1_048_576, "fixture", revision).await
                 });
                 let (ctl, events) = ctl.unwrap();
                 return (ctl, events, Peer::Unix(peer), endpoint);
@@ -916,9 +917,8 @@ fn clicks_and_small_moves_send_the_same_reports_as_an_older_server() {
 
 #[::core::prelude::v1::test]
 fn stable_revision_31_never_arms_a_native_export() {
-    with_lab("stable_revision_31_never_arms_a_native_export", 31, |lab| {
+    with_peer("stable_revision_31_never_arms_a_native_export", 31, true, |lab| {
         lab.native = true;
-        lab.set(0, "creator_name", json!("com.superlogical.fs"));
         lab.app.set_file_drag_result(lab.window.into(), true);
         let (writes, lookups) = reports(lab, 10);
         assert_eq!((writes.len(), lookups), (10, 0));
