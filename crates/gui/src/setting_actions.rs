@@ -1290,6 +1290,12 @@ pub static DECLS: &[Decl] = &[
         }),
     },
     switch(
+        toggle!("client.setting.terminal.advanced_fonts.smoothing", "Font Smoothing", smoothing),
+        "Enable Terminal Font Smoothing",
+        "Disable Terminal Font Smoothing",
+    )
+    .with_search_metadata("Settings", "terminal text antialiasing aliased pixels font smoothing setting preference"),
+    switch(
         toggle!("client.setting.terminal.advanced_fonts.ligatures", "Ligatures", ligatures),
         "Enable Terminal Font Ligatures",
         "Disable Terminal Font Ligatures",
@@ -1311,6 +1317,12 @@ pub static DECLS: &[Decl] = &[
         "Settings",
         "font-style-bold font-style-italic disable bold italic upright both neither setting preference",
     ),
+    switch(
+        toggle!("client.setting.terminal.advanced_fonts.synthesize", "Force Bold and Italic Styles", synthesize),
+        "Enable Force Bold and Italic Styles",
+        "Disable Force Bold and Italic Styles",
+    )
+    .with_search_metadata("Settings", "terminal font synthesize faux bold italic missing styles setting preference"),
     Decl {
         name: FALLBACK_FONTS,
         title: "Fallback Fonts",

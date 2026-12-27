@@ -254,6 +254,8 @@ pub(super) fn test_metrics(cell_w: f32, line_h: f32) -> Metrics {
         char_spacing_unit: crate::settings::CharacterSpacingUnit::Percent,
         base: crate::typeset::Base { weight: 400, bold: false, italic: false },
         ligatures: false,
+        synthesize: false,
+        smoothing: true,
         bold_italic: crate::settings::RenderBoldItalic::Both,
         bold_weight: None,
         pad_x: 10.0,

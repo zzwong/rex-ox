@@ -43,7 +43,7 @@ impl EnumLabel for SelectionColorSource {
 impl SettingsWindow {
     /// A row with a switch that runs `flip`.
     #[allow(clippy::too_many_arguments)]
-    fn switch_row(
+    pub(super) fn switch_row(
         &self,
         label: &str,
         id: &'static str,

@@ -721,7 +721,7 @@ impl SettingsWindow {
         sw
     }
 
-    pub fn render_page(&self, page: &Page, theme: &Theme, step: Pixels, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_page(&self, page: &Page, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         match *page {
             Page::Section(Section::Server) => self.render_server_page(theme, cx),
             Page::Section(Section::General) => self.render_general_page(theme, cx),
@@ -733,9 +733,9 @@ impl SettingsWindow {
             Page::Section(Section::Notifications) => self.render_notifications_page(theme, cx),
             Page::Section(Section::RemoteHosts) => self.render_remote_hosts_page(theme, cx),
             Page::Section(Section::Developer) => self.render_developer_page(theme, cx),
-            Page::Tabs => self.render_tabs_subpage(theme, step, cx),
+            Page::Tabs => self.render_tabs_subpage(theme, crate::toolbar::stack_step(window), cx),
             Page::Panes => self.render_panes_subpage(theme, cx),
-            Page::AdvancedFont => self.render_advanced_font_subpage(theme, cx),
+            Page::AdvancedFont => self.render_advanced_font_subpage(theme, window.text_system(), cx),
             Page::NotificationEvent(kind) => self.render_notification_event_subpage(kind, theme, cx),
         }
     }

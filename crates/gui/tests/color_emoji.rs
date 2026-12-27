@@ -178,6 +178,27 @@ fn selects_the_drawable_database_face_and_only_classifies_color_glyphs() {
 }
 
 #[test]
+fn glyph_options_split_monochrome_ink_from_color_on_the_same_face() {
+    let ts = system(&[LATIN, ALTERNATE]);
+    let regular = ts.font_id(&font("Weight Test")).unwrap();
+    let (face, emoji) = shape(&ts, regular, "🙂");
+    assert_eq!(shape(&ts, regular, "★").0, face);
+    let options = gpui_kit::GlyphOptions { aliased: true, slant_if_upright: true, ..Default::default() };
+    let font_id = ts.font_with_options(regular, options);
+    let text = "★🙂★";
+    let line = ts.layout_line(text, px(40.), &[FontRun { len: text.len(), font_id }]);
+    assert_eq!(line.runs.len(), 3);
+    assert_eq!(line.runs[0].font_id, line.runs[2].font_id);
+    assert_ne!(line.runs[0].font_id, face);
+    let color = &line.runs[1];
+    assert_eq!(color.font_id, face);
+    assert!(color.glyphs[0].is_emoji);
+    for scale in [1., 1.5] {
+        assert_eq!(render(&ts, face, &emoji, scale), render(&ts, face, &color.glyphs[0], scale));
+    }
+}
+
+#[test]
 fn retries_automatic_fallback_when_the_first_color_face_has_no_usable_glyph() {
     let ts = system(&[LATIN, REJECTED, SYMBOLS]);
     let id = ts.font_id(&font("Weight Test")).unwrap();

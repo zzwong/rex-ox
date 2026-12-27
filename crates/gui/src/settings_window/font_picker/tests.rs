@@ -51,6 +51,46 @@ fn font_preview_positions_follow_terminal_spacing_and_row_pitch() {
 }
 
 #[test]
+fn preview_and_terminal_share_glyph_options_without_changing_the_grid() {
+    use gpui_kit::PlatformTextSystem;
+    use gpui_wgpu::CosmicTextSystem;
+
+    use crate::settings::{FontStyle, RenderBoldItalic};
+
+    let system = Arc::new(CosmicTextSystem::new_without_system_fonts("Lilex"));
+    let bytes: &[u8] = include_bytes!("../../../tests/fixtures/regular-only-test.ttf");
+    system.add_fonts(vec![std::borrow::Cow::Borrowed(bytes)]).unwrap();
+    let ts = WindowTextSystem::new(Arc::new(TextSystem::new(system)));
+    let mut cache = None;
+    let mut span = preview_spans(&Theme::kiln()).find(|(_, s)| s.look.bold && s.look.italic).unwrap().1;
+    span.text = "mm".into();
+    span.cells = 2;
+    span.starts = vec![0, 1];
+    let base = Settings { font_family: Some("Lilex".into()), ..Default::default() };
+    let grid = preview_metrics(&mut cache, &ts, &base);
+    let mut draw = |settings: &Settings| {
+        let m = preview_metrics(&mut cache, &ts, settings);
+        assert_eq!((m.line_h, m.cell_w), (grid.line_h, grid.cell_w));
+        let line = set_span(&span, &m, span.look.color(), &ts);
+        assert_eq!(line.width(), grid.cell_w * 2.);
+        assert_eq!(line.runs[0].glyphs[1].position.x, grid.cell_w);
+        line.runs[0].font_id
+    };
+    let plain = draw(&base);
+    assert_eq!(ts.resolve_font(&grid.font), plain);
+    let enabled = Settings { synthesize: true, ..base.clone() };
+    let both = draw(&enabled);
+    let bold = draw(&Settings { render_bold_italic: RenderBoldItalic::BoldOnly, ..enabled.clone() });
+    let italic = draw(&Settings { render_bold_italic: RenderBoldItalic::ItalicOnly, ..enabled.clone() });
+    assert_eq!(std::collections::HashSet::from([plain, both, bold, italic]).len(), 4);
+    assert_eq!(draw(&Settings { render_bold_italic: RenderBoldItalic::Neither, ..enabled.clone() }), plain);
+    assert_eq!(draw(&Settings { bold_weight: Some(700), ..enabled.clone() }), italic);
+    assert_eq!(draw(&Settings { font_style: FontStyle::BoldItalic, ..enabled.clone() }), plain);
+    assert_ne!(draw(&Settings { smoothing: false, ..enabled.clone() }), both);
+    assert_eq!(draw(&base), plain);
+}
+
+#[test]
 fn font_preview_preserves_sample_cells_and_ligature_spans() {
     let spans: Vec<_> = preview_spans(&Theme::kiln()).collect();
     // At 680 px the sample has room for 32 default-width cells at the 18 pt preview cap.

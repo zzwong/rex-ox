@@ -1206,7 +1206,15 @@ fn text_run(span: &Span, m: &Metrics, c: Hsla) -> TextRun {
 
 /// `span` shaped in its look, with each glyph on its cell.
 pub(crate) fn set_span(span: &Span, m: &Metrics, c: Hsla, ts: &WindowTextSystem) -> ShapedLine {
-    let mut line = ts.shape_line(span.text.clone().into(), m.size, &[text_run(span, m, c)], None);
+    let run = text_run(span, m, c);
+    let options = GlyphOptions {
+        // Only an automatic increase over the chosen base face can need extra weight.
+        bold_from: (m.synthesize && m.bold_weight.is_none() && run.font.weight > m.font.weight)
+            .then_some(m.font.weight),
+        slant_if_upright: m.synthesize && span.look.italic && m.bold_italic.italic() && !m.base.italic,
+        aliased: !m.smoothing,
+    };
+    let mut line = ts.shape_line_with_options(span.text.clone().into(), m.size, &[run], None, options);
     let mut layout = LineLayout {
         font_size: line.font_size,
         width: line.width,
@@ -1654,7 +1662,8 @@ fn paint_preedit(
         underline: None,
         strikethrough: None,
     };
-    let line = window.text_system().shape_line(text.into(), m.size, &[run], None);
+    let options = GlyphOptions { aliased: !m.smoothing, ..Default::default() };
+    let line = window.text_system().shape_line_with_options(text.into(), m.size, &[run], None, options);
     let bounds = preedit_bounds(at, pane, line.width.ceil().max(m.cell_w), m.line_h);
     window.paint_quad(fill(bounds, color(theme.accent)));
     let _ = line.paint(bounds.origin, m.line_h, TextAlign::Left, None, window, cx);

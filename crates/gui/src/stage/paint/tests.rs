@@ -13,6 +13,71 @@ use crate::{
 };
 
 #[test]
+fn terminal_masks_and_ui_text_use_separate_tiles_in_one_window() {
+    use std::{borrow::Cow, sync::Arc};
+
+    use gpui_kit::{AppContext, Context, IntoElement, PlatformTextSystem, Render, TextAlign, TextRun, Window, canvas};
+    use gpui_wgpu::CosmicTextSystem;
+
+    use crate::{
+        marks::test_scene::SceneProbe,
+        stage::Metrics,
+        term::{Look, Span},
+    };
+
+    struct Samples;
+    impl Render for Samples {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            canvas(
+                |_, _, _| (),
+                |_, (), window, cx| {
+                    let mut m = Metrics::measure(window.text_system(), "Lilex", 20., &Settings::default());
+                    let look =
+                        Look { fg: 0xffffff, bold: true, italic: true, faint: false, underline: false, strike: false };
+                    let span = Span { col: 0, cells: 1, text: "m".into(), starts: vec![0], look, wide: false };
+                    let ui = TextRun { len: 1, font: m.font.clone(), color: look.color(), ..Default::default() };
+                    for i in 0..6 {
+                        let ts = window.text_system();
+                        let line = if i == 0 || i == 5 {
+                            ts.shape_line("m".into(), m.size, std::slice::from_ref(&ui), None)
+                        } else {
+                            m.synthesize = i >= 3;
+                            m.smoothing = i % 2 == 1;
+                            super::set_span(&span, &m, look.color(), ts)
+                        };
+                        let origin = point(px(8. + i as f32 * 32.), px(8.));
+                        line.paint(origin, m.line_h, TextAlign::Left, None, window, cx).unwrap();
+                    }
+                },
+            )
+        }
+    }
+
+    let renderer = Arc::new(CosmicTextSystem::new_without_system_fonts("Lilex"));
+    let bytes: &[u8] = include_bytes!("../../../tests/fixtures/regular-only-test.ttf");
+    renderer.add_fonts(vec![Cow::Borrowed(bytes)]).unwrap();
+    let probe = SceneProbe::default();
+    let mut app = probe.app_with_text_system(renderer);
+    let window = app.open_window(size(px(200.), px(48.)), |_, cx| cx.new(|_| Samples)).unwrap();
+    for scale in [1., 1.25, 2.] {
+        app.simulate_window_scale_factor_change(window.into(), scale);
+        app.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let mut glyphs = probe.capture(window).glyphs;
+            glyphs.sort_by(|a, b| a.bounds.left().as_f32().total_cmp(&b.bounds.left().as_f32()));
+            assert_eq!(glyphs.len(), 6);
+            assert_eq!(glyphs[0].tile, glyphs[1].tile);
+            assert_eq!(glyphs[0].tile, glyphs[5].tile);
+            assert!(glyphs[3].bounds.size.width > glyphs[1].bounds.size.width);
+            for i in 1..=4 {
+                assert!(glyphs[1..i].iter().all(|g| g.tile != glyphs[i].tile));
+            }
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn window_fade_switch_and_activation_apply_on_the_first_paint_with_motion_off() {
     let mut spring = Spring::new(0.0, Feel::Quick);
     let now = Instant::now();

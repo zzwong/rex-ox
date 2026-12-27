@@ -17,6 +17,26 @@ A scale change clears the window cache. Removing a glyph or resetting the
 atlas marks its tiles invalid. The window consumes that flag before drawing
 again. Reading atlas statistics leaves the flag intact.
 
+## Terminal glyph options
+
+**Force bold and italic styles** and **Font smoothing** affect terminal
+spans and the Settings sample. IME preedit text follows smoothing only.
+`WindowTextSystem::shape_line_with_options` keeps the requested weight
+and style in the layout key even when the primary face lacks them.
+Listed and automatic fallbacks can satisfy the request independently.
+
+After shaping, the Linux renderer compares the selected weight with the
+base weight in the same family and style. It keeps native increases,
+including a variable weight capped below the requested weight. When needed,
+it widens strokes horizontally and shears upright masks about the baseline.
+With smoothing off, it requests alpha coverage and thresholds it at 128.
+These operations change raster bounds and pixels, not advances or grid
+positions. Color emoji and the private icon face bypass them.
+
+Each distinct mask gets a drawable `FontId` before GPUI looks up raster
+bounds or atlas tiles. Unchanged ink reuses the original ID. Switching
+options needs no cache flush and leaves ordinary UI text unchanged.
+
 ## Reproducing the comparison
 
 Build the baseline and candidate in release mode with `--features terminal-bench`

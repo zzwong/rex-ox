@@ -348,7 +348,7 @@ pub const ROWS: &[Row] = &[
         TERMINAL,
         None,
         "Advanced font settings",
-        "Preview, character spacing, ligatures, bold and italic, fallback fonts",
+        "Preview, character spacing, ligatures, bold and italic, smoothing, fallback fonts",
     ),
     row(TERMINAL, Some("Colors"), "Improve text contrast", "Adjust unreadable text against its background"),
     row(TERMINAL, Some("Colors"), "Force theme palette for text", "Map text colors to the nearest theme color"),
@@ -450,8 +450,10 @@ pub const ROWS: &[Row] = &[
         Page::AdvancedFont,
         None,
         "Force bold and italic styles",
-        "Faux styles for fonts without native faces; not on Linux yet",
+        "Synthesize missing bold and italic styles for terminal text",
     ),
+    row(Page::AdvancedFont, None, "Font smoothing", "Smooth the edges of terminal text")
+        .with_keywords(&["antialiasing"]),
     row(
         Page::AdvancedFont,
         None,

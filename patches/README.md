@@ -112,6 +112,10 @@ Its unit tests cover both tree items and buttons with all three property values.
     private face and a character filter before first layout. It exposes the
     private font ID so terminal paint can fit its icons without changing the
     grid. Apply with renderer entry 16.
+11. `gpui-0.3.0-glyph-options.patch` lets one shaped line request glyph
+    synthesis and binary coverage. Non-default options get a platform font
+    ID before the layout cache lookup. Apply after core entry 10 and with
+    renderer entry 17.
 
 ## Linux platform
 
@@ -292,6 +296,15 @@ which has no 0.3.0 revision. The patch series is:
     Apply after renderer entry 15 and GPUI core entry 10. Run
     `cargo test --locked -p rex-gui --bin rex-gui terminal_icons::tests`.
     Remove both patches when GPUI offers an equivalent private fallback.
+17. `gpui_renderer_wgpu-0.3.0-glyph-options.patch` resolves missing styles
+    per Linux face after fallback and variable weight selection. It keys
+    raster bounds and atlas tiles by the effective mask, and keeps native
+    ink, color emoji and private icons on their original IDs. Apply after
+    renderer entry 16 and GPUI core entry 11. Run
+    `cargo test --locked -p rex-gui --test variable_font --test color_emoji`
+    and `cargo test --locked -p rex-gui --bin rex-gui`. Remove both patches
+    when GPUI supports per-line synthesis and aliased text with the same
+    fallback and cache behavior.
 
 The `gpui-base` fork stops caret timers in inactive windows and reports
 disabled and read-only states on the editor's accessibility node. The frame

@@ -848,6 +848,29 @@ fn a_switch_flips_without_a_value_and_a_number_still_asks() {
     assert!(asks("client.setting.interface.panes.headers") && !asks("client.setting.nothing"));
 }
 
+#[test]
+fn terminal_glyph_actions_toggle_and_save_independent_overrides() {
+    let actions = crate::actions::ClientActions::new();
+    let mut s = Settings::parse(r#"{"synthesize":"yes","smoothing":0}"#);
+    assert!(!s.synthesize && s.smoothing);
+    for (key, default) in [("synthesize", false), ("smoothing", true)] {
+        let name = format!("client.setting.terminal.advanced_fonts.{key}");
+        let decl = find(&name).unwrap();
+        assert_eq!(crate::commands::by_shortcut(&name).unwrap().scope, Scope::App);
+        assert_eq!(decl.schema()["properties"]["value"]["type"], "boolean");
+        assert!(s.to_json().get(key).is_none());
+        assert!(actions.command(&name, Some(&json!({"value": "false"}))).is_none());
+        for args in [None, Some(json!({"value": !default}))] {
+            let Some(Command::Setting(id, value)) = actions.command(&name, args.as_ref()) else { panic!("{name}") };
+            assert_eq!(id, name);
+            decl.apply(&mut s, value.as_ref()).unwrap();
+            assert_eq!(s.to_json()[key], !default);
+            s = Settings::parse(&s.to_json().to_string());
+        }
+    }
+    assert!(s.synthesize && !s.smoothing);
+}
+
 #[::core::prelude::v1::test]
 fn tint_with_theme_flips_or_takes_an_explicit_boolean() {
     let name = "client.setting.interface.appearance.tint";
