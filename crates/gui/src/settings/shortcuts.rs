@@ -133,6 +133,7 @@ const SPECS: &[Spec] = &[
             ("client.host.disconnect", &[]),
             ("client.host.connect", &[]),
             ("client.host.forward_port", &[]),
+            ("client.host.close_port_forward", &[]),
         ],
     ),
     (

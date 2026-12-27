@@ -96,7 +96,7 @@ fn ordinary_options(cx: &App, restart: Option<window_state::Record>) -> (WindowO
     let shadow = if cx.compositor_name() == "X11" { 2.0 * crate::chrome::WINDOW_SHADOW } else { 0.0 };
     // X11 measures the minimum against the CSD buffer; reserve the shared shadow on both sides
     // so its visible frame matches Wayland's 720 × 524 minimum.
-    let minimum = size(px(720. + shadow), px(524. + shadow));
+    let minimum = size(px(window_state::MIN_FRAME_WIDTH + shadow), px(524. + shadow));
     let launch = window_state::Launch::new(cx, minimum, restart);
     let options =
         WindowOptions { window_bounds: Some(launch.bounds), window_min_size: Some(minimum), ..window_options(cx) };

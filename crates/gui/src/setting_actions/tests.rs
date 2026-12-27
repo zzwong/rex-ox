@@ -93,7 +93,7 @@ fn linux_extra_keys(name: &str) -> &'static [&'static str] {
 fn mac_enum_values_and_old_local_keys_decode_to_local_settings() {
     let actions = crate::actions::ClientActions::new();
     let mac = mac_choice_enums();
-    assert_eq!(mac.len(), 23);
+    assert_eq!(mac.len(), 24);
     for (name, mac_keys) in mac {
         let d = find(&name).unwrap();
         let local_keys = mac_keys.iter().map(|key| expected_local_key(&name, key));
@@ -114,6 +114,41 @@ fn mac_enum_values_and_old_local_keys_decode_to_local_settings() {
             }
         }
         assert_eq!(actions.command(&name, Some(&json!({"value": format!("{}x", mac_keys[0])}))), None, "{name}");
+    }
+}
+
+#[test]
+fn window_width_action_only_controls_showing_and_hiding_the_sidebar() {
+    let name = "client.setting.interface.window.window_width";
+    let actions = crate::actions::ClientActions::new();
+    let entry = actions.entry(name).unwrap();
+    assert_eq!(entry.scope, Scope::App);
+    assert_eq!(
+        actions.args_schema(entry),
+        Some(json!({
+            "type": "object", "properties": {"value": {"type": "boolean"}}, "additionalProperties": false
+        }))
+    );
+    let decl = find(name).unwrap();
+    let mut settings = Settings::parse(r#"{"sidebar_width":301.5,"preserve_sidebar_width":false}"#);
+    assert!(settings.preserve_window_width);
+    assert!(settings.to_json().get("preserve_window_width").is_none());
+    for (args, expected) in [
+        (None, false),
+        (Some(json!({})), true),
+        (Some(json!({"value":true})), true),
+        (Some(json!({"value":false})), false),
+    ] {
+        let Some(Command::Setting(id, value)) = actions.command(name, args.as_ref()) else { panic!("{args:?}") };
+        assert_eq!(id, name);
+        decl.apply(&mut settings, value.as_ref()).unwrap();
+        settings = Settings::parse_json(&settings.to_json());
+        assert_eq!(settings.preserve_window_width, expected);
+        assert!(!settings.preserve_sidebar_width);
+        assert_eq!(settings.sidebar_width, 301.5);
+    }
+    for args in [json!({"value":"false"}), json!({"value":null}), json!({"reset":true})] {
+        assert_eq!(actions.command(name, Some(&args)), None);
     }
 }
 
@@ -657,6 +692,26 @@ fn new_session_default_folder_action_is_refused_by_remote_control() {
         check(&payload, &shown, &crate::actions::ClientActions::new(), true),
         Err(Refusal::new(Code::Refused, "Change New Session Default Folder from the workspace or Settings."))
     );
+}
+
+#[test]
+fn show_window_sets_or_toggles_only_the_launch_preference() {
+    let name = "client.setting.interface.launch.show_window";
+    let actions = crate::actions::ClientActions::new();
+    assert_eq!(actions.entry(name).unwrap().scope, Scope::App);
+    assert_eq!(actions.command(name, None), Some(Command::Setting(name, None)));
+    assert_eq!(actions.command(name, Some(&json!({"value": false}))), Some(Command::Setting(name, Some(json!(false)))));
+    assert_eq!(actions.command(name, Some(&json!({"value": "false"}))), None);
+    let decl = find(name).unwrap();
+    let base = Settings { reopen_last_session: false, ..Settings::default() };
+    let mut settings = base.clone();
+    decl.apply(&mut settings, None).unwrap();
+    assert_eq!(settings, Settings { show_window_on_launch: false, ..base.clone() });
+    assert_eq!(decl.rows(&Keymap::default(), &settings)[0].title, "Enable Show Window on Launch");
+    decl.apply(&mut settings, Some(&json!(false))).unwrap();
+    assert!(!settings.show_window_on_launch);
+    decl.apply(&mut settings, Some(&json!(true))).unwrap();
+    assert_eq!(settings, base);
 }
 
 #[::core::prelude::v1::test]
@@ -1230,6 +1285,7 @@ fn change_rows_say_what_each_setting_is_now() {
     let tail = |title: &str| rows.iter().find(|i| i.title == title).and_then(|i| i.tail.clone());
     assert_eq!(tail("Change Window Opacity").as_deref(), Some("80%"));
     assert_eq!(tail("Change Terminal Font Size").as_deref(), Some("14 pt"));
+    assert_eq!(tail("Change Cursor Shader").as_deref(), Some("Warp"));
     assert_eq!(tail("Change SSH Agent Socket").as_deref(), Some("SSH_AUTH_SOCK"));
     assert_eq!(tail("Change Inactive Pane Fade").as_deref(), Some("Surface & Content"));
     assert_eq!(tail("Selection Foreground").as_deref(), Some("Theme"));
@@ -1354,6 +1410,35 @@ fn last_tab_closing_action_offers_both_behaviors() {
         d.apply(&mut s, None).unwrap();
         assert_eq!(s.last_tab_closing, expected);
     }
+}
+
+#[test]
+fn cursor_shader_cycles_in_published_order_without_changing_the_switch() {
+    let shader = find("client.setting.terminal.cursor.shader").unwrap();
+    let toggle = find("client.setting.terminal.cursor.shaders").unwrap();
+    let keys = &mac_choice_enums()[shader.name];
+    assert_eq!(shader.bindable_values(), *keys);
+    assert!(row_asks(shader.name));
+    let mut s = Settings::default();
+    for (idx, key) in keys.iter().enumerate() {
+        assert_eq!(s.cursor_shader.key(), key);
+        assert!(!s.cursor_trail);
+        let choices = shader.values(&s);
+        assert_eq!(choices.len(), keys.len());
+        for (i, item) in choices.iter().enumerate() {
+            assert_eq!(item.current, i == idx);
+            assert_eq!(item.action, Action::Run(Command::Setting(shader.name, Some(json!(keys[i])))));
+        }
+        assert_eq!(choices[idx].title, s.cursor_shader.label());
+        toggle.apply(&mut s, None).unwrap();
+        assert!(s.cursor_trail);
+        assert_eq!(s.cursor_shader.key(), key);
+        toggle.apply(&mut s, None).unwrap();
+        shader.apply(&mut s, None).unwrap();
+    }
+    assert_eq!(s.cursor_shader.key(), "warp");
+    assert!(shader.apply(&mut s, Some(&json!("unknown"))).is_err());
+    assert_eq!(s, Settings::default());
 }
 
 #[::core::prelude::v1::test]

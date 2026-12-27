@@ -102,6 +102,8 @@ fn open_slot<'a>(forwards: impl ExactSizeIterator<Item = Option<OpenKey<'a>>>, k
 /// A forward running, as the palette lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Running {
+    incarnation: u64,
+    connection: Option<u64>,
     pub block: String,
     pub local: String,
     pub target: String,
@@ -165,13 +167,7 @@ impl Picker {
                 },
             );
         }
-        for r in self.running.iter().filter(|r| q.is_empty() || r.local.contains(q) || r.target.contains(q)) {
-            items.push(Item {
-                detail: Some(format!("{} on the server", r.target)),
-                glyph: Glyph::Icon(IconName::X),
-                ..Item::new(&format!("Stop Forwarding {}", r.local), Action::StopForward(r.block.clone()))
-            });
-        }
+        items.extend(self.stop_rows(q));
         if q.is_empty() && self.can_refresh() {
             items.push(Item {
                 glyph: Glyph::Icon(IconName::RotateCcw),
@@ -179,6 +175,15 @@ impl Picker {
             });
         }
         items
+    }
+
+    pub fn stop_rows(&self, query: &str) -> impl Iterator<Item = Item> {
+        let q = query.trim();
+        self.running.iter().filter(move |r| r.local.contains(q) || r.target.contains(q)).map(|r| Item {
+            detail: Some(format!("{} on the server", r.target)),
+            glyph: Glyph::Icon(IconName::X),
+            ..Item::new(&format!("Stop Forwarding {}", r.local), Action::StopForward(self.stamp.input, r.clone()))
+        })
     }
 }
 
@@ -214,10 +219,17 @@ impl Workspace {
 
     /// The forwards running, for the palette.
     pub fn running_forwards(&self) -> Vec<Running> {
+        let (incarnation, connection) = (self.incarnation(), self.forward_connection());
         self.forwards
             .iter()
             .map(|f| &f.tunnel)
-            .map(|f| Running { block: f.block.clone(), local: f.local.to_string(), target: f.target.clone() })
+            .map(|f| Running {
+                incarnation,
+                connection,
+                block: f.block.clone(),
+                local: f.local.to_string(),
+                target: f.target.clone(),
+            })
             .collect()
     }
 
@@ -230,20 +242,31 @@ impl Workspace {
             let connection = self.path_browser_connection(&session, &block)?;
             Some(Target { server: self.endpoint().to_owned(), connection, session, block })
         });
+        self.init_forward_picker(Mode::Forward, target, cx);
+    }
+
+    pub(crate) fn open_close_forward_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(Mode::ClosePortForward, window, cx);
+        self.init_forward_picker(Mode::ClosePortForward, None, cx);
+    }
+
+    fn init_forward_picker(&mut self, mode: Mode, target: Option<Target>, cx: &mut Context<Self>) {
         let running = self.running_forwards();
-        let Some(p) = self.palette.as_mut() else { return };
+        let Some(p) = self.palette.as_mut().filter(|p| p.mode == mode) else { return };
         let input = p.input.entity_id();
         p.forward = Some(Picker::new(input, target, running));
         p.refilter(cx);
-        self.refresh_forward_hints(input, cx);
+        if mode == Mode::Forward {
+            self.refresh_forward_hints(input, cx);
+        }
     }
 
     fn forward_picker(&self) -> Option<&Picker> {
-        self.palette.as_ref().filter(|p| p.mode == Mode::Forward)?.forward.as_ref()
+        self.palette.as_ref().filter(|p| matches!(p.mode, Mode::Forward | Mode::ClosePortForward))?.forward.as_ref()
     }
 
     fn forward_picker_mut(&mut self) -> Option<&mut Picker> {
-        self.palette.as_mut().filter(|p| p.mode == Mode::Forward)?.forward.as_mut()
+        self.palette.as_mut().filter(|p| matches!(p.mode, Mode::Forward | Mode::ClosePortForward))?.forward.as_mut()
     }
 
     fn forward_target_current(&self, target: &Target) -> bool {

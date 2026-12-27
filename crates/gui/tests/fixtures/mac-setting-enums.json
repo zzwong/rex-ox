@@ -17,6 +17,7 @@
   "client.setting.terminal.colors.bold_bright": ["off", "always", "light_themes", "dark_themes"],
   "client.setting.terminal.cursor.blink": ["off", "slow", "normal", "fast", "custom"],
   "client.setting.terminal.cursor.style": ["block", "bar", "underline"],
+  "client.setting.terminal.cursor.shader": ["warp", "sweep", "comet", "blaze", "blaze_tapered", "blaze_no_trail", "rainbow", "gradient", "frozen"],
   "client.setting.terminal.selection.foreground": ["theme", "cell_foreground", "cell_background"],
   "client.setting.terminal.selection.background": ["theme", "cell_foreground", "cell_background"],
   "client.setting.terminal.links.custom_schemes": ["ask", "always", "never"],

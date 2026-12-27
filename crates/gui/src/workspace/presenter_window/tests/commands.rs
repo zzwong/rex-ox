@@ -8,6 +8,8 @@ mod directional_focus;
 mod directional_hold;
 #[path = "lent_close.rs"]
 mod lent_close;
+#[path = "shortcut_context.rs"]
+mod shortcut_context;
 #[path = "terminal_only.rs"]
 mod terminal_only;
 

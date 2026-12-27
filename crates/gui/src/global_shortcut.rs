@@ -196,12 +196,13 @@ fn dispatch(activation: Activation, token: String, cx: &mut App) {
     let open = workspace_windows(cx);
     let handle =
         visibility_target(active, &cx.global::<DesktopShortcut>().recent, &open, |w| visibility_workspace(w, cx));
-    if let Some(handle) = handle {
+    let opening = handle.is_none();
+    if let Some(handle) = handle.or_else(|| crate::activation::background::show(cx)) {
         let _ = handle.update(cx, |_, w, cx| {
             if !activation.current(cx) {
                 return;
             }
-            if w.is_window_active() {
+            if !opening && w.is_window_active() {
                 w.minimize_window();
             } else {
                 request_focus(activation, token, w, None, cx);

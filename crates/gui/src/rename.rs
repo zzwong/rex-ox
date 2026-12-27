@@ -133,7 +133,7 @@ impl Workspace {
         // otherwise they're edited in the toolbar.
         let in_sidebar = self.settings.toolbar_layout.has_sidebar();
         if in_sidebar && !matches!(target, Target::Pane(_)) {
-            self.sidebar_open = true;
+            self.set_sidebar_open(true);
             if matches!(target, Target::Tab(_)) {
                 let shown = self.shown_id().to_owned();
                 self.sidebar_state.expand(&shown);

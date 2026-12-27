@@ -122,6 +122,26 @@ fn quick_terminal_is_local_only_before_target_and_argument_validation() {
 }
 
 #[::core::prelude::v1::test]
+fn close_port_forward_only_opens_a_picker_for_the_shown_session() {
+    let action = "client.host.close_port_forward";
+    assert_eq!(ClientActions::new().entry(action).unwrap().scope, Scope::Session);
+    assert_eq!(
+        shown_and_check(json!({"action": action, "session_id": "s1", "block_id": "b2"})),
+        run(Command::ClosePortForward, None)
+    );
+    assert_eq!(
+        shown_and_check(json!({"action": action, "session_id": "s2"})),
+        refusal(Code::Refused, "This window doesn't show session \"s2\".")
+    );
+    for args in [json!({"block_id": "dial"}), json!({"port": 8080}), json!({"host": "example.invalid"})] {
+        assert_eq!(
+            shown_and_check(json!({"action": action, "session_id": "s1", "args": args})),
+            refusal(Code::Refused, "client.host.close_port_forward takes no arguments.")
+        );
+    }
+}
+
+#[::core::prelude::v1::test]
 fn showing_a_pane_in_a_window_resolves_only_within_the_shown_session() {
     let action = crate::commands::SHOW_PANE_WINDOW_ACTION;
     assert_eq!(ClientActions::new().entry(action).unwrap().scope, Scope::Session);

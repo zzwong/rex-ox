@@ -165,6 +165,24 @@ impl Fixture {
         ws.forward_port_event(connection, seq, &event);
     }
 
+    fn install_forward(&mut self, ws: &mut Workspace, block: &str, port: u16) {
+        let start = self.rt.spawn(tunnel::start(
+            self.ctl.clone(),
+            self.ctl.connection(),
+            ws.endpoint().to_owned(),
+            ws.shown_id().to_owned(),
+            "example.invalid",
+            port,
+            0,
+        ));
+        let list = self.expect_method("block_creator.list");
+        self.reply(&list, 0, json!({"creators":[{"flavors":[{"flavor":tunnel::DIAL}]}]}));
+        let create = self.expect_method("session.new_block");
+        self.reply(&create, 0, json!({"block_id":block}));
+        let tunnel = self.rt.block_on(start).unwrap().unwrap();
+        ws.forwards.push(Forward { tunnel, open: None });
+    }
+
     fn assert_read_only(&mut self, ws: &Workspace) {
         while let Some(r) = self.next(Duration::from_millis(75)) {
             self.answer_session_list(&r);
@@ -205,6 +223,104 @@ fn stored() -> String {
     full["processes"] = json!([{"pid":1,"name":"écoute"}]);
     full["ports"][1]["pid"] = json!(1);
     full.to_string()
+}
+
+#[::core::prelude::v1::test]
+fn close_port_forward_filters_running_rows_without_scanning_or_starting() {
+    with_test_workspace(
+        module_path!(),
+        "close_port_forward_filters_running_rows_without_scanning_or_starting",
+        |template, app| {
+            let (workspace, mut peer) = Fixture::open(&template, app);
+            workspace
+                .update(app, |ws, window, cx| {
+                    ws.command_in(Command::ClosePortForward, window, cx);
+                    assert_eq!(ws.palette.as_ref().unwrap().mode, Mode::ClosePortForward);
+                    assert!(ws.forward_picker().unwrap().target.is_none());
+                    peer.event(ws, "b1", 1, snapshot(&[("127.0.0.1", 8080)]));
+                    let filter =
+                        |ws: &mut Workspace, query: String, window: &mut Window, cx: &mut Context<Workspace>| {
+                            let p = ws.palette.as_mut().unwrap();
+                            p.input.update(cx, |i, cx| i.set_value(query, window, cx));
+                            p.refilter(cx);
+                        };
+                    for query in ["", "8080", "example.invalid:8080"] {
+                        filter(ws, query.into(), window, cx);
+                        assert_eq!(chosen(ws), None);
+                        ws.palette_accept(window, cx);
+                        ws.run_pending(window, cx);
+                    }
+                    peer.assert_read_only(ws);
+
+                    peer.install_forward(ws, "dial-a", 8080);
+                    peer.install_forward(ws, "dial-b", 9000);
+                    ws.sync_forward_picker(cx);
+                    assert_eq!(chosen(ws), None, "an arriving forward must not arm Enter");
+                    let running = ws.running_forwards();
+                    let input = ws.palette.as_ref().unwrap().input.entity_id();
+                    filter(ws, " 8080 ".into(), window, cx);
+                    assert_eq!(chosen(ws), Some(Action::StopForward(input, running[0].clone())));
+                    for query in [running[1].local.clone(), running[1].target.clone()] {
+                        filter(ws, query, window, cx);
+                        assert_eq!(chosen(ws), Some(Action::StopForward(input, running[1].clone())));
+                    }
+                    let row = ws.palette.as_ref().unwrap().chosen_item().unwrap();
+                    assert_eq!(row.title, format!("Stop Forwarding {}", running[1].local));
+                    assert_eq!(row.detail.as_deref(), Some("example.invalid:9000 on the server"));
+                    ws.palette_enter_at(false, true, std::time::Instant::now(), window, cx);
+                    ws.run_pending(window, cx);
+                    assert_eq!(ws.running_forwards(), running, "holding Enter cannot choose a forward");
+                    ws.palette_accept(window, cx);
+                    ws.run_pending(window, cx);
+                    assert!(ws.palette.is_none());
+                    assert_eq!(ws.running_forwards(), [running[0].clone()]);
+                    let close = peer.expect_method("block.close");
+                    assert_eq!(close["payload"], json!({"block_id":"dial-b", "session_id":"fixture"}));
+                    peer.reply(&close, 0, Value::Null);
+                    while let Some(request) = peer.next(Duration::from_millis(75)) {
+                        peer.answer_session_list(&request);
+                    }
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn close_port_forward_rejects_stale_rows_and_replaced_pickers() {
+    with_test_workspace(
+        module_path!(),
+        "close_port_forward_rejects_stale_rows_and_replaced_pickers",
+        |template, app| {
+            let (workspace, mut peer) = Fixture::open(&template, app);
+            workspace
+                .update(app, |ws, window, cx| {
+                    peer.install_forward(ws, "dial-a", 8080);
+                    peer.install_forward(ws, "dial-b", 9000);
+                    ws.command_in(Command::ClosePortForward, window, cx);
+                    ws.palette_accept(window, cx);
+                    ws.dismiss_palette(window, cx);
+                    ws.command_in(Command::ClosePortForward, window, cx);
+                    ws.run_pending(window, cx);
+                    assert_eq!(ws.forwards.len(), 2);
+
+                    ws.palette_accept(window, cx);
+                    ws.forwards.remove(0);
+                    ws.run_pending(window, cx);
+                    assert_eq!(chosen(ws), None, "the next row cannot inherit the selection");
+                    ws.palette.as_mut().unwrap().move_selection(1);
+                    assert!(matches!(chosen(ws), Some(Action::StopForward(_, r)) if r.block == "dial-b"));
+                    ws.palette_accept(window, cx);
+                    crate::workspace::tests::reinstall_test_control_at_accepted_epoch(ws);
+                    ws.run_pending(window, cx);
+                    assert_eq!(chosen(ws), None, "a matching block on a new control is a different destination");
+                    assert_eq!(ws.running_forwards()[0].block, "dial-b");
+                    ws.forwards.clear();
+                    peer.assert_read_only(ws);
+                })
+                .unwrap();
+        },
+    );
 }
 
 #[::core::prelude::v1::test]
@@ -745,13 +861,15 @@ fn refresh_coalesces_events_and_reports_incomplete_and_failed_reads() {
                         ws.sync_forward_picker(cx);
                         let p = ws.palette.as_mut().unwrap().forward.as_mut().unwrap();
                         p.running.push(Running {
+                            incarnation: 1,
+                            connection: Some(1),
                             block: "dial".into(),
                             local: "127.0.0.1:8010".into(),
                             target: "127.0.0.2:8010".into(),
                         });
                         assert_eq!(p.list.message(), Some(message));
                         assert_eq!(p.rows("[::1]:9000")[0].action, Action::Forward("::1".into(), 9000));
-                        assert_eq!(p.rows("")[0].action, Action::StopForward("dial".into()));
+                        assert_eq!(p.rows("")[0].action, Action::StopForward(p.stamp.input, p.running[0].clone()));
                     }
                     for (code, message) in [
                         ("unsupported_method", "This server can't list listeners for this pane."),

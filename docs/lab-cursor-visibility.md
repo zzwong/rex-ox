@@ -14,7 +14,8 @@ they are.
 | **Blink speed** | same | **Off**, **Slow** (750 ms), **Normal** (530 ms, default), **Fast** (300 ms) or **Custom**. The time is the half period: how long the cursor stays lit, then dark. |
 | **Blink interval** | same, shown for **Custom** | 100 to 2000 ms in steps of 50. |
 | **Force style** | same | Ignores a program's request for another shape. Off by default. |
-| **Cursor shaders** | same | `cursor_trail`. Draws a short smear behind the cursor when it jumps. Off by default, and drawn only while motion is on. The **Shader** row below it is disabled with "Not on Linux yet". |
+| **Cursor shaders** | same | `cursor_trail`. Shows an effect when the cursor changes cells. Off by default. Requires motion. |
+| **Shader** | same | `cursor_shader`. Chooses one of [nine cursor effects](desktop-app.md#cursor-effects). **Warp** is the default. |
 | **Cursor** and **Cursor Text** | the theme editor, or `cursor-color` and `cursor-text` in a Ghostty theme | The fill, and the color of the character under a block. Without a **Cursor Text** value the character takes the terminal background. |
 
 There is no control for the thickness of a bar or underline, or for how the
@@ -286,9 +287,8 @@ These are not done, and each needs its own decision.
   60 Hz would take nine paints for each flip: 2 idle paints per second
   become about 18. That fails the bar of no extra idle redraws, and keys
   already reach the screen in 2.2 ms with or without blinking, so there is
-  no latency to win. **Cursor shaders** (a short smear when the cursor
-  jumps) is the one existing animation. It is off by default, gated on
-  motion, and was not measured here.
+  no latency to win. **Cursor shaders** only animates cell changes. The
+  study did not measure these effects.
 - **A cursor thickness or weight setting.** Every size measured, from 2
   pixels on a 15 pixel cell to 4 pixels on an 82 pixel cell, was fully
   visible at the theme's contrast. A proportional default (above) is the

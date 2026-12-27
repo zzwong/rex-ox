@@ -12,6 +12,7 @@ use ashpd::{
         Session,
         global_shortcuts::{Activated, Deactivated, GlobalShortcuts, NewShortcut},
     },
+    enumflags2::BitFlags,
     zbus::{self, Connection, fdo},
     zvariant::{OwnedObjectPath, OwnedValue, Value},
 };
@@ -99,6 +100,10 @@ impl Preference {
         Self { path, disabled_at: Mutex::new(None) }
     }
 
+    fn opted_in(&self) -> bool {
+        self.path.as_ref().is_some_and(|p| p.is_file())
+    }
+
     pub(super) fn disable(&self, revision: u64) {
         let mut disabled_at = self.disabled_at.lock().unwrap();
         if disabled_at.is_none_or(|previous| previous < revision) {
@@ -112,6 +117,10 @@ impl Preference {
         let disabled_at = self.disabled_at.lock().unwrap();
         if disabled_at.is_some_and(|previous| previous >= revision) {
             return false;
+        }
+        // A startup grant must never recreate an opt-in removed by another process.
+        if revision == 0 {
+            return self.opted_in();
         }
         remember(self.path.as_deref(), true);
         true
@@ -137,7 +146,7 @@ type Slots = [Slot; 2];
 
 impl Slot {
     fn new(preference: Arc<Preference>) -> Self {
-        let committed = preference.path.as_ref().is_some_and(|p| p.is_file());
+        let committed = preference.opted_in();
         Self { preference, revision: 0, wanted: committed, committed, active: false }
     }
 
@@ -194,6 +203,21 @@ fn apply(
     }
 }
 
+async fn acquire_owner(connection: &Connection, restoring: bool) -> Result<()> {
+    let bus = fdo::DBusProxy::new(connection).await?;
+    // Subscribe first so an exit between RequestName and its reply cannot strand the waiter.
+    let mut acquired = bus.receive_name_acquired_with_args(&[(0, OWNER)]).await?;
+    let flags = if restoring { BitFlags::empty() } else { fdo::RequestNameFlags::DoNotQueue.into() };
+    match bus.request_name(OWNER.try_into()?, flags).await? {
+        fdo::RequestNameReply::InQueue => {
+            acquired.next().await.context("Lost the desktop shortcut ownership request.")?;
+        }
+        fdo::RequestNameReply::Exists => bail!("Another instance of Rex Ox is using the desktop shortcut."),
+        fdo::RequestNameReply::PrimaryOwner | fdo::RequestNameReply::AlreadyOwner => (),
+    }
+    Ok(())
+}
+
 async fn run_ready<F: Future<Output = Result<GlobalShortcuts>> + Send>(
     mut requests: UnboundedReceiver<Request>,
     events: UnboundedSender<Event>,
@@ -226,9 +250,8 @@ async fn run_ready<F: Future<Output = Result<GlobalShortcuts>> + Send>(
                 let parent = match parent_window { Some(rx) => rx.await.unwrap_or(None), None => None };
                 if owner.is_none() {
                     let c = open().await?.connection().clone();
-                    c.request_name_with_flags(OWNER, fdo::RequestNameFlags::DoNotQueue.into())
-                        .await
-                        .context("Another instance of Rex Ox is using the desktop shortcut.")?;
+                    let restoring = slots.iter().all(|s| !s.wanted || s.committed);
+                    acquire_owner(&c, restoring).await?;
                     owner = Some(c);
                 }
                 let p = open().await?;
@@ -368,6 +391,17 @@ async fn listen(
     slots: &mut Slots,
     events: &UnboundedSender<Event>,
 ) -> Result<()> {
+    // The previous owner may have turned off either shortcut before releasing the name.
+    for action in Action::ALL {
+        let slot = &mut slots[action as usize];
+        if slot.wanted && slot.revision == 0 && !slot.preference.opted_in() {
+            slot.committed = false;
+            slot.off(action, action.purpose(), events);
+        }
+    }
+    if !slots.iter().any(|s| s.wanted) {
+        return Ok(());
+    }
     let mut owner = p.receive_owner_changed().await?;
     let session = attempt.session.insert(
         p.create_session(Default::default()).await.context("The desktop could not create a shortcut session.")?,

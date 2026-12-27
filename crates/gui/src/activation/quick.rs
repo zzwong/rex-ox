@@ -3,7 +3,7 @@ use crate::quick_terminal::{self, Trigger};
 
 pub(crate) fn publish_quick(handle: WindowHandle<Workspace>, rt: &tokio::runtime::Handle, cx: &mut App) -> Result<()> {
     let Some(scope) = cx.try_global::<Windows>().map(|w| w.scope.clone()) else { return Ok(()) };
-    let entry = listen(&scope, Endpoint::Quick, handle, rt, cx)?;
+    let entry = listen(&scope, Endpoint::Quick, move || Some(handle), rt, cx)?;
     cx.global_mut::<Windows>().quick = Some((handle.window_id(), entry));
     Ok(())
 }

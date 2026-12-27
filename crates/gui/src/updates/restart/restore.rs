@@ -121,7 +121,7 @@ pub(super) fn capture(cx: &mut App, current: Option<&Settings>, consent: UndoCon
                 {
                     return Err(Blocked::Host);
                 }
-                Ok(Target::new(host, ws.shown_id(), window_state::Record::capture(window, cx)))
+                Ok(Target::new(host, ws.shown_id(), window_state::Record::capture(ws, window, cx)))
             })
             .map_err(|_| Blocked::OtherWindows)??;
         windows.push(target);

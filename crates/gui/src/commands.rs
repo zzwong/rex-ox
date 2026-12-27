@@ -346,6 +346,14 @@ fn registry() -> Vec<Entry> {
                 "port forward forwarding tunnel localhost open browser ssh -L local remote host",
             )
             .shortcut("client.host.forward_port"),
+        row("Close Port Forward…", Command::ClosePortForward)
+            .session()
+            .named("client.host.close_port_forward")
+            .with_search_metadata(
+                "Host",
+                "port forward forwarding tunnel close stop disable remove end kill cancel unforward",
+            )
+            .shortcut("client.host.close_port_forward"),
         row("New Session", Command::NewSession)
             .app()
             .named("session.new")
@@ -866,6 +874,7 @@ fn registry() -> Vec<Entry> {
         set(App, "client.setting.terminal.cursor.blink"),
         set(App, "client.setting.terminal.cursor.interval"),
         set(App, "client.setting.terminal.cursor.shaders"),
+        set(App, "client.setting.terminal.cursor.shader"),
         set(App, "client.setting.interface.panes.density"),
         set(App, "client.setting.interface.splits_focus.autobalance"),
         set(App, "client.setting.interface.splits_focus.focus_follows_mouse"),
@@ -897,11 +906,13 @@ fn registry() -> Vec<Entry> {
         set(App, "client.setting.notifications.activity.each_process"),
         set(App, "client.setting.interface.window.back_forward_buttons"),
         set(App, "client.setting.interface.window.sidebar_text_size"),
+        set(App, "client.setting.interface.window.window_width"),
         set(App, "client.setting.interface.window.sidebar_swipe"),
         set(App, "client.setting.interface.gestures.use_gestures"),
         set(App, "client.setting.interface.keyboard_trackpad.use_gestures"),
         set(App, "client.setting.interface.animation.style"),
         set(App, "client.setting.interface.launch.reopen_last_session"),
+        set(App, "client.setting.interface.launch.show_window"),
         set(App, "client.setting.interface.pane_padding.program_background"),
         set(App, "client.setting.interface.active_panes.fade"),
         set(App, "client.setting.interface.active_panes.fade_amount"),
@@ -1369,6 +1380,7 @@ fn command_icon(entry: &Entry) -> IconName {
             RenameSession | RenameTab | RenamePane => IconName::Pencil,
             AddRemoteHost => IconName::Server,
             ForwardPort => IconName::Plug,
+            ClosePortForward => IconName::X,
             NewSession => crate::icons::NEW_SESSION,
             NewTab => crate::icons::NEW_TAB,
             NewWindow => crate::icons::NEW_WINDOW,

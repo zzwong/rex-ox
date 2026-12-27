@@ -188,6 +188,7 @@ pub enum Command {
     DownloadFromPane,
     /// Reach a port on the server's machine from this one.
     ForwardPort,
+    ClosePortForward,
     /// Settings > Server, where the pairing code is.
     PairDevice,
     /// Settings > Shortcuts.
@@ -393,6 +394,7 @@ impl Workspace {
             | Command::OpenAnything
             | Command::ChooseTheme
             | Command::OpenAddHostStep
+            | Command::ClosePortForward
             | Command::GoToDirectory
             | Command::InsertPath
             | Command::UploadToPane
@@ -558,6 +560,7 @@ impl Workspace {
             Command::UploadToPane => self.start_transfer(file_transfer::Direction::Upload, window, cx),
             Command::DownloadFromPane => self.start_transfer(file_transfer::Direction::Download, window, cx),
             Command::ForwardPort => self.open_forward_port(window, cx),
+            Command::ClosePortForward => self.open_close_forward_picker(window, cx),
             Command::PairDevice => {
                 use crate::settings_window::{PairRequest, Section};
                 let request = PairRequest::Workspace {
@@ -870,7 +873,7 @@ impl Workspace {
                 return;
             }
             Command::ToggleSidebar => {
-                self.sidebar_open = !self.sidebar_open;
+                self.set_sidebar_open(!self.sidebar_open);
                 cx.notify();
                 return;
             }
@@ -925,6 +928,7 @@ impl Workspace {
             | Command::UploadToPane
             | Command::DownloadFromPane
             | Command::ForwardPort
+            | Command::ClosePortForward
             | Command::PairDevice
             | Command::EditShortcuts
             | Command::ToggleFullScreen

@@ -107,7 +107,7 @@ pub const ROWS: &[Row] = &[
     row(GENERAL, Some("Client Info"), "Label", "The name other Rex apps see for this one"),
     row(GENERAL, Some("Client Info"), "Remote Control", "Let Rex and other clients perform actions in this app"),
     row(GENERAL, Some("Launch"), "Reopen the last session on launch", "Start on the host and session last on screen"),
-    row(GENERAL, Some("Launch"), "Show window on launch", "Open the window when Rex Ox starts; not on Linux yet"),
+    row(GENERAL, Some("Launch"), "Show window on launch", "Open a workspace at startup or launch in the background"),
     row(INTERFACE, Some("Appearance"), "Color scheme", "Auto, Light or Dark appearance"),
     row(
         INTERFACE,
@@ -152,6 +152,12 @@ pub const ROWS: &[Row] = &[
         INTERFACE,
         Some("Window"),
         "Preserve width when resizing sidebar",
+        "Keep the window width and resize panes when you show or hide the sidebar",
+    ),
+    row(
+        INTERFACE,
+        Some("Window"),
+        "Keep sidebar width when resizing window",
         "Keep the sidebar's width in pixels, or its share of the window",
     ),
     row(
@@ -357,8 +363,14 @@ pub const ROWS: &[Row] = &[
     row(TERMINAL, Some("Cursor"), "Blink speed", "Off, slow, normal, fast or custom"),
     row(TERMINAL, Some("Cursor"), "Blink interval", "The time between cursor blinks at the custom speed"),
     row(TERMINAL, Some("Cursor"), "Force style", "Ignore application requests to change the cursor shape"),
-    row(TERMINAL, Some("Cursor"), "Cursor shaders", "An animated trail behind the cursor when it jumps"),
-    row(TERMINAL, Some("Cursor"), "Shader", "The cursor shader to draw; not on Linux yet"),
+    row(TERMINAL, Some("Cursor"), "Cursor shaders", "Show an effect when the cursor moves between cells"),
+    row(
+        TERMINAL,
+        Some("Cursor"),
+        "Shader",
+        "Warp, Sweep, Comet, Blaze, Blaze (Tapered), Blaze (No Trail), Rainbow, Gradient or Frozen",
+    )
+    .with_keywords(&["cursor shader", "cursor effect", "cursor trail"]),
     row(TERMINAL, Some("Keyboard"), "Show key sequence hints", "Show the keys of a sequence as they arrive"),
     row(
         TERMINAL,
@@ -502,6 +514,8 @@ pub const ROWS: &[Row] = &[
     row(REMOTE_HOSTS, None, "Shared Home Hosts", "Hosts shared between machines, with Sync Now and its status"),
     row(REMOTE_HOSTS, None, "This Computer", "Allow script questions or allow remote control for each host"),
     row(REMOTE_HOSTS, None, "Add Remote Host", "Add a Rex server reached over the network, or by socket path"),
+    row(REMOTE_HOSTS, None, "Direct terminal connections", "Receive terminal output from the pane host")
+        .with_keywords(&["guest", "pairing", "relay", "remote pane", "route"]),
     row(REMOTE_HOSTS, Some("SSH"), "SSH agent", "Where ssh finds keys for ssh:// hosts"),
     row(REMOTE_HOSTS, Some("SSH"), "Agent socket", "The path to a custom agent's socket"),
     row(REMOTE_HOSTS, Some("SSH"), "Agent status", "Whether the agent answers, and with how many keys"),
@@ -968,6 +982,17 @@ mod tests {
     }
 
     #[test]
+    fn cursor_effect_names_lead_to_the_shader_picker() {
+        let entries = default_shortcuts();
+        for shader in crate::settings::CursorShader::ALL {
+            let hits = results(shader.label(), &entries, Some(Section::Terminal));
+            let hit = hits.first().expect("the cursor shader picker");
+            assert_eq!(hit.mark, "Shader");
+            assert_eq!(hit.breadcrumb(), "Terminal › Cursor");
+        }
+    }
+
+    #[test]
     fn searching_for_smooth_scrolling_opens_the_terminal_scrolling_control() {
         let entries = default_shortcuts();
         let hits = results("smooth scrolling", &entries, None);
@@ -1280,6 +1305,7 @@ mod tests {
             ("remote_hosts_page.rs", "render_home_sync_card", &[REMOTE_HOSTS]),
             ("remote_hosts_page.rs", "render_remote_hosts_page", &[REMOTE_HOSTS]),
             ("remote_hosts_page.rs", "render_this_computer_permissions", &[REMOTE_HOSTS]),
+            ("remote_hosts_page.rs", "direct_panes_row", &[REMOTE_HOSTS]),
             ("remote_hosts_page.rs", "render_ssh_card", &[REMOTE_HOSTS]),
             ("developer_page.rs", "render_developer_page", &[DEVELOPER]),
             ("server_page.rs", "render_server_page", &[SERVER]),

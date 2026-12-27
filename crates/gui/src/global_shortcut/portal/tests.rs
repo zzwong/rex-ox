@@ -215,6 +215,16 @@ impl Lab {
         self.paths[action as usize].exists()
     }
 
+    async fn contender_queued(&self) {
+        step("shortcut owner queued", async {
+            let bus = fdo::DBusProxy::new(&self.service).await.unwrap();
+            while bus.list_queued_owners(OWNER.try_into().unwrap()).await.unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+    }
+
     async fn released(&self) {
         step("owner release", async {
             let bus = fdo::DBusProxy::new(&self.service).await.unwrap();
@@ -391,11 +401,73 @@ async fn cancelled_or_denied_offer_recovers_visibility_and_rejects_late_events()
     let mut other = lab.worker();
     other.waiting(VIS, 0).await;
     other.off(QUICK, 0, QUICK.purpose()).await;
-    other.off(VIS, 0, "Another instance").await;
-    drop(other);
+    other.enable(QUICK, 1);
+    other.off(QUICK, 1, "Another instance").await;
+    lab.contender_queued().await;
     drop(worker);
+    let restored = lab.bind(&[VIS]).await;
+    lab.reply(&restored, 0, &[(VIS, Some("Alt+F8"))]).await;
+    other.on(VIS, 0, "Alt+F8").await;
+    drop(other);
     lab.released().await;
     assert!(lab.opted_in(VIS), "quit releases the session but remembers the opt-in");
+}
+
+#[tokio::test]
+async fn ownership_handoff_restores_only_shortcuts_still_enabled() {
+    for disabled in [None, Some(VIS), Some(QUICK)] {
+        let mut lab = Lab::start().await;
+        lab.service.request_name(OWNER).await.unwrap();
+        for path in &lab.paths {
+            remember(Some(path), true);
+        }
+        let mut worker = lab.worker();
+        for action in Action::ALL {
+            worker.waiting(action, 0).await;
+        }
+        lab.contender_queued().await;
+        assert!(lab.calls.try_recv().is_err());
+        if disabled == Some(VIS) {
+            worker.disable(VIS, 1);
+            worker.off(VIS, 1, VIS.purpose()).await;
+        } else if disabled == Some(QUICK) {
+            // The outgoing owner turned off Quick Terminal while this process was queued.
+            remember(Some(&lab.paths[QUICK as usize]), false);
+        }
+        assert!(lab.service.release_name(OWNER).await.unwrap());
+        if disabled == Some(QUICK) {
+            worker.off(QUICK, 0, QUICK.purpose()).await;
+        }
+        let actions: Vec<_> = Action::ALL.into_iter().filter(|a| Some(*a) != disabled).collect();
+        let restored = lab.bind(&actions).await;
+        lab.reply(&restored, 0, &[(VIS, Some("Alt+F8")), (QUICK, Some("Alt+F9"))]).await;
+        for (action, key) in [(VIS, "Alt+F8"), (QUICK, "Alt+F9")] {
+            if Some(action) == disabled {
+                assert!(!lab.opted_in(action));
+            } else {
+                worker.on(action, 0, key).await;
+            }
+        }
+        for action in actions {
+            lab.key(&restored, action, "Activated", 1, Some("handoff")).await;
+            worker.activation(action, "handoff").await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_late_restore_grant_cannot_undo_another_process_disabling_the_shortcut() {
+    let mut lab = Lab::start().await;
+    remember(Some(&lab.paths[VIS as usize]), true);
+    let mut worker = lab.worker();
+    worker.waiting(VIS, 0).await;
+    worker.off(QUICK, 0, QUICK.purpose()).await;
+    let pending = lab.bind(&[VIS]).await;
+    remember(Some(&lab.paths[VIS as usize]), false);
+    lab.reply(&pending, 0, &[(VIS, Some("Alt+F8"))]).await;
+    worker.off(VIS, 0, VIS.purpose()).await;
+    lab.released().await;
+    assert!(!lab.opted_in(VIS));
 }
 
 #[tokio::test]

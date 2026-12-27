@@ -325,13 +325,12 @@ impl Workspace {
                     let Some(scope) = self.presenters.scope(token) else { continue };
                     if let Scope::Layer { .. } = scope {
                         let Some(ResolvedScope::Layer { layout, .. }) = scope.resolve_in(view) else { continue };
-                        // A pane returning to the layer does not renew the opening choice.
+                        // A pane returning to the layer does not renew an opening or clicked choice.
                         surface.initial_layer_pane.take_if(|block| !layer_contains(layout, block));
-                        if surface
-                            .presenter_pane_focus
-                            .as_ref()
-                            .is_some_and(|choice| !layer_contains(layout, choice.block()))
+                        if let Some(choice) = &mut surface.presenter_pane_focus
+                            && !layer_contains(layout, choice.block())
                         {
+                            choice.needs_reselection = true;
                             continue;
                         }
                     }

@@ -159,11 +159,12 @@ mod shortcuts;
 
 pub use activity::{ActivityKind, ActivityRule, SoundChoice};
 pub use choices::{
-    AnimationStyle, BlinkSpeed, BoldBright, CharacterSpacingUnit, ClosePolicy, ColorScheme, CustomSchemes, Fade,
-    FontFace, FontStyle, HeaderMode, HighlightAnimation, HighlightColor, IconStyle, LastTabClosing, LinkHandling,
-    MinimizedFloatCorner, NotificationPosition, PanePaddingColor, PaneProgress, PaneStyle, QuickTerminalDisplay,
-    QuickTerminalPin, RenderBoldItalic, SelectionColorSource, ShellIconTheme, SidebarSwipeMode, SidebarTextSize,
-    TabIconColor, TerminalAnchoring, TerminalCursorStyle, TerminalFontWeight, ToolbarBehavior, ToolbarLayout,
+    AnimationStyle, BlinkSpeed, BoldBright, CharacterSpacingUnit, ClosePolicy, ColorScheme, CursorShader,
+    CustomSchemes, Fade, FontFace, FontStyle, HeaderMode, HighlightAnimation, HighlightColor, IconStyle,
+    LastTabClosing, LinkHandling, MinimizedFloatCorner, NotificationPosition, PanePaddingColor, PaneProgress,
+    PaneStyle, QuickTerminalDisplay, QuickTerminalPin, RenderBoldItalic, SelectionColorSource, ShellIconTheme,
+    SidebarSwipeMode, SidebarTextSize, TabIconColor, TerminalAnchoring, TerminalCursorStyle, TerminalFontWeight,
+    ToolbarBehavior, ToolbarLayout,
 };
 pub(crate) use hosts::same_question_address;
 pub use hosts::{HostIcon, QuickTerminalHost, RemoteHost};
@@ -180,6 +181,10 @@ const LEGACY_ALLOW_SCRIPT_QUESTIONS: &str = "allow_script_questions";
 const SCRIPT_QUESTIONS_ENDPOINT: &str = "script_questions_endpoint";
 const LOCAL_ALLOW_SCRIPT_QUESTIONS: &str = "local_allow_script_questions";
 const SCRIPT_QUESTIONS_IDENTITY: &str = "script_questions_identity";
+
+pub(crate) fn direct_panes_enabled(preference: Option<bool>) -> bool {
+    preference.unwrap_or_else(|| std::env::var_os("REX_OX_DIRECT_PANES").is_some_and(|value| value == "1"))
+}
 
 pub const DEFAULT_ORIGIN: &str = "https://rex.superlogical.com";
 pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=64.0;
@@ -247,11 +252,13 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "confirm_multiline_paste",
     "copy_animation",
     "copy_on_select",
+    "cursor_shader",
     "cursor_style",
     "cursor_trail",
     "custom_schemes",
     "cycle_visible_sessions",
     "developer_mode",
+    "direct_panes",
     "dock_badge",
     "done_rule",
     "download_updates_automatically",
@@ -300,6 +307,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "play_sounds",
     "prefer_generated",
     "preserve_sidebar_width",
+    "preserve_window_width",
     "quick_terminal_close_on_blur",
     "quick_terminal_height",
     "quick_terminal_host",
@@ -329,6 +337,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "show_system_notifications",
     "show_tab_icons",
     "show_tab_numbers",
+    "show_window_on_launch",
     "sidebar_swipe",
     "sidebar_text_size",
     "smooth_scrolling",
@@ -369,8 +378,9 @@ pub struct Settings {
     /// Font families to try when `font_family` lacks a glyph.
     pub font_fallbacks: Vec<String>,
     pub font_size: Option<f32>,
-    /// A smear behind the cursor as it jumps.
     pub cursor_trail: bool,
+    /// The selected effect survives turning cursor shaders off.
+    pub cursor_shader: CursorShader,
     /// How much of the window is drawn, so a compositor that blurs behind
     /// translucent windows shows the desktop through it.
     pub opacity: f32,
@@ -421,6 +431,7 @@ pub struct Settings {
     pub check_for_updates_automatically: bool,
     /// None follows the default recorded by this copy's installer.
     pub download_updates_automatically: Option<bool>,
+    pub direct_panes: Option<bool>,
     pub install_updates_automatically: bool,
 
     // Server
@@ -463,6 +474,8 @@ pub struct Settings {
     /// The sidebar keeps its pixel width when the window is resized. Off, it
     /// keeps its share of the window instead.
     pub preserve_sidebar_width: bool,
+    /// Showing or hiding the sidebar resizes the panes instead of the window.
+    pub preserve_window_width: bool,
     /// Back and Forward arrows for Navigate Back and Forward, in the toolbar
     /// or the sidebar's title row.
     pub show_back_forward_buttons: bool,
@@ -474,6 +487,8 @@ pub struct Settings {
     /// A launch that names no server and no session opens the host and
     /// session last on screen.
     pub reopen_last_session: bool,
+    /// Open a workspace immediately on a bare desktop launch.
+    pub show_window_on_launch: bool,
 
     // Terminal (+ Advanced Font subpage)
     /// Editable executable and arguments for new local terminals; empty uses the default shell.
@@ -571,6 +586,7 @@ impl Default for Settings {
             font_fallbacks: Vec::new(),
             font_size: None,
             cursor_trail: false,
+            cursor_shader: CursorShader::default(),
             opacity: 1.0,
             toolbar_layout: ToolbarLayout::Above,
             pane_headers: HeaderMode::default(),
@@ -602,6 +618,7 @@ impl Default for Settings {
 
             check_for_updates_automatically: true,
             download_updates_automatically: None,
+            direct_panes: None,
             install_updates_automatically: false,
 
             client_label: String::new(),
@@ -637,11 +654,13 @@ impl Default for Settings {
             sidebar_text_size: SidebarTextSize::default(),
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             preserve_sidebar_width: true,
+            preserve_window_width: true,
             show_back_forward_buttons: false,
             trackpad_gestures: true,
             cycle_visible_sessions: false,
             vim_list_motions: false,
             reopen_last_session: true,
+            show_window_on_launch: true,
 
             startup_command: String::new(),
             new_session_default_folder: String::new(),
@@ -730,6 +749,7 @@ impl Settings {
         s.font_fallbacks = str_list("font_fallbacks");
         s.font_size = v["font_size"].as_f64().map(|n| (n as f32).clamp(*FONT_SIZES.start(), *FONT_SIZES.end()));
         s.cursor_trail = v["cursor_trail"].as_bool().unwrap_or(s.cursor_trail);
+        s.cursor_shader = v["cursor_shader"].as_str().and_then(CursorShader::parse).unwrap_or_default();
         s.opacity = v["opacity"].as_f64().map_or(s.opacity, |o| (o as f32).clamp(*OPACITY.start(), *OPACITY.end()));
         s.toolbar_layout = v["toolbar_layout"].as_str().and_then(ToolbarLayout::parse).unwrap_or_default();
         s.pane_headers = v["pane_headers"].as_str().and_then(HeaderMode::parse).unwrap_or_default();
@@ -775,6 +795,7 @@ impl Settings {
         if let Some(value) = v.get("check_for_updates_automatically") {
             s.check_for_updates_automatically = value.as_bool() == Some(true);
         }
+        s.direct_panes = v.get("direct_panes").map(|value| value.as_bool() == Some(true));
         let downloads = v.get("download_updates_automatically");
         let consent = v["install_updates_automatically"].as_bool() == Some(true);
         let paired = consent && downloads.is_some_and(|value| value == PAIRED_DOWNLOAD);
@@ -836,11 +857,13 @@ impl Settings {
         s.sidebar_text_size = v["sidebar_text_size"].as_str().and_then(SidebarTextSize::parse).unwrap_or_default();
         s.sidebar_width = v["sidebar_width"].as_f64().map_or(s.sidebar_width, |w| clamp_sidebar_width(w as f32));
         s.preserve_sidebar_width = v["preserve_sidebar_width"].as_bool().unwrap_or(s.preserve_sidebar_width);
+        s.preserve_window_width = v["preserve_window_width"].as_bool().unwrap_or(s.preserve_window_width);
         s.show_back_forward_buttons = v["show_back_forward_buttons"].as_bool().unwrap_or(s.show_back_forward_buttons);
         s.trackpad_gestures = v["trackpad_gestures"].as_bool().unwrap_or(s.trackpad_gestures);
         s.cycle_visible_sessions = v["cycle_visible_sessions"].as_bool().unwrap_or(s.cycle_visible_sessions);
         s.vim_list_motions = v["vim_list_motions"].as_bool().unwrap_or(s.vim_list_motions);
         s.reopen_last_session = v["reopen_last_session"].as_bool().unwrap_or(s.reopen_last_session);
+        s.show_window_on_launch = v["show_window_on_launch"].as_bool().unwrap_or(s.show_window_on_launch);
 
         if let Some(value) = v.get("startup_command") {
             match value.as_str() {

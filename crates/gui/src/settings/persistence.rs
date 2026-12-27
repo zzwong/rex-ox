@@ -353,6 +353,7 @@ impl Settings {
         set_or_remove(map, "font_fallbacks", !self.font_fallbacks.is_empty(), json!(self.font_fallbacks));
         set_or_remove(map, "font_size", self.font_size.is_some(), self.font_size.map_or(Value::Null, |n| json!(n)));
         set_or_remove(map, "cursor_trail", self.cursor_trail != def.cursor_trail, json!(self.cursor_trail));
+        set_or_remove(map, "cursor_shader", self.cursor_shader != def.cursor_shader, json!(self.cursor_shader.key()));
         // Round through f64 so a value like 0.8 does not serialize with the
         // f32 representation tail (`0.800000011920929`).
         let opacity = (f64::from(self.opacity) * 100.0).round() / 100.0;
@@ -444,6 +445,7 @@ impl Settings {
             self.check_for_updates_automatically != def.check_for_updates_automatically,
             json!(self.check_for_updates_automatically),
         );
+        set_or_remove(map, "direct_panes", self.direct_panes.is_some(), json!(self.direct_panes));
         set_or_remove(
             map,
             "download_updates_automatically",
@@ -576,6 +578,12 @@ impl Settings {
         );
         set_or_remove(
             map,
+            "preserve_window_width",
+            self.preserve_window_width != def.preserve_window_width,
+            json!(self.preserve_window_width),
+        );
+        set_or_remove(
+            map,
             "show_back_forward_buttons",
             self.show_back_forward_buttons != def.show_back_forward_buttons,
             json!(self.show_back_forward_buttons),
@@ -603,6 +611,12 @@ impl Settings {
             "reopen_last_session",
             self.reopen_last_session != def.reopen_last_session,
             json!(self.reopen_last_session),
+        );
+        set_or_remove(
+            map,
+            "show_window_on_launch",
+            self.show_window_on_launch != def.show_window_on_launch,
+            json!(self.show_window_on_launch),
         );
 
         set_or_remove(map, "startup_command", !self.startup_command.is_empty(), json!(self.startup_command));

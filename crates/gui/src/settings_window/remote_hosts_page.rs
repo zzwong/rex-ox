@@ -219,8 +219,29 @@ impl SettingsWindow {
                 "Hosts appear in the session menu. A host shared with Tailscale needs no password; your tailnet decides who can connect.",
                 theme,
             ))
+            .child(kit::card(theme, vec![self.direct_panes_row(theme, cx)]))
             .child(self.render_ssh_card(theme, cx));
         col.into_any_element()
+    }
+
+    fn direct_panes_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let enabled = crate::settings::direct_panes_enabled(self.data.direct_panes);
+        self.row(
+            "Direct terminal connections",
+            Some("Try receiving output from the pane host for new streams. This can start pairing on that host and use Rex network relays."),
+            self.toggle_switch(
+                "rh-direct-panes",
+                "Direct terminal connections",
+                enabled,
+                theme,
+                cx,
+                cx.listener(move |sw, _, _, cx| {
+                    sw.data.direct_panes = Some(!enabled);
+                    sw.save_and_notify(cx);
+                }),
+            ),
+            theme,
+        ).into_any_element()
     }
 
     fn render_this_computer_permissions(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

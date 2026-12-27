@@ -873,6 +873,15 @@ pub static DECLS: &[Decl] = &[
         "Settings",
         "sidebar text size tab session title larger bigger row height follow system setting preference",
     ),
+    toggle!(
+        "client.setting.interface.window.window_width",
+        "Preserve Width When Resizing Sidebar",
+        preserve_window_width
+    )
+    .with_search_metadata(
+        "Settings",
+        "keep preserve window width fixed size show hide toggle collapse sidebar resize panes setting preference",
+    ),
     choice!("client.setting.interface.window.sidebar_swipe", "Sidebar Swipe Gesture", sidebar_swipe)
         .with_search_metadata("Settings", "two fingers trackpad sidebar swipe alt-swipe option-swipe"),
     toggle!(
@@ -980,6 +989,15 @@ pub static DECLS: &[Decl] = &[
         "Reopen Last Session on Launch",
         reopen_last_session
     ),
+    switch(
+        toggle!("client.setting.interface.launch.show_window", "Show Window on Launch", show_window_on_launch),
+        "Enable Show Window on Launch",
+        "Disable Show Window on Launch",
+    )
+        .with_search_metadata(
+            "Settings",
+            "show a window when Rex opens open workspace on startup launch in background hide setting preference",
+        ),
     Decl {
         name: "client.setting.themes.light.palette",
         title: "Light Theme",
@@ -1383,8 +1401,6 @@ pub static DECLS: &[Decl] = &[
         .with_search_metadata("Settings", "cursor shape beam caret block bar underline setting preference"),
     toggle!("client.setting.terminal.cursor.force", "Force Cursor Style", force_cursor_style)
         .with_search_metadata("Settings", "override application ignore cursor shape requests setting preference"),
-    // The Mac draws a choice of shaders; this client has the one trail, but
-    // names the switch the way the Mac's palette does.
     switch(
         toggle!("client.setting.terminal.cursor.shaders", "Cursor Shaders", cursor_trail),
         "Enable Cursor Shaders",
@@ -1393,6 +1409,10 @@ pub static DECLS: &[Decl] = &[
     .with_search_metadata(
         "Settings",
         "cursor trail effect animation smear glow ghostty shader custom-shader shadertoy setting preference",
+    ),
+    choice!("client.setting.terminal.cursor.shader", "Cursor Shader", cursor_shader).with_search_metadata(
+        "Settings",
+        "cursor shader trail style effect warp sweep comet blaze tapered rainbow gradient frozen setting preference",
     ),
     toggle!("client.setting.terminal.keyboard.sequence_hints", "Show Key Sequence Hints", show_key_hints)
         .with_search_metadata(
@@ -1614,6 +1634,7 @@ pub const NO_ACTION: &[(&str, &str)] = &[
     ("confirm_multiline_paste", "a script that can request a paste must not disable its confirmation"),
     ("longer_undo", "only local Settings can shorten the time to recover closed work"),
     ("check_for_updates_automatically", "turns release checks on or off"),
+    ("direct_panes", "only local Settings can authorize guest pairing for terminal output"),
     ("download_updates_automatically", "only local Settings can authorize background downloads"),
     ("install_updates_automatically", "only local Settings can authorize unattended installation"),
     ("client_label", "the Mac app declares no action for its client label"),
@@ -1622,7 +1643,7 @@ pub const NO_ACTION: &[(&str, &str)] = &[
         "the Mac app declares none, and a binding in the server's init.lua shouldn't open this client to others",
     ),
     ("agents_name_sessions", "the Mac app declares no action for it"),
-    ("preserve_sidebar_width", "a row in Settings only; the Mac app declares no action for it"),
+    ("preserve_sidebar_width", "fixed or proportional sidebar sizing on window resize is a Linux-only setting"),
     ("character_spacing_unit", "the Advanced Font Settings unit popup, and the two Character Spacing actions"),
     ("font_face", "the Font style action chooses one of the terminal font's own faces"),
     ("tailscale_sign_in_notifications", "the Mac app declares no action for this Settings switch"),

@@ -43,6 +43,7 @@ pub enum Mode {
     Prompt(String),
     /// Ports to forward from the server's machine, and the forwards running.
     Forward,
+    ClosePortForward,
     /// The hosts a host action can act on.
     Hosts(crate::host_picker::HostVerb),
     /// The values a setting can take, or a field for its number or text,
@@ -510,8 +511,15 @@ impl StepModel {
             // A directory list navigates from just past its last row when nothing is selected.
             wrap_step(len, len, by)
         } else if self.selected == usize::MAX
-            || (matches!(self.mode, Mode::Sessions | Mode::Modes | Mode::Forward | Mode::Rename(_) | Mode::Anything)
-                && self.selected >= len)
+            || (matches!(
+                self.mode,
+                Mode::Sessions
+                    | Mode::Modes
+                    | Mode::Forward
+                    | Mode::ClosePortForward
+                    | Mode::Rename(_)
+                    | Mode::Anything
+            ) && self.selected >= len)
         {
             if by < 0 { len.saturating_sub(1) } else { 0 }
         } else {
@@ -824,8 +832,10 @@ impl Palette {
                 self.items = rename_rows(target, query.trim(), self.restore_name);
                 self.shown = (0..self.items.len()).map(|i| (i, Match { score: 0, positions: Vec::new() })).collect();
             }
-            Mode::Forward => {
-                self.items = self.forward.as_ref().map_or_else(Vec::new, |p| p.rows(&query));
+            Mode::Forward | Mode::ClosePortForward => {
+                self.items = self.forward.as_ref().map_or_else(Vec::new, |p| {
+                    if self.mode == Mode::ClosePortForward { p.stop_rows(&query).collect() } else { p.rows(&query) }
+                });
                 self.shown = (0..self.items.len()).map(|i| (i, Match { score: 0, positions: Vec::new() })).collect();
             }
             // The answer is the text as typed, spaces and all.
@@ -882,7 +892,7 @@ impl Palette {
     }
 
     pub(crate) fn refilter_forward(&mut self, cx: &App) {
-        self.refilter_refresh(self.selection_for_refresh(false), cx);
+        self.refilter_refresh(self.selection_for_refresh(self.mode == Mode::ClosePortForward), cx);
     }
 
     pub(super) fn refilter_preserving_selection(&mut self, cx: &App) {

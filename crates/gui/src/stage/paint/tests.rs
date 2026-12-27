@@ -100,6 +100,67 @@ fn pane_fade_uses_the_stronger_dim_in_each_mode() {
 }
 
 #[test]
+fn cursor_effects_follow_cell_changes_and_stop_even_if_the_cursor_stays_put() {
+    use crate::{
+        settings::CursorShader,
+        stage::tests::{box_at, preview_view, test_metrics},
+        workspace::tests::{
+            feed_test_terminal, replace_test_terminal_stream, show_test_snapshot, test_terminal_snapshot,
+            with_test_workspace,
+        },
+    };
+    use std::time::Duration;
+
+    let name = "cursor_effects_follow_cell_changes_and_stop_even_if_the_cursor_stays_put";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                show_test_snapshot(ws, preview_view());
+                replace_test_terminal_stream(ws, "b1", test_terminal_snapshot(20, 3, b"a"));
+                ws.terminals.present("b1").unwrap().refresh();
+                let mut now = Instant::now();
+                let pane = box_at(0.0, 0.0, 220.0, 140.0);
+                ws.motion = Style::Snappy;
+                ws.settings.cursor_trail = true;
+                ws.settings.smooth_terminal_resizing = false;
+                ws.surface.painted = vec![("b1".into(), pane)];
+                ws.update_painted_grids(&test_metrics(8.0, 20.0), pane, 1.0, now);
+                ws.update_trail(Some("b1"), now);
+                assert!(ws.surface.trail.is_none());
+                let advance = |ws: &mut crate::workspace::Workspace, now| {
+                    feed_test_terminal(ws, "b1", b"x");
+                    ws.terminals.present("b1").unwrap().refresh();
+                    ws.update_trail(Some("b1"), now);
+                };
+                for &shader in CursorShader::ALL {
+                    ws.settings.cursor_shader = shader;
+                    advance(ws, now);
+                    assert!(ws.surface.trail.is_some(), "{shader:?}");
+                    ws.update_trail(Some("b1"), now + Duration::from_millis(100));
+                    assert!(ws.surface.trail.is_some());
+                    now += Duration::from_secs(1);
+                    ws.update_trail(Some("b1"), now);
+                    assert!(ws.surface.trail.is_none());
+                }
+                advance(ws, now);
+                assert!(ws.surface.trail.is_some());
+                ws.settings.cursor_trail = false;
+                ws.update_trail(Some("b1"), now);
+                assert!(ws.surface.trail.is_none());
+                ws.settings.cursor_trail = true;
+                ws.motion = Style::Off;
+                advance(ws, now);
+                assert!(ws.surface.trail.is_none());
+                ws.motion = Style::Snappy;
+                ws.surface.painted_grids.get_mut("b1").unwrap().projected = true;
+                ws.update_trail(Some("b1"), now);
+                assert!(ws.surface.cursor_at.is_none());
+            })
+            .unwrap();
+    });
+}
+
+#[test]
 fn only_the_block_cursor_rounds_its_corners() {
     let cell = Bounds { origin: point(px(10.0), px(20.0)), size: size(px(8.0), px(18.0)) };
     assert_eq!(cursor_geometry(CursorShape::Block, cell), (cell, px(2.0)));

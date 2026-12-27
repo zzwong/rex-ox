@@ -418,6 +418,7 @@ impl Workspace {
             }
             Mode::Dirs(_) => (Vec::new(), all, "~/".into()),
             Mode::Forward => (Vec::new(), all, "Type a port or host:port".into()),
+            Mode::ClosePortForward => (Vec::new(), all, "Filter by address or port".into()),
             Mode::Hosts(verb) => {
                 let hosts = self.listed_hosts();
                 let items = crate::host_picker::rows(*verb, &hosts, &|h| self.host_list_tail(h));

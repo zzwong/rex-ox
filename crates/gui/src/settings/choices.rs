@@ -622,6 +622,21 @@ str_enum! {
 }
 
 str_enum! {
+    pub enum CursorShader {
+        #[default]
+        Warp => ("warp", "Warp"),
+        Sweep => ("sweep", "Sweep"),
+        Comet => ("comet", "Comet"),
+        Blaze => ("blaze", "Blaze"),
+        BlazeTapered => ("blaze_tapered", "Blaze (Tapered)"),
+        BlazeNoTrail => ("blaze_no_trail", "Blaze (No Trail)"),
+        Rainbow => ("rainbow", "Rainbow"),
+        Gradient => ("gradient", "Gradient"),
+        Frozen => ("frozen", "Frozen"),
+    }
+}
+
+str_enum! {
     pub enum BlinkSpeed {
         Off => ("off", "Off"),
         Slow => ("slow", "Slow"),

@@ -58,6 +58,51 @@ fn unsupported_activation_disables_only_visibility_without_waiting_for_focus() {
 }
 
 #[test]
+fn only_current_visibility_grants_open_the_waiting_workspace() {
+    use crate::activation::{self, background};
+
+    crate::workspace::tests::with_test_clipboard_workspace_configured(
+        module_path!(),
+        "only_current_visibility_grants_open_the_waiting_workspace",
+        |child, home| {
+            child
+                .env_remove("REX_SERVER")
+                .env_remove("REX_SOCKET")
+                .env_remove("GPUI_HEADLESS")
+                .env_remove("WAYLAND_DISPLAY")
+                .env("DISPLAY", "not-a-display")
+                .env("REX_RUNTIME_DIR", home);
+        },
+        |template, app| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let grant = Arc::new(());
+            Settings::update_committed(|s| s.show_window_on_launch = false).unwrap();
+            let _requests = app.update(|cx| {
+                cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+                template.update(cx, |_, window, _| window.remove_window()).unwrap();
+                activation::install(activation::Scope::for_launch(true).unwrap(), None, cx);
+                let local = rex_core::server::local_socket();
+                quick_terminal::install(rt.handle(), local.clone(), cx);
+                background::wait(rt.handle(), local, cx).unwrap();
+                ready(cx)
+            });
+            app.update(|cx| press(Action::Visibility, 1, &grant, cx));
+            assert!(app.windows().is_empty());
+            app.update(|cx| press(Action::QuickTerminal, 0, &grant, cx));
+            app.run_until_parked();
+            assert!(quick(app).is_some());
+            app.update(|cx| {
+                assert!(background::waiting(cx));
+                press(Action::Visibility, 0, &grant, cx);
+                assert!(!background::waiting(cx));
+                let ordinary = workspace_windows(cx).into_iter().filter(|w| visibility_workspace(*w, cx)).count();
+                assert_eq!(ordinary, 1);
+            });
+        },
+    );
+}
+
+#[test]
 fn desktop_quick_terminal_opens_without_a_workspace_source_and_hides_only_itself() {
     crate::workspace::tests::with_test_clipboard_workspace(
         module_path!(),

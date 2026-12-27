@@ -209,7 +209,7 @@ impl Workspace {
             receipts.bind_stream(&receipt);
             let guest = pane.host().and_then(|_| {
                 let host_id = pane.raw()["host_id"].as_str().filter(|id| !id.trim().is_empty())?;
-                guest::dial(&ctl, control.endpoint(), displayed.shown_id(), block, host_id)
+                guest::dial(&self.settings, &ctl, control.endpoint(), displayed.shown_id(), block, host_id)
             });
             let cancel = stream::spawn_routed(
                 ctl,

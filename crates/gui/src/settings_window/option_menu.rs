@@ -12,9 +12,9 @@ use super::{
 use crate::{
     contextmenu::{ContextMenu, Entry, MenuKey},
     settings::{
-        BoldBright, CharacterSpacingUnit, FontStyle, HighlightAnimation, MinimizedFloatCorner, PaneProgress,
-        QuickTerminalDisplay, QuickTerminalPin, RenderBoldItalic, ShellIconTheme, SidebarSwipeMode, TabIconColor,
-        TerminalAnchoring, TerminalFontWeight, ToolbarBehavior,
+        BoldBright, CharacterSpacingUnit, CursorShader, FontStyle, HighlightAnimation, MinimizedFloatCorner,
+        PaneProgress, QuickTerminalDisplay, QuickTerminalPin, RenderBoldItalic, ShellIconTheme, SidebarSwipeMode,
+        TabIconColor, TerminalAnchoring, TerminalFontWeight, ToolbarBehavior,
     },
     theme::Theme,
 };
@@ -260,6 +260,7 @@ impl_enum_label!(QuickTerminalDisplay, QuickTerminalPin);
 impl_enum_label!(
     HeaderMode,
     TerminalCursorStyle,
+    CursorShader,
     BlinkSpeed,
     LinkHandling,
     CustomSchemes,

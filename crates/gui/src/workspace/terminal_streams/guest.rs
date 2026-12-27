@@ -15,11 +15,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{net::UnixStream, task::JoinSet};
 
-#[cfg(test)]
-mod tests;
-
-pub(super) fn dial(ctl: &Control, server: &str, session: &str, block: &str, host: &str) -> Option<GuestDial> {
-    if std::env::var_os("REX_OX_DIRECT_PANES").as_deref()? != "1" {
+pub(super) fn dial(
+    settings: &crate::settings::Settings,
+    ctl: &Control,
+    server: &str,
+    session: &str,
+    block: &str,
+    host: &str,
+) -> Option<GuestDial> {
+    if !crate::settings::direct_panes_enabled(settings.direct_panes) {
         return None;
     }
     let epoch = ctl.connection();
@@ -42,6 +46,12 @@ pub(super) fn dial(ctl: &Control, server: &str, session: &str, block: &str, host
     let ctl = ctl.clone();
     let (session, block) = (session.to_owned(), block.to_owned());
     Some(Box::pin(async move {
+        // Standalone Settings can revoke pairing while this workspace still has an older snapshot.
+        let committed = tokio::task::spawn_blocking(crate::settings::Settings::read_committed).await.ok()?.ok()?;
+        if !crate::settings::direct_panes_enabled(committed.direct_panes) {
+            return None;
+        }
+        ctl.info_on_connection(epoch).ok()?;
         let mut helper = Helper { socket, pid, name, drivers: JoinSet::new() };
         let (device, pid) = helper.device().await?;
         let payload = json!({"session_id":session,"block_id":block,"device_id":device});
@@ -120,3 +130,6 @@ impl Helper {
         parts.read_buf.is_empty().then(|| parts.io.into_inner())
     }
 }
+
+#[cfg(test)]
+mod tests;

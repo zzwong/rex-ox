@@ -272,6 +272,110 @@ fn with_sidebar(name: &'static str, test: impl FnOnce(WindowHandle<Workspace>, &
 }
 
 #[::core::prelude::v1::test]
+fn sidebar_visibility_resizes_only_an_unconstrained_window_and_preserves_the_sidebar() {
+    with_sidebar(
+        "sidebar_visibility_resizes_only_an_unconstrained_window_and_preserves_the_sidebar",
+        |workspace, cx| {
+            let initial = size(px(1120.), px(720.));
+            let toggle = |cx: &mut VisualTestContext, expected| {
+                workspace.update(cx, |ws, window, cx| ws.command_in(Command::ToggleSidebar, window, cx)).unwrap();
+                draw(cx);
+                let requested = cx.update(|window, _| window.bounds().size);
+                assert_eq!(requested, expected);
+                cx.simulate_window_resize(workspace.into(), requested);
+                draw(cx);
+            };
+            toggle(cx, initial);
+            toggle(cx, initial);
+            for (layout, fixed) in [(ToolbarLayout::Left, true), (ToolbarLayout::Right, false)] {
+                let saved = if fixed { 300. } else { 240. };
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        set_layout(ws, layout, AnimationStyle::Off, window, cx);
+                        ws.settings.preserve_window_width = false;
+                        ws.settings.preserve_sidebar_width = fixed;
+                        ws.settings.sidebar_width = saved;
+                        let frame = crate::chrome::frame_viewport(window).width.as_f32();
+                        ws.sidebar_share = (!fixed).then_some(300. / frame);
+                        cx.notify();
+                    })
+                    .unwrap();
+                draw(cx);
+                for _ in 0..2 {
+                    toggle(cx, size(px(820.), initial.height));
+                    toggle(cx, initial);
+                    workspace
+                        .update(cx, |ws, _, _| {
+                            assert!((ws.sidebar.value() - 300.).abs() < 0.01);
+                            assert_eq!(ws.settings.sidebar_width, saved);
+                        })
+                        .unwrap();
+                }
+            }
+            cx.simulate_window_decorations_change(
+                workspace.into(),
+                gpui_kit::Decorations::Client { tiling: gpui_kit::Tiling::tiled() },
+            );
+            toggle(cx, initial);
+            toggle(cx, initial);
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn hidden_sidebar_saves_the_open_width_and_revalidates_it_after_tiling() {
+    use crate::workspace::window_state::Record;
+    use gpui_kit::{Decorations, Tiling};
+
+    with_sidebar("hidden_sidebar_saves_the_open_width_and_revalidates_it_after_tiling", |workspace, cx| {
+        let normal = Decorations::Client { tiling: Tiling::default() };
+        let bounds = |frame| size(px(frame + 2. * crate::chrome::WINDOW_SHADOW), px(720.));
+        let capture = |cx: &mut VisualTestContext| {
+            workspace.update(cx, |ws, window, cx| Record::capture(ws, window, cx)).unwrap()
+        };
+        let toggle = |cx: &mut VisualTestContext, expected| {
+            workspace.update(cx, |ws, window, cx| ws.command_in(Command::ToggleSidebar, window, cx)).unwrap();
+            draw(cx);
+            assert_eq!(cx.update(|window, _| window.bounds().size), bounds(expected));
+            cx.simulate_window_resize(workspace.into(), bounds(expected));
+        };
+        workspace
+            .update(cx, |ws, _, _| {
+                ws.settings.preserve_window_width = false;
+                ws.settings.preserve_sidebar_width = true;
+                ws.settings.sidebar_width = 232.;
+            })
+            .unwrap();
+        cx.simulate_window_decorations_change(workspace.into(), normal);
+        for (open, closed, restored, expected) in
+            [(1200., 968., 968., 1200.), (820., 720., 720., 820.), (820., 720., 750., 982.)]
+        {
+            cx.simulate_window_resize(workspace.into(), bounds(open));
+            draw(cx);
+            let initial = capture(cx);
+            toggle(cx, closed);
+            assert_eq!(capture(cx), initial, "bounds can arrive before layout");
+            draw(cx);
+            assert_eq!(capture(cx), initial, "startup shows the sidebar");
+
+            cx.simulate_window_decorations_change(workspace.into(), Decorations::Client { tiling: Tiling::tiled() });
+            cx.simulate_window_resize(workspace.into(), size(px(1600.), px(900.)));
+            draw(cx);
+            cx.simulate_window_decorations_change(workspace.into(), normal);
+            cx.simulate_window_resize(workspace.into(), bounds(restored));
+            draw(cx);
+            if restored == closed {
+                assert_eq!(capture(cx), initial);
+            } else {
+                assert_ne!(capture(cx), initial, "a changed normal frame breaks the pair");
+            }
+            toggle(cx, expected);
+            draw(cx);
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
 fn toggle_sidebar_still_moves_but_changing_layout_ends_it() {
     with_sidebar("toggle_sidebar_still_moves_but_changing_layout_ends_it", |workspace, cx| {
         workspace

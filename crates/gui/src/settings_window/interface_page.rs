@@ -483,10 +483,27 @@ impl SettingsWindow {
                 self.row("Sidebar text size", None, self.sidebar_text_slider(theme, cx), theme).into_any_element(),
                 self.row(
                     "Preserve width when resizing sidebar",
-                    None,
+                    Some("Resize the panes instead of the window when you show or hide the sidebar."),
                     self.toggle_switch(
                         "if-preserve-width",
                         "Preserve width when resizing sidebar",
+                        self.data.preserve_window_width,
+                        theme,
+                        cx,
+                        cx.listener(|sw, _, _, cx| {
+                            sw.data.preserve_window_width = !sw.data.preserve_window_width;
+                            sw.save_and_notify(cx);
+                        }),
+                    ),
+                    theme,
+                )
+                .into_any_element(),
+                self.row(
+                    "Keep sidebar width when resizing window",
+                    Some("Turn off to scale the sidebar with the window."),
+                    self.toggle_switch(
+                        "if-preserve-sidebar-width",
+                        "Keep sidebar width when resizing window",
                         self.data.preserve_sidebar_width,
                         theme,
                         cx,

@@ -281,10 +281,9 @@ pub struct Workspace {
     pub sidebar_before_narrow: bool,
     pub sidebar: Spring,
     pub sidebar_resize: Option<crate::chrome::sidebar_resize::SidebarResize>,
-    /// The share of the window the sidebar keeps while Preserve width is
-    /// off, measured when it last changed. The width itself stays in the
-    /// settings, which a resize leaves alone.
+    /// Proportional sizing is local to this window and never changes the saved pixel width.
     pub sidebar_share: Option<f32>,
+    sidebar_window: window_state::SidebarWindow,
     pub sidebar_state: crate::sidebar::SidebarState,
     host_sidebar: host_sidebar::HostSidebar,
     sidebar_window_visible: bool,

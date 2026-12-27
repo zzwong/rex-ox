@@ -64,14 +64,14 @@ fn restart_waits_for_a_pending_move_even_after_its_source_closes() {
 }
 
 pub(crate) fn quit_if_idle(cx: &mut App) {
-    if cx.windows().is_empty() && !move_pending(cx) {
+    if cx.windows().is_empty() && last_window_quits(cx) {
         cx.quit();
     }
 }
 
 /// Whether closing the one window that is open would quit the app.
 pub(crate) fn last_window_quits(cx: &App) -> bool {
-    cx.windows().len() <= 1 && !move_pending(cx)
+    cx.windows().len() <= 1 && !move_pending(cx) && !crate::activation::background::waiting(cx)
 }
 
 pub(crate) fn pending_ssh_tunnels() -> Vec<String> {

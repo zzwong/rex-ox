@@ -35,8 +35,19 @@ pub struct KeyHints {
 /// each runs. Without a sequence, every key the keymap binds in the modes in
 /// effect.
 pub fn next_key_rows(map: &ServerKeymap, state: &KeyState, actions: &ClientActions) -> Vec<(String, String)> {
+    next_key_rows_in(map, state, actions, |_| true)
+}
+
+pub(crate) fn next_key_rows_in(
+    map: &ServerKeymap,
+    state: &KeyState,
+    actions: &ClientActions,
+    allowed: impl Fn(&Binding) -> bool,
+) -> Vec<(String, String)> {
+    // Filter after resolution so a reserved shortcut never advertises a shadowed binding.
     map.next_keys(state, |name| actions.performs(name))
         .into_iter()
+        .filter(|next| next.more || allowed(next.binding))
         .map(|next| {
             let what = if next.more { "More keys…".to_owned() } else { binding_title(map, next.binding, actions) };
             (next.key.hint(), what)
@@ -251,9 +262,35 @@ impl Workspace {
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let typed_any = self.key_hints.as_ref().is_some_and(|hints| !hints.typed.is_empty());
-        let (at, header, keys): (Instant, AnyElement, Vec<Shortcut<'_>>) =
-            if let Some(at) = self.leader.filter(|_| self.settings.show_key_hints) {
+        let card = if let Some(at) = self.leader.filter(|_| self.settings.show_key_hints) {
+            HintCard::Leader(at)
+        } else {
+            HintCard::Keys(self.key_hints.as_ref().filter(|_| self.palette.is_none())?)
+        };
+        let (card, entering) = card.draw(theme, self.motion, now, viewport, cx, Self::cancel_pending_keys);
+        *animating |= entering;
+        Some(card)
+    }
+}
+
+pub(crate) enum HintCard<'a> {
+    Leader(Instant),
+    Keys(&'a KeyHints),
+}
+
+impl HintCard<'_> {
+    pub(crate) fn draw<V: 'static>(
+        self,
+        theme: &Theme,
+        motion: Style,
+        now: Instant,
+        viewport: Size<Pixels>,
+        cx: &mut Context<V>,
+        cancel: fn(&mut V, &mut Context<V>),
+    ) -> (AnyElement, bool) {
+        let typed_any = matches!(self, Self::Keys(hints) if !hints.typed.is_empty());
+        let (at, header, keys): (Instant, AnyElement, Vec<Shortcut<'_>>) = match self {
+            Self::Leader(at) => {
                 let header = div()
                     .id("leader-instruction")
                     .role(accesskit::Role::Label)
@@ -265,8 +302,8 @@ impl Workspace {
                     .child(crate::keycaps::keycaps("Esc", color(theme.muted)))
                     .child("TO CANCEL");
                 (at, header.into_any_element(), KEYS.to_vec())
-            } else {
-                let hints = self.key_hints.as_ref().filter(|_| self.palette.is_none())?;
+            }
+            Self::Keys(hints) => {
                 let header = if hints.typed.is_empty() {
                     div().child("KEYS YOU CAN PRESS")
                 } else {
@@ -286,13 +323,14 @@ impl Workspace {
                 };
                 let keys = hints.keys.iter().map(|(key, what)| (Hint::Chord(key), what.as_str())).collect();
                 (hints.at, header.into_any_element(), keys)
-            };
+            }
+        };
         let since = now.duration_since(at).as_secs_f32();
-        let off = self.motion == Style::Off;
+        let off = motion == Style::Off;
         let enter = if off { 1.0 } else { ease_out_cubic(since / 0.2) };
         // A long list staggers in no slower than the leader's.
         let stagger = |i: usize| i.min(KEYS.len()) as f32 * 0.018;
-        *animating |= since < 0.2 + stagger(keys.len());
+        let entering = !off && since < 0.2 + stagger(keys.len());
         let cols = columns(viewport, keys.len());
         let rows = rows_for(keys.len(), cols);
         let key_ink = crate::keycaps::legible_ink(theme, theme.accent, theme.raised);
@@ -342,7 +380,8 @@ impl Workspace {
             div().flex().flex_row().items_start().gap(px(8.0)).children(grid).into_any_element()
         };
 
-        Some(
+        let dismiss_inside = matches!(self, Self::Keys(_)) && !typed_any;
+        (
             div()
                 .absolute()
                 .bottom(px(bottom_gap(viewport.height.as_f32()) + 12.0 * enter))
@@ -355,10 +394,10 @@ impl Workspace {
                     div()
                         .id("hints")
                         .occlude()
-                        .on_mouse_down_out(cx.listener(|ws, _, _, cx| ws.cancel_pending_keys(cx)))
-                        .on_any_mouse_down(cx.listener(|ws, _, _, cx| {
-                            if ws.leader.is_none() && ws.key_state.pending.is_empty() {
-                                ws.cancel_pending_keys(cx);
+                        .on_mouse_down_out(cx.listener(move |view, _, _, cx| cancel(view, cx)))
+                        .on_any_mouse_down(cx.listener(move |view, _, _, cx| {
+                            if dismiss_inside {
+                                cancel(view, cx);
                             }
                             cx.stop_propagation();
                         }))
@@ -389,6 +428,7 @@ impl Workspace {
                         .map(crate::kinetic::untracked),
                 )
                 .into_any_element(),
+            entering,
         )
     }
 }

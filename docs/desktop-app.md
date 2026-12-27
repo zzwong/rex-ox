@@ -92,12 +92,32 @@ focused workspace on the same graphical session, display, and profile to
 come forward, even if minimized. On X11, the `DISPLAY` spelling must match
 exactly: `:0` and `:0.0` are treated as separate displays. Relaunch does not
 attach again or change the workspace's session. The window manager or compositor decides whether to
-give it focus. If no workspace can receive the request, the app opens one.
+give it focus. If no workspace can receive the request, the app normally
+opens one.
 If it cannot tell whether a workspace received the request, it reports an
 error instead of opening another window.
 `--new-process` skips this check and keeps the new process out of future
 relaunch activation. A named session or explicit server still opens a new
 window. In-app **New Window** still creates a new session.
+
+Turn off **Settings > General > Show window on launch** to start Rex Ox
+in the background. Launch it again on the same desktop and profile to open
+the first workspace. You can also use an approved **Toggle Visibility**
+shortcut on GNOME Wayland. The global **Toggle Quick Terminal** shortcut
+opens its own window without opening the workspace. Once you open a
+workspace, closing the last window quits as usual.
+
+Only a bare launch can wait in the background. Without a private desktop
+activation directory, Rex Ox opens a window. If the background process
+loses its activation socket, it quits when no window is open. Rex Ox also
+shows a window for the **Remote Control** permissions notice. To open
+a separate window immediately, run `rex-gui --new-process`. Commands,
+folders, explicit sessions or servers, **Settings** and update restarts
+keep their usual behavior.
+
+`client.setting.interface.launch.show_window` takes a boolean `value`.
+Omit it to toggle the setting. This changes the next launch, not the
+windows already open or which session a workspace selects.
 
 When opening a new window with no session named, it opens on the host and
 session that were last on screen, provided that host is This Computer or a
@@ -533,9 +553,11 @@ center below the pane header after a brief delay without resizing the terminal.
 ## Remote terminal output
 
 By default, terminal output goes through the workspace server, even when a
-pane runs on another machine. To try a data connection to the pane host,
-start `rex-gui` with `REX_OX_DIRECT_PANES=1`. This can start pairing on the
-pane host and use Rex's network relays. It does not pair a device. Only
+pane runs on another machine. To try the pane host automatically for new
+streams, turn on **Settings > Remote Hosts > Direct terminal connections**.
+This can start pairing on the pane host and use Rex's network relays.
+It does not pair a device. Your choice overrides `REX_OX_DIRECT_PANES=1`.
+Existing streams keep their current route until they close. Only
 terminal output takes this route. Input, pane ownership and layout still go
 through the workspace server. `rex-tui` keeps its usual connection.
 
@@ -875,8 +897,9 @@ On GNOME Wayland, open **Settings > Shortcuts > Global > Toggle Visibility**
 from a workspace and choose **Set Shortcut…**. GNOME offers a key and asks
 you to approve it. The row shows the key GNOME granted. Press it in another
 app or in Settings to raise the last workspace you used. Press it with that
-workspace in front to minimize it. Other workspaces and Settings stay open;
-the shortcut doesn't start the app or create a session.
+workspace in front to minimize it. Other workspaces and Settings stay open.
+If Rex Ox started in the background, the shortcut opens the first workspace
+with the usual session selection. It doesn't start the app after you quit.
 
 Change or clear the key in GNOME Settings, or choose **Turn Off** in Rex Ox
 to stop listening. The app remembers whether you enabled it, not the key.
@@ -911,6 +934,18 @@ with 13 logical units at 100% or when the desktop does not report a
 preference. It does not use monitor DPI. Saved Small, Medium and Large
 choices stay fixed at 12, 13 and 15 pt. You can also change the size from
 the command palette or a binding.
+
+With **Left** or **Right** tabs, **Preserve width when resizing sidebar**
+keeps the window the same width by default. Showing or hiding the sidebar
+resizes the panes. Turn it off to grow or shrink the window instead. The
+panes take up any difference when the window reaches its minimum size or
+the desktop limits the resize. Maximized, full-screen and tiled windows
+keep their size.
+
+**Keep sidebar width when resizing window** is separate. Leave it on to
+keep the width you set by dragging the sidebar edge. Turn it off to scale
+the sidebar when you resize the window. Neither switch changes the saved
+sidebar width.
 
 **Show Back and Forward buttons** adds arrows for **Navigate Back** and
 **Navigate Forward** before the session in the toolbar, or beside **Activity**
@@ -1635,9 +1670,10 @@ Activity** to give it the whole sidebar, **Show Sessions** to see both
 lists again, or **Hide Activity** to see only sessions and tabs.
 
 Use **Show Activity** to open the list. Press Up or Down to select a
-program and Enter to focus its pane. In the popover, you can keep typing
-in the filter as you move through the results. Screen readers can follow
-the selection in both the popover and the sidebar.
+program and Enter to focus its pane. In the popover, Tab, Shift+Tab and
+the shortcuts for **Show Next Tab** and **Show Previous Tab** move the
+highlight without switching tabs. You can keep typing in the filter.
+Screen readers can follow the selection in both the popover and the sidebar.
 
 Clicking a program also focuses its pane. The sidebar list stays open.
 While it has focus, Ctrl+Enter toggles its height and Escape hides it
@@ -1762,6 +1798,10 @@ fresh non-modifier key press, including Tab, closes the card. A click
 outside an open popover or a keymap reload also closes it. Holding the key
 that opened it leaves it open.
 
+In a separate tab or pane window, **Show Key Hints** keeps that window's
+sequence open. The card omits commands that only work in the main window,
+such as **New Tab**.
+
 **Highlight Next List Row** and **Highlight Previous List Row**
 (`client.list.next`, `client.list.previous`) move the highlight in the
 **Command Palette**, **Go to Anything…**, **Change Session…** and the
@@ -1829,7 +1869,8 @@ Clicking outside the key hint card, leaving the window, composing text,
 reconnecting or loading a new keymap cancels an unfinished sequence. The
 next key works on its own. This also applies to the leader key. Scrolling
 doesn't cancel a sequence. A key held in another window can't start a
-shortcut here.
+shortcut here. If a separate tab or pane window loses focus or reconnects
+while you compose text, it discards any late result of that composition.
 
 A single key that Rex assigns to a type of pane still goes to that pane
 as input. A matching sequence takes priority over the last key on its own.
@@ -1965,8 +2006,9 @@ record rename updates the header and any open pane window. Click a pane to
 type in it. Drag a divider to resize the panes, or use **Split Right**,
 **Split Down**, and **Close Pane** in a pane’s header.
 If Rex can’t confirm your pane choice, click the pane again before typing.
-If the pane you opened the window from leaves the card, click a pane to
-resume typing. The window doesn’t send keys to the replacement pane.
+If the pane you were typing in leaves the card, click a pane to resume
+typing. The window doesn’t send keys to the replacement pane or resume
+typing automatically if the old pane returns.
 
 You can open several floating cards in separate windows and keep them open
 while you switch tabs. The same command raises an already open pane window.
@@ -2441,13 +2483,18 @@ as Secretive; here a custom socket covers those.
 **Forward Port…**, in the palette, reaches a port on the server's machine
 from this one, as `ssh -L` does, over any kind of host the server supports
 tunnels on. It lists the ports the focused pane's programs listen on and
-also accepts a typed port or `host:port`. The palette has a Stop row for
-each running forward. In **Settings > Remote Hosts > Edit Host**, the
-**Forwards** section lists the host's forwards across windows and lets you
-remove them or add a forward to a port on the server's loopback address. This
-machine listens on `127.0.0.1`, on the same port when it's free and on a free
-one otherwise. Forwards end when the window that started them closes or
-changes host, and aren't remembered.
+also accepts a typed port or `host:port`. This machine listens on
+`127.0.0.1`, on the same port when it's free and on a free one otherwise.
+
+**Close Port Forward…** (`client.host.close_port_forward`) lists only the
+forwards running in this window. Filter by the local address or the server
+destination, then choose **Stop Forwarding**. Typing a port only filters
+the list. **Forward Port…** also includes the same **Stop Forwarding** rows.
+
+In **Settings > Remote Hosts > Edit Host**, the **Forwards** section lists
+the host's forwards across windows and lets you remove them or add a forward
+to a port on the server's loopback address. Forwards end when the window
+that started them closes or changes host, and aren't remembered.
 
 ### Start Server on an SSH host
 
@@ -2717,7 +2764,7 @@ without its arguments.
 | Source | Ordinary Remote Control | Script questions | `rex open` (r25+) |
 | --- | --- | --- | --- |
 | You, in the window | Set host permissions, **Startup command** and **Links that open apps**; send input, copy and paste, confirm transfers, switch hosts and start forwards. | Open, answer or dismiss a question. Allow future questions with a host setting or the notice for an unsaved attachment. | Approve or cancel requests that ask. |
-| An allowed host, with **Remote Control** on | Change exposed settings such as appearance, link gestures and **SSH agent** selection, but not the grants, **Startup command** or **Links that open apps**. **Send Key** and text **Paste into Pane** target the focused pane; **Copy from Pane** and copy-mode yank actions (**Yank Copy Mode Selection**, **Yank to End of Line in Copy Mode**) can write the clipboard. Upload and download are refused; **Insert File…** opens a local chooser. Host actions stay on the sending server; **Forward Port…** opens a picker, not a tunnel. | Needs its own **Allow script questions** permission. It can ask, not grant itself permission or answer the question. | A Rex CLI on the server's Unix socket can open an HTTP(S) link without asking, including a same-session forward for a loopback link. A sign-in forward, which listens on a port the request names, always asks. Remote files always ask. |
+| An allowed host, with **Remote Control** on | Change exposed settings such as appearance, link gestures and **SSH agent** selection, but not the grants, **Startup command** or **Links that open apps**. **Send Key** and text **Paste into Pane** target the focused pane; **Copy from Pane** and copy-mode yank actions (**Yank Copy Mode Selection**, **Yank to End of Line in Copy Mode**) can write the clipboard. Upload and download are refused; **Insert File…** opens a local chooser. Host actions stay on the sending server. **Forward Port…** and **Close Port Forward…** open pickers. Only you can choose a forward to start or stop there. | Needs its own **Allow script questions** permission. It can ask, not grant itself permission or answer the question. | A Rex CLI on the server's Unix socket can open an HTTP(S) link without asking, including a same-session forward for a loopback link. A sign-in forward, which listens on a port the request names, always asks. Remote files always ask. |
 | An unallowed host, or **Remote Control** off | No ordinary actions, including input, transfers, clipboard actions or navigation. | Can still ask if independently allowed; otherwise the question is declined. | Remote links ask before opening or forwarding a port. Remote files always ask. On This Computer, the CLI must belong to the window's user. |
 | Terminal output | Cannot invoke actions. OSC 52 can write, not read, the clipboard from the focused pane in the active window with no blocking overlay. A link needs a local gesture and follows the terminal link policy. | Only a control request can ask a question. | Printed links and escape sequences cannot create an open request or a forward. |
 | A stale connection | Deferred dispatch rechecks the window, host grant and destination; replies stay on the original socket. | Expired or stale calls are dropped. Answers recheck permission and stay on the original socket. Switching sessions on the same connection keeps the question. | Checks the connection and session again before acting on approval and before opening. If a link skipped the question, the host must still be allowed. The server must accept the reply before the desktop opens the target. |
@@ -2907,9 +2954,8 @@ Overrides** reveals that base again without changing the ANSI colors.
 Choices are kept in `~/.config/rex-gui/settings.json`, or in
 `$XDG_CONFIG_HOME/rex-gui/settings.json` when `XDG_CONFIG_HOME` is absolute:
 `theme_dark`, `theme_light`, `font_family`, `font_size`, `cursor_trail`,
-which draws a short smear behind the cursor as it moves and is off by
-default, and `opacity`. Below 1 the window lets the desktop through. A
-compositor that blurs behind windows, such as Hyprland's, turns it into
+`cursor_shader` and `opacity`. Below 1 the window lets the desktop through.
+A compositor that blurs behind windows, such as Hyprland's, turns it into
 frosted glass; GNOME shows it unblurred. **Copy on selection** is off by
 default; selections still set the primary selection for middle-click paste.
 **Include idle processes in activity** is on by default. Paper and Kiln
@@ -2922,6 +2968,34 @@ If the file is larger, `rex-gui` starts with defaults and leaves the file
 untouched. Back up the file, then reduce it to valid JSON within the limit
 and restart `rex-gui`. A save or migration that would exceed the limit is
 refused, and the current file stays in place.
+
+### Cursor effects
+
+In **Settings > Terminal > Cursor**, turn on **Cursor shaders** to show an
+animation when the cursor moves between cells. The switch is off by
+default. Choose **Shader** there or **Change Cursor Shader** in the command
+palette. You can change the effect while the switch is off. Turning it off
+keeps your choice. Effects stop when **Animation style** is **Off** or the
+desktop disables animations.
+
+| **Shader** | Action value | What you see |
+| --- | --- | --- |
+| **Warp** (default) | `warp` | A pointed smear in the cursor color catches up with the cursor. |
+| **Sweep** | `sweep` | A band with a bright leading edge crosses the gap. |
+| **Comet** | `comet` | A glowing dot pulls smaller dots behind it. |
+| **Blaze** | `blaze` | A strip of fire sheds sparks. |
+| **Blaze (Tapered)** | `blaze_tapered` | The flame and sparks narrow to a point. |
+| **Blaze (No Trail)** | `blaze_no_trail` | Sparks burst around the new cell only. |
+| **Rainbow** | `rainbow` | Six bands of color follow the cursor. |
+| **Gradient** | `gradient` | A two-color ribbon narrows and fades. |
+| **Frozen** | `frozen` | Blue ice crystals shrink in place. |
+
+`client.setting.terminal.cursor.shader` takes a `value` from the table.
+Omit `value` to cycle in table order. The separate action
+`client.setting.terminal.cursor.shaders` takes `true` or `false` as its
+`value`. Omit it to toggle the switch.
+
+### Terminal text
 
 Under **Settings > Terminal**, you can adjust how the terminal draws text. For
 variable-weight fonts, **Weight** (`font_weight`, Thin to Black, Regular by
@@ -3149,6 +3223,10 @@ let you pick a value directly. The opacity actions are
 gesture switch accepts both
 `client.setting.interface.gestures.use_gestures` and the Mac action name
 `client.setting.interface.keyboard_trackpad.use_gestures`.
+
+`client.setting.interface.window.window_width` controls **Preserve width
+when resizing sidebar**. Set `value` to `true` to keep the window width or
+`false` to let the window resize. Omit `value` to toggle the setting.
 
 Stepped number settings, including pane opacities and sidebar text size,
 also take `increase` and `decrease` as whole numbers of steps. For pane

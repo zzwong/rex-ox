@@ -6,9 +6,13 @@ use gpui_kit::{App, Bounds, Context, Global, Pixels, Size, Task, Window, WindowB
 use serde_json::Value;
 
 mod persistence;
+mod sidebar;
 pub(crate) mod x11;
 
 use persistence::{Lease, Profile};
+pub(super) use sidebar::SidebarWindow;
+
+pub(super) const MIN_FRAME_WIDTH: f32 = 720.;
 
 const SETTLE: Duration = Duration::from_millis(350);
 const DEFAULT_SIZE: [f32; 2] = [1280., 820.];
@@ -30,9 +34,10 @@ impl Record {
         self.normal.iter().all(|v| v.is_finite() && (1.0..=65535.).contains(v))
     }
 
-    pub(crate) fn capture(window: &Window, cx: &App) -> Self {
+    pub(crate) fn capture(ws: &super::Workspace, window: &Window, cx: &App) -> Self {
         let size = window.window_bounds().get_bounds().size;
-        let mut record = Self::normal([size.width.into(), size.height.into()]);
+        let width = ws.sidebar_restore_width(size.width.as_f32(), cx.background_executor().now());
+        let mut record = Self::normal([width, size.height.into()]);
         if cx.compositor_name() == "X11" {
             // X11 reports the outer frame while maximized, not the restore size.
             if window.is_maximized() || window.is_fullscreen() {
@@ -216,7 +221,7 @@ fn fullscreen_after_maximize(window: &Window, deadline: std::time::Instant) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sample {
     Wayland(Record),
-    X11 { xid: u32, size: [f32; 2], scale: f32, cached_special: bool },
+    X11 { xid: u32, size: [f32; 2], scale: f32, cached_special: bool, restore_width: f32 },
 }
 
 impl Sample {
@@ -235,7 +240,7 @@ impl X11Size {
     /// Without a server reading, GPUI's cached flags stand in for the window
     /// manager's, which is what the size was saved from before the reading existed.
     fn settle(&mut self, sample: Sample, frame: Option<x11::Frame>) -> Option<Record> {
-        if let Sample::X11 { size, scale, cached_special, .. } = sample {
+        if let Sample::X11 { size, scale, cached_special, restore_width, .. } = sample {
             let frame = frame.unwrap_or_else(|| x11::Frame {
                 device_size: size.map(|v| (v * scale).round().clamp(0., f32::from(u16::MAX)) as u16),
                 special: cached_special,
@@ -249,7 +254,7 @@ impl X11Size {
                 // A flag can clear before the WM restores the normal frame.
                 // Only a matching, non-special frame can replace the record.
                 self.special_size = None;
-                self.normal = Some(Record::normal(size));
+                self.normal = Some(Record::normal([restore_width, size[1]]));
             }
         }
         self.normal
@@ -351,7 +356,7 @@ pub(super) fn blur(window: &Window, cx: &mut App) {
     }
 }
 
-pub(super) fn observe(window: &Window, cx: &mut App, activation: bool) {
+pub(super) fn observe(ws: &super::Workspace, window: &Window, cx: &mut App, activation: bool) {
     if !cx.has_global::<State>() || !window.is_window_active() {
         return;
     }
@@ -368,15 +373,17 @@ pub(super) fn observe(window: &Window, cx: &mut App, activation: bool) {
         return;
     }
     let cached_special = window.is_fullscreen() || window.is_maximized();
+    let restore_width = ws.sidebar_restore_width(size[0], cx.background_executor().now());
     let sample = match cx.compositor_name() {
         "Wayland" => Sample::Wayland(Record {
-            normal: size,
+            normal: [restore_width, size[1]],
             maximized: window.is_maximized(),
             fullscreen: window.is_fullscreen(),
         }),
         "X11" => {
             let Some(xid) = x11::window_id(window) else { return };
-            Sample::X11 { xid, size, scale: window.scale_factor(), cached_special }
+            // The WM confirms the actual frame, not the width we'll use on launch.
+            Sample::X11 { xid, size, scale: window.scale_factor(), cached_special, restore_width }
         }
         _ => return,
     };
@@ -444,11 +451,13 @@ mod tests {
         );
     }
 
+    fn x11_sample(size: [f32; 2], scale: f32, cached_special: bool) -> Sample {
+        Sample::X11 { xid: 1, size, scale, cached_special, restore_width: size[0] }
+    }
+
     fn settle(state: &mut X11Size, size: [u16; 2], cache: bool, server: bool) -> Option<Record> {
-        state.settle(
-            Sample::X11 { xid: 1, size: size.map(f32::from), scale: 1., cached_special: cache },
-            Some(x11::Frame { device_size: size, special: server }),
-        )
+        state
+            .settle(x11_sample(size.map(f32::from), 1., cache), Some(x11::Frame { device_size: size, special: server }))
     }
 
     #[test]
@@ -470,18 +479,27 @@ mod tests {
     fn x11_a_frame_that_is_no_longer_current_cannot_replace_the_normal_size() {
         let mut state = X11Size::default();
         let expected = settle(&mut state, [900, 620], false, false);
-        let sample = Sample::X11 { xid: 1, size: [1100., 700.], scale: 1., cached_special: false };
+        let sample = x11_sample([1100., 700.], 1., false);
         assert_eq!(state.settle(sample, Some(x11::Frame { device_size: [1200, 800], special: false })), expected);
-        let cached = Sample::X11 { xid: 1, size: [1100., 700.], scale: 1., cached_special: true };
+        let cached = x11_sample([1100., 700.], 1., true);
         assert_eq!(state.settle(cached, None), expected);
+    }
+
+    #[test]
+    fn x11_checks_the_hidden_frame_before_saving_the_open_width() {
+        let mut state = X11Size::default();
+        let sample =
+            Sample::X11 { xid: 1, size: [968., 700.], scale: 1.5, cached_special: false, restore_width: 1200. };
+        let frame = |width| Some(x11::Frame { device_size: [width, 1050], special: false });
+        assert_eq!(state.settle(sample, frame(1800)), None);
+        assert_eq!(state.settle(sample, frame(1452)), Some(Record::normal([1200., 700.])));
     }
 
     #[test]
     fn x11_without_a_server_reading_falls_back_to_the_cached_flags() {
         let mut state = X11Size::default();
-        let sample = |size: [f32; 2], cached_special| Sample::X11 { xid: 1, size, scale: 1.5, cached_special };
-        assert_eq!(state.settle(sample([600., 400.], false), None), Some(Record::normal([600., 400.])));
-        assert_eq!(state.settle(sample([900., 700.], true), None), Some(Record::normal([600., 400.])));
+        assert_eq!(state.settle(x11_sample([600., 400.], 1.5, false), None), Some(Record::normal([600., 400.])));
+        assert_eq!(state.settle(x11_sample([900., 700.], 1.5, true), None), Some(Record::normal([600., 400.])));
     }
 
     #[test]

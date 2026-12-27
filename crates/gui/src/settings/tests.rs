@@ -807,6 +807,19 @@ fn right_click_menu_defaults_on_and_round_trips() {
 }
 
 #[test]
+fn show_window_defaults_on_and_is_independent_of_reopening() {
+    assert!(Settings::default().show_window_on_launch);
+    assert!(Settings::default().to_json().get("show_window_on_launch").is_none());
+    assert!(Settings::parse(r#"{"show_window_on_launch":"false"}"#).show_window_on_launch);
+    for reopen_last_session in [true, false] {
+        let settings = Settings { show_window_on_launch: false, reopen_last_session, ..Settings::default() };
+        let saved = settings.to_json();
+        assert_eq!(saved["show_window_on_launch"], false);
+        assert_eq!(Settings::parse_json(&saved), settings);
+    }
+}
+
+#[test]
 fn reopen_last_session_defaults_on_and_round_trips() {
     assert!(Settings::default().reopen_last_session);
     assert!(Settings::default().to_json().get("reopen_last_session").is_none());

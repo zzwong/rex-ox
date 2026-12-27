@@ -11,16 +11,27 @@ releases, see [stable recipe pins][pins].
 
 ### Added
 
-- Start `rex-gui` with `REX_OX_DIRECT_PANES=1` to try receiving remote terminal output from the pane host. **Local connection receipt** shows which route opened. See [Remote terminal output](docs/desktop-app.md#remote-terminal-output) for pairing requirements and fallback.
+- Turn off **Settings > General > Show window on launch** to start `rex-gui` in the background. Launch Rex Ox again to open a workspace. This leaves **Reopen the last session on launch** unchanged.
+- In `rex-gui`, choose from nine cursor effects in **Settings > Terminal > Cursor > Shader** or with **Change Cursor Shader**. **Cursor shaders** stays off by default. If you already use it, **Warp** keeps the original trail.
+- In `rex-gui`, turn off **Settings > Interface > Window > Preserve width when resizing sidebar** to grow or shrink the window when you show or hide the sidebar. **Keep sidebar width when resizing window** controls the sidebar’s width separately.
+- In `rex-gui`, use **Close Port Forward…** to find and stop a port forward in the current window.
+
+- Turn on **Settings > Remote Hosts > Direct terminal connections** in `rex-gui` to try receiving remote terminal output from the pane host. **Local connection receipt** shows which route opened. See [Remote terminal output](docs/desktop-app.md#remote-terminal-output) for pairing requirements and fallback.
 
 ### Changed
 
+- In the `rex-gui` **Activity** popover, your **Show Next Tab** and **Show Previous Tab** shortcuts move the highlight without switching tabs.
+- In separate tab and pane windows, **Show Key Hints** lists the next keys and keeps the sequence open, even with **Show key sequence hints** off.
 - In `rex-gui`, source locations next to CJK punctuation are clickable without spaces. **Copy Location** leaves out the surrounding punctuation.
 - The sidebar scrollbar now sits in a gutter to the right of the tab and **Activity** rows, clear of their highlights and controls.
 - In `rex-gui`, choose several hosts in **Filter Tabs** without reopening the menu. Click anywhere on a host row or press Space or Enter to toggle it. Escape closes the menu without clearing the filter.
 - On Wayland, Quick Terminal now uses the app ID `io.github.zzwong.RexOx.QuickTerminal`. You can [match it in a Hyprland window rule](docs/desktop-app.md#quick-terminal-window-rules-on-wayland) without matching ordinary workspaces. Existing rules for `io.github.zzwong.RexOx` alone no longer cover Quick Terminal. X11 is unchanged.
 - **Settings** remembers its window size across launches. On X11 it also requests its last position if it is still on screen.
 - In **Settings > Interface > Closing tabs**, choose **Confirm before closing** separately from the **Undo Close** time limit. You can now use **Longer undo** even when you ask for confirmation.
+
+### Fixed
+
+- A separate tab or pane window in `rex-gui` no longer sends a late text composition to a new pane after losing focus or reconnecting. If a selected pane leaves a floating card and comes back, select it again to resume typing.
 
 ## [1.14.0] - 2026-12-26
 

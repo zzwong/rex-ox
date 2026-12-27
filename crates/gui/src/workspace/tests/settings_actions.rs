@@ -37,6 +37,39 @@ fn saving_a_shortcut_replaces_a_non_object_and_allows_the_next_save() {
 }
 
 #[::core::prelude::v1::test]
+fn launch_sidebar_and_shader_actions_apply_to_committed_settings() {
+    use crate::settings::{CursorShader, Settings};
+
+    with_test_workspace(
+        module_path!(),
+        "launch_sidebar_and_shader_actions_apply_to_committed_settings",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let mut edit = |name, value| {
+                        ws.command_in(Command::Setting(name, value), window, cx);
+                        let saved = Settings::read_committed().unwrap();
+                        assert_eq!(ws.settings, saved);
+                        saved
+                    };
+                    Settings::update_committed(|s| s.show_window_on_launch = false).unwrap();
+                    assert!(
+                        edit("client.setting.interface.launch.show_window", Some(json!(true))).show_window_on_launch
+                    );
+                    Settings::update_committed(|s| s.preserve_window_width = false).unwrap();
+                    assert!(edit("client.setting.interface.window.window_width", None).preserve_window_width);
+                    Settings::update_committed(|s| s.cursor_shader = CursorShader::Frozen).unwrap();
+                    assert_eq!(
+                        edit("client.setting.terminal.cursor.shader", Some(json!("warp"))).cursor_shader,
+                        CursorShader::Warp
+                    );
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn opacity_actions_apply_to_the_committed_values() {
     use crate::{actions::ClientActions, settings::Settings};
 

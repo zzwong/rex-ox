@@ -391,4 +391,10 @@ fn settings_take_a_value_or_none() {
     assert_eq!(decl["args"]["properties"]["value"]["enum"], json!(["block", "bar", "underline"]));
     let trail = declared.iter().find(|a| a["name"] == "client.setting.terminal.cursor.shaders").unwrap();
     assert_eq!(trail["title"], "Cursor Shaders");
+    assert_eq!(trail["args"]["properties"]["value"]["type"], "boolean");
+    let shader = "client.setting.terminal.cursor.shader";
+    let effect = declared.iter().find(|a| a["name"] == shader).unwrap();
+    assert_eq!(effect["title"], "Cursor Shader");
+    assert_eq!(run(shader, None), Some(Command::Setting(shader, None)));
+    assert_eq!(run(shader, Some(json!({"value": true}))), None);
 }

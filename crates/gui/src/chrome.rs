@@ -133,6 +133,7 @@ impl Render for Workspace {
         let narrow_changed = navigation && self.sync_narrow_sidebar(viewport.width.as_f32());
         if navigation {
             self.sync_sidebar_share(viewport.width.as_f32());
+            self.sync_sidebar_window(viewport.width.as_f32(), window, cx);
             self.reconcile_sidebar_hosts();
         }
         self.tab_reorder.begin_frame(navigation && self.session_names_take_drops(window, cx));

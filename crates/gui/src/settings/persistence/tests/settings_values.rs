@@ -291,6 +291,25 @@ fn fresh_and_sparse_profiles_use_defaults_but_saved_values_win() {
 }
 
 #[test]
+fn cursor_shader_is_sparse_and_independent_of_the_existing_trail_switch() {
+    use crate::settings::CursorShader;
+
+    for json in [r#"{"cursor_trail":true}"#, r#"{"cursor_trail":true,"cursor_shader":"unknown"}"#] {
+        let s = Settings::parse(json);
+        assert!(s.cursor_trail);
+        assert_eq!(s.cursor_shader, CursorShader::Warp);
+    }
+    let mut raw = serde_json::Map::new();
+    for shader in CursorShader::ALL.iter().rev() {
+        let s = Settings { cursor_shader: *shader, ..Settings::default() };
+        s.merge_scalar_settings(&mut raw);
+        assert!(!raw.contains_key("cursor_trail"));
+        assert_eq!(raw.contains_key("cursor_shader"), *shader != CursorShader::Warp);
+        assert_eq!(Settings::parse(&json!(raw).to_string()), s);
+    }
+}
+
+#[test]
 fn a_saved_move_highlight_loads_as_fade_and_saves_as_the_default() {
     assert_eq!(HighlightAnimation::from_legacy_key("move"), Some(HighlightAnimation::Fade));
     assert_eq!(HighlightAnimation::parse("move"), None);
@@ -596,6 +615,22 @@ fn removed_keys_survive_a_save_untouched() {
     assert_eq!(saved["tailscale_hostname"], "devbox");
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn direct_panes_preserves_an_explicit_opt_out_and_never_coerces_invalid_values_to_true() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut base = Settings::default();
+    assert_eq!(base.direct_panes, None);
+    for enabled in [true, false] {
+        let changed = Settings { direct_panes: Some(enabled), ..base.clone() };
+        changed.save_changes_to_path(&base, &path).unwrap();
+        base = Settings::load_from_path(&path);
+        assert_eq!(base.direct_panes, Some(enabled));
+        assert_eq!(crate::settings::direct_panes_enabled(base.direct_panes), enabled);
+    }
+    assert_eq!(Settings::parse(r#"{"direct_panes":"true"}"#).direct_panes, Some(false));
 }
 
 #[test]

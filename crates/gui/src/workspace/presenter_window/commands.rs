@@ -10,6 +10,7 @@ use tokio::sync::watch;
 use super::{Presenter, PresenterWindow, ResolvedScope, SurfaceKey, SurfaceTarget, Token, Workspace};
 use crate::{
     find::FindDirection,
+    hints::{KeyHints, next_key_rows_in},
     keybind::{KeyPress, PressBinding},
     keys,
     server_keymap::{KeyState, Outcome},
@@ -25,6 +26,7 @@ use crate::{
 pub(super) struct Shortcuts {
     keymap: KeyState,
     generation: u64,
+    pub(super) hints: Option<KeyHints>,
     repeat: Option<(u32, Repeat)>,
     pane_keys: HashMap<u32, PanePress>,
 }
@@ -47,6 +49,7 @@ enum PanePress {
 
 impl Shortcuts {
     pub(super) fn clear(&mut self) {
+        self.hints = None;
         self.keymap.pending.clear();
         self.keymap.clear_repeat();
         self.repeat = None;
@@ -82,11 +85,44 @@ impl Shortcuts {
         })
     }
 
-    fn resolve(&mut self, ws: &Workspace, ev: &KeyDownEvent, pane: Option<Token>) -> Shortcut {
+    pub(super) fn sync_keymap(&mut self, ws: &Workspace) {
         if self.generation != ws.presenter_windows.keymap_generation {
             self.generation = ws.presenter_windows.keymap_generation;
             self.clear();
         }
+    }
+
+    fn show_hints(&mut self, ws: &Workspace, token: Token) {
+        let Some(map) = &ws.server_keymap else { return };
+        let Some(scope) = ws.presenters.scope(token) else { return };
+        let active = ws.presenters.is_active();
+        let keys = next_key_rows_in(map, &self.keymap, &ws.actions, |binding| {
+            if map.block_actions.contains(&binding.action) {
+                return active;
+            }
+            let cmd = if binding.local {
+                crate::keybind::command(&binding.action)
+            } else {
+                ws.actions.command(&binding.action, binding.args.as_ref())
+            };
+            match cmd {
+                Some(Command::ShowKeyHints) => true,
+                Some(Command::RestoreTabWindow(tab)) => restores_scope(scope, tab.as_deref()),
+                _ if !active => false,
+                Some(Command::OpenPalette) => ws.waiting_surface() == Some(SurfaceKey::Presenter(token)),
+                Some(Command::Zoom | Command::CloseCurrentTab | Command::CloseSession) => {
+                    matches!(scope, super::Scope::Tab(_))
+                }
+                Some(cmd) => layer_command_allowed(&cmd),
+                None => false,
+            }
+        });
+        let typed = self.keymap.pending.iter().map(|press| press.hint()).collect();
+        self.hints = Some(KeyHints { at: std::time::Instant::now(), typed, keys });
+    }
+
+    fn resolve(&mut self, ws: &Workspace, ev: &KeyDownEvent, pane: Option<Token>) -> Shortcut {
+        self.sync_keymap(ws);
         let code = terminal_keys::down_code();
         if ev.is_held
             && let Some(held) = self.held(ws, code, ev.keystroke.modifiers)
@@ -98,6 +134,7 @@ impl Shortcuts {
         let Some(press) = KeyPress::new(&ev.keystroke, physical) else {
             return Shortcut::App(PressBinding::Unbound);
         };
+        let typed = self.keymap.pending.clone();
         // Even a binding that the presenter won't run must not leak to the PTY.
         let outcome = ws.server_keymap.as_ref().map(|map| {
             let scoped = !ev.is_held
@@ -108,6 +145,15 @@ impl Shortcuts {
             map.resolve_with_scope(&mut self.keymap, &press, scoped, |name| ws.actions.performs(name))
         });
         let binding = match outcome {
+            Some(Outcome::Run { action, .. }) if action == crate::hints::SHOW_KEY_HINTS => {
+                if !ev.is_held
+                    && let Some(token) = pane
+                {
+                    self.keymap.pending = typed;
+                    self.show_hints(ws, token);
+                }
+                return Shortcut::App(PressBinding::Reserved);
+            }
             Some(Outcome::Scoped) => {
                 if let Some(code) = code {
                     self.pane_keys.insert(code, PanePress::Scoped);
@@ -158,6 +204,9 @@ impl PresenterWindow {
         let Some(owner) = self.owner.upgrade() else { return true };
         let key = SurfaceKey::Presenter(self.token);
         let mut restore = false;
+        let dismissed = !ev.is_held
+            && !crate::workspace::keyboard::is_modifier(&ev.keystroke.key)
+            && self.shortcuts.hints.take().is_some();
         let used = owner.update(cx, |ws, cx| {
             // A menu key must not start a sequence that outlives the menu.
             if ws.surface_for(key).is_some_and(|surface| surface.menu.is_some())
@@ -189,11 +238,7 @@ impl PresenterWindow {
                 return true;
             }
             if let PressBinding::Command(Command::RestoreTabWindow(tab)) = &binding {
-                restore = match ws.presenters.scope(self.token) {
-                    Some(super::Scope::Tab(id)) => tab.as_ref().is_none_or(|tab| tab == id),
-                    Some(super::Scope::Layer { .. }) => tab.is_none(),
-                    None => false,
-                };
+                restore = ws.presenters.scope(self.token).is_some_and(|scope| restores_scope(scope, tab.as_deref()));
                 return true;
             }
             let allow_image = matches!(binding, PressBinding::Command(Command::Paste))
@@ -216,10 +261,17 @@ impl PresenterWindow {
         });
         if restore {
             self.restore(window, cx);
-        } else if used {
+        } else if used || dismissed {
             cx.notify();
         }
         used
+    }
+}
+
+fn restores_scope(scope: &super::Scope, tab: Option<&str>) -> bool {
+    match scope {
+        super::Scope::Tab(id) => tab.is_none_or(|tab| tab == id),
+        super::Scope::Layer { .. } => tab.is_none(),
     }
 }
 
@@ -595,7 +647,11 @@ impl Workspace {
         let viewport =
             size(stage.size.width + px(insets.left + insets.right), stage.size.height + px(insets.top + insets.bottom));
         let mut animating = false;
-        let reselect = self.surface.presenter_pane_focus.as_ref().filter(|focus| focus.needs_reselection).map(|_| {
+        let needs_selection = match &self.surface.presenter_pane_focus {
+            Some(focus) => focus.needs_reselection,
+            None => self.is_layer_stage() && self.surface.initial_layer_pane.is_none(),
+        };
+        let reselect = needs_selection.then(|| {
             div()
                 .absolute()
                 .bottom(px(8.))

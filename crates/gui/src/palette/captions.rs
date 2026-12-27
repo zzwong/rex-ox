@@ -98,7 +98,9 @@ impl Palette {
             Mode::MoveTabToSession(_) if self.items.is_empty() => {
                 Some(crate::workspace::transfer_tab::TAB_MOVE_STALE.into())
             }
-            Mode::Anything | Mode::MoveTabToSession(_) if self.selected == usize::MAX && !self.shown.is_empty() => {
+            Mode::Anything | Mode::MoveTabToSession(_) | Mode::ClosePortForward
+                if self.selected == usize::MAX && !self.shown.is_empty() =>
+            {
                 Some("Results changed. Choose a result to continue.".into())
             }
             _ => None,
@@ -118,6 +120,9 @@ impl Palette {
             Mode::Rename(_) => "Type a new name",
             Mode::Keybinding { .. } => "No shortcut yet",
             Mode::Forward => "Type a port, such as 3000",
+            Mode::ClosePortForward if self.forward.as_ref().is_none_or(|p| p.running.is_empty()) => {
+                "No running port forwards in this window"
+            }
             Mode::Prompt(_) if self.prompt.as_ref().is_some_and(|a| a.prompt.choices.is_empty()) => "Nothing to choose",
             Mode::Dirs(_) => {
                 let query = self.query(cx);
@@ -222,7 +227,7 @@ pub(super) fn footer_hints_for(
         Some(Action::RestoreLent(..) | Action::RestoreSessionName(..)) => "Restore",
         Some(Action::Forward(..) | Action::ForwardHint(..)) => "Forward",
         Some(Action::RefreshForwardHints(_)) => "Refresh",
-        Some(Action::StopForward(_)) => "Stop",
+        Some(Action::StopForward(..)) => "Stop",
         Some(Action::ClearShortcut(..)) => "Remove",
         Some(Action::RestartServer(_)) => "Restart",
         Some(Action::Transfer(choice)) => match mode {
@@ -288,6 +293,7 @@ pub(super) fn step_chip(mode: &Mode, prompt: Option<&Asking>) -> Option<SharedSt
         Mode::MoveToTab(_) => Some("Move to Tab".into()),
         Mode::MoveTabToSession(_) => Some("Move Tab to Session".into()),
         Mode::Forward => Some("Forward Port".into()),
+        Mode::ClosePortForward => Some("Close Port Forward".into()),
         Mode::Dirs(Purpose::Go) => Some("Go to Directory".into()),
         Mode::Dirs(Purpose::Insert) => Some("Insert Path".into()),
         Mode::Dirs(Purpose::UploadTo) => Some("Upload".into()),
