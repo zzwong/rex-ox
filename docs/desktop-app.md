@@ -2537,6 +2537,7 @@ still open when its label is partly offscreen because it carries its own
 target.
 
 Click a source location such as `src/worker.rs:42:7` with the same gesture.
+In `错误：src/工作.rs:9:2。`, only `src/工作.rs:9:2` is a link.
 Choose **Copy Location** to copy the path, line and column or **Reveal File**
 to filter **Download from Pane…** on the pane's host. A download still needs
 your confirmation. Escape cancels. This never runs the file.

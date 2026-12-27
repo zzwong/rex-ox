@@ -51,12 +51,16 @@ impl Location {
     }
 }
 
-/// Keep quotes with their contents, so a click inside a name containing
-/// spaces cannot select a shorter suffix. Don't scan within a failed token.
+// CJK prose often has no space between sentence punctuation and a source location.
+fn separator(c: char) -> bool {
+    c.is_whitespace() || "，。；：！？、（）【】「」『』《》〈〉［］｛｝".contains(c)
+}
+
+/// Never scan inside a failed token, including a quoted name with spaces.
 pub(super) fn at(text: &str, at: usize) -> Option<Range<usize>> {
     let mut start = 0;
     while start <= at {
-        let tail = text[start..].trim_start_matches(|c: char| c.is_whitespace() || "([{".contains(c));
+        let tail = text[start..].trim_start_matches(|c: char| separator(c) || "([{".contains(c));
         start = text.len() - tail.len();
         if start > at || tail.is_empty() {
             return None;
@@ -65,7 +69,7 @@ pub(super) fn at(text: &str, at: usize) -> Option<Range<usize>> {
             q @ ('\'' | '"') => start + 2 + tail[1..].find(q)?,
             _ => start,
         };
-        let end = text[after..].find(char::is_whitespace).map_or(text.len(), |n| after + n);
+        let end = text[after..].find(separator).map_or(text.len(), |n| after + n);
         if end > at {
             let token = text[start..end].trim_end_matches([')', ']', '}', ',', ';', '.', '!', '?']);
             let token = token.strip_suffix(':').unwrap_or(token);
@@ -86,6 +90,9 @@ mod tests {
         for (s, path, coordinates) in [
             ("can't build /work/src/main.c:3:4. now", "/work/src/main.c", "3:4"),
             (" --> src/工作.rs:52:7 ", "src/工作.rs", "52:7"),
+            ("错误：（src/工作.rs:9:2）。下一行", "src/工作.rs", "9:2"),
+            ("参照「/work/例.c:7」、続く", "/work/例.c", "7"),
+            ("位置：'folder A/例.c':6，继续", "folder A/例.c", "6"),
             ("at ('folder A/name.rs':6),", "folder A/name.rs", "6"),
             ("error \"two words.c\":1:2", "two words.c", "1:2"),
         ] {
@@ -122,6 +129,10 @@ mod tests {
             "~/a.c:42",
             "//server/path:3",
             "'open path/x.c:2",
+            "'ignored，path/x.c:2'",
+            "'ignored，path/x.c:2",
+            "错误：https://example.invalid/src/lib.rs:42。",
+            "src/工作.rs：9：2",
         ] {
             assert!(s.char_indices().all(|(i, _)| at(s, i).is_none()), "{s}");
         }
