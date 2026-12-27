@@ -599,17 +599,38 @@ fn removed_keys_survive_a_save_untouched() {
 }
 
 #[test]
+fn changing_one_half_of_legacy_extended_undo_preserves_the_other() {
+    use crate::settings::ClosePolicy;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    for confirm_first in [true, false] {
+        fs::write(&path, r#"{"close_policy":"extended"}"#).unwrap();
+        let base = Settings::load_from_path(&path);
+        assert_eq!((base.close_policy, base.longer_undo), (ClosePolicy::Never, true));
+        let ask = Settings { close_policy: ClosePolicy::Always, ..base.clone() };
+        let short = Settings { longer_undo: false, ..base.clone() };
+        let (first, second) = if confirm_first { (ask, short) } else { (short, ask) };
+        first.save_changes_to_path(&base, &path).unwrap();
+        assert_eq!(Settings::load_from_path(&path), first);
+        second.save_changes_to_path(&base, &path).unwrap();
+        let saved = Settings::load_from_path(&path);
+        assert_eq!((saved.close_policy, saved.longer_undo), (ClosePolicy::Always, false));
+    }
+}
+
+#[test]
 fn close_policy_defaults_and_round_trips_without_changing_other_settings() {
     use crate::settings::ClosePolicy;
-    assert_eq!(Settings::default().close_policy, ClosePolicy::Existing);
+    assert_eq!(Settings::default().close_policy, ClosePolicy::Never);
+    assert_eq!(Settings::parse(r#"{"close_policy":"busy"}"#).close_policy, ClosePolicy::Automatic);
     for raw in ["{}", r#"{"close_policy":"unknown"}"#, r#"{"close_policy":false}"#] {
-        assert_eq!(Settings::parse(raw).close_policy, ClosePolicy::Existing);
+        assert_eq!(Settings::parse(raw).close_policy, ClosePolicy::Never);
     }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     fs::write(&path, r#"{"future_flag":true}"#).unwrap();
     let base = Settings::load_from_path(&path);
-    for policy in [ClosePolicy::Extended, ClosePolicy::Busy, ClosePolicy::Always] {
+    for policy in [ClosePolicy::Automatic, ClosePolicy::Always] {
         let changed = Settings { close_policy: policy, ..base.clone() };
         changed.save_changes_to_path(&base, &path).unwrap();
         assert_eq!(Settings::load_from_path(&path).close_policy, policy);

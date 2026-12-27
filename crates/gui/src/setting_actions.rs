@@ -36,6 +36,7 @@ pub use apply::{AgentStep, agent_step};
 pub use picker::{DEVELOPER_ONLY_FIELDS, row_asks, row_shown};
 pub use schema::parse_font_fallbacks;
 
+pub const CONFIRM_CLOSE: &str = "client.setting.interface.undo_close.confirm";
 pub const LAST_TAB_CLOSING_ACTION: &str = "client.setting.interface.tab_closing.last_tab";
 pub const STARTUP_COMMAND_ACTION: &str = "client.setting.terminal.shell.command";
 pub(crate) const NEW_SESSION_DEFAULT_FOLDER_ACTION: &str = "client.setting.terminal.new_sessions.default_folder";
@@ -608,6 +609,10 @@ pub static DECLS: &[Decl] = &[
             "Settings",
             "tab width stretch expand full equal width horizontal tabs bar setting preference",
         ),
+    choice!(CONFIRM_CLOSE, "Confirm Before Closing", close_policy).with_search_metadata(
+        "Settings",
+        "confirm before closing ask before closing close confirmation warn prompt are you sure running program close tab close pane close session never automatic always setting preference",
+    ),
     choice!(LAST_TAB_CLOSING_ACTION, "Closing Last Tab", last_tab_closing).with_search_metadata(
         "Settings",
         "closing last tab when the last tab closes final tab empty session keep session open close destroy end session exit setting preference",
@@ -1607,7 +1612,7 @@ pub const NO_ACTION: &[(&str, &str)] = &[
     ("remote_hosts", "a list; the host actions add, remove, connect and disconnect hosts"),
     ("local_allow_script_questions", "a script must not grant permission to ask questions"),
     ("confirm_multiline_paste", "a script that can request a paste must not disable its confirmation"),
-    ("close_policy", "a script that can close work must not disable its confirmation"),
+    ("longer_undo", "only local Settings can shorten the time to recover closed work"),
     ("check_for_updates_automatically", "turns release checks on or off"),
     ("download_updates_automatically", "only local Settings can authorize background downloads"),
     ("install_updates_automatically", "only local Settings can authorize unattended installation"),

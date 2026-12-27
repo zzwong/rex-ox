@@ -444,16 +444,15 @@ str_enum! {
 str_enum! {
     pub enum ClosePolicy {
         #[default]
-        Existing => ("existing", "Standard undo"),
-        Extended => ("extended", "Longer undo"),
-        Busy => ("busy", "Ask if busy"),
-        Always => ("always", "Always ask"),
+        Never => ("never", "Never"),
+        Automatic => ("automatic", "Automatic"),
+        Always => ("always", "Always"),
     }
 }
 
 impl ClosePolicy {
     pub(crate) fn checks_work(self) -> bool {
-        matches!(self, Self::Always | Self::Busy)
+        self != Self::Never
     }
 }
 

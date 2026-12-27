@@ -346,17 +346,13 @@ impl SettingsWindow {
 
         let last_tab_opts: Vec<(&str, bool)> =
             LastTabClosing::ALL.iter().map(|&s| (s.label(), s == self.data.last_tab_closing)).collect();
-        let help = if self.data.close_policy == ClosePolicy::Busy {
-            "Ask if busy checks the foreground program. It can miss background jobs and shell built-ins."
-        } else {
-            "Longer undo keeps unprompted closes for up to ten minutes when the server supports it."
-        };
+        let help = "Automatic checks the foreground program. It can miss background jobs and shell built-ins.";
         let choices = kit::segmented(
             "if-close-policy",
-            "Closing work",
+            "Confirm before closing",
             &ClosePolicy::ALL.iter().map(|&s| (s.label(), s == self.data.close_policy)).collect::<Vec<_>>(),
             theme,
-            Some(&self.primary_focus("Closing work", "if-close-policy", cx)),
+            Some(&self.primary_focus("Confirm before closing", "if-close-policy", cx)),
             cx.listener(|sw, &idx, _, cx| {
                 sw.data.close_policy = ClosePolicy::ALL[idx];
                 sw.save_and_notify(cx);
@@ -365,9 +361,21 @@ impl SettingsWindow {
         col = col.child(kit::section_heading("Closing tabs", true, theme)).child(kit::card(
             theme,
             vec![
-                self.marked(
-                    "Closing work",
-                    kit::shortcut_row("Closing work", Some(div().child(help)), div().child(choices), theme),
+                self.row("Confirm before closing", Some(help), choices, theme).into_any_element(),
+                self.row(
+                    "Time limit",
+                    Some("Longer undo keeps closed tabs and panes for up to ten minutes on supported servers."),
+                    kit::segmented(
+                        "if-undo-limit",
+                        "Time limit",
+                        &[("Standard undo", !self.data.longer_undo), ("Longer undo", self.data.longer_undo)],
+                        theme,
+                        Some(&self.primary_focus("Time limit", "if-undo-limit", cx)),
+                        cx.listener(|sw, &idx, _, cx| {
+                            sw.data.longer_undo = idx == 1;
+                            sw.save_and_notify(cx);
+                        }),
+                    ),
                     theme,
                 )
                 .into_any_element(),

@@ -930,6 +930,7 @@ fn palette_rows_are_unchanged() {
         "Change Progress in Panes",
         "Show Tab Numbers",
         "Enable Tabs Fill Available Space",
+        "Change Confirm Before Closing",
         "Change Closing Last Tab",
         "Change Toolbar Behavior",
         "Change Tab Icon Count",

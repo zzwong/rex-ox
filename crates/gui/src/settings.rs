@@ -283,6 +283,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "line_height_pct",
     "link_handling",
     "local_allow_script_questions",
+    "longer_undo",
     "minimized_float_corner",
     "new_quick_switcher",
     "new_session_default_folder",
@@ -454,6 +455,7 @@ pub struct Settings {
     pub shell_icon_theme: ShellIconTheme,
     pub last_tab_closing: LastTabClosing,
     pub close_policy: ClosePolicy,
+    pub longer_undo: bool,
     pub sidebar_swipe: SidebarSwipeMode,
     pub sidebar_text_size: SidebarTextSize,
     /// The open sidebar's width in logical pixels, set by dragging its edge.
@@ -630,6 +632,7 @@ impl Default for Settings {
             shell_icon_theme: ShellIconTheme::default(),
             last_tab_closing: LastTabClosing::default(),
             close_policy: ClosePolicy::default(),
+            longer_undo: false,
             sidebar_swipe: SidebarSwipeMode::default(),
             sidebar_text_size: SidebarTextSize::default(),
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
@@ -823,7 +826,12 @@ impl Settings {
         s.tab_icon_color = v["tab_icon_color"].as_str().and_then(TabIconColor::parse).unwrap_or_default();
         s.shell_icon_theme = v["shell_icon_theme"].as_str().and_then(ShellIconTheme::parse).unwrap_or_default();
         s.last_tab_closing = v["last_tab_closing"].as_str().and_then(LastTabClosing::parse).unwrap_or_default();
-        s.close_policy = v["close_policy"].as_str().and_then(ClosePolicy::parse).unwrap_or_default();
+        let policy = v["close_policy"].as_str();
+        s.close_policy = match policy {
+            Some("busy") => ClosePolicy::Automatic,
+            _ => policy.and_then(ClosePolicy::parse).unwrap_or_default(),
+        };
+        s.longer_undo = v["longer_undo"].as_bool().unwrap_or(policy == Some("extended"));
         s.sidebar_swipe = v["sidebar_swipe"].as_str().and_then(SidebarSwipeMode::parse).unwrap_or_default();
         s.sidebar_text_size = v["sidebar_text_size"].as_str().and_then(SidebarTextSize::parse).unwrap_or_default();
         s.sidebar_width = v["sidebar_width"].as_f64().map_or(s.sidebar_width, |w| clamp_sidebar_width(w as f32));

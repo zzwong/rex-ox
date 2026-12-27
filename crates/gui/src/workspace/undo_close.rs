@@ -160,6 +160,9 @@ impl Workspace {
             return false;
         }
         if closes.iter().all(|close| close.needs_optional_prompt()) {
+            if self.settings.longer_undo {
+                closes = closes.into_iter().map(|close| close.with_extended_undo()).collect();
+            }
             if self.settings.close_policy.checks_work() {
                 if self.close_policy_pending {
                     return false;
@@ -170,9 +173,6 @@ impl Workspace {
                     return false;
                 }
                 return true;
-            }
-            if self.settings.close_policy == crate::settings::ClosePolicy::Extended {
-                closes = closes.into_iter().map(|close| close.with_extended_undo()).collect();
             }
         }
         closes.into_iter().all(|close| self.enqueue_close(close))

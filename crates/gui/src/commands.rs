@@ -887,6 +887,8 @@ fn registry() -> Vec<Entry> {
         set(App, "client.setting.interface.panes.progress"),
         set(App, "client.setting.interface.tabs.numbers"),
         set(App, "client.setting.interface.tab_behavior.fill"),
+        // A script that can close work must not disable its confirmation.
+        set(Scope::LocalOnly, crate::setting_actions::CONFIRM_CLOSE),
         set(App, crate::setting_actions::LAST_TAB_CLOSING_ACTION),
         set(App, "client.setting.interface.toolbar.auto_hide_toolbar"),
         set(App, "client.setting.interface.tabs.count"),
