@@ -104,7 +104,7 @@ index c36aaf40..7cbfde84 100644
      fn set_exclusive_zone(&self, _zone: Pixels) {}
      #[cfg(all(target_os = "linux", feature = "wayland"))]
 diff --git a/vendor/gpui/src/platform/test/window.rs b/vendor/gpui/src/platform/test/window.rs
-index d8bd49a5..3d1a3f2c 100644
+index d8bd49a5..09565be2 100644
 --- a/vendor/gpui/src/platform/test/window.rs
 +++ b/vendor/gpui/src/platform/test/window.rs
 @@ -1,3 +1,5 @@
@@ -129,7 +129,7 @@ index d8bd49a5..3d1a3f2c 100644
          })))
      }
      pub fn simulate_close(&self) {
-@@ -385,6 +389,15 @@ impl TestWindow {
+@@ -385,6 +389,17 @@ impl TestWindow {
  
      pub fn simulate_input(&mut self, event: PlatformInput) -> bool {
          let mut lock = self.0.lock();
@@ -137,6 +137,8 @@ index d8bd49a5..3d1a3f2c 100644
 +            PlatformInput::MouseDown(ev) if ev.button == crate::MouseButton::Left => {
 +                lock.file_press = Some(crate::FileDropId::allocate());
 +            }
++            // A grabbed X11 pointer keeps its press across Leave until release.
++            PlatformInput::MouseExited(ev) if ev.pressed_button == Some(crate::MouseButton::Left) => {}
 +            PlatformInput::MouseDown(_) | PlatformInput::MouseUp(_) | PlatformInput::MouseExited(_) => {
 +                lock.file_press = None;
 +            }
@@ -145,7 +147,7 @@ index d8bd49a5..3d1a3f2c 100644
          let Some(mut callback) = lock.input_callback.take() else {
              return false;
          };
-@@ -779,6 +792,22 @@ impl PlatformWindow for TestWindow {
+@@ -779,6 +794,22 @@ impl PlatformWindow for TestWindow {
          unimplemented!()
      }
  

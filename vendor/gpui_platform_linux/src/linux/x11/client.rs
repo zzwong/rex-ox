@@ -75,6 +75,8 @@ use gpui::{
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, GpuContext};
 
+mod file_copy;
+
 /// Value for DeviceId parameters which selects all devices.
 pub(crate) const XINPUT_ALL_DEVICES: xinput::DeviceId = 0;
 
@@ -270,6 +272,7 @@ pub struct X11ClientState {
     pub(crate) clipboard: Clipboard,
     pub(crate) clipboard_item: Option<Rc<ClipboardItem>>,
     pub(crate) xdnd_state: Xdnd,
+    file_copy: file_copy::FileCopy,
 }
 
 #[derive(Clone)]
@@ -311,6 +314,7 @@ impl X11ClientStatePtr {
         };
         let mut state = client.0.borrow_mut();
 
+        state.forget_file_copy(x_window);
         if state.xdnd_state.target_window == x_window {
             state.cancel_xdnd();
         }
@@ -397,6 +401,7 @@ impl Drop for X11Connection {
     fn drop(&mut self) {
         let mut state = self.0.0.borrow_mut();
         state.cancel_xdnd();
+        state.end_file_copy();
         state.cancel_finger_scroll();
         state.common.borrow_mut().after_runnable = None;
         for token in std::mem::take(&mut state.registrations) {
@@ -637,6 +642,7 @@ impl X11Connection {
                 clipboard,
                 clipboard_item: None,
                 xdnd_state: Xdnd::default(),
+                file_copy: file_copy::FileCopy::default(),
             })
         })));
         // From here on, `Drop` removes whatever was registered if a later step fails.
@@ -833,6 +839,10 @@ impl X11Client {
             }
 
             for (event, sequence) in events {
+                // Observe cancellation before XIM can consume a key or forward it later.
+                if self.file_copy_event(&event, sequence) {
+                    continue;
+                }
                 let mut state = self.0.borrow_mut();
                 if !state.has_xim() {
                     drop(state);

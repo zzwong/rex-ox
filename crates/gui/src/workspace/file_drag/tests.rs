@@ -688,6 +688,12 @@ fn native_copy_takes_one_path_and_consumes_the_trailing_release() {
     with_local_file("native_copy_takes_one_path_and_consumes_the_trailing_release", |lab, path, answer| {
         let shell = lab.prove_export(answer);
         lab.app.advance_clock(Duration::from_secs(3));
+        lab.input([PlatformInput::MouseExited(gpui_kit::MouseExitEvent {
+            position: point(px(-1.), px(40.)),
+            pressed_button: LEFT,
+            modifiers: Default::default(),
+        })]);
+        assert!(lab.app.file_drag_offers(lab.window.into()).is_empty());
         lab.outside();
         assert!(lab.ws(|ws, _| ws.surface.file_drag.is_none()));
         lab.outside();

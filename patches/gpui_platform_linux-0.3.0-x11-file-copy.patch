@@ -1,0 +1,1162 @@
+diff --git a/vendor/gpui_platform_linux/Cargo.toml b/vendor/gpui_platform_linux/Cargo.toml
+index 8b2c9859..379a774f 100644
+--- a/vendor/gpui_platform_linux/Cargo.toml
++++ b/vendor/gpui_platform_linux/Cargo.toml
+@@ -234,6 +234,7 @@ features = [
+     "xinput",
+     "xfixes",
+     "cursor",
++    "res",
+     "resource_manager",
+     "sync",
+     "dri3",
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/client.rs b/vendor/gpui_platform_linux/src/linux/x11/client.rs
+index ae08718a..917d6366 100644
+--- a/vendor/gpui_platform_linux/src/linux/x11/client.rs
++++ b/vendor/gpui_platform_linux/src/linux/x11/client.rs
+@@ -75,6 +75,8 @@ use gpui::{
+ };
+ use gpui_renderer_wgpu::{CompositorGpuHint, GpuContext};
+ 
++mod file_copy;
++
+ /// Value for DeviceId parameters which selects all devices.
+ pub(crate) const XINPUT_ALL_DEVICES: xinput::DeviceId = 0;
+ 
+@@ -270,6 +272,7 @@ pub struct X11ClientState {
+     pub(crate) clipboard: Clipboard,
+     pub(crate) clipboard_item: Option<Rc<ClipboardItem>>,
+     pub(crate) xdnd_state: Xdnd,
++    file_copy: file_copy::FileCopy,
+ }
+ 
+ #[derive(Clone)]
+@@ -311,6 +314,7 @@ impl X11ClientStatePtr {
+         };
+         let mut state = client.0.borrow_mut();
+ 
++        state.forget_file_copy(x_window);
+         if state.xdnd_state.target_window == x_window {
+             state.cancel_xdnd();
+         }
+@@ -397,6 +401,7 @@ impl Drop for X11Connection {
+     fn drop(&mut self) {
+         let mut state = self.0.0.borrow_mut();
+         state.cancel_xdnd();
++        state.end_file_copy();
+         state.cancel_finger_scroll();
+         state.common.borrow_mut().after_runnable = None;
+         for token in std::mem::take(&mut state.registrations) {
+@@ -637,6 +642,7 @@ impl X11Connection {
+                 clipboard,
+                 clipboard_item: None,
+                 xdnd_state: Xdnd::default(),
++                file_copy: file_copy::FileCopy::default(),
+             })
+         })));
+         // From here on, `Drop` removes whatever was registered if a later step fails.
+@@ -833,6 +839,10 @@ impl X11Client {
+             }
+ 
+             for (event, sequence) in events {
++                // Observe cancellation before XIM can consume a key or forward it later.
++                if self.file_copy_event(&event, sequence) {
++                    continue;
++                }
+                 let mut state = self.0.borrow_mut();
+                 if !state.has_xim() {
+                     drop(state);
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy.rs b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy.rs
+new file mode 100644
+index 00000000..f3e5f6d3
+--- /dev/null
++++ b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy.rs
+@@ -0,0 +1,342 @@
++//! Outgoing XDND is separate from incoming drops and from both clipboard selections.
++
++mod pointer;
++mod protocol;
++#[cfg(test)]
++mod tests;
++mod wire;
++
++use std::time::{Duration, Instant};
++
++use anyhow::{Result, ensure};
++use calloop::{
++    RegistrationToken,
++    timer::{TimeoutAction, Timer},
++};
++use gpui::{FileDragPaths, FileDropEvent, FileDropId, PlatformInput};
++use x11rb::{
++    connection::Connection as _,
++    protocol::{
++        Event,
++        xproto::{self, Window},
++    },
++};
++
++use super::{X11Client, X11ClientState, X11WindowStatePtr, XcbAtoms};
++use pointer::Press;
++use protocol::{Action, Exchange, Position};
++use wire::Endpoint;
++
++const LIFETIME: Duration = Duration::from_secs(30);
++const TICK: Duration = Duration::from_millis(200);
++
++#[derive(Default)]
++pub(super) struct FileCopy {
++    press: Option<Press>,
++    drag: Option<Drag>,
++    timer: Option<RegistrationToken>,
++}
++
++struct Drag {
++    press: Press,
++    bytes: Option<Vec<u8>>,
++    visit: Option<Visit>,
++    expires: Instant,
++}
++
++struct Visit {
++    endpoint: Endpoint,
++    exchange: Exchange,
++}
++
++impl Drag {
++    fn released(&self) -> bool {
++        self.visit.as_ref().is_some_and(|v| v.exchange.released())
++    }
++
++    fn deadline(&self) -> Instant {
++        self.visit.as_ref().and_then(|v| v.exchange.deadline()).map_or(self.expires, |d| d.min(self.expires))
++    }
++
++    fn motion(&mut self, state: &X11ClientState, position: Position, now: Instant) -> Result<()> {
++        let target = wire::target_at(state, self.press.root, position)?;
++        if self.visit.as_ref().map(|v| v.endpoint.target) != target {
++            self.visit = None;
++            if let Some(target) = target {
++                self.visit = Some(Visit {
++                    endpoint: Endpoint::open(state, self.press.window, target, position)?,
++                    exchange: Exchange::new(position, now),
++                });
++            }
++        } else if let Some(visit) = self.visit.as_mut() {
++            let action = visit.exchange.motion(position, now);
++            visit.apply(state, self.press.root, action)?;
++        }
++        Ok(())
++    }
++
++    // None retires the gesture on both normal completion and cancellation.
++    fn event(&mut self, state: &X11ClientState, event: &Event, sequence: u64, now: Instant) -> Option<()> {
++        let atoms = &state.atoms;
++        let source = self.press.window;
++        let released = self.released();
++        if now >= self.deadline() || !state.copy_window_ready(source, released) {
++            return None;
++        }
++        match event {
++            Event::XinputMotion(e) if !released => {
++                let position = self.press.position(e)?;
++                self.motion(state, position, now).ok()?;
++            }
++            Event::XinputButtonRelease(e) => {
++                if released || e.detail != 1 {
++                    return None;
++                }
++                let position = self.press.position(e)?;
++                let visit = self.visit.as_mut()?;
++                let action = visit.exchange.release(position, now);
++                if action == Action::Wait
++                    && wire::target_at(state, self.press.root, position).ok()? != Some(visit.endpoint.target)
++                {
++                    return None;
++                }
++                visit.apply(state, self.press.root, action).ok()?;
++            }
++            Event::ClientMessage(e) => {
++                let Some(visit) = &mut self.visit else { return Some(()) };
++                if sequence >= visit.endpoint.last_sent
++                    && protocol::reply_from(e, visit.endpoint.owner, visit.endpoint.target.window)
++                {
++                    if e.type_ == atoms.XdndStatus {
++                        let action = visit.exchange.status(protocol::accepts_copy(e, atoms.XdndActionCopy), now);
++                        visit.apply(state, self.press.root, action).ok()?;
++                    } else if e.type_ == atoms.XdndFinished {
++                        return None;
++                    }
++                }
++            }
++            Event::SelectionClear(e)
++                if e.selection == atoms.XdndSelection
++                    && self.visit.as_ref().is_some_and(|v| v.endpoint.owner == e.owner) =>
++            {
++                return None;
++            }
++            Event::UnmapNotify(e) if self.includes(e.window) => return None,
++            Event::DestroyNotify(e) if self.includes(e.window) => return None,
++            Event::FocusOut(e) if !released && e.event == source => return None,
++            Event::XinputDeviceChanged(e) if self.press.changed(e) => return None,
++            Event::XinputHierarchy(_) | Event::KeyPress(_) | Event::XinputButtonPress(_) => return None,
++            _ => {}
++        }
++        Some(())
++    }
++
++    fn includes(&self, window: Window) -> bool {
++        window == self.press.window
++            || self.visit.as_ref().is_some_and(|v| window == v.endpoint.owner || window == v.endpoint.target.window)
++    }
++
++    fn request(
++        &mut self,
++        state: &X11ClientState,
++        request: &xproto::SelectionRequestEvent,
++        sequence: u64,
++    ) -> Result<bool> {
++        let deadline = self.deadline();
++        ensure!(Instant::now() < deadline && state.copy_window_ready(self.press.window, self.released()));
++        let Some(visit) = &self.visit else { return Ok(false) };
++        // A hover conversion can already be queued with the same millisecond timestamp as release.
++        if sequence < visit.endpoint.last_sent {
++            return Ok(false);
++        }
++        let atoms = &state.atoms;
++        let Some(bytes) = protocol::take_payload(
++            &mut self.bytes,
++            request,
++            visit.endpoint.owner,
++            atoms.XdndSelection,
++            atoms.TextUriList,
++            visit.exchange.drop_time(),
++        ) else {
++            return Ok(false);
++        };
++        visit.endpoint.deliver(atoms, request, &bytes, deadline)?;
++        Ok(true)
++    }
++}
++
++impl Visit {
++    fn apply(&mut self, state: &X11ClientState, root: Window, action: Action) -> Result<()> {
++        match action {
++            Action::Wait => Ok(()),
++            Action::Cancel => anyhow::bail!("refused"),
++            Action::Position(point) => self.endpoint.position(&state.atoms, point),
++            Action::Drop(point) => {
++                ensure!(wire::target_at(state, root, point)? == Some(self.endpoint.target));
++                self.endpoint.drop_at(&state.atoms, point)
++            }
++        }
++    }
++}
++
++type End = (X11WindowStatePtr, FileDropId);
++
++fn notify_end(end: Option<End>) {
++    if let Some((window, id)) = end {
++        window.handle_input(PlatformInput::FileDrop(FileDropEvent::CopyEnded { id }));
++    }
++}
++
++impl X11ClientState {
++    fn copy_window_ready(&self, window: Window, released: bool) -> bool {
++        (released || self.keyboard_focused_window == Some(window))
++            && self.xdnd_state.target_window == 0
++            && self.windows.get(&window).is_some_and(|w| w.is_mapped && !w.is_blocked())
++    }
++
++    pub(crate) fn file_drag_press(&self, window: Window) -> Option<FileDropId> {
++        let press = self.file_copy.press?;
++        (press.window == window
++            && self.copy_window_ready(window, false)
++            && self.file_copy.drag.is_none()
++            && press.root == self.xcb_connection.setup().roots[self.x_root_index].root
++            && pointer::local(&self.xcb_connection))
++        .then_some(press.id)
++    }
++
++    pub(crate) fn start_file_copy(&mut self, window: Window, id: FileDropId, paths: &FileDragPaths) -> bool {
++        if self.file_drag_press(window) != Some(id) {
++            return false;
++        }
++        let Some(press) = self.file_copy.press.take() else { return false };
++        let Some(position) = press.motion else { return false };
++        let Some(bytes) = protocol::payload(paths) else { return false };
++        let now = Instant::now();
++        let mut drag = Drag { press, bytes: Some(bytes), visit: None, expires: now + LIFETIME };
++        if press.held(&self.xcb_connection).is_err() || drag.motion(self, position, now).is_err() {
++            return false;
++        }
++        let this = self.this.clone();
++        let Ok(timer) = self.loop_handle.insert_source(Timer::from_duration(TICK), move |_, _, _| {
++            let Some(client) = this.get_client() else { return TimeoutAction::Drop };
++            let mut state = client.0.borrow_mut();
++            let Some(active) = state.file_copy.drag.as_ref().filter(|d| d.press.id == id) else {
++                return TimeoutAction::Drop;
++            };
++            if Instant::now() < active.deadline() {
++                return TimeoutAction::ToDuration(TICK);
++            }
++            state.file_copy.timer = None;
++            let end = state.end_file_copy();
++            drop(state);
++            notify_end(end);
++            TimeoutAction::Drop
++        }) else {
++            return false;
++        };
++        self.file_copy.timer = Some(timer);
++        self.file_copy.drag = Some(drag);
++        true
++    }
++
++    pub(super) fn forget_file_copy(&mut self, window: Window) {
++        self.file_copy.press.take_if(|p| p.window == window);
++        if self.file_copy.drag.as_ref().is_some_and(|d| d.press.window == window) {
++            // GPUI retires its own copy marker when it removes the window.
++            self.end_file_copy();
++        }
++    }
++
++    pub(super) fn end_file_copy(&mut self) -> Option<End> {
++        if let Some(timer) = self.file_copy.timer.take() {
++            self.loop_handle.remove(timer);
++        }
++        let drag = self.file_copy.drag.take()?;
++        Some((self.windows.get(&drag.press.window)?.window.clone(), drag.press.id))
++    }
++}
++
++impl X11Client {
++    pub(super) fn file_copy_event(&self, event: &Event, sequence: u64) -> bool {
++        let mut state = self.0.borrow_mut();
++        let incoming = match event {
++            Event::ClientMessage(e) if e.type_ == state.atoms.XdndEnter && state.windows.contains_key(&e.window) => {
++                Some(e.data.as_data32()[0])
++            }
++            _ => None,
++        };
++        let request = match event {
++            Event::SelectionRequest(e) if e.selection == state.atoms.XdndSelection => Some(e),
++            _ => None,
++        };
++        let consume = match event {
++            Event::ClientMessage(e) => {
++                e.type_ == state.atoms.XdndStatus
++                    || e.type_ == state.atoms.XdndFinished
++                    || state
++                        .file_copy
++                        .drag
++                        .as_ref()
++                        .and_then(|d| d.visit.as_ref())
++                        .is_some_and(|v| incoming == Some(v.endpoint.owner))
++            }
++            Event::KeyPress(e) if state.file_copy.drag.is_some() => {
++                state.xkb.key_get_one_sym(e.detail.into()) == xkbcommon::xkb::Keysym::Escape
++            }
++            _ => request.is_some(),
++        };
++        let mut end = None;
++        if let Some(mut drag) = state.file_copy.drag.take() {
++            let keep = if let Some(request) = request {
++                let result = drag.request(&state, request, sequence);
++                if request.response_type == xproto::SELECTION_REQUEST_EVENT {
++                    wire::notify(&state.xcb_connection, request, matches!(result, Ok(true)));
++                }
++                result.is_ok()
++            } else {
++                incoming.is_none() && drag.event(&state, event, sequence, Instant::now()).is_some()
++            };
++            state.file_copy.drag = Some(drag);
++            if !keep {
++                end = state.end_file_copy();
++            }
++        } else if let Some(request) = request
++            && request.response_type == xproto::SELECTION_REQUEST_EVENT
++        {
++            wire::notify(&state.xcb_connection, request, false);
++        }
++        if incoming.is_some() {
++            state.file_copy.press = None;
++        } else if state.file_copy.drag.is_none() {
++            state.file_copy.track_press(event);
++        }
++        drop(state);
++        notify_end(end);
++        consume
++    }
++}
++
++impl FileCopy {
++    fn track_press(&mut self, event: &Event) {
++        match event {
++            Event::XinputButtonPress(e) => self.press = Press::new(e),
++            Event::XinputMotion(e) => {
++                self.press.take_if(|press| press.position(e).is_none());
++            }
++            Event::XinputButtonRelease(_) | Event::XinputHierarchy(_) | Event::KeyPress(_) => self.press = None,
++            Event::FocusOut(e) => {
++                self.press.take_if(|p| p.window == e.event);
++            }
++            Event::UnmapNotify(e) => {
++                self.press.take_if(|p| p.window == e.window);
++            }
++            Event::DestroyNotify(e) => {
++                self.press.take_if(|p| p.window == e.window);
++            }
++            Event::XinputDeviceChanged(e) => {
++                self.press.take_if(|p| p.changed(e));
++            }
++            _ => {}
++        }
++    }
++}
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/pointer.rs b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/pointer.rs
+new file mode 100644
+index 00000000..f2a37304
+--- /dev/null
++++ b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/pointer.rs
+@@ -0,0 +1,101 @@
++use std::os::fd::AsRawFd;
++
++use gpui::FileDropId;
++use x11rb::{
++    protocol::{
++        xinput::{self, ConnectionExt as _},
++        xproto::{ConnectionExt as _, Window},
++    },
++    xcb_ffi::XCBConnection,
++};
++
++use super::protocol::Position;
++
++// Check the transport, not a display name that could resolve to TCP.
++pub(super) fn local(connection: &XCBConnection) -> bool {
++    let mut address = std::mem::MaybeUninit::<libc::sockaddr_storage>::uninit();
++    let mut length = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
++    // The connection owns the fd and getpeername initializes the returned address on success.
++    unsafe {
++        libc::getpeername(connection.as_raw_fd(), address.as_mut_ptr().cast(), &mut length) == 0
++            && length as usize >= std::mem::offset_of!(libc::sockaddr_un, sun_path)
++            && (*address.as_ptr()).ss_family as i32 == libc::AF_UNIX
++    }
++}
++
++#[derive(Clone, Copy)]
++pub(super) struct Press {
++    pub id: FileDropId,
++    pub window: Window,
++    pub root: Window,
++    master: u16,
++    device: u16,
++    time: u32,
++    pub motion: Option<Position>,
++}
++
++fn native(event: &xinput::ButtonPressEvent) -> bool {
++    event.response_type & 0x80 == 0
++        && event.time != 0
++        && !event.flags.contains(xinput::PointerEventFlags::POINTER_EMULATED)
++}
++
++fn left_only(buttons: &[u32]) -> bool {
++    matches!(buttons, [2, rest @ ..] if rest.iter().all(|&mask| mask == 0))
++}
++
++impl Press {
++    pub fn new(event: &xinput::ButtonPressEvent) -> Option<Self> {
++        (native(event)
++            && event.detail == 1
++            && event.deviceid > 1
++            && event.sourceid > 1
++            && event.deviceid != event.sourceid
++            && event.button_mask.iter().all(|&mask| mask == 0))
++        .then(|| Self {
++            id: FileDropId::allocate(),
++            window: event.event,
++            root: event.root,
++            master: event.deviceid,
++            device: event.sourceid,
++            time: event.time,
++            motion: None,
++        })
++    }
++
++    pub fn position(&mut self, event: &xinput::MotionEvent) -> Option<Position> {
++        if !native(event)
++            || event.event != self.window
++            || event.root != self.root
++            || event.deviceid != self.master
++            || event.sourceid != self.device
++            || !left_only(&event.button_mask)
++            || (event.time.wrapping_sub(self.time) as i32) < 0
++        {
++            return None;
++        }
++        self.time = event.time;
++        let position = Position { x: (event.root_x >> 16) as i16, y: (event.root_y >> 16) as i16, time: event.time };
++        self.motion = Some(position);
++        Some(position)
++    }
++
++    pub fn changed(&self, event: &xinput::DeviceChangedEvent) -> bool {
++        event.deviceid == self.master || event.deviceid == self.device
++    }
++
++    // The exit event can already be stale by the time GPUI offers the file.
++    pub fn held(&self, connection: &XCBConnection) -> anyhow::Result<()> {
++        let devices = connection.xinput_xi_query_device(self.device)?.reply()?;
++        anyhow::ensure!(devices.infos.iter().any(|d| d.enabled
++            && d.deviceid == self.device
++            && d.type_ == xinput::DeviceType::SLAVE_POINTER
++            && d.attachment == self.master));
++        let pointer = connection.xinput_xi_query_pointer(self.window, self.master)?.reply()?;
++        anyhow::ensure!(pointer.same_screen && pointer.root == self.root && left_only(&pointer.buttons));
++        let bounds = connection.get_geometry(self.window)?.reply()?;
++        let (x, y) = (pointer.win_x >> 16, pointer.win_y >> 16);
++        anyhow::ensure!(x < 0 || y < 0 || x >= i32::from(bounds.width) || y >= i32::from(bounds.height));
++        Ok(())
++    }
++}
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/protocol.rs b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/protocol.rs
+new file mode 100644
+index 00000000..6529e3fd
+--- /dev/null
++++ b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/protocol.rs
+@@ -0,0 +1,137 @@
++use std::time::{Duration, Instant};
++
++use gpui::FileDragPaths;
++use http_client::Url;
++use x11rb::protocol::xproto::{self, Atom, ClientMessageEvent, SelectionRequestEvent, Window};
++
++const REPLY_LIMIT: Duration = Duration::from_secs(2);
++
++pub(super) fn payload(paths: &FileDragPaths) -> Option<Vec<u8>> {
++    let [(path, false)] = paths.entries() else { return None };
++    let url = Url::from_file_path(path).ok()?;
++    (url.as_str().len() <= 16 * 1024).then(|| format!("{url}\r\n").into_bytes())
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct Position {
++    pub x: i16,
++    pub y: i16,
++    pub time: u32,
++}
++
++impl Position {
++    pub fn packed(self) -> u32 {
++        (u32::from(self.x as u16) << 16) | u32::from(self.y as u16)
++    }
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub(super) enum Action {
++    Position(Position),
++    Wait,
++    Drop(Position),
++    Cancel,
++}
++
++enum Phase {
++    Waiting(Instant),
++    Answered(bool),
++    Dropped(Instant),
++}
++
++pub(super) struct Exchange {
++    sent: Position,
++    latest: Position,
++    release: Option<Position>,
++    phase: Phase,
++}
++
++impl Exchange {
++    pub fn new(position: Position, now: Instant) -> Self {
++        Self { sent: position, latest: position, release: None, phase: Phase::Waiting(now + REPLY_LIMIT) }
++    }
++
++    pub fn deadline(&self) -> Option<Instant> {
++        match self.phase {
++            Phase::Waiting(until) | Phase::Dropped(until) => Some(until),
++            Phase::Answered(_) => None,
++        }
++    }
++
++    pub fn released(&self) -> bool {
++        self.release.is_some()
++    }
++
++    pub fn drop_time(&self) -> Option<u32> {
++        matches!(self.phase, Phase::Dropped(_)).then_some(self.release?.time)
++    }
++
++    pub fn motion(&mut self, position: Position, now: Instant) -> Action {
++        if self.released() {
++            return Action::Wait;
++        }
++        self.latest = position;
++        self.advance(now)
++    }
++
++    pub fn release(&mut self, position: Position, now: Instant) -> Action {
++        if self.released() || position.packed() != self.latest.packed() {
++            return Action::Cancel;
++        }
++        self.release = Some(position);
++        self.advance(now)
++    }
++
++    pub fn status(&mut self, copy: bool, now: Instant) -> Action {
++        if !matches!(self.phase, Phase::Waiting(_)) {
++            return if copy { Action::Wait } else { Action::Cancel };
++        }
++        self.phase = Phase::Answered(copy);
++        self.advance(now)
++    }
++
++    // Status has no serial. Keep only one position outstanding, even if release races its reply.
++    fn advance(&mut self, now: Instant) -> Action {
++        let Phase::Answered(copy) = self.phase else { return Action::Wait };
++        if self.sent.packed() != self.latest.packed() {
++            self.sent = self.latest;
++            self.phase = Phase::Waiting(now + REPLY_LIMIT);
++            return Action::Position(self.sent);
++        }
++        let Some(release) = self.release else { return Action::Wait };
++        if !copy {
++            return Action::Cancel;
++        }
++        self.phase = Phase::Dropped(now + REPLY_LIMIT);
++        Action::Drop(release)
++    }
++}
++
++pub(super) fn reply_from(event: &ClientMessageEvent, owner: Window, target: Window) -> bool {
++    event.format == 32 && event.window == owner && event.data.as_data32()[0] == target
++}
++
++pub(super) fn accepts_copy(event: &ClientMessageEvent, copy: Atom) -> bool {
++    let [_, flags, _, _, action] = event.data.as_data32();
++    flags & 1 != 0 && action == copy
++}
++
++pub(super) fn take_payload(
++    payload: &mut Option<Vec<u8>>,
++    request: &SelectionRequestEvent,
++    owner: Window,
++    selection: Atom,
++    uri: Atom,
++    drop_time: Option<u32>,
++) -> Option<Vec<u8>> {
++    payload.take_if(|_| {
++        request.response_type == xproto::SELECTION_REQUEST_EVENT
++            && request.owner == owner
++            && request.requestor != x11rb::NONE
++            && request.selection == selection
++            && request.target == uri
++            && request.property != x11rb::NONE
++            && request.time != 0
++            && Some(request.time) == drop_time
++    })
++}
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/tests.rs b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/tests.rs
+new file mode 100644
+index 00000000..5638f06e
+--- /dev/null
++++ b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/tests.rs
+@@ -0,0 +1,205 @@
++use std::path::PathBuf;
++
++use x11rb::protocol::{
++    xinput,
++    xproto::{ClientMessageEvent, SelectionRequestEvent},
++};
++
++use super::*;
++
++fn press() -> xinput::ButtonPressEvent {
++    xinput::ButtonPressEvent {
++        response_type: 35,
++        event: 10,
++        root: 20,
++        time: 42,
++        detail: 1,
++        deviceid: 2,
++        sourceid: 7,
++        button_mask: vec![0],
++        ..Default::default()
++    }
++}
++
++fn motion() -> xinput::MotionEvent {
++    xinput::MotionEvent { time: 43, detail: 0, root_x: -2 << 16, root_y: 45 << 16, button_mask: vec![2], ..press() }
++}
++
++#[test]
++fn native_press_excludes_sent_emulated_and_chorded_input() {
++    for event in [
++        xinput::ButtonPressEvent { response_type: 35 | 128, ..press() },
++        xinput::ButtonPressEvent { flags: xinput::PointerEventFlags::POINTER_EMULATED, ..press() },
++        xinput::ButtonPressEvent { detail: 3, ..press() },
++        xinput::ButtonPressEvent { time: 0, ..press() },
++        xinput::ButtonPressEvent { button_mask: vec![4], ..press() },
++        xinput::ButtonPressEvent { sourceid: 2, ..press() },
++    ] {
++        assert!(Press::new(&event).is_none());
++    }
++}
++
++#[test]
++fn held_motion_and_release_belong_to_the_original_window_and_pointer() {
++    for invalid in [
++        xinput::MotionEvent { response_type: 35 | 128, ..motion() },
++        xinput::MotionEvent { flags: xinput::PointerEventFlags::POINTER_EMULATED, ..motion() },
++        xinput::MotionEvent { sourceid: 8, ..motion() },
++        xinput::MotionEvent { deviceid: 4, ..motion() },
++        xinput::MotionEvent { event: 9, ..motion() },
++        xinput::MotionEvent { root: 21, ..motion() },
++        xinput::MotionEvent { time: 41, ..motion() },
++        xinput::MotionEvent { button_mask: vec![], ..motion() },
++        xinput::MotionEvent { button_mask: vec![0], ..motion() },
++        xinput::MotionEvent { button_mask: vec![6], ..motion() },
++        xinput::MotionEvent { button_mask: vec![2, 1], ..motion() },
++    ] {
++        let mut copy = FileCopy::default();
++        copy.track_press(&Event::XinputButtonPress(press()));
++        copy.track_press(&Event::XinputMotion(motion()));
++        assert_eq!(copy.press.unwrap().motion.unwrap().packed(), 0xfffe_002d);
++        copy.track_press(&Event::XinputMotion(invalid));
++        copy.track_press(&Event::XinputMotion(motion()));
++        assert!(copy.press.is_none());
++    }
++}
++
++#[test]
++fn release_focus_loss_and_destruction_invalidate_the_press() {
++    let mut copy = FileCopy::default();
++    for event in [
++        Event::XinputButtonRelease(xinput::ButtonReleaseEvent { detail: 1, ..motion() }),
++        Event::XinputHierarchy(Default::default()),
++        Event::FocusOut(xproto::FocusOutEvent { event: 10, ..Default::default() }),
++        Event::DestroyNotify(xproto::DestroyNotifyEvent { window: 10, ..Default::default() }),
++        Event::UnmapNotify(xproto::UnmapNotifyEvent { window: 10, ..Default::default() }),
++    ] {
++        copy.track_press(&Event::XinputButtonPress(press()));
++        let first = copy.press.unwrap().id;
++        copy.track_press(&event);
++        assert!(copy.press.is_none());
++        copy.track_press(&Event::XinputButtonPress(press()));
++        assert_ne!(copy.press.unwrap().id, first);
++    }
++}
++
++#[test]
++fn only_one_absolute_file_is_encoded_as_a_complete_uri_list() {
++    let path = PathBuf::from("/lab/a b%20#?é");
++    let encode = |entries| protocol::payload(&FileDragPaths::new(entries));
++    assert_eq!(encode(vec![(path.clone(), false)]).unwrap(), b"file:///lab/a%20b%2520%23%3F%C3%A9\r\n");
++    assert!(encode(vec![]).is_none());
++    assert!(encode(vec![(PathBuf::from("relative"), false)]).is_none());
++    assert!(encode(vec![(path.clone(), true)]).is_none());
++    assert!(encode(vec![(path.clone(), false), (path, false)]).is_none());
++}
++
++fn point(x: i16, time: u32) -> Position {
++    Position { x, y: 16, time }
++}
++
++#[test]
++fn status_is_for_one_position_and_cannot_accept_a_later_release() {
++    let now = Instant::now();
++    let mut exchange = Exchange::new(point(10, 1), now);
++    assert_eq!(exchange.motion(point(11, 2), now), Action::Wait);
++    assert_eq!(exchange.motion(point(12, 3), now), Action::Wait);
++    assert_eq!(exchange.release(point(12, 4), now), Action::Wait);
++    assert_eq!(exchange.status(true, now), Action::Position(point(12, 3)));
++    assert!(exchange.drop_time().is_none());
++    assert_eq!(exchange.status(false, now), Action::Cancel);
++    assert!(exchange.drop_time().is_none());
++}
++
++#[test]
++fn only_an_accepted_release_at_the_last_position_can_drop_once() {
++    let now = Instant::now();
++    for release_first in [true, false] {
++        let mut exchange = Exchange::new(point(10, 1), now);
++        let release = point(10, 2);
++        if release_first {
++            assert_eq!(exchange.release(release, now), Action::Wait);
++            assert_eq!(exchange.status(true, now), Action::Drop(release));
++        } else {
++            assert_eq!(exchange.status(true, now), Action::Wait);
++            assert!(exchange.drop_time().is_none());
++            assert_eq!(exchange.release(release, now), Action::Drop(release));
++        }
++        assert_eq!(exchange.status(true, now), Action::Wait);
++        assert_eq!(exchange.drop_time(), Some(2));
++        assert_eq!(exchange.deadline(), Some(now + Duration::from_secs(2)));
++    }
++    let mut exchange = Exchange::new(point(10, 1), now);
++    assert_eq!(exchange.status(true, now), Action::Wait);
++    assert_eq!(exchange.release(point(11, 2), now), Action::Cancel);
++    assert!(exchange.drop_time().is_none());
++}
++
++#[test]
++fn motion_cannot_extend_a_stalled_reply_or_the_whole_gesture() {
++    let now = Instant::now();
++    let mut exchange = Exchange::new(point(10, 1), now);
++    assert_eq!(exchange.motion(point(11, 2), now + Duration::from_secs(1)), Action::Wait);
++    assert_eq!(exchange.deadline(), Some(now + Duration::from_secs(2)));
++    let drag =
++        Drag { press: Press::new(&press()).unwrap(), visit: None, bytes: Some(vec![1]), expires: now + LIFETIME };
++    assert_eq!(drag.deadline(), now + LIFETIME);
++}
++
++#[test]
++fn ignore_previous_visit_other_target_non_copy_and_refusal() {
++    let status =
++        |owner, target, flags, action| ClientMessageEvent::new(32, owner, 20u32, [target, flags, 0, 0, action]);
++    let ok = |e: ClientMessageEvent| protocol::reply_from(&e, 11, 30) && protocol::accepts_copy(&e, 40);
++    assert!(ok(status(11, 30, 3, 40)));
++    assert!(!ok(status(10, 30, 3, 40)));
++    assert!(!ok(status(11, 31, 3, 40)));
++    assert!(!ok(status(11, 30, 2, 40)));
++    assert!(!ok(status(11, 30, 1, 41)));
++    assert!(!ok(ClientMessageEvent { format: 8, ..status(11, 30, 1, 40) }));
++}
++
++#[test]
++fn a_helper_window_must_belong_to_the_accepting_connection() {
++    use x11rb::protocol::res::Client;
++    let clients = [
++        Client { resource_base: 0x200000, resource_mask: 0x1fffff },
++        Client { resource_base: 0x400000, resource_mask: 0x1fffff },
++    ];
++    assert!(wire::same_client(&clients, 0x200004, 0x200009));
++    assert!(!wire::same_client(&clients, 0x200004, 0x400009));
++    assert!(!wire::same_client(&[], 0x200004, 0x200009));
++    assert!(!wire::same_client(&clients, 0x600004, 0x600009));
++}
++
++#[test]
++fn only_one_server_conversion_for_the_drop_can_take_the_path() {
++    let valid = SelectionRequestEvent {
++        response_type: xproto::SELECTION_REQUEST_EVENT,
++        sequence: 0,
++        owner: 11,
++        requestor: 30,
++        selection: 50,
++        target: 60,
++        property: 70,
++        time: 80,
++    };
++    let mut payload = Some(vec![42]);
++    let mut take =
++        |request: SelectionRequestEvent, time| protocol::take_payload(&mut payload, &request, 11, 50, 60, time);
++    assert!(take(valid, None).is_none());
++    for invalid in [
++        SelectionRequestEvent { response_type: valid.response_type | 128, ..valid },
++        SelectionRequestEvent { owner: 10, ..valid },
++        SelectionRequestEvent { requestor: 0, ..valid },
++        SelectionRequestEvent { selection: 51, ..valid },
++        SelectionRequestEvent { target: 61, ..valid },
++        SelectionRequestEvent { property: 0, ..valid },
++        SelectionRequestEvent { time: 0, ..valid },
++        SelectionRequestEvent { time: 79, ..valid },
++    ] {
++        assert!(take(invalid, Some(80)).is_none());
++    }
++    assert_eq!(take(valid, Some(80)), Some(vec![42]));
++    assert!(take(valid, Some(80)).is_none());
++}
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/wire.rs b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/wire.rs
+new file mode 100644
+index 00000000..412ed60f
+--- /dev/null
++++ b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/wire.rs
+@@ -0,0 +1,217 @@
++use std::{rc::Rc, time::Instant};
++
++use anyhow::{Result, ensure};
++use x11rb::{
++    NONE,
++    connection::Connection as _,
++    protocol::res::{Client, ConnectionExt as _},
++    protocol::xproto::{
++        self, Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, CreateWindowAux,
++        EventMask, MapState, PropMode, SelectionNotifyEvent, SelectionRequestEvent, Window, WindowClass,
++    },
++    wrapper::ConnectionExt as _,
++    xcb_ffi::XCBConnection,
++};
++
++use super::{X11ClientState, XcbAtoms, protocol::Position};
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(super) struct Target {
++    pub window: Window,
++    version: u32,
++}
++
++// Follow the actual stacking path through WM frames, never a focus hint or a root proxy.
++pub(super) fn target_at(state: &X11ClientState, root: Window, point: Position) -> Result<Option<Target>> {
++    let conn = &state.xcb_connection;
++    let mut parent = root;
++    let mut target = None;
++    for _ in 0..16 {
++        let hit = conn.translate_coordinates(root, parent, point.x, point.y)?.reply()?;
++        ensure!(hit.same_screen);
++        let window = hit.child;
++        if window == NONE {
++            return Ok(target);
++        }
++        // A reparenting WM can advertise XDND on the frame above a GPUI window.
++        ensure!(!state.windows.contains_key(&window));
++        parent = window;
++        if target.is_some() {
++            continue;
++        }
++        let aware = conn.get_property(false, window, state.atoms.XdndAware, AtomEnum::ANY, 0, 1)?.reply()?;
++        if aware.type_ != NONE {
++            ensure!(aware.type_ == u32::from(AtomEnum::ATOM) && aware.bytes_after == 0);
++            let Some(version) = aware.value32().and_then(|mut words| words.next()) else { return Ok(None) };
++            let proxy = conn.get_property(false, window, state.atoms.XdndProxy, AtomEnum::ANY, 0, 0)?.reply()?;
++            if version < 3 || proxy.type_ != NONE {
++                return Ok(None);
++            }
++            target = Some(Target { window, version: version.min(5) });
++        }
++    }
++    Ok(None)
++}
++
++// GTK requests the selection on a helper window belonging to the accepting X connection.
++pub(super) fn same_client(clients: &[Client], target: Window, requestor: Window) -> bool {
++    clients.iter().any(|client| {
++        let mask = !client.resource_mask;
++        client.resource_base != NONE
++            && target & mask == client.resource_base
++            && requestor & mask == client.resource_base
++    })
++}
++
++// A new, unmapped source for each visit isolates late replies even on A -> B -> A.
++pub(super) struct Endpoint {
++    conn: Rc<XCBConnection>,
++    pub owner: Window,
++    pub target: Target,
++    watching: bool,
++    leave: Option<Atom>,
++    pub last_sent: u64,
++}
++
++impl Endpoint {
++    pub fn open(state: &X11ClientState, parent: Window, target: Target, point: Position) -> Result<Self> {
++        let conn = &state.xcb_connection;
++        let atoms = &state.atoms;
++        let owner = conn.generate_id()?;
++        conn.create_window(
++            0,
++            owner,
++            parent,
++            0,
++            0,
++            1,
++            1,
++            0,
++            WindowClass::INPUT_ONLY,
++            x11rb::COPY_FROM_PARENT,
++            &CreateWindowAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
++        )?
++        .check()?;
++        let mut endpoint = Self { conn: conn.clone(), owner, target, watching: false, leave: None, last_sent: 0 };
++        conn.change_property32(PropMode::REPLACE, owner, atoms.XdndAware, AtomEnum::ATOM, &[5])?.check()?;
++        conn.change_property32(
++            PropMode::REPLACE,
++            owner,
++            atoms.XdndActionList,
++            AtomEnum::ATOM,
++            &[atoms.XdndActionCopy],
++        )?
++        .check()?;
++        {
++            // Don't displace an existing drag or overwrite any event subscription of this connection.
++            let _ungrab = server_guard(conn)?;
++            let attributes = conn.get_window_attributes(target.window)?.reply()?;
++            ensure!(attributes.class == WindowClass::INPUT_OUTPUT && attributes.map_state == MapState::VIEWABLE);
++            ensure!(attributes.your_event_mask == EventMask::NO_EVENT);
++            ensure!(conn.get_selection_owner(atoms.XdndSelection)?.reply()?.owner == NONE);
++            conn.change_window_attributes(
++                target.window,
++                &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
++            )?
++            .check()?;
++            endpoint.watching = true;
++            conn.set_selection_owner(owner, atoms.XdndSelection, point.time)?.check()?;
++            endpoint.check_owner(atoms)?;
++        }
++        endpoint.send(atoms.XdndEnter, [owner, target.version << 24, atoms.TextUriList, NONE, NONE])?;
++        endpoint.leave = Some(atoms.XdndLeave);
++        endpoint.position(atoms, point)?;
++        Ok(endpoint)
++    }
++
++    fn send(&mut self, kind: Atom, data: [u32; 5]) -> Result<()> {
++        let event = ClientMessageEvent::new(32, self.target.window, kind, data);
++        let sent = self.conn.send_event(false, self.target.window, EventMask::NO_EVENT, event)?;
++        self.last_sent = sent.sequence_number();
++        sent.check()?;
++        Ok(())
++    }
++
++    fn check_owner(&self, atoms: &XcbAtoms) -> Result<()> {
++        ensure!(self.conn.get_selection_owner(atoms.XdndSelection)?.reply()?.owner == self.owner);
++        Ok(())
++    }
++
++    pub fn position(&mut self, atoms: &XcbAtoms, point: Position) -> Result<()> {
++        self.send(atoms.XdndPosition, [self.owner, 0, point.packed(), point.time, atoms.XdndActionCopy])
++    }
++
++    pub fn drop_at(&mut self, atoms: &XcbAtoms, point: Position) -> Result<()> {
++        self.check_owner(atoms)?;
++        self.send(atoms.XdndDrop, [self.owner, 0, point.time, 0, 0])?;
++        self.leave = None;
++        Ok(())
++    }
++
++    pub fn deliver(
++        &self,
++        atoms: &XcbAtoms,
++        request: &SelectionRequestEvent,
++        bytes: &[u8],
++        deadline: Instant,
++    ) -> Result<()> {
++        // Fence owner replacement and target XID reuse across the one property write.
++        let _ungrab = server_guard(&self.conn)?;
++        self.check_owner(atoms)?;
++        let attributes = self.conn.get_window_attributes(self.target.window)?.reply()?;
++        ensure!(
++            attributes.map_state == MapState::VIEWABLE && attributes.your_event_mask == EventMask::STRUCTURE_NOTIFY
++        );
++        if request.requestor != self.target.window {
++            let clients = self.conn.res_query_clients()?.reply()?.clients;
++            ensure!(same_client(&clients, self.target.window, request.requestor));
++        }
++        let existing =
++            self.conn.get_property(false, request.requestor, request.property, AtomEnum::ANY, 0, 0)?.reply()?;
++        ensure!(existing.type_ == NONE && Instant::now() < deadline);
++        self.conn
++            .change_property8(PropMode::REPLACE, request.requestor, request.property, atoms.TextUriList, bytes)?
++            .check()?;
++        Ok(())
++    }
++}
++
++impl Drop for Endpoint {
++    fn drop(&mut self) {
++        if let Some(kind) = self.leave {
++            let leave = ClientMessageEvent::new(32, self.target.window, kind, [self.owner, 0, 0, 0, 0]);
++            let _ = self.conn.send_event(false, self.target.window, EventMask::NO_EVENT, leave);
++        }
++        if self.watching {
++            let mask = ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT);
++            let _ = self.conn.change_window_attributes(self.target.window, &mask);
++        }
++        // Destruction releases only our selection, even when another owner has already taken over.
++        let _ = self.conn.destroy_window(self.owner);
++        let _ = self.conn.flush();
++    }
++}
++
++fn server_guard(conn: &XCBConnection) -> Result<impl Drop + '_> {
++    let grab = conn.grab_server()?;
++    let guard = gpui_util::defer(move || {
++        let _ = conn.ungrab_server();
++        let _ = conn.flush();
++    });
++    grab.check()?;
++    Ok(guard)
++}
++
++pub(super) fn notify(conn: &XCBConnection, request: &SelectionRequestEvent, accepted: bool) {
++    let event = SelectionNotifyEvent {
++        response_type: xproto::SELECTION_NOTIFY_EVENT,
++        sequence: 0,
++        time: request.time,
++        requestor: request.requestor,
++        selection: request.selection,
++        target: request.target,
++        property: if accepted { request.property } else { NONE },
++    };
++    let _ = conn.send_event(false, request.requestor, EventMask::NO_EVENT, event);
++    let _ = conn.flush();
++}
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/window.rs b/vendor/gpui_platform_linux/src/linux/x11/window.rs
+index d830187c..21fbe01f 100644
+--- a/vendor/gpui_platform_linux/src/linux/x11/window.rs
++++ b/vendor/gpui_platform_linux/src/linux/x11/window.rs
+@@ -52,6 +52,8 @@ x11rb::atom_manager! {
+         XdndFinished,
+         XdndTypeList,
+         XdndActionCopy,
++        XdndActionList,
++        XdndProxy,
+         TextUriList: b"text/uri-list",
+         UTF8_STRING,
+         TEXT,
+@@ -983,6 +985,20 @@ impl X11WindowState {
+ 
+ pub(crate) struct X11Window(pub X11WindowStatePtr);
+ 
++fn transfer_cleanup(input: &PlatformInput) -> bool {
++    use gpui::FileDropEvent::{CopyEnded, ReleaseFinished};
++    matches!(input, PlatformInput::FileDrop(ReleaseFinished { .. } | CopyEnded { .. }))
++}
++
++#[test]
++fn file_copy_cleanup_bypasses_a_modal_but_submit_does_not() {
++    use gpui::FileDropEvent::{CopyEnded, ReleaseFinished, Submit};
++    let id = gpui::FileDropId::allocate();
++    assert!(transfer_cleanup(&PlatformInput::FileDrop(CopyEnded { id })));
++    assert!(transfer_cleanup(&PlatformInput::FileDrop(ReleaseFinished { id })));
++    assert!(!transfer_cleanup(&PlatformInput::FileDrop(Submit { position: Default::default() })));
++}
++
+ impl Drop for X11Window {
+     fn drop(&mut self) {
+         let mut state = self.0.state.borrow_mut();
+@@ -1402,9 +1418,7 @@ impl X11WindowStatePtr {
+ 
+     fn dispatch_input(&self, input: PlatformInput, finger: bool) {
+         // A modal may open after release, but it must not suppress transfer cleanup.
+-        if self.is_blocked()
+-            && !matches!(&input, PlatformInput::FileDrop(gpui::FileDropEvent::ReleaseFinished { .. }))
+-        {
++        if self.is_blocked() && !transfer_cleanup(&input) {
+             return;
+         }
+         let callback = self.callbacks.borrow_mut().input.take();
+@@ -1639,6 +1653,16 @@ fn wake_frame_source(client: &X11ClientStatePtr, executor: &ForegroundExecutor,
+ }
+ 
+ impl PlatformWindow for X11Window {
++    fn file_drag_press(&self) -> Option<gpui::FileDropId> {
++        let client = self.0.state.borrow().client.get_client()?;
++        client.0.borrow().file_drag_press(self.0.x_window)
++    }
++
++    fn start_file_copy(&self, press: gpui::FileDropId, paths: &gpui::FileDragPaths) -> bool {
++        let Some(client) = self.0.state.borrow().client.get_client() else { return false };
++        client.0.borrow_mut().start_file_copy(self.0.x_window, press, paths)
++    }
++
+     fn window_controls(&self) -> WindowControls {
+         self.0.state.borrow().window_controls
+     }

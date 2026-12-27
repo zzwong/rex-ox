@@ -284,7 +284,7 @@ impl Workspace {
         let track_toolbar = main && !self.is_quick_terminal();
         window.on_mouse_event({
             let this = this.clone();
-            move |_: &MouseExitEvent, phase, window, cx| {
+            move |ev: &MouseExitEvent, phase, window, cx| {
                 let _ = key.update(&this, cx, |ws, cx| {
                     if phase == DispatchPhase::Capture {
                         if main {
@@ -293,8 +293,9 @@ impl Workspace {
                     } else {
                         ws.lent_shelf_hover(None, cx);
                         ws.surface.hover_focus.left();
-                        let drag_changed =
-                            ws.leave_cancelled_pane_drag() | ws.tiled_pointer_left() | ws.cancel_file_drag();
+                        let drag_changed = ws.leave_cancelled_pane_drag()
+                            | ws.tiled_pointer_left()
+                            | ws.leave_file_drag(ev.pressed_button);
                         ws.hover_link(None, false, cx);
                         if track_toolbar {
                             ws.toolbar_pointer(None, window, cx);

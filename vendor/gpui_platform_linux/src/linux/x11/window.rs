@@ -52,6 +52,8 @@ x11rb::atom_manager! {
         XdndFinished,
         XdndTypeList,
         XdndActionCopy,
+        XdndActionList,
+        XdndProxy,
         TextUriList: b"text/uri-list",
         UTF8_STRING,
         TEXT,
@@ -983,6 +985,20 @@ impl X11WindowState {
 
 pub(crate) struct X11Window(pub X11WindowStatePtr);
 
+fn transfer_cleanup(input: &PlatformInput) -> bool {
+    use gpui::FileDropEvent::{CopyEnded, ReleaseFinished};
+    matches!(input, PlatformInput::FileDrop(ReleaseFinished { .. } | CopyEnded { .. }))
+}
+
+#[test]
+fn file_copy_cleanup_bypasses_a_modal_but_submit_does_not() {
+    use gpui::FileDropEvent::{CopyEnded, ReleaseFinished, Submit};
+    let id = gpui::FileDropId::allocate();
+    assert!(transfer_cleanup(&PlatformInput::FileDrop(CopyEnded { id })));
+    assert!(transfer_cleanup(&PlatformInput::FileDrop(ReleaseFinished { id })));
+    assert!(!transfer_cleanup(&PlatformInput::FileDrop(Submit { position: Default::default() })));
+}
+
 impl Drop for X11Window {
     fn drop(&mut self) {
         let mut state = self.0.state.borrow_mut();
@@ -1402,9 +1418,7 @@ impl X11WindowStatePtr {
 
     fn dispatch_input(&self, input: PlatformInput, finger: bool) {
         // A modal may open after release, but it must not suppress transfer cleanup.
-        if self.is_blocked()
-            && !matches!(&input, PlatformInput::FileDrop(gpui::FileDropEvent::ReleaseFinished { .. }))
-        {
+        if self.is_blocked() && !transfer_cleanup(&input) {
             return;
         }
         let callback = self.callbacks.borrow_mut().input.take();
@@ -1639,6 +1653,16 @@ fn wake_frame_source(client: &X11ClientStatePtr, executor: &ForegroundExecutor, 
 }
 
 impl PlatformWindow for X11Window {
+    fn file_drag_press(&self) -> Option<gpui::FileDropId> {
+        let client = self.0.state.borrow().client.get_client()?;
+        client.0.borrow().file_drag_press(self.0.x_window)
+    }
+
+    fn start_file_copy(&self, press: gpui::FileDropId, paths: &gpui::FileDragPaths) -> bool {
+        let Some(client) = self.0.state.borrow().client.get_client() else { return false };
+        client.0.borrow_mut().start_file_copy(self.0.x_window, press, paths)
+    }
+
     fn window_controls(&self) -> WindowControls {
         self.0.state.borrow().window_controls
     }
