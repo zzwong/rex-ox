@@ -453,12 +453,29 @@ impl Workspace {
         }
     }
 
-    /// Runs the picked row's action on the menu's pane, then closes.
+    /// Host checkboxes allow several choices in one visit; ordinary actions dismiss the menu.
     fn pick_menu(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
         if self.surface.window_handle != window.window_handle() {
             return;
         }
         let target = self.surface.menu.as_ref().and_then(|m| m.target.clone());
+        if self.host_filter_menu && self.surface.key.allows_stage_input() && matches!(cmd, Command::ToggleHostFilter(_))
+        {
+            self.command_in(cmd, window, cx);
+            let rows = self.sidebar_host_filter_rows();
+            if let Some(menu) = self.surface.menu.as_mut() {
+                // A host may have moved or disappeared since the menu opened.
+                let selected = menu.selected.and_then(|i| menu.pick(i));
+                menu.entries = rows;
+                menu.selected = selected.and_then(|action| {
+                    menu.entries
+                        .iter()
+                        .position(|row| row.live().is_some_and(|item| item.action.as_ref() == Some(&action)))
+                });
+            }
+            cx.notify();
+            return;
+        }
         self.close_context_menu(cx);
         if let crate::workspace::SurfaceKey::Presenter(token) = self.surface.key {
             if let Some(block) = target {

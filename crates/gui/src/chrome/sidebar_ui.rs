@@ -725,6 +725,13 @@ impl Workspace {
             .into_any_element()
     }
 
+    pub(crate) fn sidebar_host_filter_rows(&self) -> Vec<Entry> {
+        let hosts = self.sidebar_hosts();
+        let online =
+            hosts.iter().filter(|host| self.sidebar_host_is_online(host)).map(|host| host.canonical.clone()).collect();
+        host_filter_menu_rows(&hosts, self.sidebar_state.host_filter(), &online)
+    }
+
     /// Opens the host filter at the pointer. The field stays where the
     /// button was, as on the Mac, until the menu closes.
     pub(crate) fn open_sidebar_host_filter_menu(
@@ -734,13 +741,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.after_focusing_sidebar_filter(window, cx, |ws, _, cx| {
-            let hosts = ws.sidebar_hosts();
-            let online = hosts
-                .iter()
-                .filter(|host| ws.sidebar_host_is_online(host))
-                .map(|host| host.canonical.clone())
-                .collect();
-            let rows = host_filter_menu_rows(&hosts, ws.sidebar_state.host_filter(), &online);
+            let rows = ws.sidebar_host_filter_rows();
             ws.open_context_menu(rows, None, point(at.x, at.y - px(16.0)), cx);
             ws.host_filter_menu = true;
             ws.hover_tips.forget("show-tab-filter");

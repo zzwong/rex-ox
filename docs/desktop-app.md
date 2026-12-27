@@ -2141,6 +2141,12 @@ filter and its arrow keys work across groups. **Collapse Other Sessions**
 keeps the shown session expanded and folds other sessions across the sidebar,
 without folding the host groups. Numbered tab shortcuts, drag reordering,
 menus and fold commands with a named session still act on the current host.
+
+Click **Filter Tabs** at the bottom of the sidebar to choose which hosts to
+show. Click anywhere on a host row, or use Up and Down and press Space or
+Enter. The menu stays open so you can choose several hosts. The current
+host stays checked. Escape closes the menu without clearing your search.
+**All Hosts** and **Online Hosts** apply immediately and close the menu.
 Drag a tab within the toolbar or sidebar to reorder it. If the pointer
 leaves the visible window frame, the tab stays in its original slot, even
 if you return over a different tab or a session label before releasing.

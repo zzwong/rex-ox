@@ -1464,8 +1464,7 @@ impl Workspace {
 
     pub fn sidebar_filter_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        if self.host_filter_menu && k.key == "escape" {
-            self.close_context_menu(cx);
+        if self.host_filter_menu && self.context_menu_key(ev, window, cx) {
             cx.stop_propagation();
             return;
         }
