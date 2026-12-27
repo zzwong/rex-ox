@@ -1,5 +1,5 @@
 diff --git a/vendor/gpui/src/app.rs b/vendor/gpui/src/app.rs
-index d260709..e7dd9d5 100644
+index d2607095..e7dd9d54 100644
 --- a/vendor/gpui/src/app.rs
 +++ b/vendor/gpui/src/app.rs
 @@ -973,6 +973,7 @@ pub struct App {
@@ -38,7 +38,7 @@ index d260709..e7dd9d5 100644
                      cx.windows.remove(window_id);
                      if let Some(tracked) = cx.tracked_entities.remove(&window_id) {
 diff --git a/vendor/gpui/src/app/test_app.rs b/vendor/gpui/src/app/test_app.rs
-index 56a0835..bddfc66 100644
+index 56a0835b..bddfc664 100644
 --- a/vendor/gpui/src/app/test_app.rs
 +++ b/vendor/gpui/src/app/test_app.rs
 @@ -1,3 +1,5 @@
@@ -71,7 +71,7 @@ index 56a0835..bddfc66 100644
      pub fn run_until_parked(&self) {
          self.background_executor.run_until_parked();
 diff --git a/vendor/gpui/src/interactive.rs b/vendor/gpui/src/interactive.rs
-index 39a7b86..0605359 100644
+index 39a7b863..0605359f 100644
 --- a/vendor/gpui/src/interactive.rs
 +++ b/vendor/gpui/src/interactive.rs
 @@ -803,6 +803,11 @@ pub enum FileDropEvent {
@@ -87,7 +87,7 @@ index 39a7b86..0605359 100644
  
  impl Sealed for FileDropEvent {}
 diff --git a/vendor/gpui/src/platform.rs b/vendor/gpui/src/platform.rs
-index af83bfb..7dad941 100644
+index c36aaf40..7cbfde84 100644
 --- a/vendor/gpui/src/platform.rs
 +++ b/vendor/gpui/src/platform.rs
 @@ -1505,6 +1505,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -104,7 +104,7 @@ index af83bfb..7dad941 100644
      fn set_exclusive_zone(&self, _zone: Pixels) {}
      #[cfg(all(target_os = "linux", feature = "wayland"))]
 diff --git a/vendor/gpui/src/platform/test/window.rs b/vendor/gpui/src/platform/test/window.rs
-index d8bd49a..3d1a3f2 100644
+index d8bd49a5..3d1a3f2c 100644
 --- a/vendor/gpui/src/platform/test/window.rs
 +++ b/vendor/gpui/src/platform/test/window.rs
 @@ -1,3 +1,5 @@
@@ -169,7 +169,7 @@ index d8bd49a..3d1a3f2 100644
          true
      }
 diff --git a/vendor/gpui/src/window.rs b/vendor/gpui/src/window.rs
-index ad1f2f6..0d34582 100644
+index ad1f2f6a..bf39c520 100644
 --- a/vendor/gpui/src/window.rs
 +++ b/vendor/gpui/src/window.rs
 @@ -1512,6 +1512,11 @@ impl WindowGlyphCache {
@@ -352,7 +352,7 @@ index ad1f2f6..0d34582 100644
 +            position: point(px(x), px(5.)), pressed_button, modifiers: Default::default(),
 +        }.to_platform_input();
 +        let left = Some(MouseButton::Left);
-+        source.update(cx, |_, window, cx| {
++        cx.update_window(source.into(), |_, window, cx| {
 +            window.draw(cx).clear(cx);
 +            window.dispatch_event(down.clone(), cx);
 +        }).unwrap();
@@ -361,7 +361,7 @@ index ad1f2f6..0d34582 100644
 +        let first = press.get().unwrap();
 +        platform.simulate_input(motion(5., left));
 +        platform.simulate_input(motion(-1., None));
-+        source.update(cx, |_, window, cx| {
++        cx.update_window(source.into(), |_, window, cx| {
 +            window.dispatch_event(motion(-1., left), cx);
 +            assert!(!window.start_file_copy(first, &FileDragPaths::default(), cx));
 +        }).unwrap();

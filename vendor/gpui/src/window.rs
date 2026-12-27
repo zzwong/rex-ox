@@ -10561,7 +10561,7 @@ mod tests {
             position: point(px(x), px(5.)), pressed_button, modifiers: Default::default(),
         }.to_platform_input();
         let left = Some(MouseButton::Left);
-        source.update(cx, |_, window, cx| {
+        cx.update_window(source.into(), |_, window, cx| {
             window.draw(cx).clear(cx);
             window.dispatch_event(down.clone(), cx);
         }).unwrap();
@@ -10570,7 +10570,7 @@ mod tests {
         let first = press.get().unwrap();
         platform.simulate_input(motion(5., left));
         platform.simulate_input(motion(-1., None));
-        source.update(cx, |_, window, cx| {
+        cx.update_window(source.into(), |_, window, cx| {
             window.dispatch_event(motion(-1., left), cx);
             assert!(!window.start_file_copy(first, &FileDragPaths::default(), cx));
         }).unwrap();
