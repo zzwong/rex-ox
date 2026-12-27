@@ -65,6 +65,14 @@ source-only files, see [Source licence and credits](source-licences.md).
 
 ## Cargo license policy
 
+The Linux inventories for x86-64 and AArch64 include the crates.io
+packages `zbus` 6.9.0, `zocket` 0.2.2 and `zruntime` 0.2.5 under MIT,
+and `pin-project-lite` 0.2.19 under Apache-2.0 or MIT. The generated
+notices include the licence texts and copyright notices required for
+redistribution. `zbus_macros` 6.9.0 and `zoter` 0.3.0 (MIT) and
+`windows-sys` 0.101.0 (MIT or Apache-2.0) are outside both normal Linux
+release inventories.
+
 CI runs `cargo deny --locked check advisories bans licenses sources` with the
 pinned cargo-deny version. The licence allowlist and exact-version exceptions
 live in `deny.toml`. An SPDX `OR` needs one acceptable branch: `self_cell` and
