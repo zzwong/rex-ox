@@ -4,8 +4,8 @@
     narHash = "sha256-E+XLAfnC7+bdr4qlEgRv6cdGmiqTU5oeFNKCha7epqQ=";
   };
   release = {
-    version = "1.13.0";
-    hash = "sha256-TMwS0f8Wz38trFYJbztFic1kJU2W4j4w0gQULnSIDAk=";
+    version = "1.14.0";
+    hash = "sha256-6nQL8BHTZEFiHK+iOK/k+lG6hnN6ywBtXJW2Wc+964g=";
   };
   system = "x86_64-linux";
   arch = "x86_64";
