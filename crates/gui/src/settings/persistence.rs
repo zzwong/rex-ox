@@ -353,6 +353,7 @@ impl Settings {
         set_or_remove(map, "font_fallbacks", !self.font_fallbacks.is_empty(), json!(self.font_fallbacks));
         set_or_remove(map, "font_size", self.font_size.is_some(), self.font_size.map_or(Value::Null, |n| json!(n)));
         set_or_remove(map, "cursor_trail", self.cursor_trail != def.cursor_trail, json!(self.cursor_trail));
+        set_or_remove(map, "cursor_shader", self.cursor_shader != def.cursor_shader, json!(self.cursor_shader.key()));
         // Round through f64 so a value like 0.8 does not serialize with the
         // f32 representation tail (`0.800000011920929`).
         let opacity = (f64::from(self.opacity) * 100.0).round() / 100.0;

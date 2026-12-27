@@ -75,8 +75,7 @@ pub struct Surface {
     pub painted_grids: HashMap<String, crate::stage::GridView>,
     pub(crate) painted_header_buttons: Vec<crate::header::BtnHit>,
     pub(crate) progress: HashMap<String, Spring>,
-    /// Where the focused pane's cursor was last drawn, and the smear from
-    /// its previous place while it fades.
+    /// Keep tracking the cursor for blink resets even when effects are off.
     pub cursor_at: Option<(String, (u16, u16), Bounds<Pixels>)>,
     pub trail: Option<crate::stage::Trail>,
     pub cursor_blink_at: Instant,

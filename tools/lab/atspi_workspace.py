@@ -615,13 +615,13 @@ def probe(s, out, revision, baseline=False, speech=None, *, pane_menu=False):
         s.display.activate(s.wait_for("Settings window", lambda: next(
             (wid for wid, title in s.display.windows() if title and "Settings" in title), None)))
         for page, controls in (
-            ("General", [("Show window on launch", "toggle button")]),
-            ("Terminal", [("Shader", "combo box")]),
-            ("Developer", [("Add Origin", "button"), ("Web Client Origins", "entry")]),
+            ("General", [("Show window on launch", "toggle button", True)]),
+            ("Terminal", [("Shader", "combo box", False)]),
+            ("Developer", [("Add Origin", "button", True), ("Web Client Origins", "entry", True)]),
         ):
             click(find(page, "list item"))
-            for name, role in controls:
-                control(name, role, True)
+            for name, role, blocked in controls:
+                control(name, role, blocked)
             capture(f"settings-{page.lower()}")
         click(find("Interface", "list item"))
         picker_name = "Toolbar behavior"

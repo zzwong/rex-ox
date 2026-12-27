@@ -2926,9 +2926,8 @@ Overrides** reveals that base again without changing the ANSI colors.
 Choices are kept in `~/.config/rex-gui/settings.json`, or in
 `$XDG_CONFIG_HOME/rex-gui/settings.json` when `XDG_CONFIG_HOME` is absolute:
 `theme_dark`, `theme_light`, `font_family`, `font_size`, `cursor_trail`,
-which draws a short smear behind the cursor as it moves and is off by
-default, and `opacity`. Below 1 the window lets the desktop through. A
-compositor that blurs behind windows, such as Hyprland's, turns it into
+`cursor_shader` and `opacity`. Below 1 the window lets the desktop through.
+A compositor that blurs behind windows, such as Hyprland's, turns it into
 frosted glass; GNOME shows it unblurred. **Copy on selection** is off by
 default; selections still set the primary selection for middle-click paste.
 **Include idle processes in activity** is on by default. Paper and Kiln
@@ -2941,6 +2940,34 @@ If the file is larger, `rex-gui` starts with defaults and leaves the file
 untouched. Back up the file, then reduce it to valid JSON within the limit
 and restart `rex-gui`. A save or migration that would exceed the limit is
 refused, and the current file stays in place.
+
+### Cursor effects
+
+In **Settings > Terminal > Cursor**, turn on **Cursor shaders** to show an
+animation when the cursor moves between cells. The switch is off by
+default. Choose **Shader** there or **Change Cursor Shader** in the command
+palette. You can change the effect while the switch is off. Turning it off
+keeps your choice. Effects stop when **Animation style** is **Off** or the
+desktop disables animations.
+
+| **Shader** | Action value | What you see |
+| --- | --- | --- |
+| **Warp** (default) | `warp` | A pointed smear in the cursor color catches up with the cursor. |
+| **Sweep** | `sweep` | A band with a bright leading edge crosses the gap. |
+| **Comet** | `comet` | A glowing dot pulls smaller dots behind it. |
+| **Blaze** | `blaze` | A strip of fire sheds sparks. |
+| **Blaze (Tapered)** | `blaze_tapered` | The flame and sparks narrow to a point. |
+| **Blaze (No Trail)** | `blaze_no_trail` | Sparks burst around the new cell only. |
+| **Rainbow** | `rainbow` | Six bands of color follow the cursor. |
+| **Gradient** | `gradient` | A two-color ribbon narrows and fades. |
+| **Frozen** | `frozen` | Blue ice crystals shrink in place. |
+
+`client.setting.terminal.cursor.shader` takes a `value` from the table.
+Omit `value` to cycle in table order. The separate action
+`client.setting.terminal.cursor.shaders` takes `true` or `false` as its
+`value`. Omit it to toggle the switch.
+
+### Terminal text
 
 Under **Settings > Terminal**, you can adjust how the terminal draws text. For
 variable-weight fonts, **Weight** (`font_weight`, Thin to Black, Regular by

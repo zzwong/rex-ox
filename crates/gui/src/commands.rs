@@ -874,6 +874,7 @@ fn registry() -> Vec<Entry> {
         set(App, "client.setting.terminal.cursor.blink"),
         set(App, "client.setting.terminal.cursor.interval"),
         set(App, "client.setting.terminal.cursor.shaders"),
+        set(App, "client.setting.terminal.cursor.shader"),
         set(App, "client.setting.interface.panes.density"),
         set(App, "client.setting.interface.splits_focus.autobalance"),
         set(App, "client.setting.interface.splits_focus.focus_follows_mouse"),

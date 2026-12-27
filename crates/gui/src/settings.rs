@@ -159,11 +159,12 @@ mod shortcuts;
 
 pub use activity::{ActivityKind, ActivityRule, SoundChoice};
 pub use choices::{
-    AnimationStyle, BlinkSpeed, BoldBright, CharacterSpacingUnit, ClosePolicy, ColorScheme, CustomSchemes, Fade,
-    FontFace, FontStyle, HeaderMode, HighlightAnimation, HighlightColor, IconStyle, LastTabClosing, LinkHandling,
-    MinimizedFloatCorner, NotificationPosition, PanePaddingColor, PaneProgress, PaneStyle, QuickTerminalDisplay,
-    QuickTerminalPin, RenderBoldItalic, SelectionColorSource, ShellIconTheme, SidebarSwipeMode, SidebarTextSize,
-    TabIconColor, TerminalAnchoring, TerminalCursorStyle, TerminalFontWeight, ToolbarBehavior, ToolbarLayout,
+    AnimationStyle, BlinkSpeed, BoldBright, CharacterSpacingUnit, ClosePolicy, ColorScheme, CursorShader,
+    CustomSchemes, Fade, FontFace, FontStyle, HeaderMode, HighlightAnimation, HighlightColor, IconStyle,
+    LastTabClosing, LinkHandling, MinimizedFloatCorner, NotificationPosition, PanePaddingColor, PaneProgress,
+    PaneStyle, QuickTerminalDisplay, QuickTerminalPin, RenderBoldItalic, SelectionColorSource, ShellIconTheme,
+    SidebarSwipeMode, SidebarTextSize, TabIconColor, TerminalAnchoring, TerminalCursorStyle, TerminalFontWeight,
+    ToolbarBehavior, ToolbarLayout,
 };
 pub(crate) use hosts::same_question_address;
 pub use hosts::{HostIcon, QuickTerminalHost, RemoteHost};
@@ -251,6 +252,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "confirm_multiline_paste",
     "copy_animation",
     "copy_on_select",
+    "cursor_shader",
     "cursor_style",
     "cursor_trail",
     "custom_schemes",
@@ -375,8 +377,9 @@ pub struct Settings {
     /// Font families to try when `font_family` lacks a glyph.
     pub font_fallbacks: Vec<String>,
     pub font_size: Option<f32>,
-    /// A smear behind the cursor as it jumps.
     pub cursor_trail: bool,
+    /// The selected effect survives turning cursor shaders off.
+    pub cursor_shader: CursorShader,
     /// How much of the window is drawn, so a compositor that blurs behind
     /// translucent windows shows the desktop through it.
     pub opacity: f32,
@@ -580,6 +583,7 @@ impl Default for Settings {
             font_fallbacks: Vec::new(),
             font_size: None,
             cursor_trail: false,
+            cursor_shader: CursorShader::default(),
             opacity: 1.0,
             toolbar_layout: ToolbarLayout::Above,
             pane_headers: HeaderMode::default(),
@@ -741,6 +745,7 @@ impl Settings {
         s.font_fallbacks = str_list("font_fallbacks");
         s.font_size = v["font_size"].as_f64().map(|n| (n as f32).clamp(*FONT_SIZES.start(), *FONT_SIZES.end()));
         s.cursor_trail = v["cursor_trail"].as_bool().unwrap_or(s.cursor_trail);
+        s.cursor_shader = v["cursor_shader"].as_str().and_then(CursorShader::parse).unwrap_or_default();
         s.opacity = v["opacity"].as_f64().map_or(s.opacity, |o| (o as f32).clamp(*OPACITY.start(), *OPACITY.end()));
         s.toolbar_layout = v["toolbar_layout"].as_str().and_then(ToolbarLayout::parse).unwrap_or_default();
         s.pane_headers = v["pane_headers"].as_str().and_then(HeaderMode::parse).unwrap_or_default();

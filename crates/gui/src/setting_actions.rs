@@ -1392,8 +1392,6 @@ pub static DECLS: &[Decl] = &[
         .with_search_metadata("Settings", "cursor shape beam caret block bar underline setting preference"),
     toggle!("client.setting.terminal.cursor.force", "Force Cursor Style", force_cursor_style)
         .with_search_metadata("Settings", "override application ignore cursor shape requests setting preference"),
-    // The Mac draws a choice of shaders; this client has the one trail, but
-    // names the switch the way the Mac's palette does.
     switch(
         toggle!("client.setting.terminal.cursor.shaders", "Cursor Shaders", cursor_trail),
         "Enable Cursor Shaders",
@@ -1402,6 +1400,10 @@ pub static DECLS: &[Decl] = &[
     .with_search_metadata(
         "Settings",
         "cursor trail effect animation smear glow ghostty shader custom-shader shadertoy setting preference",
+    ),
+    choice!("client.setting.terminal.cursor.shader", "Cursor Shader", cursor_shader).with_search_metadata(
+        "Settings",
+        "cursor shader trail style effect warp sweep comet blaze tapered rainbow gradient frozen setting preference",
     ),
     toggle!("client.setting.terminal.keyboard.sequence_hints", "Show Key Sequence Hints", show_key_hints)
         .with_search_metadata(

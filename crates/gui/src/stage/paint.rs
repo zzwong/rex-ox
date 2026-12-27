@@ -27,6 +27,9 @@ use crate::{
     workspace::{Drag, Workspace},
 };
 
+mod cursor_effect;
+pub use cursor_effect::Trail;
+
 const SHINE: Duration = Duration::from_millis(520);
 const LINK_FLASH: Duration = Duration::from_millis(480);
 
@@ -152,15 +155,6 @@ pub(crate) fn program_header_bg(frame: Option<&Frame>, mode: PanePaddingColor, i
         _ => Paper::Surface(f.bg),
     })
 }
-
-/// The smear a jumping cursor leaves behind it.
-pub struct Trail {
-    from: Bounds<Pixels>,
-    to: Bounds<Pixels>,
-    start: Instant,
-}
-
-const TRAIL: Duration = Duration::from_millis(150);
 
 impl Workspace {
     /// Redraws at `due`, when an image animation's next frame is, unless a
@@ -335,6 +329,7 @@ impl Workspace {
                 let row_origin = shifted.map_or(origin, GridView::translated_origin);
                 window.with_content_mask(shifted.map(|grid| ContentMask { bounds: grid.clip }), |window| {
                     let mut cursor_visible = preedit.is_none();
+                    let mut effect = None;
                     if cursor_visible
                         && is_focus
                         && unavailable.is_none()
@@ -356,6 +351,10 @@ impl Workspace {
                             );
                             cursor_visible = visible;
                             *blink_due = delay.map(|delay| (now + delay, visible));
+                            if visible && let Some(trail) = &self.surface.trail {
+                                effect = Some((trail, now));
+                                *moving = true;
+                            }
                         }
                     }
                     paint_term(
@@ -368,6 +367,7 @@ impl Workspace {
                         is_focus,
                         shape,
                         cursor_visible,
+                        effect,
                         self.settings.improve_text_contrast,
                         self.settings.force_theme_palette,
                         fade,
@@ -671,7 +671,7 @@ impl Workspace {
         }
 
         // Movement resets the phase before we sample it, even without a trail animation.
-        self.update_trail(drawn, &m, focused.as_deref(), now);
+        self.update_trail(focused.as_deref(), now);
         let mut blink_due = None;
         let mut paint_tile = |ws: &mut Workspace, block: &str, r, window: &mut Window, cx: &mut Context<Self>| {
             ws.paint_pane(
@@ -827,7 +827,6 @@ impl Workspace {
         moving |= self.paint_file_drop(true, file_drop, style, now, window);
         moving |= self.paint_desktop_drag(true, file_drop, style, now, window, cx);
         self.schedule_cursor_blink(blink_due, window, cx);
-        moving |= self.paint_trail(focused.as_deref(), now, window);
 
         if interactive && let Some(shine) = &self.shine {
             let t = now.duration_since(shine.start).as_secs_f32() / SHINE.as_secs_f32();
@@ -1073,76 +1072,6 @@ impl Workspace {
                 }
             }
         }
-    }
-
-    fn update_trail(&mut self, drawn: &[(String, Bounds<Pixels>)], m: &Metrics, focused: Option<&str>, now: Instant) {
-        if focused.is_some_and(|b| self.surface.painted_grids.get(b).is_some_and(|g| g.fraction > 0.0 || g.projected)) {
-            // Moving the view is not cursor motion, and neither is text
-            // reflowing around it.
-            self.surface.cursor_at = None;
-            self.surface.trail = None;
-            return;
-        }
-        let here = focused.and_then(|b| {
-            let (_, r) = drawn.iter().find(|(d, _)| d == b)?;
-            let c = self.terminals.get(b)?.frame.cursor?;
-            let top_inset = self.pane_inset(b, *r);
-            let o = text_origin(m, *r, top_inset, self.settings.terminal_anchoring);
-            let at = o + point(m.cell_w * f32::from(c.col), m.line_h * f32::from(c.row));
-            Some((b.to_owned(), (c.col, c.row), Bounds { origin: at, size: size(m.cell_w, m.line_h) }))
-        });
-        let moved = matches!(
-            (&here, &self.surface.cursor_at),
-            (Some((block, cell, _)), Some((was_block, was_cell, _))) if block != was_block || cell != was_cell
-        );
-        // Only the cursor moving between cells leaves a trail; a pane that
-        // moves or a text size that eases carries the cursor along.
-        if let (Some((block, _, to)), Some((was_block, _, from))) = (&here, &self.surface.cursor_at)
-            && moved
-            && block == was_block
-            && self.settings.cursor_trail
-            && self.motion != crate::motion::Style::Off
-        {
-            self.surface.trail = Some(Trail { from: *from, to: *to, start: now });
-        }
-        self.surface.cursor_at = here;
-        if moved {
-            self.reset_cursor_blink_at(now);
-        }
-    }
-
-    /// The smear tapers from the old position to the full cell at the new one.
-    fn paint_trail(&mut self, focused: Option<&str>, now: Instant, window: &mut Window) -> bool {
-        let Some(trail) = &self.surface.trail else { return false };
-        let t = now.duration_since(trail.start).as_secs_f32() / TRAIL.as_secs_f32();
-        if t >= 1.0 {
-            self.surface.trail = None;
-            return false;
-        }
-        let e = ease_out_cubic(t);
-        // The tail catches up with the head as the smear fades.
-        let tail = trail.from.center() + (trail.to.center() - trail.from.center()) * e;
-        let (to, half) = (trail.to, trail.to.size.height / 2.0 * (1.0 - e * 0.6));
-        let dx = (to.center().x - tail.x).as_f32();
-        let dy = (to.center().y - tail.y).as_f32();
-        let len = (dx * dx + dy * dy).sqrt();
-        if len < 1.0 {
-            return true;
-        }
-        // Across the direction of travel, wide at the head and pointed at the tail.
-        let (nx, ny) = (-dy / len, dx / len);
-        let w = half.as_f32().max(to.size.width.as_f32() / 2.0);
-        let head = to.center();
-        let mut path = PathBuilder::fill();
-        path.move_to(tail);
-        path.line_to(head + point(px(nx * w), px(ny * w)));
-        path.line_to(head - point(px(nx * w), px(ny * w)));
-        path.close();
-        if let Ok(path) = path.build() {
-            let c = focused.and_then(|b| self.terminals.get(b)?.frame.cursor?.color);
-            window.paint_path(path, alpha(c.unwrap_or(self.theme.cursor), 0.45 * (1.0 - e)));
-        }
-        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1415,6 +1344,7 @@ fn paint_term(
     focused: bool,
     cursor_shape: CursorShape,
     cursor_visible: bool,
+    effect: Option<(&Trail, Instant)>,
     improve_contrast: bool,
     force_palette: bool,
     fade: PaneFade,
@@ -1648,6 +1578,9 @@ fn paint_term(
     }
     if !cursor_visible {
         return;
+    }
+    if let Some((trail, now)) = effect {
+        trail.paint(now, cursor_rgb, theme.accent, window);
     }
     let (shape, radius) = cursor_geometry(cursor_shape, cell);
     let glow = BoxShadow {

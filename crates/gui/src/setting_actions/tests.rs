@@ -93,7 +93,7 @@ fn linux_extra_keys(name: &str) -> &'static [&'static str] {
 fn mac_enum_values_and_old_local_keys_decode_to_local_settings() {
     let actions = crate::actions::ClientActions::new();
     let mac = mac_choice_enums();
-    assert_eq!(mac.len(), 23);
+    assert_eq!(mac.len(), 24);
     for (name, mac_keys) in mac {
         let d = find(&name).unwrap();
         let local_keys = mac_keys.iter().map(|key| expected_local_key(&name, key));
@@ -1265,6 +1265,7 @@ fn change_rows_say_what_each_setting_is_now() {
     let tail = |title: &str| rows.iter().find(|i| i.title == title).and_then(|i| i.tail.clone());
     assert_eq!(tail("Change Window Opacity").as_deref(), Some("80%"));
     assert_eq!(tail("Change Terminal Font Size").as_deref(), Some("14 pt"));
+    assert_eq!(tail("Change Cursor Shader").as_deref(), Some("Warp"));
     assert_eq!(tail("Change SSH Agent Socket").as_deref(), Some("SSH_AUTH_SOCK"));
     assert_eq!(tail("Change Inactive Pane Fade").as_deref(), Some("Surface & Content"));
     assert_eq!(tail("Selection Foreground").as_deref(), Some("Theme"));
@@ -1389,6 +1390,35 @@ fn last_tab_closing_action_offers_both_behaviors() {
         d.apply(&mut s, None).unwrap();
         assert_eq!(s.last_tab_closing, expected);
     }
+}
+
+#[test]
+fn cursor_shader_cycles_in_published_order_without_changing_the_switch() {
+    let shader = find("client.setting.terminal.cursor.shader").unwrap();
+    let toggle = find("client.setting.terminal.cursor.shaders").unwrap();
+    let keys = &mac_choice_enums()[shader.name];
+    assert_eq!(shader.bindable_values(), *keys);
+    assert!(row_asks(shader.name));
+    let mut s = Settings::default();
+    for (idx, key) in keys.iter().enumerate() {
+        assert_eq!(s.cursor_shader.key(), key);
+        assert!(!s.cursor_trail);
+        let choices = shader.values(&s);
+        assert_eq!(choices.len(), keys.len());
+        for (i, item) in choices.iter().enumerate() {
+            assert_eq!(item.current, i == idx);
+            assert_eq!(item.action, Action::Run(Command::Setting(shader.name, Some(json!(keys[i])))));
+        }
+        assert_eq!(choices[idx].title, s.cursor_shader.label());
+        toggle.apply(&mut s, None).unwrap();
+        assert!(s.cursor_trail);
+        assert_eq!(s.cursor_shader.key(), key);
+        toggle.apply(&mut s, None).unwrap();
+        shader.apply(&mut s, None).unwrap();
+    }
+    assert_eq!(s.cursor_shader.key(), "warp");
+    assert!(shader.apply(&mut s, Some(&json!("unknown"))).is_err());
+    assert_eq!(s, Settings::default());
 }
 
 #[::core::prelude::v1::test]

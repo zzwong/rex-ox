@@ -363,8 +363,14 @@ pub const ROWS: &[Row] = &[
     row(TERMINAL, Some("Cursor"), "Blink speed", "Off, slow, normal, fast or custom"),
     row(TERMINAL, Some("Cursor"), "Blink interval", "The time between cursor blinks at the custom speed"),
     row(TERMINAL, Some("Cursor"), "Force style", "Ignore application requests to change the cursor shape"),
-    row(TERMINAL, Some("Cursor"), "Cursor shaders", "An animated trail behind the cursor when it jumps"),
-    row(TERMINAL, Some("Cursor"), "Shader", "The cursor shader to draw; not on Linux yet"),
+    row(TERMINAL, Some("Cursor"), "Cursor shaders", "Show an effect when the cursor moves between cells"),
+    row(
+        TERMINAL,
+        Some("Cursor"),
+        "Shader",
+        "Warp, Sweep, Comet, Blaze, Blaze (Tapered), Blaze (No Trail), Rainbow, Gradient or Frozen",
+    )
+    .with_keywords(&["cursor shader", "cursor effect", "cursor trail"]),
     row(TERMINAL, Some("Keyboard"), "Show key sequence hints", "Show the keys of a sequence as they arrive"),
     row(
         TERMINAL,
@@ -972,6 +978,17 @@ mod tests {
             assert_eq!(hits[0].title, "Running");
             assert_eq!(hits[0].mark, "Running");
             assert_eq!(hits[0].breadcrumb(), "Server › Server Version");
+        }
+    }
+
+    #[test]
+    fn cursor_effect_names_lead_to_the_shader_picker() {
+        let entries = default_shortcuts();
+        for shader in crate::settings::CursorShader::ALL {
+            let hits = results(shader.label(), &entries, Some(Section::Terminal));
+            let hit = hits.first().expect("the cursor shader picker");
+            assert_eq!(hit.mark, "Shader");
+            assert_eq!(hit.breadcrumb(), "Terminal › Cursor");
         }
     }
 

@@ -21,7 +21,7 @@ use crate::icons::{IconName, compact};
 
 use crate::{
     settings::{
-        BoldBright, FONT_SIZE_STEP, FONT_SIZES, FontFace, FontStyle, LINE_HEIGHT_PCT, LINE_HEIGHT_STEP,
+        BoldBright, CursorShader, FONT_SIZE_STEP, FONT_SIZES, FontFace, FontStyle, LINE_HEIGHT_PCT, LINE_HEIGHT_STEP,
         SERVER_DEFAULT_FOLDER_LABEL,
     },
     shell_command::parse_startup_command,
@@ -96,6 +96,11 @@ impl SettingsWindow {
                 },
             )
         });
+        let shader_menu = self.menu_is_open("term-shader").then(|| {
+            enum_dropdown(self, "term-shader-menu", CursorShader::ALL, self.data.cursor_shader, theme, cx, |sw, v| {
+                sw.data.cursor_shader = v;
+            })
+        });
         let blink_menu = blink_open.then(|| {
             enum_dropdown(self, "term-blink-menu", BlinkSpeed::ALL, self.data.blink_speed, theme, cx, |sw, v| {
                 sw.data.blink_speed = v;
@@ -117,7 +122,7 @@ impl SettingsWindow {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .font_family(drawn_family.clone())
+                            .font_family(drawn_family)
                             .text_size(px(13.0))
                             .text_color(color(theme.text))
                             .child(family_label),
@@ -462,42 +467,9 @@ impl SettingsWindow {
             .into_any_element(),
         );
         cursor_rows.push(
-            div()
-                .px(px(14.0))
-                .pt(px(12.0))
-                .pb(px(6.0))
-                .child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .rounded(px(8.0))
-                        .bg(color(terminal.bg))
-                        .border_1()
-                        .border_color(kit::hairline(terminal))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .font_family(drawn_family.clone())
-                                .text_size(px(13.0))
-                                .text_color(color(terminal.fg))
-                                .child("# Cursor trails"),
-                        )
-                        .child(
-                            div()
-                                .font_family(drawn_family.clone())
-                                .text_size(px(12.0))
-                                .text_color(color(terminal.muted))
-                                .child("Click anywhere to move the cursor."),
-                        ),
-                )
-                .into_any_element(),
-        );
-        cursor_rows.push(
             self.row(
                 "Cursor shaders",
-                None,
+                Some("Show an effect when the cursor moves between cells. Requires animations."),
                 self.toggle_switch(
                     "term-cursor-shaders",
                     "Cursor shaders",
@@ -513,10 +485,24 @@ impl SettingsWindow {
             )
             .into_any_element(),
         );
-        self.search_summary("Shader", &format!("Warp. {}", kit::NOT_ON_LINUX));
         cursor_rows.push(
-            self.disabled_row("Shader", None, kit::disabled_popup("term-shader", "Shader", "Warp", theme), theme)
-                .into_any_element(),
+            self.row(
+                "Shader",
+                None,
+                kit::dropdown(
+                    self.popup_trigger(
+                        "term-shader-btn",
+                        "Shader",
+                        self.data.cursor_shader.label(),
+                        "term-shader",
+                        theme,
+                        cx,
+                    ),
+                    shader_menu,
+                ),
+                theme,
+            )
+            .into_any_element(),
         );
         col = col.child(kit::section_heading("Cursor", true, theme)).child(kit::card(theme, cursor_rows));
 

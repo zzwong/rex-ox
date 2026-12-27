@@ -291,6 +291,25 @@ fn fresh_and_sparse_profiles_use_defaults_but_saved_values_win() {
 }
 
 #[test]
+fn cursor_shader_is_sparse_and_independent_of_the_existing_trail_switch() {
+    use crate::settings::CursorShader;
+
+    for json in [r#"{"cursor_trail":true}"#, r#"{"cursor_trail":true,"cursor_shader":"unknown"}"#] {
+        let s = Settings::parse(json);
+        assert!(s.cursor_trail);
+        assert_eq!(s.cursor_shader, CursorShader::Warp);
+    }
+    let mut raw = serde_json::Map::new();
+    for shader in CursorShader::ALL.iter().rev() {
+        let s = Settings { cursor_shader: *shader, ..Settings::default() };
+        s.merge_scalar_settings(&mut raw);
+        assert!(!raw.contains_key("cursor_trail"));
+        assert_eq!(raw.contains_key("cursor_shader"), *shader != CursorShader::Warp);
+        assert_eq!(Settings::parse(&json!(raw).to_string()), s);
+    }
+}
+
+#[test]
 fn a_saved_move_highlight_loads_as_fade_and_saves_as_the_default() {
     assert_eq!(HighlightAnimation::from_legacy_key("move"), Some(HighlightAnimation::Fade));
     assert_eq!(HighlightAnimation::parse("move"), None);
