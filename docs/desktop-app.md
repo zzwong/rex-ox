@@ -2715,6 +2715,11 @@ with "client target is ambiguous" and lists their IDs rather than guessing.
 
 ## Themes and settings
 
+**Settings** remembers its window size separately from your workspace, even
+after you quit Rex Ox. On X11 it also requests its previous position if
+that position is still on screen. Your window manager can override it.
+On Wayland, the compositor chooses the position.
+
 In **Settings**, search for a setting and choose a result to reveal and focus
 its available control without activating it. Tab and Shift+Tab bring the next
 or previous focused detail control into view. With normal motion the

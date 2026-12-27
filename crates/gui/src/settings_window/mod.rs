@@ -9,6 +9,7 @@ pub(crate) mod font_picker;
 #[cfg(test)]
 mod frame_tests;
 mod general_page;
+mod geometry;
 mod host_add;
 mod host_dialogs;
 mod host_discovery;
@@ -337,9 +338,10 @@ fn open_with(
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<SettingsWindow>> {
     let shadow = if cx.compositor_name() == "X11" { 2.0 * shell::WINDOW_SHADOW } else { 0.0 };
+    let minimum = size(px(680. + shadow), px(480. + shadow));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(880.), px(640.)), cx))),
-        window_min_size: Some(size(px(680. + shadow), px(480. + shadow))),
+        window_bounds: Some(WindowBounds::Windowed(geometry::initial(cx, minimum))),
+        window_min_size: Some(minimum),
         app_id: Some(crate::DESKTOP_APP_ID.into()),
         icon: crate::icons::window_icon(cx.compositor_name()),
         window_decorations: Some(WindowDecorations::Client),
@@ -349,6 +351,7 @@ fn open_with(
     let handle = cx.open_window_sync(options, |window, cx| {
         window.set_window_title("Settings");
         cx.new(|cx| {
+            geometry::observe(window, cx);
             SettingsWindow::new(
                 initial,
                 refresh_hosts,
