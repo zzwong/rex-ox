@@ -393,6 +393,8 @@ impl TestWindow {
             PlatformInput::MouseDown(ev) if ev.button == crate::MouseButton::Left => {
                 lock.file_press = Some(crate::FileDropId::allocate());
             }
+            // A grabbed X11 pointer keeps its press across Leave until release.
+            PlatformInput::MouseExited(ev) if ev.pressed_button == Some(crate::MouseButton::Left) => {}
             PlatformInput::MouseDown(_) | PlatformInput::MouseUp(_) | PlatformInput::MouseExited(_) => {
                 lock.file_press = None;
             }
