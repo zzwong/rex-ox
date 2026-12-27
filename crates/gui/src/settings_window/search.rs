@@ -152,6 +152,12 @@ pub const ROWS: &[Row] = &[
         INTERFACE,
         Some("Window"),
         "Preserve width when resizing sidebar",
+        "Keep the window width and resize panes when you show or hide the sidebar",
+    ),
+    row(
+        INTERFACE,
+        Some("Window"),
+        "Keep sidebar width when resizing window",
         "Keep the sidebar's width in pixels, or its share of the window",
     ),
     row(

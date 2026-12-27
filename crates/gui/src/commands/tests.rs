@@ -942,6 +942,7 @@ fn palette_rows_are_unchanged() {
         "Hide Each Process in Tabs",
         "Show Back and Forward Buttons",
         "Change Sidebar Text Size",
+        "Disable Preserve Width When Resizing Sidebar",
         "Change Sidebar Swipe Gesture",
         "Disable Trackpad Gestures",
         "Change Animation Style",

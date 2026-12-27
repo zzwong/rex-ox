@@ -873,6 +873,15 @@ pub static DECLS: &[Decl] = &[
         "Settings",
         "sidebar text size tab session title larger bigger row height follow system setting preference",
     ),
+    toggle!(
+        "client.setting.interface.window.window_width",
+        "Preserve Width When Resizing Sidebar",
+        preserve_window_width
+    )
+    .with_search_metadata(
+        "Settings",
+        "keep preserve window width fixed size show hide toggle collapse sidebar resize panes setting preference",
+    ),
     choice!("client.setting.interface.window.sidebar_swipe", "Sidebar Swipe Gesture", sidebar_swipe)
         .with_search_metadata("Settings", "two fingers trackpad sidebar swipe alt-swipe option-swipe"),
     toggle!(
@@ -1623,7 +1632,7 @@ pub const NO_ACTION: &[(&str, &str)] = &[
         "the Mac app declares none, and a binding in the server's init.lua shouldn't open this client to others",
     ),
     ("agents_name_sessions", "the Mac app declares no action for it"),
-    ("preserve_sidebar_width", "a row in Settings only; the Mac app declares no action for it"),
+    ("preserve_sidebar_width", "fixed or proportional sidebar sizing on window resize is a Linux-only setting"),
     ("character_spacing_unit", "the Advanced Font Settings unit popup, and the two Character Spacing actions"),
     ("font_face", "the Font style action chooses one of the terminal font's own faces"),
     ("tailscale_sign_in_notifications", "the Mac app declares no action for this Settings switch"),

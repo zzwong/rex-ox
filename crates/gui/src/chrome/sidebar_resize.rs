@@ -12,8 +12,7 @@ pub(crate) struct SidebarResize {
     start_x: Pixels,
     start_width: f32,
     max_width: f32,
-    /// The window width the drag is happening in, for the share Preserve
-    /// width keeps.
+    /// Anchor proportional sizing to the viewport where the drag started.
     viewport: f32,
 }
 
@@ -37,7 +36,7 @@ impl SidebarResize {
 }
 
 impl Workspace {
-    pub(super) fn sidebar_content_width(&self, viewport: f32) -> f32 {
+    pub(crate) fn sidebar_content_width(&self, viewport: f32) -> f32 {
         let width = match self.sidebar_resize {
             Some(drag) => drag.width,
             None => self.settings.sidebar_width_at(viewport, self.sidebar_share),
@@ -45,9 +44,7 @@ impl Workspace {
         width.min(available_width(viewport))
     }
 
-    /// Measures the share a resized window keeps the sidebar at, once, when
-    /// Preserve width is off. Turning it back on drops the share, and the
-    /// saved pixel width shows again.
+    /// Switching back to fixed sizing restores the saved pixel width.
     pub(super) fn sync_sidebar_share(&mut self, viewport: f32) {
         if self.settings.preserve_sidebar_width {
             self.sidebar_share = None;
@@ -110,8 +107,7 @@ pub(super) fn handle(ws: &Workspace, viewport: f32, cx: &Context<Workspace>) -> 
                 if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left && hitbox.is_hovered(window) {
                     let _ = start.update(cx, |ws, cx| {
                         if ws.sidebar_open && ws.settings.toolbar_layout == layout {
-                            // The drag starts where the sidebar is drawn, which
-                            // without Preserve width isn't the saved width.
+                            // Proportional sizing can put the edge away from the saved width.
                             let width = ws.sidebar_content_width(viewport);
                             ws.sidebar_resize = Some(SidebarResize::new(layout, ev.position.x, width, viewport));
                             cx.stop_propagation();

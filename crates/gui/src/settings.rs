@@ -305,6 +305,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "play_sounds",
     "prefer_generated",
     "preserve_sidebar_width",
+    "preserve_window_width",
     "quick_terminal_close_on_blur",
     "quick_terminal_height",
     "quick_terminal_host",
@@ -469,6 +470,8 @@ pub struct Settings {
     /// The sidebar keeps its pixel width when the window is resized. Off, it
     /// keeps its share of the window instead.
     pub preserve_sidebar_width: bool,
+    /// Showing or hiding the sidebar resizes the panes instead of the window.
+    pub preserve_window_width: bool,
     /// Back and Forward arrows for Navigate Back and Forward, in the toolbar
     /// or the sidebar's title row.
     pub show_back_forward_buttons: bool,
@@ -644,6 +647,7 @@ impl Default for Settings {
             sidebar_text_size: SidebarTextSize::default(),
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             preserve_sidebar_width: true,
+            preserve_window_width: true,
             show_back_forward_buttons: false,
             trackpad_gestures: true,
             cycle_visible_sessions: false,
@@ -844,6 +848,7 @@ impl Settings {
         s.sidebar_text_size = v["sidebar_text_size"].as_str().and_then(SidebarTextSize::parse).unwrap_or_default();
         s.sidebar_width = v["sidebar_width"].as_f64().map_or(s.sidebar_width, |w| clamp_sidebar_width(w as f32));
         s.preserve_sidebar_width = v["preserve_sidebar_width"].as_bool().unwrap_or(s.preserve_sidebar_width);
+        s.preserve_window_width = v["preserve_window_width"].as_bool().unwrap_or(s.preserve_window_width);
         s.show_back_forward_buttons = v["show_back_forward_buttons"].as_bool().unwrap_or(s.show_back_forward_buttons);
         s.trackpad_gestures = v["trackpad_gestures"].as_bool().unwrap_or(s.trackpad_gestures);
         s.cycle_visible_sessions = v["cycle_visible_sessions"].as_bool().unwrap_or(s.cycle_visible_sessions);

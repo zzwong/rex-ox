@@ -1352,7 +1352,15 @@ fn command_search_adds_keyword_hits_in_list_order_after_title_hits() {
         (names(&title_hits), names(fallback))
     };
     let (title_hits, sidebar) = titles("sidebar");
-    assert_eq!(title_hits, ["Change Sidebar Text Size", "Change Sidebar Swipe Gesture", "Toggle Sidebar"]);
+    assert_eq!(
+        title_hits,
+        [
+            "Change Sidebar Text Size",
+            "Change Sidebar Swipe Gesture",
+            "Toggle Sidebar",
+            "Disable Preserve Width When Resizing Sidebar",
+        ]
+    );
     for title in [
         "Tabs Above",
         "Tabs on the Left",

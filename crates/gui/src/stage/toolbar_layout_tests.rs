@@ -272,6 +272,57 @@ fn with_sidebar(name: &'static str, test: impl FnOnce(WindowHandle<Workspace>, &
 }
 
 #[::core::prelude::v1::test]
+fn sidebar_visibility_resizes_only_an_unconstrained_window_and_preserves_the_sidebar() {
+    with_sidebar(
+        "sidebar_visibility_resizes_only_an_unconstrained_window_and_preserves_the_sidebar",
+        |workspace, cx| {
+            let initial = size(px(1120.), px(720.));
+            let toggle = |cx: &mut VisualTestContext, expected| {
+                workspace.update(cx, |ws, window, cx| ws.command_in(Command::ToggleSidebar, window, cx)).unwrap();
+                draw(cx);
+                let requested = cx.update(|window, _| window.bounds().size);
+                assert_eq!(requested, expected);
+                cx.simulate_window_resize(workspace.into(), requested);
+                draw(cx);
+            };
+            toggle(cx, initial);
+            toggle(cx, initial);
+            for (layout, fixed) in [(ToolbarLayout::Left, true), (ToolbarLayout::Right, false)] {
+                let saved = if fixed { 300. } else { 240. };
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        set_layout(ws, layout, AnimationStyle::Off, window, cx);
+                        ws.settings.preserve_window_width = false;
+                        ws.settings.preserve_sidebar_width = fixed;
+                        ws.settings.sidebar_width = saved;
+                        let frame = crate::chrome::frame_viewport(window).width.as_f32();
+                        ws.sidebar_share = (!fixed).then_some(300. / frame);
+                        cx.notify();
+                    })
+                    .unwrap();
+                draw(cx);
+                for _ in 0..2 {
+                    toggle(cx, size(px(820.), initial.height));
+                    toggle(cx, initial);
+                    workspace
+                        .update(cx, |ws, _, _| {
+                            assert!((ws.sidebar.value() - 300.).abs() < 0.01);
+                            assert_eq!(ws.settings.sidebar_width, saved);
+                        })
+                        .unwrap();
+                }
+            }
+            cx.simulate_window_decorations_change(
+                workspace.into(),
+                gpui_kit::Decorations::Client { tiling: gpui_kit::Tiling::tiled() },
+            );
+            toggle(cx, initial);
+            toggle(cx, initial);
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn toggle_sidebar_still_moves_but_changing_layout_ends_it() {
     with_sidebar("toggle_sidebar_still_moves_but_changing_layout_ends_it", |workspace, cx| {
         workspace

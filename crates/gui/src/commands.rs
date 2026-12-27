@@ -905,6 +905,7 @@ fn registry() -> Vec<Entry> {
         set(App, "client.setting.notifications.activity.each_process"),
         set(App, "client.setting.interface.window.back_forward_buttons"),
         set(App, "client.setting.interface.window.sidebar_text_size"),
+        set(App, "client.setting.interface.window.window_width"),
         set(App, "client.setting.interface.window.sidebar_swipe"),
         set(App, "client.setting.interface.gestures.use_gestures"),
         set(App, "client.setting.interface.keyboard_trackpad.use_gestures"),

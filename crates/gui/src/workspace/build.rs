@@ -338,6 +338,7 @@ impl Workspace {
             sidebar: Spring::pixels(settings.sidebar_target_width(true), crate::motion::SIDEBAR_SHOW),
             sidebar_resize: None,
             sidebar_share: None,
+            sidebar_window: Default::default(),
             sidebar_state: Default::default(),
             host_sidebar: Default::default(),
             sidebar_window_visible: window.is_visible(),

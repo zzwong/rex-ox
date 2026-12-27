@@ -914,6 +914,18 @@ preference. It does not use monitor DPI. Saved Small, Medium and Large
 choices stay fixed at 12, 13 and 15 pt. You can also change the size from
 the command palette or a binding.
 
+With **Left** or **Right** tabs, **Preserve width when resizing sidebar**
+keeps the window the same width by default. Showing or hiding the sidebar
+resizes the panes. Turn it off to grow or shrink the window instead. The
+panes take up any difference when the window reaches its minimum size or
+the desktop limits the resize. Maximized, full-screen and tiled windows
+keep their size.
+
+**Keep sidebar width when resizing window** is separate. Leave it on to
+keep the width you set by dragging the sidebar edge. Turn it off to scale
+the sidebar when you resize the window. Neither switch changes the saved
+sidebar width.
+
 **Show Back and Forward buttons** adds arrows for **Navigate Back** and
 **Navigate Forward** before the session in the toolbar, or beside **Activity**
 in the title row. The first-run appearance step offers all four toolbar
@@ -3156,6 +3168,10 @@ let you pick a value directly. The opacity actions are
 gesture switch accepts both
 `client.setting.interface.gestures.use_gestures` and the Mac action name
 `client.setting.interface.keyboard_trackpad.use_gestures`.
+
+`client.setting.interface.window.window_width` controls **Preserve width
+when resizing sidebar**. Set `value` to `true` to keep the window width or
+`false` to let the window resize. Omit `value` to toggle the setting.
 
 Stepped number settings, including pane opacities and sidebar text size,
 also take `increase` and `decrease` as whole numbers of steps. For pane

@@ -118,6 +118,41 @@ fn mac_enum_values_and_old_local_keys_decode_to_local_settings() {
 }
 
 #[test]
+fn window_width_action_only_controls_showing_and_hiding_the_sidebar() {
+    let name = "client.setting.interface.window.window_width";
+    let actions = crate::actions::ClientActions::new();
+    let entry = actions.entry(name).unwrap();
+    assert_eq!(entry.scope, Scope::App);
+    assert_eq!(
+        actions.args_schema(entry),
+        Some(json!({
+            "type": "object", "properties": {"value": {"type": "boolean"}}, "additionalProperties": false
+        }))
+    );
+    let decl = find(name).unwrap();
+    let mut settings = Settings::parse(r#"{"sidebar_width":301.5,"preserve_sidebar_width":false}"#);
+    assert!(settings.preserve_window_width);
+    assert!(settings.to_json().get("preserve_window_width").is_none());
+    for (args, expected) in [
+        (None, false),
+        (Some(json!({})), true),
+        (Some(json!({"value":true})), true),
+        (Some(json!({"value":false})), false),
+    ] {
+        let Some(Command::Setting(id, value)) = actions.command(name, args.as_ref()) else { panic!("{args:?}") };
+        assert_eq!(id, name);
+        decl.apply(&mut settings, value.as_ref()).unwrap();
+        settings = Settings::parse_json(&settings.to_json());
+        assert_eq!(settings.preserve_window_width, expected);
+        assert!(!settings.preserve_sidebar_width);
+        assert_eq!(settings.sidebar_width, 301.5);
+    }
+    for args in [json!({"value":"false"}), json!({"value":null}), json!({"reset":true})] {
+        assert_eq!(actions.command(name, Some(&args)), None);
+    }
+}
+
+#[test]
 fn sidebar_swipe_action_cycles_in_popup_order_and_keeps_the_master_switch() {
     use crate::settings::SidebarSwipeMode::{Off, OptionSwipe, Swipe};
     let decl = find("client.setting.interface.window.sidebar_swipe").unwrap();

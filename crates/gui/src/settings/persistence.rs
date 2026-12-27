@@ -577,6 +577,12 @@ impl Settings {
         );
         set_or_remove(
             map,
+            "preserve_window_width",
+            self.preserve_window_width != def.preserve_window_width,
+            json!(self.preserve_window_width),
+        );
+        set_or_remove(
+            map,
             "show_back_forward_buttons",
             self.show_back_forward_buttons != def.show_back_forward_buttons,
             json!(self.show_back_forward_buttons),

@@ -873,7 +873,7 @@ impl Workspace {
                 return;
             }
             Command::ToggleSidebar => {
-                self.sidebar_open = !self.sidebar_open;
+                self.set_sidebar_open(!self.sidebar_open);
                 cx.notify();
                 return;
             }

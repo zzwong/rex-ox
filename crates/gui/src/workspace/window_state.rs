@@ -6,9 +6,13 @@ use gpui_kit::{App, Bounds, Context, Global, Pixels, Size, Task, Window, WindowB
 use serde_json::Value;
 
 mod persistence;
+mod sidebar;
 pub(crate) mod x11;
 
 use persistence::{Lease, Profile};
+pub(super) use sidebar::SidebarWindow;
+
+pub(super) const MIN_FRAME_WIDTH: f32 = 720.;
 
 const SETTLE: Duration = Duration::from_millis(350);
 const DEFAULT_SIZE: [f32; 2] = [1280., 820.];

@@ -108,6 +108,8 @@ pub(super) struct Handoff {
     filter: Entity<InputState>,
     highlight: Option<Spring>,
     width: Spring,
+    share: Option<f32>,
+    sidebar_window: super::window_state::SidebarWindow,
     open: bool,
     was_narrow: bool,
     before_narrow: bool,
@@ -884,6 +886,8 @@ impl Workspace {
             filter: self.sidebar_filter.clone(),
             highlight: self.tab_highlight,
             width: self.sidebar,
+            share: self.sidebar_share,
+            sidebar_window: self.sidebar_window.take_for_handoff(),
             open: self.sidebar_open,
             was_narrow: self.was_narrow,
             before_narrow: self.sidebar_before_narrow,
@@ -898,6 +902,8 @@ impl Workspace {
         self.sidebar_scroll = carry.scroll;
         self.tab_highlight = carry.highlight;
         self.sidebar = carry.width;
+        self.sidebar_share = carry.share;
+        self.sidebar_window = carry.sidebar_window;
         self.sidebar_open = carry.open;
         self.was_narrow = carry.was_narrow;
         self.sidebar_before_narrow = carry.before_narrow;
@@ -1360,7 +1366,7 @@ impl Workspace {
 
     pub(crate) fn reveal_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settle_open(window, cx);
-        self.sidebar_open = true;
+        self.set_sidebar_open(true);
     }
 
     pub fn focus_sidebar_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1516,8 +1522,13 @@ impl Workspace {
     }
 
     pub fn sync_narrow_sidebar(&mut self, width: f32) -> bool {
-        narrow_sidebar_step(width, &mut self.was_narrow, &mut self.sidebar_open, &mut self.sidebar_before_narrow)
-            .is_some()
+        let changed =
+            narrow_sidebar_step(width, &mut self.was_narrow, &mut self.sidebar_open, &mut self.sidebar_before_narrow)
+                .is_some();
+        if changed {
+            self.sidebar_window = Default::default();
+        }
+        changed
     }
 
     pub fn session_label(&self) -> String {
