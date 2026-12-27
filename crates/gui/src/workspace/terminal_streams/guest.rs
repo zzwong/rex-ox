@@ -15,10 +15,17 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{net::UnixStream, task::JoinSet};
 
-#[cfg(test)]
-mod tests;
-
-pub(super) fn dial(ctl: &Control, server: &str, session: &str, block: &str, host: &str) -> Option<GuestDial> {
+pub(super) fn dial(
+    settings: &crate::settings::Settings,
+    ctl: &Control,
+    server: &str,
+    session: &str,
+    block: &str,
+    host: &str,
+) -> Option<GuestDial> {
+    if !crate::settings::direct_panes_enabled(settings.direct_panes) {
+        return None;
+    }
     let epoch = ctl.connection();
     if !GUEST_TERMINAL.contains(ctl.info_on_connection(epoch).ok()?.revision) {
         return None;
@@ -117,3 +124,6 @@ impl Helper {
         parts.read_buf.is_empty().then(|| parts.io.into_inner())
     }
 }
+
+#[cfg(test)]
+mod tests;

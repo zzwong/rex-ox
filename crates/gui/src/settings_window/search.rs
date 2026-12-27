@@ -1288,6 +1288,7 @@ mod tests {
             ("remote_hosts_page.rs", "render_home_sync_card", &[REMOTE_HOSTS]),
             ("remote_hosts_page.rs", "render_remote_hosts_page", &[REMOTE_HOSTS]),
             ("remote_hosts_page.rs", "render_this_computer_permissions", &[REMOTE_HOSTS]),
+            ("remote_hosts_page.rs", "direct_panes_row", &[REMOTE_HOSTS]),
             ("remote_hosts_page.rs", "render_ssh_card", &[REMOTE_HOSTS]),
             ("developer_page.rs", "render_developer_page", &[DEVELOPER]),
             ("server_page.rs", "render_server_page", &[SERVER]),
