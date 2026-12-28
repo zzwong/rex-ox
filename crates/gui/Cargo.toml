@@ -34,7 +34,7 @@ hyper-util = { version = "0.1.21", features = ["tokio"] }
 # GPUI's images are frames of this crate; the version is the one GPUI uses.
 image = { version = "0.25", default-features = false }
 # The file watcher GPUI's component kit uses; the version moves with it.
-notify = "=9.0.0"
+notify = "=9.0.1"
 qrcode = { version = "0.15.0", default-features = false }
 # The portal's parent-window identifier takes the window's raw handles.
 raw-window-handle = "0.6"
