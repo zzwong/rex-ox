@@ -9,6 +9,12 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.15.1] - 2026-12-28
+
+### Security
+
+- For desktop portals and screen readers, `rex-gui` now uses the upstream `zbus` 5.19.1 fix for unknown D-Bus header fields and flags ([RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724)). It replaces the local fix shipped in 1.15.0.
+
 ## [1.15.0] - 2026-12-27
 
 ### Added

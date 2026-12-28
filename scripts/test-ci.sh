@@ -211,18 +211,6 @@ vendored_case 1 'unused patch' 'the build does not use vendor/alpha'
 vendored_graph 'alpha v1.1.0' 'beta-sys v0.2.0'
 vendored_case 1 'a registry copy of each crate' 'beta-sys v0.2.0 is built without the patches in vendor/beta'
 
-mkdir "$vrepo/vendor/zbus"
-printf '[package]\nname = "zbus"\nversion = "5.19.0"\n' >"$vrepo/vendor/zbus/Cargo.toml"
-backport="zbus v5.19.0 ($vroot/vendor/zbus)"
-vendored_graph "$backport" 'zbus v6.9.0' 'zbus v6.9.0 (*)'
-vendored_case 0 'zbus backport alongside the upstream fix' ''
-vendored_graph 'zbus v6.9.0'
-vendored_case 1 'missing zbus backport' 'the build does not use vendor/zbus'
-for other in 'zbus v5.19.0' 'zbus v6.6.0' 'zbus v6.9.0 (https://example.invalid/other)'; do
-    vendored_graph "$backport" "$other"
-    vendored_case 1 "unexpected $other" 'is built without the patches in vendor/zbus'
-done
-
 check_target_cache() {
     status=0
     scripts/ci.sh verify-target-cache "$1" >"$scratch/target-cache.log" 2>&1 || status=$?

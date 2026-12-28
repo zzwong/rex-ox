@@ -24,8 +24,6 @@ The three original creation outlines in crates/gui/src/icons.rs (NEW_TAB,
 NEW_WINDOW and NEW_PANE) also use the app's LICENSE.
 
 Modified crates (see patches/README.md in the source checkout):
-* vendor/zbus 5.19.0: local backport of D-Bus header extension handling for
-  RUSTSEC-2026-0724. The MIT notice is included below.
 * vendor/gpui 0.3.0: published crate with GPUI core patches.
 * vendor/gpui_platform_linux 0.3.0: published crate with Linux platform patches.
 * vendor/gpui_renderer_wgpu 0.3.0: published crate with renderer patches.

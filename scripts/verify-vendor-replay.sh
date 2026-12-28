@@ -8,7 +8,7 @@ fail() {
 }
 
 usage() {
-    echo "Usage: $0 GPUI_PLATFORM_LINUX_CRATE GPUI_RENDERER_WGPU_CRATE ACCESSKIT_ATSPI_COMMON_CRATE GPUI_CRATE GHOSTTY_VT_SYS_CRATE GHOSTTY_VT_CRATE ZBUS_CRATE" >&2
+    echo "Usage: $0 GPUI_PLATFORM_LINUX_CRATE GPUI_RENDERER_WGPU_CRATE ACCESSKIT_ATSPI_COMMON_CRATE GPUI_CRATE GHOSTTY_VT_SYS_CRATE GHOSTTY_VT_CRATE" >&2
     echo "       $0 --fetch" >&2
     exit 2
 }
@@ -16,7 +16,7 @@ usage() {
 fetch=0
 case $# in
     1) [ "$1" = --fetch ] || usage; fetch=1 ;;
-    7) ;;
+    6) ;;
     *) usage ;;
 esac
 
@@ -41,10 +41,6 @@ vt=ghostty-vt
 vt_version=0.9.0+ghostty-vt.1.0.1
 vt_sha256=5f231031b00f8d9ccc373eb692877f4ac1df715daac4fc7784019cfd12fa4fcf
 
-zbus=zbus
-zbus_version=5.19.0
-zbus_sha256=5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907
-
 scratch=$(mktemp -d "${TMPDIR:-/var/tmp}/rex-ox-vendor-replay.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -53,8 +49,7 @@ if [ "$fetch" = 1 ]; then
     # unpack_crate checks each download's SHA-256 before reading it.
     mkdir "$scratch/download"
     for crate in "$linux:$linux_version" "$renderer:$renderer_version" \
-        "$atspi:$atspi_version" "$core:$core_version" "$vtsys:$vtsys_version" "$vt:$vt_version" \
-        "$zbus:$zbus_version"; do
+        "$atspi:$atspi_version" "$core:$core_version" "$vtsys:$vtsys_version" "$vt:$vt_version"; do
         name=${crate%%:*} version=${crate#*:}
         curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 \
             -o "$scratch/download/$name-$version.crate" \
@@ -64,8 +59,7 @@ if [ "$fetch" = 1 ]; then
     d=$scratch/download
     set -- "$d/$linux-$linux_version.crate" "$d/$renderer-$renderer_version.crate" \
         "$d/$atspi-$atspi_version.crate" "$d/$core-$core_version.crate" \
-        "$d/$vtsys-$vtsys_version.crate" "$d/$vt-$vt_version.crate" \
-        "$d/$zbus-$zbus_version.crate"
+        "$d/$vtsys-$vtsys_version.crate" "$d/$vt-$vt_version.crate"
 fi
 
 unpack_crate() {
@@ -86,7 +80,6 @@ unpack_crate "$3" "$atspi-$atspi_version" "$atspi_sha256" "$atspi"
 unpack_crate "$4" "$core-$core_version" "$core_sha256" "$core"
 unpack_crate "$5" "$vtsys-$vtsys_version" "$vtsys_sha256" "$vtsys"
 unpack_crate "$6" "$vt-$vt_version" "$vt_sha256" "$vt"
-unpack_crate "$7" "$zbus-$zbus_version" "$zbus_sha256" "$zbus"
 
 require_vt_files() {
     for path do
@@ -164,7 +157,6 @@ while IFS= read -r entry || [ -n "$entry" ]; do
         # Before ghostty-vt, whose prefix also matches these names.
         "$vtsys"-*.patch) tree=$vtsys ;;
         "$vt"-*.patch) tree=$vt ;;
-        "$zbus"-*.patch) tree=$zbus ;;
         *) fail "invalid patches/series entry: $entry" ;;
     esac
     [ -f "$patches/$entry" ] || fail "patches/series lists a missing patch: $entry"
@@ -182,7 +174,7 @@ sh "$here/scripts/verify-vendor-example-match.sh" "$example" "$checkout_example"
     fail 'GPUI text-wrapping example differs from the replay. Check the example and its patch, then rerun the verifier.'
 
 status=0
-for tree in "$core" "$linux" "$renderer" "$atspi" "$vtsys" "$vt" "$zbus"; do
+for tree in "$core" "$linux" "$renderer" "$atspi" "$vtsys" "$vt"; do
     [ -d "$here/vendor/$tree" ] || fail "missing vendor/$tree"
     if git --no-pager diff --no-index --no-ext-diff --no-textconv --no-color --no-renames \
         -- "$scratch/$tree" "$here/vendor/$tree"; then
