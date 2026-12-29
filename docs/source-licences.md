@@ -25,13 +25,12 @@ from that same revision alongside the copy.
 | [`gpui_renderer_wgpu`](../vendor/gpui_renderer_wgpu) | Published `gpui_renderer_wgpu` 0.3.0, with the sRGB omission below and the local patches. The first three patches carry the Vulkan priority, variable font weight and instance buffer changes from the [renderer fork](https://github.com/zzwong/gpui-pre-wgpu/tree/6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5). | Zed's [Apache-2.0 text](../vendor/gpui_renderer_wgpu/LICENSE-APACHE) and the credits in `src/shaders.wgsl`. Keep the [Microsoft Terminal MIT notice](../vendor/gpui_renderer_wgpu/LICENSE-MIT-Microsoft-terminal) and the [Slug MIT notice](../vendor/gpui_renderer_wgpu/LICENSE-MIT-Slug). |
 | [`accesskit_atspi_common`](../vendor/accesskit_atspi_common) | Published `accesskit_atspi_common` 0.21.2, from `adapters/atspi-common` at AccessKit `6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8`. The expanded-state patch changes `src/node.rs`. | Use the [Apache-2.0 option](../vendor/accesskit_atspi_common/LICENSE-APACHE) of upstream's `MIT OR Apache-2.0`. `src/adapter.rs` and `src/node.rs` also carry Chromium credits. Keep the [BSD-3-Clause notice](../vendor/accesskit_atspi_common/LICENSE.chromium) alongside them. Both texts are copied from the AccessKit source pin. |
 | [`ghostty-vt-sys`](../vendor/ghostty-vt-sys) and [`ghostty-vt`](../vendor/ghostty-vt) | Published `ghostty-vt-sys` and `ghostty-vt` `0.9.0+ghostty-vt.1.0.1` from `gpui-cn`. The patches pin libghostty-vt 1.1.0 in `GHOSTTY.lock` and set both crate versions to match. The build script watches Git metadata only for a present submodule. The safe crate omits the shell integration module and scripts and retains Ghostty's MIT-licensed terminfo data. | Each crate's [Apache-2.0 text](../vendor/ghostty-vt-sys/LICENSE) and [Ghostty's MIT notice](../vendor/ghostty-vt-sys/LICENSE-GHOSTTY), which both crates ship. |
-| [`zbus`](../vendor/zbus) | Published `zbus` 5.19.0 from `z-galaxy/zbus` at `7518d73db4dbf830ec1c9c43865bf8aeae9a8ffd`, with the header compatibility changes adapted from [upstream](https://github.com/z-galaxy/zbus/commit/89ab0aa37821aecc275c6e4d79ff9cd4bc3d857d) for the 5.x decoder. | Keep the [MIT licence and copyright notice](../vendor/zbus/LICENSE) in source and binary distributions. |
 
 The pinned crate archives contain no `NOTICE` file; the
 AccessKit source pin has no root `NOTICE` either. Preserve applicable source
 credits, including author names and addresses, as well as the licence texts.
 Changed files carry a modification notice. The [patch series and replay
-instructions](../patches/README.md) identify each change and the exact seven
+instructions](../patches/README.md) identify each change and the exact six
 baseline inputs. Replay removes the listed example files, the borrowed
 wrapping sample, the old sRGB implementation and Ghostty's shell integration
 module and scripts from the pinned inputs before applying the patches. It
