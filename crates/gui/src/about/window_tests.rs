@@ -381,7 +381,7 @@ fn about_keeps_the_desktops_size_when_an_update_is_ready() {
         let mut app = TestAppContext::single();
         let handle = about_with(&mut app, updates::fixture_tarball(true, false));
         // The desktop assigns the tile after the initial layout, before the queued fit runs.
-        let mut view = VisualTestContext::from_window(handle.into(), &mut app);
+        let mut view = VisualTestContext::from_window(handle.into(), &app);
         view.update(|window, cx| window.draw(cx).clear(cx));
         app.simulate_window_decorations_change(handle.into(), Decorations::Client { tiling });
         app.simulate_window_resize(handle.into(), assigned);
