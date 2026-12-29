@@ -9,6 +9,12 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.15.2] - 2026-12-29
+
+### Fixed
+
+- In `rex-gui`, **About Rex Ox** keeps the size your desktop assigns it. Opening it from the update notice could leave part of a tiled window transparent.
+
 ## [1.15.1] - 2026-12-28
 
 ### Security

@@ -67,12 +67,8 @@ pub struct AboutWindow {
     copied: Option<(Copied, Instant)>,
     focus: FocusHandle,
     scroll: ScrollHandle,
-    /// The content height the window was last sized to. Only a change in
-    /// it resizes the window, so a size set by anyone else stands.
-    fitted: Option<Pixels>,
-    /// The window height the last frame was laid out at. A resize can land
-    /// before that frame's bounds are replaced, so the two are read together.
-    laid_out: Pixels,
+    /// Some desktops assign a tile without reporting any tiled edges.
+    requested_size: Size<Pixels>,
     update_focus: FocusHandle,
     restart_cancel_focus: FocusHandle,
     restart_confirm_focus: FocusHandle,
@@ -191,8 +187,7 @@ impl AboutWindow {
             copied: None,
             focus,
             scroll: ScrollHandle::new(),
-            fitted: None,
-            laid_out: px(0.0),
+            requested_size: size(px(WIDTH), px(HEIGHT)),
             update_focus: cx.focus_handle(),
             restart_cancel_focus: cx.focus_handle(),
             restart_confirm_focus: cx.focus_handle(),
@@ -776,23 +771,35 @@ impl AboutWindow {
         cx.notify();
     }
 
-    /// Sizes the window to the content laid out in the last frame, so a
-    /// short state leaves no empty band and a long one doesn't scroll.
     fn fit_height(&mut self, window: &mut Window, cx: &App) {
-        let Some(content) = self.scroll.bounds_for_item(0) else { return };
-        let height = content.size.height;
-        if height <= px(0.0) || self.fitted == Some(height) {
+        let viewport = window.viewport_size();
+        if window.is_maximized()
+            || window.is_fullscreen()
+            || matches!(window.window_decorations(), Decorations::Client { tiling } if tiling.is_tiled())
+        {
             return;
         }
-        self.fitted = Some(height);
-        let viewport = window.viewport_size();
+        // Wayland can add the client frame around the requested size when the window maps.
+        let requested = |actual: Size<Pixels>| {
+            (actual.width - self.requested_size.width).abs() < px(1.0)
+                && (actual.height - self.requested_size.height).abs() < px(1.0)
+        };
+        if !requested(viewport) && !requested(window.inner_window_bounds().get_bounds().size) {
+            return;
+        }
+        let Some(content) = self.scroll.bounds_for_item(0) else { return };
+        let height = content.size.height;
+        if height <= px(0.0) {
+            return;
+        }
         // The title bar and the frame's insets sit outside the scrolling area.
-        let chrome = self.laid_out - self.scroll.bounds().size.height;
+        let chrome = viewport.height - self.scroll.bounds().size.height;
         let screen = window.display(cx).map(|display| display.visible_bounds().size.height);
         let max = screen.map_or(px(MAX_HEIGHT), |screen| screen.min(px(MAX_HEIGHT)));
         let target = (chrome + height).ceil().min(max).max(px(MIN_HEIGHT));
         if (target - viewport.height).abs() >= px(1.0) {
-            window.resize(size(viewport.width, target));
+            self.requested_size = size(viewport.width, target);
+            window.resize(self.requested_size);
         }
     }
 
@@ -1527,9 +1534,18 @@ impl Render for AboutWindow {
         let Edges { right: resize_right, bottom: resize_bottom, .. } = frame_resize_clearance(decorations);
         let muted = color(theme.muted);
 
-        self.laid_out = window.viewport_size().height;
-        // The content's height is known once the frame is laid out.
-        cx.on_next_frame(window, |about, window, cx| about.fit_height(window, cx));
+        // Wayland can deliver focus and a frame before the tile size in the same event batch.
+        if cx.compositor_name() != "Wayland" || window.is_window_active() {
+            let viewport = window.viewport_size();
+            cx.spawn_in(window, async move |this, cx| {
+                let _ = this.update_in(cx, |about, window, cx| {
+                    if window.viewport_size() == viewport {
+                        about.fit_height(window, cx);
+                    }
+                });
+            })
+            .detach();
+        }
 
         // The confirmation takes the caption's line for a moment, so copying
         // doesn't resize the window.
