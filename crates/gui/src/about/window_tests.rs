@@ -360,26 +360,55 @@ fn open_and_check_raises_the_one_about_and_asks_it_to_check() {
     assert_eq!(app.windows().len(), 1);
 }
 
+fn fitted_size(app: &mut TestAppContext, handle: WindowHandle<AboutWindow>) -> Size<Pixels> {
+    let mut view = VisualTestContext::from_window(handle.into(), app);
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.simulate_next_frame(cx);
+    });
+    view.run_until_parked();
+    view.update(|window, _| window.bounds().size)
+}
+
+#[::core::prelude::v1::test]
+fn about_keeps_the_desktops_size_when_an_update_is_ready() {
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    for (tiling, assigned) in [
+        (Tiling::tiled(), size(px(WIDTH), px(HEIGHT))),
+        (Tiling::default(), size(px(714.), px(928.))),
+        (Tiling::default(), size(px(WIDTH), px(420.))),
+    ] {
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_tarball(true, false));
+        // The desktop assigns the tile after the initial layout, before the queued fit runs.
+        let mut view = VisualTestContext::from_window(handle.into(), &mut app);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        app.simulate_window_decorations_change(handle.into(), Decorations::Client { tiling });
+        app.simulate_window_resize(handle.into(), assigned);
+        assert_eq!(fitted_size(&mut app, handle), assigned);
+        app.update(|cx| {
+            updates::notice::fixture_ready(rt.handle(), cx);
+            listing_changed(Some("1.3.1"), cx);
+        });
+        assert!(drawn(&mut app, handle, "about-install-update"));
+        assert_eq!(fitted_size(&mut app, handle), assigned);
+    }
+}
+
 #[::core::prelude::v1::test]
 fn about_takes_its_contents_height_up_to_a_cap() {
     let mut app = TestAppContext::single();
     let handle = about_with(&mut app, RunningCopy::Other);
-    let fitted = |app: &mut TestAppContext| {
-        let mut view = VisualTestContext::from_window(handle.into(), app);
-        view.update(|window, cx| window.draw(cx).clear(cx));
-        handle.update(app, |about, window, cx| about.fit_height(window, cx)).unwrap();
-        let mut view = VisualTestContext::from_window(handle.into(), app);
-        view.update(|window, _| window.bounds().size.height)
-    };
-    let short = fitted(&mut app);
+    let short = fitted_size(&mut app, handle).height;
     assert!(short < px(HEIGHT) && short >= px(MIN_HEIGHT), "{short:?}");
+    app.simulate_window_resize(handle.into(), size(px(WIDTH), short));
     handle
         .update(&mut app, |about, _, cx| {
             about.mutation_message = "Lab Alpha needs a longer line. ".repeat(80);
             cx.notify();
         })
         .unwrap();
-    let long = fitted(&mut app);
+    let long = fitted_size(&mut app, handle).height;
     assert_eq!(long, px(MAX_HEIGHT), "past the cap, the content scrolls");
 }
 
