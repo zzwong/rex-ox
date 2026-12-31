@@ -1157,6 +1157,14 @@ empty. Completing both streams delivered the two new paths in order with
 a trailing space and no Enter. Focus stayed in the source browser. Stable
 1.0.1 at r31 offered none of the three methods.
 
+On X11 with snapshot.3905 at r75, `rex-gui` copied a folder into a file
+browser and a file into an unfocused terminal in each direction. The lab
+checked the numbered folder, nested file, empty folder, original contents,
+received path, copied bytes and unchanged focus. **Cancel** while reading
+a folder with 3,600 extra files removed staging and left the PTY empty.
+Both servers used private sockets on one machine. This check didn't cover
+Wayland or SSH.
+
 ## Block plugins from r42
 
 A server's configuration file can declare block plugins with `rex.plugin`.
