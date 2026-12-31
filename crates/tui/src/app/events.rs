@@ -179,7 +179,9 @@ impl App {
         self.pointer_lost();
         if matches!(self.overlay, Some(Overlay::Sessions(_))) {
             self.overlay = None;
-            self.connection_changed();
+            if self.status.as_deref() != Some(rex_core::input::PASTE_UNCONFIRMED) {
+                self.connection_changed();
+            }
         }
         self.clear_pending_resize();
         self.clear_pending_split();

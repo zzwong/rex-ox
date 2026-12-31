@@ -266,7 +266,7 @@ async fn pointer_window_focus_wire_names_only_the_window() {
 }
 
 #[tokio::test]
-async fn paste_guard_releases_the_slot_if_the_stream_ended_before_the_paste() {
+async fn paste_guard_discards_queued_input_if_the_stream_ended_before_the_paste() {
     let (mut app, _inbox, mut peer, _, _) = fixture().await;
     data_chunk(&mut app, 1, "left", b"\x1b[?2004l");
     app.on_data(QueuedData {
@@ -284,12 +284,13 @@ async fn paste_guard_releases_the_slot_if_the_stream_ended_before_the_paste() {
     no_input(&mut peer).await;
     paste_choice(&mut app, KeyCode::Char('p'));
     assert!(app.overlay.is_none());
-    expect_write(&mut peer, "left", "later").await;
     no_input(&mut peer).await;
+    app.input.write("s", "left", b"fresh");
+    expect_write(&mut peer, "left", "fresh").await;
 }
 
 #[tokio::test]
-async fn paste_guard_releases_the_slot_if_the_stream_ended_while_waiting_for_focus() {
+async fn paste_guard_discards_queued_input_if_the_stream_ended_while_waiting_for_focus() {
     let (mut app, _inbox, mut peer, _, _) = fixture().await;
     data_chunk(&mut app, 2, "right", b"\x1b[?2004l");
     app.focus_pointer_pane("right");
@@ -304,8 +305,9 @@ async fn paste_guard_releases_the_slot_if_the_stream_ended_while_waiting_for_foc
     app.input.write("s", "right", b"later");
     no_input(&mut peer).await;
     app.pointer_focus_replied(FocusReply { id: app.pointer.focus_id, connection: 1, result: Ok(None) });
-    expect_write(&mut peer, "right", "later").await;
     no_input(&mut peer).await;
+    app.input.write("s", "right", b"fresh");
+    expect_write(&mut peer, "right", "fresh").await;
 }
 
 #[tokio::test]
@@ -380,20 +382,36 @@ async fn paste_guard_disabled_sends_without_asking() {
 
 #[tokio::test]
 async fn an_unconfirmed_multiline_paste_cannot_follow_a_mode_change_during_focus() {
-    let (mut app, mut inbox, mut peer, _, mut events) = fixture_at(69, true).await;
-    app.focus_pointer_pane("right");
-    let focus = peer.next().await;
-    input(&mut app, Event::Paste("x".repeat(1 << 20) + "\n"));
-    data_chunk(&mut app, 2, "right", b"\x1b[?2004l");
-    peer.answer(&focus, json!({})).await;
-    let view = peer.next().await;
-    assert_eq!(view["method"], "session.view");
-    peer.answer(&view, app.attachment.raw_view().clone()).await;
-    while app.pending_pointer_focus().is_some() {
-        deliver(&mut app, &mut inbox, &mut events).await;
+    for (revision, text_drop, size) in [(31, false, 100), (69, true, 1 << 20)] {
+        let (mut app, mut inbox, mut peer, _, mut events) = fixture_at(revision, text_drop).await;
+        app.focus_pointer_pane("right");
+        let focus = peer.next().await;
+        input(&mut app, Event::Paste("x".repeat(size) + "\n"));
+        app.send_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &KeyInfo::default(), Some(1));
+        no_input(&mut peer).await;
+        data_chunk(&mut app, 2, "right", b"\x1b[?2004l");
+        peer.answer(&focus, json!({})).await;
+        let view = peer.next().await;
+        assert_eq!(view["method"], "session.view");
+        peer.answer(&view, app.attachment.raw_view().clone()).await;
+        while app.pending_pointer_focus().is_some() {
+            deliver(&mut app, &mut inbox, &mut events).await;
+        }
+        no_input(&mut peer).await;
+        assert!(app.status.as_deref().is_some_and(|status| status.contains("Paste cancelled")));
+        app.input.write("s", "right", b"fresh");
+        expect_write(&mut peer, "right", "fresh").await;
     }
-    no_input(&mut peer).await;
-    assert!(app.status.as_deref().is_some_and(|status| status.contains("Paste cancelled")));
+}
+
+#[tokio::test]
+async fn losing_the_connection_with_the_session_picker_open_keeps_paste_uncertainty() {
+    let (mut app, _inbox, _peer, _, _events) = fixture().await;
+    open_picker(&mut app);
+    app.on_msg(AppMsg::Status(rex_core::input::PASTE_UNCONFIRMED.into()));
+    app.on_lost("disconnected".into());
+    assert!(app.overlay.is_none());
+    assert_eq!(app.priority_notice(), Some(rex_core::input::PASTE_UNCONFIRMED));
 }
 
 #[tokio::test]

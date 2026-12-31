@@ -602,8 +602,7 @@ impl App {
                 }
                 if self.is_terminal(&focus.block) {
                     for paste in focus.pastes {
-                        let recheck = self.bindings.confirm_multiline_paste && paste.slot.recheck_brackets(&paste.text);
-                        let slot = if paste.confirmed || recheck {
+                        let slot = if paste.confirmed || paste.slot.recheck_brackets() {
                             let Some(pane) = self.terminals.pane(&focus.block) else { continue };
                             let Some(slot) = paste.slot.with_current_mode(pane) else { continue };
                             if !paste.confirmed && !slot.bracketed() {
@@ -678,7 +677,8 @@ impl App {
         });
         let focus = pending.then_some(self.pointer.focus_id);
         if self.bindings.confirm_multiline_paste
-            && let Some(warning) = rex_core::paste::warning(&text, slot.bracketed())
+            && let Some(warning) = slot.guard(&text)
+            && !slot.bracketed()
         {
             self.show_overlay(Overlay::ConfirmPaste(ConfirmPaste { id, focus, warning, slot, text }));
         } else {
