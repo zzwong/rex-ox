@@ -1435,6 +1435,17 @@ wheel over a reflowed pane ends the reflow first. Turn it off under
 
 ### Scrolling terminal history
 
+When you scroll back, click **Scroll to Bottom** (the down arrow in the
+pane’s lower right corner) to return to the newest output. The button
+works in separate tab and pane windows too. It leaves keyboard focus where
+it is and sends no input to the program. It stays hidden in copy mode and
+on the alternate screen.
+
+Each pane keeps its place when you switch tabs. After a reconnect, the app
+checks that the old history still matches the start of the new snapshot.
+If the width changed, the history no longer matches or there's too much
+history to check, the pane shows live output instead.
+
 Flick with two fingers to keep scrolling after you lift them. A faster
 flick travels farther. Flick again in the same direction to build speed,
 or scroll back, click or press a key to stop. This works in terminal
@@ -1770,6 +1781,7 @@ after a count such as `5k` where a count makes sense:
 | `w b e`, `W B E` | Next word, previous word, end of word; capitals for words of anything but spaces |
 | `0 ^ $`, Home, End | Start of the line, its first nonblank character, its end |
 | `{ }` | Previous and next paragraph |
+| `%` | Jump to the matching bracket in `()`, `[]` or `{}` |
 | `H M L` | Top, middle and bottom of the view |
 | Ctrl+U, Ctrl+D | Half a page up or down |
 | Ctrl+B, Ctrl+F, PageUp, PageDown | A full page up or down |
@@ -1781,6 +1793,12 @@ after a count such as `5k` where a count makes sense:
 | `o` | Go to the other end of the selection |
 | `y` or Enter, `D` | Copy the selection, or the rest of the line, and leave |
 | Escape, `q`, Ctrl+C | Leave and restore the entry view; Escape in **Find** only closes the bar |
+
+`%` uses the bracket under the cursor or the next one to the right on the
+same line, including wrapped rows. It follows nested pairs across lines and
+extends an active selection to the match. If it doesn't find a pair within
+65,536 terminal cells, the cursor stays put. To bind this motion in
+`init.lua`, use `pane.copy_mode.move` with `to = "matching_bracket"`.
 
 Keys copy mode doesn't use do what they do outside it. Typing into the pane
 returns to the live screen. While **Paste** is reading the clipboard, the

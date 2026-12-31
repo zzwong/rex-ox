@@ -87,7 +87,7 @@ pub fn key_name(key: &Keystroke) -> Cow<'_, str> {
 }
 
 fn shifted_key(key: &str) -> bool {
-    key.len() == 1 && (key.as_bytes()[0].is_ascii_uppercase() || matches!(key, "?" | "^" | "$" | "{" | "}"))
+    key.len() == 1 && (key.as_bytes()[0].is_ascii_uppercase() || matches!(key, "?" | "^" | "$" | "%" | "{" | "}"))
 }
 
 fn exact_default(key: &str, ctrl: bool, shift: bool, lookup: impl Fn(bool) -> Option<Act>) -> Option<Act> {
@@ -262,6 +262,21 @@ mod tests {
             assert_eq!(copy.key_typed(&key_name(&key), ctrl, None, &mut pane), Outcome::Stay);
         }
         assert_eq!((copy.row, copy.col, copy.shape), (5, 1, Shape::Lines));
+    }
+
+    #[test]
+    fn percent_respects_a_copy_mode_binding_and_leaves_control_shortcuts_alone() {
+        let (_, copy) = pane();
+        let actions = ClientActions::new();
+        let keys = Keymap::default();
+        let physical = Some(crate::keys::test_physical("digit_5", true, Some('5')));
+        let resolve = |ctrl, map: Option<&ServerKeymap>| {
+            route(&copy, &stroke("%", ctrl, false), physical, false, &KeyState::default(), map, &actions, &keys)
+        };
+        assert!(matches!(resolve(false, None), Route::Default(Act::Move(Motion::MatchingBracket))));
+        assert!(matches!(resolve(true, None), Route::Outside));
+        let map = ServerKeymap::parse(&json!({"bindings": [{"keys": ["shift+5"], "action": "pane.copy_mode.exit"}]}));
+        assert!(matches!(resolve(false, Some(&map)), Route::Binding(Command::InCopyMode(Act::Exit, None), None, _)));
     }
 
     #[test]
@@ -613,6 +628,7 @@ mod tests {
         assert!(keys("Move Copy Mode Cursor", Some("to: left")).contains(&"H".to_owned()));
         assert!(keys("Move Copy Mode Cursor", Some("to: left")).contains(&"←".to_owned()));
         assert_eq!(keys("Move Copy Mode Cursor", Some("to: word_forward")), ["W"]);
+        assert_eq!(keys("Move Copy Mode Cursor", Some("to: matching_bracket")), ["%"]);
         assert_eq!(keys("Select in Copy Mode", Some("mode: char")), ["V"]);
         assert_eq!(keys("Select in Copy Mode", Some("mode: line")), ["Shift V"]);
         assert_eq!(keys("Select in Copy Mode", Some("mode: block")), ["Ctrl V"]);
@@ -644,6 +660,6 @@ mod tests {
                 row.title
             );
         }
-        assert_eq!(rows.len(), 53, "every action and default argument must have a key");
+        assert_eq!(rows.len(), 54, "every action and default argument must have a key");
     }
 }

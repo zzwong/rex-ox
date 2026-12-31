@@ -95,6 +95,8 @@ impl Handle {
     }
 }
 
+pub(crate) const GRIP: f32 = 16.0;
+
 /// Register corners last so the diagonal wins even when a very small card's corners meet.
 pub fn regions(b: Bounds<Pixels>) -> impl DoubleEndedIterator<Item = (Handle, Bounds<Pixels>)> {
     use Handle::*;
@@ -102,7 +104,7 @@ pub fn regions(b: Bounds<Pixels>) -> impl DoubleEndedIterator<Item = (Handle, Bo
     let (l, t, r, btm) = (b.left(), b.top(), b.right(), b.bottom());
     let band = px(4.0);
     let corner = px(8.0);
-    let grip = px(16.0);
+    let grip = px(GRIP);
     let region = |handle, x0, y0, x1, y1| (handle, Bounds::from_corners(point(x0, y0), point(x1, y1)).intersect(&b));
     [
         region(Left, l, t + corner, l + band, btm - corner),

@@ -37,6 +37,67 @@ fn at(p: &Pane, col: u16, row: u64) -> CopyMode {
 }
 
 #[test]
+fn percent_matches_nested_brackets_in_both_directions() {
+    let mut p = pane_with(20, 3, "call(a(b), [c])");
+    let mut c = at(&p, 0, 0);
+    for expected in [14, 4, 14] {
+        assert_eq!(keys(&mut c, &mut p, "%"), Outcome::Stay);
+        assert_eq!(c.at(), Pos::new(expected, 0));
+    }
+    keys(&mut c, &mut p, "0 2 %");
+    assert_eq!(c.at(), Pos::new(4, 0));
+    keys(&mut c, &mut p, "l %");
+    assert_eq!(c.at(), Pos::new(8, 0));
+    keys(&mut c, &mut p, "%");
+    assert_eq!(c.at(), Pos::new(6, 0));
+}
+
+#[test]
+fn percent_finds_across_a_soft_wrap_and_selects_across_wide_cells() {
+    let mut p = pane_with(6, 4, "abcde界[ab界[c]d]");
+    let mut c = at(&p, 1, 0);
+    keys(&mut c, &mut p, "%");
+    assert_eq!(c.at(), Pos::new(0, 3));
+    assert_eq!(keys(&mut c, &mut p, "v % y"), Outcome::Copy("[ab界[c]d]".into()));
+    assert_eq!(c.at(), Pos::new(2, 1));
+}
+
+#[test]
+fn percent_brings_the_mate_into_view_and_extends_the_selection_into_history() {
+    let mut p = pane_with(12, 2, "prefix {\n  {x}\n\n} end");
+    let mut c = CopyMode::enter("b", &mut p).unwrap();
+    keys(&mut c, &mut p, "0 v %");
+    assert_eq!(c.in_view(&p), Some((7, 0)));
+    assert_eq!(c.anchor, Some((0, 3)));
+    assert_eq!(p.selection_text().as_deref(), Some("{\n  {x}\n\n}"));
+    keys(&mut c, &mut p, "%");
+    assert_eq!(c.in_view(&p), Some((0, 1)));
+    assert_eq!(c.anchor, Some((0, 3)));
+}
+
+#[test]
+fn percent_without_a_pair_keeps_the_cursor_and_selection() {
+    for text in ["abc\n(x)", "abc ] [x]", "abc ( [x]", "abc <x>"] {
+        let mut p = pane_with(12, 3, text);
+        let mut c = at(&p, 0, 0);
+        keys(&mut c, &mut p, "v l %");
+        assert_eq!(c.at(), Pos::new(1, 0), "{text}");
+        assert_eq!(c.anchor, Some((0, 0)));
+        assert_eq!(p.selection_text().as_deref(), Some("ab"));
+    }
+}
+
+#[test]
+fn percent_is_still_text_for_character_find_and_search() {
+    let mut p = pane_with(12, 3, "a%(x)%");
+    let mut c = at(&p, 0, 0);
+    keys(&mut c, &mut p, "f %");
+    assert_eq!(c.at(), Pos::new(1, 0));
+    keys(&mut c, &mut p, "/ %");
+    assert_eq!(c.label(), "/%");
+}
+
+#[test]
 fn moving_up_into_history_and_yanking_a_line() {
     let mut p = pane();
     let mut c = CopyMode::new("b", &p).unwrap();
@@ -166,6 +227,33 @@ fn replacing_the_terminal_drops_the_search_and_entry_view() {
     let before = p.scrolled();
     c.restore(&mut p);
     assert_eq!(p.scrolled(), before);
+}
+
+#[test]
+fn reopened_copy_entry_tracks_its_row_after_the_history_origin_is_evicted() {
+    let mut t = Terminal::new(Options { cols: 12, rows: 3, max_scrollback: 1 }).unwrap();
+    for i in 0..=9000 {
+        t.vt_write(format!("line {i}\r\n").as_bytes());
+    }
+    let snapshot = ghostty_vt::snapshot::encode(&t).unwrap();
+    let mut old = Pane::for_terminal(t).unwrap();
+    old.scroll(-1000);
+    let before = extent(old.terminal().unwrap()).unwrap().view_top;
+    let mut copy = CopyMode::enter("b", &mut old).unwrap();
+    old.scroll_to_bottom();
+    copy.prepare_reopen(&old);
+    drop(old);
+
+    let mut next = Pane::new(7).unwrap();
+    let mut chunk = snapshot.to_vec();
+    for i in 9001..11600 {
+        chunk.extend_from_slice(format!("line {i}\r\n").as_bytes());
+    }
+    next.feed_with_snapshot(&chunk, |pane| copy.rebind_entry(pane));
+    assert!(next.ready());
+    copy.restore(&mut next);
+    assert!(extent(next.terminal().unwrap()).unwrap().view_top < before);
+    assert_eq!(next.scrolled().unwrap().0, 1000 + 2599);
 }
 
 #[test]
@@ -684,6 +772,7 @@ fn an_empty_terminal_takes_every_key_without_moving_off_it() {
         "$",
         "{",
         "}",
+        "%",
         "H",
         "M",
         "L",
@@ -715,7 +804,7 @@ fn every_default_key_runs_an_action() {
     let keys = [
         "escape", "q", "h", "l", "k", "j", "w", "b", "e", "W", "B", "E", "0", "^", "$", "H", "M", "L", "g", "G", "{",
         "}", "v", "V", "o", "y", "enter", "D", "/", "?", "n", "N", "f", "F", "t", "T", ";", ",", "1", "2", "3", "4",
-        "5", "6", "7", "8", "9",
+        "5", "6", "7", "8", "9", "%",
     ];
     for key in keys {
         assert!(default_act(key, false, false).is_some(), "no action for {key}");

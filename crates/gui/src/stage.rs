@@ -19,6 +19,7 @@ pub(crate) mod note;
 mod paint;
 mod pinch;
 mod pointer;
+mod scroll_bottom;
 mod sidebar_swipe;
 #[cfg(feature = "terminal-a11y-lab")]
 pub(crate) mod terminal_a11y;
@@ -107,6 +108,7 @@ struct StageFrame {
     now: Instant,
     moving: bool,
     pointer: Option<Point<Pixels>>,
+    scroll_buttons: Vec<AnyElement>,
     nodes: Vec<header::HeaderNode>,
     panes: Vec<(String, accesskit::Node)>,
     actions: Vec<(accesskit::NodeId, header::HeaderAction)>,
@@ -295,6 +297,7 @@ impl Workspace {
             Vec::new()
         };
         StageFrame {
+            scroll_buttons: self.scroll_bottom_buttons(&hits, window, cx),
             hits,
             now,
             moving,

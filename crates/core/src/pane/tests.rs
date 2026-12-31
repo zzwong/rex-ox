@@ -2,6 +2,7 @@ use super::*;
 use ghostty_vt::terminal::Options;
 
 mod property;
+mod scrollback;
 
 /// A pane showing rows 5 to 7 of "line 0" to "line 7", without a server.
 fn pane() -> Pane {

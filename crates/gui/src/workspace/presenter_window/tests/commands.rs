@@ -1306,6 +1306,35 @@ fn remote_scroll_pages_scrolls_presenters_pane() {
 }
 
 #[::core::prelude::v1::test]
+fn scroll_bottom_button_uses_the_presented_pane() {
+    crate::workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "scroll_bottom_button_uses_the_presented_pane",
+        |owner, main| {
+            let app = &mut main.cx;
+            let (rt, mut peer, presenter) = app.update(|cx| setup_commands(owner, cx, "client.scroll.top", false));
+            app.update(|cx| {
+                presenter.update(cx, |_, window, _| window.activate_window()).unwrap();
+                press(presenter, cx, &binding_press());
+            });
+            app.run_until_parked();
+            let mut view = VisualTestContext::from_window(presenter.into(), app);
+            view.update(|window, cx| window.draw(cx).clear(cx));
+            let button = view.debug_bounds("scroll-bottom:presented-pane").unwrap();
+            view.simulate_click(button.center(), Modifiers::default());
+            view.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(view.debug_bounds("scroll-bottom:presented-pane").is_none());
+            view.read(|cx| {
+                let ws = owner.read(cx).unwrap();
+                assert!(ws.terminals.get(TARGET).unwrap().pane.scrolled().is_none());
+                assert!(ws.terminals.get("peer-pane").unwrap().pane.scrolled().is_none());
+            });
+            rt.block_on(expect_no_input(&mut peer));
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn touchpad_coast_only_moves_the_presented_history() {
     crate::workspace::tests::with_test_native_input_workspace(
         module_path!(),

@@ -107,7 +107,11 @@ impl Workspace {
                             f.forget_terminal();
                         }
                         if let Some(c) = ws.surface.copy.as_mut().filter(|c| c.block == block) {
-                            c.forget_terminal();
+                            if let Some(previous) = ws.terminals.get(block) {
+                                c.prepare_reopen(&previous.pane);
+                            } else {
+                                c.forget_terminal();
+                            }
                         }
                     });
                     self.terminals.install_open(open);
@@ -131,7 +135,13 @@ impl Workspace {
                 // A hidden tab still exposes its live title in the tab bar.
                 // Check the parsed value across feeds, including split OSCs.
                 let hidden_title = self.hidden_terminal_title(&block);
-                self.terminals.feed_chunk(&block, &bytes);
+                self.terminals.feed_chunk(&block, &bytes, |pane| {
+                    for surface in std::iter::once(&mut self.surface).chain(self.parked_surfaces.values_mut()) {
+                        if let Some(copy) = surface.copy.as_mut().filter(|copy| copy.block == block) {
+                            copy.rebind_entry(pane);
+                        }
+                    }
+                });
                 // One mirror feeds all stages. Each can hold a different gesture over it.
                 self.for_each_surface(|ws| ws.check_mouse_report_mode(&block));
                 if main_route.is_some() && main_route != self.scroll_route_for(&block) {

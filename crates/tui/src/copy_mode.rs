@@ -187,6 +187,18 @@ mod tests {
     }
 
     #[test]
+    fn percent_extends_a_selection_with_legacy_and_kitty_input() {
+        for bytes in ["%", "\x1b[53:37;2u", "\x1b[53:37;2;37u"] {
+            let mut p = pane();
+            p.feed_local(b"\r\n{x{y}z} end\r");
+            let mut c = CopySession::new("b", &mut p).unwrap();
+            type_bytes(&mut c, &mut p, b"v");
+            assert_eq!(type_bytes(&mut c, &mut p, bytes.as_bytes()), Outcome::Stay);
+            assert_eq!(type_bytes(&mut c, &mut p, b"y"), Outcome::Copy("{x{y}z}".into()));
+        }
+    }
+
+    #[test]
     fn shifted_symbols_take_the_same_actions_with_legacy_and_kitty_input() {
         for (plain, kitty) in [
             ("$", "\x1b[52:36;2;36u"),

@@ -1,5 +1,5 @@
 // Captured Mac values in schema order, alongside the shipped Linux names.
-pub(super) const COPY_MOTIONS: [(&str, &str, crate::copymode::Motion); 26] = {
+pub(super) const COPY_MOTIONS: [(&str, &str, crate::copymode::Motion); 27] = {
     use crate::copymode::Motion::*;
     [
         ("left", "left", Left),
@@ -28,5 +28,6 @@ pub(super) const COPY_MOTIONS: [(&str, &str, crate::copymode::Motion); 26] = {
         ("history_bottom", "bottom", Bottom),
         ("paragraph_backward", "previous_paragraph", ParagraphBackward),
         ("paragraph_forward", "next_paragraph", ParagraphForward),
+        ("matching_bracket", "matching_bracket", MatchingBracket),
     ]
 };

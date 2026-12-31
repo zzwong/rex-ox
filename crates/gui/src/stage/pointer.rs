@@ -454,10 +454,8 @@ impl Workspace {
                     }
                 });
             } else {
-                // A wheel can follow typing without moving the pointer out of keyboard modality.
-                let hovered =
-                    if finger || !main { stage.is_hovered_at(ev.position, window) } else { stage.is_hovered(window) };
-                if !hovered {
+                // The scrollback button covers clicks but leaves scrolling to the pane.
+                if !stage.should_handle_scroll(window) {
                     return;
                 }
                 let _ = key.update(&this, cx, |ws, cx| {

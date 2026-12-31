@@ -195,7 +195,8 @@ impl TerminalStreams {
         theme: &Value,
         bold_bright: bool,
     ) -> Option<PreparedOpen> {
-        self.stage_open(block, Pane::new(nonce), theme, bold_bright)
+        let anchor = self.get(&block).and_then(|term| term.pane.scroll_anchor());
+        self.stage_open(block, Pane::reopen(nonce, anchor), theme, bold_bright)
     }
 
     fn stage_open(
@@ -228,11 +229,11 @@ impl TerminalStreams {
         self.terms.insert(open.block, open.term);
     }
 
-    pub(super) fn feed_chunk(&mut self, block: &str, bytes: &[u8]) {
+    pub(super) fn feed_chunk(&mut self, block: &str, bytes: &[u8], restored: impl FnOnce(&Pane)) {
         let Some(term) = self.terms.get_mut(block) else { return };
         #[cfg(feature = "terminal-bench")]
         let timer = crate::terminal_bench::Phase::Feed.start();
-        term.pane.feed(bytes);
+        term.pane.feed_with_snapshot(bytes, restored);
         term.after_output();
         #[cfg(feature = "terminal-bench")]
         drop(timer);
@@ -826,7 +827,7 @@ mod tests {
         streams.install_open(open);
         let last = TerminalSize { grid: (90, 32), cell: (9, 17) };
         streams.record_size_request(block, last);
-        streams.feed_chunk(block, b"not a snapshot");
+        streams.feed_chunk(block, b"not a snapshot", |_| panic!("invalid snapshot"));
         let snapshot_error = streams.error(block).unwrap().to_owned();
         assert_eq!(streams.get(block).unwrap().pane.error.as_deref(), Some(snapshot_error.as_str()));
         streams.ended(block.into(), "stream ended".into());
@@ -838,7 +839,7 @@ mod tests {
         let old = streams.get(block).unwrap();
         assert_eq!(old.pane.error.as_deref(), Some(snapshot_error.as_str()));
         assert_eq!(old.requested_grid(), Some((90, 32)));
-        streams.feed_chunk(block, b"still corrupt");
+        streams.feed_chunk(block, b"still corrupt", |_| panic!("invalid snapshot"));
         assert_eq!(streams.error(block), Some("allocation failed"));
         streams.ended(block.into(), "stream ended".into());
         assert_eq!(streams.error(block), Some("stream ended"));

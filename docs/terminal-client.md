@@ -607,6 +607,7 @@ character). A count such as `5k` repeats a motion.
 | `w b e`, `W B E` | Next word, previous word, end of word; capitals use space-delimited words |
 | `0 ^ $`, Home, End | Start of line, first nonblank, end of line |
 | `{ }`, `H M L` | Previous/next paragraph; top/middle/bottom of view |
+| `%` | Jump to the matching bracket in `()`, `[]` or `{}` |
 | Ctrl+U, Ctrl+D | Half page up or down |
 | Ctrl+B, Ctrl+F, PageUp, PageDown | Full page up or down |
 | Ctrl+Y, Ctrl+E, `g G` | Scroll a row; top/bottom of history |
@@ -615,6 +616,11 @@ character). A count such as `5k` repeats a motion.
 | `v`, `V`, Ctrl+V, `o` | Select characters, lines, a rectangle; swap ends |
 | `y`, Enter, `D` | Yank selection, or yank to end of line, and exit |
 | Escape, `q`, Ctrl+C | Exit; in the search prompt, Escape or Ctrl+C only cancels the prompt |
+
+`%` uses the bracket under the cursor or the next one to the right on the
+same line, including wrapped rows. It follows nested pairs across lines and
+extends an active selection to the match. If it doesn't find a pair within
+65,536 terminal cells, the cursor stays put.
 
 Wrapped rows form one line for `0`, `^`, `$`, `D`, and character finds. Yank
 uses the same clipboard path as mouse selection, including OSC 52 to the host
@@ -648,6 +654,11 @@ The mouse works without the prefix:
 
 Scrolling moves only this client's view, and a badge at the pane's bottom
 right shows how far back it is. Typing returns to the bottom.
+
+Each pane keeps its place when you switch tabs. After a reconnect, `rex-tui`
+checks that the old history still matches the start of the new snapshot.
+If the width changed, the history no longer matches or there's too much
+history to check, the pane shows live output instead.
 
 A selection stays on its text while new output scrolls it. The pointer can't
 go above the screen, so in a pane at the top of the screen, dragging onto its

@@ -23,7 +23,9 @@ use serde_json::Value;
 use crate::data::{Scanner, Segment};
 
 mod mouse_mode;
+mod scroll_anchor;
 pub use mouse_mode::MouseMode;
+pub use scroll_anchor::ScrollAnchor;
 
 /// Give up on a snapshot that hasn't ended after this many bytes.
 const MAX_SNAPSHOT: usize = 256 << 20;
@@ -46,6 +48,7 @@ pub struct Pane {
     scanner: Scanner,
     snapshot: Vec<u8>,
     snapshot_records: SnapshotRecords,
+    pending_scroll: Option<ScrollAnchor>,
     term: Option<Terminal>,
     resize_serial: u64,
     viewport_revision: u64,
@@ -163,6 +166,7 @@ impl Pane {
             scanner: Scanner::new(nonce),
             snapshot: Vec::new(),
             snapshot_records: SnapshotRecords::new(),
+            pending_scroll: None,
             term: None,
             resize_serial: 0,
             viewport_revision: 0,
@@ -321,6 +325,7 @@ impl Pane {
     }
 
     pub fn scroll_to_bottom(&mut self) {
+        self.pending_scroll = None;
         if let Some(t) = self.term.as_mut()
             && !t.is_viewport_active().unwrap_or(true)
         {
@@ -548,6 +553,11 @@ impl Pane {
     }
 
     pub fn feed(&mut self, chunk: &[u8]) {
+        self.feed_with_snapshot(chunk, |_| {});
+    }
+
+    /// Rebind tracked rows after a complete snapshot, before any live bytes can evict history.
+    pub fn feed_with_snapshot(&mut self, chunk: &[u8], restored: impl FnOnce(&Pane)) {
         if self.term.is_some() {
             self.feed_live(chunk);
             return;
@@ -585,12 +595,17 @@ impl Pane {
             configure_images(&mut term, limit);
         }
         self.term = Some(term);
+        if let Some(anchor) = self.pending_scroll.take() {
+            self.restore_scroll(Some(anchor));
+        }
         let rest = self.snapshot.split_off(used);
         self.snapshot = Vec::new();
+        restored(self);
         self.feed_live(&rest);
     }
 
     fn give_up_snapshot(&mut self, why: String) {
+        self.pending_scroll = None;
         self.error = Some(why);
         self.snapshot = Vec::new();
     }

@@ -22,6 +22,25 @@ clients, see [Design and scope](design.md).
 - **Size candidate:** A debounced local pane size waiting to settle before
   the presenting window sends a resize request to Rex.
 
+## Scrollback on reconnect
+
+A tab switch or transport resume keeps the existing mirror. A fresh stream
+starts with an empty mirror. For the same terminal block in the same
+session, [`ScrollAnchor`](../crates/core/src/pane/scroll_anchor.rs) records
+the top row, history length, column count and a fingerprint of all the old
+history text. Removing a block or switching sessions drops its position.
+
+After decoding the snapshot, the mirror checks that the primary screen's
+history still starts with the old history at the same width. The check
+streams text without storing it. It runs only on replacement and skips
+histories over 1,048,576 cells or fingerprints that would read over 1 MiB
+of text. A skipped check, mismatch or blank history leaves the pane at live
+output. Identical history text cannot distinguish repeated output.
+
+The mirror restores the viewport before feeding any live bytes in the same
+chunk. At that point `rex-gui` also binds the saved copy mode entry row to
+the new grid so it follows later output.
+
 ## Resizing a split
 
 Moving a divider changes the split ratio in Rex. Both clients use

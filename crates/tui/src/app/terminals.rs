@@ -66,7 +66,8 @@ impl Terminals {
         }
         match data.message {
             DataMsg::Open { block, nonce } => {
-                let pane = Pane::new(nonce)?;
+                let anchor = self.pane(&block).and_then(Pane::scroll_anchor);
+                let pane = Pane::reopen(nonce, anchor)?;
                 reopen_clipboard(&block);
                 self.mirrors.insert(block, pane);
             }
