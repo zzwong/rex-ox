@@ -16,13 +16,14 @@ impl Offer {
     pub(super) fn direction(&self) -> Direction {
         match self.what {
             What::Upload { .. } => Direction::Upload,
-            What::Download { .. } => Direction::Download,
+            What::Download { .. } | What::Export(_) => Direction::Download,
         }
     }
 
     pub(super) fn names(&self) -> &[String] {
         match &self.what {
             What::Upload { names, .. } | What::Download { names, .. } => names,
+            What::Export(download) => std::slice::from_ref(download.name()),
         }
     }
 
@@ -32,6 +33,7 @@ impl Offer {
         match self.what {
             What::Upload { .. } => format!("Upload to {}?", self.binding.host),
             What::Download { .. } => format!("Download from {}?", self.binding.host),
+            What::Export(_) => format!("Download a temporary copy from {}?", self.binding.host),
         }
     }
 
@@ -55,6 +57,13 @@ impl Offer {
                 (
                     vec![listed(names), format!("to {place}")],
                     format!("{holds}.{skipped} Files there with the same names are replaced, and folders are merged."),
+                )
+            }
+            What::Export(download) => {
+                let kind = if download.directory() { "Folder and contents" } else { "File" };
+                (
+                    vec![format!("{kind}: {}", download.name()), format!("from {place}")],
+                    "Drag again within two minutes. The private copy expires five minutes after handoff or when you quit.".into(),
                 )
             }
             What::Download { names, to } => {
@@ -155,6 +164,7 @@ impl Page {
             Self::Confirm(offer) => {
                 let rows = match offer.what {
                     What::Upload { .. } => vec![cancel(), row("Upload", Choice::Start)],
+                    What::Export(_) => vec![cancel(), row("Download", Choice::Start)],
                     What::Download { .. } => vec![
                         cancel(),
                         row("Download", Choice::Start),

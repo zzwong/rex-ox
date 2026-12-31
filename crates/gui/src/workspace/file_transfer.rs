@@ -26,7 +26,11 @@ use rex_core::{
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::{Opening, Workspace, create_notice::block_create_unconfirmed};
+use super::{
+    Opening, Workspace,
+    create_notice::block_create_unconfirmed,
+    file_drag::{ExportDownload, Prepared, Ready},
+};
 use crate::{
     dirs::{self, Purpose},
     links::Location,
@@ -164,6 +168,7 @@ pub(crate) struct Offer {
 
 #[derive(Clone, Debug)]
 enum What {
+    Export(ExportDownload),
     Upload {
         plan: Arc<UploadPlan>,
         names: Vec<String>,
@@ -226,6 +231,7 @@ fn sentence(mut text: String) -> String {
 /// How a job ended.
 #[derive(Clone, PartialEq, Eq)]
 enum Outcome {
+    Prepared(Arc<Prepared>),
     /// The upload's destination on the server.
     Uploaded(String),
     Downloaded {
@@ -247,6 +253,7 @@ impl fmt::Debug for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Paths and server refusal text are for the card, not diagnostics.
         match self {
+            Self::Prepared(_) => f.write_str("Prepared"),
             Self::Uploaded(_) => f.debug_tuple("Uploaded").finish_non_exhaustive(),
             Self::Downloaded { skipped_links, .. } => {
                 f.debug_struct("Downloaded").field("skipped_links", skipped_links).finish_non_exhaustive()
@@ -265,6 +272,7 @@ impl fmt::Debug for Outcome {
 impl Outcome {
     fn accessible_message(&self, direction: Direction) -> &'static str {
         match self {
+            Self::Prepared(_) => "Temporary copy ready. Drag the same item again within two minutes.",
             Self::Uploaded(_) => "Upload complete",
             Self::Downloaded { skipped_links: 0, .. } => "Download complete",
             Self::Downloaded { .. } => "Download complete. Some links were skipped.",
@@ -374,6 +382,11 @@ impl Label {
         let (text, detail, tone) = match outcome {
             outcome if self.direction == Direction::Drop => drops::ended(self, outcome),
             Outcome::Drop(_) => unreachable!("only a drop ends as one"),
+            Outcome::Prepared(_) => (
+                format!("Ready to drag {}", self.what),
+                Some("Drag the same item out again within two minutes.".into()),
+                Tone::Done,
+            ),
             Outcome::Uploaded(path) => {
                 let at = if path.is_empty() { self.dir.clone() } else { dirs::abbreviate(&path, &self.home) };
                 (format!("Uploaded {} to {}", self.what, self.host), Some(at), Tone::Done)
@@ -534,6 +547,7 @@ enum Wait {
 
 #[derive(Default)]
 pub(crate) struct Transfers {
+    pub(super) ready_export: Option<Ready>,
     seq: u64,
     waiting: Option<(u64, Wait)>,
     /// The pane a transfer's directory browser is about to open on.
@@ -854,6 +868,36 @@ impl Workspace {
         } else {
             self.open_palette(Mode::Transfer(Page::Source { binding, dir }), window, cx);
         }
+    }
+
+    pub(super) fn confirm_file_export(
+        &mut self,
+        download: ExportDownload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_transfer.running().is_some() || self.file_transfer.waiting.is_some() {
+            self.toast("Finish the current transfer first", false);
+            cx.notify();
+            return;
+        }
+        let Some(ctl) = self.installed_control() else { return };
+        let binding = Binding {
+            connection: self.accepted_epoch(),
+            client: ctl.client_id.clone(),
+            server: self.endpoint().to_owned(),
+            session: self.shown_id().to_owned(),
+            block: download.block().to_owned(),
+            host: self.pane_host_label(download.block()).map(str::to_owned).unwrap_or_else(|| self.transfer_host()),
+            home: String::new(),
+        };
+        let offer = Offer {
+            id: self.file_transfer.next(),
+            binding,
+            dir: download.folder().to_owned(),
+            what: What::Export(download),
+        };
+        self.open_palette(Mode::Transfer(Page::Confirm(Box::new(offer))), window, cx);
     }
 
     /// The browser chose what to download. It is saved in Downloads unless

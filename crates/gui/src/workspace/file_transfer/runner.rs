@@ -61,6 +61,14 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if let What::Export(download) = &offer.what {
+            if !download.current(self) || self.file_transfer.waiting.is_some() {
+                self.toast("The file browser changed. Nothing was downloaded.", true);
+                cx.notify();
+                return;
+            }
+            self.file_transfer.ready_export = None;
+        }
         let label = Label {
             direction: offer.direction(),
             what: counted(offer.names()),
@@ -72,7 +80,7 @@ impl Workspace {
         let Offer { binding, dir, what, .. } = offer;
         let total = match &what {
             What::Upload { plan, .. } => plan.counts.size,
-            What::Download { .. } => 0,
+            What::Download { .. } | What::Export(_) => 0,
         };
         let start = Progress { phase: Phase::Preparing, done: 0, total };
         let (tx, rx) = watch::channel(start);
@@ -91,6 +99,23 @@ impl Workspace {
                 tx.send_replace(p);
             };
             let result = match what {
+                What::Export(download) => {
+                    let from = terminal_drop::Terminal {
+                        ctl: &ctl,
+                        connection,
+                        server: &binding.server,
+                        session: &binding.session,
+                        block: &binding.block,
+                    };
+                    // The stream can fail with private paths or a source ref in the error.
+                    Ok(match download.download(from, &worker_commit, report).await {
+                        Ok(copy) => Outcome::Prepared(copy),
+                        Err(error) if error.is::<fs_transfer::OverLimit>() => Outcome::Failed(reason(&error)),
+                        Err(_) => Outcome::Failed(
+                            "Couldn’t prepare a private copy. Check the item and your runtime folder.".into(),
+                        ),
+                    })
+                }
                 What::Upload { plan, .. } => {
                     fs_transfer::upload_with_commit(target, &plan, None, &worker_commit, report)
                         .await
@@ -234,6 +259,20 @@ impl Workspace {
 
     fn transfer_ended(&mut self, id: u64, outcome: Outcome, cx: &mut Context<Self>) {
         let live = self.installed_control().filter(|ctl| ctl.is_up()).map(|ctl| ctl.connection());
+        let outcome = if let Outcome::Prepared(copy) = &outcome {
+            // A late result cannot replace cancellation or prepare a copy for a different workspace.
+            if !self.file_transfer.is_running(id) || self.transfer_exit_pending(cx) {
+                return;
+            }
+            if copy.current(self) {
+                self.file_transfer.ready_export = Some(copy.clone().ready(cx));
+                outcome
+            } else {
+                Outcome::Cancelled
+            }
+        } else {
+            outcome
+        };
         let Some(job) = self.file_transfer.job.as_mut().filter(|j| j.id == id) else { return };
         if matches!(outcome, Outcome::Downloaded { .. })
             && let State::Running { commit, .. } = &job.state

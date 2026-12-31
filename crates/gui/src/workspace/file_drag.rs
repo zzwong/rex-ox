@@ -1,10 +1,11 @@
-//! Rex names the pressed row. A shell on the same host takes paths; another host takes a copy.
+//! A same-host shell takes paths. Another host or a desktop app takes a copy.
 
 mod cross;
 mod export;
 pub(super) use cross::CopyGuard;
 use cross::{Machine, Release, Route};
 use export::Export;
+pub(super) use export::remote::{ExportDownload, Prepared, Ready};
 
 use std::{
     future::Future,
@@ -134,7 +135,7 @@ struct Dragged {
 }
 
 /// The pressed row and the first line, without what selecting the row redraws.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct BrowserRows {
     /// Padded to the pane's width, so spaces that end a name still count.
     pressed: String,
