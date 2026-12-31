@@ -27,6 +27,8 @@ use crate::workspace::{
     },
 };
 
+mod remote_export;
+
 const LISTING: [&str; 7] = [
     "~/Field notes                                             1/6",
     "❯ \u{f07b} fixtures/                    -  Dec 22 03:05  rwxr-xr-x ┃",
@@ -73,6 +75,10 @@ fn with_lab(name: &str, revision: u64, test: impl FnOnce(&mut Lab<'_>)) {
 }
 
 fn with_peer(name: &str, revision: u64, local: bool, test: impl FnOnce(&mut Lab<'_>)) {
+    with_route(name, revision, local, local, test);
+}
+
+fn with_route(name: &str, revision: u64, local: bool, native: bool, test: impl FnOnce(&mut Lab<'_>)) {
     with_test_clipboard_workspace(module_path!(), name, |window, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let socket = local.then(|| crate::test_socket::socket_dir(&["rex.sock"]));
@@ -105,6 +111,8 @@ fn with_peer(name: &str, revision: u64, local: bool, test: impl FnOnce(&mut Lab<
                 .update(cx, |ws, window, cx| {
                     if local {
                         ws.local_server = endpoint.clone();
+                    } else if native {
+                        ws.local_server = "unix:///lab/local.sock".into();
                     }
                     let reports = tx.clone();
                     install_test_terminal_control(ws, ctl, rt.handle().clone(), move |report| {
@@ -172,7 +180,7 @@ fn with_peer(name: &str, revision: u64, local: bool, test: impl FnOnce(&mut Lab<
                 })
                 .unwrap();
         });
-        let mut lab = Lab { window, app, rt, peer, listener, native: local, msgs, reports: Vec::new() };
+        let mut lab = Lab { window, app, rt, peer, listener, native, msgs, reports: Vec::new() };
         let help = lab.request();
         assert_eq!(help["method"], "help.all");
         let methods = ["session.view", "session.move_block", "session.focus_block"].map(|name| json!({"name": name}));
