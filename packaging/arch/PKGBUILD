@@ -1,5 +1,5 @@
 pkgname=rex-ox-bin
-pkgver=1.15.2
+pkgver=1.16.0
 pkgrel=1
 pkgdesc='Unofficial desktop and terminal clients for Rex'
 arch=('x86_64')
@@ -16,7 +16,7 @@ conflicts=('rex-ox')
 options=('!strip' '!debug')
 _archive="rex-ox-$pkgver-linux-x86_64"
 source=("$url/releases/download/v$pkgver/$_archive.tar.gz")
-sha256sums=('950fe40b2fee627ebcc6e345daa0e1e6af2853a9316bc22a67416e38f0d637d8')
+sha256sums=('e21ad57704b41352c53c138cecbd92e1ce3b92890ecc7ce5fd88f9ed64944b19')
 
 check() {
     cd "$_archive"
