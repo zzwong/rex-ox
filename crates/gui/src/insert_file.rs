@@ -444,6 +444,7 @@ impl Workspace {
     }
 
     pub(super) fn retire_file_targets_if_moved(&self) {
+        self.check_staged_copy();
         // Don't revive an outstanding selection just because the user went back to its pane.
         if let Some(choice) = &self.file_choice
             && !choice.still_aimed_at(self)

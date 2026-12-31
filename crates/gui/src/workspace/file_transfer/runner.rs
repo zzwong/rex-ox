@@ -64,7 +64,7 @@ impl Workspace {
         let label = Label {
             direction: offer.direction(),
             what: counted(offer.names()),
-            items: offer.names().len(),
+            paths_to_type: 0,
             host: offer.binding.host.clone(),
             dir: dirs::abbreviate(&offer.dir, &offer.binding.home),
             home: offer.binding.home.clone(),
@@ -191,7 +191,7 @@ impl Workspace {
         let label = Label {
             direction,
             what: String::new(),
-            items: 0,
+            paths_to_type: 0,
             host: binding.host.clone(),
             dir: String::new(),
             home: binding.home.clone(),

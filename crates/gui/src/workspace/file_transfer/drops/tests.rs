@@ -28,7 +28,7 @@ fn drop_label(items: usize) -> Label {
     Label {
         direction: Direction::Drop,
         what: if items == 1 { "sample folder".into() } else { format!("{items} items") },
-        items,
+        paths_to_type: items,
         host: "Lab Beta".into(),
         dir: String::new(),
         home: String::new(),

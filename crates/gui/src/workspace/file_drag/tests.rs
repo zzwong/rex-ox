@@ -1,3 +1,5 @@
+mod cross_host;
+
 use futures::{SinkExt, StreamExt};
 use ghostty_vt::{Terminal, terminal::Options};
 use gpui_kit::TestApp;
@@ -57,6 +59,7 @@ struct Lab<'a> {
     app: &'a mut TestApp,
     rt: Runtime,
     peer: Peer,
+    listener: Option<TcpListener>,
     native: bool,
     msgs: mpsc::UnboundedReceiver<Msg>,
     /// Failures the shared input path reported by itself.
@@ -73,7 +76,7 @@ fn with_peer(name: &str, revision: u64, local: bool, test: impl FnOnce(&mut Lab<
     with_test_clipboard_workspace(module_path!(), name, |window, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let socket = local.then(|| crate::test_socket::socket_dir(&["rex.sock"]));
-        let (ctl, events, peer, endpoint) = rt.block_on(async {
+        let (ctl, events, peer, endpoint, listener) = rt.block_on(async {
             if let Some(socket) = &socket {
                 let path = socket.path().join("rex.sock");
                 let endpoint = format!("unix://{}", path.display());
@@ -83,14 +86,14 @@ fn with_peer(name: &str, revision: u64, local: bool, test: impl FnOnce(&mut Lab<
                     accept_test_stream_with_revision(stream, false, 1_048_576, "fixture", revision).await
                 });
                 let (ctl, events) = ctl.unwrap();
-                return (ctl, events, Peer::Unix(peer), endpoint);
+                return (ctl, events, Peer::Unix(peer), endpoint, None);
             }
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let (ctl, peer) =
                 tokio::join!(Control::connect(&endpoint), accept_test_peer_with_revision(&listener, false, revision));
             let (ctl, events) = ctl.unwrap();
-            (ctl, events, Peer::Tcp(peer), endpoint)
+            (ctl, events, Peer::Tcp(peer), endpoint, Some(listener))
         });
         let (tx, msgs) = mpsc::unbounded_channel();
         app.update(|cx| {
@@ -170,7 +173,7 @@ fn with_peer(name: &str, revision: u64, local: bool, test: impl FnOnce(&mut Lab<
                 })
                 .unwrap();
         });
-        let mut lab = Lab { window, app, rt, peer, native: local, msgs, reports: Vec::new() };
+        let mut lab = Lab { window, app, rt, peer, listener, native: local, msgs, reports: Vec::new() };
         let help = lab.request();
         assert_eq!(help["method"], "help.all");
         let methods = ["session.view", "session.move_block", "session.focus_block"].map(|name| json!({"name": name}));

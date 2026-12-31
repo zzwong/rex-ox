@@ -59,7 +59,7 @@ const ENDED: Duration = Duration::from_secs(8);
 pub(crate) enum Direction {
     Upload,
     Download,
-    /// Files and folders dropped on a pane, whose paths Rex types once they've arrived.
+    /// Files and folders dropped on a shell or file browser.
     Drop,
 }
 
@@ -338,7 +338,7 @@ struct Label {
     direction: Direction,
     /// One root's name, or how many there are.
     what: String,
-    items: usize,
+    paths_to_type: usize,
     host: String,
     /// The server directory as shown, home abbreviated.
     dir: String,
@@ -355,10 +355,14 @@ impl Label {
     }
 
     fn progress(&self, p: Progress) -> String {
-        if self.direction != Direction::Drop || p.phase != Phase::Copying {
+        if self.direction == Direction::Drop && p.phase == Phase::Preparing && p.done > 0 {
+            return format!("Read {} from the file browser", size_label(p.done));
+        }
+        if self.direction != Direction::Drop || self.paths_to_type == 0 || p.phase != Phase::Copying {
             return card::phase_label(self.direction, p);
         }
-        let typed = if self.items == 1 { "The path is typed at the end." } else { "The paths are typed at the end." };
+        let typed =
+            if self.paths_to_type == 1 { "The path is typed at the end." } else { "The paths are typed at the end." };
         format!("{} of {}. {typed}", size_label(p.done), size_label(p.total))
     }
 
@@ -538,6 +542,7 @@ pub(crate) struct Transfers {
     creator: Option<(u64, CreatorState)>,
     probing: Option<u64>,
     job: Option<Job>,
+    pub(super) inspecting_copy: std::rc::Weak<super::file_drag::CopyGuard>,
     /// A failure that a drop's job took the place of. It shows again when that job leaves no card.
     earlier: Option<Job>,
     /// A drop too recent to show a card: most end before one could be read.
@@ -992,7 +997,7 @@ mod tests {
         Label {
             direction,
             what: "2 items".into(),
-            items: 2,
+            paths_to_type: 2,
             host: "Studio".into(),
             dir: "~/src/app".into(),
             home: "/home/u".into(),
