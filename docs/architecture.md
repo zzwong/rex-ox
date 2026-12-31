@@ -27,17 +27,19 @@ clients, see [Design and scope](design.md).
 A tab switch or transport resume keeps the existing mirror. A fresh stream
 starts with an empty mirror. For the same terminal block in the same
 session, [`ScrollAnchor`](../crates/core/src/pane/scroll_anchor.rs) records
-the top row, history length, column count and a fingerprint of two samples:
-the start of history and the rows around the viewport's top edge. Removing
-a block or switching sessions drops its position.
+the top row, history length, column count and a fingerprint of all the old
+history text. Removing a block or switching sessions drops its position.
 
-After decoding the whole snapshot, the mirror checks both samples at their
-original positions on the primary screen. It restores the viewport before
-feeding any live bytes in the same chunk. A shorter history, changed width,
-mismatch, blank sample or sample too large to check leaves the pane at live
-output. Identical samples cannot distinguish repeated output. Neither client
-copies terminal contents from the old mirror. In `rex-gui`, copy mode keeps
-a separate anchor for the row to restore on exit.
+After decoding the snapshot, the mirror checks that the primary screen's
+history still starts with the old history at the same width. The check
+streams text without storing it. It runs only on replacement and skips
+histories over 1,048,576 cells or fingerprints that would read over 1 MiB
+of text. A skipped check, mismatch or blank history leaves the pane at live
+output. Identical history text cannot distinguish repeated output.
+
+The mirror restores the viewport before feeding any live bytes in the same
+chunk. At that point `rex-gui` also binds the saved copy mode entry row to
+the new grid so it follows later output.
 
 ## Resizing a split
 

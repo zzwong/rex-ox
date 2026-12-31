@@ -553,6 +553,11 @@ impl Pane {
     }
 
     pub fn feed(&mut self, chunk: &[u8]) {
+        self.feed_with_snapshot(chunk, |_| {});
+    }
+
+    /// Rebind tracked rows after a complete snapshot, before any live bytes can evict history.
+    pub fn feed_with_snapshot(&mut self, chunk: &[u8], restored: impl FnOnce(&Pane)) {
         if self.term.is_some() {
             self.feed_live(chunk);
             return;
@@ -595,6 +600,7 @@ impl Pane {
         }
         let rest = self.snapshot.split_off(used);
         self.snapshot = Vec::new();
+        restored(self);
         self.feed_live(&rest);
     }
 

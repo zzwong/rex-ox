@@ -587,6 +587,42 @@ fn leaving_copy_mode_after_reopen_restores_the_entry_row_not_the_copy_cursor() {
 }
 
 #[::core::prelude::v1::test]
+fn copy_entry_tracks_a_surviving_row_after_reconnect_and_history_eviction() {
+    let name = "copy_entry_tracks_a_surviving_row_after_reconnect_and_history_eviction";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, cx| {
+                bootstrap_test_display(ws, "fixture", 1);
+                show_test_snapshot(ws, two_tab_view(1));
+                let from = ws.terminals.install_test_follower("b1");
+                let open = || DataMsg::Open { block: "b1".into(), nonce: 1 };
+                let chunk = |bytes| DataMsg::Chunk { block: "b1".into(), bytes };
+                let lines: String = (0..=9000).map(|i| format!("line {i}\r\n")).collect();
+                let mut snapshot = test_terminal_snapshot(12, 3, lines.as_bytes());
+                deliver(ws, &from, open());
+                deliver(ws, &from, chunk(snapshot.clone()));
+                let mut term = ws.terminals.present("b1").unwrap();
+                term.scroll_rows(-1000);
+                let before = term.pane.terminal().unwrap().scrollbar().unwrap().offset;
+                ws.surface.copy = term.enter_copy_mode("b1");
+                term.scroll_edge(false);
+
+                deliver(ws, &from, open());
+                for i in 9001..11600 {
+                    snapshot.extend_from_slice(format!("line {i}\r\n").as_bytes());
+                }
+                deliver(ws, &from, chunk(snapshot));
+                let copy = ws.surface.copy.take().unwrap();
+                ws.leave_copy_mode(copy, cx);
+                let pane = &ws.terminals.get("b1").unwrap().pane;
+                assert!(pane.terminal().unwrap().scrollbar().unwrap().offset < before);
+                assert_eq!(pane.scrolled().unwrap().0, 1000 + 2599);
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn every_terminal_in_the_view_is_followed_once_including_hidden_tabs() {
     let name = "every_terminal_in_the_view_is_followed_once_including_hidden_tabs";
     with_test_workspace(module_path!(), name, |workspace, cx| {

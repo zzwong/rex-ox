@@ -483,6 +483,18 @@ impl CopyMode {
         self.forget_terminal();
     }
 
+    /// Validate once against the new snapshot. The pin then follows ordinary history eviction.
+    pub fn rebind_entry(&mut self, pane: &Pane) {
+        if let Some(entry) = &mut self.entry
+            && let EntryTop::Reopening(anchor) = entry.top
+        {
+            entry.top = match pane.terminal().and_then(|t| anchor.track(t)) {
+                Some(pin) => EntryTop::Scrolled(Some(pin)),
+                None => EntryTop::Live,
+            };
+        }
+    }
+
     /// Release references to the old grid while preserving a live entry.
     pub fn forget_terminal(&mut self) {
         self.cancel_jump();

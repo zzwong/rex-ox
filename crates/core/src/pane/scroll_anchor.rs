@@ -58,6 +58,13 @@ impl ScrollAnchor {
         Some(Self { top, history, cols, fingerprint })
     }
 
+    pub(crate) fn track(self, t: &Terminal) -> Option<ghostty_vt::screen::TrackedGridRef> {
+        if !self.matches(t) {
+            return None;
+        }
+        t.track_grid_ref(Point::Screen(PointCoordinate { x: 0, y: self.top })).ok()
+    }
+
     fn matches(self, t: &Terminal) -> bool {
         fingerprint(t, self.history, self.cols) == Some(self.fingerprint)
     }

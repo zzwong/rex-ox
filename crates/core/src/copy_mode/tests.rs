@@ -245,11 +245,12 @@ fn reopened_copy_entry_tracks_its_row_after_the_history_origin_is_evicted() {
     drop(old);
 
     let mut next = Pane::new(7).unwrap();
-    next.feed(&snapshot);
-    assert!(next.ready());
+    let mut chunk = snapshot.to_vec();
     for i in 9001..11600 {
-        next.feed_local(format!("line {i}\r\n").as_bytes());
+        chunk.extend_from_slice(format!("line {i}\r\n").as_bytes());
     }
+    next.feed_with_snapshot(&chunk, |pane| copy.rebind_entry(pane));
+    assert!(next.ready());
     copy.restore(&mut next);
     assert!(extent(next.terminal().unwrap()).unwrap().view_top < before);
     assert_eq!(next.scrolled().unwrap().0, 1000 + 2599);
