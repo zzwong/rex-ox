@@ -2843,6 +2843,57 @@ authorizes a release, and an unanswered mouse release is never retried.
 at r69 and 1.1.0-snapshot.3811 at r69 through r73, it saw no reordered
 input in any of its 21 cases.
 
+### Large terminal pastes
+
+A terminal can take up to 2,097,152 bytes of UTF-8 in one text drop. In
+[private Unix labs](lab.md#check-large-terminal-pastes), `help.all` listed
+`com.superlogical.terminal.drop` and the terminal claimed `text/plain` on
+1.1.0-preview.4 at r69, snapshot.3811 at r69–r73, snapshot.3842 at r73–r74
+and snapshot.3905 at r74–r75. All ten runs accepted exactly 2 MiB and
+returned `refused` for one byte more. Stable 1.0.1 at r31 advertised
+neither and returned `method_not_found`.
+
+The clients name the session and block and send one `args.items` entry
+with `kind: "data"`, `mime: "text/plain"` and `size` in bytes. They omit
+`at`, `path` and inline data. Rex returns one `send` ref for item 0.
+`data.connect` on the same block opens `rex.data.bytes.v1`. The stream
+takes a tar with one regular file, then an empty binary message. Sending
+raw text instead of a tar closed with 4006 on preview.4.
+
+In each supported run, the unfocused PTY received no paste before the
+empty message. Closing without that message sent nothing. With it, the
+PTY received the text once between the two addressed keys. The focused
+PTY received nothing. Close 1000 confirms the drop, not that the program
+has read all the bytes.
+
+Rex chose the bracketed mode at the end of the transfer. Turning the mode
+off before the empty message lost the brackets and turned LF into CR.
+Without brackets, CRLF became two CRs. In both modes, Rex replaced Escape
+and NUL with spaces. The clients therefore use ordered `write` calls for
+bracketed multiline text and controls other than tabs and line breaks.
+This keeps a mode change during the drop from turning an unconfirmed
+newline into Enter. For plain input the clients normalize line endings
+before the drop. On these terminals, if bracketed paste turns off while
+`rex-gui` reads the clipboard, the normal warning applies. If it turns off
+while `rex-tui` waits for focus, the client cancels an unconfirmed paste
+that would need the warning.
+
+`TerminalInput` uses a drop only for a paste that needs multiple writes,
+on the qualified pins and a terminal creator row claiming `text/plain`.
+It holds later input in the same lane through close 1000. A failure drops
+waiting input. Neither client retries the drop or switches to writes after
+submitting it. Switching sessions in `rex-tui` cancels a pending drop
+before the end message. After that message the paste can still arrive.
+
+A synthetic host PTY drove `rex-tui` through the recording relay. On
+preview.4 at r69 and snapshot.3905 at r75, a 2 MiB Unicode paste used one
+extra data stream. Stable at r31 and preview.4 capped at r68 kept the
+1 MiB limit and used no extra stream. At all four pins the receiving PTY
+matched the expected bytes with brackets on and off, including the next
+key. Cancelling a multiline paste sent nothing. A paste one byte over the
+limit sent nothing and the next key arrived. These checks did not cover
+SSH or remote panes.
+
 ## Directional pane focus
 
 Where `rex-gui` keeps focus of its own, it picks the target of

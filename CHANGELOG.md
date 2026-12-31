@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Changed
+
+- `rex-gui` and `rex-tui` send eligible large text pastes up to 2 MiB as one paste on terminals that offer text drops at Rex API r69–r75. On those terminals, `rex-tui` now accepts up to 2 MiB instead of 1 MiB.
+
 ## [1.15.2] - 2026-12-29
 
 ### Fixed
