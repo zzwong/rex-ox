@@ -619,8 +619,8 @@ character). A count such as `5k` repeats a motion.
 
 `%` uses the bracket under the cursor or the next one to the right on the
 same line, including wrapped rows. It follows nested pairs across lines and
-extends an active selection to the match. If there's no match, the cursor
-stays put.
+extends an active selection to the match. If it doesn't find a pair within
+65,536 terminal cells, the cursor stays put.
 
 Wrapped rows form one line for `0`, `^`, `$`, `D`, and character finds. Yank
 uses the same clipboard path as mouse selection, including OSC 52 to the host

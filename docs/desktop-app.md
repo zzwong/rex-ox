@@ -1761,9 +1761,9 @@ after a count such as `5k` where a count makes sense:
 
 `%` uses the bracket under the cursor or the next one to the right on the
 same line, including wrapped rows. It follows nested pairs across lines and
-extends an active selection to the match. If there's no match, the cursor
-stays put. To bind this motion in `init.lua`, use `pane.copy_mode.move` with
-`to = "matching_bracket"`.
+extends an active selection to the match. If it doesn't find a pair within
+65,536 terminal cells, the cursor stays put. To bind this motion in
+`init.lua`, use `pane.copy_mode.move` with `to = "matching_bracket"`.
 
 Keys copy mode doesn't use do what they do outside it. Typing into the pane
 returns to the live screen. While **Paste** is reading the clipboard, the

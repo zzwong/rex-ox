@@ -139,45 +139,37 @@ fn class(c: Cell, big: bool) -> u8 {
     }
 }
 
-/// The cell after `p` that can hold the cursor, and whether reaching it
-/// crossed the end of a line.
-fn next<G: Grid>(g: &G, p: Pos) -> Option<(Pos, bool)> {
+/// One grid cell, including wide-character spacers so a scan can budget them.
+fn adjacent<G: Grid>(g: &G, p: Pos, back: bool) -> Option<Pos> {
     let last = g.cols().saturating_sub(1);
-    let mut at = p;
-    let mut crossed = false;
-    loop {
-        if at.col < last {
-            at.col += 1;
-        } else if at.row + 1 < g.rows() {
-            crossed |= !g.wraps(at.row);
-            at = Pos::new(0, at.row + 1);
-        } else {
-            return None;
-        }
-        if g.cell(at) != Cell::Spacer {
-            return Some((at, crossed));
-        }
+    match back {
+        true if p.col > 0 => Some(Pos::new(p.col - 1, p.row)),
+        true if p.row > 0 => Some(Pos::new(last, p.row - 1)),
+        false if p.col < last => Some(Pos::new(p.col + 1, p.row)),
+        false if p.row + 1 < g.rows() => Some(Pos::new(0, p.row + 1)),
+        _ => None,
     }
 }
 
-/// The cell before `p` that can hold the cursor, and whether reaching it
-/// crossed the start of a line.
-fn prev<G: Grid>(g: &G, p: Pos) -> Option<(Pos, bool)> {
-    let mut at = p;
+/// The next cursor stop and whether reaching it crossed a hard line break.
+fn cursor_step<G: Grid>(g: &G, mut at: Pos, back: bool) -> Option<(Pos, bool)> {
     let mut crossed = false;
     loop {
-        if at.col > 0 {
-            at.col -= 1;
-        } else if at.row > 0 {
-            crossed |= !g.wraps(at.row - 1);
-            at = Pos::new(g.cols().saturating_sub(1), at.row - 1);
-        } else {
-            return None;
+        let to = adjacent(g, at, back)?;
+        crossed |= to.row != at.row && !g.wraps(to.row.min(at.row));
+        if g.cell(to) != Cell::Spacer {
+            return Some((to, crossed));
         }
-        if g.cell(at) != Cell::Spacer {
-            return Some((at, crossed));
-        }
+        at = to;
     }
+}
+
+fn next<G: Grid>(g: &G, p: Pos) -> Option<(Pos, bool)> {
+    cursor_step(g, p, false)
+}
+
+fn prev<G: Grid>(g: &G, p: Pos) -> Option<(Pos, bool)> {
+    cursor_step(g, p, true)
 }
 
 /// The first and last rows of the line `row` is in.
@@ -354,11 +346,16 @@ pub fn paragraph<G: Grid>(g: &G, p: Pos, back: bool) -> Pos {
     }
 }
 
+// Both clients run motions synchronously, so a missing mate must not scan all of history.
+const BRACKET_SCAN_CELLS: usize = 65_536;
+
 /// `%` starts at the first bracket at or after the cursor on its logical line.
 pub fn matching_bracket<G: Grid>(g: &G, p: Pos, count: u64) -> Pos {
+    let mut budget = 1..BRACKET_SCAN_CELLS;
     let mut at = p;
+    let mut bracket = g.cell(at);
     let (mate, back) = loop {
-        match g.cell(at) {
+        match bracket {
             Cell::Char('(') => break (')', false),
             Cell::Char('[') => break (']', false),
             Cell::Char('{') => break ('}', false),
@@ -366,16 +363,19 @@ pub fn matching_bracket<G: Grid>(g: &G, p: Pos, count: u64) -> Pos {
             Cell::Char(']') => break ('[', true),
             Cell::Char('}') => break ('{', true),
             _ => {
-                let Some((to, false)) = next(g, at) else { return p };
+                let Some(to) = budget.next().and_then(|_| adjacent(g, at, false)) else { return p };
+                if to.row != at.row && !g.wraps(at.row) {
+                    return p;
+                }
                 at = to;
+                bracket = g.cell(at);
             }
         }
     };
     let source = at;
-    let bracket = g.cell(source);
-    let step = if back { prev } else { next };
-    let mut depth = 1_u64;
-    while let Some((to, _)) = step(g, at) {
+    let mut depth = 1;
+    for _ in budget {
+        let Some(to) = adjacent(g, at, back) else { break };
         at = to;
         let cell = g.cell(at);
         if cell == bracket {
@@ -578,6 +578,49 @@ mod tests {
         assert_eq!(find_char(&g, at(0, 0), 'v', f, 1, false), Some(at(1, 2)));
         assert_eq!(find_char(&g, at(0, 0), 'x', f, 1, false), None);
         assert_eq!(find_char(&g, at(0, 0), 'e', f, 3, false), Some(at(2, 1)));
+    }
+
+    #[test]
+    fn bracket_scan_shares_one_cell_budget_across_both_legs_and_all_repeats() {
+        struct History {
+            pair: Option<(u64, u64)>,
+            reads: std::cell::Cell<usize>,
+        }
+        impl Grid for History {
+            fn cols(&self) -> u16 {
+                16
+            }
+            fn rows(&self) -> u64 {
+                100_000
+            }
+            fn cell(&self, at: Pos) -> Cell {
+                self.reads.set(self.reads.get() + 1);
+                let offset = at.row * u64::from(self.cols()) + u64::from(at.col);
+                match self.pair {
+                    Some((open, _)) if open == offset => Cell::Char('('),
+                    Some((_, close)) if close == offset => Cell::Char(')'),
+                    _ if offset % 2 == 1 => Cell::Spacer,
+                    _ => Cell::Char('界'),
+                }
+            }
+            fn wraps(&self, _: u64) -> bool {
+                true
+            }
+        }
+
+        let limit = BRACKET_SCAN_CELLS as u64;
+        let pos = |offset: u64| at((offset % 16) as u16, offset / 16);
+        for (pair, start, expected) in [
+            (None, 0, 0),
+            (Some((10, limit - 1)), 0, limit - 1),
+            (Some((10, limit)), 0, 0),
+            (Some((0, limit - 1)), limit - 1, 0),
+            (Some((0, limit)), limit, limit),
+        ] {
+            let g = History { pair, reads: std::cell::Cell::new(0) };
+            assert_eq!(matching_bracket(&g, pos(start), 9999), pos(expected));
+            assert_eq!(g.reads.get(), BRACKET_SCAN_CELLS);
+        }
     }
 
     #[test]
