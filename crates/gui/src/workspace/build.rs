@@ -70,6 +70,7 @@ impl Workspace {
         }));
 
         subscriptions.push(cx.on_app_quit(|ws, _| {
+            ws.file_transfer.ready_export = None;
             ws.cancel_tiled_drag();
             ws.cancel_geometry_capture();
             std::future::ready(())

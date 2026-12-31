@@ -84,13 +84,14 @@ fn release_focus_loss_and_destruction_invalidate_the_press() {
 }
 
 #[test]
-fn only_one_absolute_file_is_encoded_as_a_complete_uri_list() {
+fn only_one_absolute_file_or_directory_is_encoded_as_a_complete_uri_list() {
     let path = PathBuf::from("/lab/a b%20#?é");
     let encode = |entries| protocol::payload(&FileDragPaths::new(entries));
-    assert_eq!(encode(vec![(path.clone(), false)]).unwrap(), b"file:///lab/a%20b%2520%23%3F%C3%A9\r\n");
+    for directory in [false, true] {
+        assert_eq!(encode(vec![(path.clone(), directory)]).unwrap(), b"file:///lab/a%20b%2520%23%3F%C3%A9\r\n");
+        assert!(encode(vec![(PathBuf::from("relative"), directory)]).is_none());
+    }
     assert!(encode(vec![]).is_none());
-    assert!(encode(vec![(PathBuf::from("relative"), false)]).is_none());
-    assert!(encode(vec![(path.clone(), true)]).is_none());
     assert!(encode(vec![(path.clone(), false), (path, false)]).is_none());
 }
 

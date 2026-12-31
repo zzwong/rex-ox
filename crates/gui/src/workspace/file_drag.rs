@@ -1,7 +1,11 @@
-//! Rex names the pressed browser row. A shell takes paths; a desktop app can take a verified local copy.
+//! A same-host shell takes paths. Another host or a desktop app takes a copy.
 
+mod cross;
 mod export;
+pub(super) use cross::CopyGuard;
+use cross::{Machine, Release, Route};
 use export::Export;
+pub(super) use export::remote::{ExportDownload, Prepared, Ready};
 
 use std::{
     future::Future,
@@ -47,6 +51,7 @@ const NOT_INSERTED: &str = "Couldn’t insert the paths.";
 /// A browser row pressed while it still showed what was painted.
 pub(crate) struct FilePress {
     source: FileTarget,
+    machine: Machine,
     export: Option<Export>,
     cell: (u16, u16),
     at: Point<Pixels>,
@@ -55,6 +60,8 @@ pub(crate) struct FilePress {
 
 pub struct FileDrag {
     source: FileTarget,
+    machine: Machine,
+    contents: Option<Vec<rex_core::fs_transfer::browser::Item>>,
     request: FileDropId,
     export: Option<Export>,
     grid: (u64, u64),
@@ -111,7 +118,7 @@ impl DropOutline {
 enum Phase {
     Pressed,
     Held { checking: bool, other_button_released: bool },
-    Released { at: Instant, target: Box<FileTarget> },
+    Released { at: Instant, release: Box<Release> },
 }
 
 enum Answer {
@@ -128,7 +135,7 @@ struct Dragged {
 }
 
 /// The pressed row and the first line, without what selecting the row redraws.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct BrowserRows {
     /// Padded to the pane's width, so spaces that end a name still count.
     pressed: String,
@@ -253,13 +260,14 @@ impl Workspace {
     ) -> Option<FilePress> {
         let source = self.file_target(block, true, cx)?;
         let export = Export::pressed(self, &source.pane, cell, window);
-        Some(FilePress { source, export, cell, at, rows: self.browser_rows(block, cell.1)? })
+        let machine = Machine::at(self, block)?;
+        Some(FilePress { source, machine, export, cell, at, rows: self.browser_rows(block, cell.1)? })
     }
 
     /// Asks what the pressed row holds once Rex has the press, which selects that row.
     pub(crate) fn arm_file_drag(
         &mut self,
-        FilePress { source, export, cell: (x, line), at, rows }: FilePress,
+        FilePress { source, machine, export, cell: (x, line), at, rows }: FilePress,
         delivered: impl Future<Output = bool> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -287,6 +295,8 @@ impl Workspace {
         });
         self.surface.file_drag = Some(Box::new(FileDrag {
             source,
+            machine,
+            contents: None,
             request,
             export,
             grid,
@@ -302,16 +312,16 @@ impl Workspace {
         }));
     }
 
-    /// Whether a live pane on the server's own host can give files, as the focused browser, or take them.
+    /// Whether a live pane can give files, as the focused browser, or take them.
     fn file_pane_ready(&self, block: &str, browser: bool) -> bool {
         let Some(raw) = self.snapshot().block(block).map(|b| b.raw()) else { return false };
         let role = if browser {
             raw["flavor"] == FILE_BROWSER && raw["drag"] == true && self.chosen_pane() == Some(block)
         } else {
-            raw["flavor"] == session::SHELL_FLAVOR && raw["drop"].as_array().is_some_and(|kinds| !kinds.is_empty())
+            (raw["flavor"] == session::SHELL_FLAVOR || raw["flavor"] == FILE_BROWSER)
+                && raw["drop"].as_array().is_some_and(|kinds| !kinds.is_empty())
         };
-        role && raw["host"].is_null()
-            && self.file_drag_host().is_some_and(|host| raw["host_id"] == host)
+        role && Machine::at(self, block).is_some()
             && self.terminals.follows(block)
             && !self.terminals.is_suppressed(block)
             && self.term_error(block).is_none()
@@ -336,25 +346,33 @@ impl Workspace {
         let block = &drag.source.pane.block;
         !self.tiled_drag_obscured()
             && self.file_target_current(&drag.source, true)
+            && Machine::at(self, block).as_ref() == Some(&drag.machine)
             && self.terminals.get(block).is_some_and(|term| term.grid_identity() == drag.grid)
             && self.browser_rows(block, drag.line).as_ref() == Some(&drag.rows)
             && match &drag.phase {
-                Phase::Released { target, .. } => self.file_target_current(target, false),
+                Phase::Released { release, .. } => {
+                    self.file_target_current(&release.target, false)
+                        && Route::to(self, &drag.machine, &release.target.pane.block).as_ref() == Some(&release.route)
+                }
                 _ => true,
             }
     }
 
     /// A stream that closes or reopens ends the gesture, even if the pane is back before the next frame.
     pub(super) fn retire_file_drag(&mut self, removed: impl Fn(&str) -> bool) {
+        if let Some(copy) = self.file_transfer.inspecting_copy.upgrade() {
+            copy.retire_removed(&removed);
+        }
         if self.surface.file_drag.as_ref().is_some_and(|drag| {
             removed(&drag.source.pane.block)
-                || matches!(&drag.phase, Phase::Released { target, .. } if removed(&target.pane.block))
+                || matches!(&drag.phase, Phase::Released { release, .. } if removed(&release.target.pane.block))
         }) {
             self.cancel_file_drag();
         }
     }
 
     pub(crate) fn validate_file_drag(&mut self) {
+        self.check_staged_copy();
         let Some(drag) = &self.surface.file_drag else { return };
         if !self.file_drag_current(drag) {
             self.cancel_file_drag();
@@ -379,20 +397,7 @@ impl Workspace {
         }) else {
             return;
         };
-        let Phase::Released { at, target } = &drag.phase else { return };
-        match &drag.answer {
-            _ if cx.background_executor().now().saturating_duration_since(*at) >= FILE_DROP_GRACE => {
-                self.file_drag_notice(TIMED_OUT, cx)
-            }
-            Answer::Refused(notice) => self.file_drag_notice(notice, cx),
-            Answer::Files(files)
-                if self.shell_takes(&target.pane.block, files)
-                    && self.paste_dragged_files(&target.pane, files, cx).is_none() =>
-            {
-                self.file_drag_notice(NOT_INSERTED, cx);
-            }
-            _ => {}
-        }
+        self.finish_file_release(*drag, cx);
     }
 
     pub(crate) fn leave_file_drag(&mut self, button: Option<MouseButton>) -> bool {
@@ -431,7 +436,9 @@ impl Workspace {
             self.cancel_file_drag();
             return;
         };
+        let contents = reply.as_ref().ok().and_then(|reply| self.copy_items(drag, &answer, reply));
         if let Some(drag) = &mut self.surface.file_drag {
+            drag.contents = contents;
             drag.answer = answer;
             if let Some(export) = &mut drag.export {
                 export.named(reply.as_ref().ok(), &drag.rows);
@@ -550,13 +557,15 @@ impl Workspace {
         self.surface.drag = None;
         let Some(mut drag) = self.surface.file_drag.take() else { return true };
         let target = (window.is_window_active() && self.file_drag_current(&drag))
-            .then(|| self.file_drop_shell(ev.position, stage_hovered, window))
+            .then(|| self.file_drop_pane(ev.position, stage_hovered, window))
             .flatten()
             .and_then(|(block, _)| self.file_target(&block, false, cx));
         let Some(target) = target else { return true };
         drag.pointer = ev.position;
         drag.export = None;
-        drag.phase = Phase::Released { at: cx.background_executor().now(), target: Box::new(target) };
+        let Some(route) = Route::to(self, &drag.machine, &target.pane.block) else { return true };
+        let release = Box::new(Release { target, route });
+        drag.phase = Phase::Released { at: cx.background_executor().now(), release };
         self.surface.file_drag = Some(drag);
         self.settle_file_drag(cx);
         self.file_drag_timer(FILE_DROP_GRACE, cx, |ws, cx| {
@@ -617,18 +626,23 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The shell whose body is under the pointer, if it takes files from this machine.
-    fn file_drop_shell(&self, at: Point<Pixels>, hovered: bool, window: &Window) -> Option<(String, Bounds<Pixels>)> {
+    /// Only a pane body can take a drop, never a header or an overlapping toolbar.
+    fn file_drop_pane(&self, at: Point<Pixels>, hovered: bool, window: &Window) -> Option<(String, Bounds<Pixels>)> {
         let block = self.drop_pane_at(at, window).filter(|_| hovered && !self.over_folding_toolbar(at, window))?;
         let on_header = self.surface.placement.float_of(&block).map_or_else(
             || self.header_at(at).is_some(),
             |f| header::bar(float_drawn_bounds(f, &self.surface.painted, Point::default())).contains(&at),
         );
         let bounds = self.painted_bounds(&block).filter(|_| !on_header && self.file_pane_ready(&block, false))?;
+        if self.snapshot().block(&block)?.raw()["flavor"] == FILE_BROWSER
+            && !self.surface.painted_grids.get(&block)?.listed_folder_current(self.terminals.get(&block)?)
+        {
+            return None;
+        }
         Some((block, bounds))
     }
 
-    fn shell_takes(&self, block: &str, files: &[Dragged]) -> bool {
+    fn pane_takes(&self, block: &str, files: &[Dragged]) -> bool {
         self.snapshot()
             .block(block)
             .and_then(|b| b.raw()["drop"].as_array())
@@ -652,7 +666,7 @@ impl Workspace {
         (self.input.as_ref()?.submissions() != submitted).then_some(())
     }
 
-    /// Outlines the shell a release would type into. Returns whether it is still fading in.
+    /// Outlines the release target. Returns whether it is still fading in.
     pub(crate) fn paint_file_drop(
         &mut self,
         floating: bool,
@@ -663,9 +677,13 @@ impl Workspace {
     ) -> bool {
         let Some(drag) = &self.surface.file_drag else { return false };
         let target = match (&drag.phase, &drag.answer) {
-            (Phase::Held { .. }, Answer::Files(files)) => self
-                .file_drop_shell(drag.pointer, hovered, window)
-                .filter(|(block, _)| self.shell_takes(block, files) && self.file_drag_current(drag)),
+            (Phase::Held { .. }, Answer::Files(files)) => {
+                self.file_drop_pane(drag.pointer, hovered, window).filter(|(block, _)| {
+                    self.pane_takes(block, files)
+                        && self.file_drag_current(drag)
+                        && Route::to(self, &drag.machine, block).is_some_and(|route| route.accepts(drag))
+                })
+            }
             _ => None,
         };
         let above = target.as_ref().is_some_and(|(block, _)| self.surface.placement.float_of(block).is_some());
