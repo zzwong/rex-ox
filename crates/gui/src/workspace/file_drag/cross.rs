@@ -124,41 +124,7 @@ impl CopyGuard {
 
 // Rex follows a link at the root of a drag, even when it sends ordinary links inside an archive.
 fn exact_row(row: &str, file: &Dragged) -> bool {
-    let mut cells = row.chars();
-    let Some(icon) = cells.next() else { return false };
-    if icon == '\u{f0c1}' || icon.is_whitespace() || row.contains(['…', '→', char::REPLACEMENT_CHARACTER]) {
-        return false;
-    }
-    let Some(rest) = cells.as_str().strip_prefix(' ').and_then(|s| s.strip_prefix(&file.name)) else { return false };
-    let rest = if file.kind == "directory" {
-        let Some(rest) = rest.strip_prefix('/') else { return false };
-        rest
-    } else {
-        rest
-    };
-    if rest.trim_matches(' ').is_empty() {
-        return true;
-    }
-    let Some(columns) = rest.strip_prefix("  ") else { return false };
-    let mut fields = columns.split_ascii_whitespace();
-    let (Some(size), Some(month), Some(day), Some(time), Some(mode), None) =
-        (fields.next(), fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
-    else {
-        return false;
-    };
-    let size_matches = if file.kind == "directory" {
-        size == "-"
-    } else {
-        size.starts_with(|c: char| c.is_ascii_digit()) && size.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
-    };
-    size_matches
-        && month.len() == 3
-        && month.chars().all(|c| c.is_ascii_alphabetic())
-        && day.parse::<u8>().is_ok_and(|day| (1..=31).contains(&day))
-        && matches!(time.len(), 4 | 5)
-        && time.chars().all(|c| c.is_ascii_digit() || c == ':')
-        && mode.len() == 9
-        && mode.chars().all(|c| "rwx-".contains(c))
+    export::exact_row(row, &file.name, file.kind == "directory")
 }
 
 impl Workspace {

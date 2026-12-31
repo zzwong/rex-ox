@@ -198,7 +198,7 @@ fn candidate(reply: &Value, rows: &BrowserRows, home: Option<&Path>) -> Option<C
 }
 
 // A prefix followed by more name text, a link target or an ellipsis is not a match.
-fn exact_row(row: &str, name: &str, directory: bool) -> bool {
+pub(super) fn exact_row(row: &str, name: &str, directory: bool) -> bool {
     let mut chars = row.chars();
     let Some(icon) = chars.next() else { return false };
     if icon.is_whitespace()
