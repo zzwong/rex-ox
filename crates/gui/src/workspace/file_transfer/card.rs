@@ -16,6 +16,7 @@ pub(super) const FADE: Duration = Duration::from_millis(350);
 pub(super) fn phase_label(direction: Direction, p: Progress) -> String {
     match p.phase {
         Phase::Preparing => "Preparing…".to_owned(),
+        Phase::Copying if p.total == 0 && p.done > 0 => format!("Copied {}", size_label(p.done)),
         Phase::Copying => format!("Copying {} of {}", size_label(p.done), size_label(p.total)),
         Phase::Finishing => match direction {
             Direction::Upload | Direction::Drop => "Finishing on the server…".to_owned(),

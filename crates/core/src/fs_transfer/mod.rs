@@ -21,6 +21,7 @@
 //! Only plain files and directories are accepted, which keeps the reader
 //! small enough to check by eye.
 
+pub mod browser;
 mod cleanup;
 pub mod local;
 pub mod tar;
@@ -723,7 +724,10 @@ pub async fn download_with_commit(
         .into());
     }
     let conn = DataConn::open_limited_at(t.ctl.data_endpoint(t.server), &ticket, BYTES_SUBPROTOCOL, MESSAGE).await?;
-    let (staging, counts, skipped_links) = receive_archive(conn, staging, declared, &commit, &mut progress).await?;
+    let reader = tar::Reader::new(declared, LIMITS);
+    let (staging, reader) = receive_archive(conn, staging, reader, declared.size, &commit, &mut progress).await?;
+    let counts = reader.finish()?;
+    let skipped_links = reader.skipped_links();
     progress(Progress { phase: Phase::Finishing, done: counts.size, total: counts.size });
     let bundle = bundle.to_owned();
     let publish_commit = commit.clone();
@@ -739,18 +743,17 @@ pub async fn download_with_commit(
     Ok(Downloaded { path, counts, skipped_links })
 }
 
-/// Unpacks the stream into `staging`. Only a normal close after a complete
-/// archive that matches `declared` counts as done; the server's empty
-/// message before the close is just the end of its output.
+/// Only a normal close lets the caller check the archive against the source's declaration.
 async fn receive_archive(
     mut conn: DataConn,
     staging: local::Staging,
-    declared: Counts,
+    reader: tar::Reader,
+    total: u64,
     commit: &TransferCommit,
     progress: &mut (impl FnMut(Progress) + Send),
-) -> Result<(local::Staging, Counts, u64)> {
-    let mut unpack = Some((tar::Reader::new(declared, LIMITS), staging));
-    progress(Progress { phase: Phase::Copying, done: 0, total: declared.size });
+) -> Result<(local::Staging, tar::Reader)> {
+    let mut unpack = Some((reader, staging));
+    progress(Progress { phase: Phase::Copying, done: 0, total });
     loop {
         let chunk = match conn.next_chunk().await {
             Ok(chunk) => chunk,
@@ -770,12 +773,11 @@ async fn receive_archive(
             })
             .await?;
         pushed?;
-        progress(Progress { phase: Phase::Copying, done: reader.content(), total: declared.size });
+        progress(Progress { phase: Phase::Copying, done: reader.content(), total });
         unpack = Some((reader, staging));
     }
     let (reader, staging) = unpack.expect("put back after each message");
-    let counts = reader.finish()?;
-    Ok((staging, counts, reader.skipped_links()))
+    Ok((staging, reader))
 }
 
 #[cfg(test)]

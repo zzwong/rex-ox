@@ -13,10 +13,9 @@ releases, see [stable recipe pins][pins].
 
 - In `rex-gui` and `rex-tui`, press `%` in copy mode to jump to the matching bracket or extend a selection to it.
 - In `rex-gui`, click **Scroll to Bottom** in a pane’s lower right corner to return to live output without moving keyboard focus.
-
-### Fixed
-
 - `rex-gui` and `rex-tui` keep your place in each pane's scrollback when a reconnect brings back matching history.
+- In `rex-gui`, drag a file or folder from Rex’s file browser onto a shell or file browser on another host in the same tab. Rex copies it and types the new path in a shell only after the copy finishes. This needs Rex API r69 or later.
+- In `rex-gui`, drag a remote file or folder out of the file browser, choose **Download**, then drag the temporary copy into another app. You can cancel the download on its transfer card. This needs Rex API r55 or later.
 
 ## [1.15.2] - 2026-12-29
 

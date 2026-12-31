@@ -1,10 +1,57 @@
-# Dragging a local file into another app
+# Dragging a file or folder into another app
 
-On Wayland or local X11, drag one file from Rex's file browser beyond the
-window and release it over an app that accepts file copies. This needs
-**This Computer** and Rex API r55 or later. Wait for the file name to
-appear before leaving the window. If the checks haven't finished at the
-first crossing, Rex Ox makes no offer. A late reply can't start a drag.
+On Wayland or local X11, drag one row from Rex's file browser beyond the
+window. Wait for the name to appear before crossing the edge. This needs
+Rex API r55 or later. [Dragging a path into a shell][shell] is a separate
+operation.
+
+[shell]: desktop-app.md#dragging-a-path-from-the-file-browser
+
+## From a remote server
+
+1. Drag one file or folder out of the window and release the button.
+   Check the name, host and folder. Choose **Download** to prepare a
+   temporary copy, or **Cancel** to download nothing.
+2. Wait for the transfer card to say the copy is ready. You can cancel
+   the download on that card.
+3. Within two minutes, drag the same row out again. Release over an app
+   that accepts copies. The second drag offers the downloaded snapshot.
+   It doesn't fetch the contents again or send edits back to the server.
+
+Rex Ox checks the original pane, connection, folder and row before it
+starts the download. A click or a drag inside the window never starts
+this download. The built-in browser must supply a content reference for
+one unambiguous row. Rex Ox reads that reference on the source pane. It
+never opens the server path on your computer or shares the reference.
+Links, special files, truncated names and incomplete archives don't
+qualify. One transfer can hold up to 100 MiB of content, 4,096 files and
+folders and 128 MiB of archive data.
+
+The copy lives in a private folder under `$XDG_RUNTIME_DIR`. Only your
+account can access it. Files aren't executable. The runtime folder must
+belong to you and have mode `0700`. Rex Ox checks the copy again at
+handoff. For folders, it uses Linux `inotify` to watch every directory
+for changes. If it can't set up all the watches, it refuses the copy.
+Treat other apps running under your account as trusted. They can change
+files after the check.
+
+Cancelling the download discards the partial copy. Starting another
+preparation in the same window replaces an unused copy. After handoff,
+Rex Ox keeps the copy through the drag and for five minutes after the
+desktop reports completion or cancellation. Closing the source window
+also starts that timer. Rex Ox keeps at most four handed-off copies at
+once and postpones idle restarts while copies are in use. Quitting removes
+them sooner. The next preparation reclaims abandoned folders after a crash.
+
+To save a permanent copy, use **Download from Pane…** in a terminal pane
+on that host. Then drag the saved copy from your file manager.
+
+## From **This Computer**
+
+Drag one verified file out of the window and release it over another app.
+If the checks haven't finished at the first crossing, Rex Ox makes no
+offer. A late reply can't start a drag. A failed local check never leads
+to a download.
 
 Rex Ox offers the file's local path as a `text/uri-list` with the copy
 action only. It doesn't move, upload or download the file. On Wayland the
@@ -13,12 +60,7 @@ Rex Ox waits for release and acceptance. The URI names a path, not a
 snapshot: if someone replaces the file after handoff, the recipient can
 open the replacement.
 
-If the app can't take the drop, drag a local copy from your file manager.
-For a remote file, first use **Download from Pane…** in a terminal pane on
-that host. [Dragging a path into a shell](desktop-app.md#dragging-a-path-from-the-file-browser)
-is a separate operation and works on both display backends.
-
-## Which files qualify
+## Which local files qualify
 
 - The pane must be a `com.superlogical.fs.browser` created by
   `com.superlogical.fs` on the configured local Unix server. The pane must
@@ -28,7 +70,7 @@ is a separate operation and works on both display backends.
   after Rex accepts the press. The reply must name one file in the folder
   shown on screen. A `~` prefix must expand to the client's home folder.
   Truncated names, ambiguous rows, unsafe path components and link targets
-  don't qualify. The client never opens a source `ref`.
+  don't qualify. The local route never opens a source `ref`.
 - Before inspecting the path, the client checks who owns the connected
   Unix socket's other end. The PID from `server.status` must hold that
   socket and share the client's account, filesystem root and mount
@@ -42,9 +84,10 @@ is a separate operation and works on both display backends.
 
 ## When the desktop takes over
 
-The first held motion outside the window checks the original native press,
-connection, painted focus, grid, cell, folder and row. The background check
-has a one-second budget. You have up to 30 seconds from the start of that
+Both routes use a copy-only `text/uri-list`. The first held motion outside
+the window checks the original native press, connection, painted focus,
+grid, cell, folder and row. A local file's background check has a
+one-second budget. You have up to 30 seconds from the start of that
 check to leave the window. The client checks the server again and compares
 the path with the open file's identity and timestamps before handoff. It
 requires a cached lookup with `openat2` and rejects stale results.

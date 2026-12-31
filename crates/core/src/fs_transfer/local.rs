@@ -315,12 +315,26 @@ pub struct Staging {
     owner: Option<File>,
     file: Option<File>,
     roots: Vec<Vec<u8>>,
+    // A cancelled caller may leave a blocking write or rename in flight.
+    pub(super) parent_guard: Option<std::sync::Arc<dyn Send + Sync>>,
 }
 
 impl Staging {
     /// Makes the staging directory inside `dest`, so publishing is a
     /// rename within one filesystem.
     pub fn new(dest: &Path) -> Result<Self> {
+        // Published bundles should have the usual umask-based permissions.
+        Self::with_mode(dest, 0o777)
+    }
+
+    /// Keeps an unpublished copy private and locked until the caller drops the guard.
+    pub fn temporary_folder(dest: &Path) -> Result<(Self, PathBuf)> {
+        let guard = Self::with_mode(dest, 0o700)?;
+        let folder = guard.content.clone();
+        Ok((guard, folder))
+    }
+
+    fn with_mode(dest: &Path, mode: u32) -> Result<Self> {
         let meta = fs::metadata(dest).with_context(|| format!("{} can't be used", dest.display()))?;
         if !meta.is_dir() {
             bail!("{} isn't a folder", dest.display());
@@ -332,15 +346,21 @@ impl Staging {
             .create(&root)
             .with_context(|| format!("can't write in {}", dest.display()))?;
         let content = root.join("content");
-        let mut staging = Self { root, content, dest: dest.to_owned(), owner: None, file: None, roots: Vec::new() };
+        let mut staging = Self {
+            root,
+            content,
+            dest: dest.to_owned(),
+            owner: None,
+            file: None,
+            roots: Vec::new(),
+            parent_guard: None,
+        };
         let owner =
             OpenOptions::new().write(true).create_new(true).mode(0o600).open(staging.root.join(STAGING_OWNER))?;
         let owner = staging.owner.insert(owner);
         owner.lock().context("can't lock the download staging directory")?;
         owner.write_all(STAGING_FORMAT)?;
-        // Inside the private directory, entries take the usual umask-based
-        // modes, so what's published looks like any other new file.
-        fs::DirBuilder::new().mode(0o777).create(&staging.content)?;
+        fs::DirBuilder::new().mode(mode).create(&staging.content)?;
         Ok(staging)
     }
 
@@ -762,6 +782,22 @@ pub(crate) mod tests {
             fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn temporary_folders_are_private_independent_and_removed_with_the_guard() {
+        let dir = scratch("temporary");
+        let (first, a) = Staging::temporary_folder(&dir).unwrap();
+        assert_eq!(fs::metadata(&a).unwrap().mode() & 0o777, 0o700);
+        fs::write(a.join("notes"), b"first").unwrap();
+        let (second, b) = Staging::temporary_folder(&dir).unwrap();
+        fs::write(b.join("notes"), b"second").unwrap();
+        assert_eq!(fs::read(a.join("notes")).unwrap(), b"first");
+        drop(first);
+        assert!(!a.exists());
+        assert_eq!(fs::read(b.join("notes")).unwrap(), b"second");
+        drop(second);
+        assert!(listing(&dir).is_empty());
     }
 
     #[test]

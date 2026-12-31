@@ -30,6 +30,13 @@ use crate::{
 };
 
 const DROP: &str = "com.superlogical.terminal.drop";
+const BROWSER_DROP: &str = "com.superlogical.fs.drop";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Terminal,
+    Browser,
+}
 /// Rex keeps at most 1 GiB for a running program, and refuses a larger folder only after all of it has been sent.
 pub const LIMITS: Limits = Limits { content: 1 << 30, entries: 25_000, tar: u64::MAX };
 pub const MAX_ITEMS: usize = 256;
@@ -143,12 +150,29 @@ pub fn send_on_connection(
     commit: Arc<TransferCommit>,
     progress: watch::Sender<Progress>,
 ) -> impl Future<Output = Result<(), Failure>> + Send + use<> {
+    send_to_on_connection(t, Destination::Terminal, plan, commit, progress)
+}
+
+/// A pathless copy goes to the addressed shell or the browser's open folder, never a selected row.
+pub fn send_to_on_connection(
+    t: Terminal<'_>,
+    destination: Destination,
+    plan: DropPlan,
+    commit: Arc<TransferCommit>,
+    progress: watch::Sender<Progress>,
+) -> impl Future<Output = Result<(), Failure>> + Send + use<> {
     let at = json!({"session_id": t.session, "block_id": t.block});
-    let asked = ssh_data_endpoint(t.ctl, t.connection, t.server).map(|forward| {
+    let asked = ssh_data_endpoint(t.ctl, t.connection, t.server).and_then(|forward| {
+        let method = match destination {
+            Destination::Terminal => DROP,
+            // Browsers publish each item independently, so only one can have a single commit point.
+            Destination::Browser if plan.items.len() == 1 => BROWSER_DROP,
+            Destination::Browser => bail!("drop one item at a time on a file browser"),
+        };
         let mut payload = at.clone();
         payload["args"] = json!({"items": plan.describe()});
         let endpoint = forward.unwrap_or_else(|| t.server.to_owned());
-        (endpoint, t.ctl.request_on_connection(t.connection, DROP, payload))
+        Ok((endpoint, t.ctl.request_on_connection(t.connection, method, payload)))
     });
     let (ctl, connection) = (t.ctl.clone(), t.connection);
     async move {

@@ -102,7 +102,7 @@ impl GridView {
         self.hit_cell(term, at)
     }
 
-    pub(super) fn link_cell_is_current(self, term: &Term, row: i32) -> bool {
+    pub(crate) fn link_cell_is_current(self, term: &Term, row: i32) -> bool {
         self.link_view.is_some_and(|view| view.is_current(term, self.fraction > 0.0, row))
     }
 
@@ -120,6 +120,11 @@ impl GridView {
             ),
             painted_cell_px: self.painted_cell_px,
         })
+    }
+
+    /// A drop into the open folder depends on the painted first line, not the row under the pointer.
+    pub(crate) fn listed_folder_current(self, term: &Term) -> bool {
+        !self.projected && self.fraction == 0.0 && self.link_cell_is_current(term, 0)
     }
 
     /// The cell a report names, if the first line and that row still show what was painted.
