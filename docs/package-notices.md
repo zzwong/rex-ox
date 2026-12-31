@@ -66,11 +66,12 @@ source-only files, see [Source licence and credits](source-licences.md).
 ## Cargo license policy
 
 The Linux inventories for x86-64 and AArch64 include the crates.io
-packages `zbus` 5.19.1 and 6.9.0, `zocket` 0.2.2 and `zruntime` 0.2.5
-under MIT, and `pin-project-lite` 0.2.19 under Apache-2.0 or MIT. The
-generated notices include the licence texts and copyright notices required
-for redistribution. Both normal Linux release inventories exclude
-`zbus_macros` 5.19.1 and 6.9.0 (MIT), `zoter` 0.3.0 (MIT) and
+packages `zbus` 5.19.2 and 6.10.0, `zbus_utils` 6.2.1, `zvariant` 5.15.2,
+`zvariant_utils` 4.2.1, `zocket` 0.2.2 and `zruntime` 0.3.0 under MIT,
+and `pin-project-lite` 0.2.19 under Apache-2.0 or MIT. The generated
+notices include the licence texts and copyright notices required for
+redistribution. Both normal Linux release inventories exclude
+`zbus_macros` 5.19.2 and 6.10.0 (MIT), `zoter` 0.3.0 (MIT) and
 `windows-sys` 0.101.0 (MIT or Apache-2.0).
 
 CI runs `cargo deny --locked check advisories bans licenses sources` with the
