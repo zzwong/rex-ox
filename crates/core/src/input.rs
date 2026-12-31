@@ -65,6 +65,7 @@ const KEY_SIZE: usize = 128;
 const RESERVATION_SIZE: usize = size_of::<Item>();
 const QUEUE_FULL: &str = "terminal input was dropped: the Rex server is too far behind";
 const CONNECTION_LOST: &str = "terminal input was dropped: the connection to the Rex server was lost";
+pub const PASTE_UNCONFIRMED: &str = "Paste unconfirmed. Check the pane before pasting again.";
 pub const KEY_NOT_SENT: &str = "Key not sent. Wait for Rex to reconnect, then try again.";
 pub const KEY_UNCONFIRMED: &str = "Couldn't confirm the key was received. Check the pane before typing it again.";
 const KEY_PANE_GONE: &str = "That pane is gone. Focus another pane.";
@@ -380,11 +381,25 @@ impl TerminalInput {
     pub fn close(&self) {
         let mut state = self.shared.state.lock().unwrap();
         state.closed = true;
-        for lane in state.lanes.values() {
+        for lane in state.lanes.values_mut() {
             lane.cancel_text_drop();
         }
         state.lanes.clear();
         state.order = InputOrder::default();
+    }
+
+    /// Leave an old attachment without committing a pending drop or its following input.
+    pub fn cancel_text_drops(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        let State { lanes, order, .. } = &mut *state;
+        let finished = order.finished;
+        lanes.retain(|id, lane| {
+            if lane.cancel_text_drop() || lane.queue.iter().any(|item| matches!(item, Item::TextDrop { .. })) {
+                lane.discard_queue(id.connection, order, self.shared.is_live(id.connection), None);
+            }
+            !lane.idle()
+        });
+        self.shared.pump_waiting(lanes, order, finished);
     }
 
     /// Fence unsent keys that relied on server focus. Addressed input keeps its place.

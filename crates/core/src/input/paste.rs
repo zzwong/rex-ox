@@ -36,6 +36,11 @@ impl PasteReservation {
         });
     }
 
+    /// A deferred paste must not rely on a stale mode to skip a warning on the text-drop path.
+    pub fn recheck_brackets(&self, text: &str) -> bool {
+        self.text_drop && self.bracketed && crate::paste::warning(text, false).is_some()
+    }
+
     /// A program may change modes while the user decides. Keep the same
     /// position, but cancel if the original pane can't supply a current mode.
     pub fn with_current_mode(mut self, pane: &Pane) -> Option<Self> {

@@ -326,10 +326,10 @@ impl Shared {
                     let commit = Arc::new(TransferCommit::default());
                     lane.busy = Busy::TextDrop { paste_end, commit: commit.clone() };
                     let capture = self.capture(connection);
-                    let answer = text::send(&self.ctl, connection, &lane.session, block, text, commit);
+                    let answer = text::send(&self.ctl, connection, &lane.session, block, text, commit.clone());
                     let (shared, id) = (self.clone(), id.clone());
                     self.rt.spawn(async move {
-                        shared.answered(&id, Kind::Write, answer.await, None, capture);
+                        shared.answered(&id, Kind::Write, answer.await, None, capture, Some(commit));
                     });
                     return;
                 }
@@ -426,7 +426,7 @@ impl Shared {
             if let Some(known) = outcome_known {
                 let _ = known.send(!result.as_ref().is_err_and(is_outcome_unknown));
             }
-            shared.answered(&id, kind, result, press, capture);
+            shared.answered(&id, kind, result, press, capture, None);
         });
     }
 
@@ -437,6 +437,7 @@ impl Shared {
         result: Result<Value>,
         press: Option<PendingPress>,
         capture: Option<u64>,
+        drop_commit: Option<Arc<TransferCommit>>,
     ) {
         let failure = capture.and_then(|_| result.as_ref().err().map(InputFailure::classify));
         let key_notice = if kind == Kind::Key {
@@ -451,6 +452,10 @@ impl Shared {
         };
         let (report, discarded) = {
             let mut state = self.state.lock().unwrap();
+            // Cancellation retires the lane immediately; its next request owns any new queue.
+            if drop_commit.is_some_and(|commit| commit.cancelled()) {
+                return;
+            }
             if let Some(press) = press {
                 let reaches_terminal = result.as_ref().is_ok_and(|value| value["handled"].as_bool() != Some(true));
                 let _ = press.0.reached_terminal.set(reaches_terminal);
@@ -474,6 +479,7 @@ impl Shared {
             };
             let refused_key = kind == Kind::Key && result.as_ref().is_err_and(is_not_submitted);
             let uncertain_key = kind == Kind::Key && result.as_ref().is_err_and(is_outcome_unknown);
+            let uncertain_paste = result.as_ref().is_err_and(|e| e.is::<text::Unconfirmed>());
             let failed = match result {
                 Ok(_) => {
                     *told = false;
@@ -489,7 +495,7 @@ impl Shared {
                 Err(e) if kind == Kind::Release && is_outcome_unknown(&e) => {
                     Some("Couldn't confirm the key was released.".into())
                 }
-                Err(e) if e.is::<text::Unconfirmed>() => Some(e.to_string()),
+                Err(_) if uncertain_paste => Some(PASTE_UNCONFIRMED.into()),
                 Err(e) if is_unanswered(&e) => {
                     Some(format!("terminal input was dropped: {e:#}; the last of it may still arrive"))
                 }
@@ -502,8 +508,8 @@ impl Shared {
                     let capture = self.capture(id.connection);
                     let discarded = lane.discard_queue(id.connection, order, self.is_live(id.connection), capture);
                     // A new press can replace an earlier notice even if nothing was acknowledged.
-                    let notice = if refused_key || uncertain_key {
-                        *told |= uncertain_key;
+                    let notice = if refused_key || uncertain_key || uncertain_paste {
+                        *told |= uncertain_key || uncertain_paste;
                         Some(msg)
                     } else {
                         tell(told, msg)
@@ -537,10 +543,16 @@ impl Shared {
 }
 
 impl Lane {
-    pub(super) fn cancel_text_drop(&self) {
-        if let Busy::TextDrop { commit, .. } = &self.busy {
-            commit.cancel_before_commit();
+    pub(super) fn cancel_text_drop(&mut self) -> bool {
+        let Busy::TextDrop { commit, paste_end } = &mut self.busy else { return false };
+        if !commit.cancel_before_commit() {
+            return false;
         }
+        if let Some(done) = paste_end.take() {
+            let _ = done.send(PasteWrite::Failed);
+        }
+        self.busy = Busy::Idle;
+        true
     }
 
     fn can_queue(&self, size: usize) -> bool {

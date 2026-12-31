@@ -11,7 +11,7 @@ pub(crate) struct Unconfirmed;
 
 impl std::fmt::Display for Unconfirmed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Rex didn't confirm the paste. Check the pane before pasting again.")
+        f.write_str(crate::input::PASTE_UNCONFIRMED)
     }
 }
 
@@ -36,6 +36,7 @@ pub(crate) fn send(
     async move {
         let (forward, reply) = asked?;
         let references = refs(&reply.await?, 1).context("Rex didn't request the paste text")?;
+        ensure!(!commit.cancelled(), "paste cancelled");
         let endpoint = forward.as_deref().unwrap_or_else(|| ctl.attached_address());
         let prepare = async {
             let conn = connect(&ctl, connection, endpoint, at, &references[0]).await?;

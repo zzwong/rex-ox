@@ -87,6 +87,10 @@ async fn failed_paste_never_replays_as_writes_or_releases_a_waiting_enter() {
         ((|_| Some(json!({"error":{"code":"refused", "message":"no paste"}}))) as Answer, false),
     ] {
         let (mut rex, input, mut notices) = fixture(answer).await;
+        if stream {
+            assert!(input.reserve_paste_on_connection(0, "session", "target", false).is_none());
+            assert!(notices.try_recv().is_ok());
+        }
         let mut slot = reserve(&input, true);
         let done = slot.completion();
         input.key_to_block("session", "target", RexKey::named("enter").to_json());
@@ -100,11 +104,52 @@ async fn failed_paste_never_replays_as_writes_or_releases_a_waiting_enter() {
         settled(&input).await;
         let notice = notices.try_recv().unwrap();
         if stream {
-            assert!(notice.contains("didn't confirm"));
+            assert_eq!(notice, crate::input::PASTE_UNCONFIRMED);
         }
         assert_eq!(rex.asked(DROP).len(), 1);
         assert_eq!(rex.asked("data.connect").len(), usize::from(stream));
         assert!(rex.asked("block.method").is_empty() && rex.asked("client.key").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_drop_cannot_discard_fresh_input_on_the_same_lane() {
+    use crate::control::tests::{answer, next_request, serve_one};
+    for switch in [false, true] {
+        let (seen, first) = tokio::sync::oneshot::channel();
+        let (endpoint, server) = serve_one(|mut ws| async move {
+            let drop = next_request(&mut ws).await;
+            assert_eq!(drop["method"], DROP);
+            seen.send(()).unwrap();
+            let fresh = next_request(&mut ws).await;
+            assert_eq!(fresh["payload"]["args"]["data"], "fresh");
+            answer(&mut ws, &drop, json!({"send":[{"item":0,"ref":"retired"}]})).await;
+            answer(&mut ws, &fresh, json!({})).await;
+            let next = next_request(&mut ws).await;
+            assert_eq!(next["payload"]["args"]["data"], "after");
+            answer(&mut ws, &next, json!({})).await;
+            assert!(matches!(ws.next().await.unwrap().unwrap(), Message::Close(_)));
+        })
+        .await;
+        let ctl = Control::connect(&endpoint).await.unwrap().0;
+        let input = TerminalInput::new(ctl.clone(), tokio::runtime::Handle::current(), |msg| panic!("{msg}"));
+        let mut slot = reserve(&input, true);
+        let done = slot.completion();
+        assert!(slot.fill(&"x".repeat(1 << 20)));
+        input.write("session", "target", b"discard");
+        time::timeout(SOON, first).await.unwrap().unwrap();
+        if switch {
+            input.cancel_text_drops();
+        } else {
+            input.set_unavailable(ctl.connection(), ["target".into()].into(), None);
+            input.set_unavailable(ctl.connection(), Default::default(), None);
+        }
+        assert_eq!(done.await.unwrap(), PasteWrite::Failed);
+        input.write("session", "target", b"fresh");
+        input.write("session", "target", b"after");
+        settled(&input).await;
+        ctl.close();
+        time::timeout(SOON, server).await.unwrap().unwrap();
     }
 }
 
