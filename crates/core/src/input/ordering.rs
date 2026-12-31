@@ -60,9 +60,9 @@ impl Shared {
                                 && block.as_ref().is_some_and(|b| unavailable.1.contains(b))
                         });
                         items.iter().any(|item| match item {
-                            Item::Key(key) => key.payload["block_id"]
-                                .as_str()
-                                .map_or(focused_unavailable, |block| unavailable.1.contains(block)),
+                            Item::Key(key) => {
+                                key.block().map_or(focused_unavailable, |block| unavailable.1.contains(block))
+                            }
                             _ => false,
                         })
                     }
@@ -257,7 +257,7 @@ impl Shared {
                     let ready = if stale && release_block.is_none() {
                         Some(false)
                     } else {
-                        key.ready.as_ref().map_or(Some(true), |r| r.get().copied())
+                        key.ready.as_ref().map_or(Some(true), |r| r.send.get().copied())
                     };
                     match ready {
                         None => return,
@@ -277,11 +277,14 @@ impl Shared {
                         return;
                     }
                     let Some(Item::Key(mut key)) = lane.queue.pop_front() else { unreachable!() };
-                    if let Some(block) = release_block {
-                        key.payload["block_id"] = json!(block);
-                    }
                     lane.queued -= KEY_SIZE;
                     order.finish_key(connection, &key);
+                    if let Some(target) = key.paste_target() {
+                        let Some(block) = target.block() else { continue };
+                        key.payload["block_id"] = json!(block);
+                    } else if let Some(block) = release_block {
+                        key.payload["block_id"] = json!(block);
+                    }
                     let kind = key.kind();
                     let press = match key.pair {
                         KeyPair::Release(press) if press.reached_terminal.get() == Some(&false) => continue,

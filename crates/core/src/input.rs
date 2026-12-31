@@ -44,7 +44,8 @@ mod keys;
 mod mouse;
 mod ordering;
 mod paste;
-pub use keys::{DeferredFocusKey, KeyHold, PhysicalKey, QueuedKeyTarget};
+use keys::KeyGate;
+pub use keys::{DeferredFocusKey, KeyHold, PasteKeyTarget, PhysicalKey, QueuedKeyTarget};
 pub use mouse::{MouseHold, MouseRelease, MouseWrite};
 use mouse::{MouseReport, Press as MousePress};
 pub use paste::{PasteReservation, PasteWrite};
@@ -202,7 +203,7 @@ struct QueuedKey {
     payload: Value,
     pair: KeyPair,
     physical: Option<KeyPosition>,
-    ready: Option<Arc<OnceLock<bool>>>,
+    ready: Option<Arc<KeyGate>>,
     submitted: Option<oneshot::Sender<()>>,
     outcome_known: Option<oneshot::Sender<bool>>,
     focus_epoch: Option<u64>,
@@ -224,7 +225,7 @@ struct InputOrder {
 
 impl InputOrder {
     fn enqueue(&mut self, connection: u64, key: &mut QueuedKey) {
-        if key.payload["block_id"].is_null() {
+        if key.payload["block_id"].is_null() && key.paste_target().is_none() {
             let epoch = key.focus_epoch.get_or_insert(self.focus_epoch);
             if let KeyPair::Press(press) = &key.pair {
                 let _ = press.0.focus_epoch.set(*epoch);
@@ -289,7 +290,15 @@ impl Drop for PendingPress {
 }
 
 impl QueuedKey {
-    fn new(payload: Value, pair: KeyPair, code: Option<u32>, ready: Option<Arc<OnceLock<bool>>>) -> Self {
+    fn paste_target(&self) -> Option<&PasteKeyTarget> {
+        self.ready.as_ref()?.paste.as_ref()
+    }
+
+    fn block(&self) -> Option<&str> {
+        self.payload["block_id"].as_str().or_else(|| self.paste_target()?.block())
+    }
+
+    fn new(payload: Value, pair: KeyPair, code: Option<u32>, ready: Option<Arc<KeyGate>>) -> Self {
         Self {
             payload,
             pair,
@@ -415,7 +424,7 @@ impl TerminalInput {
                 && lane.queue.iter().any(|item| {
                     matches!(item, Item::Key(key) if key.focus_epoch == Some(epoch)
                     && item.is_waiting_input()
-                    && !key.ready.as_ref().is_some_and(|ready| ready.get() == Some(&false)))
+                    && !key.ready.as_ref().is_some_and(|ready| ready.send.get() == Some(&false)))
                 })
         });
         drop(state);
@@ -456,7 +465,7 @@ impl TerminalInput {
                         *c == connection && s == session && block.as_ref().is_some_and(|b| unavailable.1.contains(b))
                     });
                     let addressed = |item: &Item| match item {
-                        Item::Key(key) => match key.payload["block_id"].as_str() {
+                        Item::Key(key) => match key.block() {
                             Some(block) => newly.contains(block),
                             None => focused_unavailable,
                         },
@@ -499,7 +508,7 @@ impl TerminalInput {
             if lane_session != session {
                 continue;
             }
-            let addressed = |item: &Item| matches!(item, Item::Key(key) if key.payload["block_id"].is_null());
+            let addressed = |item: &Item| matches!(item, Item::Key(key) if key.block().is_none());
             if lane.queue.iter().any(addressed) {
                 let (dropped, kept): (VecDeque<Item>, VecDeque<Item>) =
                     std::mem::take(&mut lane.queue).into_iter().partition(addressed);
@@ -713,7 +722,27 @@ impl TerminalInput {
         physical: Option<PhysicalKey>,
         defer: bool,
     ) -> (Option<DeferredFocusKey>, Option<KeyHold>) {
-        self.ordered_key(connection, session_id, focus_key_payload(session_id, key, prefix), physical, defer)
+        self.ordered_key(
+            connection,
+            session_id,
+            focus_key_payload(session_id, key, prefix),
+            physical,
+            defer.then(KeyGate::default),
+        )
+    }
+
+    /// Reserve the key's order now. Without a confirmed paste address the key is discarded.
+    pub fn key_after_paste(
+        &self,
+        connection: u64,
+        session_id: &str,
+        target: PasteKeyTarget,
+        key: Value,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+    ) -> (Option<DeferredFocusKey>, Option<KeyHold>) {
+        let gate = KeyGate { paste: Some(target), ..Default::default() };
+        self.ordered_key(connection, session_id, focus_key_payload(session_id, key, prefix), physical, Some(gate))
     }
 
     /// An explicitly addressed key shares the same ordering as focus-routed keys.
@@ -740,7 +769,7 @@ impl TerminalInput {
     ) -> (Option<DeferredFocusKey>, Option<KeyHold>) {
         let mut payload = focus_key_payload(session_id, key, prefix);
         payload["block_id"] = json!(block);
-        self.ordered_key(connection, session_id, payload, physical, true)
+        self.ordered_key(connection, session_id, payload, physical, Some(KeyGate::default()))
     }
 
     /// A forwarded binding can run server code. Its caller can wait for the reply,
@@ -757,7 +786,7 @@ impl TerminalInput {
         let mut payload = focus_key_payload(session, key, prefix);
         let addressed = Some(block.to_owned());
         payload["block_id"] = json!(block);
-        let ready = Arc::new(OnceLock::new());
+        let ready = Arc::new(KeyGate::default());
         let (done, reply) = oneshot::channel();
         let mut key = QueuedKey::new(payload, KeyPair::None, None, Some(ready.clone()));
         key.outcome_known = Some(done);
@@ -781,11 +810,11 @@ impl TerminalInput {
         session_id: &str,
         payload: Value,
         physical: Option<PhysicalKey>,
-        defer: bool,
+        gate: Option<KeyGate>,
     ) -> (Option<DeferredFocusKey>, Option<KeyHold>) {
         let lane = LaneId::focus(connection, session_id);
         let (sent, mut submitted) = oneshot::channel();
-        let ready = defer.then(|| Arc::new(OnceLock::new()));
+        let ready = gate.map(Arc::new);
         let addressed = payload["block_id"].as_str().map(str::to_owned);
         let hold = self.submit_key(lane.clone(), session_id, payload, physical, ready.clone(), Some(sent));
         let pending = matches!(submitted.try_recv(), Err(oneshot::error::TryRecvError::Empty));
@@ -854,7 +883,7 @@ impl TerminalInput {
         session: &str,
         payload: Value,
         physical: Option<PhysicalKey>,
-        ready: Option<Arc<OnceLock<bool>>>,
+        ready: Option<Arc<KeyGate>>,
         submitted: Option<oneshot::Sender<()>>,
     ) -> Option<KeyHold> {
         let press = physical.filter(|physical| physical.pair_release).map(|p| {
