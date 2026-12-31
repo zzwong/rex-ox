@@ -233,6 +233,7 @@ impl Workspace {
             self.file_transfer.earlier = Some(failure);
         }
         let id = self.start_job(target.pane.connection, label, seen, commit.clone(), task, cx);
+        self.track_progress(id, None, cx);
         self.file_transfer.quiet = Some(id);
         cx.spawn(async move |this, cx| {
             let Ok(plan) = plan.await else { return };

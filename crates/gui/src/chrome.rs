@@ -113,8 +113,8 @@ impl Render for Workspace {
             self.cancel_tiled_drag();
         }
         self.validate_ready_export();
+        self.validate_file_drag();
         if self.surface.file_drag.is_some() {
-            self.validate_file_drag();
             // Rex Ox takes no paste for a view it hasn't painted yet.
             cx.defer_in(window, |ws, _, cx| ws.settle_file_drag(cx));
         }

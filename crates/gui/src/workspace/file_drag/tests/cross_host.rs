@@ -173,6 +173,20 @@ fn the_shell_gets_one_pathless_batch_only_after_both_sources_finish() {
 }
 
 #[::core::prelude::v1::test]
+fn a_new_folder_in_the_receiving_browser_stops_a_stalled_read() {
+    with_lab("cross_host::a_new_folder_in_the_receiving_browser_stops_a_stalled_read", API_REVISION, |lab| {
+        lab.guests(&[2]);
+        let at = lab.carry_to("other", NOTES, selection());
+        lab.input([up(at)]);
+        let _pending = lab.stream_ref("files", "drag:one");
+        lab.feed("other", "\x1b[H~/Different folder\x1b[K");
+        lab.settle();
+        lab.quiet();
+        assert!(!lab.ws(|ws, _| ws.test_transfer_running()));
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_cancel_bad_source_or_changed_destination_never_starts_the_drop() {
     with_lab("cross_host::a_cancel_bad_source_or_changed_destination_never_starts_the_drop", API_REVISION, |lab| {
         lab.guests(&[1]);

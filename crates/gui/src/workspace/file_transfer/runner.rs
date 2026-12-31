@@ -82,6 +82,10 @@ impl Workspace {
             What::Upload { plan, .. } => plan.counts.size,
             What::Download { .. } | What::Export(_) => 0,
         };
+        let export = match &what {
+            What::Export(download) => Some(download.clone()),
+            _ => None,
+        };
         let start = Progress { phase: Phase::Preparing, done: 0, total };
         let (tx, rx) = watch::channel(start);
         let connection = binding.connection;
@@ -150,7 +154,8 @@ impl Workspace {
                 result
             }
         });
-        self.start_job(connection, label, rx, commit, task, cx);
+        let id = self.start_job(connection, label, rx, commit, task, cx);
+        self.track_progress(id, export, cx);
     }
 
     pub(super) fn start_job(
@@ -183,11 +188,20 @@ impl Workspace {
             });
         })
         .detach();
+        cx.notify();
+        id
+    }
+
+    pub(super) fn track_progress(&self, id: u64, export: Option<ExportDownload>, cx: &mut Context<Self>) {
+        let window = self.surface.window_handle.downcast::<Self>().expect("workspace window");
         cx.spawn(async move |_, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let running = cx.update(|cx| {
                     window.update(cx, |ws, window, cx| {
+                        if ws.file_transfer.is_running(id) && export.as_ref().is_some_and(|d| !d.current(ws)) {
+                            ws.stop_transfer(false, cx);
+                        }
                         let running = ws.transfer_tick(id, cx);
                         ws.sync_upload_palette(window, cx);
                         running
@@ -199,8 +213,6 @@ impl Workspace {
             }
         })
         .detach();
-        cx.notify();
-        id
     }
 
     /// Reports a transfer that failed before it could be confirmed, on the

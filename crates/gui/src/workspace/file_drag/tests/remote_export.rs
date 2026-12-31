@@ -188,6 +188,18 @@ fn cancel_is_the_default_and_a_changed_row_cannot_start_a_download() {
 }
 
 #[::core::prelude::v1::test]
+fn a_replaced_browser_cancels_a_stalled_download() {
+    remote("a_replaced_browser_cancels_a_stalled_download", |lab| {
+        let _pending = start(lab, false);
+        lab.reopen("files");
+        lab.app.advance_clock(Duration::from_secs(1));
+        lab.quiet();
+        assert!(!lab.ws(|ws, _| ws.test_transfer_running()));
+        assert!(stage_dirs().is_empty());
+    });
+}
+
+#[::core::prelude::v1::test]
 fn cancellation_or_interruption_disposes_of_partial_copies() {
     remote("cancellation_or_interruption_disposes_of_partial_copies", |lab| {
         let late = start(lab, false);
