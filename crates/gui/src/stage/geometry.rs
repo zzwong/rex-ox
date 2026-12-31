@@ -102,7 +102,7 @@ impl GridView {
         self.hit_cell(term, at)
     }
 
-    pub(super) fn link_cell_is_current(self, term: &Term, row: i32) -> bool {
+    pub(crate) fn link_cell_is_current(self, term: &Term, row: i32) -> bool {
         self.link_view.is_some_and(|view| view.is_current(term, self.fraction > 0.0, row))
     }
 

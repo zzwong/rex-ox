@@ -113,14 +113,46 @@ fn a_guest_browser_copies_to_the_release_browser_and_keeps_focus() {
     });
 }
 
+fn two_items() -> Value {
+    let mut answer = selection();
+    answer["items"].as_array_mut().unwrap().push(json!({"kind":"directory", "name":"fixtures",
+        "path":"/lab/Field notes/fixtures", "ref":"drag:two"}));
+    answer
+}
+
+#[::core::prelude::v1::test]
+fn a_secondary_row_replaced_by_a_link_before_release_blocks_the_batch() {
+    with_lab("cross_host::a_secondary_row_replaced_by_a_link_before_release_blocks_the_batch", 69, |lab| {
+        lab.guests(&[1]);
+        let at = lab.carry(NOTES, two_items());
+        lab.stream(
+            "files",
+            DataMsg::Chunk { block: "files".into(), bytes: "\x1b[2;1H  \u{f0c1} fixtures → elsewhere\x1b[K".into() },
+        );
+        lab.input([up(at)]);
+        lab.quiet();
+        assert!(!lab.ws(|ws, _| ws.test_transfer_running()));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn retiring_a_copy_stops_the_pending_read_before_the_next_item() {
+    with_lab("cross_host::retiring_a_copy_stops_the_pending_read_before_the_next_item", 69, |lab| {
+        lab.guests(&[1]);
+        let at = lab.carry(NOTES, two_items());
+        lab.input([up(at)]);
+        let _pending = lab.stream_ref("files", "drag:one");
+        lab.ws(|ws, _| ws.retire_pane_gestures(|block| block == "shell"));
+        lab.quiet();
+        assert!(!lab.ws(|ws, _| ws.test_transfer_running()));
+    });
+}
+
 #[::core::prelude::v1::test]
 fn the_shell_gets_one_pathless_batch_only_after_both_sources_finish() {
     with_lab("cross_host::the_shell_gets_one_pathless_batch_only_after_both_sources_finish", 69, |lab| {
         lab.guests(&[1]);
-        let mut answer = selection();
-        answer["items"].as_array_mut().unwrap().push(json!({"kind":"directory", "name":"fixtures",
-            "path":"/lab/Field notes/fixtures", "ref":"drag:two"}));
-        let at = lab.carry(NOTES, answer);
+        let at = lab.carry(NOTES, two_items());
         lab.input([up(at)]);
         let first = lab.stream_ref("files", "drag:one");
         lab.deliver(first, "notes.md", Kind::File, 1000);
@@ -167,7 +199,9 @@ fn a_cancel_bad_source_or_changed_destination_never_starts_the_drop() {
                         7 => lab.ws(|ws, _| ws.retire_pane_gestures(|block| block == "files")),
                         _ => lab.ws(|ws, _| ws.retire_pane_gestures(|block| block == "shell")),
                     }
-                    lab.deliver(stream, "notes.md", Kind::File, 1000);
+                    // Retirement must finish the job even if the source sends nothing else.
+                    lab.quiet();
+                    drop(stream);
                 }
             }
             lab.quiet();

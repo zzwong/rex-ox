@@ -17,6 +17,7 @@ pub(super) struct Read {
     session: String,
     source: String,
     items: Vec<browser::Item>,
+    retirement: watch::Receiver<bool>,
 }
 
 impl Workspace {
@@ -38,6 +39,7 @@ impl Workspace {
             server: pane.server.clone(),
             session: pane.session.clone(),
             source: guard.source().into(),
+            retirement: guard.retirement(),
             items,
         };
         self.run_drop_job(target, names, Input::Browser(Box::new(read)), Some(guard), cx);
@@ -46,7 +48,7 @@ impl Workspace {
 
 impl Read {
     pub(super) async fn prepare(
-        self,
+        mut self,
         commit: &TransferCommit,
         progress: &watch::Sender<Progress>,
     ) -> Result<(DropPlan, Arc<TempDir>)> {
@@ -66,10 +68,13 @@ impl Read {
             };
             let dir = scratch.path().join(paths.len().to_string());
             std::fs::create_dir(&dir)?;
-            let downloaded = browser::stage_after(source, &item, &dir, &mut batch, commit, |reading| {
-                progress.send_modify(|p| p.done = size + reading.done);
-            })
-            .await?;
+            let downloaded = tokio::select! {
+                biased;
+                _ = self.retirement.changed() => anyhow::bail!("the source or destination changed"),
+                result = browser::stage_after(source, &item, &dir, &mut batch, commit, |reading| {
+                    progress.send_modify(|p| p.done = size + reading.done);
+                }) => result?,
+            };
             size += downloaded.counts.size;
             paths.push(downloaded.path);
         }

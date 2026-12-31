@@ -1,6 +1,8 @@
 //! The release binds both machines. A delayed answer may not turn insertion into a copy or vice versa.
 
-use std::{cell::Cell, collections::HashSet, rc::Rc};
+use std::{collections::HashSet, rc::Rc};
+
+use tokio::sync::watch;
 
 use rex_core::{fs_transfer::browser::Item, revision::BROWSER_COPY, terminal_drop::Destination};
 
@@ -83,7 +85,7 @@ pub(super) struct Release {
 pub(in crate::workspace) struct CopyGuard {
     source: FileTarget,
     target: Rc<FileTarget>,
-    retired: Cell<bool>,
+    retired: watch::Sender<bool>,
     machine: Machine,
     grid: (u64, u64),
     route: Route,
@@ -95,16 +97,20 @@ impl CopyGuard {
         &self.source.pane.block
     }
 
+    pub(in crate::workspace) fn retirement(&self) -> watch::Receiver<bool> {
+        self.retired.subscribe()
+    }
+
     pub(super) fn retire_removed(&self, removed: impl Fn(&str) -> bool) {
         if removed(self.source()) || removed(&self.target.pane.block) {
-            self.retired.set(true);
+            self.retired.send_replace(true);
         }
     }
 
     pub(in crate::workspace) fn current(&self, ws: &Workspace) -> bool {
         let source = self.source();
         let block = &self.target.pane.block;
-        !self.retired.get()
+        !*self.retired.borrow()
             && self.source.is_current_drop(ws)
             && self.target.is_current_drop(ws)
             && ws.snapshot().block(source).is_some_and(|row| {
@@ -132,7 +138,7 @@ impl Workspace {
         if let Some(copy) = self.file_transfer.inspecting_copy.upgrade()
             && !copy.current(self)
         {
-            copy.retired.set(true);
+            copy.retired.send_replace(true);
         }
     }
 
@@ -171,6 +177,19 @@ impl Workspace {
         items.iter().map(Item::parse).collect()
     }
 
+    fn copy_rows_current(&self, block: &str, files: &[Dragged]) -> bool {
+        let Some(grid) = self.surface.painted_grids.get(block) else { return false };
+        let Some(term) = self.terminals.get(block) else { return false };
+        let Some(rows) = term.pane.terminal().and_then(|t| t.rows().ok()) else { return false };
+        grid.listed_folder_current(term)
+            && files.iter().all(|file| {
+                (1..rows).any(|line| {
+                    self.browser_rows(block, line).is_some_and(|row| exact_row(&row.pressed, file))
+                        && grid.link_cell_is_current(term, i32::from(line))
+                })
+            })
+    }
+
     pub(super) fn finish_file_release(&mut self, drag: FileDrag, cx: &mut Context<Self>) {
         let Phase::Released { at, release } = drag.phase else { return };
         let Release { target, route } = *release;
@@ -186,7 +205,8 @@ impl Workspace {
                     }
                 }
                 Route::Copy { destination, .. } => {
-                    let Some(items) = drag.contents else {
+                    let Some(items) = drag.contents.filter(|_| self.copy_rows_current(&drag.source.pane.block, &files))
+                    else {
                         return self.file_drag_notice("Can’t verify the file or folder. Nothing copied.", cx);
                     };
                     if destination == Destination::Browser && items.len() != 1 {
@@ -197,7 +217,7 @@ impl Workspace {
                     let guard = CopyGuard {
                         source: drag.source,
                         target: target.clone(),
-                        retired: Cell::new(false),
+                        retired: watch::channel(false).0,
                         machine: drag.machine,
                         grid: drag.grid,
                         route,
