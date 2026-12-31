@@ -563,6 +563,7 @@ impl Workspace {
             &target.block,
             bracketed,
         )?;
+        reservation.allow_text_drop(self.snapshot().block(&target.block));
         if let Some(started) = started {
             started.send(TextWrite { block: target.block.clone(), outcome: reservation.completion() }).ok()?;
         }
@@ -573,10 +574,11 @@ impl Workspace {
     pub(super) fn send_pane_paste(
         &mut self,
         target: &PasteTarget,
-        reservation: PasteReservation,
+        mut reservation: PasteReservation,
         text: &str,
         cx: &mut Context<Self>,
     ) -> bool {
+        reservation.allow_text_drop(self.snapshot().block(&target.block));
         let sent = target.is_current(self) && reservation.fill(text);
         if sent {
             // Only accepted terminal input may end Copy Mode and clear its selection.

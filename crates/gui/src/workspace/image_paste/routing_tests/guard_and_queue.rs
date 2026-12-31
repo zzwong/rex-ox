@@ -182,6 +182,90 @@ fn paste_guard(name: &'static str, choice: Option<&'static str>) {
 }
 
 #[::core::prelude::v1::test]
+fn delayed_large_paste_rechecks_brackets_before_skipping_approval() {
+    let name = "delayed_large_paste_rechecks_brackets_before_skipping_approval";
+    crate::workspace::tests::with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+        let mut peer = Peer::new();
+        let (send, receive) = oneshot::channel();
+        workspace
+            .update(cx, |ws, window, cx| {
+                peer.install(ws);
+                let mut view = ws.snapshot().raw().clone();
+                let block = &mut view["windows"][0]["layers"][0]["blocks"][0];
+                block["creator_name"] = json!("com.superlogical.terminal");
+                block["drop"] = json!(["text/plain"]);
+                crate::workspace::tests::show_test_snapshot(ws, view);
+                install_test_mirror(ws, A, Pane::for_terminal(Terminal::new(Options::default()).unwrap()).unwrap());
+                crate::workspace::tests::feed_test_terminal(ws, A, b"\x1b[?2004h");
+                fake_reader(cx, [Selection::Text(fake_source(receive))]);
+                ws.command_in(Command::Paste, window, cx);
+                crate::workspace::tests::feed_test_terminal(ws, A, b"\x1b[?2004l");
+            })
+            .unwrap();
+        send.send(Ok(("x".repeat(1 << 20) + "\n").into_bytes())).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = cx.debug_bounds("cancel-paste").unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        peer.expect_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn large_clipboard_drop_waits_for_approval_and_keeps_the_original_target() {
+    let name = "large_clipboard_drop_waits_for_approval_and_keeps_the_original_target";
+    crate::workspace::tests::with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+        let mut peer = Peer::new();
+        workspace
+            .update(cx, |ws, _, _| {
+                peer.install(ws);
+                let mut view = ws.snapshot().raw().clone();
+                let block = &mut view["windows"][0]["layers"][0]["blocks"][0];
+                block["creator_name"] = json!("com.superlogical.terminal");
+                block["drop"] = json!(["text/plain"]);
+                crate::workspace::tests::show_test_snapshot(ws, view);
+                install_test_mirror(ws, A, Pane::for_terminal(Terminal::new(Options::default()).unwrap()).unwrap());
+            })
+            .unwrap();
+        for choice in ["cancel-paste", "confirm-paste"] {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let text = "é".repeat(1 << 19) + "\r\n";
+                    fake_reader(cx, [Selection::CapturedText(Ok(text))]);
+                    ws.command_in(Command::Paste, window, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            if choice == "confirm-paste" {
+                workspace
+                    .update(cx, |ws, _, _| {
+                        let mut view = ws.snapshot().raw().clone();
+                        view["windows"][0]["focused_block_id"] = json!(B);
+                        crate::workspace::tests::show_test_snapshot(ws, view);
+                    })
+                    .unwrap();
+            }
+            peer.expect_quiet();
+            let at = cx.debug_bounds(choice).unwrap().center();
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+            if choice == "cancel-paste" {
+                peer.expect_quiet();
+            }
+        }
+        let request = peer.request("com.superlogical.terminal.drop");
+        assert_eq!(
+            request["payload"],
+            json!({"session_id": SESSION, "block_id": A,
+            "args": {"items": [{"kind": "data", "mime": "text/plain", "size": 1_048_577}]}})
+        );
+        peer.expect_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn queued_paste_uses_its_own_selection() {
     held_write_then_paste("queued_paste_uses_its_own_selection", HeldWrite::Readable);
 }

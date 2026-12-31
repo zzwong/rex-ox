@@ -7,7 +7,7 @@ use crate::{
     theme::{Theme, color},
 };
 
-const DETAIL: &str = "Bracketed paste was off when you started this paste. A line break can run a command.";
+const DETAIL: &str = "Bracketed paste is off. A line break can run a command.";
 const PASTE: usize = 1;
 
 impl Workspace {
@@ -18,6 +18,13 @@ impl Workspace {
         text: String,
         cx: &mut Context<Self>,
     ) {
+        let reservation = if self.settings.confirm_multiline_paste && reservation.recheck_brackets(&text) {
+            let Some(term) = self.terminals.get(&target.block) else { return };
+            let Some(slot) = reservation.with_current_mode(&term.pane) else { return };
+            slot
+        } else {
+            reservation
+        };
         let warning =
             self.settings.confirm_multiline_paste.then(|| paste::warning(&text, reservation.bracketed())).flatten();
         let Some(warning) = warning else {
