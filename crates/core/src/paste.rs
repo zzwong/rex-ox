@@ -1,13 +1,22 @@
 //! Splitting text for `write` requests by the server's message limit.
 //!
 //! The server closes a connection that sends a message over
-//! `limits.max_message_bytes`, so a large paste goes as several `write`
-//! calls. [`crate::input`] sends them, one at a time and in order.
+//! `limits.max_message_bytes`. When a paste can't use a terminal text drop,
+//! [`crate::input`] sends its `write` requests one at a time and in order.
 //!
 //! [`warning`] describes what an unbracketed paste carries that the
 //! program could act on, so a client can ask before typing it.
 
-use crate::control::Control;
+use crate::{control::Control, revision, view::Block};
+
+pub const TEXT_DROP_LIMIT: usize = 2 << 20;
+
+/// The terminal creator's drop method is qualified by pin, but each pane advertises its own item types.
+pub fn accepts_text_drop(ctl: &Control, connection: u64, row: Block<'_>) -> bool {
+    ctl.info_on_connection(connection).is_ok_and(|info| revision::TERMINAL_TEXT_DROP.contains(info.revision))
+        && row.creator() == Some("com.superlogical.terminal")
+        && row.raw()["drop"].as_array().is_some_and(|kinds| kinds.iter().any(|kind| kind == "text/plain"))
+}
 
 const START: &str = "\x1b[200~";
 const END: &str = "\x1b[201~";

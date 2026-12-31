@@ -34,8 +34,10 @@ use tokio::{runtime::Handle, sync::oneshot};
 
 use crate::{
     control::{Control, is_not_submitted, is_outcome_unknown, is_unanswered, rpc_error_code},
+    fs_transfer::TransferCommit,
     pane::Pane,
     paste::{budget, encoded_len, pieces, split_text},
+    terminal_drop::text,
 };
 
 mod keys;
@@ -87,7 +89,7 @@ impl InputFailure {
     fn classify(error: &anyhow::Error) -> Self {
         if is_unanswered(error) {
             Self::Deadline
-        } else if is_outcome_unknown(error) {
+        } else if is_outcome_unknown(error) || error.is::<text::Unconfirmed>() {
             Self::ReplyLost
         } else if rpc_error_code(error).is_some() {
             Self::Refused
@@ -167,6 +169,7 @@ struct Lane {
 enum Busy {
     Idle,
     Write { paste_end: Option<oneshot::Sender<PasteWrite>>, mouse_press: Option<Arc<MousePress>> },
+    TextDrop { paste_end: Option<oneshot::Sender<PasteWrite>>, commit: Arc<TransferCommit> },
     Keys(usize),
 }
 
@@ -179,6 +182,10 @@ enum Item {
         len: usize,
         paste_end: Option<oneshot::Sender<PasteWrite>>,
         receipt: Option<oneshot::Sender<()>>,
+    },
+    TextDrop {
+        text: String,
+        paste_end: Option<oneshot::Sender<PasteWrite>>,
     },
     Key(QueuedKey),
     Mouse(MouseReport),
@@ -307,6 +314,7 @@ impl Item {
     fn size(&self) -> usize {
         match self {
             Self::Bytes { bytes, .. } => bytes.len(),
+            Self::TextDrop { text, .. } => text.len(),
             Self::Key(_) => KEY_SIZE,
             Self::Mouse(report) => RESERVATION_SIZE + report.bytes().len(),
             Self::ReservedPaste { .. } | Self::Fence(_) => RESERVATION_SIZE,
@@ -372,6 +380,9 @@ impl TerminalInput {
     pub fn close(&self) {
         let mut state = self.shared.state.lock().unwrap();
         state.closed = true;
+        for lane in state.lanes.values() {
+            lane.cancel_text_drop();
+        }
         state.lanes.clear();
         state.order = InputOrder::default();
     }
@@ -421,6 +432,7 @@ impl TerminalInput {
         for (id, lane) in lanes.iter_mut().filter(|(id, _)| id.connection == connection) {
             match &id.target {
                 LaneTarget::Block(block) if newly.contains(block) => {
+                    lane.cancel_text_drop();
                     lane.discard_queue(connection, order, true, None);
                 }
                 LaneTarget::Block(_) => {}
@@ -596,6 +608,7 @@ impl TerminalInput {
             slot: Some(slot),
             bracketed,
             budget,
+            text_drop: false,
             finished: Some(receipt),
         })
     }

@@ -15,6 +15,8 @@ use crate::{
     fs_transfer::{OverLimit, local::tests::scratch, tar},
 };
 
+mod paste;
+
 /// Larger than the socket buffers, so an item the server doesn't read can't finish.
 const BULK: usize = 16 << 20;
 const SOON: Duration = Duration::from_secs(10);
@@ -114,6 +116,7 @@ async fn control(mut ws: PeerWs, answer: Answer, seen: Arc<Mutex<Vec<(String, Va
         seen.lock().unwrap().push((method.clone(), payload.clone()));
         let result = match method.as_str() {
             DROP => answer(&payload),
+            "block.method" | "client.key" => Some(json!({"payload": {}})),
             "data.connect" => {
                 let item: u8 = payload["data_ref_id"].as_str().unwrap()["ref-".len()..].parse().unwrap();
                 Some(json!({"payload": {"ticket": URL_SAFE_NO_PAD.encode([item; 16])}}))
