@@ -315,7 +315,7 @@ Rex Ox runs on Wayland and X11. With stable **Rex Server 1.0.1**, it uses **r31*
 | r51 | [Drop up to 256 files and folders on a remote pane](docs/desktop-app.md#drops-on-a-remote-pane) |
 | r55 | Drag from the file browser [into a shell in the same tab](docs/desktop-app.md#dragging-a-path-from-the-file-browser) or [copy one verified local file into another app](docs/file-drag-export.md) |
 | r67 | **[Direct terminal connections](docs/rex-api-compatibility.md#guest-terminal-streams)** for remote output, off by default. Input still goes through the workspace server. |
-| r69 | [Shortcuts specific to a pane type](docs/rex-api-compatibility.md#block-keys-from-r69) |
+| r69 | [Shortcuts specific to a pane type](docs/rex-api-compatibility.md#block-keys-from-r69) and [file browser copies between hosts](docs/desktop-app.md#copying-to-another-host) |
 | r74 | See which tab and pane asked a question when the server identifies both |
 
 See [Rex API compatibility](docs/rex-api-compatibility.md) for tested server builds and revision details. For Linux prerequisites, see [Installing and building](docs/building.md).

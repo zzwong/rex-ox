@@ -122,6 +122,11 @@ impl GridView {
         })
     }
 
+    /// A drop into the open folder depends on the painted first line, not the row under the pointer.
+    pub(crate) fn listed_folder_current(self, term: &Term) -> bool {
+        !self.projected && self.fraction == 0.0 && self.link_cell_is_current(term, 0)
+    }
+
     /// The cell a report names, if the first line and that row still show what was painted.
     pub(crate) fn listed_cell(self, term: &Term, at: Point<Pixels>) -> Option<(u16, u16)> {
         let (x, y) = self.report_hit(at)?.cells;

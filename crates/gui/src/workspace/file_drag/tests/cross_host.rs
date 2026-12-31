@@ -78,7 +78,7 @@ impl Lab<'_> {
 
 #[::core::prelude::v1::test]
 fn a_guest_browser_copies_to_the_release_browser_and_keeps_focus() {
-    with_lab("guest_browser_copy", API_REVISION, |lab| {
+    with_lab("cross_host::a_guest_browser_copies_to_the_release_browser_and_keeps_focus", API_REVISION, |lab| {
         lab.guests(&[0]);
         let at = lab.carry_to("other", NOTES, selection());
         lab.input([up(at)]);
@@ -115,7 +115,7 @@ fn a_guest_browser_copies_to_the_release_browser_and_keeps_focus() {
 
 #[::core::prelude::v1::test]
 fn the_shell_gets_one_pathless_batch_only_after_both_sources_finish() {
-    with_lab("batch_to_guest_shell", 69, |lab| {
+    with_lab("cross_host::the_shell_gets_one_pathless_batch_only_after_both_sources_finish", 69, |lab| {
         lab.guests(&[1]);
         let mut answer = selection();
         answer["items"].as_array_mut().unwrap().push(json!({"kind":"directory", "name":"fixtures",
@@ -142,7 +142,7 @@ fn the_shell_gets_one_pathless_batch_only_after_both_sources_finish() {
 
 #[::core::prelude::v1::test]
 fn a_cancel_bad_source_or_changed_destination_never_starts_the_drop() {
-    with_lab("guard_guest_shell", API_REVISION, |lab| {
+    with_lab("cross_host::a_cancel_bad_source_or_changed_destination_never_starts_the_drop", API_REVISION, |lab| {
         lab.guests(&[1]);
         for case in 0..9 {
             let at = lab.carry(NOTES, selection());
@@ -178,7 +178,7 @@ fn a_cancel_bad_source_or_changed_destination_never_starts_the_drop() {
 
 #[::core::prelude::v1::test]
 fn ambiguous_or_unscoped_browser_sources_never_leave_the_host() {
-    with_lab("unsafe_browser_copy", API_REVISION, |lab| {
+    with_lab("cross_host::ambiguous_or_unscoped_browser_sources_never_leave_the_host", API_REVISION, |lab| {
         lab.guests(&[1]);
         for (line, answer) in [
             (NOTES, items(&["notes.md"])),
@@ -202,24 +202,28 @@ fn ambiguous_or_unscoped_browser_sources_never_leave_the_host() {
 
 #[::core::prelude::v1::test]
 fn a_folder_changed_before_paint_or_an_ambiguous_name_cannot_start_a_copy() {
-    with_lab("stale_copy_target", API_REVISION, |lab| {
-        lab.guests(&[2]);
-        let at = lab.carry_to("other", NOTES, selection());
-        lab.feed("other", "\x1b[H~/Another folder");
-        lab.input([up(at)]);
-        lab.quiet();
-        lab.feed("files", "\x1b[3;1H  \u{f016} notes.md  one two three four five\x1b[K");
-        lab.settle();
-        let at = lab.carry_to("other", NOTES, selection());
-        lab.input([up(at)]);
-        lab.quiet();
-        assert!(lab.notice().unwrap().contains("Nothing copied"));
-    });
+    with_lab(
+        "cross_host::a_folder_changed_before_paint_or_an_ambiguous_name_cannot_start_a_copy",
+        API_REVISION,
+        |lab| {
+            lab.guests(&[2]);
+            let at = lab.carry_to("other", NOTES, selection());
+            lab.feed("other", "\x1b[H~/Another folder");
+            lab.input([up(at)]);
+            lab.quiet();
+            lab.feed("files", "\x1b[3;1H  \u{f016} notes.md  one two three four five\x1b[K");
+            lab.settle();
+            let at = lab.carry_to("other", NOTES, selection());
+            lab.input([up(at)]);
+            lab.quiet();
+            assert!(lab.notice().unwrap().contains("Nothing copied"));
+        },
+    );
 }
 
 #[::core::prelude::v1::test]
 fn a_competing_drop_cannot_replace_the_copy_or_retry_a_lost_receipt() {
-    with_lab("copy_lost_receipt", API_REVISION, |lab| {
+    with_lab("cross_host::a_competing_drop_cannot_replace_the_copy_or_retry_a_lost_receipt", API_REVISION, |lab| {
         lab.guests(&[1, 2]);
         let target = lab.carry_to("other", NOTES, selection());
         lab.input([up(target)]);
@@ -247,8 +251,19 @@ fn a_competing_drop_cannot_replace_the_copy_or_retry_a_lost_receipt() {
 }
 
 #[::core::prelude::v1::test]
+fn an_older_pin_never_opens_the_source_ref() {
+    with_lab("cross_host::an_older_pin_never_opens_the_source_ref", 68, |lab| {
+        lab.guests(&[1]);
+        let at = lab.carry(NOTES, selection());
+        lab.input([up(at)]);
+        lab.quiet();
+        assert!(!lab.ws(|ws, _| ws.test_transfer_running()));
+    });
+}
+
+#[::core::prelude::v1::test]
 fn two_panes_on_the_same_guest_still_insert_the_path() {
-    with_lab("same_guest_path", API_REVISION, |lab| {
+    with_lab("cross_host::two_panes_on_the_same_guest_still_insert_the_path", API_REVISION, |lab| {
         lab.guests(&[0, 1]);
         let at = lab.carry(NOTES, selection());
         lab.input([up(at)]);

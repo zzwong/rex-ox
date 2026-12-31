@@ -2,11 +2,9 @@
 
 use std::{cell::Cell, collections::HashSet, rc::Rc};
 
-use rex_core::{fs_transfer::browser::Item, terminal_drop::Destination};
+use rex_core::{fs_transfer::browser::Item, revision::BROWSER_COPY, terminal_drop::Destination};
 
 use super::*;
-
-const COPY_REVISION: u64 = 69;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Machine {
@@ -22,7 +20,9 @@ impl Machine {
         let guest = match &raw["host"] {
             Value::Null if id == workspace => None,
             Value::String(record)
-                if id != workspace && !record.trim().is_empty() && ws.current_control_revision()? >= COPY_REVISION =>
+                if id != workspace
+                    && !record.trim().is_empty()
+                    && BROWSER_COPY.contains(ws.current_control_revision()?) =>
             {
                 Some(record.clone())
             }

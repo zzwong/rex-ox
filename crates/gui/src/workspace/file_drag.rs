@@ -634,9 +634,10 @@ impl Workspace {
             |f| header::bar(float_drawn_bounds(f, &self.surface.painted, Point::default())).contains(&at),
         );
         let bounds = self.painted_bounds(&block).filter(|_| !on_header && self.file_pane_ready(&block, false))?;
-        if self.snapshot().block(&block)?.raw()["flavor"] == FILE_BROWSER {
-            // A browser's open folder may have changed since its last paint.
-            self.surface.painted_grids.get(&block)?.listed_cell(self.terminals.get(&block)?, at)?;
+        if self.snapshot().block(&block)?.raw()["flavor"] == FILE_BROWSER
+            && !self.surface.painted_grids.get(&block)?.listed_folder_current(self.terminals.get(&block)?)
+        {
+            return None;
         }
         Some((block, bounds))
     }

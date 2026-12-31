@@ -97,11 +97,10 @@ fn with_peer(name: &str, revision: u64, local: bool, test: impl FnOnce(&mut Lab<
         });
         let (tx, msgs) = mpsc::unbounded_channel();
         app.update(|cx| {
-            if local {
-                window.update(cx, |_, window, cx| {
-                    window.replace_root(cx, |window, cx| test_workspace_root_at(rt.handle(), &endpoint, window, cx));
-                }).unwrap();
-            }
+            // Data streams must open on the same synthetic endpoint as the control connection.
+            window.update(cx, |_, window, cx| {
+                window.replace_root(cx, |window, cx| test_workspace_root_at(rt.handle(), &endpoint, window, cx));
+            }).unwrap();
             window
                 .update(cx, |ws, window, cx| {
                     if local {

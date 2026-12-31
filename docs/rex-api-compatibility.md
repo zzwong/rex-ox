@@ -1135,8 +1135,9 @@ ID. Two panes on the same host can insert a shell path without a copy.
 A copy requires different host IDs and a source `drag` and destination
 `drop` that cover the selection.
 
-On two isolated Unix servers with 1.1.0-preview.4 at r69 and
-1.1.0-snapshot.3905 at r75, a raw peer checked both directions. Each
+A raw peer checked both directions between two isolated Unix servers on
+1.1.0-preview.4 at r69, 1.1.0-snapshot.3811 at r70 through r73,
+1.1.0-snapshot.3842 at r74 and 1.1.0-snapshot.3905 at r75. Each
 `com.superlogical.fs.drag` returned one `drag:` ref. `data.connect` on
 the source block supplied a tar, an empty message and close 1000. The
 client checks the single root, file size and archive in private staging.
