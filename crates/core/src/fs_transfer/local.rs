@@ -315,6 +315,8 @@ pub struct Staging {
     owner: Option<File>,
     file: Option<File>,
     roots: Vec<Vec<u8>>,
+    // A cancelled caller may leave a blocking write or rename in flight.
+    pub(super) parent_guard: Option<std::sync::Arc<dyn Send + Sync>>,
 }
 
 impl Staging {
@@ -332,7 +334,15 @@ impl Staging {
             .create(&root)
             .with_context(|| format!("can't write in {}", dest.display()))?;
         let content = root.join("content");
-        let mut staging = Self { root, content, dest: dest.to_owned(), owner: None, file: None, roots: Vec::new() };
+        let mut staging = Self {
+            root,
+            content,
+            dest: dest.to_owned(),
+            owner: None,
+            file: None,
+            roots: Vec::new(),
+            parent_guard: None,
+        };
         let owner =
             OpenOptions::new().write(true).create_new(true).mode(0o600).open(staging.root.join(STAGING_OWNER))?;
         let owner = staging.owner.insert(owner);

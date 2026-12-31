@@ -198,6 +198,10 @@ impl Reader {
         self.counts
     }
 
+    pub(super) fn archive_bytes(&self) -> u64 {
+        self.tar_bytes
+    }
+
     pub fn skipped_links(&self) -> u64 {
         self.skipped_links
     }

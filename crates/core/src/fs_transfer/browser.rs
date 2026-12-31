@@ -1,6 +1,6 @@
 //! A browser supplies a one-use archive, not a path the client can open.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -47,7 +47,28 @@ pub async fn stage(
     commit: &TransferCommit,
     progress: impl FnMut(Progress) + Send,
 ) -> Result<Downloaded> {
-    stage_after(source, item, private_dir, Counts::default(), commit, progress).await
+    let mut batch = Batch { remaining: LIMITS, owner: None };
+    stage_after(source, item, private_dir, &mut batch, commit, progress).await
+}
+
+/// One budget for the entire selection, including tar headers and padding.
+pub struct Batch {
+    remaining: Limits,
+    owner: Option<Arc<dyn Send + Sync>>,
+}
+
+impl Batch {
+    pub fn new(private_folder: Arc<dyn Send + Sync>) -> Self {
+        Self { remaining: LIMITS, owner: Some(private_folder) }
+    }
+
+    fn charge(&mut self, counts: Counts, bytes: u64) -> Result<()> {
+        self.remaining.check(counts, Some(bytes))?;
+        self.remaining.content -= counts.size;
+        self.remaining.entries -= counts.entries;
+        self.remaining.tar -= bytes;
+        Ok(())
+    }
 }
 
 /// Like [`stage`], counting earlier items against the same transfer limits.
@@ -55,12 +76,11 @@ pub async fn stage_after(
     source: Terminal<'_>,
     item: &Item,
     private_dir: &Path,
-    used: Counts,
+    batch: &mut Batch,
     commit: &TransferCommit,
     mut progress: impl FnMut(Progress) + Send,
 ) -> Result<Downloaded> {
-    LIMITS.check(used, None)?;
-    let limits = Limits { content: LIMITS.content - used.size, entries: LIMITS.entries - used.entries, ..LIMITS };
+    let limits = batch.remaining;
     let total = item.file_size.unwrap_or(0);
     limits.check(Counts { roots: 1, entries: 1, size: total }, None)?;
     ensure!(!commit.cancelled(), "copy cancelled");
@@ -72,11 +92,13 @@ pub async fn stage_after(
     let ticket = reply["ticket"].as_str().context("data.connect returned no ticket")?;
     let conn =
         DataConn::open_limited_at(source.ctl.data_endpoint(endpoint), ticket, BYTES_SUBPROTOCOL, MESSAGE).await?;
-    let staging = local::Staging::new(private_dir)?;
+    let mut staging = local::Staging::new(private_dir)?;
+    staging.parent_guard.clone_from(&batch.owner);
     let ceiling = Counts { roots: 1, entries: limits.entries, size: item.file_size.unwrap_or(limits.content) };
     let reader = tar::Reader::new(ceiling, limits);
     let (staging, reader) = receive_archive(conn, staging, reader, total, commit, &mut progress).await?;
     let counts = reader.finish_drag(&item.name, item.file_size)?;
+    batch.charge(counts, reader.archive_bytes())?;
     ensure!(!commit.cancelled(), "copy cancelled");
     // Moving into private scratch is reversible. The eventual destination owns the commit.
     let path = commit.write_download(move || staging.publish("item")).await??;
@@ -89,6 +111,43 @@ mod tests {
     use super::*;
     use crate::fs_transfer::local::tests::scratch;
     use tar::{Kind, Member, Reader};
+
+    #[test]
+    fn earlier_archives_leave_only_the_unused_wire_budget() {
+        let mut batch = Batch::new(Arc::new(()));
+        let one = Counts { roots: 1, entries: 1, size: 0 };
+        batch.charge(one, LIMITS.tar - 1024).unwrap();
+        assert!(batch.charge(one, 1536).is_err());
+        assert_eq!(batch.remaining.entries, LIMITS.entries - 1);
+    }
+
+    #[tokio::test]
+    async fn an_aborted_download_keeps_scratch_until_the_last_write_ends() {
+        let dir = Arc::new(scratch("staging-owner"));
+        let path = dir.to_path_buf();
+        let mut staging = local::Staging::new(&path).unwrap();
+        staging.parent_guard = Some(dir);
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (done, finished) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            TransferCommit::default()
+                .write_download(move || {
+                    started.send(()).unwrap();
+                    wait.recv().unwrap();
+                    drop(staging);
+                    done.send(()).unwrap();
+                })
+                .await
+        });
+        running.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(path.is_dir());
+        release.send(()).unwrap();
+        finished.await.unwrap();
+        assert!(!path.exists());
+    }
 
     #[test]
     fn requires_a_browser_ref_and_one_safe_basename() {
