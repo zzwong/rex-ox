@@ -607,6 +607,7 @@ character). A count such as `5k` repeats a motion.
 | `w b e`, `W B E` | Next word, previous word, end of word; capitals use space-delimited words |
 | `0 ^ $`, Home, End | Start of line, first nonblank, end of line |
 | `{ }`, `H M L` | Previous/next paragraph; top/middle/bottom of view |
+| `%` | Jump to the matching bracket in `()`, `[]` or `{}` |
 | Ctrl+U, Ctrl+D | Half page up or down |
 | Ctrl+B, Ctrl+F, PageUp, PageDown | Full page up or down |
 | Ctrl+Y, Ctrl+E, `g G` | Scroll a row; top/bottom of history |
@@ -615,6 +616,11 @@ character). A count such as `5k` repeats a motion.
 | `v`, `V`, Ctrl+V, `o` | Select characters, lines, a rectangle; swap ends |
 | `y`, Enter, `D` | Yank selection, or yank to end of line, and exit |
 | Escape, `q`, Ctrl+C | Exit; in the search prompt, Escape or Ctrl+C only cancels the prompt |
+
+`%` uses the bracket under the cursor or the next one to the right on the
+same line, including wrapped rows. It follows nested pairs across lines and
+extends an active selection to the match. If there's no match, the cursor
+stays put.
 
 Wrapped rows form one line for `0`, `^`, `$`, `D`, and character finds. Yank
 uses the same clipboard path as mouse selection, including OSC 52 to the host

@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Added
+
+- In `rex-gui` and `rex-tui`, press `%` in copy mode to jump to the matching bracket or extend a selection to it.
+
 ## [1.15.2] - 2026-12-29
 
 ### Fixed
