@@ -111,4 +111,5 @@ fn painted_site(workspace: WindowHandle<Workspace>, cx: &mut App) -> Option<gpui
 
 mod link_gestures;
 mod reporting;
+mod scroll_bottom;
 mod swipe_and_scroll;

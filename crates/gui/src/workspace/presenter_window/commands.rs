@@ -318,6 +318,19 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn scroll_to_bottom_on(&mut self, block: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let cmd = Command::ScrollEdge(false);
+        match self.surface.key {
+            SurfaceKey::Main => self.command_on(block, cmd, window, cx),
+            SurfaceKey::Presenter(token) => {
+                // An absent target would fall back to the presenter's focused pane.
+                let Some(target) = self.presented_block_target(Presenter::Window(token), block) else { return };
+                self.presenter_command(token, cmd, Some(target), false, Some(window), cx);
+                self.redraw_entered_stage(cx);
+            }
+        }
+    }
+
     fn presenter_command(
         &mut self,
         token: Token,

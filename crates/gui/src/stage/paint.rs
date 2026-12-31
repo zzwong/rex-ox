@@ -536,7 +536,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let StageFrame { hits, now, mut moving, pointer, .. } = frame;
+        let StageFrame { hits, now, mut moving, pointer, scroll_buttons, .. } = frame;
         self.surface.painted_drag_pills.clear();
         self.surface.painted_header_buttons.clear();
         self.surface.title_hover.painted.clear();
@@ -824,6 +824,9 @@ impl Workspace {
             }
         }
 
+        for mut button in scroll_buttons {
+            button.paint(window, cx);
+        }
         moving |= self.paint_file_drop(true, file_drop, style, now, window);
         moving |= self.paint_desktop_drag(true, file_drop, style, now, window, cx);
         self.schedule_cursor_blink(blink_due, window, cx);
@@ -1083,16 +1086,13 @@ impl Workspace {
         if let Some((above, _)) = t.pane.scrolled().filter(|_| !copying) {
             let text = format!("↑ {above}");
             let side = pill_size(&text, m, window);
-            pill(
-                &text,
-                point(r.right() - px(INSET) - side.width, r.bottom() - px(INSET) - side.height),
-                side,
-                theme.accent,
-                theme,
-                m,
-                window,
-                cx,
-            );
+            let origin = match self.surface.painted_scroll_buttons.get(block) {
+                Some(button) => point(button.left() - px(6.) - side.width, button.center().y - side.height / 2.),
+                None => point(r.right() - px(INSET) - side.width, r.bottom() - px(INSET) - side.height),
+            };
+            if origin.x >= r.left() {
+                pill(&text, origin, side, theme.accent, theme, m, window, cx);
+            }
         }
         // Drawn where this frame's layout put it, which hover and presses use too.
         if let (Some(note), Some(b)) = (self.pane_note(block, t.pane.exit_code), self.surface.note_bounds.get(block)) {

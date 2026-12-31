@@ -1435,6 +1435,12 @@ wheel over a reflowed pane ends the reflow first. Turn it off under
 
 ### Scrolling terminal history
 
+When you scroll back, click **Scroll to Bottom** (the down arrow in the
+pane’s lower right corner) to return to the newest output. The button
+works in separate tab and pane windows too. It leaves keyboard focus where
+it is and sends no input to the program. It stays hidden in copy mode and
+on the alternate screen.
+
 Flick with two fingers to keep scrolling after you lift them. A faster
 flick travels farther. Flick again in the same direction to build speed,
 or scroll back, click or press a key to stop. This works in terminal

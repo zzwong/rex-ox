@@ -74,6 +74,7 @@ pub struct Surface {
     pub painted: Vec<(String, Bounds<Pixels>)>,
     pub painted_grids: HashMap<String, crate::stage::GridView>,
     pub(crate) painted_header_buttons: Vec<crate::header::BtnHit>,
+    pub(crate) painted_scroll_buttons: HashMap<String, Bounds<Pixels>>,
     pub(crate) progress: HashMap<String, Spring>,
     /// Keep tracking the cursor for blink resets even when effects are off.
     pub cursor_at: Option<(String, (u16, u16), Bounds<Pixels>)>,
@@ -208,6 +209,7 @@ impl Surface {
             drag_pill: None,
             painted_drag_pills: HashMap::new(),
             painted_header_buttons: Vec::new(),
+            painted_scroll_buttons: HashMap::new(),
             header_reveal: None,
             note_bounds: HashMap::new(),
             menu: None,
