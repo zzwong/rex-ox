@@ -175,7 +175,7 @@ impl Workspace {
                     block,
                     input,
                     data.into_owned(),
-                    self.focus_order.track_pane_input(connection),
+                    self.focus_order.track_following_input(connection, true),
                 )
             });
             match outcome {

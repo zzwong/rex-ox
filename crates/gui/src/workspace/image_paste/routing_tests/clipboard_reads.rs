@@ -399,12 +399,12 @@ fn slow_text_keeps_its_place_before_enter_and_uses_the_original_bracketed_mode()
                     .unwrap();
             });
             peer.expect_quiet();
-            send.send(Ok(b"slow\ntext".to_vec())).unwrap();
+            send.send(Ok(b"slow text".to_vec())).unwrap();
             app.run_until_parked();
-            peer.expect_text(A, "\x1b[200~slow\ntext\x1b[201~");
+            peer.expect_text(A, "\x1b[200~slow text\x1b[201~");
             let request = peer.request("client.key");
             assert_eq!(request["payload"]["key"], enter.to_json());
-            assert!(request["payload"].get("block_id").is_none());
+            assert_eq!(request["payload"]["block_id"], A);
             peer.reply(&request, json!({"payload": {}}));
             peer.expect_quiet();
         },
@@ -412,10 +412,10 @@ fn slow_text_keeps_its_place_before_enter_and_uses_the_original_bracketed_mode()
 }
 
 #[::core::prelude::v1::test]
-fn pending_clipboard_negotiation_keeps_the_original_bracketed_mode() {
+fn delayed_multiline_clipboard_cannot_release_enter_when_the_mode_is_lost() {
     with_test_clipboard_workspace(
         module_path!(),
-        "pending_clipboard_negotiation_keeps_the_original_bracketed_mode",
+        "delayed_multiline_clipboard_cannot_release_enter_when_the_mode_is_lost",
         |workspace, app| {
             let mut peer = Peer::new();
             let (release, waiting) = oneshot::channel();
@@ -450,7 +450,9 @@ fn pending_clipboard_negotiation_keeps_the_original_bracketed_mode() {
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, _, cx| {
-                        install_test_mirror(ws, A, terminal(false));
+                        let mut stopped = terminal(false);
+                        stopped.error = Some("stream stopped".into());
+                        install_test_mirror(ws, A, stopped);
                         ws.send_key(enter.clone(), cx);
                     })
                     .unwrap();
@@ -458,10 +460,18 @@ fn pending_clipboard_negotiation_keeps_the_original_bracketed_mode() {
             peer.expect_quiet();
             release.send(()).unwrap();
             drive(app, &peer);
-            peer.expect_text(A, "\x1b[200~slow\ntext\x1b[201~");
-            let request = peer.request("client.key");
-            assert_eq!(request["payload"]["key"], enter.to_json());
-            peer.reply(&request, json!({"payload": {}}));
+            peer.expect_quiet();
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        install_test_mirror(ws, A, terminal(false));
+                        ws.send_key(RexKey::named("z"), cx);
+                    })
+                    .unwrap()
+            });
+            let fresh = peer.request("client.key");
+            assert_eq!(fresh["payload"]["key"], RexKey::named("z").to_json());
+            peer.reply(&fresh, json!({"payload": {}}));
             peer.expect_quiet();
         },
     );

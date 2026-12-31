@@ -412,6 +412,7 @@ impl Workspace {
         let Some(block) = self.chosen_pane().filter(|b| self.is_terminal_block(b)).map(str::to_owned) else { return };
         self.prepare_terminal_input(&block, cx);
         if let Some(input) = &self.input {
+            let pin = pin || (reply.is_none() && input.paste_pending(connection, &block));
             if !pin && reply.is_some() && self.ordered_tx.is_some() {
                 self.send_key_after_focus_on(connection, key, prefix, physical, reply);
             } else if let Some(mut physical) = physical {
@@ -640,11 +641,19 @@ impl Workspace {
         {
             repeat.focus = Some(reply.clone());
         }
+        let paste = if focus.is_none() && self.pending_pane_focus().is_none() {
+            self.focus_order
+                .paste_target(connection, self.shown_id())
+                .filter(|block| self.chosen_pane() == Some(block.as_str()))
+        } else {
+            None
+        };
         let block = self
             .local_pane_focus
             .as_ref()
             .filter(|choice| focus.is_some() && !choice.unanswered())
-            .and_then(|choice| choice.block.as_deref());
+            .and_then(|choice| choice.block.as_deref())
+            .or(paste.as_deref());
         if key.action == "repeat"
             && let Some(held) = physical.and_then(|physical| self.surface.held_terminal_keys.get(&physical.code))
         {
@@ -663,7 +672,7 @@ impl Workspace {
         let Some(input) = &self.input else { return };
         let defer = self.ordered_tx.is_some()
             && connection == self.accepted_epoch()
-            && (focus.is_some() || self.focus_order.pending(connection));
+            && (focus.is_some() || paste.is_some() || self.focus_order.pending(connection));
         let physical = physical.map(|mut physical| {
             // For a relative choice any pane could receive the press.
             physical.pair_release &= key.action == "press"
@@ -699,7 +708,7 @@ impl Workspace {
             let sent = if focus.is_some() || undo.is_some() {
                 self.focus_order.track_pane_input(self.accepted_epoch())
             } else {
-                self.focus_order.track(self.accepted_epoch())
+                self.focus_order.track_following_input(self.accepted_epoch(), false)
             };
             let _queued = worker.send(Ordered::KeyAfterFocus { key, focus, undo, sent, discard: Default::default() });
             #[cfg(feature = "terminal-bench")]

@@ -88,10 +88,10 @@ fn pending_session_switch_blocks_primary_and_late_paste_confirmation() {
 }
 
 #[::core::prelude::v1::test]
-fn paste_guard_releases_the_slot_if_the_stream_ended_during_confirmation() {
+fn paste_guard_discards_dependent_input_if_the_stream_ended_during_confirmation() {
     crate::workspace::tests::with_test_native_input_workspace(
         module_path!(),
-        "paste_guard_releases_the_slot_if_the_stream_ended_during_confirmation",
+        "paste_guard_discards_dependent_input_if_the_stream_ended_during_confirmation",
         |workspace, cx| {
             let mut peer = Peer::new();
             workspace
@@ -124,8 +124,9 @@ fn paste_guard_releases_the_slot_if_the_stream_ended_during_confirmation() {
             cx.simulate_click(at, Modifiers::default());
             cx.run_until_parked();
             assert!(!cx.update(|window, _| window.has_active_prompt()));
-            peer.expect_text(A, "later");
             peer.expect_quiet();
+            workspace.update(cx, |ws, _, cx| ws.paste_into(A, "fresh".into(), cx)).unwrap();
+            peer.expect_text(A, "fresh");
         },
     );
 }
@@ -190,15 +191,11 @@ fn delayed_large_paste_rechecks_brackets_before_skipping_approval() {
         workspace
             .update(cx, |ws, window, cx| {
                 peer.install(ws);
-                let mut view = ws.snapshot().raw().clone();
-                let block = &mut view["windows"][0]["layers"][0]["blocks"][0];
-                block["creator_name"] = json!("com.superlogical.terminal");
-                block["drop"] = json!(["text/plain"]);
-                crate::workspace::tests::show_test_snapshot(ws, view);
                 install_test_mirror(ws, A, Pane::for_terminal(Terminal::new(Options::default()).unwrap()).unwrap());
                 crate::workspace::tests::feed_test_terminal(ws, A, b"\x1b[?2004h");
                 fake_reader(cx, [Selection::Text(fake_source(receive))]);
                 ws.command_in(Command::Paste, window, cx);
+                ws.send_key(RexKey::named("enter"), cx);
                 crate::workspace::tests::feed_test_terminal(ws, A, b"\x1b[?2004l");
             })
             .unwrap();

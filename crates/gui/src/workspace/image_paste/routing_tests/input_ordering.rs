@@ -217,7 +217,7 @@ fn an_addressed_key_cannot_overtake_a_key_deferred_by_a_paste() {
             peer.expect_quiet();
             send.send(Err(PaneClipboardError::Changed)).unwrap();
             drive(app, &peer);
-            for (name, target) in [("enter", None), ("escape", Some(A))] {
+            for (name, target) in [("enter", Some(A)), ("escape", Some(A))] {
                 let key = peer.request("client.key");
                 assert_eq!(key["payload"]["key"], RexKey::named(name).to_json());
                 assert_eq!(key["payload"]["block_id"].as_str(), target);

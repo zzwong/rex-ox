@@ -87,8 +87,6 @@ fn failed_later_text_chunk_discards_queued_input(test: &'static str, unanswered:
         let msg = peer.rt.block_on(async { tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap() });
         assert!(msg.contains("terminal input was dropped"), "{msg}");
         assert_eq!(msg.contains("the last of it may still arrive"), unanswered, "{msg}");
-        let view = peer.request("session.view");
-        peer.reply_with_focus(&view, A);
         let focus = peer.request("session.focus_next_pane");
         peer.reply(&focus, json!({"payload": {"revision": 2}}));
         let view = peer.request("session.view");
@@ -173,8 +171,6 @@ fn failed_text_write_discards_later_text_in_a_but_leaves_other_pane_input_and_im
                     .unwrap();
             });
             peer.reply(&report, json!({"payload": {}}));
-            let view = peer.request("session.view");
-            peer.reply_with_focus(&view, A);
             drive(app, &peer);
             let view = peer.request("session.view");
             peer.reply_with_focus(&view, B);

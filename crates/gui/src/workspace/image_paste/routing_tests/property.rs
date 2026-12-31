@@ -291,8 +291,7 @@ fn failed_paste_trace(app: &mut TestApp, seed: u64, hold_reply: bool, rng: &mut 
         // This was submitted. The remaining bytes and Enter were not.
         peer.reply(&second, json!({"payload": {}}));
     }
-    let view = expect(app, &mut peer, seed, trace, A, Sent::View);
-    peer.reply_with_focus(&view, A);
+    // Enter already named the failed pane, so no focus lookup can release it.
     let barrier = expect(app, &mut peer, seed, trace, A, Sent::Barrier);
     peer.reply(&barrier, json!({"payload": {}}));
     close_window(workspace, app);

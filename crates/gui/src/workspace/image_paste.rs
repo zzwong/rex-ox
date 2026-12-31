@@ -421,6 +421,12 @@ impl Workspace {
             focus.paste_focus = Some(reply);
             Some(confirmed)
         });
+        let paste_target = match &choice {
+            PasteChoice::Pane(block) if self.chosen_pane() == Some(block.as_str()) => {
+                Some((self.shown_id().to_owned(), block.clone()))
+            }
+            _ => None,
+        };
         let paste = QueuedPaste {
             key: self.surface.key,
             connection,
@@ -432,7 +438,7 @@ impl Workspace {
             input_receipt: self.connection_receipt.input.clone(),
             content,
             skip_text_in: Vec::new(),
-            _ordered: self.focus_order.track_pane_input(connection),
+            _ordered: self.focus_order.track_paste(connection, paste_target),
         };
         let _queued = worker.send(Ordered::PanePaste(paste));
         #[cfg(feature = "terminal-bench")]
@@ -563,7 +569,6 @@ impl Workspace {
             &target.block,
             bracketed,
         )?;
-        reservation.allow_text_drop(self.snapshot().block(&target.block));
         if let Some(started) = started {
             started.send(TextWrite { block: target.block.clone(), outcome: reservation.completion() }).ok()?;
         }
