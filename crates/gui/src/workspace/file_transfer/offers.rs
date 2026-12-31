@@ -63,7 +63,7 @@ impl Offer {
                 let kind = if download.directory() { "Folder and contents" } else { "File" };
                 (
                     vec![format!("{kind}: {}", download.name()), format!("from {place}")],
-                    "Drag again within two minutes. The private copy expires five minutes after handoff or when you quit.".into(),
+                    "Drag again within two minutes. The private copy expires five minutes after the drag ends or when you quit.".into(),
                 )
             }
             What::Download { names, to } => {

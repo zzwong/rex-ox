@@ -5,6 +5,11 @@ use std::{
 
 use anyhow::{Context as _, Result, ensure};
 use rex_core::fs_transfer::local::Staging;
+use rustix::{
+    fd::OwnedFd,
+    fs::inotify::{self, CreateFlags, WatchFlags},
+    io::Errno,
+};
 
 use super::*;
 
@@ -13,6 +18,7 @@ pub(super) struct Copy {
     pub(super) path: PathBuf,
     root: File,
     changed: (i64, i64),
+    changes: Option<OwnedFd>,
 }
 
 fn storage(runtime: &Path) -> Result<(Staging, PathBuf)> {
@@ -44,16 +50,49 @@ fn restrict(path: &Path, depth: usize) -> Result<()> {
     Ok(())
 }
 
+// Arm every directory off the UI thread. A rename, edit or queue overflow invalidates the whole tree.
+fn watch_tree(fd: &OwnedFd, path: &Path) -> Result<()> {
+    let mask = WatchFlags::ONLYDIR
+        | WatchFlags::DONT_FOLLOW
+        | WatchFlags::ATTRIB
+        | WatchFlags::MODIFY
+        | WatchFlags::CLOSE_WRITE
+        | WatchFlags::CREATE
+        | WatchFlags::DELETE
+        | WatchFlags::DELETE_SELF
+        | WatchFlags::MOVE_SELF
+        | WatchFlags::MOVED_FROM
+        | WatchFlags::MOVED_TO;
+    inotify::add_watch(fd, path, mask)?;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            watch_tree(fd, &entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 impl Copy {
     pub(super) async fn download(
         from: Terminal<'_>,
         item: &browser::Item,
-        commit: &TransferCommit,
+        commit: Arc<TransferCommit>,
         report: impl FnMut(Progress) + Send,
     ) -> Result<Self> {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("No runtime folder")?;
         let (lease, dir) = tokio::task::spawn_blocking(move || storage(Path::new(&runtime))).await??;
-        let downloaded = browser::stage(from, item, &dir, commit, report).await?;
+        // Aborting an async download cannot stop an outstanding blocking filesystem write.
+        let (finished, wait) = oneshot::channel::<()>();
+        let writes = commit.clone();
+        let guard = tokio::spawn(async move {
+            let _ = wait.await;
+            writes.wait_for_download_writes().await;
+            lease
+        });
+        let downloaded = browser::stage(from, item, &dir, &commit, report).await?;
+        drop(finished);
+        let lease = guard.await?;
         tokio::task::spawn_blocking(move || Self::pin(lease, downloaded.path)).await?
     }
 
@@ -61,7 +100,14 @@ impl Copy {
         restrict(&path, 0)?;
         let (root, _) = walk(&path, false).context("Cannot verify the temporary copy")?;
         let meta = root.metadata()?;
-        Ok(Self { _lease: lease, path, root, changed: (meta.ctime(), meta.ctime_nsec()) })
+        let changes = if meta.is_dir() {
+            let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
+            watch_tree(&fd, &path)?;
+            Some(fd)
+        } else {
+            None
+        };
+        Ok(Self { _lease: lease, path, root, changed: (meta.ctime(), meta.ctime_nsec()), changes })
     }
 
     pub(super) fn unchanged(&self) -> bool {
@@ -69,6 +115,10 @@ impl Copy {
         let (Ok(current), Ok(pinned)) = (file.metadata(), self.root.metadata()) else { return false };
         (current.dev(), current.ino()) == (pinned.dev(), pinned.ino())
             && (current.ctime(), current.ctime_nsec()) == self.changed
+            && self
+                .changes
+                .as_ref()
+                .is_none_or(|fd| matches!(rustix::io::read(fd, &mut [0_u8; 512]), Err(Errno::WOULDBLOCK)))
     }
 }
 
@@ -98,6 +148,21 @@ mod tests {
         drop(copy);
         assert!(!folder.exists());
         assert!(dir.exists());
+    }
+
+    #[test]
+    fn an_edit_below_the_root_retires_the_tree_without_a_recursive_handoff_check() {
+        let runtime = tempfile::tempdir().unwrap();
+        fs::set_permissions(runtime.path(), Permissions::from_mode(0o700)).unwrap();
+        let (lease, folder) = storage(runtime.path()).unwrap();
+        let path = folder.join("Folder");
+        fs::create_dir_all(path.join("nested")).unwrap();
+        let notes = path.join("nested/notes");
+        fs::write(&notes, b"before").unwrap();
+        let copy = Copy::pin(lease, path).unwrap();
+        assert!(copy.unchanged());
+        fs::write(&notes, b"edited").unwrap();
+        assert!(!copy.unchanged());
     }
 
     #[test]

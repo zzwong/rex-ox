@@ -67,7 +67,7 @@ impl Workspace {
                 cx.notify();
                 return;
             }
-            self.file_transfer.ready_export = None;
+            self.discard_file_export();
         }
         let label = Label {
             direction: offer.direction(),
@@ -85,7 +85,11 @@ impl Workspace {
         let start = Progress { phase: Phase::Preparing, done: 0, total };
         let (tx, rx) = watch::channel(start);
         let connection = binding.connection;
-        let commit = Arc::new(TransferCommit::default());
+        let commit = Arc::new(if matches!(what, What::Export(_)) {
+            TransferCommit::tracking_download_writes()
+        } else {
+            TransferCommit::default()
+        });
         let worker_commit = commit.clone();
         let task = self.rt.spawn(async move {
             let target = fs_transfer::Target {
@@ -108,13 +112,14 @@ impl Workspace {
                         block: &binding.block,
                     };
                     // The stream can fail with private paths or a source ref in the error.
-                    Ok(match download.download(from, &worker_commit, report).await {
-                        Ok(copy) => Outcome::Prepared(copy),
-                        Err(error) if error.is::<fs_transfer::OverLimit>() => Outcome::Failed(reason(&error)),
-                        Err(_) => Outcome::Failed(
-                            "Couldn’t prepare a private copy. Check the item and your runtime folder.".into(),
-                        ),
-                    })
+                    let result = download.download(from, worker_commit.clone(), report).await.map_err(|error| {
+                        if error.is::<fs_transfer::OverLimit>() {
+                            reason(&error)
+                        } else {
+                            "Couldn’t prepare a private copy. Check the item and your runtime folder.".into()
+                        }
+                    });
+                    Ok(if worker_commit.cancelled() { Outcome::Cancelled } else { Outcome::Export(result) })
                 }
                 What::Upload { plan, .. } => {
                     fs_transfer::upload_with_commit(target, &plan, None, &worker_commit, report)
@@ -259,19 +264,19 @@ impl Workspace {
 
     fn transfer_ended(&mut self, id: u64, outcome: Outcome, cx: &mut Context<Self>) {
         let live = self.installed_control().filter(|ctl| ctl.is_up()).map(|ctl| ctl.connection());
-        let outcome = if let Outcome::Prepared(copy) = &outcome {
-            // A late result cannot replace cancellation or prepare a copy for a different workspace.
-            if !self.file_transfer.is_running(id) || self.transfer_exit_pending(cx) {
-                return;
-            }
-            if copy.current(self) {
-                self.file_transfer.ready_export = Some(copy.clone().ready(cx));
+        // Neither a late error nor a successful private download can replace a cancellation.
+        if matches!(outcome, Outcome::Export(_))
+            && (!self.file_transfer.is_running(id) || self.transfer_exit_pending(cx))
+        {
+            return;
+        }
+        let outcome = match &outcome {
+            Outcome::Export(Ok(copy)) if !copy.current(self) => Outcome::Cancelled,
+            Outcome::Export(Ok(copy)) => {
+                self.file_transfer.ready_export = Some(copy.clone().ready(id, cx));
                 outcome
-            } else {
-                Outcome::Cancelled
             }
-        } else {
-            outcome
+            _ => outcome,
         };
         let Some(job) = self.file_transfer.job.as_mut().filter(|j| j.id == id) else { return };
         if matches!(outcome, Outcome::Downloaded { .. })

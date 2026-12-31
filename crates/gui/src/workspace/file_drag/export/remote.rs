@@ -2,7 +2,7 @@
 
 use std::{fmt, sync::Arc};
 
-use gpui_kit::{App, Global};
+use gpui_kit::{App, FileDropEvent, Global, IntoElement, Styled, WindowId, canvas};
 use rex_core::{
     fs_transfer::{Progress, TransferCommit, browser},
     server,
@@ -22,7 +22,8 @@ const MAX_HANDOFFS: usize = 4;
 #[derive(PartialEq, Eq)]
 struct Origin {
     control: u64,
-    navigation: u64,
+    // Even a fresh press in the focused pane advances the navigation counter.
+    tab: String,
     connection: u64,
     session: String,
     block: String,
@@ -35,6 +36,7 @@ impl Origin {
         let block = ws.snapshot().block(&pane.block)?;
         let row = block.raw();
         let server_host = ws.file_drag_host()?;
+        let tab = ws.main_tab_id()?;
         let host_id = row["host_id"].as_str().filter(|id| !id.trim().is_empty())?;
         let guest = match &row["host"] {
             Value::Null if host_id == server_host && !server::same_server(&pane.server, &ws.local_server) => None,
@@ -49,7 +51,7 @@ impl Origin {
             && ws.current_control(pane.connection))
         .then(|| Self {
             control: ws.incarnation(),
-            navigation: ws.navigation,
+            tab: tab.to_owned(),
             connection: pane.connection,
             session: pane.session.clone(),
             block: pane.block.clone(),
@@ -89,6 +91,39 @@ fn selected(reply: &Value, rows: &BrowserRows) -> Option<(Selection, browser::It
         size: item["size"].as_u64(),
     };
     Some((selection, browser::Item::parse(item)?))
+}
+
+#[cfg(test)]
+#[test]
+fn only_one_exact_remote_row_can_supply_a_source_ref() {
+    use serde_json::json;
+
+    let row = "  \u{f07b} Folder/    -  Dec 22 03:05  rwxr-xr-x ┃";
+    let folder = json!({"name":"Folder", "path":"/lab/Example/Folder", "kind":"directory", "ref":"drag:one"});
+    let reply = json!({"items":[folder]});
+    let accepts = |line, title, reply: &Value| selected(reply, &BrowserRows::new(line, title).unwrap()).is_some();
+    assert!(accepts(row, "~/Example", &reply));
+    assert!(accepts(row, "/lab/Example", &reply));
+    for line in [
+        "  \u{f07b} Folder old/",
+        "  \u{f07b} Folder",
+        "  \u{f0c1} Folder/",
+        "  \u{f07b} Folder/ → target",
+        "  \u{f07b} Fol…",
+    ] {
+        assert!(!accepts(line, "~/Example", &reply));
+    }
+    for title in ["~/Other", "~/Ex…le", "/else/Example"] {
+        assert!(!accepts(row, title, &reply));
+    }
+    assert!(!accepts(row, "~/Example", &json!({"items":[folder, folder]})));
+    for (key, invalid) in
+        [("kind", json!("file")), ("ref", json!("terminal")), ("path", json!("/lab/../Example/Folder"))]
+    {
+        let mut bad = reply.clone();
+        bad["items"][0][key] = invalid;
+        assert!(!accepts(row, "~/Example", &bad));
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -153,7 +188,7 @@ impl Remote {
         {
             let copy = &ready.copy;
             if !copy.local.unchanged() {
-                ws.file_transfer.ready_export = None;
+                ws.discard_file_export();
                 ws.file_drag_notice("The temporary copy changed. Drag again to download a new copy.", cx);
                 return false;
             }
@@ -161,8 +196,8 @@ impl Remote {
             if !window.start_file_copy(press, &paths, cx) {
                 return false;
             }
-            Handoffs::retain(copy.clone(), cx);
-            ws.file_transfer.ready_export = None;
+            Handoffs::retain(copy.clone(), press, window.window_handle().window_id(), cx);
+            ws.discard_file_export();
             return true;
         }
         ws.cancel_file_drag();
@@ -203,7 +238,7 @@ impl ExportDownload {
     pub(in crate::workspace) async fn download(
         self,
         from: Terminal<'_>,
-        commit: &TransferCommit,
+        commit: Arc<TransferCommit>,
         report: impl FnMut(Progress) + Send,
     ) -> anyhow::Result<Arc<Prepared>> {
         let local = Copy::download(from, &self.item, commit, report).await?;
@@ -226,6 +261,7 @@ impl Eq for Prepared {}
 
 pub(in crate::workspace) struct Ready {
     copy: Arc<Prepared>,
+    pub(in crate::workspace) job: u64,
     expires: Instant,
 }
 
@@ -234,44 +270,99 @@ impl Prepared {
         self.source.current(ws)
     }
 
-    pub(in crate::workspace) fn ready(self: Arc<Self>, cx: &mut Context<Workspace>) -> Ready {
+    pub(in crate::workspace) fn ready(self: Arc<Self>, job: u64, cx: &mut Context<Workspace>) -> Ready {
         let id = self.id;
         let expires = cx.background_executor().now() + READY_FOR;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(READY_FOR).await;
             let _ = this.update(cx, |ws, _| {
-                if let Some(copy) = ws.file_transfer.ready_export.take_if(|ready| ready.copy.id == id) {
-                    ws.rt.spawn_blocking(move || drop(copy));
+                if ws.file_transfer.ready_export.as_ref().is_some_and(|ready| ready.copy.id == id) {
+                    ws.discard_file_export();
                 }
             });
         })
         .detach();
-        Ready { copy: self, expires }
+        Ready { copy: self, job, expires }
     }
 }
 
-// A target may read the URI after the drag ends or the source window closes.
+impl Workspace {
+    pub(crate) fn validate_ready_export(&mut self) {
+        if self.file_transfer.ready_export.as_ref().is_some_and(|ready| !ready.copy.current(self)) {
+            self.discard_file_export();
+        }
+    }
+
+    pub(in crate::workspace) fn export_blocks_restart(&self, cx: &App) -> bool {
+        self.file_transfer.ready_export.is_some() || cx.try_global::<Handoffs>().is_some_and(|held| !held.0.is_empty())
+    }
+
+    // GPUI's incoming-drop listener filters out CopyEnded. Observe it even under a modal.
+    pub(crate) fn file_copy_lifecycle() -> impl IntoElement {
+        canvas(
+            |_, _, _| (),
+            |_, _, window, _| {
+                window.on_mouse_event(|event: &FileDropEvent, phase, window, cx| {
+                    if phase.capture()
+                        && let FileDropEvent::CopyEnded { id } = *event
+                    {
+                        Handoffs::finish(window.window_handle().window_id(), Some(id), cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+    }
+
+    #[cfg(test)]
+    pub(in crate::workspace) fn test_copy_press(cx: &App) -> FileDropId {
+        cx.global::<Handoffs>().0[0].press
+    }
+}
+
+struct Handoff {
+    copy: Arc<Prepared>,
+    press: FileDropId,
+    active: Option<WindowId>,
+}
+
 #[derive(Default)]
-struct Handoffs(Vec<Arc<Prepared>>);
+struct Handoffs(Vec<Handoff>);
 impl Global for Handoffs {}
 
 impl Handoffs {
-    fn retain(copy: Arc<Prepared>, cx: &mut App) {
-        let id = copy.id;
+    fn retain(copy: Arc<Prepared>, press: FileDropId, window: WindowId, cx: &mut App) {
         if cx.try_global::<Self>().is_none() {
             cx.set_global(Self::default());
+            cx.on_window_closed(|cx, id| Self::finish(id, None, cx)).detach();
             cx.on_app_quit(|cx| {
                 cx.global_mut::<Self>().0.clear();
                 async {}
             })
             .detach();
         }
-        cx.global_mut::<Self>().0.push(copy);
+        cx.global_mut::<Self>().0.push(Handoff { copy, press, active: Some(window) });
+    }
+
+    fn finish(window: WindowId, press: Option<FileDropId>, cx: &mut App) {
+        if cx.try_global::<Self>().is_none() {
+            return;
+        }
+        let Some(held) = cx
+            .global_mut::<Self>()
+            .0
+            .iter_mut()
+            .find(|held| held.active == Some(window) && press.is_none_or(|id| id == held.press))
+        else {
+            return;
+        };
+        held.active = None;
+        let id = held.copy.id;
         cx.spawn(async move |cx| {
             cx.background_executor().timer(READ_FOR).await;
             let expired = cx.update(|cx| {
                 let held = &mut cx.global_mut::<Self>().0;
-                held.iter().position(|p| p.id == id).map(|index| held.swap_remove(index))
+                held.iter().position(|p| p.copy.id == id).map(|index| held.swap_remove(index))
             });
             cx.background_executor().spawn(async move { drop(expired) }).await;
         })

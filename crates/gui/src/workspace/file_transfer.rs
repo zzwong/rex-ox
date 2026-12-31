@@ -231,7 +231,7 @@ fn sentence(mut text: String) -> String {
 /// How a job ended.
 #[derive(Clone, PartialEq, Eq)]
 enum Outcome {
-    Prepared(Arc<Prepared>),
+    Export(Result<Arc<Prepared>, String>),
     /// The upload's destination on the server.
     Uploaded(String),
     Downloaded {
@@ -253,7 +253,7 @@ impl fmt::Debug for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Paths and server refusal text are for the card, not diagnostics.
         match self {
-            Self::Prepared(_) => f.write_str("Prepared"),
+            Self::Export(_) => f.write_str("Export"),
             Self::Uploaded(_) => f.debug_tuple("Uploaded").finish_non_exhaustive(),
             Self::Downloaded { skipped_links, .. } => {
                 f.debug_struct("Downloaded").field("skipped_links", skipped_links).finish_non_exhaustive()
@@ -272,7 +272,8 @@ impl fmt::Debug for Outcome {
 impl Outcome {
     fn accessible_message(&self, direction: Direction) -> &'static str {
         match self {
-            Self::Prepared(_) => "Temporary copy ready. Drag the same item again within two minutes.",
+            Self::Export(Ok(_)) => "Temporary copy ready. Drag the same item again within two minutes.",
+            Self::Export(Err(_)) => "Download failed",
             Self::Uploaded(_) => "Upload complete",
             Self::Downloaded { skipped_links: 0, .. } => "Download complete",
             Self::Downloaded { .. } => "Download complete. Some links were skipped.",
@@ -382,7 +383,7 @@ impl Label {
         let (text, detail, tone) = match outcome {
             outcome if self.direction == Direction::Drop => drops::ended(self, outcome),
             Outcome::Drop(_) => unreachable!("only a drop ends as one"),
-            Outcome::Prepared(_) => (
+            Outcome::Export(Ok(_)) => (
                 format!("Ready to drag {}", self.what),
                 Some("Drag the same item out again within two minutes.".into()),
                 Tone::Done,
@@ -404,7 +405,7 @@ impl Label {
                 }
                 (format!("Downloaded {} from {}", self.what, self.host), Some(at), Tone::Done)
             }
-            Outcome::Failed(why) => (format!("{title} failed"), Some(why), Tone::Failed),
+            Outcome::Failed(why) | Outcome::Export(Err(why)) => (format!("{title} failed"), Some(why), Tone::Failed),
             Outcome::BlockUnconfirmed => (
                 format!("{title} failed"),
                 Some("Rex didn't confirm the transfer, so nothing was transferred. You can try again.".to_owned()),
@@ -868,6 +869,14 @@ impl Workspace {
         } else {
             self.open_palette(Mode::Transfer(Page::Source { binding, dir }), window, cx);
         }
+    }
+
+    pub(super) fn discard_file_export(&mut self) {
+        let Some(ready) = self.file_transfer.ready_export.take() else { return };
+        if self.file_transfer.job.as_ref().is_some_and(|job| job.id == ready.job) {
+            self.file_transfer.clear_job();
+        }
+        self.rt.spawn_blocking(move || drop(ready));
     }
 
     pub(super) fn confirm_file_export(
