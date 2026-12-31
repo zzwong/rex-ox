@@ -199,6 +199,44 @@ fn queued_press_blocks_its_release_when_the_paste_finishes_during_enqueue() {
 }
 
 #[::core::prelude::v1::test]
+fn an_unannounced_peer_focus_change_cannot_retarget_keys_behind_a_paste() {
+    let name = "an_unannounced_peer_focus_change_cannot_retarget_keys_behind_a_paste";
+    with_test_clipboard_workspace(module_path!(), name, |workspace, app| {
+        let mut peer = Peer::new();
+        app.update(|cx| {
+            fake_reader(cx, [Selection::CapturedText(Ok("paste".into()))]);
+            workspace
+                .update(cx, |ws, window, cx| {
+                    peer.install(ws);
+                    start_mouse_ordered(ws, &peer.ctl);
+                    ws.command_in(Command::Paste, window, cx);
+                })
+                .unwrap();
+        });
+        drive(app, &peer);
+        let paste = peer.request("block.method");
+        assert_eq!(paste["payload"]["block_id"], A);
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    ws.send_key(RexKey::named("end"), cx);
+                    ws.send_key(RexKey::named("enter"), cx);
+                })
+                .unwrap()
+        });
+        peer.expect_quiet();
+        peer.reply(&paste, json!({"payload":{}}));
+        for name in ["end", "enter"] {
+            let key = peer.request("client.key");
+            assert_eq!(key["payload"]["key"], RexKey::named(name).to_json());
+            assert_eq!(key["payload"]["block_id"].as_str().unwrap_or(B), A);
+            peer.reply(&key, json!({"payload":{}}));
+        }
+        peer.expect_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn click_queued_behind_paste_and_enter_waits_for_enters_reply() {
     click_waits_for_enters_reply("click_queued_behind_paste_and_enter_waits_for_enters_reply", true);
 }
@@ -230,7 +268,8 @@ fn click_waits_for_enters_reply(test: &'static str, click_while_pasting: bool) {
         peer.expect_text(A, "paste");
         let key = peer.request("client.key");
         assert_eq!(key["payload"]["key"], RexKey::named("enter").to_json());
-        assert!(key["payload"].get("block_id").is_none());
+        // The server may already have moved focus without delivering the event.
+        assert_eq!(key["payload"]["block_id"], A);
         if !click_while_pasting {
             app.update(|cx| {
                 workspace

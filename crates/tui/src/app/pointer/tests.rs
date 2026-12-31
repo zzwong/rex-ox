@@ -29,11 +29,28 @@ fn pointer_modes(app: &mut App, stream: u64, block: &str) {
 }
 
 async fn fixture() -> (App, Inbox, Peer, TcpListener, mpsc::UnboundedReceiver<control::Event>) {
+    fixture_at(27, false).await
+}
+
+async fn fixture_at(
+    revision: u64,
+    text_drop: bool,
+) -> (App, Inbox, Peer, TcpListener, mpsc::UnboundedReceiver<control::Event>) {
     let (listener, endpoint) = Peer::listen().await;
-    let (connected, peer) = tokio::join!(control::Control::connect(&endpoint), Peer::accept(&listener, 27, false));
+    let (connected, peer) =
+        tokio::join!(control::Control::connect(&endpoint), Peer::accept(&listener, revision, false));
     let (ctl, events) = connected.unwrap();
-    let block =
-        |id| json!({"block_id": id, "creator_name": "com.superlogical.terminal", "owner": {"client_id": "fixture"}});
+    let block = |id| {
+        let mut block =
+            json!({"block_id": id, "creator_name": "com.superlogical.terminal", "owner": {"client_id": "fixture"}});
+        if revision >= 47 {
+            block["ui"] = json!(["terminal"]);
+        }
+        if text_drop && id == "right" {
+            block["drop"] = json!(["text/plain"]);
+        }
+        block
+    };
     let view = json!({
         "session_id":"s", "revision":1, "active_window_id":"w",
         "windows":[{"window_id":"w", "focused_block_id":"left", "layers":[{
@@ -249,7 +266,7 @@ async fn pointer_window_focus_wire_names_only_the_window() {
 }
 
 #[tokio::test]
-async fn paste_guard_releases_the_slot_if_the_stream_ended_before_the_paste() {
+async fn paste_guard_discards_queued_input_if_the_stream_ended_before_the_paste() {
     let (mut app, _inbox, mut peer, _, _) = fixture().await;
     data_chunk(&mut app, 1, "left", b"\x1b[?2004l");
     app.on_data(QueuedData {
@@ -267,12 +284,13 @@ async fn paste_guard_releases_the_slot_if_the_stream_ended_before_the_paste() {
     no_input(&mut peer).await;
     paste_choice(&mut app, KeyCode::Char('p'));
     assert!(app.overlay.is_none());
-    expect_write(&mut peer, "left", "later").await;
     no_input(&mut peer).await;
+    app.input.write("s", "left", b"fresh");
+    expect_write(&mut peer, "left", "fresh").await;
 }
 
 #[tokio::test]
-async fn paste_guard_releases_the_slot_if_the_stream_ended_while_waiting_for_focus() {
+async fn paste_guard_discards_queued_input_if_the_stream_ended_while_waiting_for_focus() {
     let (mut app, _inbox, mut peer, _, _) = fixture().await;
     data_chunk(&mut app, 2, "right", b"\x1b[?2004l");
     app.focus_pointer_pane("right");
@@ -287,8 +305,9 @@ async fn paste_guard_releases_the_slot_if_the_stream_ended_while_waiting_for_foc
     app.input.write("s", "right", b"later");
     no_input(&mut peer).await;
     app.pointer_focus_replied(FocusReply { id: app.pointer.focus_id, connection: 1, result: Ok(None) });
-    expect_write(&mut peer, "right", "later").await;
     no_input(&mut peer).await;
+    app.input.write("s", "right", b"fresh");
+    expect_write(&mut peer, "right", "fresh").await;
 }
 
 #[tokio::test]
@@ -359,6 +378,103 @@ async fn paste_guard_disabled_sends_without_asking() {
     input(&mut app, Event::Paste(text.into()));
     assert!(app.overlay.is_none());
     expect_write(&mut peer, "left", "Lab Alpha\rLab Beta\x1b").await;
+}
+
+#[tokio::test]
+async fn an_unconfirmed_multiline_paste_cannot_follow_a_mode_change_during_focus() {
+    for (revision, text_drop, size) in [(31, false, 100), (69, true, 1 << 20)] {
+        let (mut app, mut inbox, mut peer, _, mut events) = fixture_at(revision, text_drop).await;
+        app.focus_pointer_pane("right");
+        let focus = peer.next().await;
+        input(&mut app, Event::Paste("x".repeat(size) + "\n"));
+        app.send_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &KeyInfo::default(), Some(1));
+        no_input(&mut peer).await;
+        data_chunk(&mut app, 2, "right", b"\x1b[?2004l");
+        peer.answer(&focus, json!({})).await;
+        let view = peer.next().await;
+        assert_eq!(view["method"], "session.view");
+        peer.answer(&view, app.attachment.raw_view().clone()).await;
+        while app.pending_pointer_focus().is_some() {
+            deliver(&mut app, &mut inbox, &mut events).await;
+        }
+        no_input(&mut peer).await;
+        assert!(app.status.as_deref().is_some_and(|status| status.contains("Paste cancelled")));
+        app.input.write("s", "right", b"fresh");
+        expect_write(&mut peer, "right", "fresh").await;
+    }
+}
+
+#[tokio::test]
+async fn losing_the_connection_with_the_session_picker_open_keeps_paste_uncertainty() {
+    let (mut app, _inbox, _peer, _, _events) = fixture().await;
+    open_picker(&mut app);
+    app.on_msg(AppMsg::Status(rex_core::input::PASTE_UNCONFIRMED.into()));
+    app.on_lost("disconnected".into());
+    assert!(app.overlay.is_none());
+    assert_eq!(app.priority_notice(), Some(rex_core::input::PASTE_UNCONFIRMED));
+}
+
+#[tokio::test]
+async fn resetting_the_session_retires_a_drop_before_the_server_replies() {
+    let (mut app, _inbox, mut peer, _, _events) = fixture_at(69, true).await;
+    let mut view = app.attachment.raw_view().clone();
+    view["revision"] = json!(2);
+    view["windows"][0]["layers"][0]["blocks"][0]["drop"] = json!(["text/plain"]);
+    app.on_view(1, view);
+    no_input(&mut peer).await;
+    app.paste("x".repeat(1 << 20), Some(1));
+    let drop = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+    assert_eq!(drop["method"], "com.superlogical.terminal.drop");
+    app.reset_panes();
+    assert!(!app.input.has_pending_input());
+    peer.answer(&drop, json!({"send":[{"item":0,"ref":"retired"}]})).await;
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn an_ordinary_enter_behind_a_paste_is_addressed_even_without_a_focus_event() {
+    let (mut app, _inbox, mut peer, _, _events) = fixture_at(69, true).await;
+    input(&mut app, Event::Paste("sample".into()));
+    let paste = write(&mut peer, "left", "\x1b[200~sample\x1b[201~").await;
+    app.send_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &KeyInfo::default(), Some(1));
+    no_input(&mut peer).await;
+    peer.answer(&paste, json!({})).await;
+    let key = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+    assert_eq!(key["method"], "client.key");
+    assert_eq!(key["payload"]["block_id"], "left");
+}
+
+#[tokio::test]
+async fn only_a_qualified_paste_target_takes_more_than_one_mib() {
+    for (revision, advertised) in [(31, false), (68, true), (69, false), (69, true)] {
+        let (mut app, mut inbox, mut peer, _listener, mut events) = fixture_at(revision, advertised).await;
+        input(&mut app, Event::Paste("x".repeat((1 << 20) + 1)));
+        assert!(app.paste_refused_until.take().unwrap().1.contains("1 MiB"));
+        no_input(&mut peer).await;
+        app.focus_pointer_pane("right");
+        let focus = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        assert_eq!(focus["method"], "session.focus_block");
+        input(&mut app, Event::Paste("é".repeat(1 << 20)));
+        let allowed = revision >= 69 && advertised;
+        assert_eq!(app.paste_refused_until.is_none(), allowed);
+        no_input(&mut peer).await;
+        if allowed {
+            peer.answer(&focus, json!({})).await;
+            let call = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+            assert_eq!(call["method"], "session.view");
+            let mut view = app.attachment.raw_view().clone();
+            view["revision"] = json!(2);
+            view["windows"][0]["focused_block_id"] = json!("right");
+            peer.answer(&call, view).await;
+            while app.pending_pointer_focus().is_some() {
+                deliver(&mut app, &mut inbox, &mut events).await;
+            }
+            let drop = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+            assert_eq!(drop["method"], "com.superlogical.terminal.drop");
+            assert_eq!(drop["payload"]["block_id"], "right");
+            assert_eq!(drop["payload"]["args"]["items"][0]["size"], 2 << 20);
+        }
+    }
 }
 
 #[tokio::test]

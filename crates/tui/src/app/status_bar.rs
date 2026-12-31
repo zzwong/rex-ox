@@ -47,6 +47,9 @@ impl App {
     }
 
     pub(super) fn priority_notice(&self) -> Option<&str> {
+        if self.status.as_deref() == Some(rex_core::input::PASTE_UNCONFIRMED) {
+            return Some(rex_core::input::PASTE_UNCONFIRMED);
+        }
         if self.attachment.shown_has_newer_announcement() && !self.navigation.pending() && self.display.slow_refresh() {
             return Some(if self.attachment.refresh_stalled() {
                 "Input paused. Could not refresh. Reopen the session."
@@ -98,7 +101,7 @@ impl App {
 
     pub(super) fn draw_status(&self, f: &mut Frame, y: u16) -> StatusTabs {
         let bar = Color::Rgb { r: 0x30, g: 0x30, b: 0x38 };
-        let paste_notice = self.paste_refused_until.map(|_| "Paste rejected (1 MiB limit)");
+        let paste_notice = self.paste_refused_until.map(|(_, notice)| notice);
         for x in 0..f.cols {
             f.set(x, y, Cell { text: " ".into(), fg: Color::Reset, bg: bar, ..Cell::default() });
         }
@@ -134,8 +137,14 @@ impl App {
         let opening = self.opening_shell_notice();
         let priority = opening.or_else(|| self.priority_notice());
         // A pending reconnect refusal and a failed reopen still need their recovery instructions.
-        let paste_notice = paste_notice
-            .filter(|_| !matches!(priority, Some(KEY_NOT_SENT | SESSION_NOT_REOPENED | KEY_SESSION_NOT_REOPENED)));
+        let paste_notice = paste_notice.filter(|_| {
+            !matches!(
+                priority,
+                Some(
+                    KEY_NOT_SENT | SESSION_NOT_REOPENED | KEY_SESSION_NOT_REOPENED | rex_core::input::PASTE_UNCONFIRMED
+                )
+            )
+        });
         let shared_notice = match (paste_notice, priority) {
             (Some(paste), Some(KEY_UNCONFIRMED)) => Some(format!("{KEY_UNCONFIRMED_SHORT} · {paste}")),
             (Some(paste), Some(KEY_INPUT_RESTORED)) => Some(format!("{paste} · {KEY_INPUT_RESTORED}")),

@@ -18,6 +18,7 @@ NAME picks a lab, and several can run side by side.
 | `gui_transfer.py` | file transfer limits, a lost upload receipt, and a restart during extraction in `rex-gui` |
 | `file_drop.py` | native file drops into an unfocused pane, on This Computer and a second lab server |
 | `terminal_drop_probe.py` | raw terminal drops, tar copies and interrupted transfers on a private server |
+| `text_paste_probe.py` | terminal text drop limits, mode changes, input order and interruption |
 | `relay`, `lost-reply` | transport faults and a check for recovery after a lost create reply |
 | `pairing_gui.py` | a real pairing through **Pair Device** and **Paired Devices**; needs relay access |
 | `multi-host` | one window, two lab servers, host switching, stalled connections, background recovery, pending actions, and a recovery soak |
@@ -3467,6 +3468,31 @@ requires a newer server. To compare an older binary, `--baseline`
 expects file drops to open the copying confirmation remotely and to do
 nothing apart from a toast on This Computer. Both servers and the display
 stop at teardown; review captured images and clips before sharing.
+
+## Check large terminal pastes
+
+Use a short private `TMPDIR` outside `/tmp` and verified fixtures. The
+probe creates its own lab for each pin and removes it after teardown.
+It needs no display. Run from the repository root with Bash:
+
+```bash
+for row in '1.0.1 31 31' '1.1.0-preview.4 69 69' \
+           '1.1.0-snapshot.3811 69 73' '1.1.0-snapshot.3842 73 74' \
+           '1.1.0-snapshot.3905 74 75'; do
+    read -r build first last <<< "$row"
+    for ((pin=first; pin<=last; pin++)); do
+        tools/lab/text_paste_probe.py "text-${build##*.}-$pin" \
+            --rex "$REX_FIXTURES/$build/rex" --revision "$pin" || exit 1
+    done
+done
+```
+
+The probe compares `help.all` with the terminal's `drop` list and checks
+the refusal one byte over the limit. On supported pins it sends a 2 MiB
+text item between two keys to an unfocused raw PTY. It checks exact bytes
+with bracketed paste off and on, switches mode before the end message and
+interrupts another transfer before that message. The focused PTY must
+stay empty. See [large terminal pastes](rex-api-compatibility.md#large-terminal-pastes).
 
 ## Check the terminal drop method
 

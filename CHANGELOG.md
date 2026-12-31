@@ -17,6 +17,14 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui`, drag a file or folder from Rex’s file browser onto a shell or file browser on another host in the same tab. Rex copies it and types the new path in a shell only after the copy finishes. This needs Rex API r69 or later.
 - In `rex-gui`, drag a remote file or folder out of the file browser, choose **Download**, then drag the temporary copy into another app. You can cancel the download on its transfer card. This needs Rex API r55 or later.
 
+### Changed
+
+- `rex-gui` and `rex-tui` send eligible large text pastes up to 2 MiB as one paste on terminals that offer text drops at Rex API r69–r75. On those terminals, `rex-tui` now accepts up to 2 MiB instead of 1 MiB.
+
+### Fixed
+
+- In both clients, a delayed paste checks for a change in bracketed paste mode before skipping confirmation. Enter queued behind the paste stays with its pane and is discarded if you cancel the warning.
+
 ## [1.15.2] - 2026-12-29
 
 ### Fixed

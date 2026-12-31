@@ -142,6 +142,15 @@ async fn overlapping_paste_and_key_warnings_are_visible_at_80_columns() {
 }
 
 #[tokio::test]
+async fn paste_uncertainty_is_visible_even_when_the_control_connection_is_lost() {
+    let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture().await;
+    app.on_msg(AppMsg::Status(rex_core::input::PASTE_UNCONFIRMED.into()));
+    app.on_lost("disconnected".into());
+    app.render_to(&mut Vec::new()).unwrap();
+    assert!(rendered_status(&app).contains(rex_core::input::PASTE_UNCONFIRMED));
+}
+
+#[tokio::test]
 async fn a_new_paste_failure_is_visible_after_key_input_is_restored() {
     let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture().await;
     app.on_msg(AppMsg::Status(KEY_NOT_SENT.into()));

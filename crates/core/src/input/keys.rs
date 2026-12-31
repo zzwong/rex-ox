@@ -1,5 +1,25 @@
 use super::*;
 
+/// Keys queued behind a paste share the address it confirms, never a later server focus.
+#[derive(Clone, Default)]
+pub struct PasteKeyTarget(Arc<OnceLock<String>>);
+
+impl PasteKeyTarget {
+    pub fn confirm(&self, block: String) {
+        let _ = self.0.set(block);
+    }
+
+    pub fn block(&self) -> Option<&str> {
+        self.0.get().map(String::as_str)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct KeyGate {
+    pub(super) send: OnceLock<bool>,
+    pub(super) paste: Option<PasteKeyTarget>,
+}
+
 /// Physical key identity for ordering, even if the press does not need a release.
 #[derive(Clone, Copy)]
 pub struct PhysicalKey {
@@ -15,7 +35,7 @@ pub struct KeyHold {
     pub(super) session: String,
     pub(super) code: u32,
     pub(super) press: Arc<PressState>,
-    pub(super) ready: Option<Arc<OnceLock<bool>>>,
+    pub(super) ready: Option<Arc<KeyGate>>,
 }
 
 impl KeyHold {
@@ -57,7 +77,8 @@ impl KeyHold {
         if ordered {
             self.defer(payload, pair)
         } else {
-            self.submit(self.held_key(payload, pair, None));
+            let gate = self.ready.as_ref().filter(|gate| gate.paste.is_some()).cloned();
+            self.submit(self.held_key(payload, pair, gate));
             None
         }
     }
@@ -76,7 +97,8 @@ impl KeyHold {
         key.submitted = Some(sent);
         match &self.lane.target {
             LaneTarget::Focus(_) => {
-                let ready = Arc::new(OnceLock::new());
+                let paste = self.ready.as_ref().and_then(|gate| gate.paste.clone());
+                let ready = Arc::new(KeyGate { paste, ..Default::default() });
                 key.ready = Some(ready.clone());
                 if !self.submit(key) {
                     return None;
@@ -93,7 +115,7 @@ impl KeyHold {
         Some(job)
     }
 
-    fn held_key(&self, mut payload: Value, pair: KeyPair, ready: Option<Arc<OnceLock<bool>>>) -> QueuedKey {
+    fn held_key(&self, mut payload: Value, pair: KeyPair, ready: Option<Arc<KeyGate>>) -> QueuedKey {
         if let Some(block) = &self.press.block {
             payload["block_id"] = json!(block);
         }
@@ -119,7 +141,7 @@ pub struct DeferredFocusKey {
     pub(super) input: TerminalInput,
     pub(super) lane: LaneId,
     pub(super) addressed: Option<String>,
-    pub(super) ready: Option<Arc<OnceLock<bool>>>,
+    pub(super) ready: Option<Arc<KeyGate>>,
     pub(super) submitted: Option<oneshot::Receiver<()>>,
     pub(super) pending: Option<Box<(String, QueuedKey)>>,
 }
@@ -139,11 +161,21 @@ impl DeferredFocusKey {
             LaneTarget::Focus(id) => id == session,
             LaneTarget::Block(_) => self.pending.as_ref().is_some_and(|job| job.0 == session),
         };
-        same_session.then(|| self.addressed.as_deref().map_or(QueuedKeyTarget::Focus, QueuedKeyTarget::Pane))
+        if !same_session {
+            return None;
+        }
+        if let Some(target) = self.ready.as_ref().and_then(|gate| gate.paste.as_ref()) {
+            return target.block().map(QueuedKeyTarget::Pane);
+        }
+        Some(self.addressed.as_deref().map_or(QueuedKeyTarget::Focus, QueuedKeyTarget::Pane))
     }
 
     /// Keep the key before later navigation, even if its lane is busy.
     pub async fn send(mut self) {
+        if self.ready.as_ref().and_then(|gate| gate.paste.as_ref()).is_some_and(|target| target.block().is_none()) {
+            self.discard();
+            return;
+        }
         if self.pending.is_some() {
             let shared = &self.input.shared;
             if shared.ctl.connection() != self.lane.connection || !shared.ctl.is_up() {
@@ -174,7 +206,13 @@ impl DeferredFocusKey {
         }
         let mut state = shared.state.lock().unwrap();
         // A pump must not consume the cancelled key before we can observe it.
-        ready.set(send).ok()?;
+        let send = send
+            && ready.paste.as_ref().is_none_or(|target| {
+                target.block().is_some_and(|block| {
+                    state.unavailable.0 != self.lane.connection || !state.unavailable.1.contains(block)
+                })
+            });
+        ready.send.set(send).ok()?;
         let State { lanes, order, .. } = &mut *state;
         let finished = order.finished;
         let mut discarded = None;

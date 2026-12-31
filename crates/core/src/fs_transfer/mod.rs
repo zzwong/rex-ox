@@ -630,7 +630,7 @@ where
 /// Fails if the stream already ended before this side's end message, even
 /// normally: a close then can't acknowledge an upload it hasn't finished
 /// receiving. Only what has already arrived is checked; nothing waits.
-fn ended_early<S>(rx: &mut S) -> Result<()>
+pub(crate) fn ended_early<S>(rx: &mut S) -> Result<()>
 where
     S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {

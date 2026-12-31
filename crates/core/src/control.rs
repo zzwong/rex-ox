@@ -333,6 +333,10 @@ impl Control {
         Ok((ctl, ev_rx))
     }
 
+    pub(crate) fn attached_address(&self) -> &str {
+        &self.endpoint.address
+    }
+
     /// Use the attachment's bare-host choice, not a later probe's result.
     /// Other transports can supply their own endpoint, such as an SSH forward.
     pub(crate) fn data_endpoint<'a>(&'a self, default: &'a str) -> Endpoint<'a> {

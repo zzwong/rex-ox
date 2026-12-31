@@ -302,7 +302,7 @@ struct App {
     /// replies may describe the theme before it.
     theme_again: bool,
     theme_checked: Instant,
-    paste_refused_until: Option<Instant>,
+    paste_refused_until: Option<(Instant, &'static str)>,
     data_tx: mpsc::Sender<QueuedData>,
     msg_tx: mpsc::UnboundedSender<AppMsg>,
     /// Where the last frame put each pane and border, for mouse hit tests.
@@ -608,7 +608,7 @@ async fn drive(
                 app.dirty |= app.display.refresh_notice_due();
                 app.expire_script_question();
                 app.check_open_offer();
-                if app.paste_refused_until.is_some_and(|until| Instant::now() >= until) {
+                if app.paste_refused_until.is_some_and(|(until, _)| Instant::now() >= until) {
                     app.paste_refused_until = None;
                     app.dirty = true;
                 }

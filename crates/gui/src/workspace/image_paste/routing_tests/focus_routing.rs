@@ -153,7 +153,7 @@ fn enter_while_a_paste_waits_cannot_outlive_an_already_refused_click() {
         drive(app, &peer);
         peer.expect_text(A, "fresh for A");
         let enter = peer.request("client.key");
-        assert!(enter["payload"]["block_id"].as_str().is_none_or(|target| target == A));
+        assert_eq!(enter["payload"]["block_id"], A);
         assert_eq!(enter["payload"]["key"], RexKey::named("enter").to_json());
         peer.reply(&enter, json!({"payload": {}}));
         let barrier = peer.request("fixture.after-fresh");
@@ -353,7 +353,7 @@ fn ordered_focus_paste_enter(
             assert!(received == text);
             let key = peer.request("client.key");
             assert_eq!(key["payload"]["key"], RexKey::named("enter").to_json());
-            assert_eq!(key["payload"]["block_id"].as_str().unwrap_or(recipient), recipient);
+            assert_eq!(key["payload"]["block_id"], recipient);
             peer.reply(&key, json!({"payload": {}}));
             drive(app, &peer);
             assert_eq!(starts.get(), 1);

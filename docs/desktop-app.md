@@ -1350,6 +1350,17 @@ paste mode. If the client can't verify that mode, it cancels the paste.
 without a prompt. To skip the prompt, turn off
 **Confirm multi-line paste** under **Settings > Terminal > Selection**.
 
+If bracketed paste turns off during a clipboard read, Rex Ox checks the
+text before sending it. A key queued behind a paste stays with that pane.
+If you cancel the warning, Rex Ox also discards the queued key.
+
+When text would need several writes, Rex Ox can send up to 2 MiB in one
+[terminal text drop](rex-api-compatibility.md#large-terminal-pastes).
+This needs a terminal that offers text drops on Rex API r69–r75. Larger
+pastes, bracketed multiline text and text with controls other than tabs
+or line breaks still use ordered writes. If Rex doesn't confirm the paste,
+check the pane before pasting again.
+
 ### Moving and resizing panes
 
 Use **Move Pane to Tab…** or **Move Pane to New Tab** to move a pane

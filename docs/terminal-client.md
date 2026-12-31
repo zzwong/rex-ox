@@ -26,11 +26,13 @@ shared grid at the owner's size. In the two-client lab, leaving the session
 returned ownership and sizing to the remaining client.
 
 Tab and pane focus are shared. A paste following a click waits for confirmation
-of the clicked pane instead of going to the previously focused pane. Host
-bracketed pastes are limited to 1 MiB; larger pastes are refused in full, not
-truncated, and input resumes after the closing marker. Switching sessions
-or hosts during a paste discards the entire paste. If the host never sends
-the closing marker, input stays blocked until you restart the client.
+of the clicked pane instead of going to the previously focused pane.
+You can paste up to 2 MiB of UTF-8 text into a terminal that offers text
+drops on Rex API r69–r75. Other panes and local prompts keep the 1 MiB
+limit. `rex-tui` refuses larger pastes in full and resumes input after the
+closing marker. Switching sessions or hosts while `rex-tui` reads the
+paste discards it. If the host never sends the closing marker, input
+stays blocked until you restart the client.
 
 Your host terminal must mark the input as a paste. When bracketed paste is
 off in the pane, a line break can run a command. Before pasting line breaks
@@ -44,6 +46,15 @@ paste mode. If the client can't verify that mode, it cancels the paste.
 without a prompt. To skip the prompt, set
 `"confirm_multiline_paste": false` at the top level of
 [`keys.json`](#customize-prefix-keys) and restart `rex-tui`.
+
+When text would need several writes, `rex-tui` uses one terminal text
+[drop](rex-api-compatibility.md#large-terminal-pastes) where possible.
+Bracketed multiline text and text with controls other than tabs or line
+breaks still use ordered writes. If bracketed paste turns off while
+`rex-tui` waits for focus, it cancels a paste that now needs confirmation
+and discards input queued behind it. This also applies on older servers.
+Switching sessions cancels a drop until `rex-tui` sends its end marker.
+If Rex doesn't confirm the paste, check the pane before pasting again.
 
 In a legacy terminal, a paste marker starts with the same bytes as Escape
 or Alt+[. After startup, a pause of 10 ms after the first byte can send

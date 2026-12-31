@@ -437,7 +437,7 @@ compare the behavior with preview.4.
 | r48 | A block that runs on another host carries `host`, the ID of its record in `hosts.list`. The two-server probe saw it in attach and bootstrap views, `session.view`, `session.list_blocks`, `session.describe_block` and `block_created`. The same remote pane omitted it at r47; local panes on stable 1.0.1 r30/r31 and on the newer fixtures omitted it too. `rex-gui` shows the host label in pane headers, accessible names, pane window titles and tab hover cards. `rex-tui` shows it on the pane's frame or top row. Neither client adds a label without the field. See [Blocks on another host from r48](#blocks-on-another-host-from-r48). |
 | r49 | Blocks and flavors can carry `drag` and `drop`, what can be dragged out of a block and what it accepts. On snapshot.3468 terminal blocks list `drop: ["file", "directory"]`, and the file browser flavor lists `drag: true` as well. `com.superlogical.terminal.drop` and `com.superlogical.fs.drag` stop answering `revision_too_low`. From r55, `rex-gui` reads both members and calls `com.superlogical.fs.drag` to type a dragged path into a shell. From r51, it reads a terminal row's `drop` before it calls `com.superlogical.terminal.drop`. `rex-tui` reads neither member and calls no drop method. See [Terminal drops from r49](#terminal-drops-from-r49). |
 | r50 | Nothing in those calls and events. According to the server's notes, a Tailscale `error` can be set while `state` is `starting`, as a notice rather than a failure, and a peer below r50 receives the same pair. `rex-gui` reports no Tailscale failure while `state` is `starting`, whatever `error` holds, at any revision. A unit test covers this; Tailscale was not enabled in the lab. |
-| r51 | Adds content transfers for drops whose items the target cannot open by path. A target can return `send` refs for byte streams carrying tar. Snapshot.3468 also returns working refs when pinned to r49 or r50; snapshot.3416 refuses a pathless drop at those pins. `rex-gui` sends `com.superlogical.terminal.drop` from r51 and uses browser source refs for [copies between hosts](#browser-copies-between-hosts) from r69. `rex-tui` calls neither. See [Terminal drops from r49](#terminal-drops-from-r49). |
+| r51 | Adds content transfers for drops whose items the target cannot open by path. A target can return `send` refs for byte streams carrying tar. Snapshot.3468 also returns working refs when pinned to r49 or r50; snapshot.3416 refuses a pathless drop at those pins. `rex-gui` sends `com.superlogical.terminal.drop` from r51 and uses browser source refs for [copies between hosts](#browser-copies-between-hosts) from r69. From r69, both clients can use a terminal drop for [large text pastes](#large-terminal-pastes). See [Terminal drops from r49](#terminal-drops-from-r49). |
 | r52 | `com.superlogical.fs.drop` stops answering `revision_too_low`. `rex-gui` calls it from r69 for a copy between hosts. `rex-tui` doesn't call it. Nothing else in those calls and events. |
 | r53 | `server.status` and the `server_status` of `session.bootstrap` add `network_plugins`, and r53 adds the server event `network_plugins_changed`. Neither client reads them. See [Network plugins from r53](#network-plugins-from-r53). |
 | r54 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the server's notes, r54 adds `GET /api/net/dial`, a local HTTP route that connects a client through a network plugin. The route is outside the control connection, so a pinned control peer cannot show the revision. Neither client dials. |
@@ -2881,6 +2881,64 @@ authorizes a release, and an unanswered mouse release is never retried.
 `crates/core/tests/write_order.rs` is the opt-in check. On 1.1.0-preview.4
 at r69 and 1.1.0-snapshot.3811 at r69 through r73, it saw no reordered
 input in any of its 21 cases.
+
+### Large terminal pastes
+
+A terminal can take up to 2,097,152 bytes of UTF-8 in one text drop. In
+[private Unix labs](lab.md#check-large-terminal-pastes), `help.all` listed
+`com.superlogical.terminal.drop` and the terminal claimed `text/plain` on
+1.1.0-preview.4 at r69, snapshot.3811 at r69–r73, snapshot.3842 at r73–r74
+and snapshot.3905 at r74–r75. All ten runs accepted exactly 2 MiB and
+returned `refused` for one byte more. Stable 1.0.1 at r31 advertised
+neither and returned `method_not_found`.
+
+The clients name the session and block and send one `args.items` entry
+with `kind: "data"`, `mime: "text/plain"` and `size` in bytes. They omit
+`at`, `path` and inline data. Rex returns one `send` ref for item 0.
+`data.connect` on the same block opens `rex.data.bytes.v1`. The stream
+takes a tar with one regular file, then an empty binary message. Sending
+raw text instead of a tar closed with 4006 on preview.4.
+
+In each supported run, the unfocused PTY received no paste before the
+empty message. Closing without that message sent nothing. With it, the
+PTY received the text once between the two addressed keys. The focused
+PTY received nothing. Close 1000 confirms the drop, not that the program
+has read all the bytes.
+
+Rex chose the bracketed mode at the end of the transfer. Turning the mode
+off before the empty message lost the brackets and turned LF into CR.
+Without brackets, CRLF became two CRs. In both modes, Rex replaced Escape
+and NUL with spaces. The clients therefore use ordered `write` calls for
+bracketed multiline text and controls other than tabs and line breaks.
+This keeps a mode change during the drop from turning an unconfirmed
+newline into Enter. For plain input the clients normalize line endings
+before the drop.
+
+At every supported revision, if bracketed paste turns off while `rex-gui`
+reads the clipboard, the normal warning applies. If it turns off while
+`rex-tui` waits for focus, the client cancels an unconfirmed paste that
+would need the warning. Cancelling a guarded paste discards input queued
+behind it for that pane. A key waiting for a paste names the pane
+explicitly, so a focus move that Rex has not yet reported cannot redirect
+the key. After relative navigation or a focus recovery read, `rex-gui`
+uses the pane from the acknowledged text paste. Without that receipt it
+discards dependent keys. A new navigation request ends that dependency.
+
+`TerminalInput` uses a drop only for a paste that needs multiple writes,
+on the qualified pins and a terminal creator row claiming `text/plain`.
+It holds later input in the same lane through close 1000. A failure drops
+waiting input. Neither client retries the drop or switches to writes after
+submitting it. Switching sessions in `rex-tui` cancels a pending drop
+before the end message. After that message the paste can still arrive.
+
+A synthetic host PTY drove `rex-tui` through the recording relay. On
+preview.4 at r69 and snapshot.3905 at r75, a 2 MiB Unicode paste used one
+extra data stream. Stable at r31 and preview.4 capped at r68 kept the
+1 MiB limit and used no extra stream. At all four pins the receiving PTY
+matched the expected bytes with brackets on and off, including the next
+key. Cancelling a multiline paste sent nothing. A paste one byte over the
+limit sent nothing and the next key arrived. These checks did not cover
+SSH or remote panes.
 
 ## Directional pane focus
 

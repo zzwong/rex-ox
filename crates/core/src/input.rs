@@ -34,15 +34,18 @@ use tokio::{runtime::Handle, sync::oneshot};
 
 use crate::{
     control::{Control, is_not_submitted, is_outcome_unknown, is_unanswered, rpc_error_code},
+    fs_transfer::TransferCommit,
     pane::Pane,
     paste::{budget, encoded_len, pieces, split_text},
+    terminal_drop::text,
 };
 
 mod keys;
 mod mouse;
 mod ordering;
 mod paste;
-pub use keys::{DeferredFocusKey, KeyHold, PhysicalKey, QueuedKeyTarget};
+use keys::KeyGate;
+pub use keys::{DeferredFocusKey, KeyHold, PasteKeyTarget, PhysicalKey, QueuedKeyTarget};
 pub use mouse::{MouseHold, MouseRelease, MouseWrite};
 use mouse::{MouseReport, Press as MousePress};
 pub use paste::{PasteReservation, PasteWrite};
@@ -63,6 +66,7 @@ const KEY_SIZE: usize = 128;
 const RESERVATION_SIZE: usize = size_of::<Item>();
 const QUEUE_FULL: &str = "terminal input was dropped: the Rex server is too far behind";
 const CONNECTION_LOST: &str = "terminal input was dropped: the connection to the Rex server was lost";
+pub const PASTE_UNCONFIRMED: &str = "Paste unconfirmed. Check the pane before pasting again.";
 pub const KEY_NOT_SENT: &str = "Key not sent. Wait for Rex to reconnect, then try again.";
 pub const KEY_UNCONFIRMED: &str = "Couldn't confirm the key was received. Check the pane before typing it again.";
 const KEY_PANE_GONE: &str = "That pane is gone. Focus another pane.";
@@ -87,7 +91,7 @@ impl InputFailure {
     fn classify(error: &anyhow::Error) -> Self {
         if is_unanswered(error) {
             Self::Deadline
-        } else if is_outcome_unknown(error) {
+        } else if is_outcome_unknown(error) || error.is::<text::Unconfirmed>() {
             Self::ReplyLost
         } else if rpc_error_code(error).is_some() {
             Self::Refused
@@ -167,6 +171,7 @@ struct Lane {
 enum Busy {
     Idle,
     Write { paste_end: Option<oneshot::Sender<PasteWrite>>, mouse_press: Option<Arc<MousePress>> },
+    TextDrop { paste_end: Option<oneshot::Sender<PasteWrite>>, commit: Arc<TransferCommit> },
     Keys(usize),
 }
 
@@ -179,6 +184,10 @@ enum Item {
         len: usize,
         paste_end: Option<oneshot::Sender<PasteWrite>>,
         receipt: Option<oneshot::Sender<()>>,
+    },
+    TextDrop {
+        text: String,
+        paste_end: Option<oneshot::Sender<PasteWrite>>,
     },
     Key(QueuedKey),
     Mouse(MouseReport),
@@ -194,7 +203,7 @@ struct QueuedKey {
     payload: Value,
     pair: KeyPair,
     physical: Option<KeyPosition>,
-    ready: Option<Arc<OnceLock<bool>>>,
+    ready: Option<Arc<KeyGate>>,
     submitted: Option<oneshot::Sender<()>>,
     outcome_known: Option<oneshot::Sender<bool>>,
     focus_epoch: Option<u64>,
@@ -216,7 +225,7 @@ struct InputOrder {
 
 impl InputOrder {
     fn enqueue(&mut self, connection: u64, key: &mut QueuedKey) {
-        if key.payload["block_id"].is_null() {
+        if key.payload["block_id"].is_null() && key.paste_target().is_none() {
             let epoch = key.focus_epoch.get_or_insert(self.focus_epoch);
             if let KeyPair::Press(press) = &key.pair {
                 let _ = press.0.focus_epoch.set(*epoch);
@@ -281,7 +290,15 @@ impl Drop for PendingPress {
 }
 
 impl QueuedKey {
-    fn new(payload: Value, pair: KeyPair, code: Option<u32>, ready: Option<Arc<OnceLock<bool>>>) -> Self {
+    fn paste_target(&self) -> Option<&PasteKeyTarget> {
+        self.ready.as_ref()?.paste.as_ref()
+    }
+
+    fn block(&self) -> Option<&str> {
+        self.payload["block_id"].as_str().or_else(|| self.paste_target()?.block())
+    }
+
+    fn new(payload: Value, pair: KeyPair, code: Option<u32>, ready: Option<Arc<KeyGate>>) -> Self {
         Self {
             payload,
             pair,
@@ -307,6 +324,7 @@ impl Item {
     fn size(&self) -> usize {
         match self {
             Self::Bytes { bytes, .. } => bytes.len(),
+            Self::TextDrop { text, .. } => text.len(),
             Self::Key(_) => KEY_SIZE,
             Self::Mouse(report) => RESERVATION_SIZE + report.bytes().len(),
             Self::ReservedPaste { .. } | Self::Fence(_) => RESERVATION_SIZE,
@@ -372,8 +390,25 @@ impl TerminalInput {
     pub fn close(&self) {
         let mut state = self.shared.state.lock().unwrap();
         state.closed = true;
+        for lane in state.lanes.values_mut() {
+            lane.cancel_text_drop();
+        }
         state.lanes.clear();
         state.order = InputOrder::default();
+    }
+
+    /// Leave an old attachment without committing a pending drop or its following input.
+    pub fn cancel_text_drops(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        let State { lanes, order, .. } = &mut *state;
+        let finished = order.finished;
+        lanes.retain(|id, lane| {
+            if lane.cancel_text_drop() || lane.queue.iter().any(|item| matches!(item, Item::TextDrop { .. })) {
+                lane.discard_queue(id.connection, order, self.shared.is_live(id.connection), None);
+            }
+            !lane.idle()
+        });
+        self.shared.pump_waiting(lanes, order, finished);
     }
 
     /// Fence unsent keys that relied on server focus. Addressed input keeps its place.
@@ -389,7 +424,7 @@ impl TerminalInput {
                 && lane.queue.iter().any(|item| {
                     matches!(item, Item::Key(key) if key.focus_epoch == Some(epoch)
                     && item.is_waiting_input()
-                    && !key.ready.as_ref().is_some_and(|ready| ready.get() == Some(&false)))
+                    && !key.ready.as_ref().is_some_and(|ready| ready.send.get() == Some(&false)))
                 })
         });
         drop(state);
@@ -421,6 +456,7 @@ impl TerminalInput {
         for (id, lane) in lanes.iter_mut().filter(|(id, _)| id.connection == connection) {
             match &id.target {
                 LaneTarget::Block(block) if newly.contains(block) => {
+                    lane.cancel_text_drop();
                     lane.discard_queue(connection, order, true, None);
                 }
                 LaneTarget::Block(_) => {}
@@ -429,7 +465,7 @@ impl TerminalInput {
                         *c == connection && s == session && block.as_ref().is_some_and(|b| unavailable.1.contains(b))
                     });
                     let addressed = |item: &Item| match item {
-                        Item::Key(key) => match key.payload["block_id"].as_str() {
+                        Item::Key(key) => match key.block() {
                             Some(block) => newly.contains(block),
                             None => focused_unavailable,
                         },
@@ -472,7 +508,7 @@ impl TerminalInput {
             if lane_session != session {
                 continue;
             }
-            let addressed = |item: &Item| matches!(item, Item::Key(key) if key.payload["block_id"].is_null());
+            let addressed = |item: &Item| matches!(item, Item::Key(key) if key.block().is_none());
             if lane.queue.iter().any(addressed) {
                 let (dropped, kept): (VecDeque<Item>, VecDeque<Item>) =
                     std::mem::take(&mut lane.queue).into_iter().partition(addressed);
@@ -596,8 +632,23 @@ impl TerminalInput {
             slot: Some(slot),
             bracketed,
             budget,
+            text_drop: false,
+            guarded: false,
             finished: Some(receipt),
         })
+    }
+
+    /// A focus-routed key waiting behind a pane paste must keep that pane's address.
+    pub fn paste_pending(&self, connection: u64, block: &str) -> bool {
+        let state = self.shared.state.lock().unwrap();
+        let Some(lane) = state.lanes.get(&LaneId::block(connection, block)) else { return false };
+        matches!(lane.busy, Busy::TextDrop { .. } | Busy::Write { paste_end: Some(_), .. })
+            || lane.queue.iter().rev().any(|item| {
+                matches!(
+                    item,
+                    Item::ReservedPaste { .. } | Item::TextDrop { .. } | Item::Bytes { paste_end: Some(_), .. }
+                )
+            })
     }
 
     /// A window can own several block lanes as well as focus-routed keys.
@@ -671,7 +722,27 @@ impl TerminalInput {
         physical: Option<PhysicalKey>,
         defer: bool,
     ) -> (Option<DeferredFocusKey>, Option<KeyHold>) {
-        self.ordered_key(connection, session_id, focus_key_payload(session_id, key, prefix), physical, defer)
+        self.ordered_key(
+            connection,
+            session_id,
+            focus_key_payload(session_id, key, prefix),
+            physical,
+            defer.then(KeyGate::default),
+        )
+    }
+
+    /// Reserve the key's order now. Without a confirmed paste address the key is discarded.
+    pub fn key_after_paste(
+        &self,
+        connection: u64,
+        session_id: &str,
+        target: PasteKeyTarget,
+        key: Value,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+    ) -> (Option<DeferredFocusKey>, Option<KeyHold>) {
+        let gate = KeyGate { paste: Some(target), ..Default::default() };
+        self.ordered_key(connection, session_id, focus_key_payload(session_id, key, prefix), physical, Some(gate))
     }
 
     /// An explicitly addressed key shares the same ordering as focus-routed keys.
@@ -698,7 +769,7 @@ impl TerminalInput {
     ) -> (Option<DeferredFocusKey>, Option<KeyHold>) {
         let mut payload = focus_key_payload(session_id, key, prefix);
         payload["block_id"] = json!(block);
-        self.ordered_key(connection, session_id, payload, physical, true)
+        self.ordered_key(connection, session_id, payload, physical, Some(KeyGate::default()))
     }
 
     /// A forwarded binding can run server code. Its caller can wait for the reply,
@@ -715,7 +786,7 @@ impl TerminalInput {
         let mut payload = focus_key_payload(session, key, prefix);
         let addressed = Some(block.to_owned());
         payload["block_id"] = json!(block);
-        let ready = Arc::new(OnceLock::new());
+        let ready = Arc::new(KeyGate::default());
         let (done, reply) = oneshot::channel();
         let mut key = QueuedKey::new(payload, KeyPair::None, None, Some(ready.clone()));
         key.outcome_known = Some(done);
@@ -739,11 +810,11 @@ impl TerminalInput {
         session_id: &str,
         payload: Value,
         physical: Option<PhysicalKey>,
-        defer: bool,
+        gate: Option<KeyGate>,
     ) -> (Option<DeferredFocusKey>, Option<KeyHold>) {
         let lane = LaneId::focus(connection, session_id);
         let (sent, mut submitted) = oneshot::channel();
-        let ready = defer.then(|| Arc::new(OnceLock::new()));
+        let ready = gate.map(Arc::new);
         let addressed = payload["block_id"].as_str().map(str::to_owned);
         let hold = self.submit_key(lane.clone(), session_id, payload, physical, ready.clone(), Some(sent));
         let pending = matches!(submitted.try_recv(), Err(oneshot::error::TryRecvError::Empty));
@@ -812,7 +883,7 @@ impl TerminalInput {
         session: &str,
         payload: Value,
         physical: Option<PhysicalKey>,
-        ready: Option<Arc<OnceLock<bool>>>,
+        ready: Option<Arc<KeyGate>>,
         submitted: Option<oneshot::Sender<()>>,
     ) -> Option<KeyHold> {
         let press = physical.filter(|physical| physical.pair_release).map(|p| {

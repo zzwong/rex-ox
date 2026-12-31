@@ -116,6 +116,72 @@ async fn a_reserved_paste_follows_earlier_input_and_finishes_before_enter() {
 }
 
 #[tokio::test]
+async fn a_paste_address_follows_the_whole_physical_key_and_never_defaults_to_focus() {
+    let (endpoint, peer) = serve_one(|mut ws| async move {
+        for action in ["press", "repeat", "release"] {
+            let key = next_request(&mut ws).await;
+            assert_eq!(key["method"], "client.key");
+            assert_eq!(key["payload"]["block_id"], "b");
+            assert_eq!(key["payload"]["key"]["action"], action);
+            answer(&mut ws, &key, json!({})).await;
+        }
+        until_closed(ws).await;
+    })
+    .await;
+    let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
+    let (input, _reports) = input(&ctl);
+    let connection = ctl.connection();
+    let (cancelled, _) = input.key_after_paste(connection, "s", PasteKeyTarget::default(), typed('x'), &[], None);
+    cancelled.unwrap().send().await;
+    let target = PasteKeyTarget::default();
+    let physical = PhysicalKey { code: 42, pair_release: true };
+    let (press, hold) = input.key_after_paste(connection, "s", target.clone(), typed('j'), &[], Some(physical));
+    let hold = hold.unwrap();
+    let mut repeated = typed('j');
+    repeated["action"] = json!("repeat");
+    let repeat = hold.repeat_ordered(repeated, &[]).unwrap();
+    let release = hold.release_ordered(released('j')).unwrap();
+    input.invalidate_unaddressed_keys();
+    target.confirm("b".into());
+    for key in [press.unwrap(), repeat, release] {
+        assert!(matches!(key.target(connection, "s"), Some(QueuedKeyTarget::Pane("b"))));
+        tokio::time::timeout(Duration::from_secs(5), key.send()).await.unwrap();
+    }
+    settled(&input).await;
+    ctl.close();
+    peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_a_guarded_paste_discards_only_the_dependent_tail() {
+    let (endpoint, peer) = serve_one(|mut ws| async move {
+        for expected in ["earlier", "fresh"] {
+            let request = next_request(&mut ws).await;
+            assert_eq!(data(&request), expected);
+            answer(&mut ws, &request, json!({})).await;
+        }
+        until_closed(ws).await;
+    })
+    .await;
+    let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
+    let (input, _reports) = input(&ctl);
+    let before = input.reserve_paste("s", "b", false).unwrap();
+    let mut paste = input.reserve_paste("s", "b", true).unwrap();
+    let done = paste.completion();
+    assert!(paste.guard("a\nb").is_some());
+    assert!(paste.recheck_brackets());
+    input.key_to_block("s", "b", crate::keys::RexKey::named("enter").to_json());
+    input.write("s", "b", b"dependent");
+    drop(paste);
+    assert_eq!(done.await.unwrap(), PasteWrite::Failed);
+    assert!(before.fill("earlier"));
+    input.write("s", "b", b"fresh");
+    settled(&input).await;
+    ctl.close();
+    peer.await.unwrap();
+}
+
+#[tokio::test]
 async fn cancelling_a_reserved_paste_unblocks_later_paste_and_key_releases() {
     let (ready, wait) = oneshot::channel();
     let (endpoint, peer) = serve_one(move |mut ws| async move {

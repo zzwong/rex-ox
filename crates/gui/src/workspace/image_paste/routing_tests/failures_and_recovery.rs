@@ -87,8 +87,6 @@ fn failed_later_text_chunk_discards_queued_input(test: &'static str, unanswered:
         let msg = peer.rt.block_on(async { tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap() });
         assert!(msg.contains("terminal input was dropped"), "{msg}");
         assert_eq!(msg.contains("the last of it may still arrive"), unanswered, "{msg}");
-        let view = peer.request("session.view");
-        peer.reply_with_focus(&view, A);
         let focus = peer.request("session.focus_next_pane");
         peer.reply(&focus, json!({"payload": {"revision": 2}}));
         let view = peer.request("session.view");
@@ -173,8 +171,6 @@ fn failed_text_write_discards_later_text_in_a_but_leaves_other_pane_input_and_im
                     .unwrap();
             });
             peer.reply(&report, json!({"payload": {}}));
-            let view = peer.request("session.view");
-            peer.reply_with_focus(&view, A);
             drive(app, &peer);
             let view = peer.request("session.view");
             peer.reply_with_focus(&view, B);
@@ -212,6 +208,7 @@ fn failed_paste_drops_enter_for_the_pane_that_received_the_text_not_the_old_view
                         ws.command_in(Command::CyclePane(true), window, cx);
                         ws.command_in(Command::Paste, window, cx);
                         ws.send_key(RexKey::named("enter"), cx);
+                        ws.call_ordered("fixture.after-paste", json!({}));
                     })
                     .unwrap();
             });
@@ -225,11 +222,47 @@ fn failed_paste_drops_enter_for_the_pane_that_received_the_text_not_the_old_view
             let second = peer.request("block.method");
             assert_eq!(second["payload"]["block_id"], B);
             peer.reply(&second, json!({"error": {"code": "fixture_refusal", "message": "fixture"}}));
-            let view = peer.request("session.view");
-            peer.reply_with_focus(&view, B);
+            // Even if a peer has moved focus to C, no recovery lookup may release Enter.
+            let barrier = peer.request("fixture.after-paste");
+            peer.reply(&barrier, json!({"payload": {}}));
             peer.expect_quiet();
         },
     );
+}
+
+#[::core::prelude::v1::test]
+fn a_recovered_focus_cannot_release_enter_when_the_paste_is_cancelled() {
+    let test = "a_recovered_focus_cannot_release_enter_when_the_paste_is_cancelled";
+    with_test_clipboard_workspace(module_path!(), test, |workspace, app| {
+        let mut peer = Peer::new();
+        let (cancel, read) = oneshot::channel();
+        let mut view = app.update(|cx| {
+            fake_reader(cx, [Selection::Text(fake_source(read))]);
+            workspace
+                .update(cx, |ws, window, cx| {
+                    start_three_panes(ws, &peer);
+                    let focus = ws.expect_pane_focus(Some(B.into()), None);
+                    focus.finish_revision(Err(&control::Unanswered { waited: WAIT }.into()));
+                    show_focus(ws, A, 3, cx);
+                    ws.command_in(Command::Paste, window, cx);
+                    ws.send_key(RexKey::named("enter"), cx);
+                    ws.call_ordered("fixture.after-paste", json!({}));
+                    ws.snapshot().raw().clone()
+                })
+                .unwrap()
+        });
+        let refresh = peer.request("session.view");
+        view["revision"] = json!(4);
+        view["windows"][0]["focused_block_id"] = json!(B);
+        peer.reply(&refresh, json!({"payload": view}));
+        drive(app, &peer);
+        peer.expect_quiet();
+        cancel.send(Err(PaneClipboardError::Changed)).unwrap();
+        drive(app, &peer);
+        let barrier = peer.request("fixture.after-paste");
+        peer.reply(&barrier, json!({"payload":{}}));
+        peer.expect_quiet();
+    });
 }
 
 #[::core::prelude::v1::test]
@@ -342,6 +375,7 @@ fn a_rejected_focus_check_leaves_the_next_paste_to_recover() {
         peer.expect_text(B, "fresh");
         let enter = peer.request("client.key");
         assert_eq!(enter["payload"]["key"], RexKey::named("enter").to_json());
+        assert_eq!(enter["payload"]["block_id"], B);
         peer.reply(&enter, json!({"payload": {}}));
         peer.expect_quiet();
     });

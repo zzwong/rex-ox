@@ -602,10 +602,14 @@ impl App {
                 }
                 if self.is_terminal(&focus.block) {
                     for paste in focus.pastes {
-                        // Only human approval changes the mode policy for a reserved paste.
-                        let slot = if paste.confirmed {
+                        let slot = if paste.confirmed || paste.slot.recheck_brackets() {
                             let Some(pane) = self.terminals.pane(&focus.block) else { continue };
                             let Some(slot) = paste.slot.with_current_mode(pane) else { continue };
+                            if !paste.confirmed && !slot.bracketed() {
+                                self.status = Some("Paste cancelled. Bracketed paste turned off.".into());
+                                self.dirty = true;
+                                continue;
+                            }
                             slot
                         } else {
                             paste.slot
@@ -662,6 +666,7 @@ impl App {
         else {
             return;
         };
+        slot.allow_text_drop(self.attachment.view().block(&block));
         let done = slot.completion();
         let id = self.pointer.next_id();
         self.pointer.pastes.insert(id, PasteOrder { block, connection, other_panes: HashMap::new() });
@@ -672,7 +677,8 @@ impl App {
         });
         let focus = pending.then_some(self.pointer.focus_id);
         if self.bindings.confirm_multiline_paste
-            && let Some(warning) = rex_core::paste::warning(&text, slot.bracketed())
+            && let Some(warning) = slot.guard(&text)
+            && !slot.bracketed()
         {
             self.show_overlay(Overlay::ConfirmPaste(ConfirmPaste { id, focus, warning, slot, text }));
         } else {
@@ -687,6 +693,10 @@ impl App {
         } else {
             paste.slot.fill(&paste.text);
         }
+    }
+
+    pub(super) fn paste_pending(&self, connection: u64, block: &str) -> bool {
+        self.pointer.pastes.values().any(|paste| paste.connection == connection && paste.block == block)
     }
 
     pub(super) fn pointer_paste_finished(&mut self, id: u64) {

@@ -46,6 +46,7 @@ impl App {
     }
 
     pub(super) fn reset_panes(&mut self) {
+        self.input.cancel_text_drops();
         self.cancel_rearrangement();
         self.end_relative_focus(super::relative_focus::KEYS_UNCONFIRMED);
         self.display.layout_changed();

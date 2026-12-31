@@ -29,6 +29,8 @@ use crate::{
     },
 };
 
+pub(crate) mod text;
+
 const DROP: &str = "com.superlogical.terminal.drop";
 const BROWSER_DROP: &str = "com.superlogical.fs.drop";
 
@@ -243,7 +245,9 @@ impl Sending {
     }
 
     async fn item(&self, item: &UploadPlan, reference: &str) -> Result<(), Failure> {
-        let conn = self.connect(reference).await.map_err(Failure::Local)?;
+        let conn = connect(&self.ctl, self.connection, &self.endpoint, self.at.clone(), reference)
+            .await
+            .map_err(Failure::Local)?;
         let mut counted = 0;
         let sent = send_content(conn, item, |content| {
             let more = content - counted;
@@ -277,15 +281,6 @@ impl Sending {
         }
     }
 
-    async fn connect(&self, reference: &str) -> Result<DataConn> {
-        let mut payload = self.at.clone();
-        payload["data_ref_id"] = json!(reference);
-        payload["subprotocol"] = json!(BYTES_SUBPROTOCOL);
-        let reply = self.ctl.call_on_connection(self.connection, "data.connect", payload).await?;
-        let Some(ticket) = reply["ticket"].as_str() else { bail!("data.connect returned no ticket") };
-        DataConn::open_limited_at(self.ctl.data_endpoint(&self.endpoint), ticket, BYTES_SUBPROTOCOL, MESSAGE).await
-    }
-
     /// What a close other than success says about the whole drop.
     fn ended(&self, closed: Closed) -> Failure {
         let code = match &closed {
@@ -301,6 +296,20 @@ impl Sending {
             _ => Failure::Stopped,
         }
     }
+}
+
+async fn connect(
+    ctl: &Control,
+    connection: u64,
+    endpoint: &str,
+    mut payload: Value,
+    reference: &str,
+) -> Result<DataConn> {
+    payload["data_ref_id"] = json!(reference);
+    payload["subprotocol"] = json!(BYTES_SUBPROTOCOL);
+    let reply = ctl.call_on_connection(connection, "data.connect", payload).await?;
+    let Some(ticket) = reply["ticket"].as_str() else { bail!("data.connect returned no ticket") };
+    DataConn::open_limited_at(ctl.data_endpoint(endpoint), ticket, BYTES_SUBPROTOCOL, MESSAGE).await
 }
 
 fn no_answer(within: Duration) -> String {

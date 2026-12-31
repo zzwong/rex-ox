@@ -1,5 +1,5 @@
 use gpui_kit::{prelude::*, *};
-use rex_core::{input::PasteReservation, paste};
+use rex_core::input::PasteReservation;
 
 use super::{PasteTarget, Workspace};
 use crate::{
@@ -7,20 +7,24 @@ use crate::{
     theme::{Theme, color},
 };
 
-const DETAIL: &str = "Bracketed paste was off when you started this paste. A line break can run a command.";
+const DETAIL: &str = "Bracketed paste is off. A line break can run a command.";
 const PASTE: usize = 1;
 
 impl Workspace {
     pub(super) fn finish_pane_paste(
         &mut self,
         target: PasteTarget,
-        reservation: PasteReservation,
+        mut reservation: PasteReservation,
         text: String,
         cx: &mut Context<Self>,
     ) {
-        let warning =
-            self.settings.confirm_multiline_paste.then(|| paste::warning(&text, reservation.bracketed())).flatten();
-        let Some(warning) = warning else {
+        let warning = self.settings.confirm_multiline_paste.then(|| reservation.guard(&text)).flatten();
+        if reservation.recheck_brackets() {
+            let Some(term) = self.terminals.get(&target.block) else { return };
+            let Some(slot) = reservation.with_current_mode(&term.pane) else { return };
+            reservation = slot;
+        }
+        let Some(warning) = warning.filter(|_| !reservation.bracketed()) else {
             self.send_pane_paste(&target, reservation, &text, cx);
             return;
         };

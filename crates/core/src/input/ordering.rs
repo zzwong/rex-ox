@@ -60,9 +60,9 @@ impl Shared {
                                 && block.as_ref().is_some_and(|b| unavailable.1.contains(b))
                         });
                         items.iter().any(|item| match item {
-                            Item::Key(key) => key.payload["block_id"]
-                                .as_str()
-                                .map_or(focused_unavailable, |block| unavailable.1.contains(block)),
+                            Item::Key(key) => {
+                                key.block().map_or(focused_unavailable, |block| unavailable.1.contains(block))
+                            }
                             _ => false,
                         })
                     }
@@ -73,7 +73,8 @@ impl Shared {
                     match item {
                         Item::Key(key) => order.finish_key(id.connection, &key),
                         Item::Mouse(MouseReport::Press { press, .. }) => finish_mouse_press(press, false, order),
-                        Item::Bytes { paste_end: Some(paste_end), .. } => {
+                        Item::Bytes { paste_end: Some(paste_end), .. }
+                        | Item::TextDrop { paste_end: Some(paste_end), .. } => {
                             let _ = paste_end.send(PasteWrite::Failed);
                         }
                         _ => {}
@@ -149,7 +150,13 @@ impl Shared {
         false
     }
 
-    pub(super) fn resolve_paste(self: &Arc<Self>, id: &LaneId, slot: &Arc<()>, mut items: Vec<Item>) -> bool {
+    pub(super) fn resolve_paste(
+        self: &Arc<Self>,
+        id: &LaneId,
+        slot: &Arc<()>,
+        mut items: Vec<Item>,
+        safety_cancel: bool,
+    ) -> bool {
         let mut accepted = false;
         let (report, rejected, discarded) = {
             let mut state = self.state.lock().unwrap();
@@ -166,11 +173,19 @@ impl Shared {
             let mut rejected = None;
             let mut discarded = None;
             let report = if !self.is_live(id.connection) {
+                if safety_cancel {
+                    let _ = paste_done.send(PasteWrite::Failed);
+                }
                 let lost = !lane.queue.is_empty() || !items.is_empty();
                 let capture = self.capture(id.connection);
                 rejected = capture.filter(|_| !items.is_empty());
                 discarded = lane.discard_queue(id.connection, order, false, capture);
                 if lost { tell(told, CONNECTION_LOST.into()) } else { None }
+            } else if safety_cancel {
+                discarded = lane.discard_from(index, id.connection, order, true, self.capture(id.connection));
+                let _ = paste_done.send(PasteWrite::Failed);
+                self.pump(id, lane, order);
+                None
             } else {
                 let size = items.iter().map(Item::size).sum::<usize>();
                 let report = if items.is_empty() {
@@ -179,7 +194,10 @@ impl Shared {
                     rejected = self.capture(id.connection);
                     tell(told, QUEUE_FULL.into())
                 } else {
-                    let Some(Item::Bytes { paste_end, .. }) = items.last_mut() else { unreachable!() };
+                    let Some(Item::Bytes { paste_end, .. } | Item::TextDrop { paste_end, .. }) = items.last_mut()
+                    else {
+                        unreachable!()
+                    };
                     *paste_end = Some(paste_done);
                     let count = items.len();
                     lane.queued += size;
@@ -226,7 +244,7 @@ impl Shared {
         lane.waiting_for_order = false;
         loop {
             match lane.queue.front() {
-                Some(Item::Key(key)) if !matches!(lane.busy, Busy::Write { .. }) => {
+                Some(Item::Key(key)) if matches!(lane.busy, Busy::Idle | Busy::Keys(_)) => {
                     // Ordered keys also pass here when the worker releases them. A key
                     // can still be waiting on a physical release at that point.
                     let stale = key.focus_epoch.is_some_and(|epoch| epoch != order.focus_epoch);
@@ -239,7 +257,7 @@ impl Shared {
                     let ready = if stale && release_block.is_none() {
                         Some(false)
                     } else {
-                        key.ready.as_ref().map_or(Some(true), |r| r.get().copied())
+                        key.ready.as_ref().map_or(Some(true), |r| r.send.get().copied())
                     };
                     match ready {
                         None => return,
@@ -259,11 +277,14 @@ impl Shared {
                         return;
                     }
                     let Some(Item::Key(mut key)) = lane.queue.pop_front() else { unreachable!() };
-                    if let Some(block) = release_block {
-                        key.payload["block_id"] = json!(block);
-                    }
                     lane.queued -= KEY_SIZE;
                     order.finish_key(connection, &key);
+                    if let Some(target) = key.paste_target() {
+                        let Some(block) = target.block() else { continue };
+                        key.payload["block_id"] = json!(block);
+                    } else if let Some(block) = release_block {
+                        key.payload["block_id"] = json!(block);
+                    }
                     let kind = key.kind();
                     let press = match key.pair {
                         KeyPair::Release(press) if press.reached_terminal.get() == Some(&false) => continue,
@@ -313,6 +334,20 @@ impl Shared {
                         _ => continue,
                     }
                     self.start_write(id, &lane.session, report.bytes(), Vec::new());
+                    return;
+                }
+                Some(Item::TextDrop { .. }) if matches!(lane.busy, Busy::Idle) => {
+                    let LaneTarget::Block(block) = &id.target else { unreachable!() };
+                    let Some(Item::TextDrop { text, paste_end }) = lane.queue.pop_front() else { unreachable!() };
+                    lane.queued -= text.len();
+                    let commit = Arc::new(TransferCommit::default());
+                    lane.busy = Busy::TextDrop { paste_end, commit: commit.clone() };
+                    let capture = self.capture(connection);
+                    let answer = text::send(&self.ctl, connection, &lane.session, block, text, commit.clone());
+                    let (shared, id) = (self.clone(), id.clone());
+                    self.rt.spawn(async move {
+                        shared.answered(&id, Kind::Write, answer.await, None, capture, Some(commit));
+                    });
                     return;
                 }
                 Some(Item::Bytes { .. }) if matches!(lane.busy, Busy::Idle) => {
@@ -408,7 +443,7 @@ impl Shared {
             if let Some(known) = outcome_known {
                 let _ = known.send(!result.as_ref().is_err_and(is_outcome_unknown));
             }
-            shared.answered(&id, kind, result, press, capture);
+            shared.answered(&id, kind, result, press, capture, None);
         });
     }
 
@@ -419,6 +454,7 @@ impl Shared {
         result: Result<Value>,
         press: Option<PendingPress>,
         capture: Option<u64>,
+        drop_commit: Option<Arc<TransferCommit>>,
     ) {
         let failure = capture.and_then(|_| result.as_ref().err().map(InputFailure::classify));
         let key_notice = if kind == Kind::Key {
@@ -433,6 +469,10 @@ impl Shared {
         };
         let (report, discarded) = {
             let mut state = self.state.lock().unwrap();
+            // Cancellation retires the lane immediately; its next request owns any new queue.
+            if drop_commit.is_some_and(|commit| commit.cancelled()) {
+                return;
+            }
             if let Some(press) = press {
                 let reaches_terminal = result.as_ref().is_ok_and(|value| value["handled"].as_bool() != Some(true));
                 let _ = press.0.reached_terminal.set(reaches_terminal);
@@ -447,6 +487,7 @@ impl Shared {
                     }
                     paste_end
                 }
+                Busy::TextDrop { paste_end, .. } => paste_end,
                 Busy::Keys(n) if n > 1 => {
                     lane.busy = Busy::Keys(n - 1);
                     None
@@ -455,6 +496,7 @@ impl Shared {
             };
             let refused_key = kind == Kind::Key && result.as_ref().is_err_and(is_not_submitted);
             let uncertain_key = kind == Kind::Key && result.as_ref().is_err_and(is_outcome_unknown);
+            let uncertain_paste = result.as_ref().is_err_and(|e| e.is::<text::Unconfirmed>());
             let failed = match result {
                 Ok(_) => {
                     *told = false;
@@ -470,6 +512,7 @@ impl Shared {
                 Err(e) if kind == Kind::Release && is_outcome_unknown(&e) => {
                     Some("Couldn't confirm the key was released.".into())
                 }
+                Err(_) if uncertain_paste => Some(PASTE_UNCONFIRMED.into()),
                 Err(e) if is_unanswered(&e) => {
                     Some(format!("terminal input was dropped: {e:#}; the last of it may still arrive"))
                 }
@@ -482,8 +525,8 @@ impl Shared {
                     let capture = self.capture(id.connection);
                     let discarded = lane.discard_queue(id.connection, order, self.is_live(id.connection), capture);
                     // A new press can replace an earlier notice even if nothing was acknowledged.
-                    let notice = if refused_key || uncertain_key {
-                        *told |= uncertain_key;
+                    let notice = if refused_key || uncertain_key || uncertain_paste {
+                        *told |= uncertain_key || uncertain_paste;
                         Some(msg)
                     } else {
                         tell(told, msg)
@@ -517,6 +560,18 @@ impl Shared {
 }
 
 impl Lane {
+    pub(super) fn cancel_text_drop(&mut self) -> bool {
+        let Busy::TextDrop { commit, paste_end } = &mut self.busy else { return false };
+        if !commit.cancel_before_commit() {
+            return false;
+        }
+        if let Some(done) = paste_end.take() {
+            let _ = done.send(PasteWrite::Failed);
+        }
+        self.busy = Busy::Idle;
+        true
+    }
+
     fn can_queue(&self, size: usize) -> bool {
         self.queue.is_empty() || self.queued + size <= MOST_QUEUED
     }
@@ -528,8 +583,20 @@ impl Lane {
         live: bool,
         capture: Option<u64>,
     ) -> Option<u64> {
+        self.discard_from(0, connection, order, live, capture)
+    }
+
+    fn discard_from(
+        &mut self,
+        index: usize,
+        connection: u64,
+        order: &mut InputOrder,
+        live: bool,
+        capture: Option<u64>,
+    ) -> Option<u64> {
         let mut discarded = None;
-        for item in self.queue.drain(..) {
+        for item in self.queue.drain(index..) {
+            self.queued -= item.size();
             if capture.is_some() && item.is_waiting_input() {
                 discarded = capture;
             }
@@ -539,14 +606,15 @@ impl Lane {
                 // Only connection loss can leave an unsent release eligible for recovery.
                 Item::Mouse(MouseReport::Release(release)) if live => release.cancel(),
                 // An earlier chunk failed while the completion was still queued with the last chunk.
-                Item::Bytes { paste_end: Some(paste_end), .. } => {
+                Item::Bytes { paste_end: Some(paste_end), .. } | Item::TextDrop { paste_end: Some(paste_end), .. } => {
                     let _ = paste_end.send(PasteWrite::Failed);
                 }
                 _ => {}
             }
         }
-        self.queued = 0;
-        self.waiting_for_order = false;
+        if self.queue.is_empty() {
+            self.waiting_for_order = false;
+        }
         discarded
     }
 
