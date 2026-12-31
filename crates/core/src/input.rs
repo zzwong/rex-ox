@@ -624,8 +624,22 @@ impl TerminalInput {
             bracketed,
             budget,
             text_drop: false,
+            guarded: false,
             finished: Some(receipt),
         })
+    }
+
+    /// A focus-routed key waiting behind a pane paste must keep that pane's address.
+    pub fn paste_pending(&self, connection: u64, block: &str) -> bool {
+        let state = self.shared.state.lock().unwrap();
+        let Some(lane) = state.lanes.get(&LaneId::block(connection, block)) else { return false };
+        matches!(lane.busy, Busy::TextDrop { .. } | Busy::Write { paste_end: Some(_), .. })
+            || lane.queue.iter().rev().any(|item| {
+                matches!(
+                    item,
+                    Item::ReservedPaste { .. } | Item::TextDrop { .. } | Item::Bytes { paste_end: Some(_), .. }
+                )
+            })
     }
 
     /// A window can own several block lanes as well as focus-routed keys.

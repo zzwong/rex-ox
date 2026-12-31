@@ -150,7 +150,13 @@ impl Shared {
         false
     }
 
-    pub(super) fn resolve_paste(self: &Arc<Self>, id: &LaneId, slot: &Arc<()>, mut items: Vec<Item>) -> bool {
+    pub(super) fn resolve_paste(
+        self: &Arc<Self>,
+        id: &LaneId,
+        slot: &Arc<()>,
+        mut items: Vec<Item>,
+        safety_cancel: bool,
+    ) -> bool {
         let mut accepted = false;
         let (report, rejected, discarded) = {
             let mut state = self.state.lock().unwrap();
@@ -167,11 +173,19 @@ impl Shared {
             let mut rejected = None;
             let mut discarded = None;
             let report = if !self.is_live(id.connection) {
+                if safety_cancel {
+                    let _ = paste_done.send(PasteWrite::Failed);
+                }
                 let lost = !lane.queue.is_empty() || !items.is_empty();
                 let capture = self.capture(id.connection);
                 rejected = capture.filter(|_| !items.is_empty());
                 discarded = lane.discard_queue(id.connection, order, false, capture);
                 if lost { tell(told, CONNECTION_LOST.into()) } else { None }
+            } else if safety_cancel {
+                discarded = lane.discard_from(index, id.connection, order, true, self.capture(id.connection));
+                let _ = paste_done.send(PasteWrite::Failed);
+                self.pump(id, lane, order);
+                None
             } else {
                 let size = items.iter().map(Item::size).sum::<usize>();
                 let report = if items.is_empty() {
@@ -566,8 +580,20 @@ impl Lane {
         live: bool,
         capture: Option<u64>,
     ) -> Option<u64> {
+        self.discard_from(0, connection, order, live, capture)
+    }
+
+    fn discard_from(
+        &mut self,
+        index: usize,
+        connection: u64,
+        order: &mut InputOrder,
+        live: bool,
+        capture: Option<u64>,
+    ) -> Option<u64> {
         let mut discarded = None;
-        for item in self.queue.drain(..) {
+        for item in self.queue.drain(index..) {
+            self.queued -= item.size();
             if capture.is_some() && item.is_waiting_input() {
                 discarded = capture;
             }
@@ -583,8 +609,9 @@ impl Lane {
                 _ => {}
             }
         }
-        self.queued = 0;
-        self.waiting_for_order = false;
+        if self.queue.is_empty() {
+            self.waiting_for_order = false;
+        }
         discarded
     }
 
