@@ -120,6 +120,17 @@ fn large_sparse_history_falls_back_to_live_instead_of_sampling() {
 }
 
 #[test]
+fn dense_history_does_not_accept_a_truncated_fingerprint() {
+    let mut t = Terminal::new(Options { cols: 512, rows: 3, max_scrollback: 32 << 20 }).unwrap();
+    let row = format!("{}\r\n", "─".repeat(500));
+    t.vt_write(row.repeat(800).as_bytes());
+    assert_eq!(history(&t), 798);
+    let mut local = Pane::for_terminal(t).unwrap();
+    local.scroll(-6);
+    assert!(local.scroll_anchor().is_none());
+}
+
+#[test]
 fn scrollback_does_not_cross_a_clear_reflow_or_alternate_screen() {
     let mut local = pane();
     local.scroll_to_top();
