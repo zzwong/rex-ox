@@ -185,10 +185,11 @@ async fn a_browser_copy_opens_each_ref_only_on_its_own_block() {
     let ctl = Control::connect(&rex.endpoint).await.unwrap().0;
     let commit = Arc::new(TransferCommit::default());
     let item = browser::Item::parse(&json!({"ref":"drag:42", "kind":"file", "size":3, "name":"report"})).unwrap();
+    let endpoint = rex.endpoint.clone();
     let block = |id| Terminal {
         ctl: &ctl,
         connection: ctl.connection(),
-        server: &rex.endpoint,
+        server: &endpoint,
         session: "session:1",
         block: id,
     };
