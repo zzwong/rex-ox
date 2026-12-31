@@ -208,7 +208,7 @@ fn a_folder_changed_before_paint_or_an_ambiguous_name_cannot_start_a_copy() {
         |lab| {
             lab.guests(&[2]);
             let at = lab.carry_to("other", NOTES, selection());
-            lab.feed("other", "\x1b[H~/Another folder");
+            lab.stream("other", DataMsg::Chunk { block: "other".into(), bytes: "\x1b[H~/Another folder".into() });
             lab.input([up(at)]);
             lab.quiet();
             lab.feed("files", "\x1b[3;1H  \u{f016} notes.md  one two three four five\x1b[K");
@@ -228,12 +228,12 @@ fn a_competing_drop_cannot_replace_the_copy_or_retry_a_lost_receipt() {
         let target = lab.carry_to("other", NOTES, selection());
         lab.input([up(target)]);
         let stream = lab.stream_ref("files", "drag:one");
-        let second = lab.carry(NOTES, selection());
-        lab.input([up(second)]);
-        lab.quiet();
         lab.deliver(stream, "notes.md", Kind::File, 1000);
         let request = lab.request();
         assert_eq!(request["method"], BROWSER);
+        let second = lab.carry(NOTES, selection());
+        lab.input([up(second)]);
+        lab.quiet();
         lab.reply(&request, json!({"send":[{"item":0,"ref":"drop:one"}]}));
         let mut wire = lab.stream_ref("other", "drop:one");
         lab.rt.block_on(async {
