@@ -9,6 +9,12 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-31
+
+### Security
+
+- Updated `rex-gui` to `zbus` 5.19.2 and 6.10.0 and `zvariant` 5.15.2. These versions fix D-Bus message handling that could disconnect the app, cause a panic or exhaust memory ([RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740), [RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741)).
+
 ### Added
 
 - In `rex-gui` and `rex-tui`, press `%` in copy mode to jump to the matching bracket or extend a selection to it.
