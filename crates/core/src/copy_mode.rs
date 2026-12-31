@@ -5,7 +5,7 @@
 use crate::{
     copy_motion::{self as motion, FindChar, Pos, TerminalGrid},
     find::Hit,
-    pane::Pane,
+    pane::{Pane, ScrollAnchor},
 };
 use ghostty_vt::{
     Terminal,
@@ -205,6 +205,7 @@ impl EntryView {
 enum EntryTop {
     Live,
     Scrolled(Option<TrackedGridRef>),
+    Reopening(ScrollAnchor),
 }
 
 #[derive(Debug)]
@@ -343,9 +344,10 @@ impl CopyMode {
     pub fn restore(self, pane: &mut Pane) {
         pane.clear_selection();
         // A screen switch must not scroll the program's new screen.
-        let Some(entry) = self.entry.filter(|entry| entry.same_screen(pane)) else { return };
+        let Some(entry) = self.entry.filter(|entry| !pane.ready() || entry.same_screen(pane)) else { return };
         match entry.top {
             EntryTop::Live => pane.scroll_to_bottom(),
+            EntryTop::Reopening(anchor) => pane.restore_scroll(Some(anchor)),
             EntryTop::Scrolled(pin) => {
                 if let Some(e) = pane.terminal().and_then(extent) {
                     let row = pin.and_then(|p| p.point(PointSpace::Screen).ok().flatten()).map_or(0, |p| p.y);
@@ -465,6 +467,20 @@ impl CopyMode {
     /// Cancels the landing without discarding the search highlights.
     pub fn cancel_jump(&mut self) {
         self.pending_jump = None;
+    }
+
+    /// The copy cursor can be far from the row to restore on exit.
+    pub fn prepare_reopen(&mut self, previous: &Pane) {
+        if let Some(entry) = &mut self.entry
+            && let EntryTop::Scrolled(pin) = &entry.top
+        {
+            let anchor = pin
+                .as_ref()
+                .and_then(|pin| pin.point(PointSpace::Screen).ok().flatten())
+                .and_then(|point| ScrollAnchor::at(previous.terminal()?, point.y));
+            entry.top = anchor.map_or(EntryTop::Live, EntryTop::Reopening);
+        }
+        self.forget_terminal();
     }
 
     /// Release references to the old grid while preserving a live entry.

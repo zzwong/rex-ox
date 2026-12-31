@@ -14,6 +14,10 @@ releases, see [stable recipe pins][pins].
 - In `rex-gui` and `rex-tui`, press `%` in copy mode to jump to the matching bracket or extend a selection to it.
 - In `rex-gui`, click **Scroll to Bottom** in a pane’s lower right corner to return to live output without moving keyboard focus.
 
+### Fixed
+
+- `rex-gui` and `rex-tui` keep your place in each pane's scrollback when a reconnect brings back matching history.
+
 ## [1.15.2] - 2026-12-29
 
 ### Fixed

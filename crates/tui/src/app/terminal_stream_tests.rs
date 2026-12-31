@@ -83,6 +83,83 @@ async fn installed_mirror_keeps_the_first_error_until_the_next_open() {
 }
 
 #[tokio::test]
+async fn scrollback_follows_each_tab_through_stream_and_session_recovery() {
+    let view = |session: &str, revision, active: &str| {
+        json!({"session_id":session, "revision":revision, "active_window_id":active, "windows":[
+            {"window_id":"one", "focused_block_id":"a", "layers":[{"blocks":[{"block_id":"a"}]}]},
+            {"window_id":"two", "focused_block_id":"b", "layers":[{"blocks":[{"block_id":"b"}]}]}
+        ]})
+    };
+    let (mut app, mut msgs, peer, listener, mut events) = recovery_fixture_with_view(view("s", 1, "one")).await;
+    let options = ghostty_vt::terminal::Options { cols: 20, rows: 3, max_scrollback: 1 << 20 };
+    let mut terminal = ghostty_vt::Terminal::new(options).unwrap();
+    terminal.vt_write(b"zero\r\none\r\ntwo\r\nthree\r\nfour\r\nfive");
+    let a = install_fixture_stream(&mut app, "a");
+    let b = install_fixture_stream(&mut app, "b");
+    open_snapshot(&mut app, a, "a", &terminal);
+    open_snapshot(&mut app, b, "b", &terminal);
+    app.terminals.surface("a").unwrap().scroll(-2);
+    app.on_view(1, view("s", 2, "two"));
+    app.terminals.surface("b").unwrap().scroll(-1);
+    data_chunk(&mut app, a, "a", b"\r\nsix");
+    app.on_view(1, view("s", 3, "one"));
+    let position = |app: &App, block: &str| app.terminals.pane(block).unwrap().scrolled();
+    assert_eq!(position(&app, "a"), Some((3, 4)));
+    assert_eq!(position(&app, "b"), Some((1, 3)));
+
+    terminal.vt_write(b"\r\nsix\r\nseven");
+    open_snapshot(&mut app, a, "a", &terminal);
+    assert_eq!(position(&app, "a"), Some((4, 5)));
+    drop(peer);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut peer = Peer::accept(&listener, 27, false).await;
+        app.on_control(events.recv().await.unwrap());
+        let back = events.recv().await.unwrap();
+        assert!(matches!(back, control::Event::Back { resumed: false, .. }));
+        app.on_control(back);
+        expect_rpc(&mut peer, "session.attach", json!({"session_id":"s"}), json!({"view":view("s", 4, "two")})).await;
+        loop {
+            let msg = msgs.recv().await.unwrap();
+            let opened = matches!(msg, AppMsg::SessionOpened { .. });
+            app.on_msg(msg);
+            if opened {
+                break;
+            }
+        }
+        assert_eq!(app.attachment.revision(), 4);
+        assert!(app.terminals.matches("b", b));
+        assert_eq!(position(&app, "b"), Some((1, 3)));
+        open_snapshot(&mut app, b, "b", &terminal);
+        assert_eq!(position(&app, "b"), Some((3, 5)));
+        assert_eq!(position(&app, "a"), Some((4, 5)));
+        app.show_session(2, 3, "other".into(), view("other", 1, "one"));
+        let new_a = install_fixture_stream(&mut app, "a");
+        open_snapshot(&mut app, new_a, "a", &terminal);
+        assert_eq!(position(&app, "a"), None, "a position cannot cross sessions");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn following_live_output_during_reattach_cancels_pending_scrollback() {
+    let view = json!({"session_id":"s", "revision":1, "active_window_id":"one", "windows":[
+        {"window_id":"one", "focused_block_id":"a", "layers":[{"blocks":[{"block_id":"a"}]}]}
+    ]});
+    let (mut app, _, _peer, _, _) = recovery_fixture_with_view(view.clone()).await;
+    let options = ghostty_vt::terminal::Options { cols: 20, rows: 3, max_scrollback: 1 << 20 };
+    let mut terminal = ghostty_vt::Terminal::new(options).unwrap();
+    terminal.vt_write(b"zero\r\none\r\ntwo\r\nthree\r\nfour\r\nfive");
+    let first = install_fixture_stream(&mut app, "a");
+    open_snapshot(&mut app, first, "a", &terminal);
+    app.terminals.surface("a").unwrap().scroll(-2);
+    app.on_data(QueuedData { generation: first, message: DataMsg::Open { block: "a".into(), nonce: 1 } });
+    app.follow_focused();
+    snapshot_chunk(&mut app, first, "a", &terminal);
+    assert_eq!(app.terminals.pane("a").unwrap().scrolled(), None);
+}
+
+#[tokio::test]
 async fn a_current_repair_retires_a_stream_if_the_shown_block_is_not_terminal() {
     let view = |revision, flavor| {
         json!({"session_id":"s", "revision":revision, "windows":[

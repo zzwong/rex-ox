@@ -655,6 +655,11 @@ The mouse works without the prefix:
 Scrolling moves only this client's view, and a badge at the pane's bottom
 right shows how far back it is. Typing returns to the bottom.
 
+Each pane keeps its place when you switch tabs. If Rex reconnects with a
+fresh terminal snapshot, `rex-tui` checks the text around the top row you
+were reading. If the width changed or the text no longer matches at that
+position, the pane shows live output instead.
+
 A selection stays on its text while new output scrolls it. The pointer can't
 go above the screen, so in a pane at the top of the screen, dragging onto its
 first row scrolls it.

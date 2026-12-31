@@ -1441,6 +1441,11 @@ works in separate tab and pane windows too. It leaves keyboard focus where
 it is and sends no input to the program. It stays hidden in copy mode and
 on the alternate screen.
 
+Each pane keeps its place when you switch tabs. If Rex reconnects with a
+fresh terminal snapshot, the app checks the text around the top row you
+were reading. If the width changed or the text no longer matches at that
+position, the pane shows live output instead.
+
 Flick with two fingers to keep scrolling after you lift them. A faster
 flick travels farther. Flick again in the same direction to build speed,
 or scroll back, click or press a key to stop. This works in terminal

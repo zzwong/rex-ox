@@ -511,6 +511,82 @@ fn hidden_output_updates_the_mirror_but_only_a_changed_title_requests_paint() {
 }
 
 #[::core::prelude::v1::test]
+fn scrollback_survives_hidden_output_and_a_fresh_client_per_pane() {
+    let name = "scrollback_survives_hidden_output_and_a_fresh_client_per_pane";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                bootstrap_test_display(ws, "fixture", 1);
+                show_test_snapshot(ws, two_tab_view(1));
+                let open = |ws: &mut Workspace, block: &str, text: &[u8]| {
+                    let from = ws.terminals.install_test_follower(block);
+                    deliver(ws, &from, DataMsg::Open { block: block.into(), nonce: 1 });
+                    let bytes = test_terminal_snapshot(20, 3, text);
+                    deliver(ws, &from, DataMsg::Chunk { block: block.into(), bytes });
+                    from
+                };
+                let history = b"zero\r\none\r\ntwo\r\nthree\r\nfour\r\nfive";
+                let first = open(ws, "b1", history);
+                open(ws, "b2", history);
+                ws.terminals.present("b1").unwrap().scroll_rows(-2);
+                let mut next = two_tab_view(2);
+                next["active_window_id"] = json!("w2");
+                show_test_snapshot(ws, next);
+                deliver(ws, &first, DataMsg::Chunk { block: "b1".into(), bytes: b"\r\nsix".to_vec() });
+                let position = |ws: &Workspace, block: &str| ws.terminals.get(block).unwrap().pane.scrolled();
+                assert_eq!(position(ws, "b1"), Some((3, 4)));
+                let _inbox = ws.terminals.fresh_client();
+                let later = b"zero\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven";
+                open(ws, "b2", later);
+                open(ws, "b1", later);
+                deliver(ws, &first, DataMsg::Open { block: "b1".into(), nonce: 2 });
+                show_test_snapshot(ws, two_tab_view(3));
+                assert_eq!(position(ws, "b1"), Some((4, 5)));
+                assert_eq!(position(ws, "b2"), None, "the other tab was following live output");
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn leaving_copy_mode_after_reopen_restores_the_entry_row_not_the_copy_cursor() {
+    let name = "leaving_copy_mode_after_reopen_restores_the_entry_row_not_the_copy_cursor";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, cx| {
+                bootstrap_test_display(ws, "fixture", 1);
+                show_test_snapshot(ws, two_tab_view(1));
+                let from = ws.terminals.install_test_follower("b1");
+                let open = || DataMsg::Open { block: "b1".into(), nonce: 1 };
+                let chunk = |text| DataMsg::Chunk { block: "b1".into(), bytes: test_terminal_snapshot(20, 3, text) };
+                for exit_early in [false, true] {
+                    deliver(ws, &from, open());
+                    deliver(ws, &from, chunk(b"zero\r\none\r\ntwo\r\nthree\r\nfour\r\nfive"));
+                    let mut term = ws.terminals.present("b1").unwrap();
+                    term.scroll_edge(false);
+                    term.scroll_rows(-1);
+                    ws.surface.copy = term.enter_copy_mode("b1");
+                    term.scroll_edge(true);
+                    deliver(ws, &from, open());
+                    let snapshot = chunk(b"zero\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
+                    if exit_early {
+                        let copy = ws.surface.copy.take().unwrap();
+                        ws.leave_copy_mode(copy, cx);
+                        deliver(ws, &from, snapshot);
+                    } else {
+                        deliver(ws, &from, snapshot);
+                        ws.terminals.present("b1").unwrap().scroll_rows(1);
+                        let copy = ws.surface.copy.take().unwrap();
+                        ws.leave_copy_mode(copy, cx);
+                    }
+                    assert_eq!(ws.terminals.get("b1").unwrap().pane.scrolled(), Some((2, 4)));
+                }
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn every_terminal_in_the_view_is_followed_once_including_hidden_tabs() {
     let name = "every_terminal_in_the_view_is_followed_once_including_hidden_tabs";
     with_test_workspace(module_path!(), name, |workspace, cx| {

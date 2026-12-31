@@ -195,7 +195,8 @@ impl TerminalStreams {
         theme: &Value,
         bold_bright: bool,
     ) -> Option<PreparedOpen> {
-        self.stage_open(block, Pane::new(nonce), theme, bold_bright)
+        let anchor = self.get(&block).and_then(|term| term.pane.scroll_anchor());
+        self.stage_open(block, Pane::reopen(nonce, anchor), theme, bold_bright)
     }
 
     fn stage_open(

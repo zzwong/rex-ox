@@ -107,7 +107,11 @@ impl Workspace {
                             f.forget_terminal();
                         }
                         if let Some(c) = ws.surface.copy.as_mut().filter(|c| c.block == block) {
-                            c.forget_terminal();
+                            if let Some(previous) = ws.terminals.get(block) {
+                                c.prepare_reopen(&previous.pane);
+                            } else {
+                                c.forget_terminal();
+                            }
                         }
                     });
                     self.terminals.install_open(open);

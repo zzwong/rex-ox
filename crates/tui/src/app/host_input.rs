@@ -488,7 +488,7 @@ impl App {
         self.clear_selection();
         if let Some(block) = self.focused_block()
             && let Some(mut surface) = self.terminals.surface(&block)
-            && surface.pane().scrolled().is_some()
+            && (!surface.pane().ready() || surface.pane().scrolled().is_some())
         {
             surface.scroll_to_bottom();
             self.dirty = true;
