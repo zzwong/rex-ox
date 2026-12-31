@@ -1469,14 +1469,15 @@ no input to the program.
 ### Dragging a path from the file browser
 
 In Rex's file browser, drag a file or folder onto a shell in the same tab.
-Its path is typed at the shell's cursor, quoted if needed, with a space
-after it. Nothing is copied and Enter is not sent. If the shell is running
-another program, such as an editor, that program receives the text. The
-file browser keeps the focus. From the keyboard, use **Insert Path…**.
+On the same host, the shell receives the original path, quoted if needed,
+with a space after it. Nothing is copied. If the shell is running another
+program, such as an editor, that program receives the text. The file
+browser keeps the focus. Rex never sends Enter. From the keyboard, use
+**Insert Path…**.
 
 A label beside the pointer names what you are dragging. A thin blue outline
-marks a shell that can take the path. Releasing elsewhere in the window
-does nothing.
+marks a pane that can take the drop. Release over the body of the pane,
+not its header.
 Press Escape or right-click to cancel.
 
 If you let go before Rex says what is on the row, **Checking…** stays at the
@@ -1489,24 +1490,47 @@ answer. If either changes during the drag, the drag ends. If the list or
 the folder changes at the very moment Rex answers, another item's path can
 be typed. Check the path before you press Enter.
 
-This needs Rex API r55 or later. The file browser and the shell must both
-run on the server's own machine: a pane shown from another host can't take
-part. A symbolic link types its own path, not its target's. A link that
-leads nowhere can't be typed, and neither can a name that contains a control
-character, such as a line break. A notice says so when you let go over a
-shell. A click, double-click, scroll or Shift+drag in the file browser works
-as before.
+This needs Rex API r55 or later on the workspace server, or r69 or later
+for panes on another host. A symbolic link types its own path, not its
+target's. A link that leads nowhere can't be typed, and neither can a name
+that contains a control character, such as a line break. A click,
+double-click, scroll or Shift+drag in the file browser works as before.
 
-On Wayland or local X11, you can also
-[drag one local file into another app](file-drag-export.md) from
-**This Computer**. Wait for the file name to appear, then drag past the
-window edge. Rex Ox offers a copy only if it can verify the file before
-you cross the edge. Folders, links and remote files don't qualify.
-Rex Ox never uploads or downloads a file for the drag.
+#### Copying to another host
 
-For a remote file, use **Download from Pane…** in a terminal pane on that
-host. Confirm the download, then use **Show in Folder** if available to
-drag the saved copy from your file manager.
+On Rex API r69 or later, drop a file or folder onto a shell or file
+browser on another host in the same tab. Rex Ox copies it through this
+computer. It leaves the original alone and numbers a copy if the name is
+already taken.
+
+- A shell receives all the new paths together after the copy finishes. At
+  a prompt, Rex copies into the shell's working folder. While a program is
+  running, Rex can use terminal storage instead.
+- A file browser takes one item at a time. The copy goes into the open
+  folder, even if you release over a subfolder. Nothing is typed.
+
+For a longer copy, the transfer card shows progress. Choose **Cancel**
+before Rex starts finishing the copy. If Rex doesn't confirm the result,
+check the destination before you try again. Rex Ox won't repeat the drop.
+
+Rex Ox needs the full name and folder on screen. Links and ambiguous or
+shortened names can't be copied. It checks the contents in a private
+temporary folder before sending them. One copy can include up to 16 items,
+100 MiB of file contents, 4,096 files and folders including subfolders,
+and 128 MiB of archive data. A folder that contains a symbolic link can't
+be copied. The copy doesn't preserve permissions or timestamps. A file
+can change between the press and the read. If another client navigates
+the receiving browser as Rex takes the drop, check where the copy landed.
+
+#### Dragging into another app
+
+On Wayland or local X11, you can also [drag into another
+app](file-drag-export.md). Wait for the name, then drag past the window
+edge. On **This Computer**, Rex Ox offers one verified local file without
+copying it first. For a remote file or folder, choose **Download** to
+prepare a private temporary copy. Drag the same row out again within two
+minutes. To keep a permanent download, use **Download from Pane…** in a
+terminal pane on that host.
 
 ### Blocks without a view
 

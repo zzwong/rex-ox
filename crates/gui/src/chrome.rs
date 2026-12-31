@@ -112,8 +112,9 @@ impl Render for Workspace {
         if self.tiled_drag_obscured() {
             self.cancel_tiled_drag();
         }
+        self.validate_ready_export();
+        self.validate_file_drag();
         if self.surface.file_drag.is_some() {
-            self.validate_file_drag();
             // Rex Ox takes no paste for a view it hasn't painted yet.
             cx.defer_in(window, |ws, _, cx| ws.settle_file_drag(cx));
         }
@@ -380,6 +381,7 @@ impl Render for Workspace {
             .pt(px(title_inset))
             .child(stage)
             .children(stage_link)
+            .child(Self::file_copy_lifecycle())
             .on_file_drop_lifecycle(cx.listener(Self::file_drop_lifecycle))
             .when(presented.is_none(), |d| {
                 d.children(pane_strip.and_then(|height| self.pane_drag_strip(strip_start, height, cx)))

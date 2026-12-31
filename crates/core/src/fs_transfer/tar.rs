@@ -198,6 +198,10 @@ impl Reader {
         self.counts
     }
 
+    pub(super) fn archive_bytes(&self) -> u64 {
+        self.tar_bytes
+    }
+
     pub fn skipped_links(&self) -> u64 {
         self.skipped_links
     }
@@ -270,11 +274,30 @@ impl Reader {
         Ok(())
     }
 
-    /// Checks that the archive ended and matches what was declared.
-    pub fn finish(&self) -> Result<Counts> {
+    /// Browser refs declare one root but no entry count or directory size.
+    pub(super) fn finish_drag(&self, name: &str, file_size: Option<u64>) -> Result<Counts> {
+        self.check_end()?;
+        if self.counts.roots != 1
+            || !self.seen.contains(name.as_bytes())
+            || self.dirs.contains(name.as_bytes()) != file_size.is_none()
+            || file_size.is_some_and(|size| size != self.counts.size)
+            || self.skipped_links != 0
+        {
+            return Err(bad("the archive doesn't match the dragged file or folder"));
+        }
+        Ok(self.counts)
+    }
+
+    fn check_end(&self) -> Result<()> {
         if !matches!(self.state, State::Ended) {
             return Err(bad("the archive ended early"));
         }
+        Ok(())
+    }
+
+    /// Checks that the archive ended and matches what was declared.
+    pub fn finish(&self) -> Result<Counts> {
+        self.check_end()?;
         if self.counts != self.declared {
             let (got, want) = (self.counts, self.declared);
             return Err(bad(format!(

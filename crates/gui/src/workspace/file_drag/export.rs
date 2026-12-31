@@ -1,5 +1,7 @@
 //! A pending check belongs to one native press. Only motion can take its result.
 
+pub(super) mod remote;
+
 use std::{
     fs::{File, Metadata},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
@@ -21,9 +23,12 @@ pub(super) const DRAG_LIFETIME: Duration = Duration::from_secs(30);
 pub(super) struct Export {
     press: FileDropId,
     cell: (u16, u16),
-    claim: ExportClaim,
-    candidate: Option<Candidate>,
-    pending: Option<oneshot::Receiver<Verified>>,
+    route: Route,
+}
+
+enum Route {
+    Local { claim: ExportClaim, candidate: Option<Candidate>, pending: Option<oneshot::Receiver<Verified>> },
+    Remote(Box<remote::Remote>),
 }
 
 struct Candidate {
@@ -43,17 +48,28 @@ struct Verified {
 impl Export {
     pub(super) fn pressed(ws: &Workspace, pane: &PasteTarget, cell: (u16, u16), window: &Window) -> Option<Self> {
         let press = window.file_drag_press()?;
-        let claim = ws.export_claim(pane)?;
-        Some(Self { press, cell, claim, candidate: None, pending: None })
+        let route = match ws.export_claim(pane) {
+            Some(claim) => Route::Local { claim, candidate: None, pending: None },
+            None => Route::Remote(Box::new(remote::Remote::pressed(ws, pane)?)),
+        };
+        Some(Self { press, cell, route })
     }
 
     pub(super) fn current(&self, ws: &Workspace, drag: &FileDrag) -> bool {
-        ws.export_claim(&drag.source.pane).as_ref() == Some(&self.claim)
+        match &self.route {
+            Route::Local { claim, .. } => ws.export_claim(&drag.source.pane).as_ref() == Some(claim),
+            Route::Remote(remote) => remote.current(ws, &drag.source.pane),
+        }
     }
 
     pub(super) fn named(&mut self, reply: Option<&Value>, rows: &BrowserRows) {
-        self.candidate =
-            reply.and_then(|reply| candidate(reply, rows, std::env::var_os("HOME").as_deref().map(Path::new)));
+        match &mut self.route {
+            Route::Local { candidate: local, .. } => {
+                *local =
+                    reply.and_then(|reply| candidate(reply, rows, std::env::var_os("HOME").as_deref().map(Path::new)));
+            }
+            Route::Remote(remote) => remote.named(reply, rows),
+        }
     }
 }
 
@@ -69,10 +85,11 @@ impl Workspace {
         }
         let Some(ctl) = self.installed_control().cloned() else { return };
         let Some(export) = self.surface.file_drag.as_mut().and_then(|drag| drag.export.as_mut()) else { return };
-        let Some(candidate) = export.candidate.take() else { return };
+        let Route::Local { claim, candidate, pending } = &mut export.route else { return };
+        let Some(candidate) = candidate.take() else { return };
         let (mut tx, rx) = oneshot::channel();
-        export.pending = Some(rx);
-        let claim = export.claim.clone();
+        *pending = Some(rx);
+        let claim = claim.clone();
         let proc = same_machine::proc_root(cx);
         let expires = cx.background_executor().now() + DRAG_LIFETIME;
         let started = Instant::now();
@@ -115,11 +132,16 @@ impl Workspace {
         if self.terminals.get(block).and_then(|term| grid.listed_cell(term, drag.press)) != Some(export.cell) {
             return;
         }
-        let Some(verified) = export.pending.and_then(|mut rx| rx.try_recv().ok()) else { return };
-        if verified.current(cx)
-            && self.export_claim(&drag.source.pane).as_ref() == Some(&export.claim)
-            && window.start_file_copy(export.press, &FileDragPaths::new([(verified.path, false)]), cx)
-        {
+        let accepted = match export.route {
+            Route::Local { claim, pending, .. } => {
+                let Some(verified) = pending.and_then(|mut rx| rx.try_recv().ok()) else { return };
+                verified.current(cx)
+                    && self.export_claim(&drag.source.pane).as_ref() == Some(&claim)
+                    && window.start_file_copy(export.press, &FileDragPaths::new([(verified.path, false)]), cx)
+            }
+            Route::Remote(remote) => remote.offer(self, export.press, window, cx),
+        };
+        if accepted {
             // GPUI consumes only the trailing physical release, not a subsequent desktop drop.
             self.surface.file_drag = None;
             self.surface.drag = None;
@@ -135,19 +157,25 @@ fn safe_component(part: &str) -> bool {
         && !part.chars().any(dirs::unsafe_to_type)
 }
 
-fn candidate(reply: &Value, rows: &BrowserRows, home: Option<&Path>) -> Option<Candidate> {
+fn exact_item<'a>(reply: &'a Value, rows: &BrowserRows, directory: bool) -> Option<&'a Value> {
     let [item] = reply["items"].as_array()?.as_slice() else { return None };
     let path = item["path"].as_str()?;
     let name = item["name"].as_str()?;
-    if item["kind"] != "file"
+    if item["kind"] != (if directory { "directory" } else { "file" })
         || path.len() >= 4096
         || path.matches('/').count() > 64
         || !path.strip_prefix('/')?.split('/').all(safe_component)
         || Path::new(path).file_name()? != name
-        || !exact_row(&rows.pressed, name)
+        || !exact_row(&rows.pressed, name, directory)
     {
         return None;
     }
+    Some(item)
+}
+
+fn candidate(reply: &Value, rows: &BrowserRows, home: Option<&Path>) -> Option<Candidate> {
+    let item = exact_item(reply, rows, false)?;
+    let path = item["path"].as_str()?;
     let folder = match rows.folder.as_str() {
         "~" => home?.to_owned(),
         folder if folder.starts_with("~/") => {
@@ -170,11 +198,12 @@ fn candidate(reply: &Value, rows: &BrowserRows, home: Option<&Path>) -> Option<C
 }
 
 // A prefix followed by more name text, a link target or an ellipsis is not a match.
-fn exact_row(row: &str, name: &str) -> bool {
+pub(super) fn exact_row(row: &str, name: &str, directory: bool) -> bool {
     let mut chars = row.chars();
     let Some(icon) = chars.next() else { return false };
     if icon.is_whitespace()
-        || matches!(icon, '\u{f0c1}' | '\u{f07b}')
+        || icon == '\u{f0c1}'
+        || (icon == '\u{f07b}') != directory
         || name.contains("  ")
         || row.contains(['…', '→', char::REPLACEMENT_CHARACTER])
     {
@@ -182,6 +211,12 @@ fn exact_row(row: &str, name: &str) -> bool {
     }
     let Some(text) = chars.as_str().strip_prefix(' ') else { return false };
     let Some(rest) = text.strip_prefix(name) else { return false };
+    let rest = if directory {
+        let Some(rest) = rest.strip_prefix('/') else { return false };
+        rest
+    } else {
+        rest
+    };
     if rest.trim_matches(' ').is_empty() {
         return true;
     }
@@ -192,9 +227,11 @@ fn exact_row(row: &str, name: &str) -> bool {
     else {
         return false;
     };
-    size.starts_with(|c: char| c.is_ascii_digit())
-        && size.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
-        && month.len() == 3
+    (if directory {
+        size == "-"
+    } else {
+        size.starts_with(|c: char| c.is_ascii_digit()) && size.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
+    }) && month.len() == 3
         && month.chars().all(|c| c.is_ascii_alphabetic())
         && day.parse::<u8>().is_ok_and(|day| (1..=31).contains(&day))
         && matches!(time.len(), 4 | 5)
@@ -234,7 +271,7 @@ fn local_filesystem(file: &File) -> bool {
     })
 }
 
-fn inspect(path: &Path, cached: bool) -> Option<(File, Stamp)> {
+fn walk(path: &Path, cached: bool) -> Option<(File, ResolveFlags)> {
     let mut resolve = ResolveFlags::NO_SYMLINKS;
     if cached {
         resolve |= ResolveFlags::CACHED;
@@ -250,10 +287,13 @@ fn inspect(path: &Path, cached: bool) -> Option<(File, Stamp)> {
         }
         file = File::from(openat2(&file, part, flags, Mode::empty(), resolve).ok()?);
     }
+    local_filesystem(&file).then_some((file, resolve))
+}
+
+fn inspect(path: &Path, cached: bool) -> Option<(File, Stamp)> {
+    let (file, resolve) = walk(path, cached)?;
+    let flags = OFlags::PATH | OFlags::CLOEXEC;
     let identity = stamp(&file.metadata().ok()?)?;
-    if !local_filesystem(&file) {
-        return None;
-    }
     // A parent can be renamed while we walk the pinned directories.
     let named = File::from(openat2(CWD, path, flags, Mode::empty(), resolve).ok()?);
     (stamp(&named.metadata().ok()?)? == identity).then_some((file, identity))

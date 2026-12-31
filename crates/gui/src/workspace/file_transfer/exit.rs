@@ -105,6 +105,7 @@ impl Workspace {
                 || exits.workers != 0 || exits.block_closes.iter().any(|cleanup| !cleanup.is_finished())
         })
             || matches!(self.file_transfer.waiting, Some((_, Wait::Work)))
+            || self.export_blocks_restart(cx)
             || self.released_drop.is_some()
             || self.tab_move_pending()
             // A download can still be publishing after it stops offering a quit confirmation.

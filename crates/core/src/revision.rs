@@ -42,6 +42,9 @@ pub const TERMINAL_DROP: Qualified = Qualified::new(&[51..=75]);
 /// A terminal claiming `text/plain` can receive a single paste over a data stream.
 pub const TERMINAL_TEXT_DROP: Qualified = Qualified::new(&[69..=75]);
 
+/// Browser refs and pathless shell and browser drops across pane hosts.
+pub const BROWSER_COPY: Qualified = Qualified::new(&[69..=75]);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,6 +58,7 @@ mod tests {
             ("TERMINAL_DROP", TERMINAL_DROP),
             ("TERMINAL_TEXT_DROP", TERMINAL_TEXT_DROP),
             ("GUEST_TERMINAL", GUEST_TERMINAL),
+            ("BROWSER_COPY", BROWSER_COPY),
         ] {
             assert!(qualified.contains(API_REVISION), "{name} is not qualified at r{API_REVISION}");
         }

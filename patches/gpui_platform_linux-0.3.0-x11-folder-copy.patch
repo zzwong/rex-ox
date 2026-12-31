@@ -1,0 +1,29 @@
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/protocol.rs b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/protocol.rs
+index 6529e3fd..4c000c4a 100644
+--- a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/protocol.rs
++++ b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/protocol.rs
+@@ -9,3 +9,4 @@ const REPLY_LIMIT: Duration = Duration::from_secs(2);
+ pub(super) fn payload(paths: &FileDragPaths) -> Option<Vec<u8>> {
+-    let [(path, false)] = paths.entries() else { return None };
++    // Like Wayland, text/uri-list uses the same URI for either kind of entry.
++    let [(path, _)] = paths.entries() else { return None };
+     let url = Url::from_file_path(path).ok()?;
+diff --git a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/tests.rs b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/tests.rs
+index 5638f06e..d58a6749 100644
+--- a/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/tests.rs
++++ b/vendor/gpui_platform_linux/src/linux/x11/client/file_copy/tests.rs
+@@ -86,9 +86,10 @@ fn release_focus_loss_and_destruction_invalidate_the_press() {
+ #[test]
+-fn only_one_absolute_file_is_encoded_as_a_complete_uri_list() {
++fn only_one_absolute_file_or_directory_is_encoded_as_a_complete_uri_list() {
+     let path = PathBuf::from("/lab/a b%20#?é");
+     let encode = |entries| protocol::payload(&FileDragPaths::new(entries));
+-    assert_eq!(encode(vec![(path.clone(), false)]).unwrap(), b"file:///lab/a%20b%2520%23%3F%C3%A9\r\n");
++    for directory in [false, true] {
++        assert_eq!(encode(vec![(path.clone(), directory)]).unwrap(), b"file:///lab/a%20b%2520%23%3F%C3%A9\r\n");
++        assert!(encode(vec![(PathBuf::from("relative"), directory)]).is_none());
++    }
+     assert!(encode(vec![]).is_none());
+-    assert!(encode(vec![(PathBuf::from("relative"), false)]).is_none());
+-    assert!(encode(vec![(path.clone(), true)]).is_none());
+     assert!(encode(vec![(path.clone(), false), (path, false)]).is_none());

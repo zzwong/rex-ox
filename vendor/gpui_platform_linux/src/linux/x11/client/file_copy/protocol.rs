@@ -7,7 +7,8 @@ use x11rb::protocol::xproto::{self, Atom, ClientMessageEvent, SelectionRequestEv
 const REPLY_LIMIT: Duration = Duration::from_secs(2);
 
 pub(super) fn payload(paths: &FileDragPaths) -> Option<Vec<u8>> {
-    let [(path, false)] = paths.entries() else { return None };
+    // Like Wayland, text/uri-list uses the same URI for either kind of entry.
+    let [(path, _)] = paths.entries() else { return None };
     let url = Url::from_file_path(path).ok()?;
     (url.as_str().len() <= 16 * 1024).then(|| format!("{url}\r\n").into_bytes())
 }

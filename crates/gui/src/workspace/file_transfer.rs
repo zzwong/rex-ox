@@ -26,7 +26,11 @@ use rex_core::{
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::{Opening, Workspace, create_notice::block_create_unconfirmed};
+use super::{
+    Opening, Workspace,
+    create_notice::block_create_unconfirmed,
+    file_drag::{ExportDownload, Prepared, Ready},
+};
 use crate::{
     dirs::{self, Purpose},
     links::Location,
@@ -59,7 +63,7 @@ const ENDED: Duration = Duration::from_secs(8);
 pub(crate) enum Direction {
     Upload,
     Download,
-    /// Files and folders dropped on a pane, whose paths Rex types once they've arrived.
+    /// Files and folders dropped on a shell or file browser.
     Drop,
 }
 
@@ -164,6 +168,7 @@ pub(crate) struct Offer {
 
 #[derive(Clone, Debug)]
 enum What {
+    Export(ExportDownload),
     Upload {
         plan: Arc<UploadPlan>,
         names: Vec<String>,
@@ -226,6 +231,7 @@ fn sentence(mut text: String) -> String {
 /// How a job ended.
 #[derive(Clone, PartialEq, Eq)]
 enum Outcome {
+    Export(Result<Arc<Prepared>, String>),
     /// The upload's destination on the server.
     Uploaded(String),
     Downloaded {
@@ -247,6 +253,7 @@ impl fmt::Debug for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Paths and server refusal text are for the card, not diagnostics.
         match self {
+            Self::Export(_) => f.write_str("Export"),
             Self::Uploaded(_) => f.debug_tuple("Uploaded").finish_non_exhaustive(),
             Self::Downloaded { skipped_links, .. } => {
                 f.debug_struct("Downloaded").field("skipped_links", skipped_links).finish_non_exhaustive()
@@ -265,6 +272,8 @@ impl fmt::Debug for Outcome {
 impl Outcome {
     fn accessible_message(&self, direction: Direction) -> &'static str {
         match self {
+            Self::Export(Ok(_)) => "Temporary copy ready. Drag the same item again within two minutes.",
+            Self::Export(Err(_)) => "Download failed",
             Self::Uploaded(_) => "Upload complete",
             Self::Downloaded { skipped_links: 0, .. } => "Download complete",
             Self::Downloaded { .. } => "Download complete. Some links were skipped.",
@@ -338,7 +347,7 @@ struct Label {
     direction: Direction,
     /// One root's name, or how many there are.
     what: String,
-    items: usize,
+    paths_to_type: usize,
     host: String,
     /// The server directory as shown, home abbreviated.
     dir: String,
@@ -355,10 +364,14 @@ impl Label {
     }
 
     fn progress(&self, p: Progress) -> String {
-        if self.direction != Direction::Drop || p.phase != Phase::Copying {
+        if self.direction == Direction::Drop && p.phase == Phase::Preparing && p.done > 0 {
+            return format!("Read {} from the file browser", size_label(p.done));
+        }
+        if self.direction != Direction::Drop || self.paths_to_type == 0 || p.phase != Phase::Copying {
             return card::phase_label(self.direction, p);
         }
-        let typed = if self.items == 1 { "The path is typed at the end." } else { "The paths are typed at the end." };
+        let typed =
+            if self.paths_to_type == 1 { "The path is typed at the end." } else { "The paths are typed at the end." };
         format!("{} of {}. {typed}", size_label(p.done), size_label(p.total))
     }
 
@@ -370,6 +383,11 @@ impl Label {
         let (text, detail, tone) = match outcome {
             outcome if self.direction == Direction::Drop => drops::ended(self, outcome),
             Outcome::Drop(_) => unreachable!("only a drop ends as one"),
+            Outcome::Export(Ok(_)) => (
+                format!("Ready to drag {}", self.what),
+                Some("Drag the same item out again within two minutes.".into()),
+                Tone::Done,
+            ),
             Outcome::Uploaded(path) => {
                 let at = if path.is_empty() { self.dir.clone() } else { dirs::abbreviate(&path, &self.home) };
                 (format!("Uploaded {} to {}", self.what, self.host), Some(at), Tone::Done)
@@ -387,7 +405,7 @@ impl Label {
                 }
                 (format!("Downloaded {} from {}", self.what, self.host), Some(at), Tone::Done)
             }
-            Outcome::Failed(why) => (format!("{title} failed"), Some(why), Tone::Failed),
+            Outcome::Failed(why) | Outcome::Export(Err(why)) => (format!("{title} failed"), Some(why), Tone::Failed),
             Outcome::BlockUnconfirmed => (
                 format!("{title} failed"),
                 Some("Rex didn't confirm the transfer, so nothing was transferred. You can try again.".to_owned()),
@@ -530,6 +548,7 @@ enum Wait {
 
 #[derive(Default)]
 pub(crate) struct Transfers {
+    pub(super) ready_export: Option<Ready>,
     seq: u64,
     waiting: Option<(u64, Wait)>,
     /// The pane a transfer's directory browser is about to open on.
@@ -538,6 +557,7 @@ pub(crate) struct Transfers {
     creator: Option<(u64, CreatorState)>,
     probing: Option<u64>,
     job: Option<Job>,
+    pub(super) inspecting_copy: std::rc::Weak<super::file_drag::CopyGuard>,
     /// A failure that a drop's job took the place of. It shows again when that job leaves no card.
     earlier: Option<Job>,
     /// A drop too recent to show a card: most end before one could be read.
@@ -851,6 +871,44 @@ impl Workspace {
         }
     }
 
+    pub(super) fn discard_file_export(&mut self) {
+        let Some(ready) = self.file_transfer.ready_export.take() else { return };
+        if self.file_transfer.job.as_ref().is_some_and(|job| job.id == ready.job) {
+            self.file_transfer.clear_job();
+        }
+        self.rt.spawn_blocking(move || drop(ready));
+    }
+
+    pub(super) fn confirm_file_export(
+        &mut self,
+        download: ExportDownload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_transfer.running().is_some() || self.file_transfer.waiting.is_some() {
+            self.toast("Finish the current transfer first", false);
+            cx.notify();
+            return;
+        }
+        let Some(ctl) = self.installed_control() else { return };
+        let binding = Binding {
+            connection: self.accepted_epoch(),
+            client: ctl.client_id.clone(),
+            server: self.endpoint().to_owned(),
+            session: self.shown_id().to_owned(),
+            block: download.block().to_owned(),
+            host: self.pane_host_label(download.block()).map(str::to_owned).unwrap_or_else(|| self.transfer_host()),
+            home: String::new(),
+        };
+        let offer = Offer {
+            id: self.file_transfer.next(),
+            binding,
+            dir: download.folder().to_owned(),
+            what: What::Export(download),
+        };
+        self.open_palette(Mode::Transfer(Page::Confirm(Box::new(offer))), window, cx);
+    }
+
     /// The browser chose what to download. It is saved in Downloads unless
     /// the confirmation is sent to another folder.
     pub(crate) fn offer_download(
@@ -992,7 +1050,7 @@ mod tests {
         Label {
             direction,
             what: "2 items".into(),
-            items: 2,
+            paths_to_type: 2,
             host: "Studio".into(),
             dir: "~/src/app".into(),
             home: "/home/u".into(),

@@ -61,10 +61,18 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if let What::Export(download) = &offer.what {
+            if !download.current(self) || self.file_transfer.waiting.is_some() {
+                self.toast("The file browser changed. Nothing was downloaded.", true);
+                cx.notify();
+                return;
+            }
+            self.discard_file_export();
+        }
         let label = Label {
             direction: offer.direction(),
             what: counted(offer.names()),
-            items: offer.names().len(),
+            paths_to_type: 0,
             host: offer.binding.host.clone(),
             dir: dirs::abbreviate(&offer.dir, &offer.binding.home),
             home: offer.binding.home.clone(),
@@ -72,12 +80,20 @@ impl Workspace {
         let Offer { binding, dir, what, .. } = offer;
         let total = match &what {
             What::Upload { plan, .. } => plan.counts.size,
-            What::Download { .. } => 0,
+            What::Download { .. } | What::Export(_) => 0,
+        };
+        let export = match &what {
+            What::Export(download) => Some(download.clone()),
+            _ => None,
         };
         let start = Progress { phase: Phase::Preparing, done: 0, total };
         let (tx, rx) = watch::channel(start);
         let connection = binding.connection;
-        let commit = Arc::new(TransferCommit::default());
+        let commit = Arc::new(if matches!(what, What::Export(_)) {
+            TransferCommit::tracking_download_writes()
+        } else {
+            TransferCommit::default()
+        });
         let worker_commit = commit.clone();
         let task = self.rt.spawn(async move {
             let target = fs_transfer::Target {
@@ -91,6 +107,24 @@ impl Workspace {
                 tx.send_replace(p);
             };
             let result = match what {
+                What::Export(download) => {
+                    let from = terminal_drop::Terminal {
+                        ctl: &ctl,
+                        connection,
+                        server: &binding.server,
+                        session: &binding.session,
+                        block: &binding.block,
+                    };
+                    // The stream can fail with private paths or a source ref in the error.
+                    let result = download.download(from, worker_commit.clone(), report).await.map_err(|error| {
+                        if error.is::<fs_transfer::OverLimit>() {
+                            reason(&error)
+                        } else {
+                            "Couldn’t prepare a private copy. Check the item and your runtime folder.".into()
+                        }
+                    });
+                    Ok(if worker_commit.cancelled() { Outcome::Cancelled } else { Outcome::Export(result) })
+                }
                 What::Upload { plan, .. } => {
                     fs_transfer::upload_with_commit(target, &plan, None, &worker_commit, report)
                         .await
@@ -120,7 +154,8 @@ impl Workspace {
                 result
             }
         });
-        self.start_job(connection, label, rx, commit, task, cx);
+        let id = self.start_job(connection, label, rx, commit, task, cx);
+        self.track_progress(id, export, cx);
     }
 
     pub(super) fn start_job(
@@ -153,11 +188,20 @@ impl Workspace {
             });
         })
         .detach();
+        cx.notify();
+        id
+    }
+
+    pub(super) fn track_progress(&self, id: u64, export: Option<ExportDownload>, cx: &mut Context<Self>) {
+        let window = self.surface.window_handle.downcast::<Self>().expect("workspace window");
         cx.spawn(async move |_, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let running = cx.update(|cx| {
                     window.update(cx, |ws, window, cx| {
+                        if ws.file_transfer.is_running(id) && export.as_ref().is_some_and(|d| !d.current(ws)) {
+                            ws.stop_transfer(false, cx);
+                        }
                         let running = ws.transfer_tick(id, cx);
                         ws.sync_upload_palette(window, cx);
                         running
@@ -169,8 +213,6 @@ impl Workspace {
             }
         })
         .detach();
-        cx.notify();
-        id
     }
 
     /// Reports a transfer that failed before it could be confirmed, on the
@@ -191,7 +233,7 @@ impl Workspace {
         let label = Label {
             direction,
             what: String::new(),
-            items: 0,
+            paths_to_type: 0,
             host: binding.host.clone(),
             dir: String::new(),
             home: binding.home.clone(),
@@ -234,6 +276,20 @@ impl Workspace {
 
     fn transfer_ended(&mut self, id: u64, outcome: Outcome, cx: &mut Context<Self>) {
         let live = self.installed_control().filter(|ctl| ctl.is_up()).map(|ctl| ctl.connection());
+        // Neither a late error nor a successful private download can replace a cancellation.
+        if matches!(outcome, Outcome::Export(_))
+            && (!self.file_transfer.is_running(id) || self.transfer_exit_pending(cx))
+        {
+            return;
+        }
+        let outcome = match &outcome {
+            Outcome::Export(Ok(copy)) if !copy.current(self) => Outcome::Cancelled,
+            Outcome::Export(Ok(copy)) => {
+                self.file_transfer.ready_export = Some(copy.clone().ready(id, cx));
+                outcome
+            }
+            _ => outcome,
+        };
         let Some(job) = self.file_transfer.job.as_mut().filter(|j| j.id == id) else { return };
         if matches!(outcome, Outcome::Downloaded { .. })
             && let State::Running { commit, .. } = &job.state

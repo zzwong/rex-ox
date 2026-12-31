@@ -437,8 +437,8 @@ compare the behavior with preview.4.
 | r48 | A block that runs on another host carries `host`, the ID of its record in `hosts.list`. The two-server probe saw it in attach and bootstrap views, `session.view`, `session.list_blocks`, `session.describe_block` and `block_created`. The same remote pane omitted it at r47; local panes on stable 1.0.1 r30/r31 and on the newer fixtures omitted it too. `rex-gui` shows the host label in pane headers, accessible names, pane window titles and tab hover cards. `rex-tui` shows it on the pane's frame or top row. Neither client adds a label without the field. See [Blocks on another host from r48](#blocks-on-another-host-from-r48). |
 | r49 | Blocks and flavors can carry `drag` and `drop`, what can be dragged out of a block and what it accepts. On snapshot.3468 terminal blocks list `drop: ["file", "directory"]`, and the file browser flavor lists `drag: true` as well. `com.superlogical.terminal.drop` and `com.superlogical.fs.drag` stop answering `revision_too_low`. From r55, `rex-gui` reads both members and calls `com.superlogical.fs.drag` to type a dragged path into a shell. From r51, it reads a terminal row's `drop` before it calls `com.superlogical.terminal.drop`. `rex-tui` reads neither member and calls no drop method. See [Terminal drops from r49](#terminal-drops-from-r49). |
 | r50 | Nothing in those calls and events. According to the server's notes, a Tailscale `error` can be set while `state` is `starting`, as a notice rather than a failure, and a peer below r50 receives the same pair. `rex-gui` reports no Tailscale failure while `state` is `starting`, whatever `error` holds, at any revision. A unit test covers this; Tailscale was not enabled in the lab. |
-| r51 | Adds content transfers for drops whose items the target cannot open by path. A target can return `send` refs for byte streams carrying tar. Snapshot.3468 also returns working refs when pinned to r49 or r50; snapshot.3416 refuses a pathless drop at those pins. `rex-gui` sends `com.superlogical.terminal.drop` from r51 and never calls the file browser's drop method. `rex-tui` calls neither. See [Terminal drops from r49](#terminal-drops-from-r49). |
-| r52 | `com.superlogical.fs.drop` stops answering `revision_too_low`. Neither client calls it. Nothing else in those calls and events. |
+| r51 | Adds content transfers for drops whose items the target cannot open by path. A target can return `send` refs for byte streams carrying tar. Snapshot.3468 also returns working refs when pinned to r49 or r50; snapshot.3416 refuses a pathless drop at those pins. `rex-gui` sends `com.superlogical.terminal.drop` from r51 and uses browser source refs for [copies between hosts](#browser-copies-between-hosts) from r69. From r69, both clients can use a terminal drop for [large text pastes](#large-terminal-pastes). See [Terminal drops from r49](#terminal-drops-from-r49). |
+| r52 | `com.superlogical.fs.drop` stops answering `revision_too_low`. `rex-gui` calls it from r69 for a copy between hosts. `rex-tui` doesn't call it. Nothing else in those calls and events. |
 | r53 | `server.status` and the `server_status` of `session.bootstrap` add `network_plugins`, and r53 adds the server event `network_plugins_changed`. Neither client reads them. See [Network plugins from r53](#network-plugins-from-r53). |
 | r54 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the server's notes, r54 adds `GET /api/net/dial`, a local HTTP route that connects a client through a network plugin. The route is outside the control connection, so a pinned control peer cannot show the revision. Neither client dials. |
 | r55 | Nothing in those calls and events, and nothing in the network plugin fixture. According to the server's notes, a response to a request with `forwarded_for` lists the data tickets the method issued in `issued_tickets`, and each ticket belongs to the named client. On snapshot.3468 a forwarded terminal `upload_begin` issued tickets with the same members at r52 through r55. Neither client sends `forwarded_for`. |
@@ -1125,6 +1125,45 @@ about 0.35 s from release to the typed path, and a folder with 200 small files
 took 6.8 s. The upload route passed on both backends at r31 (1.0.1) and on X11
 at r20 (snapshot.2683). No desktop run covered a second machine, a full disk,
 or a server on macOS or Windows.
+
+### Browser copies between hosts
+
+From r69, `rex-gui` compares the browser and destination `host_id` values
+in the session view. A pane on the workspace server must match
+`server.status`. A pane on another server must also have a `host` record
+ID. Two panes on the same host can insert a shell path without a copy.
+A copy requires different host IDs and a source `drag` and destination
+`drop` that cover the selection.
+
+A raw peer checked both directions between two isolated Unix servers on
+1.1.0-preview.4 at r69, 1.1.0-snapshot.3811 at r70 through r73,
+1.1.0-snapshot.3842 at r74 and 1.1.0-snapshot.3905 at r75. Each
+`com.superlogical.fs.drag` returned one `drag:` ref. `data.connect` on
+the source block supplied a tar, an empty message and close 1000. The
+client checks the single root, file size and archive in private staging.
+Rex follows a top-level link before sending its contents, so the client
+rejects link rows. It also rejects links in the archive.
+
+The client sends a new archive, not the source path or ref. It omits
+`at` to copy into the receiving browser's open folder. In the probe,
+`com.superlogical.fs.drop` numbered both a file and a folder whose names
+were taken. The existing entries stayed intact. The copy included a
+nested file and an empty folder. Each browser item became visible on its
+own close, so the client sends only one per browser drop.
+
+For a shell, one `com.superlogical.terminal.drop` carried both names.
+Interrupting the second stream before its end message left the raw PTY
+empty. Completing both streams delivered the two new paths in order with
+a trailing space and no Enter. Focus stayed in the source browser. Stable
+1.0.1 at r31 offered none of the three methods.
+
+On X11 with snapshot.3905 at r75, `rex-gui` copied a folder into a file
+browser and a file into an unfocused terminal in each direction. The lab
+checked the numbered folder, nested file, empty folder, original contents,
+received path, copied bytes and unchanged focus. **Cancel** while reading
+a folder with 3,600 extra files removed staging and left the PTY empty.
+Both servers used private sockets on one machine. This check didn't cover
+Wayland or SSH.
 
 ## Block plugins from r42
 

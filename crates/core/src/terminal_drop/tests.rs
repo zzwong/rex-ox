@@ -115,10 +115,16 @@ async fn control(mut ws: PeerWs, answer: Answer, seen: Arc<Mutex<Vec<(String, Va
         let (method, payload) = (request["method"].as_str().unwrap().to_owned(), request["payload"].clone());
         seen.lock().unwrap().push((method.clone(), payload.clone()));
         let result = match method.as_str() {
-            DROP => answer(&payload),
+            DROP | BROWSER_DROP => answer(&payload),
             "block.method" | "client.key" => Some(json!({"payload": {}})),
             "data.connect" => {
-                let item: u8 = payload["data_ref_id"].as_str().unwrap()["ref-".len()..].parse().unwrap();
+                let reference = payload["data_ref_id"].as_str().unwrap();
+                let item: u8 = reference
+                    .strip_prefix("ref-")
+                    .or_else(|| reference.strip_prefix("drag:"))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
                 Some(json!({"payload": {"ticket": URL_SAFE_NO_PAD.encode([item; 16])}}))
             }
             other => panic!("unexpected request {other}"),
@@ -171,6 +177,52 @@ fn file(dir: &Path, name: &str, bytes: usize) -> PathBuf {
 fn files(dir: &Path, sizes: &[usize]) -> DropPlan {
     let paths: Vec<_> = sizes.iter().enumerate().map(|(i, size)| file(dir, &format!("item{i}"), *size)).collect();
     DropPlan::new(&paths).unwrap()
+}
+
+#[tokio::test]
+async fn a_browser_copy_opens_each_ref_only_on_its_own_block() {
+    use crate::fs_transfer::browser;
+
+    let dir = scratch("browser-copy");
+    let mut rex = Rex::start(accept).await;
+    let ctl = Control::connect(&rex.endpoint).await.unwrap().0;
+    let commit = Arc::new(TransferCommit::default());
+    let item = browser::Item::parse(&json!({"ref":"drag:42", "kind":"file", "size":3, "name":"report"})).unwrap();
+    let endpoint = rex.endpoint.clone();
+    let block =
+        |id| Terminal { ctl: &ctl, connection: ctl.connection(), server: &endpoint, session: "session:1", block: id };
+    let receive_source = browser::stage(block("source"), &item, &dir, &commit, |_| {});
+    let write = async {
+        let (index, mut wire) = rex.opened().await;
+        assert_eq!(index, 42);
+        let mut bytes =
+            tar::header(&tar::Member { path: "report".into(), kind: Kind::File, size: 3, mode: 0o700, mtime: 1 });
+        bytes.extend(b"abc");
+        bytes.resize(bytes.len() + tar::padding(3) as usize, 0);
+        bytes.extend(tar::END);
+        wire.send(Message::binary(bytes)).await.unwrap();
+        wire.send(Message::binary(Vec::new())).await.unwrap();
+        close(&mut wire, 1000, "").await;
+    };
+    let (download, ()) = tokio::join!(receive_source, write);
+    assert!(!commit.started());
+    let plan = DropPlan::new(&[download.unwrap().path]).unwrap();
+    let progress = watch::channel(Progress { phase: Phase::Preparing, done: 0, total: 3 }).0;
+    let send = tokio::spawn(send_to_on_connection(block("target"), Destination::Browser, plan, commit, progress));
+    let (index, mut wire) = rex.opened().await;
+    assert_eq!(index, 0);
+    assert_eq!(&receive(&mut wire).await.unwrap()[512..515], b"abc");
+    close(&mut wire, 1000, "").await;
+    send.await.unwrap().unwrap();
+    assert!(rex.asked(DROP).is_empty());
+    assert_eq!(
+        rex.asked(BROWSER_DROP),
+        [json!({"session_id":"session:1", "block_id":"target",
+        "args":{"items":[{"kind":"file","name":"report","size":3}]}})]
+    );
+    let refs = rex.asked("data.connect");
+    assert_eq!((refs[0]["block_id"].as_str(), refs[0]["data_ref_id"].as_str()), (Some("source"), Some("drag:42")));
+    assert_eq!((refs[1]["block_id"].as_str(), refs[1]["data_ref_id"].as_str()), (Some("target"), Some("ref-0")));
 }
 
 #[tokio::test]
