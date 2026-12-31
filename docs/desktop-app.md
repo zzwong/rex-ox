@@ -1513,16 +1513,13 @@ the receiving browser as Rex takes the drop, check where the copy landed.
 
 #### Dragging into another app
 
-On Wayland or local X11, you can also
-[drag one local file into another app](file-drag-export.md) from
-**This Computer**. Wait for the file name to appear, then drag past the
-window edge. Rex Ox offers a copy only if it can verify the file before
-you cross the edge. Folders, links and remote files don't qualify.
-Rex Ox never uploads or downloads a file for the drag.
-
-For a remote file, use **Download from Pane…** in a terminal pane on that
-host. Confirm the download, then use **Show in Folder** if available to
-drag the saved copy from your file manager.
+On Wayland or local X11, you can also [drag into another
+app](file-drag-export.md). Wait for the name, then drag past the window
+edge. On **This Computer**, Rex Ox offers one verified local file without
+copying it first. For a remote file or folder, choose **Download** to
+prepare a private temporary copy. Drag the same row out again within two
+minutes. To keep a permanent download, use **Download from Pane…** in a
+terminal pane on that host.
 
 ### Blocks without a view
 

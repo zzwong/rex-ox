@@ -12,6 +12,7 @@ releases, see [stable recipe pins][pins].
 ### Added
 
 - In `rex-gui`, drag a file or folder from Rex’s file browser onto a shell or file browser on another host in the same tab. Rex copies it and types the new path in a shell only after the copy finishes. This needs Rex API r69 or later.
+- In `rex-gui`, drag a remote file or folder out of the file browser, choose **Download**, then drag the temporary copy into another app. You can cancel the download on its transfer card. This needs Rex API r55 or later.
 
 ## [1.15.2] - 2026-12-29
 
