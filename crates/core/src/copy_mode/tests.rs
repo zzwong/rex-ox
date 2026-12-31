@@ -230,6 +230,32 @@ fn replacing_the_terminal_drops_the_search_and_entry_view() {
 }
 
 #[test]
+fn reopened_copy_entry_tracks_its_row_after_the_history_origin_is_evicted() {
+    let mut t = Terminal::new(Options { cols: 12, rows: 3, max_scrollback: 1 }).unwrap();
+    for i in 0..=9000 {
+        t.vt_write(format!("line {i}\r\n").as_bytes());
+    }
+    let snapshot = ghostty_vt::snapshot::encode(&t).unwrap();
+    let mut old = Pane::for_terminal(t).unwrap();
+    old.scroll(-1000);
+    let before = extent(old.terminal().unwrap()).unwrap().view_top;
+    let mut copy = CopyMode::enter("b", &mut old).unwrap();
+    old.scroll_to_bottom();
+    copy.prepare_reopen(&old);
+    drop(old);
+
+    let mut next = Pane::new(7).unwrap();
+    next.feed(&snapshot);
+    assert!(next.ready());
+    for i in 9001..11600 {
+        next.feed_local(format!("line {i}\r\n").as_bytes());
+    }
+    copy.restore(&mut next);
+    assert!(extent(next.terminal().unwrap()).unwrap().view_top < before);
+    assert_eq!(next.scrolled().unwrap().0, 1000 + 2599);
+}
+
+#[test]
 fn replacing_the_terminal_keeps_a_live_entry() {
     let mut p = pane();
     let mut c = CopyMode::enter("b", &mut p).unwrap();

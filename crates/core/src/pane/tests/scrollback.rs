@@ -86,6 +86,29 @@ fn scrollback_rejects_a_repeated_row_at_the_same_offset_after_eviction() {
 }
 
 #[test]
+fn eviction_can_move_the_only_distinct_row_between_matching_windows() {
+    let output = |start| {
+        let mut t = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 1 << 20 }).unwrap();
+        for i in start..start + 32 {
+            t.vt_write(if i == 12 { b"unique\r\n" } else { b"repeat\r\n" });
+        }
+        Pane::for_terminal(t).unwrap()
+    };
+    let mut local = output(0);
+    local.scroll(-6);
+    let mut same = replacement(&local);
+    same.feed(&snapshot::encode(local.terminal().unwrap()).unwrap());
+    assert_eq!(same.scrolled(), local.scrolled());
+
+    let shifted = output(1);
+    assert_eq!(history(local.terminal().unwrap()), history(shifted.terminal().unwrap()));
+    let mut next = replacement(&local);
+    next.feed(&snapshot::encode(shifted.terminal().unwrap()).unwrap());
+    assert!(next.ready());
+    assert_eq!(next.scrolled(), None);
+}
+
+#[test]
 fn scrollback_does_not_cross_a_clear_reflow_or_alternate_screen() {
     let mut local = pane();
     local.scroll_to_top();
