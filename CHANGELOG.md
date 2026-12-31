@@ -9,6 +9,10 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+### Fixed
+
+- In both clients, a delayed paste checks for a change in bracketed paste mode before skipping confirmation. Enter queued behind the paste stays with its pane and is discarded if you cancel the warning.
+
 ### Changed
 
 - `rex-gui` and `rex-tui` send eligible large text pastes up to 2 MiB as one paste on terminals that offer text drops at Rex API r69–r75. On those terminals, `rex-tui` now accepts up to 2 MiB instead of 1 MiB.

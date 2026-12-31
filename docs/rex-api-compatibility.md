@@ -2873,10 +2873,15 @@ and NUL with spaces. The clients therefore use ordered `write` calls for
 bracketed multiline text and controls other than tabs and line breaks.
 This keeps a mode change during the drop from turning an unconfirmed
 newline into Enter. For plain input the clients normalize line endings
-before the drop. On these terminals, if bracketed paste turns off while
-`rex-gui` reads the clipboard, the normal warning applies. If it turns off
-while `rex-tui` waits for focus, the client cancels an unconfirmed paste
-that would need the warning.
+before the drop.
+
+At every supported revision, if bracketed paste turns off while `rex-gui`
+reads the clipboard, the normal warning applies. If it turns off while
+`rex-tui` waits for focus, the client cancels an unconfirmed paste that
+would need the warning. Cancelling a guarded paste discards input queued
+behind it for that pane. A key waiting for a paste on the focused pane
+names the pane explicitly, so a focus move that Rex has not yet reported
+cannot redirect the key.
 
 `TerminalInput` uses a drop only for a paste that needs multiple writes,
 on the qualified pins and a terminal creator row claiming `text/plain`.

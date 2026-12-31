@@ -50,11 +50,11 @@ without a prompt. To skip the prompt, set
 When text would need several writes, `rex-tui` uses one terminal text
 [drop](rex-api-compatibility.md#large-terminal-pastes) where possible.
 Bracketed multiline text and text with controls other than tabs or line
-breaks still use ordered writes. If bracketed paste turns off while a
-text-drop terminal waits for focus, `rex-tui` cancels a paste that now
-needs confirmation. Switching sessions cancels a drop until `rex-tui`
-sends its end marker. If Rex doesn't confirm the paste, check the pane
-before pasting again.
+breaks still use ordered writes. If bracketed paste turns off while
+`rex-tui` waits for focus, it cancels a paste that now needs confirmation
+and discards input queued behind it. This also applies on older servers.
+Switching sessions cancels a drop until `rex-tui` sends its end marker.
+If Rex doesn't confirm the paste, check the pane before pasting again.
 
 In a legacy terminal, a paste marker starts with the same bytes as Escape
 or Alt+[. After startup, a pause of 10 ms after the first byte can send
