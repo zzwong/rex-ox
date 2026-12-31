@@ -97,7 +97,10 @@ jobs:
           cp -- release/docs/images/hero.png "$site/hero.png"
           cp -- release/packaging/linux/icons/hicolor/128x128/apps/io.github.zzwong.RexOx.png "$site/icon.png"
           cp -- project/site/{site.css,studio.png,terminal.png} "$site/"
-          python3 project/site/render.py "${RELEASE#*:}" release > "$site/index.html"
+          tag=${RELEASE#*:}
+          python3 project/site/render.py "$tag" release > "$site/index.html"
+          printf '{"tag_name":"%s","html_url":"https://github.com/zzwong/rex-ox/releases/tag/%s","draft":false,"prerelease":false}\n' \
+            "$tag" "$tag" > "$site/latest.json"
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: steps.source.outputs.publish == 'true'

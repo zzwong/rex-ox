@@ -350,6 +350,9 @@ and packages can differ, so the release gets its own install checks.
    **Publish installer to GitHub Pages** from `main`
    (`gh workflow run pages.yml --ref main`). It publishes the installer
    from the latest release's tag and fails if that tag has none.
+   Check that [latest.json](https://zzwong.github.io/rex-ox/latest.json)
+   names the same stable tag and release URL. The desktop app reads this
+   file before trying the GitHub API.
    The project page uses the same tag for its install command, workspace
    image and guide links. Manual runs use the page template and session
    examples from the selected commit on `main`. Review the examples in
@@ -496,8 +499,8 @@ for one tag, but that does not prevent writes outside the workflow.
 
 Do not delete or reuse its tag. Mark the last good release as latest,
 then dispatch **Publish installer to GitHub Pages** on `main`. Check that
-the latest release does not offer the bad release. Machines that have it
-keep it: tarball users with a previous release can run
+both GitHub and `latest.json` offer the last good release. Machines with
+the bad release keep it: tarball users with a previous release can run
 `sh install.sh --rollback`, and package users downgrade with their package
 manager. A tarball install with no previous release, such as a fresh
 install or one moved from an exact-tag install, refuses a rerun with an

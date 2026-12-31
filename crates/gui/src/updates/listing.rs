@@ -20,6 +20,9 @@ use tokio::{
 };
 use tokio_rustls::TlsConnector;
 
+const PAGES_HOST: &str = "zzwong.github.io";
+const PAGES_PATH: &str = "/rex-ox/latest.json";
+const PAGES_DEADLINE: Duration = Duration::from_secs(4);
 const API_HOST: &str = "api.github.com";
 const API_PATH: &str = "/repos/zzwong/rex-ox/releases/latest";
 const RELEASE_PREFIX: &str = "https://github.com/zzwong/rex-ox/releases/tag/v";
@@ -104,7 +107,24 @@ pub(super) async fn latest(running: &str, allowed: fn() -> bool) -> Reply {
         let path = uri.path_and_query().map_or("/", |path| path.as_str());
         return check(running, loopback(addr, path, &allowed), DEADLINE).await;
     }
-    check(running, https(allowed), DEADLINE).await
+    with_fallback(running, allowed, https(PAGES_HOST, PAGES_PATH, allowed), https(API_HOST, API_PATH, allowed)).await
+}
+
+async fn with_fallback(
+    running: &str,
+    allowed: impl Fn() -> bool,
+    pages: impl Future<Output = Result<Bytes, Error>>,
+    api: impl Future<Output = Result<Bytes, Error>>,
+) -> Reply {
+    // Reserve time for the API without extending the overall check or ignoring a retry deadline.
+    let deadline = tokio::time::Instant::now() + DEADLINE;
+    match check(running, pages, PAGES_DEADLINE).await {
+        Err(Error::Unavailable) => {
+            require_enabled(&allowed)?;
+            check(running, api, deadline.saturating_duration_since(tokio::time::Instant::now())).await
+        }
+        reply => reply,
+    }
 }
 
 fn require_enabled(allowed: &impl Fn() -> bool) -> Result<(), Error> {
@@ -146,7 +166,7 @@ async fn check(running: &str, body: impl Future<Output = Result<Bytes, Error>>, 
     .map_err(|_| Error::Unavailable)?
 }
 
-async fn https(allowed: fn() -> bool) -> Result<Bytes, Error> {
+async fn https(host: &'static str, path: &'static str, allowed: fn() -> bool) -> Result<Bytes, Error> {
     // A stalled certificate file or resolver must not keep Tokio from shutting down.
     let (send, recv) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
@@ -155,7 +175,7 @@ async fn https(allowed: fn() -> bool) -> Result<Bytes, Error> {
             let result = (|| {
                 let config = tls_config().ok_or(Error::Unavailable)?;
                 require_enabled(&allowed)?;
-                let addrs = (API_HOST, 443).to_socket_addrs().map_err(|_| Error::Unavailable)?.collect::<Vec<_>>();
+                let addrs = (host, 443).to_socket_addrs().map_err(|_| Error::Unavailable)?.collect::<Vec<_>>();
                 Ok((config, addrs))
             })();
             let _ = send.send(result);
@@ -164,9 +184,9 @@ async fn https(allowed: fn() -> bool) -> Result<Bytes, Error> {
     let (config, addrs) = recv.await.map_err(|_| Error::Unavailable)??;
     require_enabled(&allowed)?;
     let stream = TcpStream::connect(addrs.as_slice()).await.map_err(|_| Error::Unavailable)?;
-    let name = ServerName::try_from(API_HOST).map_err(|_| Error::Unavailable)?;
+    let name = ServerName::try_from(host).map_err(|_| Error::Unavailable)?;
     let stream = TlsConnector::from(Arc::new(config)).connect(name, stream).await.map_err(|_| Error::Unavailable)?;
-    request(stream, API_HOST, API_PATH, &allowed).await
+    request(stream, host, path, &allowed).await
 }
 
 fn tls_config() -> Option<ClientConfig> {
@@ -275,6 +295,39 @@ mod tests {
     async fn malformed_running_version_does_not_start_a_request() {
         let body = std::future::poll_fn(|_| panic!("unexpected request"));
         assert!(matches!(check("1.02.9", body, DEADLINE).await, Err(Error::Unavailable)));
+    }
+
+    #[tokio::test]
+    async fn pages_success_or_explicit_wait_never_contacts_the_api() {
+        let unused = || async { panic!("unexpected API request") };
+        let body = Bytes::from(listing().to_string());
+        let reply = with_fallback(RUNNING, || true, async { Ok(body) }, unused()).await.unwrap();
+        assert_eq!(reply.url, URL);
+        for error in [Error::OptOut, Error::Limited(Some(Duration::from_secs(60)))] {
+            assert_eq!(with_fallback(RUNNING, || true, async { Err(error) }, unused()).await, Err(error));
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_pages_listing_falls_back_unless_checks_were_disabled() {
+        let invalid = || async { Ok(Bytes::from_static(b"{}")) };
+        let api = async { Ok(Bytes::from(listing().to_string())) };
+        assert_eq!(with_fallback(RUNNING, || true, invalid(), api).await.unwrap().url, URL);
+        let unused = async { panic!("opted out before fallback") };
+        assert_eq!(with_fallback(RUNNING, || false, invalid(), unused).await, Err(Error::OptOut));
+        let limited = Error::Limited(Some(Duration::from_secs(90)));
+        assert_eq!(with_fallback(RUNNING, || true, invalid(), async { Err(limited) }).await, Err(limited));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_pages_leaves_the_api_only_the_remaining_time() {
+        let start = tokio::time::Instant::now();
+        let api = async {
+            assert_eq!(start.elapsed(), PAGES_DEADLINE);
+            std::future::pending().await
+        };
+        assert_eq!(with_fallback(RUNNING, || true, std::future::pending(), api).await, Err(Error::Unavailable));
+        assert_eq!(start.elapsed(), DEADLINE);
     }
 
     #[test]
@@ -388,6 +441,24 @@ mod tests {
 
     fn response(status: &str, headers: &str, body: &str) -> String {
         format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}", body.len())
+    }
+
+    #[tokio::test]
+    async fn missing_pages_file_uses_the_release_api() {
+        let (pages, first) = listener().await;
+        let (api, second) = listener().await;
+        let missing = tokio::spawn(serve(pages, response("404 Not Found", "", "missing")));
+        let found = tokio::spawn(serve(api, response("200 OK", "", &listing().to_string())));
+        let reply = with_fallback(
+            RUNNING,
+            || true,
+            loopback(first, PAGES_PATH, &|| true),
+            loopback(second, API_PATH, &|| true),
+        )
+        .await;
+        assert_eq!(reply.unwrap().url, URL);
+        assert!(missing.await.unwrap().starts_with("GET /rex-ox/latest.json HTTP/1.1\r\n"));
+        assert!(found.await.unwrap().starts_with("GET /repos/zzwong/rex-ox/releases/latest HTTP/1.1\r\n"));
     }
 
     #[tokio::test]

@@ -323,9 +323,11 @@ the request finishes, even if you checked manually or the request failed
 while you were offline. Reusing an answer does not reset the interval.
 A GitHub rate limit can extend the wait.
 
-Rex Ox requests public release metadata over HTTPS from GitHub. The
-request sends no user, account or machine data beyond what a normal HTTPS
-request exposes.
+Rex Ox checks [the latest release](https://zzwong.github.io/rex-ox/latest.json)
+on GitHub Pages first. If that file is unavailable or invalid, it tries
+GitHub’s public API. Other apps on the same public IP address share the
+API’s anonymous rate limit. Neither request uses your GitHub credentials
+or sends user, account or machine data beyond what HTTPS normally exposes.
 
 Automatic checks are on by default. To turn them off, go to **Settings >
 General > App Version** and turn off **Check for updates automatically**.

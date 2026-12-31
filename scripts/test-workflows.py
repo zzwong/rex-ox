@@ -244,7 +244,11 @@ esac
                 run(["bash", "-eo", "pipefail", "-c", script], env, cwd=root, check=True, timeout=5)
                 site = runner_temp / "pages"
                 self.assertEqual({path.name for path in site.iterdir()}, {
-                    "install.sh", "index.html", "hero.png", "icon.png", "studio.png", "terminal.png", "site.css"})
+                    "install.sh", "latest.json", "index.html", "hero.png", "icon.png", "studio.png", "terminal.png", "site.css"})
+                self.assertEqual(json.loads((site / "latest.json").read_text()), {
+                    "tag_name": tag, "html_url": f"https://github.com/zzwong/rex-ox/releases/tag/{tag}",
+                    "draft": False, "prerelease": False,
+                })
                 self.assertEqual((site / "install.sh").read_bytes(), installer)
                 html = (site / "index.html").read_text()
                 self.assertIn(f"/releases/tag/{tag}", html)
