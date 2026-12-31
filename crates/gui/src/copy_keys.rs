@@ -87,7 +87,7 @@ pub fn key_name(key: &Keystroke) -> Cow<'_, str> {
 }
 
 fn shifted_key(key: &str) -> bool {
-    key.len() == 1 && (key.as_bytes()[0].is_ascii_uppercase() || matches!(key, "?" | "^" | "$" | "{" | "}"))
+    key.len() == 1 && (key.as_bytes()[0].is_ascii_uppercase() || matches!(key, "?" | "^" | "$" | "%" | "{" | "}"))
 }
 
 fn exact_default(key: &str, ctrl: bool, shift: bool, lookup: impl Fn(bool) -> Option<Act>) -> Option<Act> {
@@ -273,7 +273,7 @@ mod tests {
         let resolve = |ctrl, map: Option<&ServerKeymap>| {
             route(&copy, &stroke("%", ctrl, false), physical, false, &KeyState::default(), map, &actions, &keys)
         };
-        assert!(matches!(resolve(false, None), Route::Default(Act::Move(_))));
+        assert!(matches!(resolve(false, None), Route::Default(Act::Move(Motion::MatchingBracket))));
         assert!(matches!(resolve(true, None), Route::Outside));
         let map = ServerKeymap::parse(&json!({"bindings": [{"keys": ["shift+5"], "action": "pane.copy_mode.exit"}]}));
         assert!(matches!(resolve(false, Some(&map)), Route::Binding(Command::InCopyMode(Act::Exit, None), None, _)));

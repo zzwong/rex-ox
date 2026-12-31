@@ -354,6 +354,43 @@ pub fn paragraph<G: Grid>(g: &G, p: Pos, back: bool) -> Pos {
     }
 }
 
+/// `%` starts at the first bracket at or after the cursor on its logical line.
+pub fn matching_bracket<G: Grid>(g: &G, p: Pos, count: u64) -> Pos {
+    let mut at = p;
+    let (mate, back) = loop {
+        match g.cell(at) {
+            Cell::Char('(') => break (')', false),
+            Cell::Char('[') => break (']', false),
+            Cell::Char('{') => break ('}', false),
+            Cell::Char(')') => break ('(', true),
+            Cell::Char(']') => break ('[', true),
+            Cell::Char('}') => break ('{', true),
+            _ => {
+                let Some((to, false)) = next(g, at) else { return p };
+                at = to;
+            }
+        }
+    };
+    let source = at;
+    let bracket = g.cell(source);
+    let step = if back { prev } else { next };
+    let mut depth = 1_u64;
+    while let Some((to, _)) = step(g, at) {
+        at = to;
+        let cell = g.cell(at);
+        if cell == bracket {
+            depth += 1;
+        } else if cell == Cell::Char(mate) {
+            depth -= 1;
+            if depth == 0 {
+                // Repeated jumps alternate between the same two cells.
+                return if count.is_multiple_of(2) { source } else { at };
+            }
+        }
+    }
+    p
+}
+
 /// Which way `f`, `F`, `t` and `T` look, and where they stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FindChar {

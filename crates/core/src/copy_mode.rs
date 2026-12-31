@@ -56,6 +56,7 @@ pub enum Motion {
     Bottom,
     ParagraphBackward,
     ParagraphForward,
+    MatchingBracket,
 }
 
 /// One thing copy mode does: what a key runs, and what each of the Mac
@@ -124,6 +125,7 @@ pub fn default_act(key: &str, ctrl: bool, counting: bool) -> Option<Act> {
         ("G", _) => Act::Move(Bottom),
         ("{", false) => Act::Move(ParagraphBackward),
         ("}", false) => Act::Move(ParagraphForward),
+        ("%", false) => Act::Move(MatchingBracket),
         ("v", false) => Act::Select(Shape::Chars),
         ("V", _) => Act::Select(Shape::Lines),
         ("v", true) => Act::Select(Shape::Block),
@@ -647,6 +649,7 @@ impl CopyMode {
             Bottom => to_row(last_row),
             ParagraphBackward => repeat(&|p| motion::paragraph(&g, p, true)),
             ParagraphForward => repeat(&|p| motion::paragraph(&g, p, false)),
+            MatchingBracket => motion::matching_bracket(&g, here, n),
             ScrollUp | ScrollDown => unreachable!("scrolled above"),
         };
         self.go(to);

@@ -69,7 +69,7 @@ fn percent_brings_the_mate_into_view_and_extends_the_selection_into_history() {
     keys(&mut c, &mut p, "0 v %");
     assert_eq!(c.in_view(&p), Some((7, 0)));
     assert_eq!(c.anchor, Some((0, 3)));
-    assert_eq!(keys(&mut c, &mut p, "y"), Outcome::Copy("{\n  {x}\n\n}".into()));
+    assert_eq!(p.selection_text().as_deref(), Some("{\n  {x}\n\n}"));
     keys(&mut c, &mut p, "%");
     assert_eq!(c.in_view(&p), Some((0, 1)));
     assert_eq!(c.anchor, Some((0, 3)));

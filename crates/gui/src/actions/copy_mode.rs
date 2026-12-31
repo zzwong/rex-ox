@@ -48,6 +48,7 @@ const MOTIONS: &[(&str, &str, Motion)] = &[
     ("history_bottom", "bottom", Motion::Bottom),
     ("paragraph_backward", "previous_paragraph", Motion::ParagraphBackward),
     ("paragraph_forward", "next_paragraph", Motion::ParagraphForward),
+    ("matching_bracket", "matching_bracket", Motion::MatchingBracket),
 ];
 const MODES: &[(&str, Shape)] = &[("char", Shape::Chars), ("line", Shape::Lines), ("block", Shape::Block)];
 const DIRECTIONS: &[(&str, bool)] = &[("forward", false), ("backward", true)];
