@@ -109,6 +109,17 @@ fn eviction_can_move_the_only_distinct_row_between_matching_windows() {
 }
 
 #[test]
+fn large_sparse_history_falls_back_to_live_instead_of_sampling() {
+    let mut t = Terminal::new(Options { cols: 1024, rows: 3, max_scrollback: 32 << 20 }).unwrap();
+    t.vt_write(&b"row\r\n".repeat(1030));
+    assert!(history(&t) > 1024);
+    let mut local = Pane::for_terminal(t).unwrap();
+    local.scroll(-6);
+    assert!(local.scrolled().is_some());
+    assert!(local.scroll_anchor().is_none());
+}
+
+#[test]
 fn scrollback_does_not_cross_a_clear_reflow_or_alternate_screen() {
     let mut local = pane();
     local.scroll_to_top();

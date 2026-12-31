@@ -1,6 +1,9 @@
 //! A viewport belongs to one client. A replacement snapshot only knows the server's live edge.
 
-use std::hash::{DefaultHasher, Hasher};
+use std::{
+    hash::{DefaultHasher, Hasher},
+    io::{self, Write},
+};
 
 use ghostty_vt::fmt::{Formatter, FormatterOptions};
 
@@ -48,36 +51,58 @@ impl ScrollAnchor {
     pub(crate) fn at(t: &Terminal, top: u32) -> Option<Self> {
         let history = u32::try_from(t.scrollback_rows().ok()?).ok()?;
         let cols = t.cols().ok()?;
-        let fingerprint = fingerprint(t, top, history, cols)?;
+        if top >= history {
+            return None;
+        }
+        let fingerprint = fingerprint(t, history, cols)?;
         Some(Self { top, history, cols, fingerprint })
     }
 
     fn matches(self, t: &Terminal) -> bool {
-        t.scrollback_rows().is_ok_and(|rows| rows >= self.history as usize)
-            && fingerprint(t, self.top, self.history, self.cols) == Some(self.fingerprint)
+        fingerprint(t, self.history, self.cols) == Some(self.fingerprint)
     }
 }
 
-fn fingerprint(t: &Terminal, top: u32, history: u32, cols: u16) -> Option<u64> {
-    if top >= history || t.active_screen().ok()? != Screen::Primary || t.cols().ok()? != cols {
+// Bound both sparse history and dense graphemes on the foreground thread.
+const MAX_HISTORY_CELLS: usize = 1 << 20;
+const MAX_HISTORY_BYTES: usize = 1 << 20;
+
+fn fingerprint(t: &Terminal, history: u32, cols: u16) -> Option<u64> {
+    if t.active_screen().ok()? != Screen::Primary || t.cols().ok()? != cols {
         return None;
     }
-    let at = |x, y| t.grid_ref(Point::Screen(PointCoordinate { x, y })).ok();
-    let mut hash = DefaultHasher::new();
-    let mut buffer = [0; 16384];
-    // Repeated output can match at the old offset after eviction. Check the history origin too.
-    let origin = (0, 4.min(history - 1));
-    let nearby = (top.saturating_sub(2), top.saturating_add(2).min(history - 1));
-    for (first, last) in [origin, nearby] {
-        let range = Selection::new(at(0, first)?, at(cols.checked_sub(1)?, last)?, false);
-        let options = FormatterOptions::new().with_selection(&range).with_unwrap(false).with_trim(true);
-        let len = Formatter::new(t, options).ok()?.format_buf(&mut buffer).ok()?;
-        let sample = &buffer[..len];
-        if sample.iter().all(u8::is_ascii_whitespace) {
-            return None;
-        }
-        hash.write_usize(len);
-        hash.write(sample);
+    let rows = t.scrollback_rows().ok()?;
+    if rows < history as usize || rows.checked_mul(usize::from(cols))? > MAX_HISTORY_CELLS {
+        return None;
     }
-    Some(hash.finish())
+    // A single distinct line anywhere in the old history can reveal a shift in repeated output.
+    let at = |x, y| t.grid_ref(Point::Screen(PointCoordinate { x, y })).ok();
+    let range = Selection::new(at(0, 0)?, at(cols.checked_sub(1)?, history.checked_sub(1)?)?, false);
+    let options = FormatterOptions::new().with_selection(&range).with_unwrap(false);
+    let mut digest = HistoryDigest::default();
+    Formatter::new(t, options).ok()?.format_to(&mut digest).ok()?;
+    digest.has_text.then(|| digest.hash.finish())
+}
+
+#[derive(Default)]
+struct HistoryDigest {
+    hash: DefaultHasher,
+    bytes: usize,
+    has_text: bool,
+}
+
+impl Write for HistoryDigest {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > MAX_HISTORY_BYTES - self.bytes {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        self.bytes += bytes.len();
+        self.has_text = self.has_text || bytes.iter().any(|b| !b.is_ascii_whitespace());
+        self.hash.write(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
