@@ -5,16 +5,20 @@ use gpui_kit::{ClipboardEntry, ClipboardItem, Image};
 use gpui_kit::{Context, ImageFormat};
 use rex_core::{
     control::{self, Control},
-    input::{InputFailure, PasteReservation, PasteWrite},
+    input::{InputFailure, PasteKeyTarget, PasteReservation, PasteWrite},
     upload,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
-    Command, FocusView, Msg, Ordered, SurfaceKey, SwitchIntent, Workspace, connection_receipt::InputBinding,
-    pane_focus::FocusReply, pane_write::FailedPaneInput, presenter_window::surface_target::SurfaceTarget,
-    presenters::Presenter, shortcut_for_press,
+    Command, FocusView, Msg, Ordered, SurfaceKey, SwitchIntent, Workspace,
+    connection_receipt::InputBinding,
+    pane_focus::{FocusReply, PasteAddress},
+    pane_write::FailedPaneInput,
+    presenter_window::surface_target::SurfaceTarget,
+    presenters::Presenter,
+    shortcut_for_press,
 };
 use crate::keybind::{KeyPress, Keymap};
 
@@ -63,6 +67,7 @@ pub(super) struct QueuedPaste {
     connection: u64,
     session: String,
     choice: PasteChoice,
+    pending_target: Option<PasteKeyTarget>,
     key_focus: Option<watch::Sender<Option<FocusView>>>,
     content: PasteContent,
     view: watch::Receiver<u64>,
@@ -166,11 +171,18 @@ impl QueuedPaste {
             }))
             .ok()?;
         let TextWrite { block, outcome } = completion.await.ok()?;
-        (outcome.await == Ok(PasteWrite::Failed)).then_some(FailedPaneInput {
-            connection: self.connection,
-            session: self.session,
-            block,
-        })
+        match outcome.await {
+            Ok(PasteWrite::Acknowledged) => {
+                if let Some(target) = self.pending_target {
+                    target.confirm(block);
+                }
+                None
+            }
+            Ok(PasteWrite::Failed) => {
+                Some(FailedPaneInput { connection: self.connection, session: self.session, block })
+            }
+            Err(_) => None,
+        }
     }
 }
 
@@ -421,17 +433,21 @@ impl Workspace {
             focus.paste_focus = Some(reply);
             Some(confirmed)
         });
+        // Never resolve a dependent key from server focus after the paste has landed.
+        let pending_target = (!matches!(choice, PasteChoice::Pane(_))).then(PasteKeyTarget::default);
         let paste_target = match &choice {
             PasteChoice::Pane(block) if self.chosen_pane() == Some(block.as_str()) => {
-                Some((self.shown_id().to_owned(), block.clone()))
+                Some(PasteAddress::Pane(block.clone()))
             }
-            _ => None,
-        };
+            _ => pending_target.clone().map(PasteAddress::Pending),
+        }
+        .map(|target| (self.shown_id().to_owned(), target));
         let paste = QueuedPaste {
             key: self.surface.key,
             connection,
             session: self.shown_id().to_owned(),
             choice,
+            pending_target,
             key_focus,
             view: self.view_progress(),
             earlier_keys: input.focus_fence(connection, self.shown_id()),

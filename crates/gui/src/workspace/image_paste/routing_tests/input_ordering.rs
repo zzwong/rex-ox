@@ -37,6 +37,56 @@ fn paste_then_next_pane_then_x_orders_navigation_after_the_paste() {
 }
 
 #[::core::prelude::v1::test]
+fn a_relative_paste_owns_only_the_keys_before_the_next_navigation() {
+    let name = "a_relative_paste_owns_only_the_keys_before_the_next_navigation";
+    with_test_clipboard_workspace(module_path!(), name, |workspace, app| {
+        let mut peer = Peer::new();
+        let (release, read) = oneshot::channel();
+        app.update(|cx| {
+            fake_reader(cx, [Selection::Text(fake_source(read))]);
+            workspace
+                .update(cx, |ws, window, cx| {
+                    start_three_panes(ws, &peer);
+                    ws.command_in(Command::CyclePane(true), window, cx);
+                    ws.command_in(Command::Paste, window, cx);
+                    ws.send_key(RexKey::named("end"), cx);
+                })
+                .unwrap();
+        });
+        let first = peer.request("session.focus_next_pane");
+        peer.reply(&first, json!({"payload":{"revision":2}}));
+        app.update(|cx| workspace.update(cx, |ws, _, cx| show_focus(ws, B, 2, cx)).unwrap());
+        drive(app, &peer);
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.send_key(RexKey::named("enter"), cx);
+                    ws.command_in(Command::CyclePane(true), window, cx);
+                    ws.send_key(RexKey::named("x"), cx);
+                })
+                .unwrap()
+        });
+        peer.expect_quiet();
+        release.send(Ok(b"only for B".to_vec())).unwrap();
+        drive(app, &peer);
+        peer.expect_text(B, "only for B");
+        for name in ["end", "enter"] {
+            let key = peer.request("client.key");
+            assert_eq!(key["payload"]["key"], RexKey::named(name).to_json());
+            assert_eq!(key["payload"]["block_id"], B);
+            peer.reply(&key, json!({"payload": {}}));
+        }
+        let next = peer.request("session.focus_next_pane");
+        peer.reply(&next, json!({"payload":{"revision":3}}));
+        let fresh = peer.request("client.key");
+        assert_eq!(fresh["payload"]["key"], RexKey::named("x").to_json());
+        assert!(fresh["payload"].get("block_id").is_none());
+        peer.reply(&fresh, json!({"payload":{}}));
+        peer.expect_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_later_x11_paste_cannot_pass_enter() {
     paste_enter_paste("a_later_x11_paste_cannot_pass_enter", false);
 }

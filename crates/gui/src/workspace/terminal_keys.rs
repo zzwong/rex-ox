@@ -641,19 +641,25 @@ impl Workspace {
         {
             repeat.focus = Some(reply.clone());
         }
-        let paste = if focus.is_none() && self.pending_pane_focus().is_none() {
-            self.focus_order
-                .paste_target(connection, self.shown_id())
-                .filter(|block| self.chosen_pane() == Some(block.as_str()))
-        } else {
-            None
+        use super::pane_focus::PasteAddress;
+        let paste = self.focus_order.paste_target(connection, self.shown_id());
+        let (settled, pending) = match paste {
+            Some(PasteAddress::Pending(target)) => (None, Some(target)),
+            Some(PasteAddress::Pane(block))
+                if focus.is_none()
+                    && self.pending_pane_focus().is_none()
+                    && self.chosen_pane() == Some(block.as_str()) =>
+            {
+                (Some(block), None)
+            }
+            _ => (None, None),
         };
         let block = self
             .local_pane_focus
             .as_ref()
             .filter(|choice| focus.is_some() && !choice.unanswered())
             .and_then(|choice| choice.block.as_deref())
-            .or(paste.as_deref());
+            .or(settled.as_deref());
         if key.action == "repeat"
             && let Some(held) = physical.and_then(|physical| self.surface.held_terminal_keys.get(&physical.code))
         {
@@ -672,7 +678,7 @@ impl Workspace {
         let Some(input) = &self.input else { return };
         let defer = self.ordered_tx.is_some()
             && connection == self.accepted_epoch()
-            && (focus.is_some() || paste.is_some() || self.focus_order.pending(connection));
+            && (focus.is_some() || settled.is_some() || pending.is_some() || self.focus_order.pending(connection));
         let physical = physical.map(|mut physical| {
             // For a relative choice any pane could receive the press.
             physical.pair_release &= key.action == "press"
@@ -683,7 +689,9 @@ impl Workspace {
                 );
             physical
         });
-        let (deferred, hold) = if let Some(block) = block.filter(|_| defer) {
+        let (deferred, hold) = if let Some(target) = pending {
+            input.key_after_paste(connection, self.shown_id(), target, key.to_json(), prefix, physical)
+        } else if let Some(block) = block.filter(|_| defer) {
             input.key_to_block_after_focus(connection, self.shown_id(), block, key.to_json(), prefix, physical)
         } else {
             input.key_after_focus(connection, self.shown_id(), key.to_json(), prefix, physical, defer)
@@ -705,10 +713,10 @@ impl Workspace {
     fn queue_key(&mut self, key: Option<DeferredFocusKey>, focus: Option<FocusReply>, undo: Option<Arc<UndoInput>>) {
         if let Some((key, worker)) = key.zip(self.ordered_tx.as_ref()) {
             // Later keys must stay behind this choice even when its pane is already named.
-            let sent = if focus.is_some() || undo.is_some() {
+            let sent = if undo.is_some() {
                 self.focus_order.track_pane_input(self.accepted_epoch())
             } else {
-                self.focus_order.track_following_input(self.accepted_epoch(), false)
+                self.focus_order.track_following_input(self.accepted_epoch(), focus.is_some())
             };
             let _queued = worker.send(Ordered::KeyAfterFocus { key, focus, undo, sent, discard: Default::default() });
             #[cfg(feature = "terminal-bench")]

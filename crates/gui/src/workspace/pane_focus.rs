@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use rex_core::{
     control::{self, Control},
     focus_direction::{self, Direction},
+    input::PasteKeyTarget,
     session::{self, FocusRequest},
     view::SessionView,
 };
@@ -394,11 +395,17 @@ impl FocusCall {
 #[derive(Default)]
 pub(super) struct FocusOrder(RefCell<Option<FocusReceipt>>);
 
+#[derive(Clone)]
+pub(super) enum PasteAddress {
+    Pane(String),
+    Pending(PasteKeyTarget),
+}
+
 struct FocusReceipt {
     connection: u64,
     sent: oneshot::Receiver<()>,
     pane_input: bool,
-    paste_target: Option<(String, String)>,
+    paste_target: Option<(String, PasteAddress)>,
 }
 
 impl FocusOrder {
@@ -410,18 +417,22 @@ impl FocusOrder {
         self.track_receipt(connection, true, None)
     }
 
-    pub(super) fn track_paste(&mut self, connection: u64, target: Option<(String, String)>) -> oneshot::Sender<()> {
+    pub(super) fn track_paste(
+        &mut self,
+        connection: u64,
+        target: Option<(String, PasteAddress)>,
+    ) -> oneshot::Sender<()> {
         self.track_receipt(connection, true, target)
     }
 
     /// Only adjacent input inherits a paste address. Navigation starts a new choice.
-    pub(super) fn track_following_input(&mut self, connection: u64, pane_write: bool) -> oneshot::Sender<()> {
-        let pane_input = self.pane_input_pending(connection) || pane_write;
+    pub(super) fn track_following_input(&mut self, connection: u64, requires_pane_order: bool) -> oneshot::Sender<()> {
+        let pane_input = self.pane_input_pending(connection) || requires_pane_order;
         let target = self.0.get_mut().as_mut().and_then(|receipt| receipt.paste_target.take());
         self.track_receipt(connection, pane_input, target)
     }
 
-    pub(super) fn paste_target(&self, connection: u64, session: &str) -> Option<String> {
+    pub(super) fn paste_target(&self, connection: u64, session: &str) -> Option<PasteAddress> {
         if !self.pending(connection) {
             return None;
         }
@@ -434,7 +445,7 @@ impl FocusOrder {
         &mut self,
         connection: u64,
         pane_input: bool,
-        paste_target: Option<(String, String)>,
+        paste_target: Option<(String, PasteAddress)>,
     ) -> oneshot::Sender<()> {
         let (sent, receipt) = oneshot::channel();
         *self.0.get_mut() = Some(FocusReceipt { connection, sent: receipt, pane_input, paste_target });
