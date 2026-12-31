@@ -49,29 +49,29 @@ fn scroll_bottom_click_is_local_to_the_unfocused_tracking_pane() {
     );
 }
 
+fn scrolled_float(ws: &mut Workspace) {
+    let mut view = preview_view();
+    let mut second = view["windows"][0]["layers"][0]["blocks"][0].clone();
+    second["block_id"] = json!("b2");
+    let layers = view["windows"][0]["layers"].as_array_mut().unwrap();
+    layers[0]["kind"] = json!("tiled");
+    layers[0]["layout"] = json!({"block_id": "b1"});
+    layers.push(json!({"layer_id":"float", "kind":"floating", "bounds":[0.5,0.5,0.5,0.5],
+        "layout":{"block_id":"b2"}, "blocks":[second]}));
+    let output = b"History\r\n".repeat(100);
+    preview_workspace_with_view(ws, &output, view);
+    install_test_mirror(ws, "b2", mouse_pane(&output));
+    for block in ["b1", "b2"] {
+        let mut term = ws.terminals.present(block).unwrap();
+        term.scroll_edge(true);
+        term.refresh();
+    }
+}
+
 #[test]
 fn scroll_bottom_does_not_cover_a_float() {
     with_test_native_input_workspace(module_path!(), "scroll_bottom_does_not_cover_a_float", |workspace, cx| {
-        workspace
-            .update(cx, |ws, _, _| {
-                let mut view = preview_view();
-                let mut second = view["windows"][0]["layers"][0]["blocks"][0].clone();
-                second["block_id"] = json!("b2");
-                let layers = view["windows"][0]["layers"].as_array_mut().unwrap();
-                layers[0]["kind"] = json!("tiled");
-                layers[0]["layout"] = json!({"block_id": "b1"});
-                layers.push(json!({"layer_id":"float", "kind":"floating", "bounds":[0.5,0.5,0.5,0.5],
-                    "layout":{"block_id":"b2"}, "blocks":[second]}));
-                let output = b"History\r\n".repeat(100);
-                preview_workspace_with_view(ws, &output, view);
-                install_test_mirror(ws, "b2", mouse_pane(&output));
-                for block in ["b1", "b2"] {
-                    let mut term = ws.terminals.present(block).unwrap();
-                    term.scroll_edge(true);
-                    term.refresh();
-                }
-            })
-            .unwrap();
+        workspace.update(cx, |ws, _, _| scrolled_float(ws)).unwrap();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("scroll-bottom:b1").is_none());
         let button = cx.debug_bounds("scroll-bottom:b2").unwrap();
@@ -193,6 +193,43 @@ fn scroll_bottom_ignores_a_release_after_a_tab_switch_before_paint() {
                 input(workspace, app, [up(Left, at, Modifiers::default())]);
                 assert!(workspace.read(app).unwrap().terminals.get("b1").unwrap().pane.scrolled().is_some());
             });
+        },
+    );
+}
+
+#[test]
+fn scroll_bottom_rechecks_the_layout_when_a_float_is_hidden_before_release() {
+    with_test_native_input_workspace(
+        module_path!(),
+        "scroll_bottom_rechecks_the_layout_when_a_float_is_hidden_before_release",
+        |workspace, cx| {
+            workspace.update(cx, |ws, _, _| scrolled_float(ws)).unwrap();
+            let original = cx.read(|cx| workspace.read(cx).unwrap().snapshot().raw().clone());
+            let mut fullscreen = original.clone();
+            fullscreen["windows"][0]["zoomed_block_id"] = json!("b1");
+            let mut minimized = original.clone();
+            minimized["windows"][0]["layers"][1]["state"] = json!("minimized");
+            for (case, view) in [("fullscreen", fullscreen), ("minimized", minimized)] {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let at = cx.debug_bounds("scroll-bottom:b2").unwrap().center();
+                cx.cx.update(|app| {
+                    input(workspace, app, [down(Left, at, Modifiers::default())]);
+                    workspace
+                        .update(app, |ws, _, _| {
+                            crate::workspace::tests::show_test_snapshot(ws, view);
+                            assert!(ws.stage_tab().unwrap().block("b2").is_some());
+                            assert!(ws.surface.painted_scroll_buttons.contains_key("b2"));
+                        })
+                        .unwrap();
+                    input(workspace, app, [up(Left, at, Modifiers::default())]);
+                    workspace
+                        .update(app, |ws, _, _| {
+                            assert!(ws.terminals.get("b2").unwrap().pane.scrolled().is_some(), "{case}");
+                            crate::workspace::tests::show_test_snapshot(ws, original.clone());
+                        })
+                        .unwrap();
+                });
+            }
         },
     );
 }

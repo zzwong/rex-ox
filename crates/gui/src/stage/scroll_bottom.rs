@@ -50,10 +50,27 @@ impl Workspace {
             || cx.has_active_drag()
             || window.has_active_prompt()
             || self.surface.menu.is_some()
+            || self.surface.has_question_card()
             || (self.surface.key.allows_stage_input()
                 && (self.drag_obscured_by_overlay()
                     || self.over_folding_toolbar(bounds.origin, window)
                     || self.over_folding_toolbar(bounds.bottom_right(), window)))
+    }
+
+    pub(crate) fn activate_scroll_button(
+        &mut self,
+        block: &str,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.stage_pointer_in(window)
+            && self.surface.painted_scroll_buttons.get(block) == Some(&bounds)
+            && !self.scroll_button_blocked(bounds, window, cx)
+            && self.can_scroll_to_bottom(block)
+        {
+            self.scroll_to_bottom_on(block, window, cx);
+        }
     }
 
     pub(super) fn scroll_bottom_buttons(
@@ -82,16 +99,7 @@ impl Workspace {
             let id = SharedString::from(format!("scroll-bottom:{block}"));
             let block = block.clone();
             let activate = move |window: &mut Window, cx: &mut App| {
-                key.update(&owner, cx, |ws, cx| {
-                    if ws.stage_pointer_in(window)
-                        && ws.surface.painted_scroll_buttons.get(&block) == Some(&bounds)
-                        && !ws.scroll_button_blocked(bounds, window, cx)
-                        && ws.stage_tab().is_some_and(|tab| tab.blocks().any(|b| b.id() == Some(&block)))
-                        && ws.can_scroll_to_bottom(&block)
-                    {
-                        ws.scroll_to_bottom_on(&block, window, cx);
-                    }
-                });
+                key.update(&owner, cx, |ws, cx| ws.activate_scroll_button(&block, bounds, window, cx));
             };
             let accessible = activate.clone();
             let button = div()

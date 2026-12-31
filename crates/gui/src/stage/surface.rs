@@ -176,6 +176,10 @@ pub struct Surface {
 }
 
 impl Surface {
+    pub(crate) fn has_question_card(&self) -> bool {
+        self.question_card.is_some()
+    }
+
     pub(super) fn selected_tab_in<'v>(&self, view: SessionView<'v>) -> Option<&'v str> {
         self.selected_tab.as_deref().and_then(|tab| view.window(tab)?.id()).or_else(|| view.active_window_id())
     }

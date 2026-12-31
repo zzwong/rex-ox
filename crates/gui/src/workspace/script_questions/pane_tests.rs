@@ -237,6 +237,66 @@ fn a_pane_question_uses_the_tab_window_and_cancels_on_restore() {
 }
 
 #[::core::prelude::v1::test]
+fn presenter_question_blocks_scroll_bottom_before_and_after_paint() {
+    use gpui_kit::AppContext;
+
+    with_test_workspace_at(
+        module_path!(),
+        "presenter_question_blocks_scroll_bottom_before_and_after_paint",
+        "/lab/question.sock",
+        |owner, cx| {
+            tests::allow_local_questions();
+            let (_rt, _peer, presenter, key) = owner
+                .update(cx, |ws, _, cx| {
+                    let (rt, _, peer) = bootstrap_test_terminal_peer_with_revision(ws, 74);
+                    let mut snapshot = view();
+                    let block = &mut snapshot["windows"][1]["layers"][0]["blocks"][0];
+                    block["flavor"] = json!(rex_core::session::SHELL_FLAVOR);
+                    block["ui"] = json!(["terminal"]);
+                    show_test_snapshot(ws, snapshot);
+                    let mut terminal = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options {
+                        cols: 48,
+                        rows: 4,
+                        max_scrollback: 1 << 16,
+                    })
+                    .unwrap();
+                    terminal.vt_write(&b"History\r\n".repeat(100));
+                    ws.terminals.install_fixture("b2", rex_core::pane::Pane::for_terminal(terminal).unwrap());
+                    let mut term = ws.terminals.present("b2").unwrap();
+                    term.scroll_edge(true);
+                    term.refresh();
+                    let presenter = ws.open_test_presenter("two", cx);
+                    (rt, peer, presenter, SurfaceKey::Presenter(ws.presented_tab("two").unwrap()))
+                })
+                .unwrap();
+            cx.update_window(presenter, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                owner
+                    .update(cx, |ws, main, cx| {
+                        ws.with_surface(key, |ws| ws.surface.window_active = true);
+                        ask(ws, "fixture", "b2", main, cx);
+                        ws.with_surface(key, |ws| {
+                            let bounds = ws.surface.painted_scroll_buttons["b2"];
+                            ws.with_question_palette(cx, |ws, cx| ws.settle_surface_question(false, window, cx));
+                            assert!(ws.surface.question_card.is_some());
+                            // The previous frame's AccessKit click can arrive without a mouse hit test.
+                            ws.activate_scroll_button("b2", bounds, window, cx);
+                            assert!(ws.terminals.get("b2").unwrap().pane.scrolled().is_some());
+                        })
+                        .unwrap();
+                    })
+                    .unwrap();
+                window.draw(cx).clear(cx);
+                let surface = owner.read(cx).unwrap().surface_for(key).unwrap();
+                assert!(surface.question_card.is_some());
+                assert!(surface.painted_scroll_buttons.is_empty());
+            })
+            .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_tab_window_protects_its_pane_but_not_the_next_question() {
     use gpui_kit::{AppContext, Keystroke};
     crate::workspace::tests::with_test_clipboard_workspace_at(
