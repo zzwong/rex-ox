@@ -126,17 +126,10 @@ impl App {
             }
             return None;
         }
-        if matches!(received.input, Input::PasteTooLarge) {
-            if received.target.is_pane()
-                && self.host_picker.is_none()
-                && self.overlay.is_none()
-                && self.copy_mode.is_none()
-                && self.script_questions.open_stamp().is_none()
-            {
-                self.oversized_paste_for_relative_focus();
-            }
-            self.paste_refused_until = Some(Instant::now() + Duration::from_secs(3));
-            self.dirty = true;
+        if (matches!(received.input, Input::PasteTooLarge)
+            || matches!(&received.input, Input::Event(Event::Paste(text)) if text.len() > 1 << 20))
+            && self.reject_large_paste(&received)
+        {
             return None;
         }
         if let Input::Event(Event::Mouse(m)) = &received.input {
@@ -251,6 +244,30 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    fn reject_large_paste(&mut self, received: &Received) -> bool {
+        let terminal = received.target.is_pane()
+            && self.host_picker.is_none()
+            && self.overlay.is_none()
+            && self.copy_mode.is_none()
+            && self.script_questions.open_stamp().is_none();
+        let extended = terminal
+            && received.target.connection().is_some_and(|connection| {
+                self.terminal_input_block()
+                    .and_then(|block| self.attachment.view().block(&block))
+                    .is_some_and(|row| rex_core::paste::accepts_text_drop(self.attachment.control(), connection, row))
+            });
+        if extended && !matches!(received.input, Input::PasteTooLarge) {
+            return false;
+        }
+        if terminal {
+            self.oversized_paste_for_relative_focus();
+        }
+        let notice = if extended { "Paste rejected (2 MiB limit)" } else { "Paste rejected (1 MiB limit)" };
+        self.paste_refused_until = Some((Instant::now() + Duration::from_secs(3), notice));
+        self.dirty = true;
+        true
     }
 
     pub(super) fn kitty_code(&self, info: &KeyInfo) -> Option<u32> {
@@ -567,6 +584,7 @@ impl App {
         } else if self.display.awaiting_view_paint()
             || self.shell_creates.pending()
             || self.pending_pointer_focus().is_some()
+            || self.paste_pending(connection, &block)
             || self.navigation.painted_target.is_some()
         {
             // Rex can move focus to the new shell before the TUI paints it.

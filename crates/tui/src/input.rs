@@ -66,12 +66,12 @@ const LONE_ESC_TIMEOUT: Duration = Duration::from_millis(10);
 const REPLY_WINDOW: Duration = Duration::from_secs(2);
 const READ_BYTES: usize = 4096;
 const MAX_CONTROL_BYTES: usize = 4096;
-const MAX_PASTE_BYTES: usize = 1 << 20;
+const MAX_PASTE_BYTES: usize = rex_core::paste::TEXT_DROP_LIMIT;
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
 // At most 16 MiB of paste text can wait for the app, matching the core's
 // busy-lane budget. One read can also be waiting in the reader.
-const QUEUE_EVENTS: usize = 16;
+const QUEUE_EVENTS: usize = (16 << 20) / MAX_PASTE_BYTES;
 
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 /// Until when, in milliseconds on `CLOCK`, replies to a query may arrive.
