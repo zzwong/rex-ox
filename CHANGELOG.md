@@ -9,6 +9,8 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.16.1] - 2026-12-31
+
 ### Fixed
 
 - `rex-gui` checks GitHub Pages first for updates to avoid delays when other apps on your network use up GitHub’s anonymous API quota.
