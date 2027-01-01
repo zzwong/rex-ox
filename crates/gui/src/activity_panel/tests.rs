@@ -1,12 +1,12 @@
 use gpui_kit::{
-    Bounds, Keystroke, Modifiers, MouseButton, Pixels, ScrollHandle, Styled, VisualTestContext, WindowHandle, point,
-    px, size,
+    Bounds, Keystroke, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, ScrollHandle, Styled,
+    VisualTestContext, WindowHandle, point, px, size,
 };
 use serde_json::json;
 
 use super::{
-    Command, DETAIL_TEXT, Grouping, Keymap, Line, ROW_H, Record, Scale, State, TEXT, TITLE_H, activity_shortcut,
-    clamp_selection, program_label, visible_activity,
+    Command, DETAIL_TEXT, Grouping, Keymap, Line, ROW_H, ROW_PAD_X, Record, Scale, State, TEXT, TITLE_H,
+    activity_shortcut, clamp_selection, program_label, visible_activity,
 };
 use crate::{
     actions::ClientActions,
@@ -120,6 +120,63 @@ fn sidebar_activity_keeps_its_program_when_reports_reorder() {
                     assert_eq!(ws.sidebar_state.filter_query(), "Lab");
                 })
                 .unwrap();
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_activity_rows_keep_their_full_width_when_the_list_overflows_and_scrolls() {
+    let name = "sidebar_activity_rows_keep_their_full_width_when_the_list_overflows_and_scrolls";
+    with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+        cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(564.0)));
+        for (layout, left, right) in [(ToolbarLayout::Left, 12.0, 0.0), (ToolbarLayout::Right, 0.0, 12.0)] {
+            let mut fitting = None;
+            for count in [1, 16] {
+                let theme = workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.motion = crate::motion::Style::Off;
+                        ws.settings.toolbar_layout = layout;
+                        show_test_session(ws, "lab-alpha");
+                        show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
+                        load_programs(ws, count);
+                        ws.open_sidebar_activity(window, cx);
+                        // A focused list scrolls to keep its selection in view.
+                        ws.surface.focus.focus(window, cx);
+                        ws.interface_theme()
+                    })
+                    .unwrap();
+                let near = |a: Pixels, b: Pixels, what: &str| {
+                    assert!((a - b).abs() < px(0.5), "{layout:?}, {count} programs, {what}: {a:?} vs {b:?}")
+                };
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let thumb = popover_thumb(cx, &theme);
+                assert!(thumb.is_none(), "{layout:?}, {count} programs: the bar hides at rest");
+                // The first draw replaces the handle when the list changes hosts.
+                let scroll = workspace.update(cx, |ws, _, _| ws.sidebar_activity.scroll.clone()).unwrap();
+                let overflows = count == 16;
+                assert_eq!(scroll.max_offset().y > px(0.0), overflows, "{layout:?}, {count} programs");
+                // The group's heading is the first item.
+                let first_row = || scroll.bounds_for_item(1).expect("the first program's row");
+                let (viewport, at_rest) = (scroll.bounds(), first_row());
+                near(at_rest.left(), viewport.left() + px(left), "row start");
+                near(at_rest.right(), viewport.right() - px(right), "row end");
+                let fit: Bounds<Pixels> = *fitting.get_or_insert(at_rest);
+                near(at_rest.left(), fit.left(), "start against a fitting list");
+                near(at_rest.right(), fit.right(), "end against a fitting list");
+                if overflows {
+                    cx.simulate_event(ScrollEvent {
+                        position: viewport.center(),
+                        delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
+                        ..Default::default()
+                    });
+                    let thumb = popover_thumb(cx, &theme).expect("scrolling shows the bar");
+                    assert!(scroll.offset().y < px(0.0));
+                    near(first_row().left(), at_rest.left(), "start while scrolling");
+                    near(first_row().right(), at_rest.right(), "end while scrolling");
+                    assert!(thumb.left() >= at_rest.right() - px(ROW_PAD_X), "{layout:?}: {thumb:?} over the text");
+                    scroll.set_offset(point(px(0.0), px(0.0)));
+                }
+            }
         }
     });
 }
