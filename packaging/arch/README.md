@@ -24,9 +24,9 @@ with `release verify-asset` support. Run makepkg as an ordinary user.
 ```sh
 cd packaging/arch
 makepkg -s --verifysource
-gh release verify-asset v1.16.0 rex-ox-1.16.0-linux-x86_64.tar.gz --repo zzwong/rex-ox
+gh release verify-asset v1.16.1 rex-ox-1.16.1-linux-x86_64.tar.gz --repo zzwong/rex-ox
 makepkg -s
-sudo pacman -U ./rex-ox-bin-1.16.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./rex-ox-bin-1.16.1-1-x86_64.pkg.tar.zst
 pacman -Qkk rex-ox-bin
 pacman -Qo /usr/bin/rex-gui /usr/bin/rex-tui
 rex-gui --version
@@ -56,13 +56,13 @@ previous package file. Close both clients and repeat the build and
 
 The x86-64 check used a fresh Arch chroot in a virtual machine with
 pacman 7.1.0. After both release archives passed verification, makepkg
-built 1.15.2 and 1.16.0. Pacman refused to overwrite an unmanaged
+built 1.16.0 and 1.16.1. Pacman refused to overwrite an unmanaged
 executable. It preserved the settings fixture through installation,
 upgrade, downgrade and removal.
 Each audit found 41 files and no changes. The package owned all of its
 files, the shared libraries of both clients resolved, and the installed
-1.16.0 desktop entry passed validation. The installed binaries matched
-their release archives. Both clients reported `1.16.0 (6d802c9)` after a
+1.16.1 desktop entry passed validation. The installed binaries matched
+their release archives. Both clients reported `1.16.1 (ef8e6eb)` after a
 clean install and after the upgrade. Launcher and live session checks
 were not repeated; they were last run with 1.4.0 on X11 and GNOME
 Wayland with Rex Server 1.0.1. Other architectures have no
