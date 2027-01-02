@@ -40,10 +40,10 @@ pub(super) const CHEVRON_ICON: f32 = 14.0;
 const ROW_H: f32 = 30.0;
 pub(super) const TAB_CLOSE_SIDE: f32 = 18.0;
 
-/// Keep the track outside the row highlight even while the thumb fades in and out.
+/// Only the window's side is inset: a Left row's end padding already keeps its controls clear of the track.
 pub(super) fn sidebar_row_insets(layout: ToolbarLayout) -> (Pixels, Pixels) {
-    let left = if layout.is_right() { px(0.0) } else { px(SIDE_INSET) };
-    (left, scrollbars::TRACK_WIDTH)
+    let (flush, inset) = (px(0.0), px(SIDE_INSET));
+    if layout.is_right() { (flush, inset) } else { (inset, flush) }
 }
 
 /// A sidebar row's height for titles `text` high: the room the titles have
@@ -175,6 +175,8 @@ impl Workspace {
         let scroll_top = (frame.top - px(TITLE_H * reveal)).max(px(0.0));
 
         let list_width = content_width - scroll_right;
+        // The chip sits outside the list, so it has to clear the resize edge itself.
+        let chip_right = right.max(scroll_right);
         let buttons = self.toolbar.window_buttons[usize::from(layout.is_right())].width();
         let top = crate::toolbar::sidebar_top_row(
             layout,
@@ -1284,8 +1286,8 @@ impl Workspace {
             .children(
                 (in_sidebar && self.sidebar_open && self.palette.is_none() && !self.popover_has_keys())
                     .then(|| {
-                        self.question_chip(theme, (content_width - left - right).as_f32().max(1.0), window, cx)
-                            .map(|chip| div().flex_shrink_0().pl(left).pr(right).py(px(3.0)).child(chip))
+                        self.question_chip(theme, (content_width - left - chip_right).as_f32().max(1.0), window, cx)
+                            .map(|chip| div().flex_shrink_0().pl(left).pr(chip_right).py(px(3.0)).child(chip))
                     })
                     .flatten(),
             )

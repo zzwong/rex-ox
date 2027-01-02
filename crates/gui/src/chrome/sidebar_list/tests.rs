@@ -341,10 +341,10 @@ fn sidebar_coasts_after_lift_but_not_after_a_click_or_with_motion_off() {
 }
 
 #[::core::prelude::v1::test]
-fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
+fn sidebar_thumb_drags_clear_of_row_controls_and_resize_edges_in_both_layouts() {
     with_test_native_input_workspace(
         module_path!(),
-        "sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts",
+        "sidebar_thumb_drags_clear_of_row_controls_and_resize_edges_in_both_layouts",
         |workspace, cx| {
             cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
             cx.simulate_window_decorations_change(workspace.into(), Decorations::Client { tiling: Default::default() });
@@ -403,7 +403,9 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
                     let first_row = tab_slot(&scroll, 0);
                     let row_right = first_row.right() - super::sidebar_row_insets(layout).1;
                     let track_left = viewport.right() - super::scrollbars::TRACK_WIDTH;
-                    assert!(track_left >= row_right, "the entire track must clear the highlighted row");
+                    // A Left row runs under the track, so only its end padding may sit there.
+                    let clear = if layout.is_right() { row_right } else { row_right - px(super::ROW_PAD) };
+                    assert!(track_left >= clear, "{layout:?}: the entire track must clear the row's controls");
                     assert!(thumb.left() >= track_left);
                     assert_eq!(
                         scroll.bounds_for_item(0).unwrap().right(),
@@ -527,11 +529,7 @@ fn sidebar_rows_reach_both_insets_and_the_highlight_matches_them_when_the_list_f
                 } else {
                     let sidebar_left = frame.left() + px(WINDOW_BORDER);
                     near(highlight.left() - sidebar_left, inset, "outer inset");
-                    near(
-                        highlight.right() + super::scrollbars::TRACK_WIDTH,
-                        sidebar_left + px(sidebar_width) - BAND_WIDTH,
-                        "gutter ends at the resize handle",
-                    );
+                    near(highlight.right(), sidebar_left + px(sidebar_width) - BAND_WIDTH, "pane-facing edge");
                 }
 
                 workspace
@@ -547,6 +545,99 @@ fn sidebar_rows_reach_both_insets_and_the_highlight_matches_them_when_the_list_f
                 near(first.left(), highlight.left(), "Activity row left");
                 near(first.right(), highlight.right(), "Activity row right");
                 workspace.update(cx, |ws, window, cx| ws.toggle_activity(window, cx)).unwrap();
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_rows_keep_their_full_width_when_the_list_overflows_and_scrolls() {
+    with_test_native_input_workspace(
+        module_path!(),
+        "sidebar_rows_keep_their_full_width_when_the_list_overflows_and_scrolls",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            let mut revision = 0;
+            for (layout, left, right) in [(ToolbarLayout::Left, 12.0, 0.0), (ToolbarLayout::Right, 0.0, 12.0)] {
+                let mut fitting = None;
+                for count in [3, 48] {
+                    revision += 1;
+                    let (scroll, raised) = workspace
+                        .update(cx, |ws, _, cx| {
+                            ws.motion = Style::Off;
+                            ws.settings.toolbar_layout = layout;
+                            ws.sidebar_open = true;
+                            let view = fixture_view("fixture", 0, count, revision);
+                            assert!(install_test_switch(ws, "fixture", view, cx));
+                            ws.sessions.load(
+                                vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                                0,
+                                ws.sessions.epoch(),
+                            );
+                            (ws.sidebar_scroll.clone(), crate::theme::color(ws.interface_theme().raised))
+                        })
+                        .unwrap();
+                    let near = |a: Pixels, b: Pixels, what: &str| {
+                        assert!((a - b).abs() < px(0.5), "{layout:?}, {count} tabs, {what}: {a:?} vs {b:?}")
+                    };
+                    let active_row = |cx: &mut gpui_kit::VisualTestContext| {
+                        cx.update(|window, cx| {
+                            window.draw(cx).clear(cx);
+                            let scale = window.scale_factor();
+                            let y = tab_slot(&scroll, 0).center().y + scroll.offset().y;
+                            window
+                                .painted_quads()
+                                .into_iter()
+                                .filter(|q| q.background.as_solid() == Some(raised))
+                                .map(|q| q.bounds.map(|p| px(p.0 / scale)))
+                                .find(|b| (b.center().y - y).abs() < px(1.0))
+                                .expect("the active tab paints a highlight")
+                        })
+                    };
+                    let title = |cx: &mut gpui_kit::VisualTestContext| {
+                        cx.debug_bounds("sidebar-title:w:fixture-tab-1").expect("Tab 1's title")
+                    };
+                    cx.simulate_mouse_move(point(px(640.0), px(400.0)), None, Default::default());
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+                    let at_rest = active_row(cx);
+                    let viewport = scroll.bounds();
+                    let overflows = count == 48;
+                    assert_eq!(scroll.max_offset().y > px(0.0), overflows, "{layout:?}, {count} tabs");
+                    assert_eq!(painted_thumb(cx, &scroll), None, "{layout:?}, {count} tabs: no thumb at rest");
+                    near(at_rest.left(), viewport.left() + px(left), "row start");
+                    near(at_rest.right(), viewport.right() - px(right), "row end");
+                    let fit = *fitting.get_or_insert(at_rest);
+                    near(at_rest.left(), fit.left(), "start against a fitting list");
+                    near(at_rest.right(), fit.right(), "end against a fitting list");
+                    let title_end = at_rest.right() - px(super::ROW_PAD);
+                    near(title(cx).right(), title_end, "title end");
+
+                    if overflows {
+                        cx.simulate_event(ScrollEvent {
+                            position: viewport.center(),
+                            delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
+                            ..Default::default()
+                        });
+                        let scrolled = active_row(cx);
+                        assert_eq!(scroll.offset().y, px(-20.0));
+                        near(scrolled.left(), at_rest.left(), "start while scrolling");
+                        near(scrolled.right(), at_rest.right(), "end while scrolling");
+                    }
+
+                    let over_title = title(cx).center();
+                    cx.simulate_mouse_move(over_title, None, Default::default());
+                    let thumb = painted_thumb(cx, &scroll);
+                    assert_eq!(thumb.is_some(), overflows, "{layout:?}, {count} tabs: only scrolling shows a thumb");
+                    let close =
+                        cx.debug_bounds("debug-sidebar-close:fixture:fixture-tab-1").expect("Tab 1's close button");
+                    near(close.right(), title_end, "close button end");
+                    near(title(cx).right(), title_end, "title end under the pointer");
+                    let track_left = viewport.right() - super::scrollbars::TRACK_WIDTH;
+                    assert!(close.right() < track_left + px(0.5), "{layout:?}: {close:?} under the track");
+                    assert!(thumb.is_none_or(|t| close.right() < t.left()), "{layout:?}: {close:?} under {thumb:?}");
+                    scroll.set_offset(point(px(0.0), px(0.0)));
+                }
             }
         },
     );
@@ -574,12 +665,15 @@ fn a_sidebar_rows_close_button_works_while_the_track_shows() {
             painted_thumb(cx, &scroll);
             let close = cx.debug_bounds("debug-sidebar-close:fixture:fixture-tab-1").expect("Tab 1's close button");
             let track_left = scroll.bounds().right() - super::scrollbars::TRACK_WIDTH;
-            assert!(close.right() <= track_left, "{close:?} must stay clear of the track at {track_left:?}");
-            cx.simulate_mouse_move(close.center(), None, Default::default());
-            assert!(painted_thumb(cx, &scroll).is_some(), "the track is still showing");
+            assert!(close.right() < track_left + px(0.5), "{close:?} must stay clear of the track at {track_left:?}");
+            // The button's last pixel is the one nearest the thumb.
+            let at = point(close.right() - px(1.0), close.center().y);
+            cx.simulate_mouse_move(at, None, Default::default());
+            let thumb = painted_thumb(cx, &scroll).expect("the track is still showing");
+            assert!(thumb.top() < close.top() && close.bottom() < thumb.bottom(), "{thumb:?} is beside {close:?}");
             std::thread::sleep(crate::chrome::CLOSE_READY + std::time::Duration::from_millis(100));
-            cx.simulate_mouse_down(close.center(), MouseButton::Left, Default::default());
-            cx.simulate_mouse_up(close.center(), MouseButton::Left, Default::default());
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
             assert_eq!(
                 closes.take_close(),
                 Some((
@@ -594,10 +688,10 @@ fn a_sidebar_rows_close_button_works_while_the_track_shows() {
 }
 
 #[::core::prelude::v1::test]
-fn dragging_the_row_beside_the_gutter_keeps_the_lifted_tab_in_its_slot() {
+fn dragging_a_row_by_its_end_under_the_track_keeps_the_lifted_tab_in_its_slot() {
     with_test_native_input_workspace(
         module_path!(),
-        "dragging_the_row_beside_the_gutter_keeps_the_lifted_tab_in_its_slot",
+        "dragging_a_row_by_its_end_under_the_track_keeps_the_lifted_tab_in_its_slot",
         |workspace, cx| {
             cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
             let (_runtime, _peer) = workspace.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
@@ -612,7 +706,7 @@ fn dragging_the_row_beside_the_gutter_keeps_the_lifted_tab_in_its_slot() {
             );
             let thumb = painted_thumb(cx, &scroll).expect("the pointer on the thumb shows the track");
             let slot = tab_slot(&scroll, 20);
-            let at = point(viewport.right() - super::scrollbars::TRACK_WIDTH - px(3.0), slot.center().y);
+            let at = point(viewport.right() - px(3.0), slot.center().y);
             assert!(at.y > thumb.bottom() + px(30.0));
             cx.simulate_mouse_move(at, None, Default::default());
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -757,13 +851,9 @@ fn a_left_sidebars_thumb_takes_presses_up_to_its_painted_ends_and_no_further() {
             };
             assert_eq!(press(cx, x, |t| t.top() + px(1.0)), (true, false), "1 px inside the top drags the thumb");
             assert_eq!(press(cx, x, |t| t.bottom() - px(1.0)), (true, false), "1 px inside the bottom drags the thumb");
-            assert_eq!(press(cx, x, |t| t.top() - px(1.0)), (false, false), "the gutter above the thumb is not a row");
-            assert_eq!(
-                press(cx, x, |t| t.bottom() + px(1.0)),
-                (false, false),
-                "the gutter below the thumb is not a row"
-            );
-            assert_eq!(press(cx, edge, |t| t.center().y), (false, false), "the gutter beside the thumb is not a row");
+            assert_eq!(press(cx, x, |t| t.top() - px(1.0)), (false, true), "1 px above the thumb lifts the tab");
+            assert_eq!(press(cx, x, |t| t.bottom() + px(1.0)), (false, true), "1 px below the thumb lifts the tab");
+            assert_eq!(press(cx, edge, |t| t.center().y), (false, true), "the edge beside the thumb lifts the tab");
         },
     );
 }
@@ -934,7 +1024,7 @@ fn sidebar_close_buttons_cover_the_title_end_and_answer_shift_delete_and_screen_
                 |cx: &mut VisualTestContext| cx.debug_bounds("sidebar-title:w:fixture-tab-1").expect("Tab 1's title");
             assert_eq!(scrim(cx), None, "no scrim at rest");
             let at_rest = title(cx);
-            let end = row.right() - super::scrollbars::TRACK_WIDTH - px(super::ROW_PAD);
+            let end = row.right() - px(super::ROW_PAD);
             assert!((at_rest.right() - end).abs() < px(0.5), "{at_rest:?} in {row:?}");
             cx.simulate_mouse_move(row.center(), None, Default::default());
             let covered = scrim(cx).expect("a scrim under the pointer");
@@ -1059,10 +1149,10 @@ fn tab_slot(scroll: &ScrollHandle, tab: usize) -> Bounds<Pixels> {
 }
 
 #[::core::prelude::v1::test]
-fn sidebar_rows_leave_the_scrollbar_a_right_gutter_in_both_layouts() {
+fn sidebar_rows_are_inset_only_on_the_windows_side() {
     use super::sidebar_row_insets;
 
-    assert_eq!(sidebar_row_insets(ToolbarLayout::Left), (px(12.0), px(12.0)));
+    assert_eq!(sidebar_row_insets(ToolbarLayout::Left), (px(12.0), px(0.0)));
     assert_eq!(sidebar_row_insets(ToolbarLayout::Right), (px(0.0), px(12.0)));
 }
 
@@ -1295,7 +1385,7 @@ fn sidebar_tones_read_on_every_row_and_control() {
         let row = tab_slot(&scroll, 1);
         probe.point_at(window, row.center());
         assert_eq!(probe.check(window, theme.chrome), rest);
-        let end = row.right() - super::scrollbars::TRACK_WIDTH - px(super::ROW_PAD);
+        let end = row.right() - px(super::ROW_PAD);
         probe.point_at(window, point(end - px(super::TAB_CLOSE_SIDE / 2.0), row.center().y));
         assert_eq!(probe.check(window, theme.chrome), rest + 1, "the × under the pointer");
         probe.point_at(window, point(px(600.0), px(300.0)));

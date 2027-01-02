@@ -9,6 +9,16 @@ releases, see [stable recipe pins][pins].
 
 ## [Unreleased]
 
+## [1.16.2] - 2027-01-01
+
+### Fixed
+
+- In `rex-gui`, with **Toolbar layout** set to **Left**, sidebar tab and **Activity** rows no longer leave an empty gap for a hidden scrollbar. The scrollbar shows over the ends of the rows while you scroll, clear of their close buttons. Rows keep the same width whether or not the list scrolls.
+
+### Security
+
+- `rex-gui` updates `zbus` to 5.19.3 and 6.12.0 and `zgvariant` to 2.1.0 to address two local denial-of-service advisories (RUSTSEC-2026-0752 and RUSTSEC-2026-0751).
+
 ## [1.16.1] - 2026-12-31
 
 ### Fixed
